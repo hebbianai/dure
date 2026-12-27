@@ -135,8 +135,9 @@ For standard input, use `--prompt-file -` or a positional `-`. A worker started
 by another agent appears in Work under its lead without opening a Space pane.
 Pass `--space` to request a pane. Closing a pane never stops its agent.
 
-Remove the label again if `dure run` fails, so a second lead never starts a
-second worker on the same issue.
+Remove the label again if `dure run` made no start, so that the issue is free for
+another try. Keep it on exits 3 and 4: the start was made, and a second lead must
+not start another worker on the same issue.
 
 Read the receipt before moving on. Exit 0 means setup and prompt delivery
 finished; it does not mean the worker understood anything. Keep, per worker:
@@ -144,14 +145,17 @@ finished; it does not mean the worker understood anything. Keep, per worker:
 `Retry key:` line from stderr, the issue number and the branch. Those
 identities stay the same; a name can change, and two workers can share one.
 
-**The worker may not have started.** A worktree that Dure makes in a project the
+**The worker may wait at its start.** `dure run` then exits 4: the start was made, so
+count the worker and don't dispatch another beside it. `summary.error` says whether
+the brief goes in by itself or has to be sent again. A worktree that Dure makes in a project the
 provider already trusts asks nobody. For any other folder, Dure asks the person in
-its window, or on their paired phone, and the Run's error is
+its main window, for a server in the app on the computer that added it. The phone
+paired with that computer asks too. The Run's error is
 `agent_spawn_waiting_for_folder_trust`. Tell the person that the question waits,
 don't start more workers for that project until it is answered, and never run the
 command again: the worker starts by itself once they trust the folder. A Run that
-ends with `agent_spawn_folder_not_trusted` means they said no: report it, and
-don't look for a way around it.
+ends with `agent_spawn_folder_not_trusted` means they said no: report it, remove the
+issue's label, and don't look for a way around it.
 
 Where Dure can't ask (no app is open there, that backend is older, or Dure can't
 edit the provider's settings), a Claude Run stops at Claude Code's own folder-trust prompt before it reads the brief. The
@@ -177,9 +181,8 @@ trust prompt yourself: only the person does. Instead:
    `dure runs open` command that shows it to them in the app; pass it on. With
    the app open, Dure usually asks about the next folder itself.
 3. Once trusted, Dure types the held brief into the parked worker by itself:
-   watch for `activity: working` and continue. A Host that cannot hold the
-   brief (a Windows Host, or a remote Host older than the hold) writes
-   nothing instead: the receipt ends `retry_required` with the same error,
+   watch for `activity: working` and continue. A Host older than the hold
+   writes nothing instead: the receipt ends `retry_required` with the same error,
    and you retry the Run once the folder is trusted.
 A Codex Run whose account has no usable login, missing or expired, parks the
 same way at Codex's sign-in screen: the error is
@@ -244,10 +247,12 @@ The fields that matter, under `session.` in `inspect` and `sessions[].` in `ls`:
 | `runtime.agentRuntimeState.activity` | `working`, `waiting` (idle: finished, or asking) or `exited` |
 | `runtime.agentRuntimeState.attention` | `none`, or `input_required` / an approval attention / `error` (its turn failed): read the screen |
 | `runtime.agentRuntimeState.startupGate` | `login` beside `input_required` (`signed_out` in the table): its account's sign-in is missing or expired, and it runs nothing until someone signs in or recovery moves it. `code_mode` (`code_mode_question` in the table): Claude asks once whether to turn on Code Mode; ask the user to answer it in the worker's terminal, and never answer it for them |
+| `runtime.agentRuntimeState.inputReason` | `start_held` beside `input_required`: the worker has reported nothing since it started, so something in its terminal keeps it from starting. It reads nothing yet: read the screen, and ask the user to see to it there |
 | `runtime.agentRuntimeState.turnCompletedCount` | rises once per finished turn; an autonomous worker usually needs one or two |
 | `runtime.agentRuntimeState.progress` | may say `progress_unconfirmed` after five quiet minutes of thinking: attention, not failure |
 | `idleSinceMs` | when a waiting worker went quiet (Unix ms); null while it works, needs input, or the Host cannot say |
 | `processLoad` | `{cpuPercent, processCount, windowMs}`: what the worker's process tree used over the Host's last few seconds (`CPU`, `PROCS` in the table); 100 is one busy core. Null until measured |
+| `chatRuntime.queuedInputs` | `{count, sinceMs}` while messages wait in a chat agent's queue until a turn can take them, and since when the oldest does (also `HELD` in the table). Absent when none waits. Do not send them again. |
 | `heldPrompts` | `{count, sinceMs}` while unsent text at the worker's prompt holds messages back, such as your inbox wakes: it is not idle and reads nothing until that text is sent or cleared (`HELD` in the table). With `openedByEnter: true`, what a person's Enter opened there (such as a `/status` panel) holds them until it is closed |
 | `failure` | a Host-reported failure code, when there is one |
 | `hostBuild` | `{version, state, installedVersion}`: the Dure release the worker's Host runs (`HOST` in the table). `older` means it started before the last update and keeps the bugs fixed since until it moves to a new Host |
@@ -515,7 +520,7 @@ The brief:
 You are a worker agent started by a Dure lead for <REPO> issue #<N>. Work autonomously; nobody will answer questions in this terminal, and the lead reads your pull request and issue comments, not your screen. Repository rules in AGENTS.md and CONTRIBUTING.md apply.
 
 1. Read the issue: `gh issue view <N> --repo <REPO> --comments`. It defines the scope and acceptance; do not widen it. Post one short comment that you have started and name your branch.
-2. You are already in an isolated worktree on your own branch (`agent/work-<N>`), created from <BASE>. Never check out branches elsewhere, never use bare `git stash` / `git stash pop`, never touch other worktrees or the primary checkout.
+2. You are already in an isolated worktree on your own branch (`agent/work-<N>`), created from <BASE>. Never check out branches elsewhere, never use bare `git stash` / `git stash pop`, never touch other worktrees or the primary checkout. Stop only processes you started, by the ID you recorded at the start (a number above 1), never by name, pattern or a list parsed from command output: other agents run as the same user.
 3. For a bug, reproduce it first (a fixture, a unit test, or the repository's QA runners with disposable HOME-style isolation; never a person's live app or data). Keep the change focused; add tests at the level where the behavior lives; run the project's lint, typecheck and the test files you touched. Project checks: <CHECKS>.
 4. Commit in English, conventional style (`fix(scope): …`, `feat(scope): …`), with the attribution lines the repository asks for. Push the branch and open a pull request against <BASE> with `gh pr create`: body = root cause or context, the change, tests run, what was not verified, and `Closes #<N>`.
 5. Wait for CI: `gh pr checks <pr> --watch`. If it fails only on a test the repository lists as known-flaky, rerun the failed jobs once (`gh run rerun <run> --failed`). If it fails for a real reason, fix it and push. <MERGE>

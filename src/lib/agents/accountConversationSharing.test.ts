@@ -108,6 +108,24 @@ describe("which accounts a switch changes (#2046)", () => {
 		expect(await read(agent, "antigravity-home")).toEqual([]);
 	});
 
+	it("keeps a projectless SSH Run's logins distinct from a matching local folder", async () => {
+		const agent = agentFixture({
+			...started, projectId: started.id,
+			canonicalSpawn: { schemaVersion: 1, operationId: "spawn", backendProfileId: "server" },
+			runtimeBinding: {
+				...managedBindingFixture(), source: "ssh", hostId: "host-1", backendProfileId: "server",
+				commandBridgeNonce: "bridge", createIdempotencyKey: "create", credentialId: "home",
+			},
+		});
+		useStore.setState({
+			projects: [], agents: [agent],
+			accounts: [{ id: "home", name: "Home", provider: "antigravity", dir: "/local/work" }],
+		});
+		get.mockResolvedValue(registry([own("work")]));
+		expect(await read(agent, "work")).toEqual(["work"]);
+		expect(client).toHaveBeenCalledWith("server");
+	});
+
 	it("keeps a folderless Chat's SSH logins distinct despite a local folder alias", async () => {
 		const chat = agentFixture({
 			provider: "antigravity",

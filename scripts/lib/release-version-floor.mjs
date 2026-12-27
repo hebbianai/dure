@@ -3,24 +3,37 @@
 // or not: a run that failed after reserving its tag has burned that version, and
 // its bookkeeping, like a published release's, reaches main's version lines only
 // later. Only a tag that an administrator's release run from protected main made
-// for itself, from a source in the new source's history, counts. When a check
-// fails or GitHub cannot be read, there is no floor: the next version comes from
-// main's files, as before, and a release waits instead of taking a version
-// nobody verified.
+// for itself counts, whatever source that run built: a draft of a branch burns
+// its version too. Which sources people may get is decided when a draft is
+// published (release-public.mjs), not here. When a check fails or GitHub cannot
+// be read, there is no floor: the next version comes from main's files, and a
+// release waits instead of taking a version nobody verified.
 import { Buffer } from "node:buffer";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isRecordedVerification, isReleaseTag, releaseProvenance, releaseSelectionRecord } from "./public-release-contract.mjs";
+import { isRecordedVerification, releaseProvenance, releaseSelectionRecord } from "./public-release-contract.mjs";
 import { normalizeFullCommitSha } from "./release-gate.mjs";
+import { isReleaseTag } from "./release-version.mjs";
 
-// The run that reserved a tag was created before the tag commit, at most as long
-// before it as a workflow run can last. GitHub lists at most 1000 runs for a
-// filtered query.
-const RUN_LIFETIME_MS = 35 * 24 * 60 * 60 * 1000;
-const RUNS_PER_PAGE = 100;
-const RUN_PAGES = 10;
+// A version commit names the run that made it, so a tag costs one run's reads.
+const RUN_TRAILER = "Release-Run";
+// Tags from before that (v0.3.8x and older) don't. Release runs take turns (the
+// workflow's concurrency group), so few are created between such a tag's run and
+// its commit.
+const EARLIER_RUNS = 10;
+
+/** The message of the version commit that `runId` makes for `tag`. */
+export function versionCommitMessage(tag, runId) {
+  if (!/^[1-9]\d*$/.test(runId ?? "")) throw new Error("release_run_id_invalid");
+  return `release: ${tag}\n\n${RUN_TRAILER}: ${runId}\n`;
+}
+
+/** The run a version commit's message names, or null. */
+function namedRun(message) {
+  return new RegExp(`^${RUN_TRAILER}: ([1-9]\\d*)$`, "m").exec(message ?? "")?.[1] ?? null;
+}
 
 const parts = (tag) => tag.slice(1).split(".").map(BigInt);
 function newer(left, right) {
@@ -68,10 +81,17 @@ function recordOf(runId, { read, readSelection, repository, records }) {
   return record;
 }
 
-/** The runs that may have reserved `tag`, most likely first: the run a published
- * release names, then, only when that one is not it, the release runs created
- * before the tag commit, newest first. */
+/** The runs that may have reserved `tag`: the one its commit names. A commit
+ * that names none is an older tag's: then the run a published release names, and,
+ * only when that one is not it, the newest release runs created before the tag
+ * commit. That search goes with v0.4.0, when no such tag is followed or
+ * reconciled any more. */
 function* candidateRuns(tag, tagCommit, { read, repository }) {
+  const named = namedRun(tagCommit?.commit?.message);
+  if (named !== null) {
+    yield named;
+    return;
+  }
   const published = read(`repos/${repository}/releases/tags/${tag}`);
   if (published) {
     try {
@@ -82,16 +102,12 @@ function* candidateRuns(tag, tagCommit, { read, repository }) {
   }
   const until = Date.parse(tagCommit?.commit?.committer?.date);
   if (!Number.isFinite(until)) return;
-  const created = `${new Date(until - RUN_LIFETIME_MS).toISOString()}..${new Date(until).toISOString()}`;
-  for (let page = 1; page <= RUN_PAGES; page++) {
-    const runs = read(
-      `repos/${repository}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main` +
-        `&created=${encodeURIComponent(created)}&per_page=${RUNS_PER_PAGE}&page=${page}`,
-    )?.workflow_runs;
-    if (!Array.isArray(runs)) throw new Error("the release run listing is not a list");
-    for (const run of runs) yield String(run?.id);
-    if (runs.length < RUNS_PER_PAGE) return;
-  }
+  const runs = read(
+    `repos/${repository}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main` +
+      `&created=${encodeURIComponent(`<=${new Date(until).toISOString()}`)}&per_page=${EARLIER_RUNS}`,
+  )?.workflow_runs;
+  if (!Array.isArray(runs)) throw new Error("the release run listing is not a list");
+  for (const run of runs) yield String(run?.id);
 }
 
 /**
@@ -117,7 +133,7 @@ export function mainReleaseRunRefusal(run, { read, repository, workflowSha }) {
 }
 
 /** Why the run `runId`, whose record names the tag, did not verifiably reserve it. */
-function runRefusal({ runId, record, tagCommit, read, repository, sourceSha, workflowSha }) {
+function runRefusal({ runId, record, tagCommit, read, repository, workflowSha }) {
   const run = read(`repos/${repository}/actions/runs/${runId}`);
   if (String(run?.id) !== runId || run.head_sha !== record.workflowSha)
     return "its run is not a release.yml dispatch on main";
@@ -136,9 +152,6 @@ function runRefusal({ runId, record, tagCommit, read, repository, sourceSha, wor
     return "its run did not finish its version step";
   if (tagCommit?.parents?.length !== 1 || tagCommit.parents[0].sha !== record.sourceSha)
     return "its tag commit does not step from its run's source";
-  const comparison = read(`repos/${repository}/compare/${record.sourceSha}...${sourceSha}`);
-  if (!["ahead", "identical"].includes(comparison?.status))
-    return "its source is not in the new source's history";
   return null;
 }
 
@@ -213,20 +226,17 @@ function readers({
   api,
   readSelection,
   repository,
-  sourceSha,
   workflowSha,
   currentRunId = null,
   records = new Map(),
   attempts = 3,
   wait = sleep,
 }) {
-  normalizeFullCommitSha(sourceSha);
   normalizeFullCommitSha(workflowSha);
   return {
     read: retried(api, wait, attempts),
     readSelection: retried(readSelection, wait, attempts),
     repository,
-    sourceSha,
     workflowSha,
     currentRunId: currentRunId === null ? null : String(currentRunId),
     records,
@@ -235,9 +245,8 @@ function readers({
 
 /**
  * Why `tag` is not a version a release run verifiably reserved, or null. See
- * releaseVersionFloor for the readers; `sourceSha` is the source that may follow
- * it, and `records`, a Map, keeps the records read by run id for later calls.
- * A read that fails throws.
+ * releaseVersionFloor for the readers; `records`, a Map, keeps the records read
+ * by run id for later calls. A read that fails throws.
  */
 export function reservedTagRefusal({ tag, ...options }) {
   return refusal(tag, readers(options));

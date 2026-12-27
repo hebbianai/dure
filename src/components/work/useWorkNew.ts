@@ -1,6 +1,7 @@
 import { useCloudEnvironments } from "./useCloudEnvironments";
 import { resolveQuickDispatchProject } from "@/lib/agents/quickDispatch/quickDispatchDefaults";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
+import { supportsAccounts } from "@/lib/agents/providers";
 import {
 	providerAccountMeter,
 	providerAccountWeeklyUse,
@@ -32,6 +33,7 @@ import { chosenCheckout, newAgentFolder } from "@/lib/work/newAgentCheckout";
 import { accountAtLimit, onlyCurrentLead } from "@/lib/work/newAgentDraft";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import type { QuickDispatchPrefill } from "@/lib/agents/quickDispatch/quickDispatchActivation";
+import type { Provider } from "@/types";
 
 export function useWorkNew(observe = true) {
 	const focusCtx = useStore((state) => state.focusCtx);
@@ -56,18 +58,15 @@ export function useWorkNew(observe = true) {
 			projects,
 			allowFallback: false,
 		});
+	/** The app's own selection. It knows only this computer's accounts. */
+	const selectedAccount = (provider: Provider, hostId: string | null) =>
+		hostId ? null : initialAgentLaunchAccountId(provider, accounts, activeAccounts[provider]);
 	const initial: NewAgentChoices = {
 		projectId: initialProject?.id ?? null,
 		hostId: initialProject?.sshHostId ?? null,
 		provider,
 		accountChoice: "app_selected",
-		accountId: initialProject?.sshHostId
-			? null
-			: initialAgentLaunchAccountId(
-					provider,
-					accounts,
-					activeAccounts[provider],
-				),
+		accountId: selectedAccount(provider, initialProject?.sshHostId ?? null),
 		model: null,
 		effort: null,
 		permission: "inherit",
@@ -138,7 +137,11 @@ export function useWorkNew(observe = true) {
 	)?.reading?.usage;
 	const usageReport = useAccountUsageReport(
 		choices.provider,
-		state.open && observe && !choices.hostId,
+		// Only for a login another account could be chosen over.
+		supportsAccounts(choices.provider) &&
+			state.open &&
+			observe &&
+			!choices.hostId,
 	);
 	const weeklyPercent = useClockValue((now) => {
 		if (
@@ -202,6 +205,11 @@ export function useWorkNew(observe = true) {
 		logins,
 		environments,
 		lead,
+		change(patch: Partial<NewAgentChoices>) {
+			const { provider, hostId } = { ...choices, ...patch };
+			const brings = provider !== choices.provider || hostId !== choices.hostId;
+			state.change(brings ? { ...patch, accountId: selectedAccount(provider, hostId) } : patch);
+		},
 		show(prefill?: QuickDispatchPrefill) {
 			const project =
 				prefill && projects.find((project) => project.id === prefill.projectId);
@@ -211,7 +219,7 @@ export function useWorkNew(observe = true) {
 							...initial,
 							projectId: project.id,
 							hostId: project.sshHostId ?? null,
-							accountId: project.sshHostId ? null : initial.accountId,
+							accountId: selectedAccount(provider, project.sshHostId ?? null),
 						}
 					: initial,
 				prefill,

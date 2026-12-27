@@ -393,7 +393,7 @@ fn send_typed(
                 format!("Host failed key input ({})", reason.reason),
                 "outcome_unknown",
             )),
-            None => Err(KeyFailure::new(
+            Some(input_receipt::Outcome::AnswersHandedOver(_)) | None => Err(KeyFailure::new(
                 "hmux_terminal_input_receipt_invalid",
                 "Host returned no final key outcome",
                 "outcome_unknown",

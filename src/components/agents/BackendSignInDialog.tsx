@@ -123,6 +123,8 @@ function CodeAnswer({
 			className="grid gap-1.5"
 			onSubmit={(event) => {
 				event.preventDefault();
+				// Not the form this dialog was opened from.
+				event.stopPropagation();
 				void send();
 			}}
 		>
@@ -210,7 +212,12 @@ export function BackendSignInDialog({
 			},
 		);
 		setRun(started);
-		return () => started.cancel();
+		// A window that closes unmounts nothing.
+		window.addEventListener("pagehide", started.cancel);
+		return () => {
+			window.removeEventListener("pagehide", started.cancel);
+			started.cancel();
+		};
 	}, [attempt, profileId, provider, again]);
 
 	const label = PROVIDERS[provider].label;
@@ -257,6 +264,7 @@ export function BackendSignInDialog({
 						id={form}
 						onSubmit={(event) => {
 							event.preventDefault();
+							event.stopPropagation();
 							begin();
 						}}
 					>

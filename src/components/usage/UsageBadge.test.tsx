@@ -9,6 +9,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { providerLoginCmd } from "@/lib/agents/providers";
 import type { AccountLoginUsage } from "@/lib/ipc";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
 import { refreshProviderUsage } from "@/lib/usage/providerUsageRefresh";
@@ -19,7 +20,7 @@ import {
 	codexLogin,
 	servedLogin,
 } from "@/test/loginUsageFixture";
-import type { AccountProfile } from "@/types";
+import { type AccountProfile, PROVIDERS } from "@/types";
 
 const usageRecentMock = vi.fn();
 const usageRefreshMock = vi.fn();
@@ -27,8 +28,7 @@ const checkBehindMock = vi.fn();
 const collectorStatusMock = vi.fn();
 const collectorInstallMock = vi.fn();
 const accountLoginIdentityMock = vi.fn();
-const getDockviewMock = vi.fn();
-const openCommandTerminalOnMock = vi.fn();
+const openStartSignIn = vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close: async () => {} }));
 const createAccountDirMock = vi.fn();
 const accountPreflightMock = vi.fn();
 
@@ -50,19 +50,10 @@ vi.mock("@/lib/agents/accountProfilePreflight", () => ({
 		accountPreflightMock(...args),
 }));
 
-vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("@/lib/workspace/dock/dockRegistry")
-	>()),
-	getDockview: (...args: unknown[]) => getDockviewMock(...args),
+vi.mock("@/lib/work/startSignIn", () => ({
+	openStartSignIn: (action: unknown) => openStartSignIn(action),
 }));
-vi.mock("@/lib/workspace/dock/openCommandTerminal", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("@/lib/workspace/dock/openCommandTerminal")
-	>()),
-	openCommandTerminalOn: (...args: unknown[]) =>
-		openCommandTerminalOnMock(...args),
-}));
+vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
 
 import { ProviderUsageDetail } from "@/components/usage/ProviderUsageDetail";
 import { UsageBadge } from "@/components/usage/UsageBadge";
@@ -74,6 +65,7 @@ import { useStore } from "@/store";
 /** provider별 팝오버 트리거의 접근성 이름 (PROVIDERS 라벨 기준). */
 const CLAUDE_METER = "Claude Code 사용량 상세 보기";
 const CODEX_METER = "Codex 사용량 상세 보기";
+const GROK_METER = t("usage.meter.viewDetails", { provider: "Grok Build" });
 const ANTIGRAVITY_METER = t("usage.meter.viewDetails", { provider: "Antigravity" });
 
 function meterRing(label: string): HTMLElement {
@@ -148,6 +140,7 @@ function mockUsage(
 		codexAccounts?: CodexAccountUsage[];
 		codexChecks?: CodexCheck[];
 		antigravityLogins?: AccountLoginUsage[];
+		grokLogins?: AccountLoginUsage[];
 	} = {},
 ) {
 	usageRecentMock.mockResolvedValue({
@@ -157,6 +150,7 @@ function mockUsage(
 		codexAccounts: accounts.codexAccounts ?? [],
 		codexLogins: (accounts.codexChecks ?? []).map(codexLogin),
 		antigravityLogins: accounts.antigravityLogins ?? [],
+		grokLogins: accounts.grokLogins ?? [],
 	});
 }
 
@@ -207,8 +201,6 @@ describe("UsageBadge", () => {
 		"adds a %s account from its usage popover",
 		async (providerId, meter) => {
 			mockUsage({});
-			const dockview = {};
-			getDockviewMock.mockReturnValue(dockview);
 			seedAccounts([{ id: "existing", provider: providerId, name: "work" }], {
 				[providerId]: "existing",
 			});
@@ -231,13 +223,10 @@ describe("UsageBadge", () => {
 				within(dialog).getByRole("button", { name: t("common.add") }),
 			);
 			await waitFor(() =>
-				expect(openCommandTerminalOnMock).toHaveBeenCalledWith(
-					dockview,
-					expect.objectContaining({
-						closeOnSuccess: true,
-						command: expect.any(String),
-					}),
-				),
+				expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+					kind: "command",
+					command: expect.stringContaining("/accounts/new-work"),
+				}),
 			);
 			expect(accountPreflightMock).toHaveBeenCalledWith(providerId);
 			expect(createAccountDirMock).toHaveBeenCalledWith(providerId, "new-work");
@@ -250,9 +239,17 @@ describe("UsageBadge", () => {
 					}),
 				]),
 			);
-			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-			await new Promise((resolve) => setTimeout(resolve, 10));
-			expect(document.activeElement).not.toBe(trigger);
+			// Its sign-in runs over the accounts, which stay to show the login.
+			const signIn = await screen.findByRole("dialog", {
+				name: t("common.loginWithName", { provider: PROVIDERS[providerId].label, name: "new-work" }),
+			});
+			const close = { name: t("common.close") };
+			fireEvent.click(within(signIn).getByRole("button", close));
+			await waitFor(() => expect(signIn.isConnected).toBe(false));
+			fireEvent.click(
+				within(await screen.findByRole("dialog")).getByRole("button", close),
+			);
+			await waitFor(() => expect(document.activeElement).toBe(trigger));
 		},
 	);
 
@@ -694,6 +691,47 @@ describe("UsageBadge", () => {
 		expect(checkBehindMock).toHaveBeenCalledWith("antigravity");
 	});
 
+	it("draws Grok Build's plan once it was read, with whose plan it is", async () => {
+		const failed = { checkedAt: 100, error: "grok_usage_timeout" };
+		mockUsage({}, {}, {
+			grokLogins: [servedLogin(null, { capturedAt: null, lastCheck: failed })],
+		});
+		const { unmount } = render(<UsageBadge />);
+		await screen.findByLabelText(CLAUDE_METER);
+		expect(screen.queryByLabelText(GROK_METER)).toBeNull();
+		unmount();
+
+		const now = Math.floor(Date.now() / 1000);
+		mockUsage({}, {}, {
+			grokLogins: [
+				servedLogin(null, {
+					capturedAt: now - 60,
+					source: "check",
+					weekly: { usedPercent: 27.5, resetsAt: now + 86_400 },
+				}),
+			],
+		});
+		accountLoginIdentityMock.mockResolvedValue({
+			status: "authenticated",
+			email: "person@example.com",
+			plan: "Premium",
+		});
+		const shown = render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(GROK_METER));
+		expect(await screen.findByText("person@example.com")).toBeTruthy();
+		expect(screen.getByText("Premium")).toBeTruthy();
+		expect(accountLoginIdentityMock).toHaveBeenCalledWith("grok", undefined);
+		// Dure keeps no accounts of it to add to or manage.
+		expect(screen.queryByText(t("settings.accounts.add"))).toBeNull();
+		expect(screen.queryByText(t("usage.action.manageAccounts"))).toBeNull();
+		shown.unmount();
+
+		useStore.getState().setUiPrefs({ hiddenUsageProviders: ["grok"] });
+		render(<UsageBadge />);
+		await screen.findByLabelText(CLAUDE_METER);
+		expect(screen.queryByLabelText(GROK_METER)).toBeNull();
+	});
+
 	// 사용자 요청(2026-07-29): codex를 누르면 codex dropdown, claude를 누르면 claude dropdown.
 	it("미터마다 자기 provider 팝오버만 연다", async () => {
 		mockUsage({});
@@ -909,8 +947,6 @@ describe("UsageBadge", () => {
 					plan: null,
 				}),
 		);
-		const dockview = {};
-		getDockviewMock.mockReturnValue(dockview);
 		seedAccounts(
 			[{ id: "acc-logged-out", provider: "codex", name: "logged-out" }],
 			{ codex: "acc-logged-out" },
@@ -920,28 +956,32 @@ describe("UsageBadge", () => {
 		await openAccountMenu("Codex");
 
 		const login = await screen.findByRole("menuitem", {
-			name: "로그인 · logged-out",
+			name: "Codex 로그인 · logged-out",
 		});
+		login.focus();
 		fireEvent.click(login);
-		expect(openCommandTerminalOnMock).toHaveBeenCalledWith(
-			dockview,
-			expect.objectContaining({
-				title: "로그인 · logged-out",
-				command:
-					"env CODEX_HOME='/accounts/logged-out' CODEX_SQLITE_HOME=\"$HOME/.codex\" codex login",
-				closeOnSuccess: true,
+		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
+			command: providerLoginCmd("codex", {
+				id: "acc-logged-out", provider: "codex", name: "logged-out", dir: "/accounts/logged-out",
 			}),
+		});
+		// The menu closes; the dialog it opened stays.
+		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+		const signIn = screen.getByRole("dialog", { name: "Codex 로그인 · logged-out" });
+		// The item went with its menu, so the keyboard goes back to the menu's button.
+		fireEvent.click(within(signIn).getByRole("button", { name: t("common.close") }));
+		await waitFor(() =>
+			expect(document.activeElement?.getAttribute("aria-haspopup")).toBe("menu"),
 		);
 	});
 
-	it("opens usage-detail account login with success-only auto-close", async () => {
+	it("opens usage-detail account login over the detail", async () => {
 		accountLoginIdentityMock.mockResolvedValue({
 			status: "unauthenticated",
 			email: null,
 			plan: null,
 		});
-		const dockview = {};
-		getDockviewMock.mockReturnValue(dockview);
 		seedAccounts([
 			{ id: "detail-login", provider: "claude", name: "detail-login" },
 		]);
@@ -963,16 +1003,13 @@ describe("UsageBadge", () => {
 			/>,
 		);
 		fireEvent.click(
-			await screen.findByRole("button", { name: "로그인 · detail-login" }),
+			await screen.findByRole("button", { name: "Claude Code 로그인 · detail-login" }),
 		);
-		expect(openCommandTerminalOnMock).toHaveBeenCalledWith(
-			dockview,
-			expect.objectContaining({
-				command:
-					"env CLAUDE_CONFIG_DIR='/accounts/detail-login' claude auth login",
-				closeOnSuccess: true,
-			}),
-		);
+		expect(openStartSignIn).toHaveBeenCalledExactlyOnceWith({
+			kind: "command",
+			command: "env CLAUDE_CONFIG_DIR='/accounts/detail-login' claude auth login",
+		});
+		expect(screen.getByRole("dialog", { name: "Claude Code 로그인 · detail-login" })).toBeTruthy();
 	});
 
 	it("lists the active Claude account's model weekly window in the usage detail", async () => {
@@ -1247,6 +1284,7 @@ describe("UsageBadge", () => {
 		// What renews it is the note's tooltip and in the description, not a line.
 		expect(row.textContent).not.toContain(t("usage.account.notCheckedHint"));
 		expect(row.getAttribute("aria-description")).toContain(note);
+		expect(row.querySelector('[data-slot="account-menu-usage-note"] .whitespace-nowrap')?.textContent).toBe(at(capturedAt));
 		expect(row.getAttribute("aria-description")).toContain(
 			t("usage.account.notCheckedHint"),
 		);

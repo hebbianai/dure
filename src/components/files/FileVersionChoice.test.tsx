@@ -2,6 +2,7 @@
 
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { codeEditorModule } from "@/components/editor/codeEditorModule";
 import { FileVersionChoice } from "@/components/files/FileVersionChoice";
 import { t } from "@/lib/i18n";
 
@@ -11,6 +12,10 @@ beforeAll(() => {
 		Object.assign([], { item: () => null }) as unknown as DOMRectList;
 	Range.prototype.getBoundingClientRect = () => new DOMRect();
 });
+// The editor loads in seconds on a busy machine, longer than a test waits.
+beforeAll(async () => {
+	await codeEditorModule.preload();
+}, 60_000);
 afterEach(cleanup);
 
 it("marks the lines that differ in both versions", async () => {

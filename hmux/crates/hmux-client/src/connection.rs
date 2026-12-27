@@ -4,7 +4,10 @@ mod local_attach;
 use local_attach::connect_manifest;
 
 mod handshake_error;
+mod question_answers;
 use handshake_error::classify_handshake_failure;
+#[cfg(any(unix, windows))]
+pub(crate) use question_answers::wait_for_question_answers;
 
 use crate::ClientError;
 use crate::error::host_refused;
@@ -298,17 +301,6 @@ impl ConnectionOptions {
             .with_writable_surface_capability(
                 hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,
             )
-    }
-
-    /// Requests attention responses on this writable surface. Older Hosts
-    /// omit the optional selection; an answer then refuses before writing
-    /// instead of degrading to unfenced keys.
-    #[cfg(feature = "terminal-state-stream")]
-    #[must_use]
-    pub fn with_terminal_attention_response_input(self) -> Self {
-        self.with_writable_surface_capability(
-            hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
-        )
     }
 
     /// Requests draft resolutions on this writable surface: the person's
@@ -1415,7 +1407,7 @@ pub struct TerminalInputWriterCapability {
     process_observed_agent_prompt: bool,
     agent_prompt_while_working: bool,
     draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
-    attention_response_input: bool,
+    attention_response_input: hmux_runtime_contract::AttentionResponseInput,
     draft_resolution_input: bool,
 }
 
@@ -1628,7 +1620,7 @@ impl TerminalInputWriterCapability {
         self.draft_guarded_input
     }
 
-    pub(crate) fn supports_attention_response_input(&self) -> bool {
+    pub(crate) fn attention_response_input(&self) -> hmux_runtime_contract::AttentionResponseInput {
         self.attention_response_input
     }
 
@@ -1702,7 +1694,8 @@ impl TerminalInputWriterCapability {
                 }
                 true
             }
-            InputCapabilityRequirement::AttentionResponse => self.attention_response_input,
+            InputCapabilityRequirement::AttentionResponse => self.attention_response_input.keys,
+            InputCapabilityRequirement::AttentionAnswers => self.attention_response_input.answers,
             InputCapabilityRequirement::DraftResolution => self.draft_resolution_input,
         };
         if !available {
@@ -1755,6 +1748,7 @@ enum InputCapabilityRequirement {
     LegacyFreshAgentPrompt,
     DraftGuarded(hmux_runtime_contract::DraftGuardExtensions),
     AttentionResponse,
+    AttentionAnswers,
     DraftResolution,
 }
 
@@ -1773,6 +1767,9 @@ impl InputCapabilityRequirement {
             .unwrap_or(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY),
             Self::AttentionResponse => {
                 hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY
+            }
+            Self::AttentionAnswers => {
+                hmux_runtime_contract::TERMINAL_ATTENTION_ANSWERS_INPUT_CAPABILITY
             }
             Self::DraftResolution => {
                 hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY
@@ -1812,8 +1809,12 @@ fn required_input_capability(
                 over_draft: guarded.over_draft,
             })
         }
-        Some(terminal_state_protocol::input_intent::Intent::AttentionResponse(_)) => {
-            InputCapabilityRequirement::AttentionResponse
+        Some(terminal_state_protocol::input_intent::Intent::AttentionResponse(response)) => {
+            if response.answers.is_empty() {
+                InputCapabilityRequirement::AttentionResponse
+            } else {
+                InputCapabilityRequirement::AttentionAnswers
+            }
         }
         Some(terminal_state_protocol::input_intent::Intent::DraftResolution(_)) => {
             InputCapabilityRequirement::DraftResolution
@@ -2706,20 +2707,16 @@ fn complete_attach(
 
     let selected_version = hello_ack.selected_version;
     #[cfg(feature = "terminal-state-stream")]
-    let terminal_input_intents = hello_ack
-        .selected_capabilities
-        .iter()
-        .any(|capability| capability == TERMINAL_INPUT_INTENT_CAPABILITY);
+    let selected = |capability: &str| {
+        let mut selected = hello_ack.selected_capabilities.iter();
+        selected.any(|selected| selected == capability)
+    };
     #[cfg(feature = "terminal-state-stream")]
-    let process_observed_agent_prompt = hello_ack
-        .selected_capabilities
-        .iter()
-        .any(|capability| capability == PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY);
+    let terminal_input_intents = selected(TERMINAL_INPUT_INTENT_CAPABILITY);
     #[cfg(feature = "terminal-state-stream")]
-    let agent_prompt_while_working = hello_ack
-        .selected_capabilities
-        .iter()
-        .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY);
+    let process_observed_agent_prompt = selected(PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY);
+    #[cfg(feature = "terminal-state-stream")]
+    let agent_prompt_while_working = selected(AGENT_PROMPT_WHILE_WORKING_CAPABILITY);
     #[cfg(feature = "terminal-state-stream")]
     let draft_guarded_input = if options.terminal_input == TerminalInputRequest::Full {
         hmux_runtime_contract::DraftGuardedInput::selected(&hello_ack.selected_capabilities)
@@ -2727,10 +2724,11 @@ fn complete_attach(
         hmux_runtime_contract::DraftGuardedInput::Unavailable
     };
     #[cfg(feature = "terminal-state-stream")]
-    let attention_response_input = options.terminal_input == TerminalInputRequest::Full
-        && hmux_runtime_contract::terminal_attention_response_input_permitted(
-            &hello_ack.selected_capabilities,
-        );
+    let attention_response_input = if options.terminal_input == TerminalInputRequest::Full {
+        hmux_runtime_contract::AttentionResponseInput::selected(&hello_ack.selected_capabilities)
+    } else {
+        Default::default()
+    };
     #[cfg(feature = "terminal-state-stream")]
     let draft_resolution_input = options.terminal_input == TerminalInputRequest::Full
         && hmux_runtime_contract::terminal_draft_resolution_input_permitted(

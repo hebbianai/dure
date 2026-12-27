@@ -36,7 +36,8 @@ export function runRecoverySteps(recovery, reference) {
     `Finish: ${dureCommandLine(continuation.finish)}`,
   ];
   const kind = BACKEND_RECOVERY[continuation.kind];
-  const resume = runCommandLine(reference, "resume", "--confirm-restart");
+  const resume = runCommandLine(reference, "resume",
+    ...(continuation.permissionOverride ? ["--permission-override", continuation.permissionOverride] : []), "--confirm-restart");
   if (state === "preview") return [
     guidance ?? "This restarts the Agent's provider on the same conversation.",
     `${kind?.label ?? "Start"}: ${resume}`,

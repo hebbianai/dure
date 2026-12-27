@@ -1,7 +1,9 @@
 use super::*;
+pub(crate) mod push_request;
+pub(crate) mod repository;
 use dure_app::{
-    AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1,
-    structured_prompt_identity,
+    AgentCloudResultV1, AgentIdV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
+    AgentSpawnWorktreePolicyV1, structured_prompt_identity,
 };
 
 pub(crate) async fn environments(
@@ -11,6 +13,36 @@ pub(crate) async fn environments(
     match provider.as_str() {
         "codex" => codex_cloud::catalog::list(directory).await,
         _ => None,
+    }
+}
+
+/// The branch a cloud agent's changes are pushed to, the same for its whole
+/// conversation.
+pub(crate) fn result_branch(binding: &AgentInteractionBindingV1) -> String {
+    let session = crate::provider_timeline_journal::digest(binding.interaction_session_id.as_str());
+    format!("{}/dure-{}", binding.provider_id.as_str(), &session[..20])
+}
+
+/// Brings that branch into the project at `directory` if it is at `commit`,
+/// and says where the changes are.
+pub(crate) async fn bring_result(
+    directory: &std::path::Path,
+    branch: &str,
+    commit: &str,
+) -> AgentCloudResultV1 {
+    let state = crate::workspace_git::bring_branch(directory, branch, commit).await;
+    AgentCloudResultV1 {
+        branch: branch.to_owned(),
+        commit: commit.to_owned(),
+        state,
+    }
+}
+
+/// Whether `provider` can stop a turn it runs in the cloud.
+pub(crate) fn stops(provider: &ProviderIdV1) -> bool {
+    match provider.as_str() {
+        "claude" => crate::claude_structured_runtime::cloud::STOPS,
+        _ => true,
     }
 }
 
@@ -87,6 +119,22 @@ pub(super) async fn preflight(provider: &ManagedProviderExecutable) -> Result<()
         }),
         _ => Err(unsupported()),
     }
+}
+
+/// What a Codex Cloud client was given, without what Dure adds to the first
+/// message about pushing its changes.
+#[cfg(test)]
+pub(crate) fn without_push_request(input: &str) -> String {
+    let (message, rest) = ["\n\nWhenever you change files", "\n\nOnly publish what"]
+        .iter()
+        .find_map(|request| input.split_once(request))
+        .expect("the first message says what to publish");
+    let (_, later) = rest.split_once("at `COMMIT`").expect("its last line");
+    let later = later
+        .split_once("Changes not pushed.")
+        .map_or(later, |(_, later)| later);
+    assert!(!later.contains("at `COMMIT`"), "said twice");
+    format!("{message}{later}")
 }
 
 #[cfg(test)]
@@ -221,10 +269,11 @@ pub(crate) async fn resume(
     // The provider may still be working. Close the disconnected local
     // turn before replacement, so Chat never retries it as unread input.
     if binding.provider_id.as_str() == "codex"
-        && let Some(page) = crate::agent_conversation_outcome::read_tail(&state.store, binding, 1)
+        && let Some((turn, input)) = state
+            .store
+            .interrupted_turn(binding)
             .await
             .map_err(|_| unavailable())?
-        && let Some(turn) = page.active_turn
     {
         let journal = crate::provider_timeline_journal::ProviderTimelineJournal::new(
             service.clone(),
@@ -232,11 +281,14 @@ pub(crate) async fn resume(
         )
         .await
         .map_err(|_| unavailable())?;
-        codex_cloud::lost_client(
+        codex_cloud::close_interrupted(
             &journal,
+            binding,
             &turn,
+            input,
             "Dure stopped while the turn was running.",
-            true,
+            // Somebody stopped that turn: nobody waits for its answer.
+            false,
         )
         .await
         .map_err(|_| unavailable())?;
@@ -313,30 +365,35 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
         .await
         .map_err(|_| unavailable())?;
         let started = journal.sequence().await != 0;
+        let place = match provider.kind {
+            ManagedProviderKind::Codex => Some(self.runtime_place(&binding, false, None).await),
+            _ => None,
+        };
         if started && provider.kind == ManagedProviderKind::Codex {
             // The slot and registry check above exclude a live client here.
             // A replacement backend cannot inherit the old exec process. Say
             // so before a missing folder can refuse the launch below, or the
             // turn would read as working until someone resumes the agent.
-            let page = crate::agent_conversation_outcome::read_tail(&self.store, &binding, 1)
+            if let Some((turn, input)) = self
+                .store
+                .interrupted_turn(&binding)
                 .await
                 .map_err(|_| unavailable())?
-                .ok_or_else(conflict)?;
-            if let Some(turn) = page.active_turn {
-                codex_cloud::lost_client(
+            {
+                codex_cloud::close_interrupted(
                     &journal,
+                    &binding,
                     &turn,
+                    input,
                     "Dure restarted while the turn was running.",
-                    page.binding.provider_conversation_ref.is_some(),
+                    // Without a client that can run nobody can ask.
+                    executable(provider).is_ok() && place.as_ref().is_some_and(Result::is_ok),
                 )
                 .await
                 .map_err(|_| unavailable())?;
             }
         }
-        let codex_cwd = match provider.kind {
-            ManagedProviderKind::Codex => Some(self.runtime_place(&binding, false, None).await?.1),
-            _ => None,
-        };
+        let codex_cwd = place.transpose()?.map(|place| place.1);
         let (_, first_message) =
             structured_prompt_identity(&plan.operation_id).ok_or_else(invalid)?;
         if !started {

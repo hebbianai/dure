@@ -4,10 +4,12 @@ import { compareRecentActivity } from "@/lib/agents/agentIdle";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { agentManagerCandidateDetails } from "@/lib/agents/relations/agentManagerOptions";
+import { pathBasename } from "@/lib/files/paths";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
 import { recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
 import type { TeamParty, TeamRecentConversation } from "@/lib/team/teamModel";
 import type { WorkOpening } from "@/lib/work/workConversationStore";
+import type { Provider } from "@/types";
 
 /** What the list needs of one of the app's agents. */
 export interface ListAgent {
@@ -32,6 +34,8 @@ export interface ListAgent {
 	/** When it was last active, the time its rows show; absent when nobody
 	 * saw it. */
 	activityAt?: number;
+	/** Since when its backend has it at rest (#3928); absent while it runs. */
+	restingSince?: number;
 	/** When it was made; absent on agents recorded before that was kept. */
 	startedAt?: number;
 }
@@ -56,7 +60,8 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends 
 	 * open, or a question or approval in the agent's own dialog. */
 	waits: boolean;
 	/** Its agent has not started: the person's message waits for another try
-	 * (#3532), or the start for their answer about its folder (#3460). */
+	 * (#3532), or the start for their answer about its folder (#3460). Never
+	 * one whose folder they declined (`folderDeclined`). */
 	startWaits?: boolean;
 	/** A child that needs a sign-in or folder answer before it can run. */
 	child?: { agentId: string; name: string; profile: string; lead?: string };
@@ -85,6 +90,15 @@ export function workRowName(row: WorkConversationRow | undefined, title: string 
 	return workAgentName(row?.direct ? recentAgent(row.direct) : row?.child, title);
 }
 
+/** What a row's agent runs on: the app's own record says it, else its
+ * backend, where the app lists no such agent (#3622). */
+export function workRowProvider(row: {
+	readonly agent?: { readonly app: { readonly provider: Provider } };
+	readonly direct?: ListDirect;
+}): Provider | undefined {
+	return row.agent?.app.provider ?? (row.direct && recentAgent(row.direct)?.provider);
+}
+
 /** An agent among all backends': two may have the same id. */
 export function agentKey(profile: string, agentId: string): string {
 	return `${profile}\n${agentId}`;
@@ -106,6 +120,12 @@ export function directOfAgent<D extends ListDirect>(
 	return directs.find((direct) => direct.source.profile === profile && partyAgentId(direct) === agentId);
 }
 
+/** The person didn't trust the folder of the conversation's agent, which ended
+ * its start: they decided it themselves, so nothing waits for them (#4391). */
+export function folderDeclined(direct: ListDirect | undefined): boolean {
+	return direct?.failedStart?.stage === "folder_not_trusted";
+}
+
 /** Every agent whose session didn't end: the person can talk to it. Nothing
  * else decides, not who started it, its folder or whether it spoke yet. A
  * pinned agent stays even after its session ends, as does one with words
@@ -118,6 +138,9 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	startedKey?: string,
 	/** The rows whose agent never started and whose message waits, by key. */
 	failedStarts?: ReadonlyMap<string, { child?: WorkConversationRow["child"]; sinceMs: number }>,
+	/** The starts the desktop read itself, by row key. The phone's
+	 * conversations name theirs (`failedStart`); this names a declined one. */
+	starts?: ReadonlyMap<string, { readonly folderDeclined?: true; readonly startFailedAtMs?: number }>,
 ): WorkConversationList<A, D> {
 	const byAgent = new Map<string, D>();
 	const unmatched: D[] = [];
@@ -141,7 +164,11 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	for (const direct of unmatched) {
 		const agentId = partyAgentId(direct);
 		const key = agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId);
-		rows.push(row<A, D>(key, undefined, direct, failedStarts?.has(key)));
+		const { folderDeclined: declined, startFailedAtMs } = starts?.get(key) ?? {};
+		const named: D = declined && startFailedAtMs !== undefined
+			? { ...direct, failedStart: { stage: "folder_not_trusted", startFailedAtMs } }
+			: direct;
+		rows.push(row<A, D>(key, undefined, named, failedStarts?.has(key) && !folderDeclined(named)));
 		known.add(key);
 	}
 	for (const [key, { child, sinceMs }] of failedStarts ?? []) {
@@ -158,10 +185,14 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 export interface RowAgentWords {
 	name?: string;
 	project?: string;
+	/** What was said in its conversation is searched by itself (#3270), so
+	 * its newest words find no row. */
+	messagesSearched?: boolean;
 }
 
 /** The rows that hold `query`, in their order: in the agent's name or
- * project, the name its conversation gives it, or the newest words said.
+ * project, the name its conversation gives it, or the newest words said
+ * where messages are not searched by themselves.
  * It matches as Spaces search does (`spacesSearch.ts`). Nothing to search
  * for finds every row. */
 export function findWorkConversations<A extends ListAgent, D extends ListDirect>(
@@ -172,9 +203,9 @@ export function findWorkConversations<A extends ListAgent, D extends ListDirect>
 	const normalized = normalizeSpacesQuery(query);
 	if (!normalized) return every;
 	return every.filter((each) => {
-		const { name, project } = wordsOf(each);
+		const { name, project, messagesSearched } = wordsOf(each);
 		const party = each.direct?.with.find((one) => one.kind === "agent");
-		return matchesSpacesQuery(normalized, [name, project, party?.name, each.direct?.newest.text]);
+		return matchesSpacesQuery(normalized, [name, project, party?.name, messagesSearched ? undefined : each.direct?.newest.text]);
 	});
 }
 
@@ -320,9 +351,39 @@ export function workRowDetails(
 	return details;
 }
 
+/** An agent as a found message names it: `reads` is all it says before its
+ * detail. An agent this app doesn't list has neither place nor start. */
+export interface AlikeAgent {
+	key: string;
+	reads: string;
+	branch?: string;
+	worktreePath?: string;
+	startedAt?: number;
+}
+
+/** What tells agents that read alike apart, by row key: their branch or
+ * folder where every one has its own, else when each started, or its branch
+ * or folder where that is not known. */
+export function alikeAgentDetails(
+	agents: readonly AlikeAgent[],
+): ReadonlyMap<string, { where: string } | { startedAt: number }> {
+	const details = new Map<string, { where: string } | { startedAt: number }>();
+	for (const group of groupsOf(agents, (agent) => agent.reads)) {
+		const branch = (agent: AlikeAgent) => agent.branch ?? "";
+		const folder = (agent: AlikeAgent) => pathBasename(agent.worktreePath ?? "", "");
+		const apart = [branch, folder].find((of) => new Set(group.map(of)).size === group.length);
+		for (const agent of group) {
+			const where = apart ? apart(agent) : branch(agent) || folder(agent);
+			if (!apart && agent.startedAt !== undefined) details.set(agent.key, { startedAt: agent.startedAt });
+			else if (where) details.set(agent.key, { where });
+		}
+	}
+	return details;
+}
+
 /** The groups of two or more rows that `by` names alike, in list order. */
-function groupsOf(rows: readonly NamedWorkRow[], by: (row: NamedWorkRow) => string): NamedWorkRow[][] {
-	const groups = new Map<string, NamedWorkRow[]>();
+function groupsOf<R>(rows: readonly R[], by: (row: R) => string): R[][] {
+	const groups = new Map<string, R[]>();
 	for (const row of rows) {
 		const key = by(row);
 		const group = groups.get(key);

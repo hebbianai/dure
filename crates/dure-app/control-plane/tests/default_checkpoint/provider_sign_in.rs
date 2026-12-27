@@ -11,11 +11,13 @@ pub(super) fn write_codex_sign_in(root: &Path) {
         format!(
             r#"#!/bin/sh
 [ "$1 $2" = "login --device-auth" ] || exit 97
-folder=$(basename "$CODEX_HOME")
+rm -f "${{CODEX_HOME:?}}/auth.json"
+folder=$(basename "$(dirname "$CODEX_HOME")")
 printf '%s\n' "$CODEX_HOME" > '{record}/codex-home'
 echo $$ > "{record}/codex-pid-$folder"
 printf 'Help: https://docs.example.com/codex\n1. Open this link in your browser and sign in to your account\n   \033[94mhttps://auth.openai.com/codex/device\033[0m\n\n2. Enter this one-time code \033[90m(expires in 15 minutes)\033[0m\n   \033[94mZML1-2ZVMR\033[0m\n'
 while [ ! -e "{record}/entered-$folder" ]; do sleep 0.05; done
+printf fixture > "$CODEX_HOME/auth.json"
 echo 'Successfully logged in'
 "#
         ),
@@ -134,20 +136,24 @@ fn accounts_add_signs_a_provider_in_on_the_backend_host_and_registers_its_folder
     assert_eq!(waiting["code"], "ZML1-2ZVMR");
     assert_eq!(waiting["asksForCode"], false);
     assert!(waiting["expiresAt"].as_str().unwrap().ends_with('Z'));
-    // The backend made the folder closed to others, and the provider signs in
-    // there.
+    // The account and the temporary sign-in inside it are both private.
     let folder = root.join("accounts/codex-work");
     assert_eq!(
         fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
         0o700
     );
+    let stage =
+        fs::canonicalize(fs::read_to_string(root.join("codex-home")).unwrap().trim()).unwrap();
+    assert_eq!(stage.parent().unwrap(), fs::canonicalize(&folder).unwrap());
     assert_eq!(
-        fs::canonicalize(fs::read_to_string(root.join("codex-home")).unwrap().trim()).unwrap(),
-        fs::canonicalize(&folder).unwrap()
+        fs::metadata(&stage).unwrap().permissions().mode() & 0o777,
+        0o700
     );
     fs::write(root.join("entered-codex-work"), b"").unwrap();
     let (succeeded, signed_in) = codex.finish();
     assert!(succeeded, "{signed_in}");
+    assert!(!stage.exists());
+    assert!(fs::read(folder.join("auth.json")).unwrap() == b"fixture");
     assert_eq!(signed_in["stage"], "signed_in");
     assert_eq!(signed_in["accountId"], "codex-work");
     assert_eq!(signed_in["newlyRegistered"], true);

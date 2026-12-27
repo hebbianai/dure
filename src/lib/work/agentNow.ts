@@ -2,7 +2,8 @@
 // last message in the new Work screen (#2967). Read from the app's one
 // display state and the runtime it already holds; nothing of its own.
 import { type AgentDisplayState, hostTurnRuns } from "@/lib/agents/agentStateModel";
-import { formatWorkedDuration } from "@/lib/agents/chat/chatFormat";
+import { type AgentRecoveryNote, agentRecoveryNote } from "@/lib/agents/agentRowModel";
+import { currentLang } from "@/lib/i18n";
 import { waitsForPerson } from "@/lib/agents/needsPerson";
 import {
 	readableProgramMessage,
@@ -11,16 +12,48 @@ import {
 } from "@/lib/agents/programStatus";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
-import { compactDuration } from "@/lib/ui/moment";
+import { structuredAgentActivity, type StructuredAgentRuntimeTiers } from "@/lib/agents/structuredAgentRuntime";
+import { workedForIn } from "@/lib/ui/compactDuration";
+import type { Agent } from "@/types";
+
+/** The error that an agent's Host, or a Chat's backend, reports of it. */
+export interface AgentReportedError {
+	/** When it began, where they say so. A Chat's backend doesn't yet. */
+	sinceMs?: number;
+	/** No turn failed: a Chat's message waits, and only a person can start its
+	 * runtime again (`DureAgentActivityV1.wait`). */
+	promptWaits?: true;
+}
+
+/** Why an agent stopped, as far as it is known. Without `promptWaits` its
+ * last turn failed. */
+export interface AgentStop extends AgentReportedError {
+	/** Its account's limit stopped it and nothing continues it: when that
+	 * limit resets. */
+	limitResetsAtMs?: number;
+}
 
 export type AgentNow =
 	/** It works, as its mark names it: what its program reports it is doing
 	 * and since when it works, where the app knows them. `unconfirmed` while
-	 * its Host has had no sign of activity for long: it may be stuck. */
-	| { kind: "responding"; display: "working" | "connecting"; reported?: string; sinceMs?: number; unconfirmed?: true }
+	 * its Host has had no sign of activity for long: it may be stuck.
+	 * `switchingAccount`: it connects because its backend moves it to another
+	 * account. */
+	| {
+			kind: "responding";
+			display: "working" | "connecting";
+			reported?: string;
+			sinceMs?: number;
+			unconfirmed?: true;
+			switchingAccount?: true;
+	  }
 	/** It waits for its person: the wait as its mark names it, and the
-	 * program's own words for it when they say something. */
-	| { kind: "waits"; display: AgentDisplayState; reported?: string }
+	 * program's own words for it when they say something. `stop` only beside
+	 * `error`. */
+	| { kind: "waits"; display: AgentDisplayState; reported?: string; stop?: AgentStop }
+	/** Its turn stopped at its account's limit, and its backend continues it
+	 * by itself then: no one needs to act. */
+	| { kind: "continues"; atMs: number }
 	/** Its session ended, or this window can't reach it: each as its mark
 	 * names it, so one that can't be reached is never called ended. One that
 	 * its backend lists as resting ended, and says since when it rests. */
@@ -41,6 +74,31 @@ export interface AgentNowFacts {
 	activityAtMs?: number;
 	/** Since when its backend says that it rests (#3928). */
 	restingSinceMs?: number;
+	/** The error reported of it now (`reportedError`). */
+	error?: AgentReportedError;
+	/** What its backend's recovery last reported for it. */
+	recovery?: Pick<AgentRecoveryNote, "continuesAtMs" | "limitResetsAtMs" | "switchingAccount">;
+}
+
+/** The error reported of `agent` now. A Chat's session id may still name the
+ * terminal it was before, so only its backend speaks for it. */
+export function reportedError(
+	agent: Pick<Agent, "id" | "interactionProfile" | "sessionId">,
+	state: {
+		readonly sessionAgentRuntimeState: Readonly<Record<string, HmuxAgentRuntimeState | undefined>>;
+		readonly structuredAgentRuntimeTiers: StructuredAgentRuntimeTiers;
+	},
+): AgentReportedError | undefined {
+	const chat = structuredAgentActivity(agent, state.structuredAgentRuntimeTiers);
+	const source =
+		agent.interactionProfile?.kind === "structured_protocol"
+			? chat
+			: state.sessionAgentRuntimeState[agent.sessionId];
+	if (source?.attention !== "error") return undefined;
+	return {
+		...(source.attentionSinceUnixMs !== undefined ? { sinceMs: source.attentionSinceUnixMs } : {}),
+		...(chat?.wait ? { promptWaits: true } : {}),
+	};
 }
 
 /** Since when a working agent works: the person's message it has yet to
@@ -77,9 +135,7 @@ export function unansweredSinceMs(
  * time without its seconds ("9 min", "1 hr 5 min" in English), and nothing in
  * its first minute. A row is read at a glance and its clock ticks twice a minute. */
 export function workedFor(sinceMs: number | undefined, nowMs: number): string {
-	const ms = sinceMs === undefined ? 0 : nowMs - sinceMs;
-	if (ms < 60_000) return "";
-	return ms < 3_600_000 ? compactDuration([[Math.floor(ms / 60_000), "minute"]]) : formatWorkedDuration(ms);
+	return workedForIn(currentLang(), sinceMs, nowMs);
 }
 
 /** At rest there is no line. */
@@ -87,7 +143,8 @@ export function agentNow(
 	display: AgentDisplayState,
 	facts: AgentNowFacts = {},
 ): AgentNow | undefined {
-	const { runtime, observed } = facts;
+	const { runtime, observed, error } = facts;
+	const recovery = agentRecoveryNote(facts.recovery ?? {}, display, false);
 	if (display === "working" || display === "connecting") {
 		const reported = workingProgramMessage(runtime, observed);
 		const sinceMs = workingSinceMs(facts);
@@ -104,15 +161,27 @@ export function agentNow(
 			...(reported ? { reported } : {}),
 			...(sinceMs !== undefined ? { sinceMs } : {}),
 			...(unconfirmed ? { unconfirmed: true } : {}),
+			...(display === "connecting" && recovery.switchingAccount ? { switchingAccount: true } : {}),
 		};
 	}
 	if (waitsForPerson(display)) {
 		const message = waitingProgramStatusNotice(runtime, observed)?.message;
+		const stop: AgentStop = {
+			...error,
+			...(recovery.limitResetsAtMs !== undefined ? { limitResetsAtMs: recovery.limitResetsAtMs } : {}),
+		};
 		return {
 			kind: "waits",
 			display,
 			...(message && readableProgramMessage(message) ? { reported: message } : {}),
+			...(display === "error" && Object.keys(stop).length > 0 ? { stop } : {}),
 		};
+	}
+	// An error that its backend continues by itself reads as waiting
+	// (`recoveryAdjustedDisplayState`). A wait listed for one that finished
+	// since is over.
+	if (display === "waiting" && error && recovery.continuesAtMs !== undefined) {
+		return { kind: "continues", atMs: recovery.continuesAtMs };
 	}
 	if (display === "exited" || display === "unknown") {
 		const { restingSinceMs } = facts;

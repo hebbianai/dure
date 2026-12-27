@@ -1,6 +1,6 @@
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { withAgentPinCarried } from "@/lib/agents/agentPin";
-import { projectAgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
+import { projectAgentRuntimeLaunchPresentation, sameLaunchSelection } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { AgentRuntimeActionProjectionV1 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import type { useStore } from "@/store";
@@ -52,6 +52,7 @@ export function agentRuntimeTransitionStatePatch(
 		routeAuthority: transition.routeAuthority,
 		selectionRevision: transition.selectionRevision,
 		launchSelection: transition.launchSelection,
+		pendingNativeRehost: "state" in transition ? transition.pendingNativeRehost : undefined,
 	};
 	const launchPresentation = projectAgentRuntimeLaunchPresentation(
 		state.agentRuntimeLaunchPresentation[current.id],
@@ -67,24 +68,31 @@ export function agentRuntimeTransitionStatePatch(
 	// The same selection can gain provider observations (e.g. the first
 	// conversation ID), but cannot repeat launch cleanup over later UI intent.
 	const sameSelection =
-		launchPresentation !== incoming &&
+		sameLaunchSelection(state.agentRuntimeLaunchPresentation[current.id], incoming) &&
 		launchPresentation.ownerKey === agentRuntimePresentationOwnerKey(current);
-	// On reload the presentation cache is empty. The persisted request still
-	// identifies its source selection; hydration must not cancel that request.
+	// On reload the presentation cache is empty. A change this app saved for
+	// the agent's backend before the backend kept such changes itself still
+	// names its source selection: hydration must not drop it before it is
+	// handed over (agentRuntimeAtRestHandOver). Goes with that file in 0.3.72.
 	const pending = current.pendingCredentialSwitch;
 	const samePendingSource =
 		pending?.sourceSelectionRevision === incoming.selectionRevision &&
 		incoming.ownerKey === agentRuntimePresentationOwnerKey(current);
+	// A read of the backend's projection names the change it keeps for the
+	// agent's rest, or says there is none. A receipt alone says nothing of
+	// it: the backend carries that change over its own changes (#3902).
+	const atRest = "state" in transition ? transition.atRest : current.atRest;
+	const read = projected.atRest === atRest ? projected : { ...projected, atRest };
 	const selected = sameSelection
 		? {
-				...projected,
+				...read,
 				pendingCmd: current.pendingCmd,
 				pendingCredentialSwitch: current.pendingCredentialSwitch,
 				skipPermissions: current.skipPermissions,
 			}
 		: samePendingSource
-			? { ...projected, pendingCredentialSwitch: pending }
-			: projected;
+			? { ...read, pendingCredentialSwitch: pending }
+			: read;
 	const agents = state.agents.map((agent) =>
 		agent === current ? selected : agent,
 	);

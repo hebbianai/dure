@@ -3,14 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 const native = vi.hoisted(() => ({ hubAgentChatAction: vi.fn() }));
 vi.mock("./ipc", () => ({ ipc: native }));
 
+import { AGENT_CHAT_PAGE } from "./agentChat";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import { allowRefusals } from "./allowRefusals";
 import { createApprovalGate } from "./approvalGate";
 import { createHomeChatRequests, type HomeChatRequestsPort } from "./homeChatRequests";
-import { homeRows, needsYou } from "./homeProjection";
+import { homeRows, openRequests } from "./homeProjection";
 import type { AgentChatActionAnswer, AgentChatTimelineAnswer, HubProbeSession } from "./ipc";
-import { needsYouKey } from "./workWaits";
+import { needsYouKey, waitShown } from "./workWaits";
 
 const now = 1_700_000_000_000;
 
@@ -51,13 +52,17 @@ function session(id: string, displayState: string, patch: Partial<HubProbeSessio
 	};
 }
 
-function cardsFor(sessions: HubProbeSession[], chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>) {
+function cardsFor(
+	sessions: HubProbeSession[],
+	chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>,
+	chatFailures?: ReturnType<ReturnType<typeof createHomeChatRequests>["failures"]>,
+) {
 	const rows = homeRows({
 		census: [],
 		hubs: [{ hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions }],
 		layout: { desktop_order: [], placements: {} },
 	}).rows;
-	return needsYou(rows, chatPending);
+	return openRequests(rows, chatPending, chatFailures);
 }
 
 const timeline = (pending: AgentChatPending[]): AgentChatTimelineAnswer => ({
@@ -103,7 +108,7 @@ const flush = async () => {
 };
 
 describe("createHomeChatRequests", () => {
-	it("reads timelines with limit 1 only for waiting chat-owned agents and forgets them once they move on", async () => {
+	it("reads timelines only for chat-owned agents that wait or are in error and forgets them once they move on", async () => {
 		const read = vi.fn(async () => timeline([permission]));
 		const changed = vi.fn();
 		const requests = requestsWith({
@@ -125,24 +130,29 @@ describe("createHomeChatRequests", () => {
 		requests.observe(cardsFor(sessions));
 		await flush();
 
-		expect(read.mock.calls).toEqual([
+		expect(read).toHaveBeenCalledTimes(3);
+		const asked = (read.mock.calls as unknown as Parameters<HomeChatRequestsPort["read"]>[]);
+		expect([...asked].sort(([, a], [, b]) => a.agentId.localeCompare(b.agentId))).toEqual([
 			["qa-hub", { boxId: "this-laptop", agentId: "chat-approval" }, undefined, 1],
+			["qa-hub", { boxId: "this-laptop", agentId: "chat-error" }, undefined, AGENT_CHAT_PAGE],
 			["qa-hub", { boxId: "this-laptop", agentId: "chat-question" }, undefined, 1],
 		]);
-		expect(changed).toHaveBeenCalledTimes(2);
+		expect(changed).toHaveBeenCalledTimes(3);
 		expect(Object.keys(requests.pending())).toHaveLength(2);
+		// This one's timeline holds no failed turn.
+		expect(Object.values(requests.failures())).toEqual([null]);
 
 		// Unchanged catalog snapshot does not re-read.
 		requests.observe(cardsFor(sessions));
 		await flush();
-		expect(read).toHaveBeenCalledTimes(2);
+		expect(read).toHaveBeenCalledTimes(3);
 
 		// Activity moving triggers a fresh read.
 		requests.observe(
 			cardsFor([session("chat-approval", "blocked", { presentation: { activityAt: now + 1000 } })]),
 		);
 		await flush();
-		expect(read).toHaveBeenCalledTimes(3);
+		expect(read).toHaveBeenCalledTimes(4);
 		expect(Object.keys(requests.pending())).toHaveLength(1);
 
 		// Leaving Needs you forgets the entry so a future wait reads fresh.
@@ -363,5 +373,159 @@ describe("createHomeChatRequests", () => {
 		expect(await requests.answer(card, "req-refused", { kind: "permission", allow: false })).toBe(true);
 		expect(act).toHaveBeenCalledTimes(2);
 		requests.dispose();
+	});
+});
+
+/** The timeline of a conversation whose last turn lost its provider. */
+const failedTimeline = (sequence = 3): AgentChatTimelineAnswer => {
+	const answer = timeline([]);
+	const prompt = { sequence: sequence - 2, client_message_id: `prompt-${sequence}` };
+	return {
+		...answer,
+		timeline: {
+			...(answer.timeline as AgentChatTimeline),
+			items: [
+				{ kind: "message", role: "user", text: "Fix the build", ...prompt },
+				{ kind: "turn_failure_cause", error: "server_error", ...prompt, sequence: sequence - 1 },
+				{ kind: "status", state: "turn_failed", reason: "provider_error", ...prompt, sequence },
+			],
+			latest_failure: { sequence, user_input: "Fix the build" },
+		},
+	};
+};
+
+describe("what an agent in error stopped on (#4290)", () => {
+	const failedSessions = [session("chat-1", "error")];
+	function requestsOver(
+		read: HomeChatRequestsPort["read"],
+		act = vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" })),
+		actionId = () => "act-1",
+	) {
+		const port = { changed: vi.fn(), readAgain: vi.fn() };
+		const approvalGate = () => createApprovalGate({ enabled: () => false, confirm: async () => "passed", refused: () => {} });
+		const requests = requestsWith({ read, act, approvalGate, ...port, actionId });
+		const card = () => cardsFor(failedSessions, requests.pending(), requests.failures())[0];
+		return { requests, act, card, ...port };
+	}
+
+	it("is read once from the page its own chat reads, and is on its card", async () => {
+		const read = vi.fn(async () => failedTimeline());
+		const { requests, card, changed } = requestsOver(read);
+		requests.observe(cardsFor(failedSessions));
+		expect(card().failure).toBeUndefined();
+		await flush();
+		requests.observe([card()]);
+		await flush();
+		expect(read).toHaveBeenCalledTimes(1);
+		expect(read).toHaveBeenCalledWith("qa-hub", { boxId: "this-laptop", agentId: "chat-1" }, undefined, AGENT_CHAT_PAGE);
+		expect(changed).toHaveBeenCalledTimes(1);
+		expect(card().failure).toMatchObject({ sequence: 3, copy: "agents.chat.turnFailure.connectionLost" });
+		// It works again: nothing of the failure is left.
+		requests.observe(cardsFor([session("chat-1", "working")]));
+		expect(requests.failures()).toEqual({});
+	});
+
+	it("is null where the computer can't say, and is asked for again", async () => {
+		const read = vi.fn<HomeChatRequestsPort["read"]>().mockRejectedValueOnce(new Error("closed"));
+		read.mockResolvedValue(failedTimeline());
+		const { requests, card } = requestsOver(read);
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		expect(card().failure).toBeNull();
+		requests.observe([card()]);
+		await flush();
+		expect(card().failure).toMatchObject({ sequence: 3 });
+	});
+
+	it("sends the failed message once more, once", async () => {
+		const { requests, act, card, readAgain } = requestsOver(async () => failedTimeline());
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		const failed = card();
+		expect(await Promise.all([requests.retry(failed), requests.retry(failed)])).toEqual([true, false]);
+		expect(act).toHaveBeenCalledTimes(1);
+		expect(act).toHaveBeenCalledWith("qa-hub", { boxId: "this-laptop", agentId: "chat-1" }, {
+			kind: "send",
+			actionId: "act-1",
+			text: "Fix the build",
+		});
+		expect(readAgain).toHaveBeenCalledTimes(1);
+		expect(waitShown(failed, {}, requests.answers())).toBe(false);
+	});
+
+	it("sends nothing over a turn that runs since, and shows its next failure", async () => {
+		const answer = failedTimeline();
+		const read = vi.fn<HomeChatRequestsPort["read"]>().mockResolvedValueOnce(answer);
+		const working = { ...answer, timeline: { ...(answer.timeline as AgentChatTimeline), turn: { turn_id: "turn-2" } } };
+		read.mockResolvedValue(working);
+		const { requests, act, card, readAgain } = requestsOver(read);
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		const failed = card();
+		expect(await requests.retry(failed)).toBe(false);
+		expect(act).not.toHaveBeenCalled();
+		expect(readAgain).toHaveBeenCalledTimes(1);
+		expect(waitShown(failed, {}, requests.answers())).toBe(false);
+		// The listing still says error: nothing is claimed of a turn that runs.
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		expect(card().failure).toBeUndefined();
+		read.mockResolvedValue(failedTimeline(9));
+		requests.observe(cardsFor([session("chat-1", "error", { presentation: { activityAt: now + 1000 } })]));
+		await flush();
+		expect(card().failure).toMatchObject({ sequence: 9 });
+		expect(waitShown(card(), {}, requests.answers())).toBe(true);
+	});
+
+	it("sends nothing while the computer can't say whether a turn runs since", async () => {
+		const read = vi.fn<HomeChatRequestsPort["read"]>().mockResolvedValueOnce(failedTimeline());
+		read.mockResolvedValueOnce({ outcome: "refused", code: "unavailable" });
+		read.mockResolvedValue(failedTimeline());
+		const { requests, act, card } = requestsOver(read);
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		expect(await requests.retry(card())).toBe(false);
+		expect(act).not.toHaveBeenCalled();
+		expect(waitShown(card(), {}, requests.answers())).toBe(true);
+		expect(requests.answers()[needsYouKey(card())]?.problem?.key).toBe("agentChat.notReached");
+		expect(await requests.retry(card())).toBe(true);
+		expect(act).toHaveBeenCalledTimes(1);
+	});
+
+	it("names no old failure where the message sent again waits", async () => {
+		const answer = failedTimeline();
+		const read = vi.fn<HomeChatRequestsPort["read"]>(async () => answer);
+		const { requests, card } = requestsOver(read);
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		expect(await requests.retry(card())).toBe(true);
+		read.mockResolvedValue({ ...answer, timeline: { ...(answer.timeline as AgentChatTimeline), queued: [{ preview: "Fix the build" }] } });
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		expect(card().failure).toBeNull();
+		expect(waitShown(card(), {}, requests.answers())).toBe(true);
+	});
+
+	it("keeps the card with why a message didn't go, and tries again as the same action", async () => {
+		const act = vi.fn<() => Promise<AgentChatActionAnswer>>().mockRejectedValueOnce(new Error("closed"));
+		act.mockResolvedValueOnce({ state: "unknown" });
+		let made = 0;
+		const nextId = () => {
+			made += 1;
+			return `act-${made}`;
+		};
+		const { requests, card } = requestsOver(async () => failedTimeline(), act, nextId);
+		requests.observe(cardsFor(failedSessions));
+		await flush();
+		expect(await requests.retry(card())).toBe(false);
+		expect(waitShown(card(), {}, requests.answers())).toBe(true);
+		expect(requests.answers()[needsYouKey(card())]?.problem?.key).toBe("agentChat.notReached");
+		await requests.retry(card());
+		const ids = act.mock.calls.map((call) => (call as unknown[])[2]);
+		expect(ids).toEqual([expect.objectContaining({ actionId: "act-1" }), expect.objectContaining({ actionId: "act-1" })]);
+		// Its computer can't say whether it went: not from here once more.
+		expect(requests.answers()[needsYouKey(card())]?.problem?.key).toBe("agentChat.uncertain");
+		expect(await requests.retry(card())).toBe(false);
+		expect(act).toHaveBeenCalledTimes(2);
 	});
 });

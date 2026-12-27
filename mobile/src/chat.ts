@@ -131,6 +131,14 @@ export function opensChatOnly(
   return session.agent_chat === true || (session.last_conversation === true && !session.ready);
 }
 
+/** The backend offers Resume on one generation of a terminal agent. */
+export function resumableAgentId(session: RemoteSession & Partial<HubProbeSession>): string | undefined {
+  if (!session.resume_session || !session.last_conversation || session.ready || session.agent_chat ||
+      session.presentation?.restingSinceMs !== undefined || session.failure?.code !== "provider_exited" ||
+      session.failure.terminal_epoch !== session.terminal_epoch) return undefined;
+  return session.presentation?.agentId?.trim() || undefined;
+}
+
 /** A resting terminal has no prompt. Only its computer's agent ID can open
  * the person's conversation, whether or not it also serves a transcript. */
 export function restingAgentId(session: RemoteSession & Partial<HubProbeSession>, personal?: boolean): string | undefined {
@@ -198,12 +206,13 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
  * (`error`); unsent text in its terminal holding the messages sent to it,
  * which the person sends or clears there (`held_prompts`); a dialog open in
  * its terminal, which the person may have opened themselves (`dialog`);
- * Claude's one-time question whether to turn on Code Mode (`code_mode`); or
+ * Claude's one-time question whether to turn on Code Mode (`code_mode`); an
+ * agent something in its terminal keeps from starting (`start_held`); or
  * something else it asks there, which holds the message on the phone
  * (`asking`).
  */
 export type AttentionNotice =
-  | { readonly kind: "asking" | "dialog" | "code_mode" | "error" }
+  | { readonly kind: "asking" | "dialog" | "code_mode" | "start_held" | "error" }
   | { readonly kind: "held_prompts"; readonly count: number };
 
 export function attentionNotice(runtime: AgentRuntimeState | undefined): AttentionNotice | undefined {
@@ -218,6 +227,8 @@ export function attentionNotice(runtime: AgentRuntimeState | undefined): Attenti
       return { kind: "dialog" };
     case "first_run_prompt":
       return { kind: "code_mode" };
+    case "start_held":
+      return { kind: "start_held" };
     default:
       return { kind: "asking" };
   }

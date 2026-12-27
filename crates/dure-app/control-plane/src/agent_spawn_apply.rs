@@ -9,16 +9,17 @@ use dure_app::{
     AgentDispatchStopStateV1, AgentDispatchStopStore, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionBindingV1, AgentInteractionProfileV1, AgentLastStartV1,
     AgentProviderConversationPlanV1, AgentProviderPromptTargetV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeSelectionV1, AgentRuntimeTransitionStore, AgentSpawnEffortSelectionV1,
-    AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1,
-    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnLaunchPlanV1,
-    AgentSpawnModelSelectionV1, AgentSpawnPermissionModeV1, AgentSpawnPlanTokenV1,
-    AgentSpawnRecoveryDirectiveV1, AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1,
-    AgentSpawnStageInputsV1, AgentSpawnStageV1, AgentSpawnStartupGateKindV1,
-    AgentSpawnStartupGateV1, AgentSpawnTerminalOutcomeV1, AgentSpawnWorktreePolicyV1,
-    AgentStartCauseV1, AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1,
-    DomainStore, DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProviderIdV1,
-    ProviderLaunchFeatureIdV1, SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
+    AgentRuntimeCloseIntentV1, AgentRuntimeCloseStore, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionStore, AgentSpawnEffortSelectionV1, AgentSpawnJournalEventBodyV1,
+    AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
+    AgentSpawnJournalStore, AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1,
+    AgentSpawnPermissionModeV1, AgentSpawnPlanTokenV1, AgentSpawnRecoveryDirectiveV1,
+    AgentSpawnStageDispositionV1, AgentSpawnStageEvidenceV1, AgentSpawnStageInputsV1,
+    AgentSpawnStageV1, AgentSpawnStartupGateKindV1, AgentSpawnStartupGateV1,
+    AgentSpawnTerminalOutcomeV1, AgentSpawnWorktreePolicyV1, AgentStartCauseV1,
+    AgentTurnEffectReceiptV1, AgentTurnEffectStateV1, AgentTurnIdV1, DomainStore,
+    DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProviderIdV1, ProviderLaunchFeatureIdV1,
+    SessionBindingRecordV1, WorkflowPromptActivityObservationRequestV1,
     WorkflowPromptActivityObserver, WorkflowPromptActivityStateV1, WorkflowPromptDeliverer,
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
     WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
@@ -29,12 +30,17 @@ use hmux_client::ProviderStateEnvironment;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::ServiceState;
+use crate::agent_final_response::inspect_terminal;
 use crate::agent_spawn_support::{random_nonce, store_error};
 use crate::asked_folders::{AskedFolder, MadeWorktree};
+use crate::first_prompt::FirstPrompt;
 use crate::folder_questions::FolderHold;
+use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::owner_write_access::SystemAccounts;
 use crate::project_catalog::ProjectAuthority;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
+use crate::run_links::{ChildRuntime, child_runtime};
 use crate::workflow_launch::{
     CredentialAwareWorkflowSessionLauncher, LaunchPromptObservation, LaunchPromptWatch,
     WORKFLOW_PROMPT_HELD_FOR_START,
@@ -73,6 +79,9 @@ pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) keep_folder: &'a KeepFolder<'a>,
     /// What starts the Agent (#3249).
     pub(crate) start_cause: Option<AgentStartCauseV1>,
+    /// Nobody is at the start to answer what the provider asks once
+    /// ([`crate::start_attendance`]).
+    pub(crate) unattended: bool,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -395,39 +404,51 @@ async fn stop_ahead_of_prompt(
                 launch_prompt_carried,
             }))
         }
-        // The Host's first-run wait stands only before the provider's own
-        // report, which a typed prompt needs, and no provider whose launch
-        // carries its prompt names a first-run question.
-        Some(LaunchPromptObservation::TakenUp | LaunchPromptObservation::FirstRunPrompt) | None => {
-            None
-        }
+        // The Host's own waits for a start stand only before the provider's
+        // own report, which a typed prompt needs, and it raises none for a
+        // provider whose launch carries its prompt.
+        Some(
+            LaunchPromptObservation::TakenUp
+            | LaunchPromptObservation::FirstRunPrompt
+            | LaunchPromptObservation::StartHeld,
+        )
+        | None => None,
     }
 }
 
 /// How long after the Host holds a brief the Hub waits for the Host's own
-/// first-run wait. The Host raises it 8 s after the agent starts (Hmux's
-/// `FIRST_RUN_PROMPT_GRACE`) and publishes it on its next process scans,
-/// while it holds a brief 10 s after the delivery began. A setup command
-/// that delays the agent's start by more than this leaves the receipt the
-/// plain hold, which is as safe and names no question.
-const FIRST_RUN_PROMPT_RAISE_WINDOW: Duration = Duration::from_secs(10);
+/// wait for the start. The Host raises one whose reason it knows 8 s after the
+/// agent starts (Hmux's `NAMED_OBSTACLE_GRACE`) and publishes it on its next
+/// process scans, while it holds a brief 10 s after the delivery began. A
+/// setup command that delays the agent's start by more than this, or a start
+/// nothing explains, leaves the receipt the plain hold, which is as safe and
+/// names no gate.
+const START_WAIT_RAISE_WINDOW: Duration = Duration::from_secs(10);
 
-/// The first-run question a brief the Host holds waits behind, when the
-/// Host's own wait names one the launch asked for. Nothing else the Host
-/// shows is read as this question.
-async fn first_run_prompt_holding_brief(
+/// The gate a brief the Host holds waits behind, when the Host's own wait for
+/// the start names one: the account's sign-in, or a first-run question the
+/// launch asked for.
+async fn gate_holding_brief(
     launcher: &dyn CredentialAwareWorkflowSessionLauncher,
     session: &WorkflowSessionGenerationV1,
     first_run_prompts: &[ProviderLaunchFeatureIdV1],
 ) -> Option<AgentSpawnStartupGateV1> {
-    let kind = first_run_gate(first_run_prompts)?;
     let observed = launcher
         .observe_launch_prompt(
             session.clone(),
-            LaunchPromptWatch::FirstRunPromptWithin(FIRST_RUN_PROMPT_RAISE_WINDOW),
+            LaunchPromptWatch::StartWaitWithin(START_WAIT_RAISE_WINDOW),
         )
-        .await;
-    (observed == Some(LaunchPromptObservation::FirstRunPrompt)).then_some(AgentSpawnStartupGateV1 {
+        .await?;
+    let kind = match observed {
+        LaunchPromptObservation::InputRequired(Some(hmux_client::AgentStartupGate::Login)) => {
+            AgentSpawnStartupGateKindV1::Login
+        }
+        LaunchPromptObservation::FirstRunPrompt => first_run_gate(first_run_prompts)?,
+        LaunchPromptObservation::TakenUp
+        | LaunchPromptObservation::InputRequired(None)
+        | LaunchPromptObservation::StartHeld => return None,
+    };
+    Some(AgentSpawnStartupGateV1 {
         kind,
         launch_prompt_carried: false,
     })
@@ -958,6 +979,7 @@ async fn execute_prepared_stage(
                 working_directory: workspace_root.into(),
                 prelaunch_command: receipt.plan.request.setup_command.clone(),
                 first_run_prompts: first_run_prompts.clone(),
+                unattended: execution.unattended,
             };
             launch
                 .validate()
@@ -1261,15 +1283,16 @@ async fn execute_prepared_stage(
                 Err(failure) => {
                     let held = failure.code == WORKFLOW_PROMPT_HELD_FOR_START;
                     // No gate was known at launch, yet the Host may hold the
-                    // brief behind a first-run question the launch asked for.
+                    // brief behind a missing sign-in or a first-run question
+                    // the launch asked for. Only a provider that reports its
+                    // start has one raised.
+                    let raises = dure_provider_hooks::start::provider_reports_start(
+                        receipt.plan.request.provider_id.as_str(),
+                    );
                     let startup_gate = match startup_gate {
-                        None if held => {
-                            first_run_prompt_holding_brief(
-                                *launcher,
-                                &delivery_session,
-                                first_run_prompts,
-                            )
-                            .await
+                        None if held && raises => {
+                            gate_holding_brief(*launcher, &delivery_session, first_run_prompts)
+                                .await
                         }
                         gate => gate,
                     };
@@ -1285,10 +1308,7 @@ async fn execute_prepared_stage(
                             .await;
                     }
                     let (error_code, error_detail) = if held {
-                        (
-                            "agent_spawn_prompt_held".to_string(),
-                            Some(held_prompt_detail()),
-                        )
+                        (PROMPT_HELD.to_string(), Some(held_prompt_detail()))
                     } else {
                         (failure.code, None)
                     };
@@ -1745,6 +1765,10 @@ fn structured_binding(
 }
 
 const PROMPT_BEHIND_LOGIN: &str = "agent_spawn_prompt_behind_login";
+const PROMPT_BEHIND_CODE_MODE: &str = "agent_spawn_prompt_behind_code_mode";
+const PROMPT_BEHIND_WORKSPACE_TRUST: &str = "agent_spawn_prompt_behind_workspace_trust";
+/// The Host holds the prompt and types it once the agent takes one.
+const PROMPT_HELD: &str = "agent_spawn_prompt_held";
 
 /// Whether the agent of a terminal start has the start's prompt: the journal
 /// says so, or, where it couldn't tell, `first_prompt` is this prompt. That is
@@ -1769,6 +1793,116 @@ pub(crate) fn terminal_prompt_taken(
             && !failed_at_sign_in
             && first_prompt.is_some()
             && first_prompt == receipt.plan.request.prompt_digest.as_ref()
+}
+
+/// The start whose Host may hold this receipt's prompt still, or held it.
+pub(crate) fn session_holding_prompt(
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Option<WorkflowSessionGenerationV1> {
+    let held = receipt.state == AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        && matches!(
+            receipt.failure_code(),
+            Some(
+                PROMPT_HELD
+                    | PROMPT_BEHIND_LOGIN
+                    | PROMPT_BEHIND_CODE_MODE
+                    | PROMPT_BEHIND_WORKSPACE_TRUST
+            )
+        );
+    held.then(|| runtime_session(receipt).ok()).flatten()
+}
+
+/// What became of the prompt this start's Host held, whatever the receipt
+/// says for good.
+pub(crate) async fn first_prompt(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> FirstPrompt {
+    if session_holding_prompt(receipt).is_none() {
+        return FirstPrompt::NotSaid;
+    }
+    match child_runtime(state, &receipt.plan.agent_id).await {
+        Ok(ChildRuntime::Terminal(selection, authority)) => {
+            let host = inspect_terminal(state, &selection, &authority).await;
+            let host = host.ok().flatten();
+            first_prompt_on(state, receipt, &selection, &authority, host.as_ref()).await
+        }
+        Ok(ChildRuntime::Stopped { .. }) => first_prompt_of_stopped(state, receipt).await,
+        _ => FirstPrompt::NotSaid,
+    }
+}
+
+/// [`first_prompt`] of an agent that was stopped, and its Host with it: what
+/// the terminal it was stopped in left behind. Nobody can say more of it than
+/// that the agent may not have received it.
+pub(crate) async fn first_prompt_of_stopped(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> FirstPrompt {
+    let Some(session) = session_holding_prompt(receipt) else {
+        return FirstPrompt::NotSaid;
+    };
+    let close = state
+        .store
+        .effective_agent_runtime_close(&receipt.plan.agent_id)
+        .await;
+    let known = match close.ok().flatten().map(|close| close.intent) {
+        Some(AgentRuntimeCloseIntentV1 {
+            source,
+            source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+            ..
+        }) => {
+            let host = inspect_terminal(state, &source, &authority).await;
+            let host = host.ok().flatten();
+            first_prompt_on(state, receipt, &source, &authority, host.as_ref()).await
+        }
+        _ => state.first_prompts.standing(&session.terminal_epoch, None),
+    };
+    match known {
+        FirstPrompt::NotSaid | FirstPrompt::Held => FirstPrompt::Unknown,
+        known => known,
+    }
+}
+
+/// [`first_prompt`] of an agent whose terminal is `authority`'s now, by what
+/// that terminal's `host` says. The agent's own conversation proves that it
+/// got the prompt where no Host can say, as an older one never does.
+pub(crate) async fn first_prompt_on(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    host: Option<&HmuxSessionInspection>,
+) -> FirstPrompt {
+    let known = match session_holding_prompt(receipt) {
+        // The start's own Host stopped as the agent moved to another.
+        Some(session) if session.terminal_epoch != authority.terminal_epoch => state
+            .first_prompts
+            .standing_of_replaced(&session.terminal_epoch),
+        Some(session) => state.first_prompts.standing(&session.terminal_epoch, host),
+        None => FirstPrompt::NotSaid,
+    };
+    if matches!(known, FirstPrompt::Written | FirstPrompt::LetGo(_)) {
+        return known;
+    }
+    let conversation = match host {
+        Some(host) => {
+            crate::agent_runtime_transition_apply::native_source_conversation(authority, host)
+        }
+        None => authority.binding.provider_conversation_id.clone(),
+    };
+    let first = match conversation {
+        Some(conversation) => {
+            crate::agent_runtime_native_io::native_initial_prompt(state, selection, &conversation)
+                .await
+        }
+        None => None,
+    };
+    if first.is_some_and(|(digest, _)| terminal_prompt_taken(receipt, Some(&digest))) {
+        FirstPrompt::Written
+    } else {
+        known
+    }
 }
 
 fn runtime_session(
@@ -1888,7 +2022,10 @@ fn startup_gate_prompt_failure(
 ) -> (String, String) {
     // Claude read the prompt and failed its turn at sign-in. It does not
     // retry that turn after /login, so the prompt has to be sent again.
-    if gate.kind == AgentSpawnStartupGateKindV1::Login && provider_id == "claude" {
+    if gate.kind == AgentSpawnStartupGateKindV1::Login
+        && provider_id == "claude"
+        && !matches!(prompt, GatedPrompt::Held)
+    {
         return (
             PROMPT_BEHIND_LOGIN.into(),
             "Claude Code ended its first turn at sign-in because the selected account's \
@@ -1909,7 +2046,7 @@ fn startup_gate_prompt_failure(
                 _ => ("Claude Code", "Claude"),
             };
             (
-                "agent_spawn_prompt_behind_workspace_trust",
+                PROMPT_BEHIND_WORKSPACE_TRUST,
                 format!("{label} is asking whether to trust this folder before it reads anything"),
                 program,
                 "the folder is trusted in the session",
@@ -1918,7 +2055,7 @@ fn startup_gate_prompt_failure(
             )
         }
         AgentSpawnStartupGateKindV1::CodeMode => (
-            "agent_spawn_prompt_behind_code_mode",
+            PROMPT_BEHIND_CODE_MODE,
             "Claude Code is asking once for this account whether to turn on Code Mode before it \
              reads anything"
                 .to_string(),
@@ -1935,6 +2072,19 @@ fn startup_gate_prompt_failure(
             "the provider",
             "the question is answered in the session",
             "typing the prompt now would answer that question instead, so answer it in the \
+             session and send the prompt there",
+        ),
+        // Its onboarding, which Claude shows before it reads anything. For
+        // Claude `PROMPT_BEHIND_LOGIN` says that its turn failed at sign-in and
+        // the prompt has to be sent again, so a held one never carries it.
+        AgentSpawnStartupGateKindV1::Login if provider_id == "claude" => (
+            PROMPT_HELD,
+            "Claude Code is asking for a sign-in because the selected account was never signed \
+             in or was signed out"
+                .to_string(),
+            "Claude",
+            "someone signs in in the session",
+            "typing the prompt now would answer that screen instead, so sign in in the \
              session and send the prompt there",
         ),
         AgentSpawnStartupGateKindV1::Login => (
@@ -1954,7 +2104,8 @@ fn startup_gate_prompt_failure(
              must not be sent again"
         ),
         GatedPrompt::Held => format!(
-            "Dure holds the prompt and types it once {passed}, so it must not be sent again"
+            "Dure holds the prompt and types it once {passed}, so it must not be sent again unless \
+             dure runs show says that the agent never got it"
         ),
         GatedPrompt::Taken => {
             format!("the prompt may already have reached {program}, so it must not be sent again")
@@ -1969,7 +2120,7 @@ fn startup_gate_prompt_failure(
 fn held_prompt_detail() -> String {
     "the agent has not said it can take a prompt yet, for example while a dialog is open in \
      its terminal; Dure holds the prompt and types it once the agent is ready, so it must not \
-     be sent again"
+     be sent again unless dure runs show says that the agent never got it"
         .into()
 }
 

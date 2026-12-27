@@ -15,6 +15,7 @@ use super::process::{self, POLL_INTERVAL};
 use super::resolve::{JumpHost, Proxy, Questions};
 use super::{OpenSsh, ProxyRoute, route_error};
 use crate::error::SshTransportError;
+use crate::host_key::ServerConnection;
 use crate::session::SshEndpoint;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -417,6 +418,12 @@ impl RouteProcess {
                 (error, _) => error,
             },
         }
+    }
+
+    /// What the hops' logs say of a connection to the server, over a route that
+    /// is still `waiting` or ended.
+    pub(crate) fn connection(&self, waiting: bool) -> ServerConnection {
+        hop_log::connection(&self.0.hops, waiting)
     }
 
     /// Where the route stopped. One without jump hosts has none to stop at.

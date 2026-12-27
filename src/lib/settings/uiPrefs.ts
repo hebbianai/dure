@@ -1,13 +1,10 @@
 import { DEFAULT_TERMINAL_LINE_HEIGHT } from "@/lib/terminal/renderer/terminalFont";
 import {
-  DEFAULT_SPACES_VIEW_OPTIONS,
-  type SpacesViewOptions,
-} from "@/lib/spaces/spacesViewOptions";
-import {
   DEFAULT_SESSIONS_VIEW_OPTIONS,
   type SessionsViewOptions,
 } from "@/lib/sessions/sessionsViewOptions";
 import type { AgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
+import type { AppUpdateReminder } from "@/lib/updates/appUpdateReminder";
 import type { AgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 import type { Provider } from "@/types";
 import type { QuickCommand } from "@/lib/workspace/pane/quickCommands";
@@ -68,6 +65,7 @@ export interface UiPrefs {
    *  first Stable version exists (#2865). Read through
    *  lib/ipc/appUpdateFeed.ts. */
   appUpdateBeta?: boolean;
+  appUpdateReminder?: AppUpdateReminder;
   /** The agents Update agents asked to end their background work and hasn't
    *  told yet that they restarted. Written by its run alone. */
   agentUpdateAsks?: AgentUpdateAsks;
@@ -85,8 +83,6 @@ export interface UiPrefs {
   // ── 설정 > 일반 · 탐색 ──────────────────────────────────────────────
   /** 탭 정렬 기준 */
   tabOrder: "recent" | "manual";
-  /** Spaces list projection. Read and update through the Spaces cluster hook. */
-  spacesViewOptions: SpacesViewOptions;
   /** Recent provider-session projection. Read through the Sessions cluster hook. */
   sessionsViewOptions: SessionsViewOptions;
   /** 고정된 탭을 닫기 전에 확인 대화상자를 표시 */
@@ -147,7 +143,6 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   // Repository-first is the default (owner decision 2026-09-03): the repository
   // you work in is the first thing to find; which space holds the pane comes
   // second. Space-first stays selectable for people who think in layouts.
-  spacesViewOptions: DEFAULT_SPACES_VIEW_OPTIONS,
   sessionsViewOptions: DEFAULT_SESSIONS_VIEW_OPTIONS,
   confirmClosePinnedTab: true,
   // 자동 디스크 쓰기는 기본 꺼짐 — 편집기가 사용자 몰래 파일을 쓰는 건
@@ -191,12 +186,12 @@ export const UI_PREFS_KEYS = [
   "agentUpdateNotNow",
   "agentUpdateAutomatic",
   "appUpdateBeta",
+  "appUpdateReminder",
   "agentUpdateAsks",
   "diffFileListWidth",
   "usageScanProviders",
   "usageScanDays",
   "tabOrder",
-  "spacesViewOptions",
   "sessionsViewOptions",
   "confirmClosePinnedTab",
   "autoSaveFiles",

@@ -1,10 +1,25 @@
 //! The personal workspace hosted by the paired connection is the only
 //! destination. Nothing here looks up a screen, a box or a server route.
 use super::*;
-use crate::team::{Offered, Opened};
+use crate::phone_hub::personal_ops::home_of;
+use crate::team::{Offered, Opened, PersonalWorkspace};
 use dure_phone_hub::secret::{Failure, Outcome, SecretPhone};
 use dure_team::id::HomeId;
 use protocol::{Action, Lifetime, Preview, Refusal, Reply, SecretValue, Source, Submission};
+
+/// A phone checks for notices on connection, even before the first conversation.
+/// No secret request may create the person's workspace.
+async fn kept_workspace(
+    state: &ServiceState,
+    workspace: &PersonalWorkspace,
+) -> Result<(Option<Opened>, HomeId), Refusal> {
+    let home = home_of(state).map_err(|_| Refusal::TargetUnavailable)?;
+    let opened = workspace
+        .opened_if_kept()
+        .await
+        .map_err(|_| Refusal::TargetUnavailable)?;
+    Ok((opened, home))
+}
 
 struct Recipient {
     opened: Opened,
@@ -17,7 +32,7 @@ struct Recipient {
 impl Recipient {
     async fn resolve(
         state: &ServiceState,
-        workspace: &Arc<crate::team::PersonalWorkspace>,
+        workspace: &PersonalWorkspace,
         conversation: String,
         agent_id: String,
     ) -> Result<Self, Refusal> {
@@ -32,9 +47,8 @@ impl Recipient {
             conversation: ResourceId::new(conversation).map_err(|_| Refusal::InvalidInput)?,
             agent_id: AgentIdV1::new(agent_id).map_err(|_| Refusal::InvalidInput)?,
         };
-        let (opened, home) = opened(state, Some(workspace))
-            .await
-            .map_err(|_| Refusal::TargetUnavailable)?;
+        let (opened, home) = kept_workspace(state, workspace).await?;
+        let opened = opened.ok_or(Refusal::TargetUnavailable)?;
         let (agent, name) = offer::direct(state, &opened, &home, &target)
             .await
             .ok()
@@ -304,26 +318,17 @@ impl Recipient {
 pub(in crate::phone_hub) fn serve(
     phones: &crate::phone_hub::chats::BackendChats,
     state: &ServiceState,
-    workspace: &Arc<crate::team::PersonalWorkspace>,
+    workspace: &PersonalWorkspace,
     phone: &SecretPhone<'_>,
     request: protocol::Request,
 ) -> Outcome {
     let holder = secrets(state);
     // Stop waiting at the same deadline across both stages. Before a
     // write starts it is still possible to give a definite refusal.
-    let remaining = || {
-        let time = phone.remaining();
-        #[cfg(test)]
-        let time = holder
-            .test()
-            .phone_limit
-            .map_or(time, |limit| time.min(limit));
-        time
-    };
     let resolve = |conversation, agent_id| {
         phones
             .wait(
-                remaining(),
+                phone.remaining(),
                 Recipient::resolve(state, workspace, conversation, agent_id),
             )
             .ok_or(Refusal::TargetUnavailable)?
@@ -337,26 +342,28 @@ pub(in crate::phone_hub) fn serve(
         } => {
             let recipient = resolve(conversation, agent_id)?;
             let preview = phones
-                .wait(remaining(), recipient.inspect(holder, seq, until))
+                .wait(phone.remaining(), recipient.inspect(holder, seq, until))
                 .ok_or(Refusal::TargetUnavailable)??;
             phone.at_write(|_| preview)?
         }
         protocol::Request::Notice | protocol::Request::Told { .. } => {
             let reply = phones
-                .wait(remaining(), async {
-                    let (opened, _) = opened(state, Some(workspace))
-                        .await
-                        .map_err(|_| Refusal::TargetUnavailable)?;
+                .wait(phone.remaining(), async {
+                    let (opened, _) = kept_workspace(state, workspace).await?;
                     if let protocol::Request::Told { conversation, seq } = request {
                         let conversation =
                             ResourceId::new(conversation).map_err(|_| Refusal::InvalidInput)?;
                         phone.authorized(|_| ())?;
                         opened
+                            .ok_or(Refusal::TargetUnavailable)?
                             .told_secret_end(conversation, seq)
                             .await
                             .map_err(|_| Refusal::TargetUnavailable)?;
                         return Ok::<_, Refusal>(Reply::Told {});
                     }
+                    let Some(opened) = opened else {
+                        return Ok(Reply::Notice { notice: None });
+                    };
                     let notices = opened
                         .secret_notices(holder.notice_cutoff(), 1)
                         .await
@@ -374,7 +381,10 @@ pub(in crate::phone_hub) fn serve(
         protocol::Request::Give(submission, value) => {
             let recipient = resolve(submission.conversation.clone(), submission.agent_id.clone())?;
             phones
-                .wait(remaining(), recipient.give(state, phone, submission, value))
+                .wait(
+                    phone.remaining(),
+                    recipient.give(state, phone, submission, value),
+                )
                 .ok_or(Failure::Unconfirmed)??
         }
         protocol::Request::TakeBack { conversation, seq } => {
@@ -385,7 +395,7 @@ pub(in crate::phone_hub) fn serve(
                 },
                 Some(receipt) => {
                     phones
-                        .wait(remaining(), receipt.saved())
+                        .wait(phone.remaining(), receipt.saved())
                         .and_then(Result::ok)
                         .ok_or(Failure::Unconfirmed)?;
                     Reply::TakenBack {}

@@ -577,6 +577,7 @@ impl SessionBase {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::state_wait::STATE_WAIT;
     use hmux_host::local_discovery::{
         ClaimLinkage, HostLifetimeIdentity, LocalEndpoint, ManifestCommon, ReadyManifest,
     };
@@ -829,7 +830,7 @@ mod tests {
 
     fn observation(receiver: mpsc::Receiver<ServerObservation>) -> ServerObservation {
         receiver
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(STATE_WAIT)
             .expect("fixture server must complete")
     }
 

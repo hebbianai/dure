@@ -3,12 +3,10 @@ import { message as messageDialog } from "@tauri-apps/plugin-dialog";
 import {
 	Folder,
 	FolderGit2,
-	GitBranch,
 	Pin,
 	Plus,
 	Search,
 	Server,
-	Trash2,
 } from "lucide-react";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import {
@@ -38,7 +36,7 @@ import { useLocalProjectSearch } from "@/components/spaces/useLocalProjectSearch
 import { mergeProjectSearchResults } from "@/lib/spaces/localProjectSearch";
 import { localFolderSuggestions } from "@/lib/spaces/localFolderSuggestions";
 import { selectManagedLocations } from "@/lib/spaces/locationManagement";
-import { openGitPanel } from "@/lib/workspace/dock/openScmPanel";
+import { LocationActions } from "./LocationActions";
 import { t } from "@/lib/i18n";
 import {
 	executeProjectRemoval,
@@ -148,9 +146,9 @@ export function LocationManagerDialog({
 		useState<ProjectRemovalPlan | null>(null);
 	const [removalBusy, setRemovalBusy] = useState(false);
 	const removalQuestion = (plan: ProjectRemovalPlan) => {
-		const base = t("spaces.locations.removeConfirm", {
+		const base = [t("spaces.locations.removeConfirm", {
 			name: plan.project?.name ?? plan.projectId,
-		});
+		}), t("spaces.locations.removeKeepsDisk")].join(" ");
 		return plan.agents.length > 0
 			? `${base} ${t("spaces.locations.removeAgentsWarning", {
 					n: plan.agents.length,
@@ -262,7 +260,7 @@ export function LocationManagerDialog({
 								key={project.id}
 								data-location-id={project.id}
 								className={cn(
-									"group flex min-w-0 items-center gap-2 border-b border-border/60 px-3 py-2 last:border-b-0 hover:bg-glass-tint-hover",
+									"group group/label @container/space-open-rows flex min-w-0 items-center gap-2 border-b border-border/60 px-3 py-2 last:border-b-0 hover:bg-glass-tint-hover",
 									dragOverId === project.id && "border-t-2 border-t-primary",
 								)}
 								draggable
@@ -329,34 +327,15 @@ export function LocationManagerDialog({
 										{project.path}
 									</span>
 								</span>
-								<span className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity [.group:focus-within_:where(&)]:opacity-100 group-hover:opacity-100">
-									{project.isRepo && (
-										<IconButton
-											title="Git (pull·push·commit·PR)"
-											onClick={() =>
-												openGitPanel(activeSpaceId, project)
-											}
-										>
-											<GitBranch />
-										</IconButton>
-									)}
-									<IconButton
-										title={pinned ? t("spaces.locations.unpin") : t("spaces.locations.pinToTop")}
-										className={cn(pinned && "text-status-warn")}
-										onClick={() => togglePin(project.id)}
-									>
-										<Pin className={cn(pinned && "fill-current")} />
-									</IconButton>
-									<IconButton
-										title={t("spaces.locations.remove")}
-										className="hover:text-destructive"
-										onClick={() =>
-											setConfirmingRemoval(planProjectRemoval(project.id))
-										}
-									>
-										<Trash2 />
-									</IconButton>
-								</span>
+								<LocationActions
+									project={project}
+									sshHosts={sshHosts}
+									activeSpaceId={activeSpaceId}
+									pinned={pinned}
+									onPin={() => togglePin(project.id)}
+									onRemove={() => setConfirmingRemoval(planProjectRemoval(project.id))}
+									onLaunch={() => onOpenChange(false)}
+								/>
 									</>
 								)}
 							</div>

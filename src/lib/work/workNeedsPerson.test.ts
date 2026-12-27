@@ -38,12 +38,17 @@ import { installUnlistedManagerListing } from "@/lib/agents/unlistedManagerListi
 import { accountLoginIdentity } from "@/lib/ipc";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
-import { readWorkUnread, waitingCount } from "@/lib/agents/waitingCount";
-import { needYouOnly } from "@/lib/team/teamUnread";
+import { readLocalUnread, readWorkUnread, waitingCount } from "@/lib/agents/waitingCount";
+import { createPersonalTeamClient } from "@/lib/team/client/personalTeamClient";
+import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
+import { conversationKey } from "@/lib/team/teamModel";
+import { needYouOnly, teamUnreadCount } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
-import { messageWaitsOn, needsPersonOnWork, workNeedsPerson } from "@/lib/work/workNeedsPerson";
+import { isFinishedWorkRow } from "@/lib/work/finishedAgents";
+import { needsPersonOnWork, unansweredBy, workNeedsPerson } from "@/lib/work/workNeedsPerson";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
 import { readWorkConversationList, readWorkNeedsPerson } from "@/lib/work/workRows";
 import { changeRow, noChoices, rowChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
@@ -80,10 +85,16 @@ describe("needsPersonOnWork", () => {
 	});
 });
 
-describe("messageWaitsOn", () => {
+describe("unansweredBy", () => {
 	it("names the agents whose conversation ends with the person's own words", () => {
 		const unnamed = { ...talk("x", "person"), with: [] };
-		expect([...messageWaitsOn([talk("asked", "person"), talk("answered", "agent"), unnamed])]).toEqual(["asked"]);
+		expect([...unansweredBy([talk("asked", "person"), talk("answered", "agent"), unnamed])]).toEqual(["asked"]);
+	});
+
+	it("names one that received the message too: its exit cut the answer off (#4436)", () => {
+		const received = { ...talk("received", "person"), messagesReceived: true as const };
+		expect([...unansweredBy([received])]).toEqual(["received"]);
+		expect([...workNeedsPerson(new Map([["received", EXIT]]), [received]).keys()]).toEqual(["received"]);
 	});
 });
 
@@ -136,6 +147,8 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		mocks.sources = [{ profile: "local", state: "ready" }];
 		mocks.workspaces = {};
 		useFailedStarts.setState(useFailedStarts.getInitialState(), true);
+		useTeamUnread.setState(useTeamUnread.getInitialState(), true);
+		useWorkListChoices.setState(noChoices);
 	});
 
 	/** asked and answered exited on their own; done ended as asked; approval
@@ -266,6 +279,76 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
 	});
 
+	it("keeps the start of another agent's order that failed, and counts it for nobody (#4436)", () => {
+		seed();
+		mocks.rows = [...mocks.rows, talk("lost", "agent")];
+		const start = { agentId: "lost", name: "lost" } as FailedStart;
+		useFailedStarts.setState({ starts: new Map([["local\nlost", start]]) });
+		const lost = readWorkConversationList().rows.find(({ key }) => key === "local\nlost")!;
+		expect(lost.waits).toBe(false);
+		expect(nextUp()).toEqual(["approval", "asked"]);
+		expect(waitingCount()).toBe(2);
+		// The row, its menu and the conversation read Try again from here.
+		expect(useFailedStarts.getState().starts.get(lost.key)).toBe(start);
+		expect(isFinishedWorkRow(lost, noChoices, {}, new Set())).toBe(false);
+	});
+
+	it("counts another agent's order that stopped at a sign-in or a folder question, which only the person can answer (#4436)", () => {
+		seed();
+		mocks.rows = [...mocks.rows, talk("lost", "agent"), talk("held", "agent")];
+		const start = { agentId: "lost", name: "lost", login: { provider: "claude" } } as FailedStart;
+		useFailedStarts.setState({
+			starts: new Map([["local\nlost", start]]),
+			waits: new Map([["local\nheld", { agentId: "held", name: "held" }]]),
+		});
+		expect(readWorkNeedsPerson().get("lost")).toEqual({ reason: "start_failed", sinceMs: 5_000 });
+		expect(readWorkNeedsPerson().get("held")).toEqual({ reason: "folder_trust", sinceMs: 5_000 });
+		expect(nextUp()).toEqual(["approval", "asked", "held", "lost"]);
+		expect(waitingCount()).toBe(4);
+	});
+
+	it("counts no start whose folder the person declined, and hides it until a new start (#4391)", () => {
+		seed();
+		const declined = (startFailedAtMs: number, patch: Partial<FailedStart> = {}) => useFailedStarts.setState({
+			starts: new Map([["local\nlost", {
+				agentId: "lost", name: "lost", onlyRemove: true, folderDeclined: true, startFailedAtMs, ...patch,
+			} as FailedStart]]),
+		});
+		const read = () => readWorkConversationList().rows.find(({ key }) => key === "local\nlost")!;
+		mocks.rows = [...mocks.rows, { ...talk("lost", "person"), unread: 0 }];
+		declined(10);
+		expect(read().waits).toBe(false);
+		expect(orange()).toEqual(["approval", "asked"]);
+		expect([nextUp().length, waitingCount()]).toEqual([2, 2]);
+		const choices = changeRow(noChoices, read(), { operation: "hide" });
+		expect(choices.hidden["local\nlost"]).toMatch(/@10$/);
+		expect(rowChoices(read(), choices).hidden).toBe(true);
+		// The app doesn't know of the start yet, as after a restart.
+		useFailedStarts.setState({ starts: new Map() });
+		expect(rowChoices(read(), choices).hidden).toBe(true);
+		declined(11);
+		expect(rowChoices(read(), choices).hidden).toBe(false);
+		// Nor does a child of an agent, which has no conversation.
+		declined(12, { agentId: "child", unlisted: { profile: "local", sinceMs: 12 } });
+		expect(readWorkNeedsPerson().has("child")).toBe(false);
+	});
+
+	it("leaves the unread words of a hidden declined start out of the count (#4391)", () => {
+		mocks.workspaces = { local: "here" };
+		const row = { ...told("lost", "local"), unread: 2 };
+		mocks.rows = [row];
+		useTeamUnread.setState({
+			channels: 0, agents: 2, unreadFrom: ["lost"],
+			personal: new Map([[conversationKey("here", row.conversation), { unread: 2, lastSeq: row.newest.seq, agentId: "lost" }]]),
+		});
+		useFailedStarts.setState({
+			starts: new Map([["local\nlost", { agentId: "lost", name: "lost", onlyRemove: true, folderDeclined: true, startFailedAtMs: 10 } as FailedStart]]),
+		});
+		expect(waitingCount()).toBe(2);
+		useWorkListChoices.setState(changeRow(noChoices, readWorkConversationList().rows[0], { operation: "hide" }));
+		expect(waitingCount()).toBe(0);
+	});
+
 	it("retires only the child's recovered login across Work, Next up and the app count", async () => {
 		seed();
 		vi.useFakeTimers();
@@ -348,6 +431,210 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		...talk(agentId, "agent"), source: { profile }, key: `${profile} dm-${agentId}`, unread: 1, lastReadSeq: 3,
 	});
 
+	it("uses the team store's newest local message even before the row catches up", () => {
+		mocks.workspaces = { local: "here", back: "here" };
+		const local = { ...told("mine", "local"), unread: 2, lastReadSeq: 2 };
+		mocks.rows = [local, told("mine", "back")];
+		useStore.setState({ agents: [agentFixture({ id: "mine" })] });
+		const publish = (unread: number, other = 0, lastSeq = 4) => {
+			const listed = withAnswer(
+				emptyWorkspace({ id: "here", principal: "me", personal: true }),
+				{ answer: "conversations", items: [
+					{ conversation: { id: "dm-mine", kind: "dm", visibility: "private", parties: ["me", "p"], lastSeq },
+						lastReadSeq: lastSeq - unread, unread, mentions: 0 },
+					{ conversation: { id: "dm-other", kind: "dm", visibility: "private", lastSeq: other },
+						lastReadSeq: 0, unread: other, mentions: 0 },
+				] },
+				{ read: "conversations", replace: true },
+			);
+			const here = withAnswer(listed, { answer: "people", people: [
+				{ kind: "agent", id: "p", name: "Mine", handle: "mine", owner: "me", agentId: "mine" },
+			] }, { read: "people" });
+			useTeamUnread.setState(teamUnreadCount({ workspaces: new Map([["here", here]]), read: true }, 0));
+		};
+		publish(2);
+		const row = readWorkConversationList().rows.find((row) => row.agent)!;
+		const hidden = changeRow(noChoices, row, { operation: "hide" });
+		expect(waitingCount()).toBe(2);
+		useWorkListChoices.setState(hidden);
+		expect(readWorkUnread()).toEqual({ channels: 0, agents: 0, unreadFrom: [] });
+		expect(waitingCount()).toBe(0);
+		publish(1, 1);
+		expect(waitingCount()).toBe(1);
+		publish(0, 1);
+		expect(waitingCount()).toBe(1);
+		publish(3, 0, 5);
+		expect(waitingCount()).toBe(3);
+		mocks.rows = [{ ...local, newest: { ...local.newest, seq: 5 }, unread: 3 }];
+		expect(rowChoices(readWorkConversationList().rows[0], hidden).hidden).toBe(false);
+		expect(readWorkUnread()).toEqual({ channels: 0, agents: 3, unreadFrom: ["mine"] });
+		expect(waitingCount()).toBe(3);
+	});
+
+	it("honors a local hide outside the loaded page, including after the agent is removed", () => {
+		useStore.setState({ agents: [agentFixture({ id: "mine" })] });
+		mocks.rows = [told("mine", "local")];
+		useWorkListChoices.setState(changeRow(noChoices, readWorkConversationList().rows[0], { operation: "hide" }));
+		mocks.rows = [];
+		const publish = (lastSeq: number) => useTeamUnread.setState({
+			agents: 2, unreadFrom: ["mine"],
+			personal: new Map([[conversationKey("here", "dm-mine"), { unread: 2, lastSeq, agentId: "mine" }]]),
+		});
+		publish(4);
+		expect(waitingCount()).toBe(0);
+		expect(readLocalUnread().unreadFrom).toEqual([]);
+		mocks.rows = Array.from({ length: 50 }, (_, i) => talk(String(i), "agent"));
+		expect(waitingCount()).toBe(0);
+		mocks.needs = new Map([["mine", APPROVAL]]);
+		expect(waitingCount()).toBe(2);
+		expect(readLocalUnread().agents).toBe(2);
+		expect(readWorkUnread().unreadFrom).toEqual(["mine"]);
+		mocks.needs = new Map();
+		useStore.setState({ agents: [] });
+		expect(waitingCount()).toBe(0);
+		publish(5);
+		expect(waitingCount()).toBe(2);
+		expect(readLocalUnread().agents).toBe(2);
+	});
+
+	it.each(["removed", "unnamed"])("honors a local hide when the personal client omits the %s agent", async (kind) => {
+		const direct = { ...told("mine", "local"), unread: 2, lastReadSeq: 2 };
+		if (kind === "removed") useStore.setState({ agents: [agentFixture({ id: "mine" })] });
+		mocks.rows = [kind === "removed" ? direct : { ...direct, with: [] }];
+		const row = readWorkConversationList().rows[0];
+		const hidden = changeRow(noChoices, row, { operation: "hide" });
+		useWorkListChoices.setState(hidden);
+		useStore.setState({ agents: [] });
+		expect(rowChoices(readWorkConversationList().rows[0], hidden).hidden).toBe(true);
+
+		const client = createPersonalTeamClient(
+			{ organization: "here", person: "me" },
+			{ query: vi.fn(), command: vi.fn(), watch: vi.fn() },
+			{ known: () => [], personName: "Me" },
+		);
+		const people = await client.query("here", { read: "people" });
+		if (!("answer" in people) || people.answer !== "people") throw new Error("Missing people");
+		const listed = (lastSeq: number) => withAnswer(
+			emptyWorkspace({ id: "here", principal: "me", personal: true }),
+			{ answer: "conversations", items: [{
+				conversation: { id: direct.conversation, kind: "dm", visibility: "private", parties: ["me", "p-mine"], lastSeq },
+				lastReadSeq: 2, unread: lastSeq - 2, mentions: 0,
+			}] },
+			{ read: "conversations", replace: true },
+		);
+		const publish = (here: ReturnType<typeof listed>) =>
+			useTeamUnread.setState(teamUnreadCount({ workspaces: new Map([["here", here]]), read: true }, 0), true);
+		publish(withAnswer(listed(4), people, { read: "people" }));
+		expect(useTeamUnread.getState().personal?.get(conversationKey("here", direct.conversation))).toEqual({
+			unread: 2, lastSeq: 4, agentId: undefined,
+		});
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([0, 0]);
+		mocks.rows = [{ ...mocks.rows[0], asking: 1 }];
+		expect(waitingCount()).toBe(2);
+		mocks.rows = [];
+		publish(listed(4));
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([0, 0]);
+		useWorkListChoices.setState(changeRow(noChoices, { ...row, key: "local-server\nmine" }, { operation: "hide" }));
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([2, 2]);
+		useWorkListChoices.setState(hidden);
+		publish(listed(5));
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([3, 3]);
+	});
+
+	it("keeps a hidden reply out of both windows on an unexpected exit", () => {
+		useStore.setState({ agents: [agentFixture({ id: "mine" })] });
+		mocks.rows = [{ ...told("mine", "local"), unread: 2, lastReadSeq: 2 }];
+		useTeamUnread.setState({
+			agents: 2, unreadFrom: ["mine"],
+			personal: new Map([[conversationKey("here", "dm-mine"), { unread: 2, lastSeq: 4, agentId: "mine" }]]),
+		});
+		useWorkListChoices.setState(changeRow(noChoices, readWorkConversationList().rows[0], { operation: "hide" }));
+		mocks.needs = new Map([["mine", EXIT]]);
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([0, 0]);
+		mocks.needs = new Map([["mine", APPROVAL]]);
+		expect([waitingCount(), readLocalUnread().agents]).toEqual([2, 2]);
+	});
+
+	it("keeps the sender when another local conversation with it is still unread", () => {
+		mocks.workspaces = { local: "here" };
+		mocks.rows = [told("mine", "local")];
+		useStore.setState({ agents: [agentFixture({ id: "mine" })] });
+		const row = readWorkConversationList().rows[0];
+		useTeamUnread.setState({
+			channels: 0, agents: 2, unreadFrom: ["mine"],
+			personal: new Map([
+				[conversationKey("here", "dm-mine"), { unread: 1, lastSeq: 4, agentId: "mine" }],
+				[conversationKey("here", "other"), { unread: 1, lastSeq: 4, agentId: "mine" }],
+			]),
+		});
+		useWorkListChoices.setState(changeRow(noChoices, row, { operation: "hide" }));
+		expect(readWorkUnread()).toEqual({ channels: 0, agents: 1, unreadFrom: ["mine"] });
+	});
+
+	it("keeps a reminder out of the count and a hidden conversation out after its agent is removed", () => {
+		useStore.setState({ agents: [agentFixture({ id: "mine" })] });
+		mocks.rows = [told("mine", "local")];
+		useTeamUnread.setState({
+			channels: 4, agents: 1, unreadFrom: ["mine"],
+			personal: new Map([[conversationKey("local", "dm-mine"), { unread: 1, lastSeq: 4, agentId: "mine" }]]),
+		});
+		const row = readWorkConversationList().rows[0];
+		const marked = changeRow(noChoices, row, { operation: "unread" });
+		const before = readWorkUnread();
+		useWorkListChoices.setState(marked);
+		useWorkListChoices.setState({ folded: { other: "1" }, sections: { [row.key]: "Later" } });
+		expect(readWorkUnread()).toBe(before);
+		useWorkListChoices.setState(changeRow(marked, row, { operation: "hide" }));
+		expect(readWorkUnread()).toEqual({ channels: 4, agents: 0, unreadFrom: [] });
+		for (const attention of [{ asking: 1 }, { notSent: true }]) {
+			mocks.rows = [{ ...told("mine", "local"), ...attention }];
+			expect(waitingCount()).toBe(5);
+		}
+		mocks.rows = [told("mine", "local")];
+		useStore.setState({ agents: [] });
+		expect(waitingCount()).toBe(4);
+		useWorkListChoices.setState(marked);
+		expect(waitingCount()).toBe(5);
+		useTeamUnread.setState({ channels: 4, agents: 0, unreadFrom: [] }, true);
+		mocks.rows = [{ ...mocks.rows[0], unread: 0 }];
+		expect(waitingCount()).toBe(4);
+	});
+
+	it("counts a server conversation once through any visible address", () => {
+		mocks.workspaces = { build: "there", alias: "there" };
+		const first = told("lead", "build");
+		const alias = told("lead", "alias");
+		mocks.rows = [first, alias];
+		const row = readWorkConversationList().rows[0];
+		expect(waitingCount()).toBe(1);
+		useWorkListChoices.setState(changeRow(noChoices, row, { operation: "hide" }));
+		expect(waitingCount()).toBe(1);
+		const newer = { ...alias, newest: { ...alias.newest, seq: 5, atMs: 6_000 }, unread: 2 };
+		mocks.rows = [newer, first];
+		expect(waitingCount()).toBe(2);
+		const second = readWorkConversationList().rows.find((row) => row.direct?.source.profile === "alias")!;
+		useWorkListChoices.setState(changeRow(useWorkListChoices.getState(), second, { operation: "hide" }));
+		expect(waitingCount()).toBe(0);
+		mocks.rows = [newer, { ...first, newest: newer.newest, unread: 2 }];
+		expect(waitingCount()).toBe(2);
+	});
+
+	it("shows a hidden server conversation again for a question, an unsent message or a waiting start", () => {
+		const direct = told("worker", "build");
+		mocks.rows = [direct];
+		const row = readWorkConversationList().rows[0];
+		useWorkListChoices.setState(changeRow(noChoices, row, { operation: "hide" }));
+		expect(waitingCount()).toBe(0);
+		for (const attention of [{ asking: 1 }, { notSent: true }]) {
+			mocks.rows = [{ ...direct, ...attention }];
+			expect(waitingCount()).toBe(1);
+		}
+		mocks.rows = [direct];
+		useFailedStarts.getState().keep(row.key, undefined, { agentId: "worker", name: "Worker" });
+		expect(readWorkUnread().unreadFrom).toEqual(["worker"]);
+		expect(waitingCount()).toBe(1);
+	});
+
 	it("counts an agent once that runs through another entry to its server", () => {
 		const runtimeBinding = {
 			...managedBindingFixture(), source: "ssh" as const, hostId: "alias", backendProfileId: "alias",
@@ -358,6 +645,11 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		mocks.needs = new Map([["worker", APPROVAL]]);
 		mocks.sources = [{ profile: "local", state: "ready" }, { profile: "build", state: "ready" }];
 		mocks.rows = [told("worker", "build")];
+		expect(waitingCount()).toBe(1);
+		// A second address can also have a row of its own.
+		mocks.sources = [...mocks.sources, { profile: "alias", state: "ready" }];
+		mocks.workspaces = { build: "there", alias: "there" };
+		mocks.rows = [...mocks.rows, told("worker", "alias")];
 		expect(waitingCount()).toBe(1);
 	});
 

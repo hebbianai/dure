@@ -72,7 +72,7 @@ pub(super) async fn exercise(
     let other_origin = format!("http://localhost:{port}");
     let requests = Arc::new(Mutex::new(Vec::new()));
     let observed_requests = Arc::clone(&requests);
-    let server = tokio::spawn(async move {
+    let server = crate::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let mut reader = BufReader::new(socket);
             let mut first = String::new();

@@ -7,6 +7,8 @@ use hmux_host::local_discovery::{
     DiscoveredSession, DiscoveryKey, DiscoveryManifest, DiscoveryRoot,
 };
 use hmux_session_protocol::exit::ProviderExitDiagnostic;
+#[cfg(any(unix, windows))]
+use hmux_session_protocol::{AGENT_QUESTION_WAIT_CAPABILITY, AgentQuestionWaitOutcome};
 use hmux_session_protocol::{
     FrameBody, Input, InputReceipt, InputReceiptState, Resize, ResizeReceipt, ResizeReceiptState,
     SHARED_TERMINAL_INPUT_CAPABILITY, ScreenSnapshot, ScreenSnapshotProfile,
@@ -241,6 +243,27 @@ impl LocalSession {
             }
             result => result,
         }
+    }
+
+    /// Waits for the person's answers to the question that event
+    /// `source_sequence` reported to this session, for as long as the Host
+    /// lets the wait stand. It is no attachment. A Host that predates it
+    /// refuses with [`ClientError::MissingCapability`] before it is asked.
+    #[cfg(any(unix, windows))]
+    pub fn wait_for_question_answers(
+        &self,
+        source_sequence: u64,
+        authorization_proof_reference: Option<String>,
+    ) -> Result<AgentQuestionWaitOutcome, ClientError> {
+        let capability = AGENT_QUESTION_WAIT_CAPABILITY;
+        if !self.descriptor.lists_capability(capability) {
+            return Err(ClientError::MissingCapability { capability });
+        }
+        crate::connection::wait_for_question_answers(
+            &self.manifest,
+            source_sequence,
+            authorization_proof_reference,
+        )
     }
 
     pub fn read_screen(

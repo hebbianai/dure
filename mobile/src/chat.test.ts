@@ -18,6 +18,7 @@ import {
   defaultSessionView,
   offersServerChat,
   opensChatOnly,
+  resumableAgentId,
   promptAdmission,
   refreshMark,
   sendsNow,
@@ -139,6 +140,21 @@ describe("offersServerChat", () => {
   });
 });
 
+it("offers resume only for the current unexpected exit on a capable computer", () => {
+  const failure = { code: "provider_exited", terminal_epoch: "terminal-1", occurred_unix_ms: "1000" };
+  const ended = {
+    ...serverAgent({ ready: false, lifecycle: "exited", failure }),
+    last_conversation: true, resume_session: true, presentation: { agentId: "agent" },
+  };
+  expect(resumableAgentId(ended)).toBe("agent");
+  for (const difference of [
+    { resume_session: undefined }, { ready: true }, { agent_chat: true }, { last_conversation: false },
+    { presentation: { ...ended.presentation, restingSinceMs: 100 } }, { presentation: undefined },
+    { failure: { ...failure, code: "provider_exited_at_sign_in" } },
+    { failure: null }, { terminal_epoch: "new" },
+  ]) expect(resumableAgentId({ ...ended, ...difference })).toBeUndefined();
+});
+
 describe("opensChatOnly", () => {
   it("opens a chat-owned agent and an ended agent whose computer reads its last conversation", () => {
     expect(opensChatOnly({ ready: true, agent_chat: true })).toBe(true);
@@ -190,6 +206,9 @@ describe("attentionNotice", () => {
     expect(
       attentionNotice(runtime({ attention: "input_required", inputReason: "first_run_prompt" })),
     ).toEqual({ kind: "code_mode" });
+    expect(
+      attentionNotice(runtime({ attention: "input_required", inputReason: "start_held" })),
+    ).toEqual({ kind: "start_held" });
     expect(
       attentionNotice(
         runtime({ attention: "input_required", inputReason: "held_prompts", heldPrompts: { count: 624 } }),
@@ -579,6 +598,21 @@ describe("applyAnswerFrom", () => {
 
   it("shows a whole answer over whatever was read before", () => {
     expect(applyAnswerFrom(shownAt(300), transcriptAnswer({ cursor: at(20) }), at(100)).kind).toBe("show");
+  });
+
+  it("replaces overlapping messages once and continues from the whole answer's position", () => {
+    const previous = shownAt(100);
+    const entries = [...previous.entries, { role: "agent" as const, text: "Checking." }];
+    const whole = applyAnswerFrom(previous, transcriptAnswer({ entries, cursor: at(180) }), at(100));
+    if (whole.kind !== "show") throw new Error("Expected the whole transcript");
+    expect(whole.transcript.entries).toEqual(entries);
+    expect(whole.transcript.cursor).toEqual(at(180));
+
+    const next = applyAnswerFrom(whole.transcript, more(260), at(180));
+    if (next.kind !== "show") throw new Error("Expected the append");
+    expect(next.transcript.entries).toEqual([...entries, ...more(260).entries]);
+    expect(next.transcript.cursor).toEqual(at(260));
+    expect(applyAnswerFrom(next.transcript, more(260), at(180))).toEqual({ kind: "read" });
   });
 });
 

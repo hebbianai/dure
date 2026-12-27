@@ -2,7 +2,8 @@ import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { launchAccountNote } from "@/lib/work/launchAccountNotice";
+import { UncutText } from "./UncutText";
+import { launchAccountNote, launchAccountReset } from "@/lib/work/launchAccountNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
@@ -51,7 +52,7 @@ import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
+import { useFindWorkConversation, WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkScheduleNotice } from "@/components/work/WorkScheduleNotice";
 import { WorkFailedStart } from "@/components/work/WorkFailedStart";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
@@ -95,11 +96,7 @@ import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWin
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
-/** The new Work screen's main area (#2651): the person's conversation with
- * the agent of the row the list shows, and its work beside it when asked.
- * Until the agent writes to the person, Work shows the agent's own work
- * where Conversation is offered. Otherwise the first send opens their
- * conversation (#3111). */
+/** Work's conversation with the agent or its first-write view (#2651). */
 export function WorkDirectConversation({
 	row,
 	reading = false,
@@ -112,30 +109,25 @@ export function WorkDirectConversation({
 	if (!row) return reading ? <WorkConversationWait /> : <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent;
 	if (row.child) return (
-		<WorkConversationArea>
+		<WorkConversationArea rowKey={row.key} sideOpen={false}>
 			<section className="flex min-w-0 flex-1 flex-col overflow-y-auto">
 				<div className="m-auto w-full max-w-lg py-4"><WorkFailedStart row={row} name={name} line={null} /></div>
 			</section>
 		</WorkConversationArea>
 	);
-	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} name={name} />;
+	if (!row.direct && agent) return <FindConversation row={row} agent={agent} name={name} />;
 	return <ConversationArea row={row} name={name} />;
 }
 
-/** An agent that has not written to the person: its own box where its
- * provider shows one here, else the box that writes to it first. */
-function NotWrittenYet({
-	row,
-	agent,
-	name,
-}: {
+function FindConversation({ row, agent: listed, name }: {
 	row: WorkRow;
-	agent: Agent;
+	agent: NonNullable<WorkRow["agent"]>;
 	name: string;
 }) {
+	const agent = listed.app;
 	const { runtime } = useNativeAgentResponseState(agent);
-	// Judged from what is known at mount, so a moment without the runtime's
-	// state doesn't swap one box for the other.
+	const finding = useFindWorkConversation(listed.profile, listed.id);
+	if (finding) return <WorkConversationWait profile={listed.profile} onAgain={finding} />;
 	if (workRowBox({ written: false, app: agent }, runtime) === "agentWork") {
 		return <AgentWork row={row} agent={agent} name={name} />;
 	}
@@ -247,8 +239,10 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		requestInSide({ kind: "work_card", quiet: true });
 		openSideTab(row.key, tab);
 	};
+	const workShown = !!side?.open && side.tab === "work";
 	const openAttention = useMemo(() => {
-		if (!agent || attentionRoute.kind === "none") return undefined;
+		if (!agent || attentionRoute.kind === "none" || (attentionRoute.kind === "terminal" && terminalShown)) return undefined;
+		if (attentionRoute.kind === "show_work" && workShown) return undefined;
 		return (clickedDisplay: AgentDisplayState) => {
 			const route = attentionRouteFor(clickedDisplay);
 			if (route.kind === "work_card") {
@@ -259,14 +253,14 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 				answerInTerminal();
 				return;
 			}
-			if (route.kind === "reveal_pane") {
-				revealAgent(agent.id);
-			}
+			if (route.kind === "show_work") openSideTab(row.key, "work");
+			if (route.kind === "reveal_pane") revealAgent(agent.id);
 		};
 	}, [
 		agent,
-		attentionRoute.kind,
+		attentionRoute.kind, terminalShown, workShown,
 		attentionRouteFor,
+		openSideTab, row.key,
 		requestInSide,
 		answerInTerminal,
 	]);
@@ -285,7 +279,7 @@ function ConversationArea({ row, name }: { row: WorkRow; name: string }) {
 		[agent, openFilePreview, row.key],
 	);
 	return (
-		<WorkConversationArea openWork={openAttention} openTerminal={openOwnTerminal}>
+		<WorkConversationArea rowKey={row.key} sideOpen={!!agent && !!side?.open} dialog={dialog} openWork={openAttention} openTerminal={openOwnTerminal}>
 			{agent && <WorkConversationFollow key={agent.id} agent={agent} />}
 			<section
 				data-work-agent={agent?.id}
@@ -436,7 +430,7 @@ function AgentWork({
 		? () => void openAgentSessionWindow(agent.id, name, paneOwnerId)
 		: undefined;
 	return (
-		<WorkConversationArea>
+		<WorkConversationArea rowKey={row.key} sideOpen={!!side?.open}>
 			<WorkConversationFollow key={agent.id} agent={agent} />
 			<section
 				ref={sectionRef}
@@ -456,6 +450,7 @@ function AgentWork({
 				<WorkBackgroundWork agent={agent} />
 				<WorkConversation
 					agent={agent}
+					firstMessage={row.agent && { profile: row.agent.profile, name }}
 					paneId={pane?.panelId}
 					onOpenLargeWindow={openLargeWindow}
 					forceTerminal={terminalOpen}
@@ -788,7 +783,7 @@ function DirectTimeline({
 			message.seq > started.seq && (!started.accountNotice || message.author === snapshot.viewer),
 		);
 	const account = startedHere ? started.accountNotice : undefined;
-	const reset = account?.notice.reason === "limit" ? account.notice.limit.resetsAtMs : undefined;
+	const reset = account && launchAccountReset(account);
 	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
 	const notice = startedHere && account && launchAccountNote(
 		account, (messages ?? []).some((message) => message.seq > started.seq), expired,
@@ -833,6 +828,9 @@ function DirectTimeline({
 					onOpenThread={noThread}
 					onLatestShown={setLatest}
 					rowsAtEnd
+					messageLineHeight={Math.max(lineHeight, 1.65)}
+					// Adjacent rows already contribute 2px each to the 12px gap.
+					groupedMessagePadding={8}
 					extra={steps}
 				/>
 			)}
@@ -849,7 +847,7 @@ function DirectTimeline({
 					{notice && (
 						<div className="mt-1">
 							<span role="status">
-								{notice.text}
+								<UncutText text={notice.text} whole={notice.whole} />
 								{notice.warning && <span className="text-status-warn"> {notice.warning}</span>}
 							</span>{" "}
 							{notice.suggestion && row.agent?.app && (

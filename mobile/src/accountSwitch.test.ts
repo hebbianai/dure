@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   accountHub,
   accountName,
+  accountPress,
   accountSummaryText,
   choiceId,
   durationText,
@@ -10,6 +11,7 @@ import {
   refusalText,
   retryKeepsPress,
   separateLimitText,
+  stayedAccount,
   usageText,
 } from "./accountSwitch";
 import type { HubSessions } from "./allSessions";
@@ -77,7 +79,7 @@ describe("account wording", () => {
     expect(accountSummaryText(session("s", { presentation: { account: { label: "Work" } } }))).toBe("Work");
     expect(
       accountSummaryText(session("s", { presentation: { account: { label: "Work", pending: {} } } })),
-    ).toBe("Work → Default account after this turn");
+    ).toBe("Work → Default account when idle");
   });
 
   it("puts the computer's compact duration into words, kept on one line, and keeps what it cannot read", () => {
@@ -137,6 +139,57 @@ describe("outcomeNotice", () => {
   it("falls back to the computer's sentence for a code it does not know", () => {
     expect(refusalText("failed", "Could not switch the account: boom")).toBe("Could not switch the account: boom");
     expect(refusalText(null, null)).toBe(t("account.refused.unknown"));
+  });
+
+  // A press on the account that waits takes its switch back (#3902).
+  it("says that the session stayed, and what an older computer could not do", () => {
+    expect(outcomeNotice(answer({ outcome: "switched" }), "Spare", "Work")).toEqual({
+      tone: "done",
+      text: t("account.notice.stayed", { current: "Work", account: "Spare" }),
+    });
+    // A computer that can't take a switch back answers as for any press on the account in use.
+    expect(outcomeNotice(answer({ outcome: "refused", code: "already_current", detail: "x" }), "Spare", "Work")).toEqual({
+      tone: "error",
+      text: t("account.refused.cannotCancel"),
+    });
+    // Its own sentence for a failure is about a switch, and in its own language.
+    expect(outcomeNotice(answer({ outcome: "refused", code: "failed", detail: "Could not switch the account: x" }), "Spare", "Work")?.text)
+      .toBe(t("account.refused.cancelFailed"));
+    // Any other answer reads as it does for a switch.
+    expect(outcomeNotice(answer({ outcome: "in_progress" }), "Spare", "Work")?.text).toBe(t("account.notice.inProgress"));
+    expect(outcomeNotice(answer({ outcome: "refused", code: "session_missing", detail: "x" }), "Spare", "Work")?.text)
+      .toBe(t("account.refused.sessionMissing"));
+    expect(outcomeNotice(answer({ outcome: "refused", code: "busy", detail: "x" }), "Spare", "Work")?.text)
+      .toBe(t("account.refused.busy"));
+  });
+});
+
+describe("stayedAccount", () => {
+  const work = { account_id: "acct-work", label: "Work", current: true, pending: false };
+  const spare = { account_id: "acct-spare", label: "Spare", current: false, pending: true };
+  const other = { account_id: "acct-other", label: "Other", current: false, pending: false };
+
+  it("is the account in use for a press on the account that waits, and nothing for any other press", () => {
+    expect(stayedAccount([work, spare, other], spare)).toBe(work);
+    expect(stayedAccount([work, spare, other], other)).toBeUndefined();
+    // No account in use is listed: the press is the switch it always was.
+    expect(stayedAccount([spare, other], spare)).toBeUndefined();
+  });
+
+  it("asks the computer for the account in use, and for the pressed account otherwise", () => {
+    const stay = accountPress([work, spare, other], spare);
+    expect(stay.accountId).toBe("acct-work");
+    expect(stay.notice(answer({ outcome: "switched" }))?.text)
+      .toBe(t("account.notice.stayed", { current: "Work", account: "Spare" }));
+    const move = accountPress([work, spare, other], other);
+    expect(move.accountId).toBe("acct-other");
+    // Taking a switch back asks for the same account as a switch to it would:
+    // a press kept after an unknown outcome is never the other one's.
+    const back = accountPress([spare, other, { ...work, current: false }], { ...work, current: false });
+    expect(back.accountId).toBe(stay.accountId);
+    expect(new Set([stay.key, move.key, back.key]).size).toBe(3);
+    expect(accountPress([work, spare, other], spare).key).toBe(stay.key);
+    expect(move.notice(answer({ outcome: "switched" }))?.text).toBe(t("account.notice.switched", { account: "Other" }));
   });
 });
 

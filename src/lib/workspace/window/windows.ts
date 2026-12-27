@@ -1,5 +1,5 @@
 import { t } from "@/lib/i18n";
-import { DurableRehydrationCoordinator } from "@/lib/persistence/durableRehydrationCoordinator";
+import { followDurableStore } from "@/lib/persistence/followDurableStore";
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import { DURABLE_APP_STORE_NAME, useStore } from "@/store";
 import { useEffect } from "react";
@@ -26,12 +26,12 @@ import {
   loadShellCornerRadius,
 } from "@/lib/workspace/window/windowShellShape";
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
-import {
-  subscribeDurableStoreChanged,
-} from "@/lib/workspace/window/durableStoreBroadcast";
+import { followHiddenFilePanesOfOtherWindows } from "@/lib/workspace/pane/hiddenFilePanesStore";
+import { followHiddenPanesOfOtherWindows } from "@/lib/workspace/pane/hiddenPanesStore";
 import { subscribeCurrentWindowResize } from "@/lib/workspace/window/currentWindowResize";
 import { WebviewKeyboardFocusRecovery } from "@/lib/workspace/window/webviewKeyboardFocusRecovery";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
+import { settleWithin } from "@/lib/scheduling/settleWithin";
 import { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 import {
 	followedSessionWindowAgent,
@@ -62,6 +62,7 @@ import {
 import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompatibility";
 import { openNativeDesktopWindow, webviewStorageOptions } from "@/lib/ipc/core";
 import { keepOnTopWindowOptions } from "@/lib/workspace/window/windowKeepOnTop";
+import { savedWindowFrameOptions } from "@/lib/workspace/window/windowSavedFrameRuntime";
 import {
 	agentSessionWindowLabel,
 	popoutWindowLabel,
@@ -374,6 +375,8 @@ async function revealOrCreateSecondaryWindow({
       url,
       title,
       ...frame,
+      // A window whose size and place were saved comes back there.
+      ...(await savedWindowFrameOptions(label)),
       ...GLASS_WINDOW_NATIVE_OPTIONS,
       ...keepOnTopWindowOptions(label),
       focus,
@@ -556,14 +559,55 @@ export async function openPopoutWindow(
  *  that window then comes forward too. */
 async function goToPopoutWindow(spaceId: string, name: string) {
 	if (await openPopoutWindow(spaceId, name)) return;
-	const label = popoutWindowLabel(spaceId);
-	const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-	const late = await pollForWindow(
-		() => WebviewWindow.getByLabel(label).catch(() => null),
+	const late = await popoutWindowOpenedElsewhere(
+		popoutWindowLabel(spaceId),
 		LATE_WINDOW_MS,
-		200,
 	);
 	if (late) await revealSecondaryWindow(late, SECONDARY_WINDOW_OPEN_TIMEOUT_MS);
+}
+
+/** The window of a popout Space that an opening already under way brings,
+ *  once it is there; nothing when it is not within `waitMs`. */
+async function popoutWindowOpenedElsewhere(label: string, waitMs: number) {
+	const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+	return pollForWindow(
+		() => WebviewWindow.getByLabel(label).catch(() => null),
+		waitMs,
+		200,
+	);
+}
+
+/** Opens the window of a popout Space for what is to happen there without a
+ *  person having gone to it, such as a CLI call: the window gets no keyboard,
+ *  and one that is there is left as it is. Answers its label once it shows
+ *  the Space. Answers nothing for a Space with no window of its own, and when
+ *  the window does not show the Space within `waitMs`; it goes on opening. */
+export async function openPopoutWindowQuietly(
+	spaceId: string,
+	waitMs: number,
+): Promise<string | undefined> {
+	const space = useStore.getState().spaces.find(({ id }) => id === spaceId);
+	if (space?.kind !== "popout") return undefined;
+	const deadline = Date.now() + waitMs;
+	const left = () => Math.max(1, deadline - Date.now());
+	try {
+		const label = popoutWindowLabel(space.id);
+		const opened = await settleWithin(
+			openPopoutWindow(space.id, space.name, { focus: false }),
+			waitMs,
+			"late" as const,
+		);
+		if (opened === "late") return undefined;
+		// It was not opened here. Another opening of it may be under way, such
+		// as a second call's: the window that one brings is the one to wait for.
+		if (!opened && !(await popoutWindowOpenedElsewhere(label, left())))
+			return undefined;
+		await waitForMountedWorkspaceWindow(space.id, label, left());
+		return label;
+	} catch (error) {
+		console.error(`[popout window:${spaceId}] not ready for a request`, error);
+		return undefined;
+	}
 }
 
 /** Tells the window of a popout Space what to do there. A window hears
@@ -686,11 +730,6 @@ const MAIN_WINDOW_MIRRORS = [
  * and hold what only the main window knows in every other window.
  * activeSpaceId remains window-local because it is not persisted. */
 export function startWindowSync() {
-	const rehydration = new DurableRehydrationCoordinator(
-		async () => {
-			await recoverCurrentDurableStoreProjection();
-		},
-	);
   const stopAgentSessionCommands = subscribeAgentSessionWindowCommands(
     executeAgentSessionWindowCommand,
   );
@@ -701,34 +740,30 @@ export function startWindowSync() {
   const mirrorSide = isMainWindow() ? "publish" : "follow";
   const stopMirrors = MAIN_WINDOW_MIRRORS.map((mirror) => mirror[mirrorSide]());
   const stopLaunchSettings = shareLaunchPresentations();
-  const onStorage = (event: StorageEvent) => {
-		if (event.key !== DURABLE_APP_STORE_NAME) return;
-		rehydration.request();
-  };
-  window.addEventListener("storage", onStorage);
-  // Tauri WebViews do not share browser storage events. The native event carries
-  // no state; subscribe first, then read the one durable authority.
-  const stopDurableStore = subscribeDurableStoreChanged(
-    DURABLE_APP_STORE_NAME,
-    () => rehydration.request(),
-  );
+  const appStore = followDurableStore(DURABLE_APP_STORE_NAME, async () => {
+    await recoverCurrentDurableStoreProjection();
+  });
+  // Every window hides panes and brings them back.
+  const stopHiddenPanes = [
+    followHiddenPanesOfOtherWindows(),
+    followHiddenFilePanesOfOtherWindows(),
+  ];
   // A delayed receipt may describe a superseded Host. Reuse the durable read;
   // its post-commit invalidation also covers hints delivered before persistence.
   const stopManagedRehost = listenWhenReady(
     MANAGED_AGENT_REHOSTED_EVENT,
-    () => rehydration.request(),
+    () => appStore.request(),
   ).catch((error) => {
     console.warn("[window-sync] managed rehost subscription failed", error);
     return () => {};
   });
   return () => {
-    window.removeEventListener("storage", onStorage);
-		rehydration.dispose();
+    appStore.stop();
+    for (const stopHidden of stopHiddenPanes) stopHidden();
     stopAgentSessionCommands();
     stopRuntimeState();
     for (const stopMirror of stopMirrors) stopMirror();
     stopLaunchSettings();
-    stopDurableStore();
     void stopManagedRehost.then((stop) => stop());
   };
 }

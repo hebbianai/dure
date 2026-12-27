@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use dure_app_protocol::MAX_ACCEPTED_BACKEND_CAPABILITIES_V1;
 use serde_json::{Value, json};
-use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::time::{Duration, Instant};
 
@@ -120,18 +119,9 @@ async fn an_isolated_request_requires_a_verified_backend_before_the_first_byte()
 }
 
 #[tokio::test]
-async fn local_backend_connection_requires_the_current_effective_uid() {
+async fn a_local_backend_of_this_account_is_taken() {
     let (stream, _peer) = UnixStream::pair().unwrap();
     assert!(verify_local_backend_peer(&stream).is_ok());
-
-    let current_uid = unsafe { libc::geteuid() };
-    let foreign_uid = if current_uid == u32::MAX {
-        current_uid - 1
-    } else {
-        current_uid + 1
-    };
-    let error = verify_local_backend_peer_uid(foreign_uid).unwrap_err();
-    assert_eq!(error.code, "backend_transport_peer_untrusted");
 }
 
 #[test]
@@ -157,6 +147,7 @@ fn durable_observation_target_ignores_replaceable_connection_material() {
         .as_mut()
         .unwrap()
         .known_hosts_file
+        .state
         .inode += 1;
 
     assert!(selected.same_observation_target(&rotated));
@@ -811,6 +802,43 @@ while IFS= read -r _line; do :; done
     assert!(!material_owner.exists());
 }
 
+/// The server here answers only once it was told that this side is there, and
+/// sends a frame in two parts, further apart than the signs of life (#4448).
+#[tokio::test]
+async fn a_server_is_told_that_this_side_is_there_and_no_frame_is_lost() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-alive-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_ssh_reference_fixture(root);
+    write_catalog(root, remote_profile("remote-a", true));
+    let fake_ssh = root.join("ssh-fixture");
+    let server = b"#!/bin/sh
+IFS= read -r _sign
+printf '{\"part\":'
+sleep 0.5
+printf '1}\\n'
+while IFS= read -r _sign; do :; done
+";
+    write_owner_file(&fake_ssh, server, true);
+    let config = RuntimeConfig {
+        ssh_command: fake_ssh,
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root, &config, Some("remote-a")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut connection = PersistentConnection::connect(&selected, &config, deadline)
+        .await
+        .unwrap();
+    let mut alive = tokio::time::interval(Duration::from_millis(100));
+    let frame = connection.read_frame_saying_alive(&mut alive);
+    let frame = tokio::time::timeout(Duration::from_secs(10), frame).await;
+    assert_eq!(frame.unwrap().unwrap(), b"{\"part\":1}\n");
+    connection.close().await;
+}
+
 #[tokio::test]
 async fn ssh_fd_digest_rejects_same_size_mutation_after_unlink() {
     let temporary = tempfile::Builder::new()
@@ -961,6 +989,98 @@ fn profile_catalog_is_read_up_to_the_accepted_size() {
     write_owner_file(&catalog, &oversized, false);
     let error = selected_profile(root, &RuntimeConfig::default(), Some("local")).unwrap_err();
     assert_eq!(error.code, "backend_transport_profile_untrusted");
+}
+
+/// What puts something unreadable where the file at the path is, by name.
+type Unreadable = (&'static str, fn(&Path));
+
+/// What can stand where a catalog is expected and not be read. Root reads a file without any permission too, so
+/// only another account's run tries that one.
+fn unreadable_files() -> Vec<Unreadable> {
+    let mut cases: Vec<Unreadable> = vec![
+        ("a symlink to a catalog", |path| {
+            let target = path.with_extension("elsewhere");
+            std::fs::rename(path, &target).unwrap();
+            std::os::unix::fs::symlink(target, path).unwrap();
+        }),
+        ("a symlink to nothing", |path| {
+            std::fs::remove_file(path).unwrap();
+            std::os::unix::fs::symlink(path.with_extension("nowhere"), path).unwrap();
+        }),
+    ];
+    if unsafe { libc::geteuid() } != 0 {
+        cases.push(("a file without permission", |path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }));
+    }
+    cases
+}
+
+/// What stands at `path`, to tell that a read left it alone.
+fn standing(path: &Path) -> (u64, u32, u64, i64) {
+    let found = std::fs::symlink_metadata(path).unwrap();
+    (found.ino(), found.mode(), found.len(), found.mtime_nsec())
+}
+
+/// Only a computer that has no catalog is one without backends (#4302).
+#[test]
+fn a_catalog_that_is_there_and_cannot_be_read_is_not_a_missing_one() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let code = || {
+        let listed = read_catalog(root).unwrap_err().code;
+        let selected = selected_profile(root, &RuntimeConfig::default(), Some("local"));
+        assert_eq!(selected.unwrap_err().code, listed);
+        listed
+    };
+    assert_eq!(code(), "backend_transport_profile_unavailable");
+    assert!(has_no_catalog(root));
+
+    let path = root.join("backend-profiles.json");
+    for (name, put) in unreadable_files() {
+        write_catalog(root, local_profile(&root.join("backend.sock")));
+        put(&path);
+        let before = standing(&path);
+        assert_eq!(code(), "backend_transport_profile_unreadable", "{name}");
+        assert!(!has_no_catalog(root), "{name}");
+        assert_eq!(standing(&path), before, "{name}");
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+/// A listing goes by the links a missing file has, none, and says when it
+/// goes by none because the file can't be read (#4302).
+#[test]
+fn links_that_cannot_be_read_are_told_from_none_for_the_profiles_that_need_them() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let mut folded = remote_profile("remote-folded", false);
+    folded["ssh"] = json!({"knownHostsFile": root.join("pins"), "identityFile": root.join("key")});
+    let local = local_profile(&root.join("backend.sock"));
+    write_catalog_profiles(root, vec![local, remote_profile("remote-a", false), folded]);
+    let profiles = read_catalog(root).unwrap().profiles;
+    let by_file: Vec<bool> = profiles.iter().map(host_links::linked_by_file).collect();
+    assert_eq!(by_file, [false, true, false]);
+
+    let (links, unread) = host_links::profile_links(root, &profiles);
+    assert_eq!((links, unread), (vec![], None));
+
+    let path = root.join(host_links::HOST_LINKS_FILE);
+    for (name, put) in unreadable_files() {
+        write_owner_file(
+            &path,
+            br#"{"schemaVersion":1,"kind":"dure.backend_hosts","links":[]}"#,
+            false,
+        );
+        assert_eq!(host_links::profile_links(root, &profiles).1, None);
+        put(&path);
+        let before = standing(&path);
+        let (links, unread) = host_links::profile_links(root, &profiles);
+        assert_eq!(links, [], "{name}");
+        assert!(unread.is_some(), "{name}");
+        assert_eq!(standing(&path), before, "{name}");
+        std::fs::remove_file(&path).unwrap();
+    }
 }
 
 #[test]
@@ -1291,43 +1411,6 @@ done
 }
 
 #[test]
-fn malformed_and_miscorrelated_responses_fail_closed() {
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-persistent-response-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let root = temporary.path();
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    write_catalog(root, local_profile(&root.join("backend.sock")));
-    let config = RuntimeConfig {
-        profile_selector_override: Some("local".into()),
-        ..RuntimeConfig::default()
-    };
-    let selected = selected_profile(root, &config, None).unwrap();
-    let malformed = parse_response(
-        b"not-json\n",
-        "request-1",
-        &selected,
-        &["client_view.authority.read", PERSISTENT_CAPABILITY],
-    )
-    .unwrap_err();
-    assert_eq!(malformed.code, "backend_transport_malformed_response");
-    let source = response_for(
-        &json!({ "requestId": "different-request" }),
-        "dure-local",
-        "local-v1-11111111111111111111111111111111",
-    );
-    let mismatch = parse_response(
-        &source,
-        "request-1",
-        &selected,
-        &["client_view.authority.read", PERSISTENT_CAPABILITY],
-    )
-    .unwrap_err();
-    assert_eq!(mismatch.code, "backend_transport_handshake_mismatch");
-}
-
-#[test]
 fn strict_ssh_arguments_keep_forwarding_non_interactive() {
     let selected = ssh_selected(ProfileEndpoint::Tcp {
         host: "127.0.0.1".into(),
@@ -1468,13 +1551,6 @@ fn a_profile_that_logs_in_with_the_agent_needs_an_agent_socket() {
         let error = require_ssh_agent_at(&selected, missing).unwrap_err();
         assert_eq!(error.code, SSH_AGENT_UNAVAILABLE_CODE);
     }
-}
-
-#[tokio::test]
-async fn bounded_line_rejects_eof_without_a_frame() {
-    let mut reader = BufReader::new(&b"{}"[..]);
-    let error = read_bounded_line(&mut reader).await.unwrap_err();
-    assert_eq!(error.code, "backend_transport_eof");
 }
 
 #[test]

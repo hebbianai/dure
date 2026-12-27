@@ -369,9 +369,52 @@
   font-size: calc(12 * var(--type));
 }
 
+/* Keep the duration readable even when a long status needs a second line. */
+.work-row__words--working {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+
 .work-row--waits .work-row__words {
   color: var(--foreground);
   -webkit-line-clamp: 2;
+}
+
+.work-row--failed-start .work-row__words {
+  display: block;
+}
+
+.failed-start .pair-button[data-remove] {
+  color: var(--destructive);
+}
+
+/* In line with the tray sheet's title, as the session info sheet's lines are. */
+.failed-start__said {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+.failed-start__reason {
+  margin: 0;
+  color: var(--foreground);
+  font: 400 calc(14 * var(--type))/1.429 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.work-row--folder-declined .work-row__words,
+.failed-start__reason--muted {
+  color: var(--muted-foreground);
+}
+
+.failed-start__away {
+  margin: 0;
+  padding: 0 4px;
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.42 var(--font-ui);
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 /* The desktop Work row's unread mark (#2970): a dot, a number past one, in
@@ -439,14 +482,23 @@
   white-space: nowrap;
 }
 
-/* The computer a server key was asked on, after the server's name. */
+/* Whose question it is, then the computer it was asked on (`askHead`). Neither
+ * is cut: the computer moves to its own line where both don't fit. */
+.work-approval__head--named {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.work-approval__head--named .work-approval__agent {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .work-approval__where {
   min-width: 0;
-  overflow: hidden;
   color: var(--muted-foreground);
   font: 400 calc(11 * var(--type-chrome))/1.364 var(--font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .work-approval__tag {
@@ -657,6 +709,14 @@
 
 .work-row__state .session-row__field {
   display: inline;
+}
+
+/* Why its agent stopped, or that it goes on by itself, stands where the
+ * row's words do, in their type (#4550). */
+.work-row--stopped .work-row__words > .work-row__state:not(.work-row__state--leads),
+.work-row--stopped .work-row__words > .work-row__state:not(.work-row__state--leads) :is(.session-row__field, .session-row__text) {
+  color: inherit;
+  font: inherit;
 }
 
 .work-row__state .session-row__sign {

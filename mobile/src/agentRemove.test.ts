@@ -70,6 +70,7 @@ describe("createAgentRemover", () => {
       describeError: () => "Lost the connection",
       report: vi.fn(),
       finish: vi.fn(),
+      hideRemoved: vi.fn(),
       refresh: vi.fn(async () => {}),
       onRefusal: vi.fn(),
     };
@@ -109,6 +110,50 @@ describe("createAgentRemover", () => {
     await remover.remove(target);
     expect(presses()).toEqual(["press-1", "press-1", "press-1", "press-2"]);
     expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the exact declined folder choice only on the computer's yes", async () => {
+    const { port, remover } = setUp();
+    const { hubId, agentId, title } = target;
+    const hideOnRemove = { "hub-1\nagent-1": '["dm",1]@123' };
+    const declined = { hubId, agentId, title, startFailedAtMs: 123, hideOnRemove };
+    sent.mockResolvedValueOnce(refused("not_removable")).mockRejectedValueOnce(new Error("lost")).mockResolvedValue(removed);
+    await remover.remove(declined);
+    await remover.remove(declined);
+    expect(port.hideRemoved).not.toHaveBeenCalled();
+    await remover.remove(declined);
+    expect(port.hideRemoved.mock.calls).toEqual([[hideOnRemove]]);
+    expect(presses()).toEqual(["start:123:press-1", "start:123:press-2", "start:123:press-2"]);
+  });
+
+  it("says that a failed start is running when the desktop retry won", async () => {
+    const { port, remover } = setUp();
+    const { hubId, agentId, title } = target;
+    sent.mockResolvedValueOnce(refused("source_retained"));
+    await remover.remove({ hubId, agentId, title, startFailedAtMs: 123 });
+    expect(port.onRefusal).toHaveBeenCalledWith(t("agentRemove.refused.started"));
+  });
+
+  it("says that a failed start has changed when its retry failed again", async () => {
+    const { port, remover } = setUp();
+    const { hubId, agentId, title } = target;
+    sent.mockResolvedValueOnce(refused("not_removable")).mockResolvedValueOnce(refused("not_removable"));
+    await remover.remove({ hubId, agentId, title, startFailedAtMs: 123 });
+    await remover.remove(target);
+    expect(port.onRefusal.mock.calls).toEqual([
+      [t("agentRemove.refused.startChanged")], [t("agentRemove.refused.notRemovable")],
+    ]);
+  });
+
+  it("binds a lost failed-start removal to that start across retries and owner checks", async () => {
+    const { confirm, remover } = setUp();
+    const { hubId, agentId, title } = target;
+    const failed = { hubId, agentId, title, startFailedAtMs: 123 };
+    sent.mockRejectedValueOnce(new Error("lost")).mockResolvedValue(removed);
+    await remover.remove(failed);
+    await remover.remove(failed);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(presses()).toEqual(["start:123:press-1", "start:123:press-1"]);
   });
 
   it("makes a new press after a refusal, and for another agent", async () => {

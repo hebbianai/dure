@@ -50,6 +50,15 @@ describe("managedCredentialSwitchTransition", () => {
 				lastError: "replacement_failed",
 			}),
 		).toBe(false);
+		// Saved for the agent's backend before the update: no watcher here
+		// goes on with it (#3902).
+		expect(
+			shouldPresentManagedCredentialSwitchTransition(false, {
+				completionRuntimeRevision: "12",
+				completionTurnCompletedCount: "7",
+				sourceSelectionRevision: 4,
+			}),
+		).toBe(false);
 	});
 
 	it("turns only transient hard health into connecting", () => {

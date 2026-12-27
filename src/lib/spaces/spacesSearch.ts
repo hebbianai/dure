@@ -28,7 +28,11 @@ export function openSpaceRowSearchParts(row: {
 	projectName: string;
 	provider: string | null | undefined;
 	cwd: string;
-	relativePath: string | undefined;
+	relativePath?: string;
+	branch?: string;
+	hostLabel?: string;
+	hostId?: string;
+	path?: string;
 }): (string | null | undefined)[] {
 	return [
 		row.title,
@@ -37,6 +41,10 @@ export function openSpaceRowSearchParts(row: {
 		row.provider,
 		row.cwd,
 		row.relativePath,
+		row.branch,
+		row.hostLabel,
+		row.hostId,
+		row.path,
 	];
 }
 

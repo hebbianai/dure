@@ -185,7 +185,12 @@ fn claude_session_settings_follow_the_latest_main_thread_turn() {
     fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
     let empty = root.path().join("sessions");
     assert_eq!(
-        read_session_settings_roots(&roots(&root.path().join("projects"), &empty), "claude", id),
+        read_session_settings_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None
+        ),
         Ok(ProviderSessionSettings {
             model: Some("claude-sonnet-5-5".into()),
             effort: Some("low".into()),
@@ -204,17 +209,68 @@ fn claude_session_settings_follow_the_latest_main_thread_turn() {
     )
     .unwrap();
     assert_eq!(
-        read_session_settings_roots(&roots(&root.path().join("projects"), &empty), "claude", id),
+        read_session_settings_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None
+        ),
         Ok(ProviderSessionSettings::default())
     );
     assert!(
         read_session_settings_roots(
             &roots(&root.path().join("projects"), &empty),
             "claude",
-            "missing"
+            "missing",
+            None
         )
         .is_err()
     );
+}
+
+fn latest_turn_run(
+    roots: &TranscriptRoots,
+    provider: &str,
+    conversation: &str,
+    when_asked: bool,
+) -> Result<Option<ProviderTurnRun>, String> {
+    let path = newest_conversation_file(roots, &[], provider, conversation)?;
+    read_latest_turn_run(&path, provider, |_| when_asked)
+}
+
+/// What a turn ran on is the model that answered, not the one asked for.
+#[test]
+fn the_latest_turn_run_names_the_model_that_answered() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000004181";
+    let project = root.path().join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    let file = project.join(format!("{id}.jsonl"));
+    let roots = roots(&root.path().join("projects"), &root.path().join("sessions"));
+    let read = || latest_turn_run(&roots, "claude", id, true);
+    let turn = serde_json::json!({"type":"assistant","timestamp":"2026-12-26T10:00:00.000Z",
+        "requestedModel":"claude-fable-5-2[1m]","effort":"xhigh",
+        "message":{"model":"claude-opus-5-6","content":"ok"}});
+    // The turn is found behind more records than are read first.
+    let later = serde_json::json!({"type":"user","message":{"content":"x".repeat(1024)}});
+    let later = format!("{later}\n").repeat(300);
+    let prompt = serde_json::json!({"type":"user","timestamp":"2026-12-26T09:59:00.000Z",
+        "message":{"content":"go"}});
+    let subagent = serde_json::json!({"type":"user","isSidechain":true,
+        "timestamp":"2026-12-26T09:59:30.000Z","message":{"content":"look"}});
+    fs::write(&file, format!("{prompt}\n{subagent}\n{turn}\n{later}")).unwrap();
+    assert_eq!(
+        read(),
+        Ok(Some(ProviderTurnRun {
+            model: Some("claude-opus-5-6".into()),
+            effort: Some("xhigh".into()),
+            recorded_at: Some("2026-12-26T10:00:00.000Z".into()),
+            asked_at: Some("2026-12-26T09:59:00.000Z".into()),
+        }))
+    );
+    fs::write(&file, later).unwrap();
+    assert_eq!(read(), Ok(None));
+    assert!(!records_turn_settings("opencode"));
 }
 
 /// The model a conversation runs is its latest turn's, until the person
@@ -233,7 +289,12 @@ fn a_model_command_since_the_latest_turn_leaves_the_model_unknown() {
             .map(|line| format!("{line}\n"))
             .collect::<String>();
         fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
-        read_session_model_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
+        read_session_model_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None,
+        )
     };
     let turn = |model: &str| {
         serde_json::json!({"type":"assistant","requestedModel":model,
@@ -261,8 +322,13 @@ fn a_model_command_since_the_latest_turn_leaves_the_model_unknown() {
     );
     // A successor still launches with the turn's settings: it has no others.
     assert_eq!(
-        read_session_settings_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
-            .map(|settings| settings.model),
+        read_session_settings_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None
+        )
+        .map(|settings| settings.model),
         Ok(Some("claude-fable-5-2".into()))
     );
     let with_args = user(
@@ -312,7 +378,8 @@ fn a_model_command_since_the_latest_turn_leaves_the_model_unknown() {
         read_session_model_roots(
             &roots(&root.path().join("projects"), &empty),
             "claude",
-            "missing"
+            "missing",
+            None
         )
         .is_err()
     );
@@ -338,7 +405,12 @@ fn claudes_limit_message_names_the_model_whose_window_the_turn_used_up() {
     };
     let model = |lines: &[serde_json::Value]| {
         write(lines);
-        read_session_model_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
+        read_session_model_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None,
+        )
     };
     let turn = |model: &str| {
         serde_json::json!({"type":"assistant","requestedModel":model,
@@ -411,9 +483,224 @@ fn claudes_limit_message_names_the_model_whose_window_the_turn_used_up() {
     // A successor launches with the turn's settings: the message has none.
     write(&[turn("claude-fable-5-2"), limit("Fable")]);
     assert_eq!(
-        read_session_settings_roots(&roots(&root.path().join("projects"), &empty), "claude", id)
-            .map(|settings| settings.model),
+        read_session_settings_roots(
+            &roots(&root.path().join("projects"), &empty),
+            "claude",
+            id,
+            None
+        )
+        .map(|settings| settings.model),
         Ok(Some("claude-fable-5-2".into()))
+    );
+}
+
+/// Claude's limit message is the conversation's latest word while nothing
+/// ran since its turn ran out of a window: it is read with its record's ID,
+/// and with the model it names where the window is that model's own. A
+/// turn, a prompt or a `/model` since leaves none, and a subagent's is not
+/// the conversation's (#2662).
+#[test]
+fn claudes_limit_message_stands_until_something_runs_since() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000000292";
+    let project = root.path().join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    let transcripts = roots(&root.path().join("projects"), &root.path().join("sessions"));
+    let at = |second: u32| format!("2026-12-27T07:00:{second:02}.000Z");
+    let message = |lines: &[serde_json::Value], since: Option<u32>| {
+        let content = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
+        let since = since.map(|second| {
+            u64::try_from(
+                chrono::DateTime::parse_from_rfc3339(&at(second))
+                    .unwrap()
+                    .timestamp_millis(),
+            )
+            .unwrap()
+        });
+        read_limit_message_roots(&transcripts, "claude", id, since)
+    };
+    let turn = |second: u32| {
+        serde_json::json!({"type":"assistant","timestamp":at(second),
+            "requestedModel":"claude-fable-5-2",
+            "message":{"model":"claude-fable-5-2","content":"ok"}})
+    };
+    let limit = |second: u32, name: &str| {
+        serde_json::json!({"type":"assistant","timestamp":at(second),
+            "uuid":format!("limit-{second}"),"isApiErrorMessage":true,"error":"rate_limit",
+            "isSidechain":false,"message":{"model":"<synthetic>","role":"assistant",
+                "content":[{"type":"text","text":
+                    format!("You've hit your {name} limit · resets Dec 28 at 4pm (Asia/Seoul)")}]}})
+    };
+    let stands = |uuid: &str, model: Option<&str>| {
+        Ok(Some(LimitMessage {
+            uuid: uuid.into(),
+            model: model.map(str::to_owned),
+        }))
+    };
+    let prompt = |second: u32| serde_json::json!({"type":"user","timestamp":at(second),"message":{"content":"go on"}});
+    let model_command = serde_json::json!({"type":"user","timestamp":at(9),"message":{"content":
+        "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"}});
+    assert_eq!(
+        message(&[turn(1), limit(2, "Fable")], None),
+        stands("limit-2", Some("Fable"))
+    );
+    // A window over every model names no model.
+    for name in ["weekly", "session", "5-hour"] {
+        assert_eq!(
+            message(&[turn(1), limit(2, name)], None),
+            stands("limit-2", None),
+            "{name}"
+        );
+    }
+    // Claude answers a prompt it cannot run with the same message again.
+    assert_eq!(
+        message(
+            &[turn(1), limit(2, "weekly"), prompt(3), limit(4, "weekly")],
+            None
+        ),
+        stands("limit-4", None)
+    );
+    // A note Claude adds itself is no input.
+    let mut note = prompt(3);
+    note["isMeta"] = true.into();
+    assert_eq!(
+        message(&[turn(1), limit(2, "weekly"), note], None),
+        stands("limit-2", None)
+    );
+    // Something may run since: a prompt, a turn, or a `/model`.
+    for since in [prompt(3), turn(5), model_command] {
+        assert_eq!(
+            message(&[turn(1), limit(2, "Fable"), since.clone()], None),
+            Ok(None),
+            "{since}"
+        );
+    }
+    // A subagent's message, a message with no ID, or one from before Dure
+    // relaunched the conversation, is not the conversation's.
+    let mut subagent = limit(2, "Fable");
+    subagent["isSidechain"] = true.into();
+    let mut unnamed = limit(2, "Fable");
+    unnamed.as_object_mut().unwrap().remove("uuid");
+    for lines in [vec![turn(1), subagent], vec![turn(1), unnamed]] {
+        assert_eq!(message(&lines, None), Ok(None), "{lines:?}");
+    }
+    assert_eq!(message(&[turn(1), limit(2, "Fable")], Some(3)), Ok(None));
+    assert_eq!(
+        message(&[turn(1), limit(4, "Fable")], Some(3)),
+        stands("limit-4", Some("Fable"))
+    );
+    // Only Claude writes one.
+    assert!(writes_limit_messages("claude"));
+    assert!(!writes_limit_messages("codex"));
+    assert_eq!(
+        read_limit_message_roots(&transcripts, "codex", id, None),
+        Ok(None)
+    );
+}
+
+/// Records written before Dure relaunched the conversation with a selection
+/// of its own are of what ran before, so neither reader counts them; what
+/// it wrote since counts as before (#2662).
+#[test]
+fn records_from_before_a_relaunch_say_nothing_of_the_model() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000000291";
+    let project = root.path().join("projects/project");
+    fs::create_dir_all(&project).unwrap();
+    let empty = root.path().join("sessions");
+    let transcripts = roots(&root.path().join("projects"), &empty);
+    let at = |second: u32| format!("2026-12-26T07:00:{second:02}.000Z");
+    let turn = |second: u32, model: &str| {
+        serde_json::json!({"type":"assistant","timestamp":at(second),"requestedModel":model,
+            "message":{"model":model,"content":"ok"}})
+    };
+    let limit = |second: u32, name: &str| {
+        serde_json::json!({"type":"assistant","timestamp":at(second),"isApiErrorMessage":true,
+            "error":"rate_limit","isSidechain":false,"message":{"model":"<synthetic>",
+                "role":"assistant","content":[{"type":"text","text":
+                    format!("You've hit your {name} limit · resets Dec 28 at 4pm (Asia/Seoul)")}]}})
+    };
+    let model_command = |second: u32| {
+        serde_json::json!({"type":"user","timestamp":at(second),"message":{"content":
+            "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"}})
+    };
+    let read = |lines: &[serde_json::Value], since: u32| {
+        let content = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
+        let since = Some(
+            u64::try_from(
+                chrono::DateTime::parse_from_rfc3339(&at(since))
+                    .unwrap()
+                    .timestamp_millis(),
+            )
+            .unwrap(),
+        );
+        (
+            read_session_model_roots(&transcripts, "claude", id, since),
+            read_session_settings_roots(&transcripts, "claude", id, since)
+                .map(|settings| settings.model),
+        )
+    };
+    // Everything before the relaunch at 0:10 is of the earlier selection.
+    for before in [
+        vec![turn(1, "claude-fable-5-2")],
+        vec![turn(1, "claude-fable-5-2"), limit(2, "Fable")],
+        vec![turn(1, "claude-fable-5-2"), model_command(2)],
+    ] {
+        assert_eq!(
+            read(&before, 10),
+            (Ok(SessionModel::Unrecorded), Ok(None)),
+            "{before:?}"
+        );
+    }
+    // One that names no time counts by where it is.
+    let mut untimed = turn(0, "claude-opus-5-6");
+    untimed.as_object_mut().unwrap().remove("timestamp");
+    assert_eq!(
+        read(&[turn(1, "claude-fable-5-2"), untimed], 10).0,
+        Ok(SessionModel::Recorded("claude-opus-5-6".into()))
+    );
+    // A record as late as the relaunch, or later, is of the new session.
+    assert_eq!(
+        read(
+            &[turn(1, "claude-fable-5-2"), turn(10, "claude-opus-5-6")],
+            10
+        ),
+        (
+            Ok(SessionModel::Recorded("claude-opus-5-6".into())),
+            Ok(Some("claude-opus-5-6".into()))
+        )
+    );
+    assert_eq!(
+        read(
+            &[
+                turn(1, "claude-opus-5-6"),
+                turn(11, "claude-fable-5-2"),
+                limit(12, "Fable")
+            ],
+            10
+        )
+        .0,
+        Ok(SessionModel::LimitHit("Fable".into()))
+    );
+    assert_eq!(
+        read(
+            &[
+                turn(1, "claude-fable-5-2"),
+                turn(11, "claude-opus-5-6"),
+                model_command(12)
+            ],
+            10
+        )
+        .0,
+        Ok(SessionModel::ChangedSince)
     );
 }
 
@@ -443,12 +730,148 @@ fn codex_session_settings_follow_the_latest_default_mode_turn() {
         read_session_settings_roots(
             &roots(&root.path().join("projects"), &root.path().join("sessions")),
             "codex",
-            id
+            id,
+            None
         ),
         Ok(ProviderSessionSettings {
             model: Some("gpt-6-astra".into()),
             effort: Some("low".into()),
         })
+    );
+}
+
+/// When the model was asked decides whether a change of model came too late
+/// for it, so it is when the turn or call began, however its records lie.
+#[test]
+fn the_latest_turn_run_was_asked_when_its_call_began() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000004183";
+    let project = root.path().join("projects/project");
+    let day = root.path().join("sessions/2026/12/26");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&day).unwrap();
+    let roots = roots(&root.path().join("projects"), &root.path().join("sessions"));
+    let at = |minute: u32| format!("2026-12-26T10:{minute:02}:00.000Z");
+    let read = |provider: &str, lines: &[serde_json::Value], when_asked: bool| {
+        let file = match provider {
+            "claude" => project.join(format!("{id}.jsonl")),
+            _ => day.join(format!("rollout-2026-12-26T00-00-00-{id}.jsonl")),
+        };
+        let content: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(file, content).unwrap();
+        latest_turn_run(&roots, provider, id, when_asked)
+            .unwrap()
+            .unwrap()
+    };
+    let asked = |provider: &str, lines: &[serde_json::Value]| read(provider, lines, true).asked_at;
+    // More than is read first.
+    let long = "x".repeat(300 * 1024);
+
+    let user = |minute, content: &str| serde_json::json!({"type":"user","timestamp":at(minute),"message":{"content":content}});
+    let part = |minute, reply: &str| {
+        serde_json::json!({"type":"assistant","timestamp":at(minute),
+            "requestedModel":"claude-opus-5-6",
+            "message":{"id":reply,"model":"claude-opus-5-6","content":"ok"}})
+    };
+    for lines in [
+        // A tool's result between two parts of one reply asked for neither.
+        vec![user(1, "go"), part(2, "m1"), user(3, "ran"), part(4, "m1")],
+        vec![
+            part(0, "m0"),
+            user(1, "go"),
+            part(2, "m1"),
+            user(3, &long),
+            part(4, "m1"),
+        ],
+        vec![part(0, "m0"), user(1, &long), part(2, "m1")],
+    ] {
+        assert_eq!(asked("claude", &lines), Some(at(1)));
+    }
+    // The result of the tool that a finished reply called asked for the next.
+    assert_eq!(
+        asked(
+            "claude",
+            &[user(1, "go"), part(2, "m1"), user(3, "ran"), part(4, "m2")]
+        ),
+        Some(at(3))
+    );
+
+    // Where nobody needs to know, what the turn ran on is all that is read.
+    let run = read("claude", &[user(1, "go"), part(2, "m1")], false);
+    assert_eq!((run.model.is_some(), run.asked_at), (true, None));
+
+    let meta = serde_json::json!({"type":"session_meta","payload":{"id":id}});
+    let started = |minute, turn: &str| {
+        serde_json::json!({"type":"event_msg","timestamp":at(minute),
+            "payload":{"type":"task_started","turn_id":turn}})
+    };
+    let context = |minute, turn: &str| {
+        serde_json::json!({"type":"turn_context","timestamp":at(minute),
+            "payload":{"turn_id":turn,"model":"gpt-6-astra","effort":"high"}})
+    };
+    let output = serde_json::json!({"type":"response_item","payload":{"content":long}});
+    for lines in [
+        vec![
+            meta.clone(),
+            started(1, "t1"),
+            context(2, "t1"),
+            output.clone(),
+        ],
+        // Codex records the running turn's again when it compacts.
+        vec![
+            meta.clone(),
+            started(0, "t0"),
+            context(0, "t0"),
+            started(1, "t1"),
+            context(2, "t1"),
+            output,
+            context(5, "t1"),
+        ],
+    ] {
+        assert_eq!(asked("codex", &lines), Some(at(1)));
+        let run = read("codex", &lines, false);
+        assert_eq!((run.model.is_some(), run.asked_at), (true, None));
+    }
+    // A turn whose start was not recorded never stands for another's.
+    let lines = [meta, started(1, "t1"), context(2, "t2")];
+    assert_eq!(asked("codex", &lines), None);
+}
+
+/// A plan-mode turn ran too, though a relaunch doesn't carry its settings.
+#[test]
+fn the_latest_codex_turn_run_counts_a_plan_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "019f0000-0000-7000-8000-000000004182";
+    let day = root.path().join("sessions/2026/12/26");
+    fs::create_dir_all(&day).unwrap();
+    let context = |effort: &str, mode: &str, at: &str| {
+        serde_json::json!({"type":"turn_context","timestamp":at,"payload":{"model":"gpt-6-astra",
+            "effort":effort,"collaboration_mode":{"mode":mode}}})
+    };
+    let lines = [
+        serde_json::json!({"type":"session_meta","payload":{"id":id}}),
+        context("low", "default", "2026-12-26T09:00:00.000Z"),
+        context("high", "plan", "2026-12-26T10:00:00.000Z"),
+    ];
+    fs::write(
+        day.join(format!("rollout-2026-12-26T00-00-00-{id}.jsonl")),
+        lines.map(|line| format!("{line}\n")).concat(),
+    )
+    .unwrap();
+    let at = Some("2026-12-26T10:00:00.000Z".to_owned());
+    assert_eq!(
+        latest_turn_run(
+            &roots(&root.path().join("projects"), &root.path().join("sessions")),
+            "codex",
+            id,
+            true
+        ),
+        Ok(Some(ProviderTurnRun {
+            model: Some("gpt-6-astra".into()),
+            effort: Some("high".into()),
+            recorded_at: at.clone(),
+            asked_at: at,
+        }))
     );
 }
 
@@ -1611,6 +2034,65 @@ fn a_newest_read_names_where_newer_records_begin() {
     let read = activity_from_file(file.path(), "claude", "test").unwrap();
     assert_eq!(read.transcript.entries.len(), 3);
     assert_eq!(read.newer_cursor, None);
+}
+
+fn check_split_record(provider: &str, line: &str) {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path().to_owned();
+    let read = |page| activity_page_from_file(&path, provider, "test", page).unwrap();
+    let start = read(ActivityPage::Newest).newer_cursor.unwrap();
+    let split = line.find('한').unwrap() + 1;
+    let bytes = line.as_bytes();
+    // A whole record and the beginning of another in the same append.
+    writeln!(file, "{line}").unwrap();
+    file.write_all(&bytes[..split]).unwrap();
+    let first = read(ActivityPage::After(start));
+    assert_eq!(first.transcript.entries.len(), 1);
+    assert_eq!(first.transcript.entries[0].text, "한");
+    assert_eq!(first.size.unwrap().text_bytes, "한".len());
+    let cursor = first.newer_cursor.unwrap();
+    assert_eq!(cursor.offset, (line.len() + 1) as u64);
+
+    file.write_all(&bytes[split..]).unwrap();
+    let pending = read(ActivityPage::After(cursor.clone()));
+    assert_eq!(pending.newer_cursor.as_ref(), Some(&cursor), "{pending:?}");
+    assert!(pending.transcript.entries.is_empty());
+    assert_eq!(pending.transcript.final_response, None);
+    assert_eq!(pending.size, Some(ActivitySize::default()));
+    // A whole read still shows the last message if the writer died here.
+    assert_eq!(read(ActivityPage::Newest).transcript.entries.len(), 2);
+
+    writeln!(file).unwrap();
+    let next = read(ActivityPage::After(cursor));
+    assert_eq!(next.transcript.entries.len(), 1);
+    assert_eq!(next.transcript.entries[0].text, "한");
+    assert_eq!(offset(&next), Some(2 * (line.len() + 1) as u64));
+    let again = read(ActivityPage::After(next.newer_cursor.unwrap()));
+    assert!(again.transcript.entries.is_empty());
+}
+
+#[test]
+fn claude_split_record_waits_for_its_line_break() {
+    check_split_record(
+        "claude",
+        r#"{"type":"assistant","message":{"content":"한","stop_reason":"end_turn"}}"#,
+    );
+}
+
+#[test]
+fn codex_split_record_waits_for_its_line_break() {
+    check_split_record(
+        "codex",
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"한"}]}}"#,
+    );
+}
+
+#[test]
+fn antigravity_split_record_waits_for_its_line_break() {
+    check_split_record(
+        "antigravity",
+        r#"{"type":"PLANNER_RESPONSE","content":"한","status":"DONE"}"#,
+    );
 }
 
 /// A read's size counts its text in UTF-8 bytes, the unit of its bound.

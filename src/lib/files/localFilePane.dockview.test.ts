@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
-import { createDockview, type DockviewApi } from "dockview-react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	createDockview,
+	type DockviewApi,
+	type SerializedDockview,
+} from "dockview-react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { localFilePanePath } from "../../../cli/lib/contracts/local-file-pane.mjs";
 import { openLocalFilePane } from "@/lib/files/localFilePane";
 import { openFileViewerOn } from "@/lib/files/fileViewerPane";
@@ -15,7 +19,20 @@ import {
 import { useRecentFileOpens } from "@/lib/files/recentFileOpensStore";
 import { useStore } from "@/store";
 
+const publishLayoutPush = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/workspace/layout/layoutPushChannel", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("@/lib/workspace/layout/layoutPushChannel")
+	>()),
+	publishLayoutPush,
+}));
+
 const disposals: (() => void)[] = [];
+const savedPaneIds = (spaceId: string) =>
+	Object.keys(
+		(useStore.getState().layouts[spaceId] as SerializedDockview | undefined)
+			?.panels ?? {},
+	);
 function fixture(spaceId = "review"): DockviewApi {
 	const element = document.createElement("div");
 	document.body.append(element);
@@ -41,9 +58,11 @@ beforeEach(() => {
 			{ id: "other", name: "Other" },
 		],
 		activeSpaceId: "other",
+		layouts: {},
 	});
 	useHiddenFilePanes.setState({ hidden: {} });
 	useRecentFileOpens.setState({ entries: [] });
+	publishLayoutPush.mockClear();
 });
 afterEach(() => {
 	for (const dispose of disposals.splice(0)) dispose();
@@ -70,6 +89,26 @@ describe("local file pane transaction", () => {
 		expect(api.activePanel?.id).toBe(pane.id);
 		expect(pane.params?.retainedView).toBe("selection");
 		expect(useStore.getState().activeSpaceId).toBe("review");
+	});
+
+	it("saves the pane at once, for a window without the focus", async () => {
+		fixture();
+		const { panelId } = await openLocalFilePane("review", "/reports/a.md");
+		expect(useStore.getState().layouts.review).toMatchObject({
+			panels: { [panelId]: { params: { path: "/reports/a.md" } } },
+		});
+	});
+
+	it("tells the other windows, and keeps the panes of earlier requests", async () => {
+		fixture();
+		const opened = await openLocalFilePane("review", "/reports/a.md");
+		// Another window that holds the Space is told to take the saved layout.
+		expect(publishLayoutPush.mock.calls).toEqual([[["review"]]]);
+		const again = await openLocalFilePane("review", "/reports/b.md");
+		expect(savedPaneIds("review").sort()).toEqual(
+			[opened.panelId, again.panelId].sort(),
+		);
+		expect(savedPaneIds("other")).toEqual([]);
 	});
 
 	it("never substitutes the same path from an SSH pane or another Space", async () => {
@@ -103,6 +142,32 @@ describe("local file pane transaction", () => {
 		expect(result.panelId).toBe("hidden-file");
 		expect(api.activePanel?.group.api.location.type).toBe("floating");
 		expect(useHiddenFilePanes.getState().hidden["hidden-file"]).toBeUndefined();
+	});
+
+	it("hides a pane again when the layout it came back into could not be saved", async () => {
+		const api = fixture();
+		markFilePaneHidden("hidden-file", {
+			desktopId: "review",
+			file: { source: "local", path: "/reports/a.md" },
+			anchor: { floating: { x: 20, y: 20, width: 500, height: 400 } },
+		});
+		const record = useHiddenFilePanes.getState().hidden["hidden-file"];
+		const saveLayout = useStore.getState().saveLayout;
+		useStore.setState({
+			saveLayout: () => {
+				throw new Error("the layout could not be saved");
+			},
+		});
+		try {
+			await expect(
+				openLocalFilePane("review", "/reports/a.md"),
+			).rejects.toThrow("the layout could not be saved");
+		} finally {
+			useStore.setState({ saveLayout });
+		}
+		expect(api.panels).toEqual([]);
+		expect(useHiddenFilePanes.getState().hidden["hidden-file"]).toBe(record);
+		expect(publishLayoutPush).not.toHaveBeenCalled();
 	});
 
 	it("keeps ordinary HTML in the file viewer and only design mockups in the static preview", async () => {

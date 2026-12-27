@@ -509,6 +509,8 @@ fn off_screen<R: Runtime>(quick: &WebviewWindow<R>) -> Result<(), String> {
         on_main(quick.app_handle(), move || panel::close_files(&shown))??;
     }
     quick.hide().map_err(unavailable)?;
+    // Nobody sees its microphone button any more.
+    crate::dictation::end_recording_of(quick.app_handle(), quick.label());
     #[cfg(all(target_os = "macos", not(test)))]
     if let Err(error) = quick
         .app_handle()

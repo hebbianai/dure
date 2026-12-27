@@ -55,10 +55,12 @@ mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
 mod agent_start;
+mod agent_turn_model;
 mod boot_clock;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 use folder_questions::UntrustedFolder;
+use start_attendance::Attendance;
 mod agent_goal;
 mod agent_inbox;
 mod agent_lifecycle;
@@ -89,6 +91,7 @@ mod codex_connection_driver_protocol;
 mod codex_structured_connection;
 mod codex_timeline_bridge;
 mod dispatch_deadlines;
+mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
 mod folder_questions;
@@ -100,6 +103,11 @@ mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+// Hmux's own tests of the reporter use the rest of it.
+#[cfg(all(test, unix))]
+#[allow(dead_code)]
+#[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
+mod late_host;
 mod launch_failures;
 mod limit_stop;
 mod listed_sign_ins;
@@ -173,6 +181,7 @@ mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
 mod signed_folder_trust;
+mod start_attendance;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
@@ -280,8 +289,8 @@ pub use previous_backend::{
     PreviousBackendV1, end_previous_backend, previous_backend,
 };
 pub use service_lifecycle::{
-    ActivateStagedOptions, ControlPlaneEndpoint, PreparedControlPlane, activate_staged,
-    prepare_with_agent_conversation_runtimes, serve,
+    ActivateStagedOptions, ControlPlaneEndpoint, PreparedControlPlane, ServiceFuture,
+    activate_staged, prepare_with_agent_conversation_runtimes, serve,
 };
 
 const BACKEND_ID: &str = "dure-local";
@@ -307,7 +316,7 @@ const MAX_SESSION_PROBE_BUDGET_MS: u64 = 10_000;
 pub const MAX_LOCAL_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
 const HMUX_QUERY_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(test)]
-static HMUX_TEST_QUERY_LOCK: Mutex<()> = Mutex::const_new(());
+use workflow_tests::hmux_query::HMUX_TEST_QUERY_LOCK;
 const REQUEST_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const PERSISTENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 // Response deadlines bound client waiting. request_execution keeps admitted,
@@ -859,6 +868,8 @@ struct ServiceState {
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
     /// Messages typed into terminals that have no inbox (#1925).
     typed_messages: agent_inbox::TypedMessages,
+    /// The first prompts Hosts hold, and what became of them (#4363).
+    first_prompts: first_prompt::FirstPrompts,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
     pull_requests: pull_requests::PullRequestService,
@@ -870,6 +881,8 @@ struct ServiceState {
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
+    /// Progress probes run at most once a minute, independently of admissions.
+    schedule_review: Mutex<schedule_runtime::Review>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
@@ -896,8 +909,11 @@ struct ServiceState {
     /// What usage readings decided about native error episodes with no
     /// reason, which the Host pass keeps to the open ones.
     native_limits: agent_recovery::LimitEpisodes,
+    /// What each Agent's latest turn ran on, for the listings.
+    turn_models: agent_turn_model::TurnModels,
     limit_moves: phone_hub::LimitMoves,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
+    rehost_watches: managed_rehost_recovery::RehostWatches,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,
     runtime_idle: agent_runtime_transition_apply::deferred::idle::IdleRuntime,
@@ -2529,6 +2545,7 @@ async fn show_agent_spawn(
 ) -> Result<Value, String> {
     let observe_conversation = body.observe_conversation;
     let include_start = body.include_start;
+    let observe_first_prompt = body.observe_first_prompt;
     if observe_conversation && include_start {
         return Err("agent_spawn_status_request_invalid".into());
     }
@@ -2540,22 +2557,31 @@ async fn show_agent_spawn(
         shown["conversation"] =
             json!(agent_conversation_outcome::observe_agent(state, &receipt.plan.agent_id).await);
     }
+    if observe_first_prompt
+        && let Some(receipt) = &receipt
+        && let Some(answer) = agent_spawn_apply::first_prompt(state, receipt).await.wire()
+    {
+        shown["firstPrompt"] = answer;
+    }
     if include_start && let Some(receipt) = &receipt {
         agent_start::add_status(state, receipt, &mut shown).await?;
     }
     Ok(shown)
 }
 
-/// Applies a start. `cause` is what starts the Agent (#3249).
+/// Applies a start. `cause` is what starts the Agent (#3249), and
+/// `attendance` who is there to answer it.
 async fn apply_agent_spawn_in(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
+    attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     let operation_id = body.operation_id.clone();
-    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder, cause).await;
+    let applied =
+        apply_agent_spawn_once(state, authority, body, untrusted_folder, cause, attendance).await;
     if applied.is_err() {
         folder_questions::broke_off(state, &operation_id).await;
     }
@@ -2568,6 +2594,7 @@ async fn apply_agent_spawn_once(
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
+    attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
@@ -2710,6 +2737,12 @@ async fn apply_agent_spawn_once(
             },
             keep_folder: &keep_folder,
             start_cause: Some(cause),
+            unattended: match attendance {
+                Attendance::Nobody => true,
+                Attendance::Recorded => {
+                    start_attendance::unattended(state, &receipt.plan.request).await?
+                }
+            },
             launch,
         })
     } else {
@@ -2733,7 +2766,15 @@ async fn apply_agent_spawn_once(
     state
         .agent_manager_changes
         .announce(&observed.plan.agent_id);
+    if has_note {
+        state.phone_hub.personal_progress.invalidate();
+    }
     let applied = applied?;
+    if let Some(session) = agent_spawn_apply::session_holding_prompt(&applied) {
+        state
+            .first_prompts
+            .follow(session, first_prompt::HeldFor::Start);
+    }
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
         // A child started before the update can still have a held note.
@@ -2741,6 +2782,13 @@ async fn apply_agent_spawn_once(
             agent_start::finish_note(state, &applied).await?;
         }
         state.pull_requests.run_changed();
+    } else if has_note
+        && applied.state == dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+        && let Ok(wake) = state.phone_hub.personal_route_wake().await
+    {
+        // Discovery may have run before launch. If hosting already stopped,
+        // the next host discovers the note on startup.
+        wake.notify_one();
     }
     Ok(json!({ "schemaVersion": 1, "receipt": applied }))
 }
@@ -2990,6 +3038,8 @@ async fn workflow_launch_request(
             .into(),
         prelaunch_command: None,
         first_run_prompts: plan.first_run_prompts,
+        // `delegate_once` says so on the launch it makes.
+        unattended: false,
     };
     launch
         .validate()
@@ -3075,11 +3125,13 @@ async fn delegate_once(
     let active = if receipt.status == WorkflowDispatchStateV1::Starting {
         let (launch, provider_state_environment) = launch
             .ok_or_else(|| BackendDispatchError::terminal("workflow_launch_state_inconsistent"))?;
-        let launch = state
+        let mut launch = state
             .store
             .prepare_delegate_once_launch(&request, &launch)
             .await
             .map_err(workflow_store_error)?;
+        // An agent coordinates it, and the prepared launch doesn't keep this.
+        launch.unattended = true;
         drop(binding_guard);
         // The worker runs on the person's own login, also when the coordinator
         // doesn't. Where the trust can't be carried, the provider asks.
@@ -4515,6 +4567,9 @@ async fn dispatch_authorized(
         agent_read::MARK_OPERATION => {
             boxed_operation(|| agent_read::mark(state, &request.body)).await
         }
+        account_usage::by_agent::OPERATION => {
+            boxed_operation(|| account_usage::by_agent::read(state, &request.body)).await
+        }
         account_usage::REFRESH_OPERATION => {
             boxed_operation(|| account_usage::refresh(state, &request.body)).await
         }
@@ -4622,7 +4677,15 @@ async fn dispatch_authorized(
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
             let cause = AgentStartCauseV1::Request;
             boxed_operation(|| {
-                apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask, cause)
+                let attendance = Attendance::Recorded;
+                apply_agent_spawn_in(
+                    state,
+                    &authority,
+                    body,
+                    UntrustedFolder::Ask,
+                    cause,
+                    attendance,
+                )
             })
             .await
         }
@@ -4647,6 +4710,12 @@ async fn dispatch_authorized(
         }
         signed_folder_trust::GIVE => {
             boxed_operation(|| signed_folder_trust::give(state, &request.body)).await
+        }
+        signed_folder_trust::GIVE_PROJECTS => {
+            boxed_operation(|| signed_folder_trust::give_projects(state, &request.body)).await
+        }
+        signed_folder_trust::UNTRUSTED_PROJECTS => {
+            boxed_operation(|| signed_folder_trust::untrusted_projects(state, &request.body)).await
         }
         signed_folder_trust::GIVEN => {
             boxed_operation(|| signed_folder_trust::given(state, &request.body)).await
@@ -4727,6 +4796,9 @@ async fn dispatch_authorized(
                 })?;
             boxed_operation(|| agent_dispatch_stop_apply::status(state, body)).await
         }
+        operation if agent_runtime_native_io::takes(operation) => {
+            boxed_operation(|| agent_runtime_api::dispatch(state, request)).await
+        }
         "agent_runtime.project_move.availability.v1"
         | "agent_runtime.project_move.preview.v1"
         | "agent_runtime.project_move.apply.v1"
@@ -4734,14 +4806,12 @@ async fn dispatch_authorized(
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
+        | "agent_runtime.at_rest.inspect"
         | "agent_runtime.conversation_account.inspect"
         | "agent_runtime.native_session.resolve.v1"
+        | agent_runtime_session_lookup::LIST_OPERATION
         | agent_runtime_conversation_lookup::OPERATION
         | agent_runtime_stake::OPERATION
-        | "agent_runtime.native.read"
-        | "agent_runtime.native.input"
-        | "agent_runtime.native.answer"
-        | "agent_runtime.native.answer_question"
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.stop"
@@ -4749,6 +4819,7 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_turn_model::OPERATION
         | agent_keep_awake::GET_OPERATION
         | agent_keep_awake::SET_OPERATION
         | "agent_runtime.idle.configure"
@@ -4908,6 +4979,9 @@ fn agent_conversation_api_error(
             _ => error.code().into(),
         },
         details: match error {
+            AgentConversationApiErrorV1::WorkspaceUnavailable => Some(json!({
+                "reasonCode": agent_conversation_recover::WORKSPACE_UNAVAILABLE
+            })),
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
             }
@@ -4932,6 +5006,7 @@ fn agent_conversation_disposition(
 
     match error {
         AgentConversationApiErrorV1::RequestInvalid
+        | AgentConversationApiErrorV1::WorkspaceUnavailable
         | AgentConversationApiErrorV1::NotFound
         | AgentConversationApiErrorV1::SteerUnsupported
         | AgentConversationApiErrorV1::ProviderFailed(_)

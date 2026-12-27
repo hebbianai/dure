@@ -1,7 +1,9 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { spawnSync } from "./program-launch.mjs";
+import { APP_IS_OPEN_ENVIRONMENT, APP_PROCESS_ENVIRONMENT } from "./local-backend-app-start.mjs";
 import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
+import { POSIX_PROVIDER_INSTALLERS } from "./contracts/provider-installers.mjs";
 
 function isInsideDirectory(candidate, directory) {
   const offset = relative(directory, candidate);
@@ -62,6 +64,12 @@ export function localBackendServiceWorkingDirectory(
   return undefined;
 }
 
+/** Where the providers' own installers put their programs, below HOME. An
+ * installer adds its folder to a shell profile, which a running backend read
+ * before that, or never reads: a login shell skips `.zshrc` and `.bashrc`.
+ * Without these folders "install it, then try again" fails until a restart. */
+const INSTALLER_FOLDERS = Object.values(POSIX_PROVIDER_INSTALLERS).map(({ folder }) => folder);
+
 /** Environment for a new local backend generation. Runtime identities travel
  * in validated arguments, never inherited Hmux selector variables, and the
  * calling Chat agent's identity stays with the caller: a backend started from
@@ -72,6 +80,7 @@ export function localBackendServiceEnvironment(environment, platform = process.p
       ([name]) => ![
         "DURE_HMUX_BIN", "DURE_HMUX_RUNTIME_BIN", "HEBBIAN_HMUX_RUNTIME",
         "HMUX_DISCOVERY_ROOT", "HMUX_RUNTIME", CALLER_AGENT_ID_ENVIRONMENT,
+        APP_PROCESS_ENVIRONMENT, APP_IS_OPEN_ENVIRONMENT,
       ].includes(name),
     ),
   );
@@ -95,5 +104,7 @@ export function localBackendServiceEnvironment(environment, platform = process.p
     error.code = "local_backend_login_environment_unavailable";
     throw error;
   }
-  return { ...result, PATH: path };
+  // Last, so a program the person's own PATH names stays the one that runs.
+  const folders = environment.HOME ? INSTALLER_FOLDERS.map((folder) => join(environment.HOME, folder)) : [];
+  return { ...result, PATH: [...new Set([...path.split(":"), ...folders])].join(":") };
 }

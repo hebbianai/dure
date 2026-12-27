@@ -5,8 +5,8 @@
  * # Who decides
  *
  * The paired computer. Its account selector owns which account a session is
- * on, what a switch does (restart on the same conversation, or wait for the
- * running turn), and the usage it shows. This file only decides what the
+ * on, what a switch does (restart on the same conversation, or wait until
+ * the session is idle), and the usage it shows. This file only decides what the
  * phone may offer — a switch only where the computer said it can perform one
  * — and how to say each answer.
  *
@@ -70,8 +70,8 @@ export function accountName(
 }
 
 /**
- * The info sheet's account line: the current account, and the one a queued
- * switch will move to once the running turn ends.
+ * The info sheet's account line: the current account, and the one a waiting
+ * switch will move to once the session is idle.
  */
 export function accountSummaryText(session: HubProbeSession): string | undefined {
   const account = session.presentation?.account;
@@ -153,11 +153,62 @@ export interface AccountNotice {
 }
 
 /**
+ * The account the session stays on when the person presses `choice`, the
+ * account a switch waits for (#3902). That press is the way back: it asks
+ * the computer for the account the session runs on, which takes the waiting
+ * switch out and restarts nothing. Nothing for any other press.
+ */
+export function stayedAccount(
+  accounts: readonly SessionAccountChoice[],
+  choice: SessionAccountChoice,
+): SessionAccountChoice | undefined {
+  return choice.pending ? accounts.find((account) => account.current) : undefined;
+}
+
+/**
+ * A press on `choice` that is sent: the account the computer is asked for,
+ * what the sheet says of its answer, and `key`, which tells one press from
+ * another. A press after an unknown outcome keeps its name only under the
+ * same key: taking a switch back and switching to the account it stays on
+ * ask for the same account, and neither may get the other's answer.
+ */
+export function accountPress(
+  accounts: readonly SessionAccountChoice[],
+  choice: SessionAccountChoice,
+): { accountId: string | null; key: string; notice: (answer: SessionAccountOutcome) => AccountNotice | undefined } {
+  const stays = stayedAccount(accounts, choice);
+  const accountId = choiceId(stays ?? choice);
+  return {
+    accountId,
+    key: `${stays ? "stay" : "switch"}:${accountId ?? ""}`,
+    notice: (answer) => outcomeNotice(answer, accountName(choice), stays && accountName(stays)),
+  };
+}
+
+/**
  * What the sheet says after an answer. A read says nothing: the list is the
  * answer. Every refusal code the computer can send is named here, so a new
  * code falls back to the computer's own sentence rather than to silence.
+ *
+ * `target` is the account that was pressed. `stays` is the account the
+ * session keeps when that press took a waiting switch back.
  */
-export function outcomeNotice(answer: SessionAccountOutcome, target: string): AccountNotice | undefined {
+export function outcomeNotice(answer: SessionAccountOutcome, target: string, stays?: string): AccountNotice | undefined {
+  if (stays !== undefined) {
+    if (answer.outcome === "switched") {
+      return { tone: "done", text: t("account.notice.stayed", { current: stays, account: target }) };
+    }
+    // Only a computer that can't take a switch back answers this to that press.
+    if (answer.outcome === "refused" && answer.code === "already_current") {
+      return { tone: "error", text: t("account.refused.cannotCancel") };
+    }
+    // The computer's own sentence for a failure is about a switch.
+    if (answer.outcome === "refused" && answer.code === "failed") {
+      return { tone: "error", text: t("account.refused.cancelFailed") };
+    }
+    // Anything else is about the account the computer was asked for.
+    return outcomeNotice(answer, stays);
+  }
   switch (answer.outcome) {
     case "listed":
       return undefined;

@@ -362,3 +362,71 @@ async fn an_agent_is_called_by_its_whole_name_in_any_case() {
     rename(&store, "agent-b", "agent-a", PERSON).await;
     assert!(called("agent-a").await.is_empty());
 }
+
+/// One read says what each Agent runs on and for which project, and leaves
+/// out one without a record. Only a project that somebody named is told.
+#[tokio::test]
+async fn agents_say_their_provider_and_project_in_one_read() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    // A folder of the Agent's own, and an Agent first seen in a pane.
+    for (id, project) in [
+        ("agent-own", "agent-own"),
+        ("agent-pane", "hmux-project:workspace-1"),
+    ] {
+        let project_id = ProjectIdV1::new(project).unwrap();
+        let workspace_id = WorkspaceIdV1::new(format!("workspace-{id}")).unwrap();
+        store
+            .upsert_project(&ProjectRecordV1 {
+                project_id: project_id.clone(),
+                root_path: format!("/agents/{id}"),
+                display_name: "not a name".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: workspace_id.clone(),
+                project_id,
+                root_path: format!("/agents/{id}"),
+                base_commit_sha: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        let agent = AgentRecordV1 {
+            workspace_id,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            ..record(id, id, 1)
+        };
+        store.upsert_agent(&agent).await.unwrap();
+    }
+
+    let mut read = store
+        .agent_origins(&["agent-a", "agent-own", "agent-pane", "agent-unknown"].map(agent))
+        .await
+        .unwrap();
+    read.sort_by(|a, b| a.agent_id.as_str().cmp(b.agent_id.as_str()));
+    let told: Vec<_> = read
+        .iter()
+        .map(|origin| {
+            (
+                origin.agent_id.as_str(),
+                origin.provider_id.as_str(),
+                origin.project_name.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("agent-a", "codex", Some("Project")),
+            ("agent-own", "claude", None),
+            ("agent-pane", "claude", None)
+        ]
+    );
+    assert_eq!(store.agent_origins(&[]).await.unwrap(), []);
+}

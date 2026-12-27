@@ -5,7 +5,6 @@ use hmux_client::recovery_journal::{
     RecoveryReservation, RecoveryReservationState, existing_operation::reopen_prepared,
     managed_create_ledger, reserve_prepared, resolve_managed_rehost_current,
 };
-#[cfg(feature = "terminal-state-stream")]
 use hmux_client::{TerminalSurfaceAccess, TerminalSurfaceAttachment};
 use hmux_host::local_discovery::DiscoveryError;
 use hmux_runtime_contract::{
@@ -723,13 +722,10 @@ fn write_presentation_handoff(
     request: &ManagedRehostRequest,
     presentation: &PresentationCheckpoint,
 ) -> Option<PresentationCheckpointHandoff> {
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let _ = request;
     let root = DiscoveryRoot::open(discovery_root).ok()?;
     let discovery = root
         .open_session(presentation.source().discovery_key().ok()?)
         .ok()?;
-    #[cfg(feature = "terminal-state-stream")]
     let handoff = discovery.write_rehost_presentation_handoff(
         presentation.source(),
         presentation,
@@ -739,8 +735,6 @@ fn write_presentation_handoff(
             ..TerminalReplayLimits::default()
         },
     );
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let handoff = discovery.write_presentation_handoff(presentation.source(), presentation);
     handoff.ok()
 }
 
@@ -947,62 +941,8 @@ fn exact_conversation(
         LocalSession::from_manifest(DiscoveryManifest::Ready(ready)).map_err(|error| {
             ManagedRehostError::refused("hmux_managed_rehost_unavailable", error.to_string())
         })?;
-    #[cfg(feature = "terminal-state-stream")]
-    {
-        let connection = match session.connect_with_options(
-            TerminalSurfaceAttachment::connection_options(TerminalSurfaceAccess::ReadOnly, None)
-                .with_handshake_timeout(MANAGED_REHOST_HANDSHAKE_TIMEOUT)
-                .with_handshake_completion_timeout(MANAGED_REHOST_HANDSHAKE_TIMEOUT),
-        ) {
-            Ok(connection) => connection,
-            Err(error) => {
-                return request
-                    .expected_conversation_id()
-                    .map(str::to_string)
-                    .ok_or_else(|| {
-                        ManagedRehostError::refused(
-                            "hmux_managed_rehost_unavailable",
-                            format!("source conversation handshake failed: {error}"),
-                        )
-                    });
-            }
-        };
-        let surface = TerminalSurfaceAttachment::from_connection(connection).map_err(|error| {
-            ManagedRehostError::refused(
-                "hmux_managed_rehost_unavailable",
-                format!("source conversation projection failed: {error}"),
-            )
-        })?;
-        let identity = surface.initial_provider_conversation_identity().cloned();
-        let _ = surface.detach();
-        let Some(identity) = identity else {
-            return explicit_replacement_conversation(request);
-        };
-        let source = request.source();
-        if identity.session_id != source.session_id()
-            || identity.workspace_id != source.workspace_id()
-            || source.expected_runner_principal() != Some(identity.runner_principal.as_str())
-            || source.expected_runner_instance() != Some(identity.runner_instance.as_str())
-            || identity.channel_epoch.parse::<u64>().ok() != source.expected_channel_epoch()
-            || source.expected_host_instance_id() != Some(identity.host_instance_id.as_str())
-            || source.expected_terminal_epoch() != Some(identity.terminal_epoch.as_str())
-            || identity.provider_id != provider_id
-        {
-            return Err(ManagedRehostError::refused(
-                "hmux_managed_rehost_identity_mismatch",
-                "Host conversation projection does not match the exact source fence",
-            ));
-        }
-        Ok(identity.conversation_id)
-    }
-
-    #[cfg(not(feature = "terminal-state-stream"))]
     let connection = match session.connect_with_options(
-        hmux_client::ConnectionOptions::new(hmux_client::LocalAttachRole::Observer, None)
-            .with_optional_capabilities(&[
-                AGENT_RUNTIME_STATE_CAPABILITY,
-                PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
-            ])
+        TerminalSurfaceAttachment::connection_options(TerminalSurfaceAccess::ReadOnly, None)
             .with_handshake_timeout(MANAGED_REHOST_HANDSHAKE_TIMEOUT)
             .with_handshake_completion_timeout(MANAGED_REHOST_HANDSHAKE_TIMEOUT),
     ) {
@@ -1019,32 +959,25 @@ fn exact_conversation(
                 });
         }
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let snapshot = connection
-        .require_initial_snapshot()
-        .map_err(|error| {
-            ManagedRehostError::refused("hmux_managed_rehost_unavailable", error.to_string())
-        })?
-        .clone();
-    #[cfg(not(feature = "terminal-state-stream"))]
-    drop(connection);
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let identity = match snapshot.provider_conversation_identity {
-        Some(identity) => identity,
-        None => return explicit_replacement_conversation(request),
+    let surface = TerminalSurfaceAttachment::from_connection(connection).map_err(|error| {
+        ManagedRehostError::refused(
+            "hmux_managed_rehost_unavailable",
+            format!("source conversation projection failed: {error}"),
+        )
+    })?;
+    let identity = surface.initial_provider_conversation_identity().cloned();
+    let _ = surface.detach();
+    let Some(identity) = identity else {
+        return explicit_replacement_conversation(request);
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
     let source = request.source();
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let fence = &identity.fence;
-    #[cfg(not(feature = "terminal-state-stream"))]
-    if fence.session_id != source.session_id()
-        || fence.workspace_id != source.workspace_id()
-        || source.expected_runner_principal() != Some(fence.runner_principal.as_str())
-        || source.expected_runner_instance() != Some(fence.runner_instance.as_str())
-        || source.expected_channel_epoch() != Some(fence.channel_epoch)
-        || source.expected_host_instance_id() != Some(fence.host_instance_id.as_str())
-        || source.expected_terminal_epoch() != Some(fence.terminal_epoch.as_str())
+    if identity.session_id != source.session_id()
+        || identity.workspace_id != source.workspace_id()
+        || source.expected_runner_principal() != Some(identity.runner_principal.as_str())
+        || source.expected_runner_instance() != Some(identity.runner_instance.as_str())
+        || identity.channel_epoch.parse::<u64>().ok() != source.expected_channel_epoch()
+        || source.expected_host_instance_id() != Some(identity.host_instance_id.as_str())
+        || source.expected_terminal_epoch() != Some(identity.terminal_epoch.as_str())
         || identity.provider_id != provider_id
     {
         return Err(ManagedRehostError::refused(
@@ -1052,7 +985,6 @@ fn exact_conversation(
             "Host conversation projection does not match the exact source fence",
         ));
     }
-    #[cfg(not(feature = "terminal-state-stream"))]
     Ok(identity.conversation_id)
 }
 

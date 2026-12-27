@@ -1,4 +1,5 @@
 use super::*;
+use crate::state_wait::STATE_WAIT;
 
 fn prepared_identity() -> PreparedRecoveryIdentity {
     PreparedRecoveryIdentity {
@@ -51,7 +52,7 @@ fn prepared_absence_does_not_wait_for_unrelated_admission() {
                 .unwrap();
         });
         started_rx.recv().unwrap();
-        let while_locked = result_rx.recv_timeout(Duration::from_secs(1));
+        let while_locked = result_rx.recv_timeout(STATE_WAIT);
         drop(admission);
         worker.join().unwrap();
         assert!(

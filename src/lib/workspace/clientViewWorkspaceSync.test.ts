@@ -10,6 +10,7 @@ import {
 	createClientViewWorkspaceSyncRuntime,
 	installDureClientViewWorkspaceSync,
 } from "@/lib/workspace/clientViewWorkspaceSync";
+import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -480,6 +481,27 @@ describe("Dure client view workspace sync", () => {
 		view.state.setActiveSpace("desktop-a", "reveal");
 		expect(view.state.activeSpaceId).toBe("desktop-a");
 		expect(view.sync().update).toHaveBeenCalledOnce();
+	});
+
+	it("tries again once this computer's backend is up, only where it was offline (#4418)", async () => {
+		const tell = async (start: "failed" | "up" | null) => {
+			usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start } });
+			await Promise.resolve();
+			await Promise.resolve();
+		};
+		const view = fixture();
+		await tell("failed");
+		await tell("up");
+		expect(view.sync().retry).not.toHaveBeenCalled();
+		view.sync().emit({ ...view.sync().getSnapshot(), phase: "offline" });
+		await tell("failed");
+		await tell("up");
+		expect(view.sync().retry).toHaveBeenCalledTimes(1);
+		view.stop();
+		await tell("failed");
+		await tell("up");
+		expect(view.sync().retry).toHaveBeenCalledTimes(1);
+		await tell(null);
 	});
 
 	it("refuses unknown spaces and topology drift", () => {

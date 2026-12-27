@@ -22,12 +22,15 @@ const FILE_LINES_NOTE =
   "On a computer with an older Dure, and in the phone app 0.2.1 (build 19) or older, a message with a file that is not a picture shows its files as text, without thumbnails.";
 const CHAT_APPROVALS_NOTE =
   "Claude Chat now asks for approval before some read-only shell commands that use shell syntax, such as `echo $HOME`; this comes from the Claude runtime.";
+const REMOTE_MESSAGES_NOTE =
+  "Each of your agents now takes up to 120 messages an hour from a remote backend instead of 30, and messages past that wait instead of being lost.";
 // The commits that first ship each change.
 const CATALOG_WRITER = "2982c9d4f1b78e8c5eac5bd540148b1415fa14b1";
 const CLI_MODES = "b3b6c5216551f22d0db75b83999a5c77bacbe483";
 const CLOUD_WRITER = "0423eb880e9795323eeb5c1b6d328b854c123f60";
 const FILE_LINE_WRITER = "723ae430d91fdbb34e0ea04ef8579d2954a7a4d8";
 const CHAT_APPROVALS = "7bf815aacc78be2577aeca5456e2bf69b0b75faa";
+const REMOTE_MESSAGES = "245c4dc2a2a1d49b7db2e46d651b081aac2355f3";
 
 /** A source as the notes read it: the commits it has, and how many
  * capabilities it advertises. */
@@ -77,6 +80,12 @@ describe("release compatibility notes", () => {
     expect(releaseCompatibilityNotes(current, [said(CHAT_APPROVALS_NOTE)])).toEqual([]);
   });
 
+  it("says once that agents take more messages from a remote backend and lose none (#4288)", () => {
+    const current = source({ has: [REMOTE_MESSAGES] });
+    expect(releaseCompatibilityNotes(current, [said()])).toEqual([REMOTE_MESSAGES_NOTE]);
+    expect(releaseCompatibilityNotes(current, [said(REMOTE_MESSAGES_NOTE)])).toEqual([]);
+  });
+
   it("says the capability note once the source advertises more than readers before 0.2.94 accept", () => {
     const limit = OLDER_READER_LIMITS.capabilities;
     const at = (capabilities) => source({ has: [CATALOG_WRITER], capabilities });
@@ -88,7 +97,7 @@ describe("release compatibility notes", () => {
 
   it("says every note that applies when no release has said any", () => {
     const current = source({
-      has: [CATALOG_WRITER, CLI_MODES, CLOUD_WRITER, FILE_LINE_WRITER, CHAT_APPROVALS],
+      has: [CATALOG_WRITER, CLI_MODES, CLOUD_WRITER, FILE_LINE_WRITER, CHAT_APPROVALS, REMOTE_MESSAGES],
       capabilities: OLDER_READER_LIMITS.capabilities + 1,
     });
     expect(releaseCompatibilityNotes(current, [])).toEqual([
@@ -98,6 +107,7 @@ describe("release compatibility notes", () => {
       CLOUD_NOTE,
       FILE_LINES_NOTE,
       CHAT_APPROVALS_NOTE,
+      REMOTE_MESSAGES_NOTE,
     ]);
   });
 });

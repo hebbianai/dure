@@ -22,12 +22,13 @@ pub(super) fn colocated_for(session: &str) -> (TempDir, PeerAttestation) {
 /// Run the same grant tests with a kernel-verified local pipe on Windows.
 #[cfg(windows)]
 pub(super) fn colocated_for(session: &str) -> (TempDir, PeerAttestation) {
+    use crate::state_wait::STATE_WAIT;
     use hmux_local_platform::local_peer_identity::verify_named_pipe_server_same_user;
     use hmux_local_platform::transport::windows_named_pipe::{
         WindowsNamedPipeListener, WindowsNamedPipeTransport,
     };
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     let directory = TempDir::new().unwrap();
     let name = directory.path().file_name().unwrap().to_string_lossy();
@@ -37,7 +38,7 @@ pub(super) fn colocated_for(session: &str) -> (TempDir, PeerAttestation) {
     ));
     let mut listener = WindowsNamedPipeListener::bind(&address).unwrap();
     let scope = SessionScope::new("workspace", session, "host-1");
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STATE_WAIT;
     let (release, released) = mpsc::channel();
     let client = std::thread::spawn(move || {
         let transport =

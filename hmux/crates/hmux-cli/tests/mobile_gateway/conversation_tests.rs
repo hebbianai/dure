@@ -7,7 +7,7 @@ use super::*;
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, ManagedAgentStateReporter,
     ManagedAttachRequest, ManagedCreateRequest, ManagedSessionCreator, ManagedSessionStopper,
-    ManagedStopRequest, PermissionMode, ProviderConversationIdentitySeed,
+    ManagedStopRequest, PermissionMode, ProviderConversationIdentitySeed, ReportWait,
 };
 
 const SESSION: &str = "conversation-session";
@@ -208,7 +208,7 @@ impl AgentFixture {
 
     fn report(&self, activity: AgentRuntimeActivity, turn_completed: bool) {
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-        ManagedAgentStateReporter::new(runtime_executable(), &cwd)
+        ManagedAgentStateReporter::new(runtime_executable(), &cwd, ReportWait::Patient)
             .with_discovery_root(&self.discovery_root)
             .report_agent_state(
                 ManagedAttachRequest::new(SESSION, WORKSPACE).unwrap(),

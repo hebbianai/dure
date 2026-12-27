@@ -18,18 +18,21 @@ import {
 	paneAgentId,
 } from "@/lib/workspace/pane/paneOwnership";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, Space } from "@/types";
 import type {
 	AgentSessionWindowCommandExecution,
 	AgentSessionWindowCommandResult,
 } from "./agentSessionWindowCommand";
 import { executeAgentSessionChatPaneStep } from "./agentSessionWindowChatPane";
 import { executeAgentSessionLaunchSelectionStep } from "./agentSessionWindowLaunchSelection";
+import { agentSessionRehost } from "./agentSessionWindowRehost";
 import { activateLargeViewSourcePane } from "./largeViewSourcePane";
 import { revalidateMountedPaneWindow } from "./mountedPaneWindow";
+import { currentWindowRole } from "./windowRole";
 
 interface AgentSessionWindowPresentationState {
 	readonly agents: readonly Agent[];
+	readonly spaces: readonly Pick<Space, "id">[];
 }
 
 export interface AgentSessionWindowCommandRuntime {
@@ -86,6 +89,8 @@ function sourceAgentMismatch(
 			return "launch selection command source Agent mismatch";
 		case "chat_pane":
 			return "chat pane command source Agent mismatch";
+		case "agent_rehost":
+			return "agent update command source Agent mismatch";
 		default:
 			return "credential command source Agent mismatch";
 	}
@@ -98,12 +103,19 @@ function requireSourceAgent(
 	>,
 	presentationRuntime: AgentSessionWindowCommandRuntime,
 ): void {
+	const matches = (desktopId: string) =>
+		presentationRuntime.readPaneAgentId(desktopId, command.panelId) ===
+		command.agentId;
+	if (matches(command.desktopId)) return;
+	// Move to Space and Move to New Window keep the pane ID. The main
+	// window runs updates for agents in every Space, including popouts.
 	if (
-		presentationRuntime.readPaneAgentId(command.desktopId, command.panelId) !==
-		command.agentId
-	) {
-		throw new Error(sourceAgentMismatch(command.action));
-	}
+		command.action === "agent_rehost" &&
+		currentWindowRole().kind === "main" &&
+		presentationRuntime.readState().spaces.some((space) => matches(space.id))
+	)
+		return;
+	throw new Error(sourceAgentMismatch(command.action));
 }
 
 /** Executes a command inside the window that owns its selected pane. */
@@ -211,24 +223,31 @@ export async function executeAgentSessionWindowCommand(
 		command.action === "set_native_view" ||
 		command.action === "chat_handover"
 	) {
-		// The same handover runtime and shared Chat transition the source pane's
-		// own View control uses; its in-flight guard and the durable intent fence
-		// a move started from the pane and one started from its large window.
+		// The same handover runtime the source pane's own View control uses: its
+		// in-flight guard fences a move started from the pane and one started
+		// from its large window, and the agent's backend keeps the one that waits.
 		const handover = await import("@/lib/agents/chatHandoverRuntime");
 		requireSourceAgent(command, presentationRuntime);
 		if (command.action === "set_native_view") {
 			handover.setNativeAgentView(command.agentId, command.view);
 			return { kind: "view_set" };
 		}
+		const port = handover.localNativeAgentViewPort({
+			agentId: command.agentId,
+		});
 		if (command.step === "request") {
-			const result = await handover.requestChatHandover(command.agentId);
-			return { kind: "chat_handover", outcome: result.kind };
+			return {
+				kind: "chat_handover",
+				outcome: await handover.requestChatHandover({
+					agentId: command.agentId,
+				}),
+			};
 		}
 		if (command.step === "apply_now") {
-			await handover.applyChatHandoverNow(command.agentId);
+			await port.applyChatNow();
 			return { kind: "chat_handover", outcome: "applied" };
 		}
-		handover.cancelChatHandover(command.agentId);
+		await port.cancelChat();
 		return { kind: "chat_handover", outcome: "cancelled" };
 	}
 
@@ -240,21 +259,19 @@ export async function executeAgentSessionWindowCommand(
 		return projectMove.executeHeldAgentProjectMoveStep(command);
 	}
 
-	if (command.action === "launch_selection") {
-		// The source pane's own launch pills: the large window watches the
-		// presentation it publishes and runs pill commands on its handlers.
-		// Unwatching only forgets the sender, also after the pane moved on.
+	if (
+		command.action === "launch_selection" ||
+		command.action === "chat_pane" ||
+		command.action === "agent_rehost"
+	) {
+		// Only the pane's current agent can be watched or changed. Unwatch
+		// still releases the sender after the pane has closed or moved on.
 		if (command.step !== "unwatch")
 			requireSourceAgent(command, presentationRuntime);
-		return executeAgentSessionLaunchSelectionStep(command);
-	}
-
-	if (command.action === "chat_pane") {
-		// The source Chat pane's own toolbar, recovery and new-conversation
-		// handlers: the large window watches the presentation the pane
-		// publishes and runs every command on that pane.
-		if (command.step !== "unwatch")
-			requireSourceAgent(command, presentationRuntime);
+		if (command.action === "agent_rehost")
+			return agentSessionRehost.execute({ ...command, panelId: command.agentId });
+		if (command.action === "launch_selection")
+			return executeAgentSessionLaunchSelectionStep(command);
 		return executeAgentSessionChatPaneStep(command);
 	}
 
@@ -272,18 +289,17 @@ export async function executeAgentSessionWindowCommand(
 		});
 	}
 
-	const credentialRuntime = await import(
-		"@/lib/sessions/credentials/deferredCredentialSwitchRuntime"
-	);
+	// The account control's waiting switch: applied with whatever else
+	// waits, or taken out alone.
+	const waiting = await import("@/lib/agents/agentRuntimeAtRestActions");
 	requireSourceAgent(command, presentationRuntime);
+	const target = { agentId: command.agentId };
 	if (command.action === "apply_pending") {
-		await credentialRuntime.applyDeferredCredentialSwitchNow(command.agentId);
+		await waiting.applyWaitingChangeNow(target);
 		return { kind: "applied" };
 	}
 	return {
 		kind: "cancelled",
-		cancelled: credentialRuntime.cancelDeferredCredentialSwitch(
-			command.agentId,
-		),
+		cancelled: await waiting.removeFromWaitingChange(target, "account"),
 	};
 }

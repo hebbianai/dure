@@ -31,6 +31,10 @@ fn through_gateway(root: &Path, profile: &mut Value, ssh_command: PathBuf) -> Ru
     }
 }
 
+/// Ends a test that hangs. The first request is held until the test releases
+/// it, so the order is certain however long a busy machine takes.
+const HANG_LIMIT: Duration = Duration::from_secs(30);
+
 async fn independent_request_progress(operation: &'static str, ssh: bool) {
     let temporary = tempfile::Builder::new()
         .prefix("dure-independent-request-")
@@ -40,6 +44,8 @@ async fn independent_request_progress(operation: &'static str, ssh: bool) {
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = root.join("backend.sock");
     let mut profile = local_profile(&socket);
+    // Longer than the three waits below, so that they end a hang first.
+    profile["deadlineMs"] = json!(120_000);
     profile["expected"]["capabilities"]
         .as_array_mut()
         .unwrap()
@@ -150,9 +156,9 @@ with socket.socket(socket.AF_UNIX) as peer:
             )
             .await
     });
-    let admitted = tokio::time::timeout(Duration::from_secs(1), observed.recv()).await;
+    let admitted = tokio::time::timeout(HANG_LIMIT, observed.recv()).await;
     let independent = tokio::time::timeout(
-        Duration::from_millis(500),
+        HANG_LIMIT,
         state.request(
             root,
             &selected_route("local"),
@@ -163,7 +169,7 @@ with socket.socket(socket.AF_UNIX) as peer:
     )
     .await;
     let concurrent_ssh_closed = if ssh {
-        tokio::time::timeout(Duration::from_millis(500), closed_connections.recv())
+        tokio::time::timeout(HANG_LIMIT, closed_connections.recv())
             .await
             .ok()
             .flatten()
@@ -425,4 +431,74 @@ done
         .end_links_of_withdrawn_profiles(&["local".into()])
         .await;
     assert!(state.connections.lock().unwrap().is_empty());
+}
+
+/// An older server's gateway says nothing when its backend stops, so what waits on
+/// it would wait out its deadline, and the gateway with it.
+#[tokio::test]
+async fn a_removed_backend_ends_a_waiting_request_and_its_connection() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-removed-backend-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut profile = local_profile(&root.join("backend.sock"));
+    // Longer than the hang limit, so that a request nothing ends fails the test.
+    profile["deadlineMs"] = json!(120_000);
+    profile["expected"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("team.v1"));
+    let [started, ended] = ["started", "ended"].map(|name| root.join(name));
+    let gateway = root.join("gateway");
+    write_owner_file(
+        &gateway,
+        format!(
+            "#!/bin/sh\necho call >> {started:?}\nwhile IFS= read -r line; do :; done\n: > {ended:?}\n"
+        )
+        .as_bytes(),
+        true,
+    );
+    let config = through_gateway(root, &mut profile, gateway);
+    // The same server, registered as a second Host.
+    let mut second = profile.clone();
+    second["id"] = json!("second");
+    second["default"] = json!(false);
+    let mut elsewhere = second.clone();
+    elsewhere["id"] = json!("elsewhere");
+    elsewhere["transport"]["host"] = json!("other.example.test");
+    write_catalog_profiles(root, vec![profile, second, elsewhere]);
+    let state = DureBackendTransportState {
+        config,
+        ..DureBackendTransportState::default()
+    };
+    let route = selected_route("local");
+    let removal = async {
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Another backend's removal is none of this one's.
+        state.end_links_of_removed_backend(root, "elsewhere").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!ended.exists());
+        assert!(!state.connections.lock().unwrap().is_empty());
+        // Its removal, begun from the row of the second Host.
+        state.end_links_of_removed_backend(root, "second").await;
+    };
+    let watch = state.request(
+        root,
+        &route,
+        "team.personal_watch",
+        json!({ "schemaVersion": 1 }),
+        None,
+    );
+    let (watched, ()) = tokio::time::timeout(HANG_LIMIT, async { tokio::join!(watch, removal) })
+        .await
+        .expect("the request ends with its backend");
+
+    assert_eq!(watched.unwrap_err().code, "backend_transport_unavailable");
+    assert!(state.connections.lock().unwrap().is_empty());
+    let calls = std::fs::read_to_string(&started).unwrap();
+    assert_eq!(calls.lines().count(), 1, "it doesn't connect again");
 }

@@ -214,6 +214,7 @@ where
                 &TranscriptRoots::in_state_directory(&home),
                 "codex",
                 &thread_id,
+                None,
             )
         })
         .await

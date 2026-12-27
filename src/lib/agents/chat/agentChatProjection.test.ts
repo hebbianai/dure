@@ -1161,6 +1161,99 @@ describe("agent chat projection", () => {
 		expect(state({ ...lost, kind: "other" })).toMatchObject({ state: "interrupted" });
 	});
 
+	it("says of a lost cloud turn whether the answer Dure asked for came (#4436)", () => {
+		const ids = { turnId: "turn-1", clientMessageId: "message-1" };
+		const detail = { kind: "codex_cloud_contact_lost", reason: "Lost", cause: "Restarted", resumable: true, followed: true };
+		const exit = lifecycleRow(3, "session_exited", ids, JSON.stringify(detail));
+		const id = `cloud-answer-${exit.item.itemId}`;
+		const queued = (sequence: number, state: "queued" | "dispatched" | "canceled", clientMessageId = id) => {
+			const one = row(sequence);
+			one.item = { ...one.item, turnId: null, clientMessageId, body: { type: "queued_input", state } };
+			return one;
+		};
+		const asked = { turnId: "turn-2", clientMessageId: id };
+		const became = (...after: AgentTimelineRowV1[]) =>
+			projectAgentChatTranscript([
+				lifecycleRow(1, "session_ready"),
+				lifecycleRow(2, "turn_started", ids),
+				exit,
+				lifecycleRow(4, "session_ready", ids),
+				...after,
+			]).flatMap((block) => (block.kind === "row" && block.row.timeline.item.itemId === exit.item.itemId ? [block.row.lostAnswer] : []));
+		const runs = [queued(5, "queued"), queued(6, "dispatched"), lifecycleRow(7, "turn_started", asked)];
+		expect(became()).toEqual([undefined]);
+		expect(became(queued(5, "queued"))).toEqual([undefined]);
+		expect(became(...runs)).toEqual([undefined]);
+		expect(became(...runs, lifecycleRow(8, "turn_completed", asked))).toEqual(["arrived"]);
+		expect(became(...runs, lifecycleRow(8, "turn_completed", asked), lifecycleRow(9, "turn_started", { turnId: "turn-3", clientMessageId: "message-3" }))).toEqual(["arrived"]);
+		expect(became(...runs, lifecycleRow(8, "turn_failed", asked))).toEqual(["missed"]);
+		expect(became(queued(5, "queued"), queued(6, "canceled"))).toEqual(["missed"]);
+		expect(became(lifecycleRow(5, "turn_started", { turnId: "turn-3", clientMessageId: "message-3" }))).toEqual(["missed"]);
+	});
+
+	it("shows where a cloud turn's changes are below that turn", () => {
+		const ids = { turnId: "turn-1", clientMessageId: "message-1" };
+		const result = row(4);
+		result.item.body = {
+			type: "provider_evidence",
+			namespace: "dure",
+			kind: "cloud_result",
+			value: { branch: "codex/dure-1", commit: "a", state: "here" },
+		};
+		const asked = row(3);
+		asked.item.body = {
+			type: "provider_evidence",
+			namespace: "dure",
+			kind: "cloud_push_request",
+			value: { branch: "codex/dure-1", repository: "private" },
+		};
+		// What Dure added to the message stays in the turn, right below it.
+		const [turn] = projectAgentChatTranscript([lifecycleRow(1, "turn_started", ids), row(2), asked]);
+		expect(turn?.kind === "turn" && turn.rows.map((shown) => shown.timeline)).toEqual([row(2), asked]);
+		const rows = [lifecycleRow(2, "turn_started", ids), row(3), result];
+		const kinds = (all: AgentTimelinePageV1["rows"]) =>
+			projectAgentChatTranscript(all).map((block) =>
+				block.kind === "row" ? block.row.timeline.item.body.type : block.kind,
+			);
+		const ended = lifecycleRow(5, "turn_completed", ids);
+		expect(kinds([...rows, ended])).toEqual(["turn", "provider_evidence"]);
+		// The start of the turn is on an earlier page.
+		expect(kinds([...rows.slice(1), ended])).toEqual(["turn", "provider_evidence"]);
+		expect(kinds(rows)).toEqual(["turn"]);
+		// So do changes that the turn left in the cloud.
+		const left = row(4);
+		left.item.body = {
+			...result.item.body,
+			kind: "cloud_changes_waiting",
+			value: { branch: "codex/dure-1", repository: "public" },
+		};
+		expect(kinds([...rows.slice(0, 2), left, ended])).toEqual(["turn", "provider_evidence"]);
+		// The agent's own line saying so is left out, and nothing else is.
+		const words = (markdown: string, waits = true) => {
+			const answer = row(3);
+			answer.item.body = { type: "message", role: "assistant", markdown };
+			const [turn] = projectAgentChatTranscript([rows[0], answer, ...(waits ? [left] : []), ended]);
+			return turn?.kind === "turn" && turn.assistantMarkdown;
+		};
+		expect(words("Fixed.\n\n**Changes not pushed.**\n")).toBe("Fixed.");
+		expect(words("Changes not pushed.")).toBe("");
+		expect(words("Changes not pushed.\n\nThey wait.")).toBe("Changes not pushed.\n\nThey wait.");
+		expect(words("Fixed.\n\nChanges not pushed.", false)).toBe("Fixed.\n\nChanges not pushed.");
+		// It stays with its own turn when another follows.
+		const next = [
+			lifecycleRow(6, "turn_started", { turnId: "turn-2", clientMessageId: "message-2" }),
+			row(7),
+			lifecycleRow(8, "turn_completed", { turnId: "turn-2", clientMessageId: "message-2" }),
+		];
+		expect(kinds([result, ended, ...next])).toEqual(["provider_evidence", "turn"]);
+		const lost = lifecycleRow(5, "session_exited", ids);
+		expect(kinds([lifecycleRow(1, "session_ready"), ...rows, lost, ...next]).filter((kind) => kind !== "lifecycle")).toEqual([
+			"turn",
+			"provider_evidence",
+			"turn",
+		]);
+	});
+
 	// Its person pressed Stop and the provider ended without acting on it:
 	// Dure ends the turn as stopped when it replaces the runtime (#3633).
 	it("shows a turn as stopped when the row that ends it after its session says so", () => {
@@ -1466,6 +1559,40 @@ describe("turn failure reason projection", () => {
 		];
 		for (const body of work)
 			expect(recoveries(body), JSON.stringify(body)).toEqual([]);
+	});
+
+	it("offers it too where what the person added was refused as a steer and waits in the queue", () => {
+		type Body = AgentTimelinePageV1["rows"][number]["item"]["body"];
+		const at = (sequence: number, clientMessageId: string | null, body: Body) => {
+			const next = row(sequence);
+			next.item.turnId = clientMessageId === "added-1-queued" ? null : "turn-9";
+			next.item.clientMessageId = clientMessageId;
+			next.item.body = body;
+			return next;
+		};
+		const failed = (copy: Body[]) =>
+			projectAgentChatTranscript([
+				at(1, "message-9", { type: "lifecycle", state: "turn_started", detail: null }),
+				at(2, "message-9", { type: "message", role: "user", markdown: "finish the report" }),
+				at(3, "added-1", { type: "message", role: "user", markdown: "and the summary" }),
+				...copy.map((body, index) => at(4 + index, "added-1-queued", body)),
+				at(8, "message-9", {
+					type: "provider_evidence",
+					namespace: "provider.claude",
+					kind: "turn_failure_cause",
+					value: { error: "server_error", status: 529 },
+				}),
+				at(9, "message-9", { type: "lifecycle", state: "turn_failed", detail: "provider_error" }),
+			]).find((block) => block.kind === "turn");
+		const recoveries = (copy: Body[]) => {
+			const turn = failed(copy);
+			return turn?.kind === "turn" ? turn.failure?.recoveries : undefined;
+		};
+		// The turn never had what was added: sent again, its message leaves
+		// nothing out, and what was added runs from the queue.
+		expect(recoveries([{ type: "queued_input", state: "queued" }])).toEqual(["retry"]);
+		// What the turn did take would be left out.
+		expect(recoveries([])).toEqual([]);
 	});
 
 	it("shows a turn Claude ran on its own that its limit stopped as a failed turn", () => {

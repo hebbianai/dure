@@ -20,8 +20,8 @@ mod advance;
 pub use advance::advance_agent_runtime_transition_v1;
 mod deferred;
 pub use deferred::{
-    AgentRuntimeDeferredTargetV1, AgentRuntimeTransitionWakeRequestV1,
-    authorize_agent_runtime_transition_wake_v1,
+    AgentRestAfterFailureV1, AgentRestOutcomeV1, AgentRuntimeDeferredTargetV1,
+    AgentRuntimeTransitionWakeRequestV1, authorize_agent_runtime_transition_wake_v1,
 };
 mod history;
 mod store;
@@ -738,6 +738,20 @@ impl AgentRuntimeTransitionIntentV1 {
             || self.effective_permission_mode() != self.source.permission_mode
     }
 
+    /// Whether the target launches with the source's own model and effort: no
+    /// selection was asked for, or one that changes only the permission mode.
+    pub fn inherits_model_and_effort(&self) -> bool {
+        self.target_provider_id.is_none()
+            && self.target_launch_selection.as_ref().is_none_or(|target| {
+                target.model == self.source.model
+                    && target.effort == self.source.effort
+                    && target
+                        .permission_mode
+                        .as_ref()
+                        .is_some_and(|mode| *mode != self.source.permission_mode)
+            })
+    }
+
     /// Whether this intent changes only the model and effort of a structured
     /// conversation, on the same account and with the same permissions: what
     /// a runtime that takes them with each turn applies without a restart
@@ -994,6 +1008,11 @@ pub struct AgentRuntimeTransitionRecordV1 {
     /// Stores before version 97 have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_at_rest: Option<crate::AgentRuntimeAtRestEndV1>,
+    /// Present when the last turn of an Agent that rests had failed: its Host,
+    /// which said so, ends with the rest (#3928). Stores before version 103
+    /// have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rests_after_failure: Option<AgentRestAfterFailureV1>,
     /// The repair that started the target again in this same journal. Backends
     /// up to v135 wrote it (`agent_runtime.repair`); their journals still read,
     /// and a target such a repair started keeps the identity it launched with.
@@ -1080,6 +1099,7 @@ impl AgentRuntimeTransitionRecordV1 {
             retained_reason: None,
             retained_login: None,
             ends_at_rest: None,
+            rests_after_failure: None,
             journal_revision: 1,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1117,6 +1137,7 @@ impl AgentRuntimeTransitionRecordV1 {
             retained_reason: None,
             retained_login: None,
             ends_at_rest: None,
+            rests_after_failure: None,
             journal_revision: COMPLETED_JOURNAL_REVISION,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1189,6 +1210,7 @@ impl AgentRuntimeTransitionRecordV1 {
             retained_reason: None,
             retained_login: None,
             ends_at_rest: None,
+            rests_after_failure: None,
             journal_revision: 1,
             post_start_rejections: 0,
             created_at_ms: requested_at_ms,
@@ -1517,14 +1539,14 @@ impl AgentRuntimeRetainedLoginV1 {
 
 /// A kept source's reason is a code, such as `agent_working`: lowercase
 /// letters, digits and underscores, never a path or a sentence (#2662).
-fn is_reason_code(reason: &str) -> bool {
+pub(crate) fn is_reason_code(reason: &str) -> bool {
     (1..=128).contains(&reason.len())
         && reason
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-fn validate_reason_code(reason: &str) -> Result<(), DomainStoreErrorV1> {
+pub(crate) fn validate_reason_code(reason: &str) -> Result<(), DomainStoreErrorV1> {
     if is_reason_code(reason) {
         Ok(())
     } else {
@@ -1947,6 +1969,34 @@ mod tests {
             (stopped.journal_revision, stopped.deferred_target.clone()),
             (2, Some(AgentRuntimeDeferredTargetV1::Waiting))
         );
+        {
+            use AgentRestOutcomeV1::{Rests, WakeFailed, Woken};
+            use AgentRuntimeTransitionStateV1 as Stage;
+            let asked = AgentRuntimeDeferredTargetV1::Requested {
+                operation_id: OperationIdV1::new("wake-by-a-message").unwrap(),
+                requested_at_ms: 130,
+            };
+            let own_wake = AgentRuntimeDeferredTargetV1::Requested {
+                operation_id: stopped.wake_after_stop(120).unwrap().wake_operation_id,
+                requested_at_ms: 120,
+            };
+            let waiting = AgentRuntimeDeferredTargetV1::Waiting;
+            for (state, target, outcome) in [
+                (Stage::Admitted, &waiting, None),
+                (Stage::SourceRetained, &waiting, None),
+                (Stage::SourceStopped, &waiting, Some(Rests)),
+                (Stage::Superseded, &waiting, Some(Rests)),
+                (Stage::SourceStopped, &asked, Some(Rests)),
+                (Stage::Committed, &asked, Some(Woken)),
+                (Stage::RepairRequired, &asked, Some(WakeFailed)),
+                (Stage::Superseded, &asked, Some(WakeFailed)),
+                (Stage::Committed, &own_wake, None),
+            ] {
+                let mut record = stopped.clone();
+                (record.state, record.deferred_target) = (state, Some(target.clone()));
+                assert_eq!(record.rest_outcome(), outcome, "{state:?} {target:?}");
+            }
+        }
         for mut kept in [retained, stopped.clone()] {
             kept.deferred_target = Some(AgentRuntimeDeferredTargetV1::WakeAfterStop);
             assert!(kept.validate().is_err(), "{:?}", kept.state);

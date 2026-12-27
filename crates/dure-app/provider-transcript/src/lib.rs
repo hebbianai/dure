@@ -37,7 +37,7 @@ pub use accounts::{
     MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES, account_profile_directories,
     newest_conversation_file, read_newest,
 };
-pub use antigravity::{antigravity_turn, find_antigravity_conversation};
+pub use antigravity::{AntigravityWorkInputs, antigravity_turn, find_antigravity_conversation};
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 pub use claude_local_command::CLAUDE_OUTPUT_TAGS;
 use claude_local_command::{ClaudeLocalCommand, claude_cut_command, claude_local_command};
@@ -138,7 +138,7 @@ impl ProviderTranscriptEntry {
         attachments: Vec<ProviderTranscriptAttachment>,
     ) -> Self {
         let origin = (role == ConversationTurnRole::User)
-            .then(|| InboxWake::read(&text))
+            .then(|| InboxWake::for_transcript(&text))
             .flatten()
             .map(
                 |InboxWake {
@@ -502,15 +502,26 @@ pub fn find_claude_conversation(root: &Path, conversation_id: &str) -> Option<(P
 }
 
 pub fn codex_file_has_identity(path: &Path, conversation_id: &str) -> bool {
-    bounded_prefix(path, MAX_SESSION_BYTES).is_some_and(|prefix| {
-        prefix
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .any(|value| {
-                value.get("type").and_then(Value::as_str) == Some("session_meta")
-                    && value.pointer("/payload/id").and_then(Value::as_str) == Some(conversation_id)
-            })
-    })
+    let Ok(mut file) = TranscriptFile::open(path) else {
+        return false;
+    };
+    if !file.metadata().is_file() {
+        return false;
+    }
+    let Ok(records) = file.records_from(0) else {
+        return false;
+    };
+    // A reply poll still verifies the rollout, but usually the first
+    // record proves its identity. Stop there instead of reading a MiB.
+    records
+        .take(MAX_SESSION_BYTES)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<Value>(&String::from_utf8_lossy(&line)).ok())
+        .any(|value| {
+            value.get("type").and_then(Value::as_str) == Some("session_meta")
+                && value.pointer("/payload/id").and_then(Value::as_str) == Some(conversation_id)
+        })
 }
 
 /// The newest written rollout of Codex conversation `conversation_id` under
@@ -587,8 +598,11 @@ pub fn activity_from_file(
 /// answers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ActivityPage {
-    /// The newest records, to the transcript's end.
+    /// The newest records, including a final record without a line break.
     Newest,
+    /// The newest records while the provider is writing. Like `After`, leave
+    /// an unfinished line for the next read, even if its JSON already parses.
+    Live,
     /// The records that end just before an earlier page's `older_cursor`.
     /// Pages are whole records and never overlap, so an older page joins the
     /// newer one exactly where it stopped. An older page's calls still say
@@ -613,8 +627,12 @@ pub fn activity_page_from_file(
     page: ActivityPage,
 ) -> Result<ProviderConversationActivity, String> {
     match page {
-        ActivityPage::Newest => {
-            activity_window(path, provider, conversation_id, Limits::NEWEST, None, 0)
+        ActivityPage::Newest | ActivityPage::Live => {
+            let limits = Limits {
+                live: page == ActivityPage::Live,
+                ..Limits::NEWEST
+            };
+            activity_window(path, provider, conversation_id, limits, None, 0)
         }
         ActivityPage::Before(before) => activity_window(
             path,
@@ -637,7 +655,10 @@ pub fn activity_page_from_file(
                 path,
                 provider,
                 conversation_id,
-                Limits::DEFAULT,
+                Limits {
+                    live: true,
+                    ..Limits::DEFAULT
+                },
                 None,
                 cursor.offset,
             )
@@ -734,6 +755,8 @@ fn follows_branch(provider: &str) -> bool {
 
 #[derive(Clone, Copy)]
 struct Limits {
+    live: bool,
+    initial_prompt_at: Option<u64>,
     source: u64,
     output: usize,
     entries: usize,
@@ -743,6 +766,8 @@ struct Limits {
 
 impl Limits {
     const DEFAULT: Self = Self {
+        live: false,
+        initial_prompt_at: None,
         source: MAX_TRANSCRIPT_SOURCE_BYTES,
         output: MAX_TRANSCRIPT_OUTPUT_BYTES,
         entries: MAX_TRANSCRIPT_ENTRIES,
@@ -816,6 +841,30 @@ struct WindowRecord {
     tool_calls: usize,
 }
 
+/// One line of a transcript.
+enum TranscriptRecord {
+    Blank,
+    Unreadable,
+    /// `lossless` unless a byte of it is no UTF-8.
+    Read {
+        value: Value,
+        lossless: bool,
+    },
+}
+
+impl TranscriptRecord {
+    fn decode(raw: &[u8]) -> Self {
+        let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if raw.iter().all(u8::is_ascii_whitespace) {
+            return Self::Blank;
+        }
+        let line = String::from_utf8_lossy(raw);
+        let lossless = matches!(line, std::borrow::Cow::Borrowed(_));
+        serde_json::from_str(&line).map_or(Self::Unreadable, |value| Self::Read { value, lossless })
+    }
+}
+
 struct TranscriptWindow {
     final_turn: Option<final_turn::FinalTurn>,
     transcript: ProviderConversationTranscript,
@@ -838,6 +887,8 @@ fn read_window(
     parse: TurnParser,
     tool_events: Option<ToolEventParser>,
     Limits {
+        live,
+        initial_prompt_at,
         source: source_limit,
         output: output_limit,
         entries: entry_limit,
@@ -881,10 +932,8 @@ fn read_window(
         (0, &bytes[..])
     };
     let records_start = offset;
-    // Just past the last record with its line break: a record the provider
-    // is still writing has none yet, and the next read starts with it. A last
-    // record whole without one is read here, and no newer read can tell
-    // where it ends, so only a whole read follows it.
+    // A whole read may show a final record without a line break. Only
+    // another whole read can follow it without repeating that record.
     let mut whole_through = records_start;
     let mut unterminated_tail = false;
     // In a tree, only the conversation's branch: a branch left behind is no
@@ -894,7 +943,8 @@ fn read_window(
         .transpose()?;
     let mut lossless = !branch.as_ref().is_some_and(|branch| branch.broken);
     let mut final_response = None;
-    let mut final_turn = final_turn::Collector::new(records_start == 0 && lossless);
+    let mut final_turn =
+        final_turn::Collector::new(records_start == 0 && lossless, initial_prompt_at);
     let mut records = VecDeque::<WindowRecord>::new();
     let mut compactions = CompactionReader::default();
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
@@ -904,11 +954,18 @@ fn read_window(
     let mut trimmed = false;
     let mut cut = records_start;
     for raw in bytes.split_inclusive(|byte| *byte == b'\n') {
+        if initial_prompt_at.is_some() && final_turn.has_initial_answer() {
+            break;
+        }
         let record_offset = offset;
         offset += raw.len() as u64;
         let terminated = raw.last() == Some(&b'\n');
         if terminated {
             whole_through = offset;
+        } else if live && branch.is_none() && file.seekable_len().is_some() {
+            // Only the line break commits a live record. Stop before decoding
+            // so its text, tool events and final response all stay together.
+            break;
         }
         if branch
             .as_ref()
@@ -916,25 +973,22 @@ fn read_window(
         {
             continue;
         }
-        let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
-        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-        if raw.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let line = match std::str::from_utf8(raw) {
-            Ok(line) => std::borrow::Cow::Borrowed(line),
-            Err(_) => {
-                lossless = false;
-                final_turn.unread_record();
-                String::from_utf8_lossy(raw)
-            }
-        };
-        let value = match serde_json::from_str::<Value>(&line) {
-            Ok(value) => value,
-            Err(_) => {
+        let value = match TranscriptRecord::decode(raw) {
+            TranscriptRecord::Blank => continue,
+            TranscriptRecord::Unreadable => {
                 lossless = false;
                 final_turn.unread_record();
                 continue;
+            }
+            TranscriptRecord::Read {
+                value,
+                lossless: whole,
+            } => {
+                if !whole {
+                    lossless = false;
+                    final_turn.unread_record();
+                }
+                value
             }
         };
         unterminated_tail = !terminated;
@@ -1506,20 +1560,162 @@ pub struct ProviderSessionSettings {
 /// The latest turn sits at the end of a transcript, so a bounded suffix
 /// suffices without reading a long conversation's whole history.
 const MAX_SESSION_SETTINGS_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
+/// What is read first, so a listing of many conversations stays quick.
+const NEAR_SESSION_SETTINGS_BYTES: u64 = 256 * 1024;
 
 /// Read the settings the conversation's latest turn ran with. A provider keeps
 /// an in-session model or effort change only in the running account's own
 /// configuration, or only in the session, so a relaunch cannot recover it
 /// from configuration. Both providers record it on every turn instead.
+///
+/// Records written before `written_since_ms`, when given, say nothing: they
+/// are of what ran before Dure relaunched the conversation with a selection
+/// of its own (#2662).
 pub fn read_session_settings_roots(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
+    written_since_ms: Option<u64>,
 ) -> Result<ProviderSessionSettings, String> {
-    Ok(
-        latest_record(roots, provider, conversation_id, |value, turn| turn(value))?
-            .unwrap_or_default(),
-    )
+    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
+    let path = conversation_path(roots, provider, conversation_id)?;
+    Ok(read_newest_records(&path, |newest_first| {
+        written_since(newest_first, written_since_ms)
+            .find_map(|value| turn(&value).map(Found::Settled))
+    })?
+    .unwrap_or_default())
+}
+
+/// What a conversation's latest main-thread turn ran on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderTurnRun {
+    /// The model that answered, as the provider reports it. Claude's can differ
+    /// from the one [`ProviderSessionSettings`] says was asked for: it leaves
+    /// out a context-window suffix, and names the model a fallback ran on.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// When it was recorded, as the provider wrote it (RFC 3339).
+    pub recorded_at: Option<String>,
+    /// When the model was asked, likewise. A change of model made later than
+    /// this did not reach it. `None` where the newest records don't say, or
+    /// nobody asked.
+    pub asked_at: Option<String>,
+}
+
+/// Whether `provider` records the model and effort of each turn.
+pub fn records_turn_settings(provider: &str) -> bool {
+    turn_settings_reader(provider).is_some()
+}
+
+/// What the latest main-thread turn of the conversation in `path` ran on, in
+/// any mode, or `None` when its newest records hold no turn. When the model
+/// was asked can lie much further back, so it is looked for only where
+/// `when_asked` says of what the turn ran on that it matters.
+pub fn read_latest_turn_run(
+    path: &Path,
+    provider: &str,
+    when_asked: impl Fn(&ProviderTurnRun) -> bool,
+) -> Result<Option<ProviderTurnRun>, String> {
+    match provider {
+        "claude" => read_newest_records(path, |newest_first| {
+            claude_latest_run(newest_first, &when_asked)
+        }),
+        "codex" => codex_latest_run(path, when_asked)
+            .map_err(|error| format!("read provider transcript: {error}")),
+        _ => Err(SETTINGS_UNSUPPORTED.to_string()),
+    }
+}
+
+fn claude_latest_run(
+    mut newest_first: NewestRecords<'_>,
+    when_asked: impl Fn(&ProviderTurnRun) -> bool,
+) -> Option<Found<ProviderTurnRun>> {
+    let (mut run, reply) = newest_first.find_map(|value| {
+        let settings = claude_turn_settings(&value)?;
+        let run = ProviderTurnRun {
+            model: recorded_setting(value.pointer("/message/model")).or(settings.model),
+            effort: settings.effort,
+            recorded_at: recorded_at(&value),
+            asked_at: None,
+        };
+        Some((run, recorded_setting(value.pointer("/message/id"))))
+    })?;
+    if !when_asked(&run) {
+        return Some(Found::Settled(run));
+    }
+    // Claude asks its model with each prompt and each tool's result. It
+    // records a reply in parts, and the result of a tool that one part called
+    // can stand before the next part: only what is older than the whole reply
+    // asked for it.
+    let mut reply_is_whole = reply.is_none();
+    for value in newest_first {
+        if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        match value.get("type").and_then(Value::as_str) {
+            Some("assistant") if !reply_is_whole => {
+                if recorded_setting(value.pointer("/message/id")) == reply {
+                    run.asked_at = None;
+                } else {
+                    reply_is_whole = true;
+                }
+            }
+            Some("user") if run.asked_at.is_none() => run.asked_at = recorded_at(&value),
+            _ => {}
+        }
+        if reply_is_whole && run.asked_at.is_some() {
+            return Some(Found::Settled(run));
+        }
+    }
+    Some(Found::SoFar(run))
+}
+
+/// Codex records what a turn runs on as it starts, and again when it compacts
+/// the conversation during the turn, which keeps the model it started with. A
+/// long turn leaves megabytes after that, so only the records looked for are
+/// decoded.
+fn codex_latest_run(
+    path: &Path,
+    when_asked: impl Fn(&ProviderTurnRun) -> bool,
+) -> std::io::Result<Option<ProviderTurnRun>> {
+    let mut file = TranscriptFile::open(path)?;
+    let mut latest = None;
+    let context = file.last_record(None, b"turn_context", |_, value| {
+        latest = codex_turn_context(value).map(|payload| {
+            let settings = codex_recorded_settings(payload);
+            let run = ProviderTurnRun {
+                model: settings.model,
+                effort: settings.effort,
+                recorded_at: recorded_at(value),
+                asked_at: None,
+            };
+            (run, recorded_setting(payload.get("turn_id")))
+        });
+        latest.is_some()
+    })?;
+    let (Some((offset, _)), Some((mut run, turn))) = (context, latest) else {
+        return Ok(None);
+    };
+    if when_asked(&run) {
+        match turn {
+            // Codex before it named its turns.
+            None => run.asked_at.clone_from(&run.recorded_at),
+            Some(turn) => {
+                file.last_record(Some(offset), b"task_started", |_, value| {
+                    let opened = codex_opened_turn(value);
+                    if opened == Some(turn.as_str()) {
+                        run.asked_at = recorded_at(value);
+                    }
+                    opened.is_some()
+                })?;
+            }
+        }
+    }
+    Ok(Some(run))
+}
+
+fn recorded_at(value: &Value) -> Option<String> {
+    recorded_setting(value.get("timestamp"))
 }
 
 /// What a conversation's records say of the model it runs now.
@@ -1542,51 +1738,165 @@ pub enum SessionModel {
 /// The model the conversation runs now: [`read_session_settings_roots`]'s,
 /// unless a record since its latest turn says more: Claude's limit message
 /// names the model whose window ran out, and a `/model` makes it unknown
-/// (#2662).
+/// (#2662). Records written before `written_since_ms` say nothing, as there.
 pub fn read_session_model_roots(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
+    written_since_ms: Option<u64>,
 ) -> Result<SessionModel, String> {
+    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
     let claude = provider == "claude";
-    let latest = latest_record(roots, provider, conversation_id, |value, turn| {
-        if claude && claude_model_command(value) {
+    let says = |value: Value| {
+        if claude && claude_model_command(&value) {
             return Some(SessionModel::ChangedSince);
         }
-        if let Some(model) = claude.then(|| claude_limit_model(value)).flatten() {
+        if let Some(model) = claude.then(|| claude_limit_model(&value)).flatten() {
             return Some(SessionModel::LimitHit(model));
         }
-        turn(value).map(|settings| {
+        turn(&value).map(|settings| {
             settings
                 .model
                 .map_or(SessionModel::Unrecorded, SessionModel::Recorded)
         })
+    };
+    let path = conversation_path(roots, provider, conversation_id)?;
+    let latest = read_newest_records(&path, |newest_first| {
+        written_since(newest_first, written_since_ms)
+            .find_map(|value| says(value).map(Found::Settled))
     })?;
     Ok(latest.unwrap_or(SessionModel::Unrecorded))
 }
 
-/// What `pick` answers for the latest record it answers for, reading the
-/// conversation's records from their end. `pick` is given the provider's
-/// reader of a turn's settings.
-fn latest_record<T>(
+/// Claude's message that a usage limit stopped the conversation's turn.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LimitMessage {
+    /// The record's ID, which names this one stop.
+    pub uuid: String,
+    /// The model whose own window ran out, as Claude names it (`Fable`);
+    /// `None` for a window over every model, such as the weekly one.
+    pub model: Option<String>,
+}
+
+/// Whether the provider writes a message of its own where a usage limit
+/// stopped a turn, as Claude does, which [`read_limit_message_roots`] reads.
+pub fn writes_limit_messages(provider: &str) -> bool {
+    provider == "claude"
+}
+
+/// Claude's limit message, where it is the conversation's latest word since
+/// its latest main-thread turn: that turn ran out of a usage window, and
+/// nothing ran since (#2662). Anything the main thread was told since, the
+/// person's next prompt or a `/model`, leaves none, as a turn does: Claude
+/// answers a prompt it cannot run with the same message again. Records
+/// written before `written_since_ms` say nothing, as in
+/// [`read_session_settings_roots`]. Other providers write no such message.
+pub fn read_limit_message_roots(
     roots: &TranscriptRoots,
     provider: &str,
     conversation_id: &str,
-    pick: impl Fn(&Value, fn(&Value) -> Option<ProviderSessionSettings>) -> Option<T>,
-) -> Result<Option<T>, String> {
-    let turn = match provider {
-        "claude" => claude_turn_settings as fn(&Value) -> Option<ProviderSessionSettings>,
-        "codex" => codex_turn_settings,
-        _ => return Err("provider session settings are unsupported".to_string()),
+    written_since_ms: Option<u64>,
+) -> Result<Option<LimitMessage>, String> {
+    if !writes_limit_messages(provider) {
+        return Ok(None);
+    }
+    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
+    let says = |value: Value| {
+        if claude_main_thread_input(&value) {
+            return Some(None);
+        }
+        if let Some(name) = claude_limit_name(&value) {
+            let model = name.starts_with(char::is_uppercase).then_some(name);
+            let uuid = recorded_setting(value.get("uuid"));
+            return Some(uuid.map(|uuid| LimitMessage { uuid, model }));
+        }
+        turn(&value).map(|_| None)
     };
     let path = conversation_path(roots, provider, conversation_id)?;
-    let content = bounded_suffix(&path, MAX_SESSION_SETTINGS_SOURCE_BYTES)
-        .ok_or_else(|| "read provider transcript".to_string())?;
-    Ok(content
-        .lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|value| pick(&value, turn)))
+    let latest = read_newest_records(&path, |newest_first| {
+        written_since(newest_first, written_since_ms)
+            .find_map(|value| says(value).map(Found::Settled))
+    })?;
+    Ok(latest.flatten())
+}
+
+const SETTINGS_UNSUPPORTED: &str = "provider session settings are unsupported";
+
+/// Reads the settings of a turn from the record that holds them.
+type TurnSettingsReader = fn(&Value) -> Option<ProviderSessionSettings>;
+
+fn turn_settings_reader(provider: &str) -> Option<TurnSettingsReader> {
+    match provider {
+        "claude" => Some(claude_turn_settings),
+        "codex" => Some(codex_turn_settings),
+        _ => None,
+    }
+}
+
+/// A conversation's records, from the latest back.
+type NewestRecords<'a> = Box<dyn Iterator<Item = Value> + 'a>;
+
+/// What a reader found in a conversation's newest records.
+enum Found<T> {
+    /// No older record changes it.
+    Settled(T),
+    /// Older records than were given could say more.
+    SoFar(T),
+}
+
+/// What `read` finds in the newest records of the conversation in `path`.
+fn read_newest_records<T>(
+    path: &Path,
+    read: impl Fn(NewestRecords<'_>) -> Option<Found<T>>,
+) -> Result<Option<T>, String> {
+    let mut so_far = None;
+    // What is looked for is nearly always among the newest few.
+    for max_bytes in [
+        NEAR_SESSION_SETTINGS_BYTES,
+        MAX_SESSION_SETTINGS_SOURCE_BYTES,
+    ] {
+        let content = bounded_suffix(path, max_bytes)
+            .ok_or_else(|| "read provider transcript".to_string())?;
+        let newest_first = content
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str(line).ok());
+        so_far = match read(Box::new(newest_first)) {
+            Some(Found::Settled(found)) => return Ok(Some(found)),
+            Some(Found::SoFar(found)) => Some(found),
+            None => None,
+        };
+    }
+    Ok(so_far)
+}
+
+/// `newest_first` up to the first record written before `written_since_ms`,
+/// when given, which ends them.
+fn written_since(
+    newest_first: NewestRecords<'_>,
+    written_since_ms: Option<u64>,
+) -> impl Iterator<Item = Value> + '_ {
+    newest_first
+        .take_while(move |value| written_since_ms.is_none_or(|since| !written_before(value, since)))
+}
+
+/// Whether `value` names a time before `since_ms`. Both providers name one
+/// on every turn; records are written in order, so one that names none
+/// counts by where it is.
+fn written_before(value: &Value, since_ms: u64) -> bool {
+    value
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(unix_ms)
+        .is_some_and(|at| at < since_ms)
+}
+
+/// `recorded_at`, an RFC 3339 time as the provider wrote it, in Unix
+/// milliseconds; `None` when it doesn't read or is before 1970.
+pub(crate) fn unix_ms(recorded_at: &str) -> Option<u64> {
+    chrono::DateTime::parse_from_rfc3339(recorded_at)
+        .ok()
+        .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
 }
 
 /// Whether `value` records a `/model` the person ran in Claude Code.
@@ -1608,6 +1918,20 @@ fn claude_model_command(value: &Value) -> bool {
 /// limit over every model in lower case: "weekly", "session", "fast",
 /// "5-hour". `None` for those, any other record and a subagent's.
 fn claude_limit_model(value: &Value) -> Option<String> {
+    claude_limit_name(value).filter(|name| name.starts_with(char::is_uppercase))
+}
+
+/// What the person, a command or a tool told Claude's main thread, which a
+/// turn runs on; not a note Claude itself adds (`isMeta`).
+fn claude_main_thread_input(value: &Value) -> bool {
+    value.get("type").and_then(Value::as_str) == Some("user")
+        && value.get("isSidechain").and_then(Value::as_bool) != Some(true)
+        && value.get("isMeta").and_then(Value::as_bool) != Some(true)
+}
+
+/// The name Claude's limit message gives the window a main-thread turn ran
+/// out of: a model's own (`Fable`), or one over every model (`weekly`).
+fn claude_limit_name(value: &Value) -> Option<String> {
     if value.get("isApiErrorMessage").and_then(Value::as_bool) != Some(true)
         || value.get("error").and_then(Value::as_str) != Some("rate_limit")
         || value.get("isSidechain").and_then(Value::as_bool) == Some(true)
@@ -1619,8 +1943,7 @@ fn claude_limit_model(value: &Value) -> Option<String> {
         .trim_start()
         .strip_prefix("You've hit your ")?
         .split_once(" limit")?;
-    name.starts_with(char::is_uppercase)
-        .then(|| name.to_owned())
+    Some(name.to_owned())
 }
 
 /// The whole records in the last `max_bytes` of a transcript, plain or
@@ -1676,11 +1999,15 @@ fn claude_turn_settings(value: &Value) -> Option<ProviderSessionSettings> {
     })
 }
 
+/// What Codex records as a turn starts.
+fn codex_turn_context(value: &Value) -> Option<&Value> {
+    (value.get("type").and_then(Value::as_str) == Some("turn_context"))
+        .then(|| value.get("payload"))
+        .flatten()
+}
+
 fn codex_turn_settings(value: &Value) -> Option<ProviderSessionSettings> {
-    if value.get("type").and_then(Value::as_str) != Some("turn_context") {
-        return None;
-    }
-    let payload = value.get("payload")?;
+    let payload = codex_turn_context(value)?;
     // Plan mode runs at its own configured effort, not the session's.
     if payload
         .pointer("/collaboration_mode/mode")
@@ -1689,14 +2016,18 @@ fn codex_turn_settings(value: &Value) -> Option<ProviderSessionSettings> {
     {
         return None;
     }
-    Some(ProviderSessionSettings {
+    Some(codex_recorded_settings(payload))
+}
+
+fn codex_recorded_settings(payload: &Value) -> ProviderSessionSettings {
+    ProviderSessionSettings {
         model: recorded_setting(payload.get("model")),
         effort: recorded_setting(
             payload
                 .get("effort")
                 .or_else(|| payload.get("reasoning_effort")),
         ),
-    })
+    }
 }
 
 /// Resolve exact history in the selected account's namespace without copying

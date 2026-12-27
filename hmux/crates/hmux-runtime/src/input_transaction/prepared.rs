@@ -13,7 +13,6 @@ pub(crate) struct PreparedInput<'a> {
     written: usize,
     effect: ControllerInputEffect,
     admission: InputAdmission,
-    #[cfg(feature = "terminal-state-stream")]
     admitted_revision: Option<u64>,
 }
 
@@ -30,14 +29,28 @@ impl<'a> PreparedInput<'a> {
         effect: ControllerInputEffect,
         admission: InputAdmission,
     ) -> Result<Self, InputTransactionFailure> {
-        Ok(Self {
-            encoded: input
+        // This exact, guarded shortcut is a command to the working
+        // provider. Scanning its escape sequence as text would manufacture
+        // a draft and block the next message in the same burst.
+        let effect = match admission {
+            InputAdmission::DraftGuarded {
+                scope: hmux_host::terminal_replay::DraftGuardScope::QueuedPrompt,
+                ..
+            } => ControllerInputEffect::NonInsertingKey,
+            _ => effect,
+        };
+        let encoded = match admission {
+            // Answers reach the hook as they are, and the PTY not at all.
+            InputAdmission::QuestionAnswers(_) => Cow::Borrowed(&[][..]),
+            _ => input
                 .encode(host, fence)
                 .map_err(InputTransactionFailure::before_write)?,
+        };
+        Ok(Self {
+            encoded,
             written: 0,
             effect,
             admission,
-            #[cfg(feature = "terminal-state-stream")]
             admitted_revision: None,
         })
     }
@@ -59,7 +72,7 @@ impl<'a> PreparedInput<'a> {
         }
     }
 
-    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    #[cfg(unix)]
     pub(crate) fn admitted_revision(&self) -> Option<u64> {
         self.admitted_revision
     }
@@ -72,9 +85,11 @@ impl<'a> PreparedInput<'a> {
         read: ProgramStatusRead,
         write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
     ) -> Result<InputStep, InputTransactionFailure> {
+        if let InputAdmission::QuestionAnswers(given) = &self.admission {
+            return question_answers::hand_over(host, fence, given).map(InputStep::Complete);
+        }
         // The caller holds the serialized PTY input frame here, so no other
         // keystroke can land between this check and the first written byte.
-        #[cfg(feature = "terminal-state-stream")]
         if self.written == 0 {
             if let Some(reason) = self
                 .admission
@@ -88,7 +103,6 @@ impl<'a> PreparedInput<'a> {
                 }));
             }
         }
-        #[cfg(feature = "terminal-state-stream")]
         let prepared_revision = if self.written == 0 {
             if let Some((target, _)) = self.admission.agent_prompt() {
                 let Some(revision) = host
@@ -113,16 +127,19 @@ impl<'a> PreparedInput<'a> {
         } else {
             self.admitted_revision
         };
-        #[cfg(not(feature = "terminal-state-stream"))]
-        let _ = &self.admission;
 
         let progress = write(&self.encoded[self.written..]);
         let start = self.written;
         self.written += progress.bytes_written;
         let prefix = &self.encoded[start..self.written];
-        #[cfg(feature = "terminal-state-stream")]
         if !prefix.is_empty() {
             self.admitted_revision = prepared_revision;
+        }
+        if start == 0 && !prefix.is_empty() {
+            if let Some(key) = self.admission.fresh_prompt_key() {
+                host.fresh_prompt_reached_terminal(fence, key)
+                    .map_err(InputTransactionFailure::after_write)?;
+            }
         }
         // Any keypress may answer a raised attention; focus and pointer
         // reports cannot. An attention response is itself the answer, so a
@@ -182,7 +199,6 @@ impl<'a> PreparedInput<'a> {
                 Err(reason) => self.failure(reason),
             },
             runtime_state,
-            #[cfg(feature = "terminal-state-stream")]
             admitted_agent_runtime_revision: self.admitted_revision,
         }))
     }

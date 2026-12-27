@@ -46,7 +46,10 @@ pub use managed_shell::{ManagedShellPromotionRequest, ManagedShellPromotionSumma
 pub(crate) use observer_webview_lifecycle::{
     configure_builder as configure_observer_webview_lifecycle, ObserverWebviewBinding,
 };
-pub(crate) use runtime::resolve_runtime as resolve_runtime_executable;
+pub(crate) use runtime::{
+    resolve_independent_pairing_cli, resolve_runtime as resolve_runtime_executable,
+    supports_pairing_host_ids,
+};
 pub(crate) use product_catalog::product_discovery_root_path;
 use wire::observer::{
     project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,
@@ -85,7 +88,7 @@ use hmux_client::{
     LocalSessionObserver, ManagedAgentStateReporter, ManagedCreateChainStopReceiptV2,
     ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostReceipt,
     ManagedRehostSource, ManagedSessionStopper, ManagedStopReceipt,
-    ManagedStopRequest,
+    ManagedStopRequest, ReportWait,
     ObserverAttachOptions, ExecutionLocation, ExecutionLocationDescriptor, ExecutionLocationSource,
     PermissionMode,
     RecoveryDecision, RecoveryPolicyInput,
@@ -1008,7 +1011,14 @@ impl HmuxManager {
             .runtime
             .parent()
             .ok_or_else(|| "managed Hmux runtime has no parent directory".to_string())?;
-        let outcome = ManagedAgentStateReporter::new(&current.runtime, working_directory)
+        // A person waits for this inspection. It read the identity from the
+        // provider, and the next one reads and reports it again.
+        let reporter = ManagedAgentStateReporter::new(
+            &current.runtime,
+            working_directory,
+            ReportWait::OneTry,
+        );
+        let outcome = reporter
             .establish_conversation_identity(descriptor, conversation_id)
             .map_err(|error| format!("conversation_identity_host_projection_failed: {}", error))?;
         match outcome {

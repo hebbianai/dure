@@ -3,10 +3,6 @@ import { t } from "@/lib/i18n";
 import { hmux, homeDir } from "@/lib/ipc";
 import { qaLog } from "@/lib/qa/qaLog";
 import { runningProvider } from "@/lib/sessions/runtime/runningProvider";
-import {
-	DEFAULT_SPACES_VIEW_OPTIONS,
-	type SpacesGrouping,
-} from "@/lib/spaces/spacesViewOptions";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { createHmuxStandaloneTerminalOn } from "@/lib/workspace/dock/standaloneShellTerminal";
 import { useStore } from "@/store";
@@ -26,16 +22,6 @@ async function waitFor(message: string, ready: () => boolean, timeoutMs = 30_000
 		check(performance.now() < deadline, message);
 		await new Promise((done) => setTimeout(done, 50));
 	}
-}
-
-function setGrouping(groupBy: SpacesGrouping) {
-	const state = useStore.getState();
-	state.setUiPrefs({
-		spacesViewOptions: {
-			...(state.uiPrefs?.spacesViewOptions ?? DEFAULT_SPACES_VIEW_OPTIONS),
-			groupBy,
-		},
-	});
 }
 
 /** Inside the real App in WKWebView: a Hmux standalone pane, which is not a
@@ -140,17 +126,10 @@ async function run(report: (phase: string, facts?: object) => void) {
 		() => facts().rowHasBadge && rollups().length > 0,
 		60_000,
 	);
-	const repositoryGrouping = facts();
-	setGrouping("space");
 	await waitFor("The Space heading did not roll the report up", () =>
 		spaceHeadingRollup() !== null && rollups().length === 1,
 	);
-	const spaceGrouping = facts();
-	setGrouping("repository");
-	await waitFor("The repository grouping did not return", () =>
-		rollups().length === repositoryGrouping.rollups.length,
-	);
-	report("blocked", { repositoryGrouping, spaceGrouping });
+	report("blocked", facts());
 
 	await waitFor(
 		"The report did not clear from the Spaces row",

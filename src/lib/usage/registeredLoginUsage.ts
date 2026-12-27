@@ -13,6 +13,8 @@ import { asRecord } from "@/lib/payloadGuards";
 /** One limit window that had not reset when the host looked. */
 export interface LoginUsageWindow {
 	usedPercent: number;
+	/** A model reading can predate the general windows. */
+	capturedAtMs?: number;
 	/** Epoch milliseconds; null when the provider did not say. */
 	resetsAtMs: number | null;
 }
@@ -59,8 +61,9 @@ export interface RegisteredLoginUsage {
 	weekly: LoginUsageWindow | null;
 	/** Each model's own weekly window, by the provider's name for the model. */
 	modelWeekly: (LoginUsageWindow & { model: string })[];
-	/** Windows Dure does not know. Their names are identifiers, not shown. */
-	otherWindows: LoginUsageWindow[];
+	/** Windows beside those above. Their names are identifiers, not shown,
+	 * so only one Dure has a word for keeps it. */
+	otherWindows: (LoginUsageWindow & { name?: "monthly" })[];
 	/** Windows over one group of models (Antigravity's quotas). */
 	groupWindows: (LoginUsageWindow & { group: string; window: string })[];
 	/** Every group of models the reading names, its windows that reset
@@ -97,9 +100,11 @@ function epochMs(value: unknown): number | null {
 
 function usageWindow(value: unknown): LoginUsageWindow | null {
 	const window = asRecord(value);
+	const capturedAtMs = epochMs(window?.capturedAtMs);
 	return window && Number.isFinite(window.usedPercent)
 		? {
 				usedPercent: window.usedPercent as number,
+				...(capturedAtMs !== null && { capturedAtMs }),
 				resetsAtMs: epochMs(window.resetsAtMs),
 			}
 		: null;
@@ -190,7 +195,11 @@ export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 		weekly: usageWindow(usage.weekly),
 		modelWeekly: namedWindows(usage.modelWeekly, "model"),
 		otherWindows: namedWindows(usage.otherWindows, "name").map(
-			({ usedPercent, resetsAtMs }) => ({ usedPercent, resetsAtMs }),
+			({ name, usedPercent, resetsAtMs }) => ({
+				...(name === "monthly" && { name }),
+				usedPercent,
+				resetsAtMs,
+			}),
 		),
 		groupWindows: namedWindows(usage.groupWindows, "group", "window"),
 		quotaGroups: (Array.isArray(usage.quotaGroups) ? usage.quotaGroups : []).filter(

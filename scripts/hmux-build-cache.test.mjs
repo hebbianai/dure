@@ -90,7 +90,7 @@ exec "$DURE_TEST_CARGO" "$@" --offline --message-format=json >"$DURE_TEST_ARTIFA
       write(root, "hmux/dependency/src/lib.rs", "pub fn answer() -> u32 { 41 }\n");
       for (const [folder, name, binary] of [["cli", "hmux-cli", "hmux"], ["runtime", "hmux-runtime", "hmux-runtime"]]) {
         write(root, `hmux/${folder}/Cargo.toml`, `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n` +
-          `[features]\nterminal-state-stream = []\n[dependencies]\ncache_dependency = { path = "../dependency" }\n[[bin]]\nname = "${binary}"\npath = "src/main.rs"\n`);
+          `[dependencies]\ncache_dependency = { path = "../dependency" }\n[[bin]]\nname = "${binary}"\npath = "src/main.rs"\n`);
         write(root, `hmux/${folder}/src/main.rs`, program("first"));
       }
       execFileSync(cargo, ["generate-lockfile", "--offline", "--manifest-path", "hmux/Cargo.toml"], {

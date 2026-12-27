@@ -45,11 +45,13 @@ pub(super) async fn setup_provider_running(
         },
     )
     .await;
-    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
-        provider,
-        root.path().join("codex-fixture").to_str().unwrap(),
-        false,
-    ));
+    let executable = root.path().join("codex-fixture");
+    let executable = executable.to_str().unwrap();
+    state.agent_providers = Arc::new(if provider == "antigravity" {
+        provider_extension::test_launcher_provider_registry(provider, executable)
+    } else {
+        provider_extension::test_bundled_provider_registry(provider, executable, false)
+    });
     let accounts = root.path().join("accounts");
     fs::create_dir(&accounts).unwrap();
     fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
@@ -223,7 +225,7 @@ fn write_provider_inspection(
 }
 
 /// The source session as the fake Host shows it, with what it `observed`.
-fn source_inspection(provider: &str, lifecycle: &str, observed: Option<Value>) -> Value {
+pub(super) fn source_inspection(provider: &str, lifecycle: &str, observed: Option<Value>) -> Value {
     let mut source = json!({"schema_version": 1, "session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
         "session_class": "managed", "provider_id": provider, "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance",
         "channel_epoch": "1", "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "output_seq": "0", "lifecycle": lifecycle,

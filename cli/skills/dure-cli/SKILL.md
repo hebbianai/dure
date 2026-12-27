@@ -37,13 +37,12 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   `dure run --space`, `dure run --project` and `dure client`, all in the `dure` skill.
   The id of a pane that shows an agent also selects that agent for `read`,
   `send`, `send-keys`, `wait`, `logs` and `enter`, whether or not a window has
-  mounted the pane; `client pane state` answers only mounted panes.
+  mounted the pane; `client pane state` opens its Space behind what is on screen.
 
-Showing the person a result needs no identifier: present the file you made
-with `dure client pane open file PATH --window` (MCP: `app_file_present`). It
-opens one large window in front of them instead of leaving a path to find. On a
-server without the app (`client_unavailable`), link the file in your answer:
-`[/path/report.csv](/path/report.csv)` opens from Chat.
+Showing the person a result needs no identifier: `dure notify --file PATH -- "what
+it shows"` puts the file in your conversation with them, on the computer and the
+phone, also from a server. To open it large in front of them at this computer,
+use `dure client pane open file PATH --window` (MCP: `app_file_present`).
 
 ```sh
 dure ls   # SESSION WORKSPACE PROVIDER PID LIVE CWD AGENTS ACCOUNT FAILURE
@@ -103,13 +102,27 @@ under its lead. Pass `--space` to open one. Closing a pane never stops its agent
 `--cloud` defaults to Codex Cloud and starts from what's pushed to GitHub. Choose the account
 that owns the environment and pass its complete published ID with `--env ID`,
 or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
-Review changes in Codex.
+When the project's GitHub repository is private, Dure asks a Codex or Claude cloud agent
+to push its changes to a branch that Dure names, `codex/dure-…` or `claude/dure-…`,
+unless the task says not to publish. Otherwise, also when Dure can't tell, it asks for a
+push only if the task does. For Codex, the person choosing Always for a repository in the
+app counts as private does.
+When a cloud start is missing a step that only your person can do, such as a sign-in or a
+published environment, `dure run` names it with what it means for them. Ask them once,
+and don't take the step yourself.
+`--push` adds a request to push to the task, `--no-push` one not to publish. A push to a
+public repository can't be taken back, so pass `--push` there only when your own task calls for it. Dure brings the pushed branch into the
+project when the turn ends, without changing its checkout. Otherwise the changes stay
+in the cloud. `dure run --json` says what Dure asked in `summary.cloud.pushRequest`;
+`null` there means only that it couldn't be read back.
 
 `--cloud --provider claude` uses Claude Code and the GitHub CLI on the backend.
 Start from a clean checkout of GitHub's main branch. Claude may upload
 history across all branches. Use a clone with only published commits. The backend
 passes the initial task on the Claude Code command line even with `--prompt-file`.
-Keep secrets out of the task. Ask for a push or PR to get a result in Work.
+Keep secrets out of the task. In a repository that isn't private, ask for a push or PR
+to get a result in Work. Dure sees that a Claude agent is
+done only by its push or PR, so one started with `--no-push` keeps reading as working.
 `dure send` queues follow-ups. `dure read NAME --json` shows the session link and any
 observed branch or PR. Open Claude to read replies or stop the remote session.
 
@@ -125,7 +138,12 @@ of creating a second agent. Exit 0 succeeded, 1 the receipt is not `succeeded`,
 same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
 is `failed`): never start it again; `presentation.error.message` gives the
-`dure runs open` command that opens its pane. Exit 0 with `summary.presentation` `background` and
+`dure runs open` command that opens its pane. Exit 4: the start was made but waits,
+mostly for a person (sign-in, folder trust, Code Mode, Codex's hooks). Don't start
+another agent beside it; `summary.error` (and `startWait`) says what it waited for
+and what to do. The receipt keeps that answer: follow the agent with
+`dure runs show AGENT_ID`, and send the task or run the command again only where
+`summary.error` says so. Exit 0 with `summary.presentation` `background` and
 `presentation.reason` `worker_column_full` means the lead's worker column had
 no readable cell left, so the worker runs without a pane: track it like any
 other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.
@@ -150,7 +168,8 @@ names the backend and its `capabilityCount`; pass `--verbose` when you need the
 full `capabilities` list (also on `dure projects … --json`).
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
-the person in its window, or on their paired phone. The receipt's error is
+the person in its main window, for a server in the app on the computer that added
+it. The phone paired with that computer asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -166,13 +185,19 @@ carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 `dure ls` shows `folder_question` (`input_required` on a backend reached over
 SSH). Only the person answers it, in the agent's pane in the app: never press a
 key there for them, also when asked to. Once the folder is trusted Dure types
-the held brief, so never send it again. A Host that
-cannot hold the brief (a Windows Host, or a remote Host older than the hold)
-writes nothing instead: the receipt ends `retry_required` with the same error,
+the held brief, so don't send it again unless `dure runs show AGENT_ID` says
+that the agent never got it: something else was typed there first, the agent
+ended, or the write failed. It then says why and prints the command that sends
+the brief again; `--json` carries that as `launch.firstPrompt` (`state` is
+`held`, `written`, `let_go` with a `reason`, or `unknown`: its Host stopped, so
+the agent may not have it). An older Host or backend says nothing there. A Host
+older than the hold writes nothing instead: the receipt ends `retry_required` with the same error,
 so retry the Run once the folder is trusted. A Claude Run
 that is not ready within the delivery's wait for another reason, such as a
 dialog open in its terminal, ends the same way with `agent_spawn_prompt_held`:
-Dure types the brief once Claude is ready.
+Dure types the brief once Claude is ready. `startWait.on` then says what it
+waits on, once the Host can tell: `login`, `code_mode`, `approval` or
+`terminal` (something else in its terminal).
 
 A Codex Run whose selected account has no usable login, missing or expired,
 stops the same way at Codex's sign-in screen. The receipt ends
@@ -193,6 +218,11 @@ the prompt and failed that turn at sign-in (`Not logged in`, `Login reached its
 time limit`). Claude does not retry it: after someone signs in with `/login` in
 the session, send the prompt again, or remove the Agent (`dure remove`) and
 dispatch the Run on another account.
+
+A Claude account that was never signed in stops Claude at its first-run sign-in,
+before it reads anything. The receipt ends `prompt_delivery_uncertain` with
+`agent_spawn_prompt_held` and `startWait.on: "login"`, and Dure holds the prompt
+and types it in once someone has signed in there, so don't send it again.
 
 A running Claude agent whose sign-in expires mid-conversation stops the same
 way: `dure ls` shows `signed_out` and `agentRuntimeState.startupGate: "login"`.
@@ -246,7 +276,8 @@ It preserves the conversation and current Chat/Terminal mode. It works without
 an open app, with local or SSH backends; keep the same `--backend ID` throughout.
 
 ```sh
-dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
+dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace, agents
+dure accounts usage [PROVIDER] [--account ID] [--hours N] [--backend ID] [--json]   # Claude and Codex calls and tokens per agent on this host, last 24h (1–720h)
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
 dure runs switch-account worker --account ACCOUNT --json  # preview only; ACCOUNT is a name or ID
 dure runs switch-account worker --account ACCOUNT --confirm-restart --json
@@ -264,7 +295,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-An unregistered account needs preparation through Dure's account settings first.
+In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
@@ -314,10 +345,14 @@ The preview's `source` is `running` or `stopped`. Applying to a `running` Agent
 restarts its provider process, so background work it started (shells, subagents,
 workflows) ends with it and is not resumed. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
-`--when-idle` waits for you: it sends the same switch again until the backend
-admits it, up to `--timeout SECONDS` (default a day). Stderr names what it waits on.
+`--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
+soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
+command waits for that. The app shows the switch as waiting. Stderr names what it
+waits on, and again when that differs ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
+switches later; only a command killed outright leaves it waiting until its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
-would switch.
+would switch. A preview says what already waits for the Agent; naming the account
+it runs on takes a waiting switch back.
 
 The lower-level equivalent is `dure runtime get AGENT_ID --json`, then:
 
@@ -520,6 +555,12 @@ written, without the header, and refuses `--from`. One that would not run is
 refused with nothing sent (`dure_send_target_unavailable`): to a durable inbox
 (`--track`, `--to-client`, or `--backend` to a terminal agent), to a Chat of a provider other than Claude Code, or to such a
 provider's terminal during a turn; then `dure wait` for the turn and send it again.
+A terminal takes a long command for pasted text, so one over 800 characters (a tab
+counts as 4) or 3 lines to Claude Code, or over 1,000 characters to Codex, is refused
+too (`dure_send_command_too_long`), also with `--no-enter`, and so is text after a
+Codex command that takes none, such as `/compact`. Claude Code takes fewer lines in a
+terminal of under 12 rows, which is not checked. Shorten it, or send the details first
+as a message and then a short command.
 Terminal and chat input stay within 64 KiB including the
 header.
 
@@ -667,7 +708,9 @@ with `dure wait --message <receiptPath> --timeout 0 --json` and do not resend.
 A Chat agent, whether the app lists it or only its backend names it, has no
 inbox, so `--replaces` and a Run's inbox delivery refuse it, with or without
 `--track`. A plain send's receipt says sent, steered or queued; read the reply with
-`dure transcript AGENT_ID`. A message queued for an agent that couldn't restart, or
+`dure transcript AGENT_ID`. A queued one says what the message waits for and
+prints the command that shows when a turn took it (`Track:`, or
+`diagnostic.follow` with `--json`): do not send it again. A message queued for an agent that couldn't restart, or
 that waits for its account to be signed in again, says so under the receipt
 (`diagnostic` with `--json`), and one that couldn't restart names the command that
 resumes it: it stays queued, so do not resend it. `--track` sends it the same conversation input through
@@ -676,7 +719,7 @@ is sent when that backend cannot be reached or holds another conversation), and 
 receipt adds the input's `inputId` and `receiptPath`. `dure wait --message` on it
 completes once a turn takes the input up: the provider said it started it, its
 turn completed, or the provider has had it for a few seconds without saying it
-holds it. Until then `diagnostic` says it is queued behind the current turn or
+holds it. Until then `diagnostic` says it is queued until a turn can take it, or
 held by the provider. It fails with `wait_message_dropped` when the queue or the
 provider dropped it; a turn that ended failed first leaves it unknown
 (`wait_message_turn_ended`): read `dure transcript` before sending it again.

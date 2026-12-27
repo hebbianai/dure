@@ -32,6 +32,10 @@ use crate::{
     ControlPlaneError, ensure_owner_subdirectory, generation_lock, now_ms, private_record,
 };
 
+mod ending_signals;
+
+pub(crate) use ending_signals::EndingSignals;
+
 /// The variable a launcher sets to say why it started this hub.
 pub const LAUNCH_REASON_ENVIRONMENT: &str = "DURE_HUB_LAUNCH_REASON";
 
@@ -461,6 +465,7 @@ impl HubRun {
         generation: &str,
         build_id: &str,
         launch: HubLaunch,
+        signals: &EndingSignals,
     ) -> Self {
         let recorder = match HubRunRecorder::start(backend_root, generation, build_id, launch) {
             Ok(recorder) => Arc::new(recorder),
@@ -479,14 +484,7 @@ impl HubRun {
             panic_recorder.record_panic(info);
             previous_hook(info);
         }));
-        // Register before serve publishes the descriptor, so a launcher that
-        // signals the hub as soon as it is discoverable is observed. The
-        // observer stays registered until the process ends, so a signal during
-        // shutdown still ends the hub as it did before.
-        tokio::spawn(record_terminating_signal(
-            Arc::clone(&recorder),
-            TerminatingSignals::register(),
-        ));
+        signals.record_in(&recorder);
         let heartbeat_recorder = Arc::clone(&recorder);
         let heartbeat = tokio::spawn(async move {
             let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
@@ -559,65 +557,6 @@ impl Drop for HubRun {
         if let Some(recorder) = self.recorder.as_ref() {
             let _ = recorder.record_exit(HubExitCause::Panic, None, None);
         }
-    }
-}
-
-struct TerminatingSignals {
-    terminate: Option<tokio::signal::unix::Signal>,
-    interrupt: Option<tokio::signal::unix::Signal>,
-    hangup: Option<tokio::signal::unix::Signal>,
-}
-
-impl TerminatingSignals {
-    /// Observes only signals whose current action ends the process. A signal
-    /// the hub inherited as ignored stays ignored.
-    fn register() -> Self {
-        use tokio::signal::unix::{SignalKind, signal};
-        let observe = |number: libc::c_int| {
-            (!signal_is_ignored(number))
-                .then(|| signal(SignalKind::from_raw(number)).ok())
-                .flatten()
-        };
-        Self {
-            terminate: observe(libc::SIGTERM),
-            interrupt: observe(libc::SIGINT),
-            hangup: observe(libc::SIGHUP),
-        }
-    }
-}
-
-fn signal_is_ignored(number: libc::c_int) -> bool {
-    let mut current = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
-    if unsafe { libc::sigaction(number, std::ptr::null(), current.as_mut_ptr()) } != 0 {
-        return false;
-    }
-    unsafe { current.assume_init() }.sa_sigaction == libc::SIG_IGN
-}
-
-async fn received(signal: &mut Option<tokio::signal::unix::Signal>) {
-    match signal {
-        Some(signal) => {
-            signal.recv().await;
-        }
-        None => std::future::pending().await,
-    }
-}
-
-async fn record_terminating_signal(recorder: Arc<HubRunRecorder>, mut signals: TerminatingSignals) {
-    let (number, name) = tokio::select! {
-        () = received(&mut signals.terminate) => (libc::SIGTERM, "SIGTERM"),
-        () = received(&mut signals.interrupt) => (libc::SIGINT, "SIGINT"),
-        () = received(&mut signals.hangup) => (libc::SIGHUP, "SIGHUP"),
-    };
-    if let Err(error) = recorder.record_exit(HubExitCause::Signal, Some(name), None) {
-        record_failed(FileStep::Write, &error);
-    }
-    backend_log::flush();
-    // Restore the default action and deliver the signal again, so the hub
-    // ends exactly as it would have without this observer.
-    unsafe {
-        libc::signal(number, libc::SIG_DFL);
-        libc::raise(number);
     }
 }
 

@@ -286,7 +286,6 @@ impl SubmitScanner {
     }
 
     /// Whether a paste is still open: keys written now are part of it.
-    #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn is_in_paste(&self) -> bool {
         self.in_bracketed_paste
     }

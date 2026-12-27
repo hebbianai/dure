@@ -1,7 +1,9 @@
 //! Which processes name something: in the program they run, their working
 //! folder, their arguments or their environment.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::collections::BTreeSet;
 use std::io;
 
 /// For each of `names`, the live processes of this machine that name it, as a

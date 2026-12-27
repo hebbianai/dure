@@ -2,14 +2,18 @@ import { randomBytes } from "node:crypto";
 import { closeSync, createReadStream, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import { providerSignInNext } from "./app-ssh-hosts.mjs";
 import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
 import {
+  HOST_DOWNLOAD_SECONDS,
   HOST_FACTS_SCRIPT,
   HOST_LINGERING_SCRIPT,
   assessHost,
+  hostCannotDownload,
+  hostDownloadCommand,
+  hostDownloadReport,
   hostInstallCommand,
   hostLingering,
   hostReadiness,
@@ -47,7 +51,9 @@ import {
 import {
   ReleaseDownloadError,
   downloadVerifiedReleaseAsset,
+  readReleaseAsset,
   readReleaseAssetRange,
+  releaseAssetVerifier,
 } from "./release-download.mjs";
 import { shortId } from "./short-id.mjs";
 
@@ -58,12 +64,18 @@ import { shortId } from "./short-id.mjs";
 //
 // 1. Read the host without changing it, and refuse a host this release
 //    cannot run on, or a downgrade, before downloading anything.
-// 2. Download the release's backend payload for the host's architecture (the
-//    Dure CLI tree alone, about half the Debian package) and verify it here,
-//    before any byte leaves this machine; refuse a host without room for it.
+// 2. Have the host download the release's backend payload for its architecture
+//    (the Dure CLI tree alone, about half the Debian package) into a folder of
+//    its own, and report the file's size and digests (#3290). They are checked
+//    here, against the release's record and signature that this computer read
+//    and the key this CLI pins; only then is the host told to unpack that
+//    file. A file that doesn't match stops the install. A host that can't
+//    download it gets it from here instead: downloaded and verified on this
+//    computer before any byte leaves it. Either way, refuse a host without
+//    room for it.
 //    A release from before the payloads has only its Debian package, whose
-//    data member carries the same tree: that release installs from it, with
-//    the room rule it always had.
+//    data member carries the same tree: that release installs from it, sent
+//    from here, with the room rule it always had.
 // 3. On a host that ends a user's processes at logout, ask it to let the user
 //    linger, which the backend needs to outlive the install's login. Refuse
 //    when it won't (#1429).
@@ -88,6 +100,8 @@ import { shortId } from "./short-id.mjs";
 const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
 const INSTALL_DEADLINE_MS = 30 * 60_000;
+// How long a host told nothing more has to end its script.
+const ABANDON_DEADLINE_MS = 10_000;
 const ROLLBACK_DEADLINE_MS = 60_000;
 // Above the 15 s the command itself takes at most.
 const OLDER_BACKEND_DEADLINE_MS = 20_000;
@@ -301,13 +315,16 @@ async function releaseDebPackageSize({ packageVersion, fetchImpl }, name) {
  * asset for an architecture, the tar entry of that tree in what is sent, what
  * the downloaded asset gives (`data`, the byte range to send, and `size`, for
  * `installSpace`), and the same size read from the release without
- * downloading it, for `dure backend check`.
+ * downloading it, for `dure backend check`. `reported` gives that size of an
+ * asset the host downloaded itself, from the bytes it reports of it; a format
+ * without it is always sent from here.
  */
 const RELEASE_FORMATS = Object.freeze([
   {
     asset: linuxBackendPayload,
     root: BACKEND_PAYLOAD_ROOT,
     read: readPayload,
+    reported: ({ size, head, trailer }) => ({ payloadKiB: unpackedSizeKiB(size, head, trailer) }),
     readRelease: releasePayloadSize,
   },
   {
@@ -391,6 +408,12 @@ async function installOnHost(run, file, data, token, { root, allowDowngrade, ...
   } finally {
     archive.destroy();
   }
+  return installOutcome(run, exchange, token, named);
+}
+
+/** The build run `token` installed, as its `exchange` ended, or put back what
+ * was there and fail. */
+async function installOutcome(run, exchange, token, named) {
   const { steps, last } = hostSteps(exchange?.stdout ?? Buffer.alloc(0));
   if (exchange?.kind !== "success") {
     if (exchange?.kind !== "nonzero" || last === undefined) {
@@ -422,6 +445,105 @@ async function installOnHost(run, file, data, token, { root, allowDowngrade, ...
   return build;
 }
 
+/**
+ * Have the host download `asset` itself and check what it reports of the file
+ * against the release, before it unpacks any of it (#3290). Resolves
+ * `{ size, downloadMs, install, abandon }`: `install()` tells the host to go
+ * on with that file and resolves the build, and `abandon()` ends a host still
+ * waiting, which then removes it. Resolves `{ hostSaid }`, its reason, for a
+ * host that can't download, and nothing for an asset no host is asked to.
+ * Everything else fails, a file that doesn't match included: that is never a
+ * reason to send another.
+ */
+async function downloadOnHost(run, { format, asset, token, freeKiB, allowDowngrade, onProgress, ...given }) {
+  // The package takes less room than it unpacks to, so a host without even
+  // that is refused by the exact numbers of the package read here.
+  const noRoom = installSpace(freeKiB, { payloadKiB: Math.ceil(asset.size / 1024) }).refusal;
+  if (format.reported === undefined || noRoom) return {};
+  const began = performance.now();
+  onProgress({ stage: "download", name: asset.name, bytes: asset.size, onHost: true });
+  const verify = await releaseAssetVerifier(asset, given.release);
+  const answer = new PassThrough();
+  const stop = new AbortController();
+  let report = null;
+  let heard = Buffer.alloc(0);
+  let exchange;
+  const reported = new Promise((resolve) => {
+    exchange = run(
+      hostDownloadCommand(token, { root: format.root, allowDowngrade, url: asset.url, size: asset.size }),
+      answer,
+      {
+        deadlineMs: HOST_DOWNLOAD_SECONDS * 1_000 + INSTALL_DEADLINE_MS,
+        maxResponseBytes: MAX_OUTPUT_BYTES,
+        signal: stop.signal,
+        onStdout: (chunk) => {
+          if (report !== null) return;
+          heard = Buffer.concat([heard, chunk]);
+          report = hostDownloadReport(heard);
+          if (report !== null) resolve();
+        },
+      },
+    );
+  });
+  await Promise.race([reported, exchange]);
+  if (report === null) {
+    const ended = await exchange;
+    const hostSaid = hostCannotDownload(ended);
+    if (hostSaid !== null) return { hostSaid };
+    if (ended?.kind !== "success") await installOutcome(run, ended, token, given.named);
+    fail("backend_install_host_failed", { detail: "the host did not report the package it downloaded" });
+  }
+  const abandon = async () => {
+    if (answer.writableEnded) return;
+    answer.end();
+    const timer = setTimeout(() => stop.abort(), ABANDON_DEADLINE_MS);
+    await exchange.catch(() => {});
+    clearTimeout(timer);
+  };
+  try {
+    verify(report);
+    return {
+      size: format.reported(report),
+      downloadMs: Math.round(performance.now() - began),
+      install: async () => {
+        answer.end(`${token}\n`);
+        return installOutcome(run, await exchange, token, given.named);
+      },
+      abandon,
+    };
+  } catch (error) {
+    await abandon();
+    throw error;
+  }
+}
+
+/** Download release `asset` here and verify it, for `install()` to send
+ * to a host that could not download it itself, as it `hostSaid`. Resolves what
+ * `downloadOnHost` does. */
+async function downloadHere(run, { format, asset, token, directory, allowDowngrade, onProgress, hostSaid, ...given }) {
+  // The install line says how long this took, not the host's try too (#3099).
+  let began;
+  const { name } = asset;
+  const { file } = await downloadVerifiedReleaseAsset({
+    asset,
+    directory,
+    onStart: ({ size }) => {
+      began = performance.now();
+      onProgress({ stage: "download", name, bytes: size, ...(hostSaid === undefined ? {} : { hostSaid }) });
+    },
+    ...given.release,
+  });
+  const downloadMs = Math.round(performance.now() - began);
+  const { data, size } = await format.read(file);
+  return {
+    size,
+    downloadMs,
+    install: () =>
+      installOnHost(run, file, data, token, { root: format.root, allowDowngrade, ...given.named }),
+    abandon: () => {},
+  };
+}
+
 /** What the host removed and still misses. A connection that ends here, or is
  * refused before it dials, leaves the install in place, so it is reported as
  * an unfinished check. */
@@ -443,10 +565,10 @@ async function finishOnHost(run, token) {
 }
 
 /**
- * Read an opened host, download and verify this CLI's release for it, then
- * let `stream` put it on the host (`stream(install)` runs `install()`, which
- * streams the package and activates it). Refusals all come before the
- * download, or before a byte reaches the host. A failure names the `server`
+ * Read an opened host, have this CLI's release for it downloaded and verify
+ * it, then let `stream` put it on the host (`stream(install)` runs
+ * `install()`, which unpacks the package there and activates it). Refusals all
+ * come before the host unpacks or is sent a byte. A failure names the `server`
  * and the `action` the person asked for.
  */
 async function installRelease(
@@ -460,44 +582,36 @@ async function installRelease(
     downgradeFlag,
   });
   if (assessed.refusal) fail(assessed.refusal.code, { detail: assessed.refusal.detail });
+  // Names this run on the host, so its rollback and checks act on its own
+  // backup only.
+  const token = randomBytes(16).toString("hex");
   const directory = mkdtempSync(join(temporaryRoot, "dure-backend-install-"));
+  let ready;
   try {
-    const { format, asset, downloadMs, contents } = await withReleaseFormat(
-      assessed.arch,
-      packageVersion,
-      async (format, name) => {
-        // The download line names the package's size, and the install line
-        // says how long it took to download and verify (#3099).
-        let began;
-        const asset = await downloadVerifiedReleaseAsset({
-          version: packageVersion,
-          name,
-          directory,
-          onStart: ({ size }) => {
-            began = performance.now();
-            onProgress({ stage: "download", name, bytes: size });
-          },
-          ...(fetchImpl === undefined ? {} : { fetchImpl }),
-          ...(publicKey === undefined ? {} : { publicKey }),
-        });
-        const downloadMs = Math.round(performance.now() - began);
-        return { format, asset, downloadMs, contents: await format.read(asset.file) };
-      },
-    );
-    const { refusal: noRoom } = installSpace(assessed.freeKiB, contents.size);
+    const asset = await withReleaseFormat(assessed.arch, packageVersion, async (format, name) => {
+      const release = {
+        ...(fetchImpl === undefined ? {} : { fetchImpl }),
+        ...(publicKey === undefined ? {} : { publicKey }),
+      };
+      const asset = await readReleaseAsset({ version: packageVersion, name, ...release });
+      const given = {
+        format, asset, token, directory, allowDowngrade, onProgress, release,
+        freeKiB: assessed.freeKiB, named: { server, action },
+      };
+      const there = await downloadOnHost(host.run, given);
+      ready = there.install === undefined
+        ? await downloadHere(host.run, { ...given, hostSaid: there.hostSaid })
+        : there;
+      return asset;
+    });
+    const { refusal: noRoom } = installSpace(assessed.freeKiB, ready.size);
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
     await keepBackendAfterLogout(host.run, assessed);
-    onProgress({ stage: "install", name: asset.name, bytes: asset.size, downloadMs });
-    // Names this run on the host, so its rollback and checks act on its own
-    // backup only.
-    const token = randomBytes(16).toString("hex");
-    const build = await stream(() =>
-      installOnHost(host.run, asset.file, contents.data, token, {
-        root: format.root, allowDowngrade, server, action,
-      }),
-    );
+    onProgress({ stage: "install", name: asset.name, bytes: asset.size, downloadMs: ready.downloadMs });
+    const build = await stream(ready.install);
     return { assessed, asset, build, token };
   } finally {
+    await ready?.abandon();
     rmSync(directory, { recursive: true, force: true });
   }
 }

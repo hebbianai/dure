@@ -25,6 +25,8 @@ export interface ChatPaneSessionFacts {
 	readonly reconnecting: boolean;
 	readonly activeTurn: { readonly turnId: string } | undefined;
 	readonly interrupting: boolean;
+	/** False where the provider refuses every Stop, as the page says it. */
+	readonly stops?: false;
 	/** The composer disables its controls while an account or runtime-profile
 	 * switch is in flight; the same lock hides the actions here. */
 	readonly locked: boolean;
@@ -74,7 +76,10 @@ export function chatPaneActionEntry(
 ): PaneActionEntry {
 	const status = chatPaneStatus(session);
 	const interruptOffered =
-		status === "turn_active" && !session.interrupting && !session.locked;
+		status === "turn_active" &&
+		session.stops !== false &&
+		!session.interrupting &&
+		!session.locked;
 	// Account moves require the same idle, unlocked pane that the toolbar
 	// exposes.
 	const idleActionsOffered =

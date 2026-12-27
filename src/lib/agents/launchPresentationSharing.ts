@@ -13,6 +13,7 @@ import {
 	hearWindows,
 	tellWindows,
 } from "@/lib/platform/windowBroadcast";
+import { parsePendingNativeRehost } from "../../../cli/lib/contracts/agent-runtime.mjs";
 import { useStore } from "@/store";
 import {
 	isProviderEffortSelection,
@@ -54,6 +55,7 @@ export function readLaunchPresentation(
 		agentId: told.agentId,
 		presentation: {
 			ownerKey: presentation.ownerKey,
+			pendingNativeRehost: parsePendingNativeRehost(presentation.pendingNativeRehost),
 			routeAuthority,
 			selectionRevision: presentation.selectionRevision as number,
 			launchSelection: {

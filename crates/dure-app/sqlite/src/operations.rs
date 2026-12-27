@@ -9,6 +9,7 @@ use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 use crate::schema::{begin_immediate, finish_transaction};
+use crate::stored_projection::already_holds;
 
 pub(crate) async fn append_event(
     pool: &SqlitePool,
@@ -95,6 +96,17 @@ pub(crate) async fn rebuild_receipts(pool: &SqlitePool) -> Result<usize, DomainS
             receipts.push(receipt);
         }
 
+        let rows = receipts.iter().map(stored_receipt).collect::<Vec<_>>();
+        if already_holds(
+            &mut connection,
+            STORED_RECEIPTS,
+            &rows,
+            "rebuild_operation_receipts",
+        )
+        .await?
+        {
+            return Ok(rows.len());
+        }
         sqlx::query("DELETE FROM operation_receipts")
             .execute(&mut *connection)
             .await
@@ -184,10 +196,54 @@ async fn append_event_on(
     Ok(receipt)
 }
 
+/// A receipt's columns, in the order [`STORED_RECEIPTS`] reads them.
+type StoredReceipt = (
+    String,
+    String,
+    String,
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+    i64,
+    i64,
+);
+
+/// Every receipt, in the order the events are folded in.
+const STORED_RECEIPTS: &str = r#"
+    SELECT
+        operation_id,
+        idempotency_key,
+        operation_kind,
+        state,
+        last_sequence,
+        current_stage,
+        terminal_code,
+        created_at_ms,
+        updated_at_ms
+    FROM operation_receipts
+    ORDER BY operation_id
+"#;
+
+fn stored_receipt(receipt: &OperationReceiptV1) -> StoredReceipt {
+    (
+        receipt.operation_id.as_str().into(),
+        receipt.idempotency_key.clone(),
+        receipt.operation_kind.clone(),
+        receipt.state.as_str().into(),
+        receipt.last_sequence,
+        receipt.current_stage.clone(),
+        receipt.terminal_code.clone(),
+        receipt.created_at_ms,
+        receipt.updated_at_ms,
+    )
+}
+
 async fn persist_receipt(
     connection: &mut SqliteConnection,
     receipt: &OperationReceiptV1,
 ) -> Result<(), DomainStoreErrorV1> {
+    let row = stored_receipt(receipt);
     sqlx::query(
         r#"
         INSERT INTO operation_receipts (
@@ -212,15 +268,15 @@ async fn persist_receipt(
             updated_at_ms = excluded.updated_at_ms
         "#,
     )
-    .bind(receipt.operation_id.as_str())
-    .bind(&receipt.idempotency_key)
-    .bind(&receipt.operation_kind)
-    .bind(receipt.state.as_str())
-    .bind(receipt.last_sequence)
-    .bind(&receipt.current_stage)
-    .bind(&receipt.terminal_code)
-    .bind(receipt.created_at_ms)
-    .bind(receipt.updated_at_ms)
+    .bind(row.0)
+    .bind(row.1)
+    .bind(row.2)
+    .bind(row.3)
+    .bind(row.4)
+    .bind(row.5)
+    .bind(row.6)
+    .bind(row.7)
+    .bind(row.8)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("persist_operation_receipt", error))?;

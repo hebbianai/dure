@@ -145,7 +145,7 @@ describe("workspace recovery admission", () => {
 						expect(onHmuxSessionExit).toHaveBeenCalledWith({ reason: code }),
 					);
 					// No attach follows an exited session, so none is in flight.
-					expect(getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+					expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
 				} else {
 					await view.findByText(t(TERMINAL_CONNECTION_FAILURE_MESSAGE_ID));
 					expect(getHmuxPaneHealth(paneHealthId)).toMatchObject({

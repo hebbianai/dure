@@ -29,7 +29,7 @@ pub(crate) trait PullRequestStore: Send + Sync {
     fn record_pull_request_events<'a>(
         &'a self,
         events: &'a [PullRequestEventV1],
-    ) -> StoreFuture<'a, usize>;
+    ) -> StoreFuture<'a, Vec<&'a PullRequestEventV1>>;
 }
 
 impl PullRequestStore for SqliteDomainStore {
@@ -55,7 +55,7 @@ impl PullRequestStore for SqliteDomainStore {
     fn record_pull_request_events<'a>(
         &'a self,
         events: &'a [PullRequestEventV1],
-    ) -> StoreFuture<'a, usize> {
+    ) -> StoreFuture<'a, Vec<&'a PullRequestEventV1>> {
         Box::pin(SqliteDomainStore::record_pull_request_events(self, events))
     }
 }

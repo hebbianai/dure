@@ -71,6 +71,7 @@ let mapCache: {
 	failures?: AgentExitFailures;
 	recoveryWaits?: Readonly<Record<string, number>>;
 	waitsForLead?: Readonly<Record<string, true>>;
+	restingAfterFailure?: Readonly<Record<string, true>>;
 	value: NeedsPersonMap;
 } = { value: new Map() };
 
@@ -83,6 +84,7 @@ function needsPersonFor(
 	failures: AgentExitFailures,
 	recoveryWaits: Readonly<Record<string, number>>,
 	waitsForLead: Readonly<Record<string, true>>,
+	restingAfterFailure: Readonly<Record<string, true>>,
 ): NeedsPersonMap {
 	if (
 		mapCache.agents === agents &&
@@ -90,7 +92,8 @@ function needsPersonFor(
 		mapCache.waitingSince === waitingSince &&
 		mapCache.failures === failures &&
 		mapCache.recoveryWaits === recoveryWaits &&
-		mapCache.waitsForLead === waitsForLead
+		mapCache.waitsForLead === waitsForLead &&
+		mapCache.restingAfterFailure === restingAfterFailure
 	) {
 		return mapCache.value;
 	}
@@ -100,9 +103,10 @@ function needsPersonFor(
 		failures,
 		recoveryWaits,
 		waitsForLead,
+		restingAfterFailure,
 	});
 	const value = sameNeedsPersonMap(mapCache.value, next) ? mapCache.value : next;
-	mapCache = { agents, displayStates, waitingSince, failures, recoveryWaits, waitsForLead, value };
+	mapCache = { agents, displayStates, waitingSince, failures, recoveryWaits, waitsForLead, restingAfterFailure, value };
 	return value;
 }
 
@@ -117,6 +121,7 @@ export function readNeedsPerson(): NeedsPersonMap {
 		selectAgentExitFailures(state),
 		attention.recoveryWaits,
 		attention.waitsForLead,
+		attention.restingAfterFailure,
 	);
 }
 

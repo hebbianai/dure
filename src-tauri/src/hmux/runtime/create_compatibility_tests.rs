@@ -363,7 +363,7 @@ fn create_managed_with_current_grammar(root: &Path, discovery: &Path, cwd: &Path
         AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, AgentStateReportCausality,
         AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest,
         ManagedCreateRequest, ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest,
-        PermissionMode, ProviderStateEnvironment,
+        PermissionMode, ProviderStateEnvironment, ReportWait,
     };
     let selected = resolve_current_at(root).unwrap();
     let request = ManagedCreateRequest::new(
@@ -426,7 +426,7 @@ fn create_managed_with_current_grammar(root: &Path, discovery: &Path, cwd: &Path
         turn_failure: None,
         resolved_startup_gate: None,
     };
-    let applied = ManagedAgentStateReporter::new(&selected.runtime, cwd)
+    let applied = ManagedAgentStateReporter::new(&selected.runtime, cwd, ReportWait::Patient)
         .with_discovery_root(discovery)
         .report_agent_state_for_fence(
             ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),

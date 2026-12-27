@@ -1,4 +1,5 @@
 import type {
+	BackendStart,
 	PreviousBackend,
 	PreviousBackendEnd,
 	ShownPreviousBackend,
@@ -18,6 +19,7 @@ export function previousBackendFixture(
 	end: PreviousBackendEnd | null = null,
 	startingCurrent = false,
 	updatingData = false,
+	start: BackendStart | null = null,
 ): ShownPreviousBackend {
 	return {
 		appVersion: "0.2.144",
@@ -38,5 +40,6 @@ export function previousBackendFixture(
 			UNDER_WAY.includes(end) || (end === null && backend?.beingEnded === true),
 		startingCurrent,
 		updatingData,
+		start,
 	};
 }

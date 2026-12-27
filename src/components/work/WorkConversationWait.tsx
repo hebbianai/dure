@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { useBackendStarting, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
-import { type ConversationWait, conversationWait, READ_DEADLINE_MS } from "@/lib/work/conversationWait";
+import { backendWaitWords, type ConversationWait, conversationWait, READ_DEADLINE_MS } from "@/lib/work/conversationWait";
 
 /** Whether `ms` passed since this showed, or since `from` last changed. */
 function usePassed(ms: number, from: unknown): boolean {
@@ -19,10 +20,9 @@ function usePassed(ms: number, from: unknown): boolean {
 
 function words(wait: Exclude<ConversationWait, { is: "reading" }>): string {
 	switch (wait.is) {
+		case "busy":
 		case "unreachable":
-			return wait.server === undefined
-				? t("agents.quickDispatch.unreachableHere")
-				: t("work.conversation.unreachable", { server: wait.server });
+			return backendWaitWords(wait.is, wait.server);
 		case "old":
 			return t("team.notice.serverUpdate");
 		case "late":
@@ -31,20 +31,53 @@ function words(wait: Exclude<ConversationWait, { is: "reading" }>): string {
 }
 
 /** What a conversation of the backend `profile` waits for, and the way to
- * ask for it again. Without `profile`: a conversation no list holds yet. */
+ * ask for it again. Without `profile`: a conversation no list holds yet.
+ * While this computer's backend starts, a conversation there is being read. */
 function useConversationWait(profile: string | undefined, onAgain?: () => void) {
 	const list = directConversations();
 	const { sources } = useSyncExternalStore(list.subscribe, list.getState);
 	const [tries, setTries] = useState(0);
-	const late = usePassed(READ_DEADLINE_MS, tries);
-	return {
-		wait: conversationWait(sources, profile, late),
-		again() {
-			setTries((tried) => tried + 1);
-			list.again(profile);
-			onAgain?.();
-		},
+	const here = profile ?? LOCAL_BACKEND_PROFILE;
+	// The time a read may take begins once its backend can answer.
+	const late = usePassed(READ_DEADLINE_MS, `${tries} ${useBackendStarting(here)}`);
+	const wait = conversationWait(sources, profile, late);
+	const again = () => {
+		setTries((tried) => tried + 1);
+		list.again(profile);
+		onAgain?.();
 	};
+	const starting = useReadAtBackendStart(here, wait.is !== "reading", again);
+	const ofServer = "server" in wait && wait.server !== undefined;
+	return { wait: starting && !ofServer ? ({ is: "reading" } as const) : wait, again };
+}
+
+/** Missing from the recent page does not mean this agent has never written.
+ * Each new page rejoins Work's rows. Finding a match unmounts this reader. */
+export function useFindWorkConversation(profile: string, agentId: string) {
+	const list = directConversations();
+	// A new status or another host's messages need not render a running
+	// session again. Only a known incomplete list needs this wait.
+	const source = useSyncExternalStore(list.subscribe, () =>
+		list.getState().sources.find((each) => each.profile === profile && each.next),
+	);
+	const workspace = source && list.workspaceOf(profile);
+	const [absent, setAbsent] = useState<{ workspace: typeof workspace; agentId: string }>();
+	const [tries, retry] = useState(0);
+	const first = absent?.agentId === agentId && absent.workspace === workspace;
+	const cursor = source?.state === "ready" && !first ? source.next : undefined;
+	useEffect(() => {
+		if (!cursor) return;
+		if (!workspace?.directWith) {
+			void list.more(profile);
+			return;
+		}
+		let selected = true;
+		void list.findWith(profile, agentId)?.then((missing) => {
+			if (selected && missing) setAbsent({ workspace, agentId });
+		});
+		return () => { selected = false; };
+	}, [list, profile, agentId, workspace, cursor, tries]);
+	return source && !first ? () => retry((count) => count + 1) : undefined;
 }
 
 /** In place of a conversation that is not read (#2651): that it is being
@@ -52,29 +85,20 @@ function useConversationWait(profile: string | undefined, onAgain?: () => void) 
  * way to try again. "Reading…" never stays. */
 export function WorkConversationWait({ profile, onAgain }: { profile?: string; onAgain?: () => void }) {
 	const { wait, again } = useConversationWait(profile, onAgain);
-	const isLocal = profile === undefined || profile === "local";
+	const isLocal = profile === undefined || profile === LOCAL_BACKEND_PROFILE;
 	const updatingData = usePreviousBackendStore(
 		({ shown }) => isLocal && shown.updatingData,
 	);
-	const againRef = useRef(again);
-	againRef.current = again;
-	const wasUpdatingData = useRef(updatingData);
-	useEffect(() => {
-		const finishedUpgrade = wasUpdatingData.current && !updatingData;
-		wasUpdatingData.current = updatingData;
-		if (finishedUpgrade && wait.is !== "reading") {
-			againRef.current();
-		}
-	}, [updatingData, wait.is]);
 	if (
 		updatingData &&
 		(wait.is === "reading" ||
 			wait.is === "late" ||
-			(wait.is === "unreachable" && wait.server === undefined))
+			((wait.is === "unreachable" || wait.is === "busy") && wait.server === undefined))
 	) {
 		return <PaneEmptyState role="status" title={t("common.backend.updatingData")} />;
 	}
 	if (wait.is === "reading") return <PaneEmptyState role="status" title={t("work.conversation.reading")} />;
+	if (wait.is === "busy") return <PaneEmptyState role="status" title={words(wait)} />;
 	return (
 		<PaneEmptyState
 			role="status"
@@ -92,6 +116,9 @@ export function WorkConversationWait({ profile, onAgain }: { profile?: string; o
  * now, so what shows is what was read before, with the way to try again. */
 export function WorkConversationAway({ profile, onAgain }: { profile: string; onAgain?: () => void }) {
 	const { wait, again } = useConversationWait(profile, onAgain);
+	if (wait.is === "busy") return (
+		<p role="status" className="mx-4 mb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">{words(wait)}</p>
+	);
 	if (wait.is !== "unreachable") return null;
 	return (
 		<ChatAlert

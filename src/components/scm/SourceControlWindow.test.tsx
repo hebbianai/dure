@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { type ReactNode, StrictMode } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { FocusCtxSnapshot } from "@/lib/scm/focusCtxBroadcast";
+import { openScmDetailInWindow } from "@/lib/scm/scmDetailRelay";
 import type { Project } from "@/types";
 import { SourceControlWindowRoot } from "./SourceControlWindow";
 
@@ -20,13 +21,8 @@ vi.mock("@/lib/scm/history/git", () => ({
 		stderr: "",
 	})),
 }));
-vi.mock("@/lib/scm/scmDetailRelay", () => ({
-	consumeFreshScmDetail: () => ({
-		kind: "commit",
-		ref: "abc123",
-		project: { name: "Repo", path: "/repo", kind: "local" },
-	}),
-	onScmDetail: () => () => {},
+vi.mock("@/lib/workspace/window/windows", () => ({
+	openSourceControlWindow: vi.fn(async () => {}),
 }));
 vi.mock("@/lib/scm/focusCtxBroadcast", () => ({
 	useBroadcastFocusCtx: () => view.focus,
@@ -59,6 +55,22 @@ vi.mock("@/components/editor/LazyCodeEditor", () => ({
 		</pre>
 	),
 }));
+const RELAY_KEY = "agent-ide-scm-detail";
+
+/** A commit clicked in the sidebar's source control: what it leaves for the window. */
+function clickCommit() {
+	openScmDetailInWindow(
+		"commit",
+		{ id: "p", name: "Repo", path: "/repo", kind: "local" } as Project,
+		"abc123",
+	);
+	return localStorage.getItem(RELAY_KEY);
+}
+
+beforeEach(() => {
+	localStorage.clear();
+	clickCommit();
+});
 afterEach(() => {
 	cleanup();
 	view.focus = null;
@@ -81,4 +93,41 @@ it("keeps handing the branch feed the same repository, so window renders do not 
 	await waitFor(() => expect(view.feedProjects.length).toBeGreaterThan(2));
 	expect(new Set(view.feedProjects).size).toBe(1);
 	expect(view.feedProjects[0]).toMatchObject({ path: "/repo", kind: "local" });
+});
+
+it("shows the clicked commit when React runs the window's effects twice, as in development", async () => {
+	render(
+		<StrictMode>
+			<SourceControlWindowRoot />
+		</StrictMode>,
+	);
+
+	expect(await screen.findByTestId("detail-editor")).toBeTruthy();
+});
+
+it("starts without a detail when an earlier window already showed the click", async () => {
+	const earlier = render(<SourceControlWindowRoot />);
+	await screen.findByTestId("detail-editor");
+	earlier.unmount();
+
+	view.focus = { cwd: "/repo", source: "local", label: "repo" };
+	render(<SourceControlWindowRoot />);
+
+	await waitFor(() => expect(view.feedProjects.length).toBeGreaterThan(0));
+	expect(screen.queryByTestId("detail-editor")).toBeNull();
+});
+
+it("shows a commit clicked while the window is open, and takes it", async () => {
+	localStorage.clear();
+	render(<SourceControlWindowRoot />);
+	expect(screen.queryByTestId("detail-editor")).toBeNull();
+
+	const clicked = clickCommit();
+	// The browser tells the open window of the click.
+	act(() => {
+		window.dispatchEvent(new StorageEvent("storage", { key: RELAY_KEY, newValue: clicked }));
+	});
+
+	expect(await screen.findByTestId("detail-editor")).toBeTruthy();
+	expect(localStorage.getItem(RELAY_KEY)).toBeNull();
 });

@@ -21,10 +21,11 @@ import type { NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
 import { t } from "./i18n";
 import { drawParts } from "./textParts";
-import { projectWork, type WorkList, workItems } from "./workList";
+import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
 	needsYouKey,
 	renderApprovalRow,
+	renderFailureRow,
 	renderQuestionRow,
 	type WaitActions,
 	waitParts,
@@ -55,19 +56,34 @@ export interface TalkAskApp {
 	readonly answer: (card: NeedsYouCard, picked: HomeAnswer) => Promise<void>;
 	/** Answers a chat-owned agent's pending request in place (#2471). */
 	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => Promise<boolean>;
+	/** Sends a chat-owned agent's failed message once more (#4290). */
+	readonly retryTurn?: (card: NeedsYouCard) => Promise<boolean>;
 }
 
 /** Whether the agent asks the person something its conversation shows: an
- * approval, or an answer it waits for. Any other wait, such as an error or
- * an exit, stays on its row and its agent's screen. */
+ * approval, or an answer it waits for. An exit stays on its row and its
+ * agent's screen. */
 function asksInTalk(card: NeedsYouCard): boolean {
 	return card.status.kind === "approval" || card.status.kind === "input";
 }
 
+/** Whether the conversation says why the agent's last turn failed (#4290): a
+ * chat-owned agent's once its timeline was read. */
+function failedInTalk({ status, view, failure }: NeedsYouCard): boolean {
+	return status.kind === "error" && (failure !== undefined || !opensChatOnly(view.row.source.session));
+}
+
+/** What the row's agent asks that its conversation shows, its lead's to
+ * answer first or not. */
+function asked(item: WorkItem): NeedsYouCard | undefined {
+	const card = item.card ?? item.asksLead;
+	return card && asksInTalk(card) ? card : undefined;
+}
+
 /** What the agent of the conversation `talkKey` (`recentKey`) asks there, or
- * nothing. */
+ * that its last turn failed, or nothing. */
 export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
-	const card = workItems(list).find(({ talk, view }) => {
+	const item = workItems(list).find(({ talk, view }) => {
 		if (!talk) return false;
 		if (talk.key === talkKey) return true;
 		// Another pairing can supply the next inbox read while this talk stays open.
@@ -77,8 +93,9 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
 			if (holder.hubId === account && recentKey(id, talk.row.conversation) === talkKey) return true;
 		}
 		return false;
-	})?.card;
-	return card && asksInTalk(card) ? card : undefined;
+	});
+	if (!item) return undefined;
+	return asked(item) ?? (item.card && failedInTalk(item.card) ? item.card : undefined);
 }
 
 /** The conversation with the agent of home's row `rowKey` while that agent
@@ -86,7 +103,15 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
  * its screen then. */
 export function askingTalk(list: WorkList, rowKey: string): RecentListRow | undefined {
 	const item = workItems(list).find((each) => each.view?.row.key === rowKey);
-	return item?.talk && item.card && asksInTalk(item.card) ? item.talk : undefined;
+	return item?.talk && asked(item) ? item.talk : undefined;
+}
+
+/** The way out of a conversation to the agent, normally to its terminal. */
+export function talkOpenButton(open: () => void, label = t("chat.openTerminal")): HTMLButtonElement {
+	const button = element("button", "needs-you__action needs-you__action--primary", label);
+	button.type = "button";
+	button.addEventListener("click", open);
+	return button;
 }
 
 /**
@@ -108,6 +133,10 @@ export function renderTalkAsk(
 	const { source } = card.view.row;
 	const terminal = opensChatOnly(source.session) ? undefined : actions.openTerminal;
 	const opens: WaitActions = terminal ? { ...actions, open: terminal, openLabel: t("chat.openTerminal") } : actions;
+	if (card.status.kind === "error") {
+		if (!waitShown(card, answers, chatAnswers)) return undefined;
+		return renderFailureRow(card, terminal ? opens : { ...actions, openLabel: t("talk.openChat") }, chatAnswers);
+	}
 	if (waitsOnApproval(card)) {
 		if (!waitShown(card, answers, chatAnswers)) return undefined;
 		// The conversation's header names the agent already.
@@ -128,14 +157,7 @@ export function renderTalkAsk(
 	const line = element("div", "needs-you__line");
 	const ask = element("p", "needs-you__ask");
 	ask.append(...drawParts(waitParts(card)));
-	const open = element(
-		"button",
-		"needs-you__action needs-you__action--primary",
-		opens.openLabel ?? t("home.needsYou.open"),
-	);
-	open.type = "button";
-	open.addEventListener("click", openCard);
-	line.append(ask, open);
+	line.append(ask, talkOpenButton(openCard, opens.openLabel ?? t("home.needsYou.open")));
 	item.append(line);
 	return item;
 }
@@ -156,6 +178,7 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 				...(app.answerChat
 					? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
 					: {}),
+				...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
 			},
 			app.chatAnswers?.() ?? {},
 		)

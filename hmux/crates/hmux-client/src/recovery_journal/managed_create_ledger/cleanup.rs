@@ -39,6 +39,33 @@ pub fn close_abandoned_create(
     close_vacant_slot(slot, identity)
 }
 
+/// Whether nothing of this never-completed creation can launch any more: the
+/// newest generation of its chain was abandoned and its successor slot is
+/// durably closed. A vacant slot proves less, because a launch that is still in
+/// progress can fill it. This only reads.
+pub fn abandoned_chain_is_closed(
+    discovery_root: &Path,
+    identity: &ManagedCreateReconcileRequest,
+) -> Result<bool, ManagedCreateAdmissionError> {
+    let ManagedCreateSuccessorChainResolution::TerminalWithoutSuccessor { chain, .. } =
+        resolve_successor_chain(discovery_root, identity)
+            .map_err(ManagedCreateAdmissionError::Ledger)?
+    else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        inspect_successor_node(discovery_root, chain.effective(), None)?,
+        ManagedCreateSuccessorInspection::Found {
+            source_record,
+            slot: ManagedCreateSuccessorSlot::Closed,
+            ..
+        } if matches!(
+            source_record.state,
+            ManagedCreateLedgerRecordState::AbandonedBeforeCreateCompletion
+        )
+    ))
+}
+
 /// Record exact logical-close intent before stopping its approved generation.
 /// The same shard lock arbitrates successor admission; a competing child is
 /// never followed. This closes admission, not resource ownership: cleanup must

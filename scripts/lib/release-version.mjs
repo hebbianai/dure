@@ -17,6 +17,11 @@ export function parseVersion(text) {
   return text.split(".").map(Number);
 }
 
+/** Whether a ref name has the shape of a release tag, such as v0.2.84. */
+export function isReleaseTag(tag) {
+  return /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag) && tag.trim() === tag;
+}
+
 /** Negative, zero or positive as plain semver `left` is older than, equal to
  * or newer than `right`. */
 export function compareVersions(left, right) {

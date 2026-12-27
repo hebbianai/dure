@@ -25,8 +25,22 @@ import type { AccountProfile, Project } from "@/types";
 const switchRuntime = vi.hoisted(() => vi.fn());
 // The runtime action's own tests read the runtime after a refusal; here it
 // answers as it does once that read found the agent as it was.
+// A pick asks through the request that may wait for the agent's rest (#3902).
+// This backend keeps no change, so the pick is the switch it always was.
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	switchAgentRuntimeCredential: switchRuntime,
+	transitionAgentRuntimeAtRest: async (request: {
+		agentId: string;
+		backendProfileId?: string;
+		shareConversations?: true;
+		edit: { account: { id: string | null } };
+	}) => ({
+		kind: "applied",
+		result: await switchRuntime(request.agentId, request.edit.account.id, {
+			shareConversations: request.shareConversations,
+			backendProfileId: request.backendProfileId,
+		}),
+	}),
 }));
 const get = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/ipc/dureAccountRecovery", async (original) => ({
@@ -91,11 +105,11 @@ const chat = agentFixture({
 	},
 });
 
-function Control({ work = false }: { work?: boolean }) {
+function Control({ work = false, signIn }: { work?: boolean; signIn?: (account: AccountProfile) => void }) {
 	const { switcher, dialog, confirmation } = useAgentAccountSwitch({
 		agent: work ? chat : agent,
 		binding: work ? undefined : binding,
-		port: work ? agentCredentialPort(chat.id, "local") : port,
+		port: { ...(work ? agentCredentialPort(chat.id, "local") : port), signIn },
 		transitioning: false,
 		setTransitioning: () => {},
 	});
@@ -216,7 +230,7 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 				7,
 			),
 		);
-		render(<Control />);
+		const { rerender } = render(<Control />);
 		openMenu();
 		fireEvent.click(await screen.findByRole("menuitem", { name: /Work/ }));
 		const shown = t("agents.accountSwitch.targetSignedOutCause", {
@@ -227,18 +241,24 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 				`${t("agents.account.switchFailed")}: ${shown}`,
 			),
 		);
+		const signInTo = {
+			name: t("agents.chat.recovery.signInTo", { account: "Work" }),
+		};
 		openMenu();
 		expect(await screen.findByText(shown)).toBeTruthy();
-		fireEvent.click(
-			screen.getByRole("menuitem", {
-				name: t("agents.chat.recovery.signInTo", { account: "Work" }),
-			}),
-		);
+		fireEvent.click(screen.getByRole("menuitem", signInTo));
 		expect(openProviderSignIn).toHaveBeenCalledWith(
 			"codex",
 			"Work",
 			accounts[1],
 		);
+		// A surface with its own place for it signs in there (#4173).
+		const signIn = vi.fn();
+		rerender(<Control signIn={signIn} />);
+		openMenu();
+		fireEvent.click(await screen.findByRole("menuitem", signInTo));
+		expect(signIn).toHaveBeenCalledExactlyOnceWith(accounts[1]);
+		expect(openProviderSignIn).toHaveBeenCalledOnce();
 	});
 
 	it("offers no stay after Stop and switch comes back under way (#3836)", async () => {

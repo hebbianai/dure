@@ -17,6 +17,14 @@ lead's `dure enter`, `dure send`, `dure send-keys … Enter` (#887) and
 open dialog are refused with nothing written: the dialog stays open and the
 account keeps its permission mode.
 
+At the end a lead's `dure send` names two large picture files on lines of their
+own (#4487). Claude 2.1.358 reads the files before it puts the message on its
+line, and drops the Enter that arrives meanwhile. The Host writes that Enter
+again, so the message starts one turn. A second `dure send`, 0 to 1000 ms after
+the first, waits for that instead of joining the message on the line or going
+before it (#4546). So do two messages of plain text, and all of them during a
+turn as at rest.
+
 Run with run-hmux-tests.mjs (DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME) with
 `claude` on PATH. Claude talks to a local stand-in for the Messages API, so no
 credential is used. Provider reports come from this script in place of the
@@ -35,18 +43,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
 import time
+import zlib
 
 SESSION = 'claude-dialog-answer'
 AGENT = 'release-tools-worker'
+# send-keys takes a name only where a backend can say that it is unique.
+AGENT_ID = f'{SESSION}-agent'
 DURE_CLI = Path(__file__).resolve().parents[2] / 'cli' / 'dure.mjs'
 WORKSPACE = 'claude-dialog-answer-workspace'
 API_KEY = 'qa-no-real-provider-access'
 OFFER = 'Make auto mode your default'
 BRIEF = 'You are the release-tools worker. Say hi.'
+# How long after the first of two messages the second is sent.
+DISTANCES_MS = (0, 200, 500, 1000)
 FENCE_KEYS = ('workspace_id', 'session_id', 'runner_principal', 'runner_instance',
               'channel_epoch', 'host_instance_id', 'terminal_epoch')
 
@@ -61,10 +75,23 @@ def wait(predicate, what, timeout=30):
     raise AssertionError(what)
 
 
+def write_picture(path, width=2500, height=2500):
+    """A picture of noise, about 18 MB, which Claude takes over a second to read."""
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    path.write_bytes(b'\x89PNG\r\n\x1a\n'
+                     + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+                     + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + os.urandom(3 * width) for _ in range(height)), 0))
+                     + chunk(b'IEND', b''))
+
+
 class Messages(BaseHTTPRequestHandler):
     """Answers every request at once with one short text message."""
     prompts = []
     replies = 0
+    # A turn lasts while this is clear.
+    answers = threading.Event()
+    answers.set()
 
     def log_message(self, *_):
         pass
@@ -85,6 +112,7 @@ class Messages(BaseHTTPRequestHandler):
         body = json.loads(raw or b'{}')
         if body.get('tools'):
             Messages.prompts.append(json.dumps(body.get('messages', [])))
+            Messages.answers.wait(60)
         Messages.replies += 1
         message = {'id': f'msg_fixture_{Messages.replies}', 'type': 'message', 'role': 'assistant',
                    'model': body.get('model'), 'content': [], 'stop_reason': None,
@@ -176,7 +204,7 @@ def main(through_shell):
     dure_home = Path(env['DURE_HOME'])
     dure_home.mkdir(mode=0o700)
     (dure_home / 'agents.json').write_text(json.dumps({'version': 4, 'agents': [{
-        'id': f'{SESSION}-agent', 'name': AGENT, 'project': project.name, 'provider': 'claude',
+        'id': AGENT_ID, 'name': AGENT, 'project': project.name, 'provider': 'claude',
         'sessionId': SESSION, 'runtimeBinding': {
             'schemaVersion': 1, 'runtime': 'hmux_managed_v1', 'source': 'local', 'hostId': 'local',
             'sessionId': SESSION, 'workspaceId': WORKSPACE, 'stopFence': {
@@ -238,9 +266,9 @@ def main(through_shell):
         # A lead's Enter and message wait for the person instead of answering it.
         steps['leadWhileDialogOpen'] = {'enter': dure('enter', AGENT, '--draft-wait', '1'),
                                         'send': dure('send', AGENT, '--draft-wait', '1', 'Status?'),
-                                        'send-keys': dure('send-keys', AGENT, '--draft-wait', '1', 'Enter'),
+                                        'send-keys': dure('send-keys', AGENT_ID, '--draft-wait', '1', 'Enter'),
                                         # A digit chooses its option without Enter.
-                                        'send-keys digit': dure('send-keys', AGENT, '--draft-wait', '1', '1'),
+                                        'send-keys digit': dure('send-keys', AGENT_ID, '--draft-wait', '1', '1'),
                                         'accountMode': account_mode(), **snapshot()}
         # The brief waits out the dialog instead of being typed into it.
         brief = {}
@@ -288,7 +316,99 @@ def main(through_shell):
 
         steps['accountModeAtEnd'] = account_mode()
 
+        # A message whose Enter Claude drops while it reads the pictures.
+        report('waiting')  # Its Stop.
+        pictures = [project / 'before.png', project / 'after.png']
+        for picture in pictures:
+            write_picture(picture)
+
+        def user_texts(prompt):
+            """What each block of the user's messages says, and how many pictures they carry."""
+            blocks = [block for message in json.loads(prompt) if message['role'] == 'user'
+                      for block in (message['content'] if isinstance(message['content'], list)
+                                    else [{'type': 'text', 'text': message['content']}])]
+            return ([block['text'] for block in blocks if block.get('type') == 'text'],
+                    sum(block.get('type') == 'image' for block in blocks))
+
+        def sends_two(kind, distance_ms, during_turn):
+            """Two messages, the second sent `distance_ms` after the first; what became of each."""
+            case = f"{kind} {distance_ms}{' during a turn' if during_turn else ''}"
+            first, following = f'{case}: compare these', f'{case}: then report'
+            lines = [first, *map(str, pictures), 'Name', 'each', 'difference.'] if kind == 'pictures' else [first]
+            pictures_before = user_texts(Messages.prompts[-1])[1]
+            if during_turn:
+                Messages.answers.clear()
+                turns_before = len(Messages.prompts)
+                dure('send', AGENT, f'{case}: say hi')
+                wait(lambda: len(Messages.prompts) > turns_before, f'{case}: no turn began')
+                report('working')
+                time.sleep(1)
+            prompts_before = len(Messages.prompts)
+            started = time.monotonic()
+            sends = [{}, {}]
+
+            def send(index, text):
+                time.sleep(index * distance_ms / 1000)
+                sends[index].update(dure('send', AGENT, text))
+                sends[index]['doneMs'] = round((time.monotonic() - started) * 1000)
+
+            senders = [threading.Thread(target=send, args=(index, text), daemon=True)
+                       for index, text in enumerate(('\n'.join(lines), following))]
+            for sender in senders:
+                sender.start()
+            if during_turn:
+                for sender in senders:
+                    sender.join(40)
+                # Longer than the Host waits before it presses Enter.
+                time.sleep(5)
+                Messages.answers.set()
+            seen_after = None
+            reported = 0
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline:
+                # Claude's own reports: each prompt it takes, and the end of its turn.
+                if reported < len(Messages.prompts) - prompts_before:
+                    report('working')
+                    report('waiting')
+                    reported += 1
+                texts, images = user_texts(Messages.prompts[-1])
+                if seen_after is None and any(first in text for text in texts):
+                    seen_after = round((time.monotonic() - started) * 1000)
+                if any(first in text for text in texts) and any(following in text for text in texts) and (
+                        not any(sender.is_alive() for sender in senders)):
+                    break
+                time.sleep(.05)
+            time.sleep(1)
+            texts, images = user_texts(Messages.prompts[-1])
+            return {'case': case, 'kind': kind, 'duringTurn': during_turn, 'sends': sends, 'firstSeenMs': seen_after,
+                    'first': sum(first in text for text in texts),
+                    'next': sum(following in text for text in texts),
+                    'joined': any(first in text and following in text for text in texts),
+                    'inOrder': next((first in text for text in texts if first in text or following in text), None),
+                    'distanceMs': distance_ms,
+                    'pictures': images - pictures_before}
+
+        steps['twoMessages'] = [sends_two(kind, distance, during_turn) for during_turn in (False, True)
+                                for kind in ('pictures', 'text') for distance in DISTANCES_MS]
+
         failures = []
+        for two in steps['twoMessages']:
+            case = f"two messages ({two['case']})"
+            if any(sent.get('exit') != 0 for sent in two['sends']):
+                failures.append(f'{case}: one was refused')
+            if (two['first'], two['next'], two['joined']) != (1, 1, False):
+                failures.append(f'{case} did not reach Claude as one each')
+            # Sent at once, either may be the first.
+            if two['distanceMs'] and not two['inOrder']:
+                failures.append(f'{case}: the second went before the first')
+            if two['kind'] == 'text' and any(sent.get('doneMs', 0) > two['distanceMs'] + 2000 for sent in two['sends']):
+                failures.append(f'{case}: one waited long for the other')
+            if two['kind'] == 'pictures':
+                if two['pictures'] != 2:
+                    failures.append(f'{case}: the first came without both pictures')
+                # During a turn Claude shows what it took only once the turn ends.
+                if not two['duringTurn'] and (two['firstSeenMs'] or 0) < 2500:
+                    failures.append(f'{case}: Claude took the first at once, so nothing shows the Host pressing Enter')
         if steps['dialogOpen']['attention'] != 'none':
             failures.append('a provider report announced the dialog')
         lead = steps['leadWhileDialogOpen']

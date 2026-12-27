@@ -28,6 +28,7 @@
  * 화면을 위해 슬쩍 넘어갈 일이 아니다.
  */
 
+import type { TurnClock } from "./computerClock";
 import type { CensusRow } from "./census";
 import { opensChatOnly, restingAgentId } from "./chat";
 import { queueKey } from "./chatQueue";
@@ -146,6 +147,17 @@ export function hubSessionOrigin(source: Extract<UnifiedSource, { kind: "hub" }>
     boxId: source.session.box_id,
     place: agentPlace(source),
   };
+}
+
+/** Where a listed session is opened: over the phone's own SSH, or a Hub. */
+export type SessionSource =
+  | { kind: "ssh"; id: string; label: string }
+  | ReturnType<typeof hubSessionOrigin>;
+
+export function sessionOrigin(source: UnifiedSource): SessionSource {
+  return source.kind === "ssh"
+    ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
+    : hubSessionOrigin(source);
 }
 
 /** 합친 목록의 한 줄. */
@@ -279,6 +291,7 @@ function fromSource(
 
 /** 이 함수가 읽는 만큼의 허브 조회 결과. */
 export interface HubSessions extends ListedBoxes {
+  readonly turnClock?: TurnClock;
   readonly agentSpawn?: { version: 1; capabilities: string[] };
   readonly hubId: string;
   readonly hubLabel: string;

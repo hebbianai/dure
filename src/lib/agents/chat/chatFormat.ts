@@ -1,5 +1,5 @@
-import { t } from "@/lib/i18n";
-import { compactDuration } from "@/lib/ui/moment";
+import { currentLang, t } from "@/lib/i18n";
+import { workedDurationIn } from "@/lib/ui/compactDuration";
 
 /** Pretty-prints an opaque provider payload for a disclosure body; a payload
  * that cannot serialize degrades to the localized opaque-value notice instead
@@ -16,9 +16,5 @@ export function opaqueJsonText(value: unknown): string {
  * language: "45 sec", "2 min 5 sec", "1 hr 2 min" in English. Input is
  * milliseconds from backend timestamps, never invented. */
 export function formatWorkedDuration(ms: number): string {
-	const totalSeconds = Math.round(ms / 1000);
-	if (totalSeconds < 60) return compactDuration([[totalSeconds, "second"]]);
-	const minutes = Math.floor(totalSeconds / 60);
-	if (minutes < 60) return compactDuration([[minutes, "minute"], [totalSeconds % 60, "second"]]);
-	return compactDuration([[Math.floor(minutes / 60), "hour"], [minutes % 60, "minute"]]);
+	return workedDurationIn(currentLang(), ms);
 }

@@ -16,7 +16,7 @@ import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 export const file_terminal_state_input_v1_input: GenFile =
 	/*@__PURE__*/
 	fileDesc(
-		"CiN0ZXJtaW5hbC9zdGF0ZS9pbnB1dC92MS9pbnB1dC5wcm90bxIXdGVybWluYWwuc3RhdGUuaW5wdXQudjEiywUKC0lucHV0SW50ZW50EjgKBHRleHQYCiABKAsyKC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5UZXh0SW5wdXRJbnRlbnRIABI2CgNrZXkYCyABKAsyJy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5LZXlJbnB1dEludGVudEgAEjoKBXBhc3RlGAwgASgLMikudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUGFzdGVJbnB1dEludGVudEgAEj4KB3BvaW50ZXIYDSABKAsyKy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5Qb2ludGVySW5wdXRJbnRlbnRIABI6CgVmb2N1cxgOIAEoCzIpLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkZvY3VzSW5wdXRJbnRlbnRIABI8CgZyZXNpemUYDyABKAsyKi50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVJbnB1dEludGVudEgAEkcKDGFnZW50X3Byb21wdBgQIAEoCzIvLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkFnZW50UHJvbXB0SW5wdXRJbnRlbnRIABJJCg1kcmFmdF9ndWFyZGVkGBEgASgLMjAudGVybWluYWwuc3RhdGUuaW5wdXQudjEuRHJhZnRHdWFyZGVkSW5wdXRJbnRlbnRIABJTChJhdHRlbnRpb25fcmVzcG9uc2UYEiABKAsyNS50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5BdHRlbnRpb25SZXNwb25zZUlucHV0SW50ZW50SAASTwoQZHJhZnRfcmVzb2x1dGlvbhgTIAEoCzIzLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkRyYWZ0UmVzb2x1dGlvbklucHV0SW50ZW50SABCCAoGaW50ZW50SgQIARACSgQIAhADSgQIAxAEIh8KD1RleHRJbnB1dEludGVudBIMCgR1dGY4GAEgASgMIvQCChZBZ2VudFByb21wdElucHV0SW50ZW50EgwKBHV0ZjgYASABKAwSGQoRYWRtaXNzaW9uX3dhaXRfbXMYAiABKA0SRgoLZnJlc2hfYWdlbnQYAyABKAsyLy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5GcmVzaEFnZW50UHJvbXB0VGFyZ2V0SAASWgoVZXhpc3RpbmdfY29udmVyc2F0aW9uGAQgASgLMjkudGVybWluYWwuc3RhdGUuaW5wdXQudjEuRXhpc3RpbmdDb252ZXJzYXRpb25Qcm9tcHRUYXJnZXRIABJmChxwcm9jZXNzX29ic2VydmVkX2ZyZXNoX2FnZW50GAUgASgLMj4udGVybWluYWwuc3RhdGUuaW5wdXQudjEuUHJvY2Vzc09ic2VydmVkRnJlc2hBZ2VudFByb21wdFRhcmdldEgAEhsKE2hvbGRfdW50aWxfYWRtaXR0ZWQYBiABKAhCCAoGdGFyZ2V0IhgKFkZyZXNoQWdlbnRQcm9tcHRUYXJnZXQiJwolUHJvY2Vzc09ic2VydmVkRnJlc2hBZ2VudFByb21wdFRhcmdldCKCAgogRXhpc3RpbmdDb252ZXJzYXRpb25Qcm9tcHRUYXJnZXQSHAoUZXhwZWN0ZWRfcHJvdmlkZXJfaWQYASABKAkSIAoYZXhwZWN0ZWRfY29udmVyc2F0aW9uX2lkGAIgASgJEiMKG2FjY2VwdHNfaW5wdXRfd2hpbGVfd29ya2luZxgDIAEoCBIgChhsaW1pdF9ob2xkX3VudGlsX3VuaXhfbXMYBCABKAQSPAoNaGVsZF9tZXNzYWdlcxgFIAEoCzIlLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkhlbGRNZXNzYWdlcxIZChFvd25fZW50ZXJfd2FpdF9tcxgGIAEoDSJbCgxIZWxkTWVzc2FnZXMSDQoFY291bnQYASABKA0SPAoHc2VuZGVycxgCIAMoCzIrLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkhlbGRNZXNzYWdlc1NlbmRlciKdAQoSSGVsZE1lc3NhZ2VzU2VuZGVyEhIKCGFnZW50X2lkGAEgASgJSAASDwoFbGFiZWwYAiABKAlIABJGCg9kZWNpc2lvbl9hbnN3ZXIYBCABKAsyKy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5IZWxkRGVjaXNpb25BbnN3ZXJIABIQCghtZXNzYWdlcxgDIAEoDUIICgZzZW5kZXIiFAoSSGVsZERlY2lzaW9uQW5zd2VyIk4KDktleUlucHV0SW50ZW50EgsKA2tleRgBIAEoCRIMCgRjb2RlGAIgASgJEhEKCW1vZGlmaWVycxgDIAEoDRIOCgZyZXBlYXQYBCABKAgiJgoQUGFzdGVJbnB1dEludGVudBIMCgR1dGY4GAEgASgMSgQIAhADIqMDChJQb2ludGVySW5wdXRJbnRlbnQSMgoEa2luZBgBIAEoDjIkLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLlBvaW50ZXJLaW5kEg4KBmNvbHVtbhgCIAEoDRILCgNyb3cYAyABKA0SDgoGYnV0dG9uGAQgASgNEhEKCW1vZGlmaWVycxgFIAEoDRIVCg13aGVlbF9kZWx0YV94GAYgASgREhUKDXdoZWVsX2RlbHRhX3kYByABKBESDwoHcGl4ZWxfeBgIIAEoDRIPCgdwaXhlbF95GAkgASgNEhUKDXN1cmZhY2Vfd2lkdGgYCiABKA0SFgoOc3VyZmFjZV9oZWlnaHQYCyABKA0SEgoKY2VsbF93aWR0aBgMIAEoDRITCgtjZWxsX2hlaWdodBgNIAEoDRITCgtwYWRkaW5nX3RvcBgOIAEoDRIWCg5wYWRkaW5nX2JvdHRvbRgPIAEoDRIVCg1wYWRkaW5nX3JpZ2h0GBAgASgNEhQKDHBhZGRpbmdfbGVmdBgRIAEoDRIXCg9wcmVzc2VkX2J1dHRvbnMYEiABKA0iIwoQRm9jdXNJbnB1dEludGVudBIPCgdmb2N1c2VkGAEgASgIIk8KEVJlc2l6ZUlucHV0SW50ZW50Eg8KB2NvbHVtbnMYASABKA0SDAoEcm93cxgCIAEoDRIbChNnZW9tZXRyeV9nZW5lcmF0aW9uGAMgASgEIvABCgxJbnB1dFJlY2VpcHQSHQoVaW5fcmVwbHlfdG9fcmVjb3JkX2lkGAEgASgEEkQKDndyaXR0ZW5fdG9fcHR5GAogASgLMioudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRXcml0dGVuVG9QdHlIABI4CgdyZWZ1c2VkGAsgASgLMiUudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRSZWZ1c2VkSAASNgoGZmFpbGVkGAwgASgLMiQudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRGYWlsZWRIAEIJCgdvdXRjb21lIqMBChFJbnB1dFdyaXR0ZW5Ub1B0eRIrCh5pbnB1dF9iYXNlbGluZV9vdXRwdXRfc2VxdWVuY2UYASABKARIAIgBARIjChZhZ2VudF9ydW50aW1lX3JldmlzaW9uGAIgASgESAGIAQFCIQofX2lucHV0X2Jhc2VsaW5lX291dHB1dF9zZXF1ZW5jZUIZChdfYWdlbnRfcnVudGltZV9yZXZpc2lvbiJrCgxJbnB1dFJlZnVzZWQSOwoGcmVhc29uGAEgASgOMisudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRSZWZ1c2FsUmVhc29uEhMKBmRldGFpbBgCIAEoCUgAiAEBQgkKB19kZXRhaWwiagoLSW5wdXRGYWlsZWQSOwoGcmVhc29uGAEgASgOMisudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRGYWlsdXJlUmVhc29uEhMKBmRldGFpbBgCIAEoCUgAiAEBQgkKB19kZXRhaWwi/gEKDVJlc2l6ZVJlY2VpcHQSHQoVaW5fcmVwbHlfdG9fcmVjb3JkX2lkGAEgASgEEk8KE2FwcGxpZWRfdG9fdGVybWluYWwYCiABKAsyMC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVBcHBsaWVkVG9UZXJtaW5hbEgAEjkKB3JlZnVzZWQYCyABKAsyJi50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVSZWZ1c2VkSAASNwoGZmFpbGVkGAwgASgLMiUudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUmVzaXplRmFpbGVkSABCCQoHb3V0Y29tZSI4ChdSZXNpemVBcHBsaWVkVG9UZXJtaW5hbBIPCgdjb2x1bW5zGAEgASgNEgwKBHJvd3MYAiABKA0iTQoNUmVzaXplUmVmdXNlZBI8CgZyZWFzb24YASABKA4yLC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVSZWZ1c2FsUmVhc29uIkwKDFJlc2l6ZUZhaWxlZBI8CgZyZWFzb24YASABKA4yLC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVGYWlsdXJlUmVhc29uIp0BChdEcmFmdEd1YXJkZWRJbnB1dEludGVudBIMCgR1dGY4GAEgASgMEg4KBnN1Ym1pdBgCIAEoCBIZChFhZG1pc3Npb25fd2FpdF9tcxgDIAEoDRI1CgRrZXlzGAQgAygLMicudGVybWluYWwuc3RhdGUuaW5wdXQudjEuS2V5SW5wdXRJbnRlbnQSEgoKb3Zlcl9kcmFmdBgFIAEoCCJ0ChxBdHRlbnRpb25SZXNwb25zZUlucHV0SW50ZW50Eh0KFWV4cGVjdGVkX2F0dGVudGlvbl9pZBgBIAEoCRI1CgRrZXlzGAIgAygLMicudGVybWluYWwuc3RhdGUuaW5wdXQudjEuS2V5SW5wdXRJbnRlbnQiewoaRHJhZnRSZXNvbHV0aW9uSW5wdXRJbnRlbnQSHwoXZXhwZWN0ZWRfZHJhZnRfcmV2aXNpb24YASABKAQSPAoKcmVzb2x1dGlvbhgCIAEoDjIoLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkRyYWZ0UmVzb2x1dGlvbiqGAQoLUG9pbnRlcktpbmQSHAoYUE9JTlRFUl9LSU5EX1VOU1BFQ0lGSUVEEAASFQoRUE9JTlRFUl9LSU5EX0RPV04QARITCg9QT0lOVEVSX0tJTkRfVVAQAhIVChFQT0lOVEVSX0tJTkRfTU9WRRADEhYKElBPSU5URVJfS0lORF9XSEVFTBAEKpcEChJJbnB1dFJlZnVzYWxSZWFzb24SJAogSU5QVVRfUkVGVVNBTF9SRUFTT05fVU5TUEVDSUZJRUQQABItCilJTlBVVF9SRUZVU0FMX1JFQVNPTl9TVEFMRV9URVJNSU5BTF9FUE9DSBABEi0KKUlOUFVUX1JFRlVTQUxfUkVBU09OX0FVVEhPUklaQVRJT05fREVOSUVEEAISKAokSU5QVVRfUkVGVVNBTF9SRUFTT05fSU5QVVRfVE9PX0xBUkdFEAMSJwojSU5QVVRfUkVGVVNBTF9SRUFTT05fUkVTT1VSQ0VfTElNSVQQBBIlCiFJTlBVVF9SRUZVU0FMX1JFQVNPTl9IT1NUX0VYSVRJTkcQBRIuCipJTlBVVF9SRUZVU0FMX1JFQVNPTl9BR0VOVF9SVU5USU1FX0NIQU5HRUQQBhIqCiZJTlBVVF9SRUZVU0FMX1JFQVNPTl9VTlNVQk1JVFRFRF9EUkFGVBAHEioKJklOUFVUX1JFRlVTQUxfUkVBU09OX0FUVEVOVElPTl9DSEFOR0VEEAgSJwojSU5QVVRfUkVGVVNBTF9SRUFTT05fUFJPVklERVJfTElNSVQQCRImCiJJTlBVVF9SRUZVU0FMX1JFQVNPTl9EUkFGVF9DSEFOR0VEEAoSKgomSU5QVVRfUkVGVVNBTF9SRUFTT05fRlJFU0hfUFJPTVBUX0hFTEQQCyq1AQoSSW5wdXRGYWlsdXJlUmVhc29uEiQKIElOUFVUX0ZBSUxVUkVfUkVBU09OX1VOU1BFQ0lGSUVEEAASKQolSU5QVVRfRkFJTFVSRV9SRUFTT05fUFRZX1dSSVRFX0ZBSUxFRBABEicKI0lOUFVUX0ZBSUxVUkVfUkVBU09OX1JFU09VUkNFX0xJTUlUEAISJQohSU5QVVRfRkFJTFVSRV9SRUFTT05fSE9TVF9FWElUSU5HEAMq2gIKE1Jlc2l6ZVJlZnVzYWxSZWFzb24SJQohUkVTSVpFX1JFRlVTQUxfUkVBU09OX1VOU1BFQ0lGSUVEEAASLgoqUkVTSVpFX1JFRlVTQUxfUkVBU09OX1NUQUxFX1RFUk1JTkFMX0VQT0NIEAESMwovUkVTSVpFX1JFRlVTQUxfUkVBU09OX1NUQUxFX0dFT01FVFJZX0dFTkVSQVRJT04QAhIuCipSRVNJWkVfUkVGVVNBTF9SRUFTT05fQVVUSE9SSVpBVElPTl9ERU5JRUQQAxI1CjFSRVNJWkVfUkVGVVNBTF9SRUFTT05fSU5WQUxJRF9URVJNSU5BTF9ESU1FTlNJT05TEAQSKAokUkVTSVpFX1JFRlVTQUxfUkVBU09OX1JFU09VUkNFX0xJTUlUEAUSJgoiUkVTSVpFX1JFRlVTQUxfUkVBU09OX0hPU1RfRVhJVElORxAGKsABChNSZXNpemVGYWlsdXJlUmVhc29uEiUKIVJFU0laRV9GQUlMVVJFX1JFQVNPTl9VTlNQRUNJRklFRBAAEjAKLFJFU0laRV9GQUlMVVJFX1JFQVNPTl9QTEFURk9STV9SRVNJWkVfRkFJTEVEEAESKAokUkVTSVpFX0ZBSUxVUkVfUkVBU09OX1JFU09VUkNFX0xJTUlUEAISJgoiUkVTSVpFX0ZBSUxVUkVfUkVBU09OX0hPU1RfRVhJVElORxADKmwKD0RyYWZ0UmVzb2x1dGlvbhIgChxEUkFGVF9SRVNPTFVUSU9OX1VOU1BFQ0lGSUVEEAASGwoXRFJBRlRfUkVTT0xVVElPTl9TVUJNSVQQARIaChZEUkFGVF9SRVNPTFVUSU9OX0NMRUFSEAJiBnByb3RvMw",
+		"CiN0ZXJtaW5hbC9zdGF0ZS9pbnB1dC92MS9pbnB1dC5wcm90bxIXdGVybWluYWwuc3RhdGUuaW5wdXQudjEiywUKC0lucHV0SW50ZW50EjgKBHRleHQYCiABKAsyKC50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5UZXh0SW5wdXRJbnRlbnRIABI2CgNrZXkYCyABKAsyJy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5LZXlJbnB1dEludGVudEgAEjoKBXBhc3RlGAwgASgLMikudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUGFzdGVJbnB1dEludGVudEgAEj4KB3BvaW50ZXIYDSABKAsyKy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5Qb2ludGVySW5wdXRJbnRlbnRIABI6CgVmb2N1cxgOIAEoCzIpLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkZvY3VzSW5wdXRJbnRlbnRIABI8CgZyZXNpemUYDyABKAsyKi50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5SZXNpemVJbnB1dEludGVudEgAEkcKDGFnZW50X3Byb21wdBgQIAEoCzIvLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkFnZW50UHJvbXB0SW5wdXRJbnRlbnRIABJJCg1kcmFmdF9ndWFyZGVkGBEgASgLMjAudGVybWluYWwuc3RhdGUuaW5wdXQudjEuRHJhZnRHdWFyZGVkSW5wdXRJbnRlbnRIABJTChJhdHRlbnRpb25fcmVzcG9uc2UYEiABKAsyNS50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5BdHRlbnRpb25SZXNwb25zZUlucHV0SW50ZW50SAASTwoQZHJhZnRfcmVzb2x1dGlvbhgTIAEoCzIzLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkRyYWZ0UmVzb2x1dGlvbklucHV0SW50ZW50SABCCAoGaW50ZW50SgQIARACSgQIAhADSgQIAxAEIh8KD1RleHRJbnB1dEludGVudBIMCgR1dGY4GAEgASgMIvQCChZBZ2VudFByb21wdElucHV0SW50ZW50EgwKBHV0ZjgYASABKAwSGQoRYWRtaXNzaW9uX3dhaXRfbXMYAiABKA0SRgoLZnJlc2hfYWdlbnQYAyABKAsyLy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5GcmVzaEFnZW50UHJvbXB0VGFyZ2V0SAASWgoVZXhpc3RpbmdfY29udmVyc2F0aW9uGAQgASgLMjkudGVybWluYWwuc3RhdGUuaW5wdXQudjEuRXhpc3RpbmdDb252ZXJzYXRpb25Qcm9tcHRUYXJnZXRIABJmChxwcm9jZXNzX29ic2VydmVkX2ZyZXNoX2FnZW50GAUgASgLMj4udGVybWluYWwuc3RhdGUuaW5wdXQudjEuUHJvY2Vzc09ic2VydmVkRnJlc2hBZ2VudFByb21wdFRhcmdldEgAEhsKE2hvbGRfdW50aWxfYWRtaXR0ZWQYBiABKAhCCAoGdGFyZ2V0IhgKFkZyZXNoQWdlbnRQcm9tcHRUYXJnZXQiJwolUHJvY2Vzc09ic2VydmVkRnJlc2hBZ2VudFByb21wdFRhcmdldCKCAgogRXhpc3RpbmdDb252ZXJzYXRpb25Qcm9tcHRUYXJnZXQSHAoUZXhwZWN0ZWRfcHJvdmlkZXJfaWQYASABKAkSIAoYZXhwZWN0ZWRfY29udmVyc2F0aW9uX2lkGAIgASgJEiMKG2FjY2VwdHNfaW5wdXRfd2hpbGVfd29ya2luZxgDIAEoCBIgChhsaW1pdF9ob2xkX3VudGlsX3VuaXhfbXMYBCABKAQSPAoNaGVsZF9tZXNzYWdlcxgFIAEoCzIlLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkhlbGRNZXNzYWdlcxIZChFvd25fZW50ZXJfd2FpdF9tcxgGIAEoDSJbCgxIZWxkTWVzc2FnZXMSDQoFY291bnQYASABKA0SPAoHc2VuZGVycxgCIAMoCzIrLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkhlbGRNZXNzYWdlc1NlbmRlciKdAQoSSGVsZE1lc3NhZ2VzU2VuZGVyEhIKCGFnZW50X2lkGAEgASgJSAASDwoFbGFiZWwYAiABKAlIABJGCg9kZWNpc2lvbl9hbnN3ZXIYBCABKAsyKy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5IZWxkRGVjaXNpb25BbnN3ZXJIABIQCghtZXNzYWdlcxgDIAEoDUIICgZzZW5kZXIiFAoSSGVsZERlY2lzaW9uQW5zd2VyIk4KDktleUlucHV0SW50ZW50EgsKA2tleRgBIAEoCRIMCgRjb2RlGAIgASgJEhEKCW1vZGlmaWVycxgDIAEoDRIOCgZyZXBlYXQYBCABKAgiJgoQUGFzdGVJbnB1dEludGVudBIMCgR1dGY4GAEgASgMSgQIAhADIqMDChJQb2ludGVySW5wdXRJbnRlbnQSMgoEa2luZBgBIAEoDjIkLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLlBvaW50ZXJLaW5kEg4KBmNvbHVtbhgCIAEoDRILCgNyb3cYAyABKA0SDgoGYnV0dG9uGAQgASgNEhEKCW1vZGlmaWVycxgFIAEoDRIVCg13aGVlbF9kZWx0YV94GAYgASgREhUKDXdoZWVsX2RlbHRhX3kYByABKBESDwoHcGl4ZWxfeBgIIAEoDRIPCgdwaXhlbF95GAkgASgNEhUKDXN1cmZhY2Vfd2lkdGgYCiABKA0SFgoOc3VyZmFjZV9oZWlnaHQYCyABKA0SEgoKY2VsbF93aWR0aBgMIAEoDRITCgtjZWxsX2hlaWdodBgNIAEoDRITCgtwYWRkaW5nX3RvcBgOIAEoDRIWCg5wYWRkaW5nX2JvdHRvbRgPIAEoDRIVCg1wYWRkaW5nX3JpZ2h0GBAgASgNEhQKDHBhZGRpbmdfbGVmdBgRIAEoDRIXCg9wcmVzc2VkX2J1dHRvbnMYEiABKA0iIwoQRm9jdXNJbnB1dEludGVudBIPCgdmb2N1c2VkGAEgASgIIk8KEVJlc2l6ZUlucHV0SW50ZW50Eg8KB2NvbHVtbnMYASABKA0SDAoEcm93cxgCIAEoDRIbChNnZW9tZXRyeV9nZW5lcmF0aW9uGAMgASgEIsACCgxJbnB1dFJlY2VpcHQSHQoVaW5fcmVwbHlfdG9fcmVjb3JkX2lkGAEgASgEEkQKDndyaXR0ZW5fdG9fcHR5GAogASgLMioudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRXcml0dGVuVG9QdHlIABI4CgdyZWZ1c2VkGAsgASgLMiUudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRSZWZ1c2VkSAASNgoGZmFpbGVkGAwgASgLMiQudGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRGYWlsZWRIABJOChNhbnN3ZXJzX2hhbmRlZF9vdmVyGA0gASgLMi8udGVybWluYWwuc3RhdGUuaW5wdXQudjEuSW5wdXRBbnN3ZXJzSGFuZGVkT3ZlckgAQgkKB291dGNvbWUiowEKEUlucHV0V3JpdHRlblRvUHR5EisKHmlucHV0X2Jhc2VsaW5lX291dHB1dF9zZXF1ZW5jZRgBIAEoBEgAiAEBEiMKFmFnZW50X3J1bnRpbWVfcmV2aXNpb24YAiABKARIAYgBAUIhCh9faW5wdXRfYmFzZWxpbmVfb3V0cHV0X3NlcXVlbmNlQhkKF19hZ2VudF9ydW50aW1lX3JldmlzaW9uIhgKFklucHV0QW5zd2Vyc0hhbmRlZE92ZXIiawoMSW5wdXRSZWZ1c2VkEjsKBnJlYXNvbhgBIAEoDjIrLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLklucHV0UmVmdXNhbFJlYXNvbhITCgZkZXRhaWwYAiABKAlIAIgBAUIJCgdfZGV0YWlsImoKC0lucHV0RmFpbGVkEjsKBnJlYXNvbhgBIAEoDjIrLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLklucHV0RmFpbHVyZVJlYXNvbhITCgZkZXRhaWwYAiABKAlIAIgBAUIJCgdfZGV0YWlsIv4BCg1SZXNpemVSZWNlaXB0Eh0KFWluX3JlcGx5X3RvX3JlY29yZF9pZBgBIAEoBBJPChNhcHBsaWVkX3RvX3Rlcm1pbmFsGAogASgLMjAudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUmVzaXplQXBwbGllZFRvVGVybWluYWxIABI5CgdyZWZ1c2VkGAsgASgLMiYudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUmVzaXplUmVmdXNlZEgAEjcKBmZhaWxlZBgMIAEoCzIlLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLlJlc2l6ZUZhaWxlZEgAQgkKB291dGNvbWUiOAoXUmVzaXplQXBwbGllZFRvVGVybWluYWwSDwoHY29sdW1ucxgBIAEoDRIMCgRyb3dzGAIgASgNIk0KDVJlc2l6ZVJlZnVzZWQSPAoGcmVhc29uGAEgASgOMiwudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUmVzaXplUmVmdXNhbFJlYXNvbiJMCgxSZXNpemVGYWlsZWQSPAoGcmVhc29uGAEgASgOMiwudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUmVzaXplRmFpbHVyZVJlYXNvbiKdAQoXRHJhZnRHdWFyZGVkSW5wdXRJbnRlbnQSDAoEdXRmOBgBIAEoDBIOCgZzdWJtaXQYAiABKAgSGQoRYWRtaXNzaW9uX3dhaXRfbXMYAyABKA0SNQoEa2V5cxgEIAMoCzInLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLktleUlucHV0SW50ZW50EhIKCm92ZXJfZHJhZnQYBSABKAgirgEKHEF0dGVudGlvblJlc3BvbnNlSW5wdXRJbnRlbnQSHQoVZXhwZWN0ZWRfYXR0ZW50aW9uX2lkGAEgASgJEjUKBGtleXMYAiADKAsyJy50ZXJtaW5hbC5zdGF0ZS5pbnB1dC52MS5LZXlJbnB1dEludGVudBI4CgdhbnN3ZXJzGAMgAygLMicudGVybWluYWwuc3RhdGUuaW5wdXQudjEuUXVlc3Rpb25BbnN3ZXIiWAoOUXVlc3Rpb25BbnN3ZXISEAoIcXVlc3Rpb24YASABKAkSDgoGbGFiZWxzGAIgAygJEhYKCW93bl93b3JkcxgDIAEoCUgAiAEBQgwKCl9vd25fd29yZHMiewoaRHJhZnRSZXNvbHV0aW9uSW5wdXRJbnRlbnQSHwoXZXhwZWN0ZWRfZHJhZnRfcmV2aXNpb24YASABKAQSPAoKcmVzb2x1dGlvbhgCIAEoDjIoLnRlcm1pbmFsLnN0YXRlLmlucHV0LnYxLkRyYWZ0UmVzb2x1dGlvbiqGAQoLUG9pbnRlcktpbmQSHAoYUE9JTlRFUl9LSU5EX1VOU1BFQ0lGSUVEEAASFQoRUE9JTlRFUl9LSU5EX0RPV04QARITCg9QT0lOVEVSX0tJTkRfVVAQAhIVChFQT0lOVEVSX0tJTkRfTU9WRRADEhYKElBPSU5URVJfS0lORF9XSEVFTBAEKtQIChJJbnB1dFJlZnVzYWxSZWFzb24SJAogSU5QVVRfUkVGVVNBTF9SRUFTT05fVU5TUEVDSUZJRUQQABItCilJTlBVVF9SRUZVU0FMX1JFQVNPTl9TVEFMRV9URVJNSU5BTF9FUE9DSBABEi0KKUlOUFVUX1JFRlVTQUxfUkVBU09OX0FVVEhPUklaQVRJT05fREVOSUVEEAISKAokSU5QVVRfUkVGVVNBTF9SRUFTT05fSU5QVVRfVE9PX0xBUkdFEAMSJwojSU5QVVRfUkVGVVNBTF9SRUFTT05fUkVTT1VSQ0VfTElNSVQQBBIlCiFJTlBVVF9SRUZVU0FMX1JFQVNPTl9IT1NUX0VYSVRJTkcQBRIuCipJTlBVVF9SRUZVU0FMX1JFQVNPTl9BR0VOVF9SVU5USU1FX0NIQU5HRUQQBhIqCiZJTlBVVF9SRUZVU0FMX1JFQVNPTl9VTlNVQk1JVFRFRF9EUkFGVBAHEioKJklOUFVUX1JFRlVTQUxfUkVBU09OX0FUVEVOVElPTl9DSEFOR0VEEAgSJwojSU5QVVRfUkVGVVNBTF9SRUFTT05fUFJPVklERVJfTElNSVQQCRImCiJJTlBVVF9SRUZVU0FMX1JFQVNPTl9EUkFGVF9DSEFOR0VEEAoSKgomSU5QVVRfUkVGVVNBTF9SRUFTT05fRlJFU0hfUFJPTVBUX0hFTEQQCxIqCiZJTlBVVF9SRUZVU0FMX1JFQVNPTl9BTlNXRVJTX1dJVEhfS0VZUxAMEioKJklOUFVUX1JFRlVTQUxfUkVBU09OX0FOU1dFUlNfTk9UX1RBS0VOEA0SMgouSU5QVVRfUkVGVVNBTF9SRUFTT05fUVVFU1RJT05fQUxSRUFEWV9BTlNXRVJFRBAOEjAKLElOUFVUX1JFRlVTQUxfUkVBU09OX0FOU1dFUl9RVUVTVElPTl9VTktOT1dOEA8SMQotSU5QVVRfUkVGVVNBTF9SRUFTT05fQU5TV0VSX1FVRVNUSU9OX1JFUEVBVEVEEBASMAosSU5QVVRfUkVGVVNBTF9SRUFTT05fQU5TV0VSX1FVRVNUSU9OX01JU1NJTkcQERItCilJTlBVVF9SRUZVU0FMX1JFQVNPTl9BTlNXRVJfTEFCRUxfVU5LTk9XThASEi4KKklOUFVUX1JFRlVTQUxfUkVBU09OX0FOU1dFUl9MQUJFTF9SRVBFQVRFRBATEjAKLElOUFVUX1JFRlVTQUxfUkVBU09OX0FOU1dFUl9UT09fTUFOWV9DSE9JQ0VTEBQSJQohSU5QVVRfUkVGVVNBTF9SRUFTT05fQU5TV0VSX0VNUFRZEBUSNQoxSU5QVVRfUkVGVVNBTF9SRUFTT05fQU5TV0VSX09XTl9XT1JEU19OT1RfT0ZGRVJFRBAWEikKJUlOUFVUX1JFRlVTQUxfUkVBU09OX0FOU1dFUl9UT09fTEFSR0UQFyq1AQoSSW5wdXRGYWlsdXJlUmVhc29uEiQKIElOUFVUX0ZBSUxVUkVfUkVBU09OX1VOU1BFQ0lGSUVEEAASKQolSU5QVVRfRkFJTFVSRV9SRUFTT05fUFRZX1dSSVRFX0ZBSUxFRBABEicKI0lOUFVUX0ZBSUxVUkVfUkVBU09OX1JFU09VUkNFX0xJTUlUEAISJQohSU5QVVRfRkFJTFVSRV9SRUFTT05fSE9TVF9FWElUSU5HEAMq2gIKE1Jlc2l6ZVJlZnVzYWxSZWFzb24SJQohUkVTSVpFX1JFRlVTQUxfUkVBU09OX1VOU1BFQ0lGSUVEEAASLgoqUkVTSVpFX1JFRlVTQUxfUkVBU09OX1NUQUxFX1RFUk1JTkFMX0VQT0NIEAESMwovUkVTSVpFX1JFRlVTQUxfUkVBU09OX1NUQUxFX0dFT01FVFJZX0dFTkVSQVRJT04QAhIuCipSRVNJWkVfUkVGVVNBTF9SRUFTT05fQVVUSE9SSVpBVElPTl9ERU5JRUQQAxI1CjFSRVNJWkVfUkVGVVNBTF9SRUFTT05fSU5WQUxJRF9URVJNSU5BTF9ESU1FTlNJT05TEAQSKAokUkVTSVpFX1JFRlVTQUxfUkVBU09OX1JFU09VUkNFX0xJTUlUEAUSJgoiUkVTSVpFX1JFRlVTQUxfUkVBU09OX0hPU1RfRVhJVElORxAGKsABChNSZXNpemVGYWlsdXJlUmVhc29uEiUKIVJFU0laRV9GQUlMVVJFX1JFQVNPTl9VTlNQRUNJRklFRBAAEjAKLFJFU0laRV9GQUlMVVJFX1JFQVNPTl9QTEFURk9STV9SRVNJWkVfRkFJTEVEEAESKAokUkVTSVpFX0ZBSUxVUkVfUkVBU09OX1JFU09VUkNFX0xJTUlUEAISJgoiUkVTSVpFX0ZBSUxVUkVfUkVBU09OX0hPU1RfRVhJVElORxADKmwKD0RyYWZ0UmVzb2x1dGlvbhIgChxEUkFGVF9SRVNPTFVUSU9OX1VOU1BFQ0lGSUVEEAASGwoXRFJBRlRfUkVTT0xVVElPTl9TVUJNSVQQARIaChZEUkFGVF9SRVNPTFVUSU9OX0NMRUFSEAJiBnByb3RvMw",
 	);
 
 /**
@@ -677,6 +677,16 @@ export type InputReceipt = Message<"terminal.state.input.v1.InputReceipt"> & {
 				value: InputFailed;
 				case: "failed";
 		  }
+		| {
+				/**
+				 * The Host handed a person's answers to the hook that waits for them.
+				 * Nothing reached the PTY.
+				 *
+				 * @generated from field: terminal.state.input.v1.InputAnswersHandedOver answers_handed_over = 13;
+				 */
+				value: InputAnswersHandedOver;
+				case: "answersHandedOver";
+		  }
 		| { case: undefined; value?: undefined };
 };
 
@@ -720,6 +730,23 @@ export const InputWrittenToPtySchema: GenMessage<InputWrittenToPty> =
 	messageDesc(file_terminal_state_input_v1_input, 15);
 
 /**
+ * The waiting hook has the answers. Whether its provider took them shows only
+ * as the question ends, so this makes no claim about that.
+ *
+ * @generated from message terminal.state.input.v1.InputAnswersHandedOver
+ */
+export type InputAnswersHandedOver =
+	Message<"terminal.state.input.v1.InputAnswersHandedOver"> & {};
+
+/**
+ * Describes the message terminal.state.input.v1.InputAnswersHandedOver.
+ * Use `create(InputAnswersHandedOverSchema)` to create a new message.
+ */
+export const InputAnswersHandedOverSchema: GenMessage<InputAnswersHandedOver> =
+	/*@__PURE__*/
+	messageDesc(file_terminal_state_input_v1_input, 16);
+
+/**
  * @generated from message terminal.state.input.v1.InputRefused
  */
 export type InputRefused = Message<"terminal.state.input.v1.InputRefused"> & {
@@ -746,7 +773,7 @@ export type InputRefused = Message<"terminal.state.input.v1.InputRefused"> & {
  */
 export const InputRefusedSchema: GenMessage<InputRefused> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 16);
+	messageDesc(file_terminal_state_input_v1_input, 17);
 
 /**
  * @generated from message terminal.state.input.v1.InputFailed
@@ -772,7 +799,7 @@ export type InputFailed = Message<"terminal.state.input.v1.InputFailed"> & {
  */
 export const InputFailedSchema: GenMessage<InputFailed> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 17);
+	messageDesc(file_terminal_state_input_v1_input, 18);
 
 /**
  * Final downstream result for one semantic resize record. Applied dimensions
@@ -820,7 +847,7 @@ export type ResizeReceipt = Message<"terminal.state.input.v1.ResizeReceipt"> & {
  */
 export const ResizeReceiptSchema: GenMessage<ResizeReceipt> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 18);
+	messageDesc(file_terminal_state_input_v1_input, 19);
 
 /**
  * @generated from message terminal.state.input.v1.ResizeAppliedToTerminal
@@ -844,7 +871,7 @@ export type ResizeAppliedToTerminal =
  */
 export const ResizeAppliedToTerminalSchema: GenMessage<ResizeAppliedToTerminal> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 19);
+	messageDesc(file_terminal_state_input_v1_input, 20);
 
 /**
  * @generated from message terminal.state.input.v1.ResizeRefused
@@ -862,7 +889,7 @@ export type ResizeRefused = Message<"terminal.state.input.v1.ResizeRefused"> & {
  */
 export const ResizeRefusedSchema: GenMessage<ResizeRefused> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 20);
+	messageDesc(file_terminal_state_input_v1_input, 21);
 
 /**
  * @generated from message terminal.state.input.v1.ResizeFailed
@@ -880,7 +907,7 @@ export type ResizeFailed = Message<"terminal.state.input.v1.ResizeFailed"> & {
  */
 export const ResizeFailedSchema: GenMessage<ResizeFailed> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 21);
+	messageDesc(file_terminal_state_input_v1_input, 22);
 
 /**
  * Automated command text written as one paste-plus-optional-submit PTY
@@ -939,16 +966,26 @@ export type DraftGuardedInputIntent =
  */
 export const DraftGuardedInputIntentSchema: GenMessage<DraftGuardedInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 22);
+	messageDesc(file_terminal_state_input_v1_input, 23);
 
 /**
- * Keys that answer one pending agent attention, such as an approval prompt,
- * written as one serialized PTY transaction. The Host admits them only while
- * the attention `expected_attention_id` names is still the current one and
- * no controller input reached the PTY since it was raised, so an answer
- * prepared from a stale view can neither land on a later prompt nor follow
- * an answer a person already gave in the terminal. Otherwise it refuses
- * with INPUT_REFUSAL_REASON_ATTENTION_CHANGED and nothing written.
+ * What answers one pending agent attention: keys, or a person's answers to a
+ * question whose provider's hook waits for them. Never both.
+ *
+ * Keys, such as those of an approval prompt, are written as one serialized
+ * PTY transaction. The Host admits them only while the attention
+ * `expected_attention_id` names is still the current one and no controller
+ * input reached the PTY since it was raised, so an answer prepared from a
+ * stale view can neither land on a later prompt nor follow an answer a person
+ * already gave in the terminal. Otherwise it refuses with
+ * INPUT_REFUSAL_REASON_ATTENTION_CHANGED and nothing written.
+ *
+ * Answers reach no PTY. Under the same fence, the Host checks them against
+ * the questions it holds and hands them to the waiting hook, once; its
+ * receipt is then answers_handed_over. A surface sends them only while the
+ * question says takes_answers, on an attachment that selected
+ * terminal_attention_answers_input_v1: a Host that predates the field would
+ * read a response without keys and close the connection.
  *
  * @generated from message terminal.state.input.v1.AttentionResponseInputIntent
  */
@@ -963,6 +1000,13 @@ export type AttentionResponseInputIntent =
 		 * @generated from field: repeated terminal.state.input.v1.KeyInputIntent keys = 2;
 		 */
 		keys: KeyInputIntent[];
+
+		/**
+		 * One entry for each question that was asked, in any order.
+		 *
+		 * @generated from field: repeated terminal.state.input.v1.QuestionAnswer answers = 3;
+		 */
+		answers: QuestionAnswer[];
 	};
 
 /**
@@ -971,7 +1015,46 @@ export type AttentionResponseInputIntent =
  */
 export const AttentionResponseInputIntentSchema: GenMessage<AttentionResponseInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 23);
+	messageDesc(file_terminal_state_input_v1_input, 24);
+
+/**
+ * The person's answer to one question, as they gave it: the hook spells it
+ * for its provider.
+ *
+ * @generated from message terminal.state.input.v1.QuestionAnswer
+ */
+export type QuestionAnswer =
+	Message<"terminal.state.input.v1.QuestionAnswer"> & {
+		/**
+		 * The question's full text, exactly as it was asked.
+		 *
+		 * @generated from field: string question = 1;
+		 */
+		question: string;
+
+		/**
+		 * The labels they chose, in the order they chose them.
+		 *
+		 * @generated from field: repeated string labels = 2;
+		 */
+		labels: string[];
+
+		/**
+		 * What they wrote themselves, beside the labels where several choices may
+		 * be made, or instead of one.
+		 *
+		 * @generated from field: optional string own_words = 3;
+		 */
+		ownWords?: string | undefined;
+	};
+
+/**
+ * Describes the message terminal.state.input.v1.QuestionAnswer.
+ * Use `create(QuestionAnswerSchema)` to create a new message.
+ */
+export const QuestionAnswerSchema: GenMessage<QuestionAnswer> =
+	/*@__PURE__*/
+	messageDesc(file_terminal_state_input_v1_input, 25);
 
 /**
  * The person's decision about the unsent text the Host counted at the
@@ -1010,7 +1093,7 @@ export type DraftResolutionInputIntent =
  */
 export const DraftResolutionInputIntentSchema: GenMessage<DraftResolutionInputIntent> =
 	/*@__PURE__*/
-	messageDesc(file_terminal_state_input_v1_input, 24);
+	messageDesc(file_terminal_state_input_v1_input, 26);
 
 /**
  * @generated from enum terminal.state.input.v1.PointerKind
@@ -1137,6 +1220,93 @@ export enum InputRefusalReason {
 	 * @generated from enum value: INPUT_REFUSAL_REASON_FRESH_PROMPT_HELD = 11;
 	 */
 	FRESH_PROMPT_HELD = 11,
+
+	/**
+	 * The rest refuse an attention response that carries answers, and only such
+	 * a response receives them. Nothing reached the waiting hook.
+	 * It carried keys as well.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWERS_WITH_KEYS = 12;
+	 */
+	ANSWERS_WITH_KEYS = 12,
+
+	/**
+	 * No hook waits for answers to this question; it is answered by its keys or
+	 * in the terminal.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWERS_NOT_TAKEN = 13;
+	 */
+	ANSWERS_NOT_TAKEN = 13,
+
+	/**
+	 * The Host already handed over answers to this question.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_QUESTION_ALREADY_ANSWERED = 14;
+	 */
+	QUESTION_ALREADY_ANSWERED = 14,
+
+	/**
+	 * An answer names a question that was not asked in exactly these words.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWER_QUESTION_UNKNOWN = 15;
+	 */
+	ANSWER_QUESTION_UNKNOWN = 15,
+
+	/**
+	 * Two answers name the same question.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWER_QUESTION_REPEATED = 16;
+	 */
+	ANSWER_QUESTION_REPEATED = 16,
+
+	/**
+	 * A question that was asked has no answer.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWER_QUESTION_MISSING = 17;
+	 */
+	ANSWER_QUESTION_MISSING = 17,
+
+	/**
+	 * A label is none the question offers.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWER_LABEL_UNKNOWN = 18;
+	 */
+	ANSWER_LABEL_UNKNOWN = 18,
+
+	/**
+	 * A label is chosen twice.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWER_LABEL_REPEATED = 19;
+	 */
+	ANSWER_LABEL_REPEATED = 19,
+
+	/**
+	 * More than one choice, own words counted as one, where one may be made.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWER_TOO_MANY_CHOICES = 20;
+	 */
+	ANSWER_TOO_MANY_CHOICES = 20,
+
+	/**
+	 * An answer chooses nothing, or its own words are blank.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWER_EMPTY = 21;
+	 */
+	ANSWER_EMPTY = 21,
+
+	/**
+	 * The question takes no answer in the person's own words.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWER_OWN_WORDS_NOT_OFFERED = 22;
+	 */
+	ANSWER_OWN_WORDS_NOT_OFFERED = 22,
+
+	/**
+	 * The person's own words are longer than the Host hands over.
+	 *
+	 * @generated from enum value: INPUT_REFUSAL_REASON_ANSWER_TOO_LARGE = 23;
+	 */
+	ANSWER_TOO_LARGE = 23,
 }
 
 /**

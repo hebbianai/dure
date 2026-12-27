@@ -135,6 +135,11 @@ pub struct AgentRuntimeCloseRecordV1 {
     pub journal_revision: i64,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    /// Why the stop kept the source, as the close's first answer said it
+    /// (`details.reasonCode`), so a replay of the request says the same.
+    /// Stores before version 104 have none (#2662).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_reason: Option<String>,
 }
 
 impl AgentRuntimeCloseRecordV1 {
@@ -148,6 +153,7 @@ impl AgentRuntimeCloseRecordV1 {
             journal_revision: 1,
             created_at_ms: requested_at_ms,
             updated_at_ms: requested_at_ms,
+            retained_reason: None,
         };
         record.validate()?;
         Ok(record)
@@ -181,15 +187,42 @@ impl AgentRuntimeCloseRecordV1 {
                 "does not match the runtime close state",
             ));
         }
+        if let Some(reason) = &self.retained_reason {
+            crate::agent_runtime_transition::validate_reason_code(reason)?;
+            if self.state != AgentRuntimeCloseStateV1::SourceRetained {
+                return Err(invalid(
+                    "retainedReason",
+                    "is only valid for a close that kept its source",
+                ));
+            }
+        }
         Ok(())
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentRuntimeCloseAdvanceV1 {
-    SourceRetained,
+    SourceRetained {
+        /// Why, as the answer says it; see
+        /// [`AgentRuntimeCloseRecordV1::retained_reason`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     Stopped,
+}
+
+impl AgentRuntimeCloseAdvanceV1 {
+    /// The stop kept the source, for `reason` when that is a code; any other
+    /// is left out, and a replay then says only that the source was kept, as
+    /// before version 104.
+    pub fn source_retained(reason: Option<&str>) -> Self {
+        Self::SourceRetained {
+            reason: reason
+                .filter(|reason| crate::agent_runtime_transition::is_reason_code(reason))
+                .map(str::to_owned),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -233,7 +266,7 @@ pub fn advance_agent_runtime_close_v1(
     if request.advanced_at_ms < current.updated_at_ms {
         return Err(invalid("advancedAtMs", "must not move backward"));
     }
-    if close_advance_matches_current(current.state, request.advance)
+    if close_advance_matches_current(current.state, &request.advance)
         && current.journal_revision == request.expected_journal_revision + 1
     {
         return Ok(current.clone());
@@ -251,9 +284,11 @@ pub fn advance_agent_runtime_close_v1(
         });
     }
     let mut next = current.clone();
-    next.state = match request.advance {
-        AgentRuntimeCloseAdvanceV1::SourceRetained => AgentRuntimeCloseStateV1::SourceRetained,
-        AgentRuntimeCloseAdvanceV1::Stopped => AgentRuntimeCloseStateV1::Stopped,
+    (next.state, next.retained_reason) = match &request.advance {
+        AgentRuntimeCloseAdvanceV1::SourceRetained { reason } => {
+            (AgentRuntimeCloseStateV1::SourceRetained, reason.clone())
+        }
+        AgentRuntimeCloseAdvanceV1::Stopped => (AgentRuntimeCloseStateV1::Stopped, None),
     };
     next.journal_revision = 2;
     next.updated_at_ms = request.advanced_at_ms;
@@ -263,13 +298,13 @@ pub fn advance_agent_runtime_close_v1(
 
 fn close_advance_matches_current(
     state: AgentRuntimeCloseStateV1,
-    advance: AgentRuntimeCloseAdvanceV1,
+    advance: &AgentRuntimeCloseAdvanceV1,
 ) -> bool {
     matches!(
         (state, advance),
         (
             AgentRuntimeCloseStateV1::SourceRetained,
-            AgentRuntimeCloseAdvanceV1::SourceRetained,
+            AgentRuntimeCloseAdvanceV1::SourceRetained { .. },
         ) | (
             AgentRuntimeCloseStateV1::Stopped,
             AgentRuntimeCloseAdvanceV1::Stopped,
@@ -396,7 +431,7 @@ mod tests {
             schema_version: 1,
             operation_id: admitted.intent.operation_id.clone(),
             expected_journal_revision: 1,
-            advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+            advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
             advanced_at_ms: 30,
         };
         let retained = advance_agent_runtime_close_v1(&admitted, &request).unwrap();
@@ -407,6 +442,66 @@ mod tests {
             advance_agent_runtime_close_v1(&retained, &request).unwrap(),
             retained
         );
+    }
+
+    /// A kept close keeps why its stop kept the source, so a replay says
+    /// the same; only a code, and only while the source is kept. A close a
+    /// store before version 104 kept reads without one.
+    #[test]
+    fn a_kept_close_keeps_why_for_a_replay_and_only_while_kept() {
+        let admitted = AgentRuntimeCloseRecordV1::admitted(intent()).unwrap();
+        let kept = |advance| {
+            advance_agent_runtime_close_v1(
+                &admitted,
+                &AgentRuntimeCloseAdvanceRequestV1 {
+                    schema_version: 1,
+                    operation_id: admitted.intent.operation_id.clone(),
+                    expected_journal_revision: 1,
+                    advance,
+                    advanced_at_ms: 30,
+                },
+            )
+            .unwrap()
+        };
+        let retained = kept(AgentRuntimeCloseAdvanceV1::source_retained(Some(
+            "agent_working",
+        )));
+        assert_eq!(retained.retained_reason.as_deref(), Some("agent_working"));
+        let json = serde_json::to_value(&retained).unwrap();
+        assert_eq!(json["retainedReason"], "agent_working");
+        let read: AgentRuntimeCloseRecordV1 = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(read, retained);
+
+        let mut older = json;
+        older.as_object_mut().unwrap().remove("retainedReason");
+        let older: AgentRuntimeCloseRecordV1 = serde_json::from_value(older).unwrap();
+        older.validate().unwrap();
+        assert_eq!(older.retained_reason, None);
+
+        for not_a_code in [
+            "",
+            "The agent is working",
+            "/home/me/.codex/auth.json",
+            "AGENT",
+        ] {
+            let bare = kept(AgentRuntimeCloseAdvanceV1::source_retained(Some(
+                not_a_code,
+            )));
+            assert_eq!(bare.retained_reason, None, "{not_a_code}");
+            assert!(
+                serde_json::to_value(&bare)
+                    .unwrap()
+                    .get("retainedReason")
+                    .is_none()
+            );
+        }
+        let mut path = retained.clone();
+        path.retained_reason = Some("/home/me/.codex/auth.json".to_owned());
+        assert!(path.validate().is_err());
+        let mut stopped = kept(AgentRuntimeCloseAdvanceV1::Stopped);
+        assert_eq!(stopped.retained_reason, None);
+        stopped.retained_reason = Some("agent_working".to_owned());
+        assert!(stopped.validate().is_err());
     }
 
     #[test]

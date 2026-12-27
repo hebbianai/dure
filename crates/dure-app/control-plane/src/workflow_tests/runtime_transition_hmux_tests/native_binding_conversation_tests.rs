@@ -1,7 +1,7 @@
 use super::*;
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, ManagedAgentStateReporter,
-    ProviderConversationIdentity, SessionFence,
+    ProviderConversationIdentity, ReportWait, SessionFence,
 };
 
 #[tokio::test]
@@ -60,9 +60,12 @@ async fn native_binding_follows_a_continued_conversation_uses_real_hmux() {
         scheduled_only: false,
         startup_gate: None,
     };
-    let reporter =
-        ManagedAgentStateReporter::new(&state.hmux_identity.runtime_executable_path, &hmux.root)
-            .with_discovery_root(&hmux.discovery);
+    let reporter = ManagedAgentStateReporter::new(
+        &state.hmux_identity.runtime_executable_path,
+        &hmux.root,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&hmux.discovery);
     let attach = || {
         hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap()
     };
@@ -197,38 +200,41 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
         host_instance_id: source.host_instance_id.clone(),
         terminal_epoch: source.terminal_epoch.clone(),
     };
-    ManagedAgentStateReporter::new(&state.hmux_identity.runtime_executable_path, &hmux.root)
-        .with_discovery_root(&hmux.discovery)
-        .report_agent_state_for_fence(
-            hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id)
-                .unwrap(),
-            AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: true,
-                activity: AgentRuntimeActivity::Waiting,
-                attention: AgentRuntimeAttention::None,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: Some(ProviderConversationIdentity {
-                    provider_id: "codex".into(),
-                    conversation_id: CONVERSATION.into(),
-                    previous_conversation_id: None,
-                    expected_fence: Some(fence.clone()),
-                }),
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
-            },
-            fence.clone(),
-        )
-        .unwrap();
+    ManagedAgentStateReporter::new(
+        &state.hmux_identity.runtime_executable_path,
+        &hmux.root,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&hmux.discovery)
+    .report_agent_state_for_fence(
+        hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+        AgentStateReport {
+            approval_request: None,
+            question_request: None,
+            progress: None,
+            identity_only: true,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::None,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: None,
+            working_ttl_ms: None,
+            conversation_identity: Some(ProviderConversationIdentity {
+                provider_id: "codex".into(),
+                conversation_id: CONVERSATION.into(),
+                previous_conversation_id: None,
+                expected_fence: Some(fence.clone()),
+            }),
+            expected_observation: None,
+            background_work: false,
+            scheduled_only: false,
+            startup_gate: None,
+            turn_failure: None,
+            resolved_startup_gate: None,
+        },
+        fence.clone(),
+    )
+    .unwrap();
     let mut stale = binding.clone();
     stale.stop_fence.terminal_epoch = "another-terminal".into();
     assert_eq!(
@@ -339,33 +345,36 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
     );
     assert!(before.same_generation(&hmux.session(&source)));
     assert_eq!(hmux.requests().len(), 1);
-    ManagedAgentStateReporter::new(&state.hmux_identity.runtime_executable_path, &hmux.root)
-        .with_discovery_root(&hmux.discovery)
-        .report_agent_state_for_fence(
-            hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id)
-                .unwrap(),
-            AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: false,
-                activity: AgentRuntimeActivity::Waiting,
-                attention: AgentRuntimeAttention::None,
-                turn_completed: true,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: None,
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
-            },
-            fence,
-        )
-        .unwrap();
+    ManagedAgentStateReporter::new(
+        &state.hmux_identity.runtime_executable_path,
+        &hmux.root,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&hmux.discovery)
+    .report_agent_state_for_fence(
+        hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+        AgentStateReport {
+            approval_request: None,
+            question_request: None,
+            progress: None,
+            identity_only: false,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::None,
+            turn_completed: true,
+            turn_completion_id: None,
+            causality: None,
+            working_ttl_ms: None,
+            conversation_identity: None,
+            expected_observation: None,
+            background_work: false,
+            scheduled_only: false,
+            startup_gate: None,
+            turn_failure: None,
+            resolved_startup_gate: None,
+        },
+        fence,
+    )
+    .unwrap();
     let receipt =
         agent_runtime_transition_apply::apply(&state, "late-conversation-setting", transition)
             .await

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	agentRuntimeTransitionBackendProfileId,
+	agentRuntimeTransitionRoute,
 	assertAgentRuntimeProjectionContext,
 	projectNativeCliTransition,
 	projectRuntimeTransition,
@@ -409,6 +410,32 @@ describe("agent runtime profile switch", () => {
 				[],
 			),
 		).toThrow("client_agent_runtime_transition_conflict");
+	});
+
+	it("routes a Run without a project only on its recorded backend and in the same folder", () => {
+		const source = nativeClaude();
+		const agent = {
+			...source,
+			projectId: source.id,
+			runParent: { agentId: "lead" },
+			canonicalSpawn: { schemaVersion: 1 as const, operationId: "spawn-1", backendProfileId: "local" },
+		};
+		expect(agentRuntimeTransitionBackendProfileId(agent, undefined)).toBe("local");
+		// Its binding still names the backend (#4225), but without the matching
+		// Run the Agent's own ID is no route to a folder.
+		expect(agentRuntimeTransitionRoute(agent, undefined)?.backendProfileId).toBe("local");
+		for (const changed of [
+			{ ...agent, canonicalSpawn: undefined },
+			{ ...agent, projectId: "deleted" },
+			{ ...agent, canonicalSpawn: { ...agent.canonicalSpawn, backendProfileId: "elsewhere" } },
+		])
+			expect(agentRuntimeTransitionRoute(changed, undefined)).toBeUndefined();
+		const { projectionContext, routeAuthority } = localRecoveryOptions();
+		expect(resolveAgentRuntimeProjectionProject(agent, [], projectionContext, routeAuthority))
+			.toMatchObject({ id: agent.id, path: "/workspace", kind: "local" });
+		expect(resolveAgentRuntimeProjectionProject(agent, [], {
+			...projectionContext, workspace: { ...projectionContext.workspace, rootPath: "/elsewhere" },
+		}, routeAuthority)).toBeUndefined();
 	});
 
 	it("discovers the managed route without trusting stale credential projections", () => {

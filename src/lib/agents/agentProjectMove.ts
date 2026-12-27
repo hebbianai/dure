@@ -2,13 +2,12 @@ import {
 	EXPLICIT_RUNTIME_INSPECTION_LIMIT,
 	observeRuntimeChange,
 } from "@/lib/agents/agentRuntimeConvergence";
+import { agentChangeWaits } from "@/lib/agents/agentRuntimeAtRest";
 import { withLaunchPicksHeld } from "@/lib/agents/agentLaunchHolds";
 import { agentRuntimeWorkspaceRepairMatches } from "@/lib/agents/agentRuntimeReplacementTarget";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
-import {
-	observeAgentRuntimeAction,
-	transitionAgentRuntime,
-} from "@/lib/agents/agentRuntimeTransitionAction";
+import { observeAgentRuntimeAction } from "@/lib/agents/agentRuntimeActionObservation";
+import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
 import {
 	type AgentProjectMovePlan,
 	createAgentProjectMoveClient,
@@ -74,7 +73,7 @@ export async function prepareAgentProjectMove(
 		const current = useStore
 			.getState()
 			.agents.find((candidate) => candidate.id === agentId);
-		if (!current || current.pendingCmd || current.pendingCredentialSwitch)
+		if (!current || current.pendingCmd || agentChangeWaits(current))
 			throw new AgentProjectMoveRefusal(
 				"client_project_move_pending_input",
 			);

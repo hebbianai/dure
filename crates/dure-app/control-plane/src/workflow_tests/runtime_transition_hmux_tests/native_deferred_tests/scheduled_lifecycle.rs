@@ -1,5 +1,5 @@
 use super::*;
-use agent_runtime_transition_apply::deferred::idle::IdleRuntime;
+use agent_runtime_transition_apply::deferred::idle::{IdleRuntime, IdleScan, pass};
 use agent_runtime_transition_apply::deferred::{WakeBodyV1, WakeMessageV1, wake};
 use dure_app::{AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1};
 use schedule_runtime::lifecycle;
@@ -22,7 +22,7 @@ const STARTS: &str = "provider-starts.txt";
 const TYPED: &str = "typed-into-provider";
 
 /// An agent a schedule started on real Hmux, asleep since the schedule
-/// lifecycle pass found it idle.
+/// idle rule found it idle.
 struct AsleepRun {
     hmux: RealHmux,
     state: ServiceState,
@@ -43,7 +43,7 @@ async fn tick(state: &ServiceState, at_ms: i64) {
 
 /// Starts the fixture schedule's agent and lets it sit idle. The saved
 /// opt-out stays off, as a person would leave it, and nothing asks for the
-/// stop: only the schedule lifecycle pass acts here.
+/// stop: only the idle rule acts here.
 async fn hibernated_run() -> AsleepRun {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     schedule_runtime_tests::prepare_schedule(&root, &state).await;
@@ -120,9 +120,10 @@ async fn hibernated_run() -> AsleepRun {
     let descriptor = hmux.session(&source);
 
     // Only the threshold is shortened; the page, Host clock and stop are real.
+    let mut scan = IdleScan::default();
     let asleep = tokio::time::timeout(Duration::from_secs(40), async {
         loop {
-            lifecycle::hibernate_idle_page(&state, None, Duration::from_secs(2)).await;
+            pass(&state, &mut scan, Duration::from_secs(2)).await;
             if let Some(transition) = state
                 .store
                 .active_agent_runtime_transition(&agent)

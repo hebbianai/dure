@@ -403,15 +403,22 @@ pub use prompt_take_up::waiting_prompts;
 
 mod failed_turn_resend;
 pub use failed_turn_resend::{
-    cut_turn_only_messages, cut_turn_unread_messages, failed_turn_holds_only_its_message,
+    cut_turn_only_messages, cut_turn_unread_messages, failed_turn_only_message,
     provider_process_exited,
 };
 
 mod input_shown_once;
-pub use input_shown_once::{InputShownOnce, input_shown_once};
+pub use input_shown_once::{InputShownOnce, input_shown_once, input_shown_once_on_page};
 
 mod cut_notice_message;
 pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, without_cut_notice};
+
+mod cloud_result;
+pub use cloud_result::{
+    AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1, AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1,
+    AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1, AgentCloudChangesWaitingV1, AgentCloudPushRequestV1,
+    AgentCloudRepositoryV1, AgentCloudResultStateV1, AgentCloudResultV1,
+};
 
 mod conversation_summary;
 pub use conversation_summary::{
@@ -909,32 +916,50 @@ pub struct CodexCloudContactLostV1 {
     pub cause: String,
     /// Whether the cloud thread's ID is known, so that a message continues it.
     pub resumable: bool,
+    /// Whether Dure asks the thread for the missed answer by itself, once the
+    /// cloud is done with the turn (#4436). A record of an older Dure has
+    /// none: nobody asks for a turn it lost.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub followed: bool,
 }
+
+/// What the ID of the input starts with that asks a cloud thread for the
+/// answer Dure missed. A turn this input started is not asked for again.
+pub const CODEX_CLOUD_ANSWER_INPUT_PREFIX: &str = "cloud-answer-";
 
 impl CodexCloudContactLostV1 {
     #[must_use]
     pub fn new(cause: &str, resumable: bool) -> Self {
-        let next = Self::next(resumable);
+        let next = if resumable {
+            "Check the thread in Codex before asking again."
+        } else {
+            "Dure can't continue this thread. Start a new agent to go on."
+        };
         Self {
             kind: CODEX_CLOUD_CONTACT_LOST_KIND.into(),
             reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause} {next}"),
             cause: cause.into(),
             resumable,
+            followed: false,
         }
     }
 
-    /// What the person can do now.
+    /// The loss of a turn the cloud took, whose answer Dure asks for. Its
+    /// words stay true whatever comes of that: Dure's question and the
+    /// answer say it in rows of their own.
     #[must_use]
-    pub fn next_step(&self) -> &'static str {
-        Self::next(self.resumable)
+    pub fn followed(cause: &str) -> Self {
+        Self {
+            reason: format!("{CODEX_CLOUD_CONTACT_LOST} {cause}"),
+            followed: true,
+            ..Self::new(cause, true)
+        }
     }
 
-    fn next(resumable: bool) -> &'static str {
-        if resumable {
-            "Check the thread in Codex before asking again."
-        } else {
-            "Dure can't continue this thread. Start a new agent to go on."
-        }
+    /// The loss in a line, without its cause.
+    #[must_use]
+    pub fn line(&self) -> String {
+        self.reason.replacen(&format!(" {}", self.cause), "", 1)
     }
 }
 
@@ -1512,6 +1537,13 @@ pub struct AgentTurnEffectReceiptV1 {
 /// This receipt never authorizes an automatic retry, regardless of provider.
 pub const AGENT_INPUT_UNCONFIRMED_ERROR_CODE: &str = "agent_conversation_turn_unconfirmed";
 
+/// What a conversation says under a message whose delivery could not be
+/// confirmed and whose sender no longer waits for the answer (#4301): the
+/// sentence the desktop's composer has for the same state, in English. A
+/// client that knows the code says it in its own language.
+pub const AGENT_INPUT_UNCONFIRMED_WORDS: &str =
+    "Message delivery could not be confirmed. Check the conversation before sending again.";
+
 pub fn agent_input_is_unconfirmed(provider_receipt: Option<&Value>) -> bool {
     provider_receipt.is_some_and(|receipt| {
         receipt.get("errorCode").and_then(Value::as_str) == Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
@@ -1698,9 +1730,27 @@ pub struct AgentTimelineFailureV1 {
     pub item_id: AgentTimelineItemIdV1,
     pub created_at_ms: i64,
     pub reason: AgentTurnFailureReasonV1,
-    /// The person's message that opened the turn; none when Dure's own notice
-    /// did, such as a move's, which nobody sends again.
+    /// The message the turn answered: the one the failure's row names, or
+    /// the newest given to its turn since where that row names the turn. A
+    /// message its provider refused was never taken by the turn, and is not
+    /// it. None when Dure's own notice opened the turn, such as a move's,
+    /// which nobody sends again.
     pub user_input: Option<String>,
+}
+
+impl AgentTimelineFailureV1 {
+    /// Whether this failure, read now, is the one a recovery holds as
+    /// `held`: the same row. Its message is not compared, because it can be
+    /// another by now. A follow-up still on its way to the provider when the
+    /// turn failed reads as the turn's message until that provider refuses
+    /// it, so a recovery reads the message again when it prepares its turn
+    /// (#4399).
+    #[must_use]
+    pub fn is_still(&self, held: &Self) -> bool {
+        self.item_id == held.item_id
+            && self.created_at_ms == held.created_at_ms
+            && self.reason == held.reason
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -1753,6 +1803,13 @@ impl AgentTimelineReadV1 {
             reset => reset,
         }
     }
+}
+
+/// Local instructions for the existing effect-completion transaction.
+/// A retry has no turn boundary. Diagnostics may still explain the wait.
+pub struct AgentTurnAdmission {
+    pub retry: bool,
+    pub rows: Vec<AgentTimelineItemBodyV1>,
 }
 
 pub trait AgentTimelineStore: Send + Sync {
@@ -1891,7 +1948,18 @@ pub trait AgentTimelineStore: Send + Sync {
     fn complete_agent_turn_effect<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1> {
+        self.complete_agent_turn_effect_with_admission(completion, None)
+    }
+
+    fn complete_agent_turn_effect_with_admission<'a>(
+        &'a self,
+        completion: &'a AgentCompleteTurnEffectV1,
+        deferred: Option<AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
+
+    /// Whether the agent's conversation runs in its provider's cloud.
+    fn agent_runs_in_cloud<'a>(&'a self, agent_id: &'a AgentIdV1) -> DomainStoreFuture<'a, bool>;
 
     /// Keeps the person's Stop of the turn `request` names, while that turn
     /// runs on the request's runtime

@@ -1,6 +1,6 @@
 import { observeBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
-import { chatSignIn, chatSignInLabel, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
+import { chatSignIn, chatSignInLabel, signInTitle, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { registeredLoginChoice, registeredLoginDirectory } from "@/lib/agents/registeredLoginAccounts";
 import { createRemoteHmuxShellSession } from "@/lib/hmux/remote/remoteHmuxTerminalSession";
@@ -50,7 +50,13 @@ export function startSignIn(
 	const named = account ?? (referenceId
 		? registeredLoginChoice(provider, referenceId)
 		: { name: `${PROVIDERS[provider].label} · ${t("common.default")}` });
-	return { action, label: chatSignInLabel(provider, named, remote ? host?.name || profile : undefined) };
+	const server = host?.name || profile;
+	return {
+		action,
+		label: chatSignInLabel(provider, named, remote ? server : undefined),
+		title: signInTitle(provider, referenceId ? named.name : undefined, remote ? server : undefined),
+		login: { profileId: profile, provider, server, account: named.name },
+	};
 }
 
 /** Only the failed Run's own login can retire its question. A missing
@@ -79,8 +85,10 @@ export async function childNeedsSignIn(
 	return identity?.status !== "authenticated";
 }
 
+const END_ATTEMPTS = 6;
+
 /** A one-shot terminal owned solely by this click, even if closed during creation. */
-export async function openStartSignIn(action: ChatSignIn) {
+export async function openStartSignIn(action: Exclude<ChatSignIn, { kind: "backend" }>) {
 	const ownerId = createPersonalTerminalOwnerId();
 	if (action.kind === "host_terminal") {
 		const shell = await createRemoteHmuxShellSession({
@@ -90,8 +98,19 @@ export async function openStartSignIn(action: ChatSignIn) {
 	}
 	const shell = await createHmuxStandaloneShellSession({ commandLine: action.command });
 	const { sessionId, workspaceId } = shell.created;
+	const end = () => hmux.terminateStandalone(sessionId, workspaceId);
 	return {
 		ownerId, sessionId, binding: shell.binding,
-		close: () => hmux.terminateStandalone(sessionId, workspaceId),
+		// A sign-in takes most of the 3 s one call waits for it to end, and
+		// longer on a busy disk. Asked again once it has ended, the call
+		// answers at once; only one that never does is worth saying.
+		close: async () => {
+			for (let left = END_ATTEMPTS - 1; left > 0; left--) {
+				try {
+					return await end();
+				} catch {}
+			}
+			return end();
+		},
 	};
 }

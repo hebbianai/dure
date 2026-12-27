@@ -603,6 +603,24 @@ describe("the personal workspace's watch", () => {
 	}
 	const posted = (seq: number) => ({ events: [{ event: "posted", ...message(seq, "prn-agent") }] });
 
+	it("owes the reader a gap when applying a page failed before a quiet watch", async () => {
+		vi.useFakeTimers();
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+		const backend = heldWatch();
+		const take = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("read failed"));
+		const stop = client(calls({ watch: backend.watch })).watch("org-mine", take);
+		backend.answer("k1", { gap: true });
+		await vi.advanceTimersByTimeAsync(0);
+		backend.answer("k2", posted(5));
+		await vi.advanceTimersByTimeAsync(0);
+		backend.answer("k3");
+		await vi.advanceTimersByTimeAsync(0);
+		logged.mockRestore();
+		expect(take).toHaveBeenLastCalledWith({ gap: true, events: [] });
+		expect(take).toHaveBeenCalledTimes(3);
+		stop();
+	});
+
 	it("holds one watch for all who watch the workspace, and tells each what came", async () => {
 		const backend = heldWatch();
 		const mine = client(calls({ watch: backend.watch }));

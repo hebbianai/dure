@@ -323,10 +323,9 @@ test("the CLI counts a release between only when its release is published and ta
 			}),
 		),
 	).toThrow("release_bookkeeping_transition_invalid");
-	// Only the tag between is checked, against the source v0.2.6 stepped from.
-	expect(checked.map(({ tag, sourceSha }) => ({ tag, sourceSha }))).toEqual([
-		{ tag: "v0.2.5", sourceSha: git(input.root, "rev-parse", `${input.tagSha}^`) },
-	]);
+	// Only the tag between is checked, whatever source it stepped from.
+	expect(checked.map(({ tag }) => tag)).toEqual(["v0.2.5"]);
+	expect(checked[0]).not.toHaveProperty("sourceSha");
 	// Reserved by a verified release run that failed before publishing it, as
 	// v0.2.120 was: a burned version, and a release between.
 	expect(

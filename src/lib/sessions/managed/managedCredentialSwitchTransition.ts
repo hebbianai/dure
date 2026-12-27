@@ -1,10 +1,14 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { savedForBackend } from "@/lib/sessions/credentials/deferredCredentialSwitch";
 import type { HmuxPaneHealthState } from "@/lib/terminal/terminalHealth";
 import type { DeferredCredentialSwitchIntentV1 } from "@/types";
 
 type CredentialSwitchCheckpoint = Pick<
 	DeferredCredentialSwitchIntentV1,
-	"completionRuntimeRevision" | "completionTurnCompletedCount" | "lastError"
+	| "completionRuntimeRevision"
+	| "completionTurnCompletedCount"
+	| "lastError"
+	| "sourceSelectionRevision"
 >;
 
 const activeTransitions = new Map<string, number>();
@@ -56,7 +60,8 @@ export function getManagedCredentialSwitchTransition(agentId: string): boolean {
 /**
  * A durable completion checkpoint covers the reload-sized gap before the
  * runtime watcher resumes execution. A merely scheduled or failed intent does
- * not suppress a real connection failure.
+ * not suppress a real connection failure, and neither does one saved for the
+ * agent's backend, which nothing here executes (#3902).
  */
 export function shouldPresentManagedCredentialSwitchTransition(
 	activelyReplacing: boolean,
@@ -65,6 +70,7 @@ export function shouldPresentManagedCredentialSwitchTransition(
 	if (activelyReplacing) return true;
 	return Boolean(
 		intent &&
+			!savedForBackend(intent) &&
 			intent.lastError === undefined &&
 			intent.completionRuntimeRevision !== undefined &&
 			intent.completionTurnCompletedCount !== undefined,

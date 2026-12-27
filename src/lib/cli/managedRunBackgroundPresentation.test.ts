@@ -112,6 +112,25 @@ describe("presentManagedRunInBackground", () => {
 		expect(getState().agentActivity["agent-1"]).toBe("connecting");
 	});
 
+	it("moves an agent kept by its place into the project it was started in (#3622)", async () => {
+		const { getState, deps } = makeDeps();
+		const present = (ensured: Project) => {
+			deps.ensureProject.mockResolvedValue(ensured);
+			return presentManagedRunInBackground(
+				run,
+				{ projectPath: project.path, route: localRoute },
+				deps as never,
+			);
+		};
+		deps.inspectBinding.mockResolvedValue({
+			...hmuxManagedBinding(run.sessionId, run.workspaceId, undefined, undefined, run.generation, localRoute.profileId),
+			createIdempotencyKey: run.launchIdempotencyKey,
+		});
+		expect(await present({ ...project, id: run.agentId, name: "" })).toMatchObject({ projectId: run.agentId });
+		expect(await present(project)).toMatchObject({ id: run.agentId, projectId: project.id });
+		expect(getState().agents).toHaveLength(1);
+	});
+
 	it("registers a second Run that reuses a live Agent's name in its own worktree", async () => {
 		// A lead dispatched the same brief twice: the backend started both Runs
 		// under one name, so the second must still reach dure ls and whoami.

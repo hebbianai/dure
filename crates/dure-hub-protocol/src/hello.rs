@@ -87,6 +87,11 @@ pub struct HubHello {
     /// the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tells_held_hosts: bool,
+    /// This app shows and acknowledges per-file changes on Chat cards.
+    /// Absent on older phones, ignored by older hubs. Sent on the read and
+    /// the answer so both choose the same presentation independently.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_chat_diffs: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,6 +155,9 @@ pub enum HubRequest {
     Attach {
         writable: bool,
         box_id: String,
+        /// Request one outcome frame if the acknowledgement promises it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        attach_outcome: bool,
     },
     /// 폰이 세션 하나의 변경 파일을 묻는다.
     ///
@@ -359,6 +367,11 @@ pub enum HubRequest {
         /// `--confirm-restart`.
         #[serde(default)]
         confirm_restart: bool,
+    },
+    /// Resume the exact conversation offered on this ended terminal row.
+    ResumeSessionV1 {
+        #[serde(flatten)]
+        target: crate::session_resume::ResumeSession,
     },
     /// Read the newest messages of one agent session's provider conversation.
     ///
@@ -694,8 +707,10 @@ pub enum HubRequest {
     ///
     /// A write, so a variant of its own. Answered with an
     /// `agent_remove::HubAgentRemoveResult`. The phone sends it only for rows
-    /// where `presentation.removable` is true; an older computer never sets it
-    /// and reads this request as [`Self::Unsupported`].
+    /// where `presentation.removable` is true, and for a conversation whose
+    /// agent's start failed (`personal::FailedStart`), whose time the
+    /// `action_id` then carries (`agent_remove::RemovePress`). An older
+    /// computer sets neither and reads this request as [`Self::Unsupported`].
     RemoveAgentV1 {
         agent_id: String,
         /// Per-press idempotency key so retries converge on the same removal.
@@ -922,6 +937,7 @@ impl std::fmt::Debug for HubHello {
             .field("request", &self.request)
             .field("removal_notice", &self.removal_notice)
             .field("tells_held_hosts", &self.tells_held_hosts)
+            .field("shows_chat_diffs", &self.shows_chat_diffs)
             .finish()
     }
 }
@@ -937,6 +953,10 @@ pub struct HubHelloAck {
     /// nothing, read as 0; a phone that predates it ignores it.
     #[serde(default)]
     pub newest_phone_feature: u16,
+    /// One Attach outcome comes before any Hmux traffic, or the computer closes
+    /// without one: then the phone learns no reason.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attach_outcome: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -979,7 +999,8 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 
 /// The phone app's greeting: [`encode_hello_for`] that also asks for the
 /// removal notice ([`HubHello::removal_notice`]) and says that the app tells
-/// which Hosts it holds ([`HubHello::tells_held_hosts`]).
+/// which Hosts it holds ([`HubHello::tells_held_hosts`]) and, for a chat
+/// timeline or answer, that it shows diffs ([`HubHello::shows_chat_diffs`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
     encode_greeting(token, request, true)
 }
@@ -992,6 +1013,11 @@ fn encode_greeting(
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
+            shows_chat_diffs: from_the_phone_app
+                && matches!(
+                    request,
+                    HubRequest::AgentChatTimelineV1 { .. } | HubRequest::AgentChatAnswerV1 { .. }
+                ),
             token: token.to_string(),
             request,
             removal_notice: from_the_phone_app,
@@ -1037,8 +1063,17 @@ pub(crate) fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
 
 /// 허브 쪽: 받아들였다고 답한다.
 pub fn encode_ack(device_id: &str, device_label: &str) -> Result<Vec<u8>, FrameError> {
+    encode_ack_for(device_id, device_label, false)
+}
+
+pub fn encode_ack_for(
+    device_id: &str,
+    device_label: &str,
+    attach_outcome: bool,
+) -> Result<Vec<u8>, FrameError> {
     frame::encode(
         &HubHelloAck {
+            attach_outcome,
             hub_hello_version: HUB_HELLO_VERSION,
             device_id: device_id.to_string(),
             device_label: device_label.to_string(),
@@ -1056,6 +1091,39 @@ pub fn read_ack<R: Read>(reader: &mut R) -> Result<HubHelloAck, HelloError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_resume_names_the_ended_session_and_one_press() {
+        let wire = serde_json::json!({"kind":"resume_session_v1","box_id":"b","workspace_id":"w",
+            "session_id":"s","terminal_epoch":"t","agent_id":"a","action_id":"press"});
+        let request: HubRequest = serde_json::from_value(wire.clone()).unwrap();
+        let framed = encode_hello_for("token", request).unwrap();
+        assert_eq!(
+            serde_json::to_value(read_hello(&mut framed.as_slice()).unwrap().request).unwrap(),
+            wire
+        );
+    }
+
+    #[test]
+    fn chat_diffs_are_opted_in_by_the_phone_greeting_only() {
+        for request in agent_chat_requests() {
+            let expected = matches!(
+                request,
+                HubRequest::AgentChatTimelineV1 { .. } | HubRequest::AgentChatAnswerV1 { .. }
+            );
+            let phone = encode_phone_hello_for("token", request.clone()).unwrap();
+            let old = encode_hello_for("token", request).unwrap();
+            for (frame, enabled) in [(old, false), (phone, expected)] {
+                let hello = read_hello(&mut frame.as_slice()).unwrap();
+                assert_eq!(hello.shows_chat_diffs, enabled);
+                let wire = serde_json::to_value(hello).unwrap();
+                assert_eq!(
+                    wire.get("shows_chat_diffs")
+                        .and_then(serde_json::Value::as_bool),
+                    enabled.then_some(true)
+                );
+            }
+        }
+    }
 
     #[test]
     fn hello_round_trips_between_the_two_halves() {
@@ -1110,6 +1178,7 @@ mod tests {
     #[test]
     fn attach_request_round_trips_without_changing_the_auth_boundary() {
         let request = HubRequest::Attach {
+            attach_outcome: false,
             writable: true,
             box_id: "gate1".to_string(),
         };
@@ -1314,6 +1383,7 @@ mod tests {
                 partial: true,
                 rule: None,
                 files: false,
+                diffs: false,
             }),
         };
         let watch = HubRequest::ConversationWatchV1 {
@@ -1591,6 +1661,7 @@ mod tests {
                         partial: false,
                         rule: None,
                         files: false,
+                        diffs: false,
                     }),
                 },
             },
@@ -1920,6 +1991,7 @@ mod tests {
         assert_eq!(
             ack,
             HubHelloAck {
+                attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION,
                 device_id: "device-1".to_string(),
                 device_label: "내 아이폰".to_string(),
@@ -1971,6 +2043,7 @@ mod tests {
                 request: HubRequest::Catalog,
                 removal_notice: false,
                 tells_held_hosts: false,
+                shows_chat_diffs: false,
             },
             MAX_HELLO_BYTES,
         )
@@ -1987,6 +2060,7 @@ mod tests {
     fn ack_rejects_a_version_this_build_does_not_speak() {
         let framed = frame::encode(
             &HubHelloAck {
+                attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION + 1,
                 device_id: "device-1".to_string(),
                 device_label: "내 아이폰".to_string(),
@@ -2008,11 +2082,13 @@ mod tests {
             hub_hello_version: HUB_HELLO_VERSION,
             token: "s3cret-token".to_string(),
             request: HubRequest::Attach {
+                attach_outcome: false,
                 writable: true,
                 box_id: "this-laptop".to_string(),
             },
             removal_notice: true,
             tells_held_hosts: true,
+            shows_chat_diffs: false,
         };
         let rendered = format!("{hello:?}");
         assert!(!rendered.contains("s3cret-token"), "{rendered}");
@@ -2053,6 +2129,7 @@ mod tests {
         assert_eq!(
             hello.request,
             HubRequest::Attach {
+                attach_outcome: false,
                 writable: true,
                 box_id: "b-1".to_string()
             }
@@ -2109,5 +2186,62 @@ mod tests {
             read_hello(&mut framed.as_slice()).expect("reads").request,
             request
         );
+    }
+}
+
+#[cfg(test)]
+mod attach_tests {
+    use super::*;
+
+    fn bytes(body: &str) -> Vec<u8> {
+        frame::encode_bytes(body.as_bytes(), MAX_HELLO_BYTES).unwrap()
+    }
+
+    #[test]
+    fn attach_outcome_is_optional_on_both_greetings() {
+        #[derive(Deserialize)]
+        struct OlderHello {
+            request: OlderRequest,
+        }
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OlderRequest {
+            Attach {
+                writable: bool,
+                box_id: String,
+            },
+            #[serde(other)]
+            Unsupported,
+        }
+        let old = bytes(
+            r#"{"hub_hello_version":2,"token":"t","request":{"kind":"attach","writable":true,"box_id":"b"}}"#,
+        );
+        let new = bytes(
+            r#"{"hub_hello_version":2,"token":"t","request":{"kind":"attach","writable":true,"box_id":"b","attach_outcome":true}}"#,
+        );
+        let old_request = read_hello(&mut old.as_slice()).unwrap().request;
+        let new_request = read_hello(&mut new.as_slice()).unwrap().request;
+        assert_ne!(old_request, new_request);
+        assert_eq!(encode_hello_for("t", old_request).unwrap(), old);
+        let sent = encode_hello_for("t", new_request).unwrap();
+        assert_eq!(sent, new);
+        let earlier: OlderHello = frame::read(&mut sent.as_slice(), MAX_HELLO_BYTES).unwrap();
+        assert!(
+            matches!(earlier.request, OlderRequest::Attach { writable: true, box_id } if box_id == "b")
+        );
+    }
+
+    #[test]
+    fn attach_outcome_requires_an_explicit_acknowledgement() {
+        let old = bytes(&format!(
+            r#"{{"hub_hello_version":2,"device_id":"d","device_label":"p","newest_phone_feature":{NEWEST_PHONE_FEATURE}}}"#
+        ));
+        let new = bytes(&format!(
+            r#"{{"hub_hello_version":2,"device_id":"d","device_label":"p","newest_phone_feature":{NEWEST_PHONE_FEATURE},"attach_outcome":true}}"#
+        ));
+        assert_eq!(encode_ack("d", "p").unwrap(), old);
+        let ack = read_ack(&mut new.as_slice()).unwrap();
+        assert_ne!(read_ack(&mut old.as_slice()).unwrap(), ack);
+        assert_eq!(frame::encode(&ack, MAX_HELLO_BYTES).unwrap(), new);
     }
 }

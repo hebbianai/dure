@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activityLabel } from "@/components/agents/StatusBits";
 import { AgentLargeViewSourceProxy } from "@/components/workspace/AgentLargeViewSourceProxy";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import { applyingRestartFixture } from "@/test/managedRehostFixtures";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -97,6 +99,36 @@ describe("AgentStatusCard", () => {
 		expect(screen.getByTestId("pane-control")).toBeTruthy();
 	});
 
+	it("keeps the project and branch without Exited until the held restart clears", () => {
+		vi.useFakeTimers();
+		try {
+			seedAttention({ displayStates: { [agent.id]: "exited" } });
+			useStore.setState({
+				agentActivity: { [agent.id]: "exited" },
+				agentRuntimeLaunchPresentation: applyingRestartFixture(agent),
+			});
+			card();
+			const row = () => screen.getByRole("button", { name: /Fix the build/ });
+			const finish = { name: t("agents.restart.finish") };
+			act(() => { vi.advanceTimersByTime(29_999); });
+			expect(row().textContent).toContain("repo · fix/build");
+			expect(row().textContent).not.toContain(activityLabel("exited"));
+			expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+			expect(screen.queryByRole("button", finish)).toBeNull();
+			act(() => { vi.advanceTimersByTime(1); });
+			expect(row().textContent).toContain("repo · fix/build");
+			expect(row().textContent).not.toContain(activityLabel("exited"));
+			expect(screen.getByText(t("agents.restart.unfinished"))).toBeTruthy();
+			expect(screen.getByRole("button", finish)).toBeTruthy();
+			act(() => useStore.setState({ agentRuntimeLaunchPresentation: {} }));
+			expect(row().textContent).toContain(activityLabel("exited"));
+		} finally {
+			cleanup();
+			useStore.setState({ agentActivity: {}, agentRuntimeLaunchPresentation: {} });
+			vi.useRealTimers();
+		}
+	});
+
 	it("reports why a person is needed, the same way Next up does", () => {
 		const now = Date.now();
 		useStore.setState({
@@ -121,6 +153,19 @@ describe("AgentStatusCard", () => {
 		expect(
 			screen.getByRole("button", { name: /Fix the build/ }).textContent,
 		).toContain(t("agents.row.signInExit"));
+	});
+
+	it("says where a signed-out provider waits for its sign-in", () => {
+		seedAttention({
+			displayStates: { "agent-1": "signedOut" },
+			episodeKinds: { "agent-1": "signIn" },
+		});
+		card();
+		const row = screen.getByRole("button", { name: /Fix the build/ });
+		expect(row.textContent).toContain(activityLabel("signedOut"));
+		expect(row.textContent).toContain(
+			t("agents.row.terminalWait.auth", { app: PROVIDERS[agent.provider].label }),
+		);
 	});
 
 	it("shows a result nobody has looked at, and only that", () => {

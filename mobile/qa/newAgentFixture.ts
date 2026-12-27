@@ -100,6 +100,24 @@ export const newFailed = (
 	},
 	conversation: null,
 });
+/** A start whose message was written to the agent, or still is while the
+ * computer records no reason (`code` null). */
+export const newUncertain = (
+	code: string | null,
+	{
+		updatedAtMs = Date.now(),
+		conversation = newResult.conversation,
+	}: { updatedAtMs?: number; conversation?: NewResult["conversation"] } = {},
+): NewResult => ({
+	...newResult,
+	receipt: {
+		...newResult.receipt!,
+		state: "prompt_delivery_uncertain",
+		recovery: { kind: "do_not_replay_prompt", error_code: code },
+		updatedAtMs,
+	},
+	conversation,
+});
 export const answered = <T>(result: T): NewAnswer<T> => ({
 	hub_agent_spawn_version: 1,
 	result,

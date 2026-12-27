@@ -101,6 +101,65 @@ export function parseAgentRuntimeTransitionEnvelope(value, agentId) {
     : undefined;
 }
 
+/** The change an Agent keeps for its rest (#3902), as its backend shows it:
+ * in a projection's `atRest`, and in the answer to a request that asked to
+ * wait. `choice` holds only what the person changed, and a null `id` is the
+ * provider's own default. `cause` says why it ended without applying; one
+ * without a cause waits. Anything else reads as no change, so no client
+ * shows one it can't read. */
+export function parseAgentRuntimeAtRest(value) {
+  const time = (at) => Number.isSafeInteger(at) && at >= 0;
+  const text = (word) => typeof word === "string" && word.length > 0 && word.length <= 160;
+  const choice = record(value) ? value.choice : undefined;
+  if (!record(choice) || !text(value.changeId) ||
+      !Number.isSafeInteger(value.askedRevision) || value.askedRevision < 1 ||
+      !time(value.askedAtMs) || !time(value.deadlineMs) ||
+      !(value.cause === undefined || text(value.cause)) ||
+      !(choice.interactionProfile === undefined ||
+        ["native_cli", "structured_protocol"].includes(choice.interactionProfile))) {
+    return undefined;
+  }
+  const picked = {};
+  for (const part of ["account", "model", "effort"]) {
+    const pick = choice[part];
+    if (pick === undefined) continue;
+    if (!record(pick) || !(pick.id === null || text(pick.id))) return undefined;
+    picked[part] = { id: pick.id };
+  }
+  if (choice.interactionProfile !== undefined) picked.interactionProfile = choice.interactionProfile;
+  if (Object.keys(picked).length === 0) return undefined;
+  return {
+    changeId: value.changeId,
+    askedRevision: value.askedRevision,
+    choice: picked,
+    askedAtMs: value.askedAtMs,
+    deadlineMs: value.deadlineMs,
+    ...(value.cause === undefined ? {} : { cause: value.cause }),
+  };
+}
+
+/** The answer to a request that carried `atRest` and whose change waits. It
+ * has no receipt: nothing changed yet. `reasonCode` is the busy reason the
+ * same request would have been refused for. */
+export function parseAgentRuntimeWaitingEnvelope(value) {
+  if (!record(value) || value.schemaVersion !== 1 || Object.hasOwn(value, "receipt") ||
+      typeof value.reasonCode !== "string") return undefined;
+  const atRest = parseAgentRuntimeAtRest(value.atRest);
+  return atRest ? { atRest, reasonCode: value.reasonCode } : undefined;
+}
+
+// A newer restart state cannot invalidate the session or block its actions.
+export function parsePendingNativeRehost(value) {
+  if (value === undefined) return undefined;
+  return value?.state === "applying" && isDureDomainIdV1(value.operationId)
+    ? {
+        state: "applying",
+        operationId: value.operationId,
+        ...(Number.isSafeInteger(value.startedAtMs) && value.startedAtMs > 0 && { startedAtMs: value.startedAtMs }),
+      }
+    : { state: "unavailable" };
+}
+
 export function parseAgentRuntimeInspectionEnvelope(value, agentId) {
   if (!record(value) || value.schemaVersion !== 1) return undefined;
   const context = value.projectionContext;
@@ -109,11 +168,13 @@ export function parseAgentRuntimeInspectionEnvelope(value, agentId) {
     if (!validProjectionContext(context, agentId)) return undefined;
   }
   if (value.state === "stable") {
+    const pending = parsePendingNativeRehost(value.pendingNativeRehost);
+    if (pending?.state === "applying" && !agentRuntimeTerminalSession(value)) return undefined;
     return hasRequiredRuntimeFields(value, [
       "state", "schemaVersion", "receipt", "projectionContext",
     ]) && receiptEnvelope(value.receipt, agentId) &&
       context.agent.providerId === value.receipt.providerId
-      ? value
+      ? (pending ? { ...value, pendingNativeRehost: pending } : value)
       : undefined;
   }
   if (value.agentId !== agentId) return undefined;
@@ -236,6 +297,22 @@ export function agentRuntimeRestartableClosedSource(value) {
     ["native_cli", "structured_protocol"].includes(source.interactionProfile)
     ? { selectionRevision: source.selectionRevision, interactionProfile: source.interactionProfile,
       ...(record(source.executionProfile) ? { executionProfile: source.executionProfile } : {}) }
+    : undefined;
+}
+
+/** What a restart of a running or stopped Agent starts from: its selection, and
+ * the model, effort and permission mode it was launched with. Undefined while it
+ * rests or its runtime changes, and from a backend that doesn't say them. */
+export function agentRuntimeLaunchSource(value) {
+  const closed = agentRuntimeRestartableClosedSource(value);
+  const receipt = value?.state === "stable" ? value.receipt : undefined;
+  const launch = closed ? value.source.launchSelection : receipt;
+  const interactionProfile = closed?.interactionProfile ?? receipt?.authority?.interactionProfile;
+  return record(launch) && typeof launch.permissionMode === "string" &&
+    ["native_cli", "structured_protocol"].includes(interactionProfile)
+    ? { interactionProfile,
+      selectionRevision: (closed ?? receipt).selectionRevision,
+      launchSelection: { model: launch.model ?? null, effort: launch.effort ?? null, permissionMode: launch.permissionMode } }
     : undefined;
 }
 
@@ -475,6 +552,18 @@ export const agentRuntimeRestartChange = ({ selectionRevision, authority, execut
   };
 };
 
+/** What a backend lists when it keeps a change for its Agent's rest instead
+ * of refusing it while the Agent is busy (#3902). */
+export const AGENT_RUNTIME_AT_REST_CAPABILITY = "agent_runtime.transition.at_rest.v1";
+
+/** What `source` launches with, a waiting change's model and effort laid over
+ * it: the launch selection of a request that carries that choice on. */
+export const agentRuntimeLaunchSelectionWith = (choice, source) => ({
+  ...source,
+  ...(choice?.model && { model: choice.model.id }),
+  ...(choice?.effort && { effort: choice.effort.id }),
+});
+
 /** Serialize an intent, not an observation-derived recovery plan. Omitted
  * targets inherit backend selection; explicit null model/effort reset it. */
 export function agentRuntimeTransitionBody({
@@ -489,11 +578,20 @@ export function agentRuntimeTransitionBody({
   targetExecutionProfile,
   targetLaunchSelection,
   targetProviderId,
+  atRest,
 }) {
   return {
     schemaVersion: 1,
     agentId,
     targetInteractionProfile,
+    // Present only when asked for: a backend takes the field once it declares
+    // `agent_runtime.transition.at_rest.v1`.
+    ...(atRest === undefined ? {} : {
+      atRest: {
+        ...(atRest.replaces === undefined ? {} : { replaces: atRest.replaces }),
+        ...(atRest.withinMs === undefined ? {} : { withinMs: atRest.withinMs }),
+      },
+    }),
     ...(expectedSourceRevision === undefined ? {} : { expectedSourceRevision }),
     ...(expectedOperationId === undefined ? {} : { expectedOperationId }),
     ...(expectedJournalRevision === undefined ? {} : { expectedJournalRevision }),

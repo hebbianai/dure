@@ -163,7 +163,7 @@ impl PullRequestStore for CountedStore {
     fn record_pull_request_events<'a>(
         &'a self,
         events: &'a [PullRequestEventV1],
-    ) -> StoreFuture<'a, usize> {
+    ) -> StoreFuture<'a, Vec<&'a PullRequestEventV1>> {
         Box::pin(self.store.record_pull_request_events(events))
     }
 }
@@ -181,7 +181,9 @@ fn pull_request(number: u64, merged_at: Option<&str>) -> HeadPullRequest {
         created_at: "2026-12-06T01:00:00Z".into(),
         merged_at: merged_at.map(Into::into),
         closed_at: merged_at.map(Into::into),
+        timeline_items: Default::default(),
         is_cross_repository: false,
+        checks: None,
     }
 }
 
@@ -232,9 +234,195 @@ impl Backend {
             .await
             .unwrap()
             .into_iter()
+            .filter(|record| record.event.subject.run.as_str() == run)
             .map(|record| (record.event.kind, record.event.pull_request.number))
             .collect()
     }
+}
+
+fn checked(state: &str, head: &str) -> HeadPullRequest {
+    let mut pr = pull_request(12, None);
+    pr.checks = Some(dure_source_control::forge::HeadPullRequestChecks {
+        head_commit: head.into(),
+        state: state.into(),
+    });
+    pr
+}
+
+#[tokio::test]
+async fn an_opening_already_stored_for_an_expired_run_keeps_the_merge_watched() {
+    let root = TempDir::new().unwrap();
+    let first = branch_run("first", "/app/.git", "agent/fix", T0);
+    let mut backend = Backend::new(CountedStore::scratch(&root, &[first]).await);
+    backend.forge.show("agent/fix", pull_request(12, None));
+    backend.wake(T0 + 70 * MINUTE).await;
+
+    let now = T0 + WATCH_WINDOW_MS + MINUTE;
+    backend
+        .store
+        .start(branch_run("second", "/app/.git", "agent/fix", now));
+    backend.wake(now).await;
+    assert!(backend.kinds("second").await.is_empty());
+    backend
+        .forge
+        .show("agent/fix", pull_request(12, Some("2027-01-05T00:02:00Z")));
+    backend.wake_with(now + MINUTE, &|_| false).await;
+
+    assert_eq!(
+        backend.kinds("first").await,
+        [(PullRequestEventKindV1::Opened, 12)]
+    );
+    assert_eq!(
+        backend.kinds("second").await,
+        [(PullRequestEventKindV1::Merged, 12)]
+    );
+}
+
+/// The later Run owns the checks but not the opening, which has to be derived
+/// for it once the first Run leaves the window.
+#[tokio::test]
+async fn checks_of_a_later_run_do_not_hide_the_merge_when_the_first_expires() {
+    let root = TempDir::new().unwrap();
+    let first = branch_run("first", "/app/.git", "agent/fix", T0);
+    let mut backend = Backend::new(CountedStore::scratch(&root, &[first]).await);
+    backend.forge.show("agent/fix", pull_request(12, None));
+    backend.wake(T0 + 70 * MINUTE).await;
+
+    let expired = T0 + WATCH_WINDOW_MS + MINUTE;
+    let started = expired - 10 * MINUTE;
+    backend
+        .store
+        .start(branch_run("second", "/app/.git", "agent/fix", started));
+    backend
+        .forge
+        .show("agent/fix", checked("FAILURE", &"a".repeat(40)));
+    backend.wake(started).await;
+    backend.wake(expired).await;
+    backend
+        .forge
+        .show("agent/fix", pull_request(12, Some("2027-01-05T00:02:00Z")));
+    backend.wake_with(expired + MINUTE, &|_| false).await;
+
+    assert_eq!(
+        backend.kinds("second").await,
+        [
+            (PullRequestEventKindV1::Checks, 12),
+            (PullRequestEventKindV1::Merged, 12)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn checks_follow_pushes_and_reruns_once_across_restarts_and_runs() {
+    let root = TempDir::new().unwrap();
+    let runs = [
+        branch_run("first", "/app/.git", "agent/fix", T0 + 70 * MINUTE),
+        branch_run("second", "/app/.git", "agent/fix", T0 + 95 * MINUTE),
+    ];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    let mut expected = None;
+    for (minute, host, head, change) in [
+        (90, "PENDING", &a, None),
+        (91, "FAILURE", &a, Some("failed")),
+        (92, "FAILURE", &a, None),
+        (93, "ERROR", &a, None),
+        (94, "FUTURE", &a, None),
+        (95, "PENDING", &b, Some("running")),
+        (96, "ERROR", &b, Some("failed")),
+        (97, "EXPECTED", &b, Some("running")),
+        (98, "FAILURE", &b, Some("failed")),
+        (99, "SUCCESS", &b, Some("passed")),
+        (100, "SUCCESS", &a, Some("passed")),
+        (101, "SUCCESS", &a, None),
+    ] {
+        if minute == 93 || minute == 101 {
+            backend.store.store.close().await;
+            backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+        }
+        backend.forge.show("agent/fix", checked(host, head));
+        let now = T0 + minute * MINUTE;
+        backend.wake(now).await;
+        let records = backend
+            .store
+            .store
+            .pull_request_events_of_runs(std::slice::from_ref(&runs[0].run))
+            .await
+            .unwrap();
+        if let Some(state) = change {
+            expected = Some(json!({"state":state,"headCommit":head,"atMs":now}));
+            let event = &records.last().unwrap().event;
+            assert_eq!(event.kind.code(), "pr.checks");
+            assert_eq!(event.subject.run, runs[usize::from(minute >= 95)].run);
+            assert_eq!((event.occurred_at_ms, event.observed_at_ms), (now, now));
+        }
+        let facts =
+            |i: usize| dure_app::listed_pull_request_facts(&records, |s| s.run == runs[i].run);
+        assert!(facts(1).is_empty());
+        let fact = serde_json::to_value(&facts(0)[0]).unwrap();
+        assert_eq!(fact["state"], "opened");
+        assert_eq!(fact.get("checks"), expected.as_ref(), "minute {minute}");
+    }
+}
+
+#[tokio::test]
+async fn running_checks_expire_after_a_day_and_respect_the_host_budget() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let day = 24 * 60 * MINUTE;
+    let now = T0 + 2 * day;
+    let head = "a".repeat(40);
+    backend.forge.show("agent/fix", checked("FAILURE", &head));
+    backend.wake(now - 10 * MINUTE).await;
+    backend.forge.show("agent/fix", checked("PENDING", &head));
+    assert_eq!(backend.wake(now).await, Some(now + MINUTE));
+    backend.observer.budget.answered(
+        Some(&dure_source_control::forge::ForgeRateLimit {
+            limit: 5000,
+            remaining: 499,
+            reset_at: "2026-12-08T00:30:00Z".into(),
+        }),
+        now,
+    );
+    assert_eq!(backend.wake(now + MINUTE).await, Some(now + 11 * MINUTE));
+    assert_eq!(backend.wake(now + day - MINUTE).await, Some(now + day));
+    assert_eq!(backend.wake(now + day).await, Some(now + day + 10 * MINUTE));
+}
+
+#[tokio::test]
+async fn closed_and_merged_answers_keep_the_last_running_check() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let head = "a".repeat(40);
+    let now = T0 + 90 * MINUTE;
+    backend.forge.show("agent/fix", checked("SUCCESS", &head));
+    backend.wake(now).await;
+    backend.forge.show("agent/fix", checked("PENDING", &head));
+    backend.wake(now + MINUTE).await;
+    for (minute, state) in [(2, "CLOSED"), (12, "MERGED")] {
+        let mut pr = checked("FAILURE", &head);
+        pr.state = state.into();
+        pr.closed_at = Some("2026-12-06T01:32:00Z".into());
+        if state == "MERGED" {
+            pr.merged_at = Some("2026-12-06T01:42:00Z".into());
+        }
+        backend.forge.show("agent/fix", pr);
+        backend.wake(now + minute * MINUTE).await;
+        let records = backend
+            .store
+            .store
+            .pull_request_events_of_runs(std::slice::from_ref(&runs[0].run))
+            .await
+            .unwrap();
+        let fact = serde_json::to_value(&listed_pull_request_facts(&records, |_| true)[0]).unwrap();
+        assert_eq!(fact["state"], state.to_lowercase());
+        assert_eq!(fact["checks"]["state"], "running");
+        assert_eq!(fact["checks"]["atMs"], now + MINUTE);
+    }
+    assert_eq!(backend.wake(now + 22 * MINUTE).await, None);
 }
 
 #[tokio::test]
@@ -341,12 +529,179 @@ async fn a_wake_with_every_branch_merged_or_removed_reads_nothing_and_asks_nobod
     );
 }
 
+#[tokio::test]
+async fn closed_branches_idle_for_seven_days_from_the_host_close_even_after_restart() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let mut closed = pull_request(12, None);
+    closed.state = "CLOSED".into();
+    closed.closed_at = Some("2026-12-06T02:00:00Z".into());
+    backend.forge.show("agent/fix", closed);
+    let now = T0 + 180 * MINUTE;
+    assert_eq!(backend.wake(now).await, Some(now + 10 * MINUTE));
+    backend.wake(now + 9 * MINUTE).await;
+    assert_eq!(backend.forge.requests().len(), 1);
+    backend.wake(now + 10 * MINUTE).await;
+    assert_eq!(backend.forge.requests().len(), 1);
+    assert_eq!(backend.kinds("run").await.len(), 2);
+
+    let expires = T0 + 120 * MINUTE + 7 * 24 * 60 * MINUTE;
+    backend.observer = PullRequestObserver::default();
+    backend.wake_with(expires - 10 * MINUTE, &|_| false).await;
+    assert_eq!(backend.forge.requests().len(), 1);
+    assert_eq!(backend.wake(expires).await, None);
+    backend.observer = PullRequestObserver::default();
+    assert_eq!(backend.wake(expires + MINUTE).await, None);
+    assert!(backend.forge.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_late_timeline_close_does_not_repeat_a_snapshot_close_after_restart() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let mut closed = pull_request(12, None);
+    closed.state = "CLOSED".into();
+    closed.closed_at = Some("2026-12-06T02:00:00Z".into());
+    let now = T0 + 120 * MINUTE;
+    backend.forge.show("agent/fix", closed.clone());
+    backend.wake(now).await;
+    assert_eq!(backend.kinds("run").await.len(), 2);
+    backend.store.store.close().await;
+
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    closed.timeline_items = serde_json::from_value(json!({"nodes":[
+        {"__typename":"ClosedEvent","createdAt":"2026-12-06T02:00:01Z"}
+    ]}))
+    .unwrap();
+    backend.forge.show("agent/fix", closed.clone());
+    backend.wake(now + 10 * MINUTE).await;
+    assert_eq!(backend.kinds("run").await.len(), 2);
+
+    closed.closed_at = Some("2026-12-06T02:19:00Z".into());
+    closed.timeline_items = serde_json::from_value(json!({"nodes":[
+        {"__typename":"ClosedEvent","createdAt":"2026-12-06T02:00:01Z"},
+        {"__typename":"ReopenedEvent","createdAt":"2026-12-06T02:15:00Z"},
+        {"__typename":"ClosedEvent","createdAt":"2026-12-06T02:19:01Z"}
+    ]}))
+    .unwrap();
+    backend.forge.show("agent/fix", closed);
+    backend.wake(now + 20 * MINUTE).await;
+    let records = backend
+        .store
+        .store
+        .pull_request_events_of_runs(std::slice::from_ref(&runs[0].run))
+        .await
+        .unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .map(|r| (r.event.kind.code(), r.event.occurred_at_ms))
+            .collect::<Vec<_>>(),
+        [
+            ("pr.opened", T0 + 60 * MINUTE),
+            ("pr.closed", now),
+            ("pr.reopened", now + 15 * MINUTE),
+            ("pr.closed", now + 19 * MINUTE + 1_000),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_older_runs_open_pull_request_keeps_the_branch_watched_until_merge() {
+    let root = TempDir::new().unwrap();
+    let runs = [
+        branch_run("a", "/app/.git", "agent/fix", T0),
+        branch_run("b", "/app/.git", "agent/fix", T0 + 90 * MINUTE),
+    ];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let mut closed = pull_request(13, None);
+    closed.created_at = "2026-12-06T01:40:00Z".into();
+    closed.state = "CLOSED".into();
+    closed.closed_at = Some("2026-12-06T02:00:00Z".into());
+    backend
+        .forge
+        .pull_requests
+        .lock()
+        .unwrap()
+        .insert("agent/fix".into(), vec![pull_request(12, None), closed]);
+    let now = T0 + 120 * MINUTE;
+    assert_eq!(backend.wake(now).await, Some(now + MINUTE));
+    let later = now + 8 * 24 * 60 * MINUTE;
+    backend.observer = PullRequestObserver::default();
+    assert_eq!(backend.wake(later).await, Some(later + 10 * MINUTE));
+    backend
+        .forge
+        .show("agent/fix", pull_request(12, Some("2026-12-14T02:05:00Z")));
+    backend.wake(later + 10 * MINUTE).await;
+    assert!(
+        backend
+            .kinds("b")
+            .await
+            .contains(&(PullRequestEventKindV1::Merged, 12))
+    );
+    assert_eq!(backend.wake(later + 20 * MINUTE).await, None);
+}
+
+#[tokio::test]
+async fn repeated_answers_and_a_restart_record_each_transition_once() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let mut closed = pull_request(12, None);
+    closed.state = "CLOSED".into();
+    closed.closed_at = Some("2026-12-06T02:00:00Z".into());
+    backend.forge.show("agent/fix", closed);
+    let now = T0 + 120 * MINUTE;
+    backend.wake(now).await;
+    backend.wake(now + 10 * MINUTE).await;
+    let reopened = serde_json::from_value(json!({
+        "number":12, "url":"https://github.com/example/app/pull/12", "state":"OPEN",
+        "createdAt":"2026-12-06T01:00:00Z",
+        "timelineItems":{"nodes":[
+            {"__typename":"ClosedEvent","createdAt":"2026-12-06T02:00:00Z"},
+            {"__typename":"ReopenedEvent","createdAt":"2026-12-06T02:15:00Z"}
+        ]}
+    }))
+    .unwrap();
+    backend.forge.show("agent/fix", reopened);
+    assert_eq!(
+        backend.wake(now + 20 * MINUTE).await,
+        Some(now + 21 * MINUTE)
+    );
+    backend.wake(now + 21 * MINUTE).await;
+    let forge = std::mem::take(&mut backend.forge);
+    backend.store.store.close().await;
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    backend.forge = forge;
+    backend.wake(now + 22 * MINUTE).await;
+    let records = backend
+        .store
+        .store
+        .pull_request_events_of_runs(std::slice::from_ref(&runs[0].run))
+        .await
+        .unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .map(|r| (r.event.kind.code(), r.event.occurred_at_ms))
+            .collect::<Vec<_>>(),
+        [
+            ("pr.opened", T0 + 60 * MINUTE),
+            ("pr.closed", now),
+            ("pr.reopened", now + 15 * MINUTE)
+        ]
+    );
+    assert_eq!(records[2].event.observed_at_ms, now + 20 * MINUTE);
+}
+
 /// No pull request comes from a repository's default branch: once the host
 /// names it, a Run on it is never asked about, and a repository whose only
-/// Run is on it starts no more `gh`. A branch whose pull request closed
-/// unmerged is not asked about again either.
+/// Run is on it starts no more `gh`. A closed branch shares the repository's
+/// request only when its idle interval has passed.
 #[tokio::test]
-async fn default_branch_and_closed_runs_send_no_request() {
+async fn default_branches_drop_out_and_closed_branches_skip_active_polls() {
     let root = TempDir::new().unwrap();
     let main = branch_run("main", "/app/.git", "main", T0);
     let feature = branch_run("feature", "/app/.git", "agent/feature", T0 + 1);
@@ -373,7 +728,10 @@ async fn default_branch_and_closed_runs_send_no_request() {
         backend.forge.requests(),
         [
             (PathBuf::from("/app/.git"), vec!["agent/feature".to_owned()]),
-            (PathBuf::from("/app/.git"), vec!["agent/feature".to_owned()]),
+            (
+                PathBuf::from("/app/.git"),
+                vec!["agent/closed".to_owned(), "agent/feature".to_owned()]
+            ),
         ]
     );
 }

@@ -104,6 +104,7 @@ impl From<HelloError> for HandshakeError {
 pub struct AuthenticatedHello<'a> {
     pub device: &'a DeviceToken,
     pub request: HubRequest,
+    pub shows_chat_diffs: bool,
 }
 
 /// Read the greeting, before anything is known about who sent it. What its
@@ -130,6 +131,7 @@ pub fn authenticate(
     Ok(AuthenticatedHello {
         device,
         request: hello.request,
+        shows_chat_diffs: hello.shows_chat_diffs,
     })
 }
 
@@ -167,7 +169,15 @@ pub(crate) fn end_unaccepted(mut tls: TlsConnection, error: &HandshakeError) -> 
 
 /// 받아들였다고 답한다.
 pub fn write_ack<S: Write>(stream: &mut S, device: &DeviceToken) -> std::io::Result<()> {
-    let framed = hello::encode_ack(&device.device_id, &device.label)
+    write_ack_for(stream, device, false)
+}
+
+pub(super) fn write_ack_for(
+    stream: &mut impl Write,
+    device: &DeviceToken,
+    attach_outcome: bool,
+) -> std::io::Result<()> {
+    let framed = hello::encode_ack_for(&device.device_id, &device.label, attach_outcome)
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     stream.write_all(&framed)?;
     stream.flush()

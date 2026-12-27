@@ -73,8 +73,28 @@ export function newestIsReaders(row: TeamRecentConversation): boolean {
 	return recentAgent(row) !== undefined && !row.with.some((party) => party.principal === row.newest.author);
 }
 
-/** A queue withdrawal ends the wait without changing who wrote the preview.
- * Older backends only report authorship. */
-export function readerMessageWaits(row: TeamRecentConversation): boolean {
+/** The reader spoke last and has no answer yet. A queue withdrawal ends that
+ * without changing who wrote the preview. Older backends only report
+ * authorship. */
+export function readerMessageUnanswered(row: TeamRecentConversation): boolean {
 	return newestIsReaders(row) && !row.messagesWithdrawn;
+}
+
+/** The agent hasn't received what the reader wrote last. An older backend
+ * doesn't say when it has: the message then waits until it is answered. */
+export function readerMessageWaits(row: TeamRecentConversation): boolean {
+	return readerMessageUnanswered(row) && !row.messagesReceived;
+}
+
+/** A fast server's message time is capped at each read. Keep the first cap
+ * while it moves, then converge on the actual time once it is a minute past. */
+export function firstMessageTime(
+	previous: readonly TeamRecentConversation[],
+	row: TeamRecentConversation,
+	nowMs = Date.now(),
+): TeamRecentConversation {
+	if (nowMs - row.newest.atMs > 60_000) return row;
+	const before = previous.find((each) => each.conversation === row.conversation)?.newest;
+	if (before?.seq !== row.newest.seq || before.atMs >= row.newest.atMs) return row;
+	return { ...row, newest: { ...row.newest, atMs: before.atMs } };
 }

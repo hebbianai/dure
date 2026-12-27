@@ -363,7 +363,7 @@ fn layout() -> Arc<LayoutState> {
             backend_profile_id: "local".to_string(),
             provider_id: "claude".to_string(),
             name: None,
-            resting_since_ms: None,
+            rest: None,
         }],
         ..Default::default()
     });
@@ -398,7 +398,7 @@ thread_local! {
 /// serves it: `this-laptop` is this desktop's box.
 fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest) -> Vec<u8> {
     let permission = PAIRED.with_borrow(Clone::clone);
-    answer_request(sink, |_| route, &request, &permission)
+    answer_request(sink, |_| route, &request, &permission, false)
         .expect("a chat request")
         .expect("encodes")
 }
@@ -505,7 +505,8 @@ fn other_requests_are_not_chat_requests() {
             None,
             |_| BoxRoute::Local,
             &HubRequest::Catalog,
-            &crate::permission::PhonePermission::always()
+            &crate::permission::PhonePermission::always(),
+            false
         )
         .is_none()
     );
@@ -591,7 +592,7 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
     let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
     let held: BTreeSet<AgentClientMessageIdV1> =
         BTreeSet::from([serde_json::from_value(json!("notice-5")).unwrap()]);
-    let items = project(&chat_binding, *shown_page, &held).items;
+    let items = project(&chat_binding, *shown_page, &held, false).items;
     let message = |sequence: u64, text: &str, notice: AgentChatItemNotice| AgentChatItem::Message {
         sequence,
         role: AgentChatRole::User,
@@ -698,7 +699,7 @@ fn a_queued_remote_message_crosses_with_its_notice() {
     let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
         panic!("a page")
     };
-    let timeline = project(&chat_binding, *page, &BTreeSet::new());
+    let timeline = project(&chat_binding, *page, &BTreeSet::new(), false);
     assert_eq!(timeline.queued.len(), 2);
     assert_eq!(timeline.queued[0].preview, "run the tests");
     assert_eq!(timeline.queued[0].notice, None);
@@ -760,7 +761,7 @@ fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
             let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
                 panic!("a page")
             };
-            project(&chat_binding, *page, &BTreeSet::new())
+            project(&chat_binding, *page, &BTreeSet::new(), false)
         };
         let steered = shown(json!([notice]), json!([]));
         let mut unconfirmed = row(
@@ -823,6 +824,84 @@ fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
     }
 }
 
+/// A person's message that joined a running turn as a steer its provider
+/// refused waits, and then runs, under its second ID. The journal keeps the
+/// steer's row in the turn that never took it.
+#[test]
+fn a_follow_up_refused_as_a_steer_crosses_once() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let at = |sequence: i64, turn: Option<&str>, id: &str, body: Value| {
+        let mut row = row(sequence, body);
+        row["item"]["clientMessageId"] = json!(id);
+        row["item"]["turnId"] = json!(turn);
+        row
+    };
+    let said = |markdown: &str| json!({"type": "message", "role": "user", "markdown": markdown});
+    let shown = |rows: Value, queued: Value| {
+        let mut read = page(false);
+        read["page"]["rows"] = rows;
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = queued;
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new(), false)
+    };
+    let running = Some("running-turn");
+    let began = at(
+        3,
+        running,
+        "first-1",
+        json!({"type": "lifecycle", "state": "turn_started", "detail": null}),
+    );
+    let first = at(4, running, "first-1", said("Run the tests."));
+    let steer = at(5, running, "follow-1", said("And the linter."));
+    let steered = shown(json!([began, first, steer]), json!([]));
+    assert_eq!(steered.items.len(), 2, "both messages while nothing waits");
+
+    let waiting = shown(
+        json!([began, first, steer]),
+        json!([{
+            "clientMessageId": "follow-1-queued", "sequence": 6, "preview": "And the linter."
+        }]),
+    );
+    assert_eq!(waiting.items, steered.items[..1]);
+    assert_eq!(waiting.queued.len(), 1);
+
+    let fallback = at(
+        6,
+        None,
+        "follow-1-queued",
+        json!({"type": "queued_input", "state": "dispatched"}),
+    );
+    let again = at(
+        7,
+        Some("follow-1-queued"),
+        "follow-1-queued",
+        said("And the linter."),
+    );
+    let taken = shown(json!([began, first, steer, fallback, again]), json!([]));
+    assert_eq!(taken.items.len(), 2);
+    assert_eq!(taken.items[0], steered.items[0]);
+    assert!(matches!(
+        &taken.items[1],
+        AgentChatItem::Message { sequence: 7, .. }
+    ));
+    assert!(taken.queued.is_empty());
+
+    // A page that ends before the row that says what became of the copy:
+    // that it was queued is proof enough, for a refused steer stays out
+    // whatever became of its copy.
+    let queued = at(
+        6,
+        None,
+        "follow-1-queued",
+        json!({"type": "queued_input", "state": "queued"}),
+    );
+    let older = shown(json!([began, first, steer, queued]), json!([]));
+    assert_eq!(older.items, steered.items[..1]);
+}
+
 #[test]
 fn the_timeline_crosses_as_messages_and_tool_names() {
     let backend = backend(true, |_, _| unreachable!());
@@ -870,6 +949,7 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
         Some(AgentChatTurn {
             turn_id: "turn-a".to_string(),
             held: false,
+            cannot_stop: false,
         })
     );
     assert_eq!(timeline.live_text.as_deref(), Some("Looking at it"));
@@ -884,6 +964,30 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
     assert_eq!(read["direction"], "tail");
     assert_eq!(read["limit"], 50);
     assert_eq!(read["interactionSessionId"], "interaction-1");
+}
+
+/// The phone hears that a turn can't be stopped only from a backend that says
+/// its provider has no Stop (#4082).
+#[test]
+fn a_turn_whose_provider_has_no_stop_crosses_as_such() {
+    let cannot_stop = |said: Value| {
+        let backend = Scripted::new(move |operation, _| match operation {
+            "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+            "agent_conversation.read" => {
+                let mut answer = json!({"schemaVersion": 1, "read": page(true)});
+                if !said.is_null() {
+                    answer["stops"] = said.clone();
+                }
+                Ok(answer)
+            }
+            other => unreachable!("{other}"),
+        });
+        let timeline = shown(read(&chats(&backend), "agent-1", None, None));
+        timeline.turn.expect("a turn").cannot_stop
+    };
+    assert!(cannot_stop(json!(false)));
+    assert!(!cannot_stop(json!(true)));
+    assert!(!cannot_stop(Value::Null));
 }
 
 /// The privacy ruling of #359: tool inputs and outputs and reasoning stay on
@@ -956,7 +1060,7 @@ fn backend_with_rows(rows: Vec<Value>, latest_failure: Option<&'static str>) -> 
     backend_with_page(rows, json!([]), None, latest_failure)
 }
 
-/// The same, with `live_text` a failure left behind, and `waiting` one more
+/// The same, with `live_text` a failure left behind, and `waiting` the one
 /// input in the conversation's queue.
 fn backend_with_page(
     rows: Vec<Value>,
@@ -970,14 +1074,14 @@ fn backend_with_page(
             let mut read = page(false);
             read["page"]["rows"] = Value::Array(rows.clone());
             read["page"]["liveText"] = live_text.clone();
-            if let Some(waiting) = waiting {
-                read["page"]["queuedInputs"]["inputs"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({
+            read["page"]["queuedInputs"]["inputs"] = waiting.map_or_else(
+                || json!([]),
+                |waiting| {
+                    json!([{
                         "clientMessageId": waiting, "sequence": 4, "preview": "Fix the build",
-                    }));
-            }
+                    }])
+                },
+            );
             read["page"]["latestFailure"] = latest_failure.map_or(Value::Null, |item_id| {
                 json!({
                     "itemId": item_id, "createdAtMs": 1, "reason": "provider_error",
@@ -992,19 +1096,23 @@ fn backend_with_page(
 
 #[test]
 fn codex_cloud_client_loss_crosses_as_an_error_even_at_a_page_boundary() {
-    for (resumable, next) in [
-        (true, "Check the thread in Codex before asking again."),
-        (false, "Start a new agent to go on."),
+    let cause = "Dure restarted while the turn was running.";
+    for (lost, next) in [
+        (
+            dure_app::CodexCloudContactLostV1::new(cause, true),
+            " Check the thread in Codex before asking again.",
+        ),
+        (
+            dure_app::CodexCloudContactLostV1::new(cause, false),
+            " Dure can't continue this thread. Start a new agent to go on.",
+        ),
+        (dure_app::CodexCloudContactLostV1::followed(cause), ""),
     ] {
-        client_loss_crosses(resumable, next);
+        client_loss_crosses(&lost, next);
     }
 }
 
-fn client_loss_crosses(resumable: bool, next: &str) {
-    let lost = dure_app::CodexCloudContactLostV1::new(
-        "Dure restarted while the turn was running.",
-        resumable,
-    );
+fn client_loss_crosses(lost: &dure_app::CodexCloudContactLostV1, next: &str) {
     let mut read = page(false);
     read["page"]["binding"]["providerId"] = json!("codex");
     read["page"]["rows"] = json!([
@@ -1016,17 +1124,17 @@ fn client_loss_crosses(resumable: bool, next: &str) {
             10,
             "message-a",
             json!({"type":"lifecycle","state":"session_exited",
-            "detail":serde_json::to_string(&lost).unwrap()})
+            "detail":serde_json::to_string(lost).unwrap()})
         ),
     ]);
     let page: AgentTimelinePageV1 = serde_json::from_value(read["page"].take()).unwrap();
-    let timeline = project(&page.binding.clone(), page, &BTreeSet::new());
+    let timeline = project(&page.binding.clone(), page, &BTreeSet::new(), false);
     assert!(timeline.latest_failure.is_none());
     assert!(
         matches!(timeline.items.as_slice(), [
         AgentChatItem::Status { state: AgentChatStatus::SessionExited, .. },
         AgentChatItem::Error { sequence: 10, message: shown, .. }
-    ] if *shown == format!("{} {}", dure_app::CODEX_CLOUD_CONTACT_LOST, lost.next_step()) && shown.ends_with(next)),
+    ] if *shown == format!("{}{next}", dure_app::CODEX_CLOUD_CONTACT_LOST)),
         "{:?}",
         timeline.items
     );
@@ -1150,24 +1258,23 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         );
     }
 
-    // Whatever failed, the failure is named without its message while a copy
-    // of that message waits in the queue: sent again, the agent would be given
-    // it twice. (A turn its runtime's replacement cut is not named at all
-    // then: `a_message_queued_again_crosses_once`.)
-    let waiting = backend_with_page(
-        rows.clone(),
-        json!([]),
-        Some("message-a-queued"),
-        Some("item-7"),
-    );
-    let timeline = shown(read(&chats(&waiting), "agent-1", None, None));
-    assert_eq!(
-        timeline.latest_failure,
-        Some(AgentChatLatestFailure {
-            sequence: 7,
-            user_input: None,
-        })
-    );
+    // Whatever failed, the failure is named without its message while
+    // anything waits in the queue, as the desktop holds its Retry then: a
+    // copy of that message, which the agent would be given twice, or
+    // anything else, such as a message the person wrote later, which would
+    // run before it. (A turn its runtime's replacement cut is not named at
+    // all while its copy waits: `a_message_queued_again_crosses_once`.)
+    for waits in ["message-a-queued", "message-d"] {
+        let waiting = backend_with_page(rows.clone(), json!([]), Some(waits), Some("item-7"));
+        let timeline = shown(read(&chats(&waiting), "agent-1", None, None));
+        assert_eq!(
+            timeline.latest_failure,
+            Some(AgentChatLatestFailure {
+                sequence: 7,
+                user_input: None,
+            })
+        );
+    }
 
     // A latest failure whose row is not on the page is not named.
     let timeline = shown(read(
@@ -1177,6 +1284,117 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
         None,
     ));
     assert_eq!(timeline.latest_failure, None);
+}
+
+/// A follow-up that its provider refused as a steer never was in the failed
+/// turn it had joined: it waits, or waited, under its second ID. Once it no
+/// longer waits, the turn holds only its message and the phone may send that
+/// again, as the desktop offers to retry it (#3633).
+#[test]
+fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let copy = |sequence, state: &str| {
+        let mut copy = row(sequence, json!({"type": "queued_input", "state": state}));
+        copy["item"]["clientMessageId"] = json!("message-b-queued");
+        copy
+    };
+    let turn = |more: Vec<Value>| {
+        // A provider that names no turn on its failure wrote this one.
+        let mut failed = row(
+            9,
+            json!({"type": "lifecycle", "state": "turn_failed", "detail": "provider_error"}),
+        );
+        failed["item"]["clientMessageId"] = json!("message-a");
+        [
+            vec![
+                of_prompt(
+                    3,
+                    "message-a",
+                    json!({"type": "lifecycle", "state": "turn_started", "detail": null}),
+                ),
+                of_prompt(4, "message-a", said("user", "Fix the build")),
+                of_prompt(5, "message-b", said("user", "Also run lint")),
+            ],
+            more,
+            vec![failed],
+        ]
+        .concat()
+    };
+    // `named` is the message the store names for the failure.
+    let latest = |rows: Vec<Value>, waiting: Value, named: Option<&str>| {
+        let mut read = page(false);
+        read["page"]["rows"] = Value::Array(rows);
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = waiting;
+        read["page"]["latestFailure"] = json!({
+            "itemId": "item-9", "createdAtMs": 9, "reason": "provider_error", "userInput": named,
+        });
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new(), false).latest_failure
+    };
+    let failure = |user_input: Option<&str>| {
+        Some(AgentChatLatestFailure {
+            sequence: 9,
+            user_input: user_input.map(str::to_string),
+        })
+    };
+    let waits = |message: &str, preview: &str| json!([{"clientMessageId": message, "sequence": 6, "preview": preview}]);
+    let left = || vec![copy(6, "queued"), copy(7, "canceled")];
+
+    // The follow-up left the queue unsent: the turn holds only its message.
+    assert_eq!(
+        latest(turn(left()), json!([]), Some("Fix the build")),
+        failure(Some("Fix the build"))
+    );
+    // While it waits, no message crosses, as the desktop holds its Retry:
+    // with the copy's own row on the page or by the queue alone.
+    for rows in [turn(vec![copy(6, "queued")]), turn(vec![])] {
+        let waiting = waits("message-b-queued", "Also run lint");
+        assert_eq!(latest(rows, waiting, Some("Fix the build")), failure(None));
+    }
+    // Nor while a message the person wrote later waits: it would run before
+    // the one sent again.
+    assert_eq!(
+        latest(
+            turn(left()),
+            waits("message-c", "Then the docs"),
+            Some("Fix the build")
+        ),
+        failure(None)
+    );
+    // The phone is given the message that opened the turn, whichever of the
+    // turn's messages the store names: here the follow-up, where the
+    // failure's row carries the turn's ID.
+    let mut carries = turn(left());
+    carries.last_mut().unwrap()["item"]["turnId"] = json!("turn-a");
+    assert_eq!(
+        latest(carries, json!([]), Some("Also run lint")),
+        failure(Some("Fix the build"))
+    );
+    // A turn the store names no message for gets none.
+    assert_eq!(latest(turn(left()), json!([]), None), failure(None));
+    // What the agent had begun is not repeated.
+    let begun = [
+        left(),
+        vec![of_prompt(
+            8,
+            "message-a",
+            said("assistant", "I'll look at the build first."),
+        )],
+    ]
+    .concat();
+    assert_eq!(
+        latest(turn(begun), json!([]), Some("Fix the build")),
+        failure(None)
+    );
+    // A follow-up the turn took is the turn's: sent again alone, the message
+    // would leave it out.
+    assert_eq!(
+        latest(turn(vec![]), json!([]), Some("Fix the build")),
+        failure(None)
+    );
 }
 
 /// A message its provider never read waits again under its second ID
@@ -1234,7 +1452,7 @@ fn a_message_queued_again_crosses_once() {
         let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
             panic!("a page")
         };
-        project(&chat_binding, *page, &BTreeSet::new())
+        project(&chat_binding, *page, &BTreeSet::new(), false)
     };
     let ended = AgentChatItem::Status {
         sequence: 4,
@@ -1355,7 +1573,7 @@ fn messages_of_one_cut_turn_queued_again_cross_once() {
         let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
             panic!("a page")
         };
-        project(&chat_binding, *page, &BTreeSet::new()).items
+        project(&chat_binding, *page, &BTreeSet::new(), false).items
     };
     let ended = AgentChatItem::Status {
         sequence: 5,
@@ -1467,7 +1685,7 @@ fn a_message_given_again_in_the_notice_of_its_cut_crosses_alone() {
         let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
             panic!("a page")
         };
-        project(&chat_binding, *page, &BTreeSet::new())
+        project(&chat_binding, *page, &BTreeSet::new(), false)
     };
     let crossed = |rows: Vec<Value>| projected(rows, Value::Null).items;
     let message = |text: &str| AgentChatItem::Message {
@@ -2758,6 +2976,111 @@ fn answered(body: &Value) -> Result<Value, BackendFailure> {
     }}))
 }
 
+/// Read the negotiated card and answer it through the same entry point as dispatch.
+fn file_approval(diff: &'static str, visible: bool, proof: bool) {
+    let backend = Scripted::new(move |operation, body| {
+        let mut binding = binding();
+        binding["providerId"] = json!("codex");
+        match operation {
+            "agent_conversation.inspect" => Ok(json!({"schemaVersion":1, "binding":binding})),
+            "agent_conversation.read" => {
+                let mut read = page(true);
+                read["page"]["binding"] = binding;
+                read["page"]["pendingRequests"][0]["request"]["payload"] = json!({
+                    "presentation":{"whole":true,"files":[{"path":"a","change":"update"}]},
+                    "input":{"changes":[{"path":"a","kind":{"type":"update"},"diff":diff}]},
+                    "providerRequest":{"method":"item/fileChange/requestApproval"}
+                });
+                Ok(json!({"schemaVersion":1, "read":read}))
+            }
+            "agent_conversation.answer_pending" => answered(body),
+            other => panic!("unexpected {other}"),
+        }
+    });
+    let chats = chats(&backend);
+    let serve = |request| {
+        answer_request(
+            Some(&chats),
+            |_| BoxRoute::Local,
+            &request,
+            &crate::permission::PhonePermission::always(),
+            true,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let timeline = serve(HubRequest::AgentChatTimelineV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        before: None,
+        limit: None,
+    });
+    let card = &shown(read_timeline(&mut timeline.as_slice()).unwrap()).pending[0];
+    let AgentChatPendingKind::Permission {
+        files,
+        whole_with_files,
+        whole,
+        summary,
+        ..
+    } = &card.kind
+    else {
+        panic!("expected a file approval")
+    };
+    assert_eq!(files[0].diff.as_deref(), visible.then_some(diff));
+    assert!(!whole);
+    assert_eq!(*whole_with_files, visible);
+    assert_eq!(
+        summary
+            .as_deref()
+            .is_some_and(|s| s.contains("\"changes\"")),
+        !visible
+    );
+    let frame = serve(HubRequest::AgentChatAnswerV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        action_id: "answer-1".into(),
+        request_id: card.request_id.clone(),
+        answer: AgentChatAnswer::Permission {
+            allow: true,
+            shown: Some(AllowShown {
+                scope: "once".into(),
+                files: true,
+                diffs: proof,
+                partial: false,
+                rule: None,
+            }),
+        },
+    });
+    let result = read_action(&mut frame.as_slice()).unwrap();
+    let writes = backend.bodies_of("agent_conversation.answer_pending");
+    if visible && proof {
+        assert_eq!(result.state, AgentChatActionState::Done);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0]["answer"], json!({"decision":"allow"}));
+    } else {
+        assert_eq!(
+            result.reason,
+            Some(AgentChatRefusalReason::AnswerOnComputer)
+        );
+        assert!(writes.is_empty());
+    }
+}
+
+#[test]
+fn chat_diffs_can_be_allowed_after_a_blank_context_line() {
+    file_approval("@@ -1,2 +1,2 @@\n \n-old\n+new\n", true, true);
+}
+
+#[test]
+fn chat_diffs_refuse_a_paths_only_proof_for_a_tabbed_change() {
+    file_approval("@@ -1 +1 @@\n-old\n+\tnew\n", true, false);
+}
+
+#[test]
+fn chat_diffs_refuse_allow_even_with_a_proof_when_the_diff_was_withheld() {
+    file_approval("@@ -1 +1 @@\n-old\n+new \n", false, true);
+}
+
 #[test]
 fn a_permission_is_answered_the_way_the_desktop_card_answers_it() {
     let backend = backend(true, |operation, body| match operation {
@@ -2803,6 +3126,7 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
             partial: false,
             rule: None,
             files: false,
+            diffs: false,
         }),
     ] {
         let refused = allow(shown);
@@ -2831,6 +3155,7 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
         partial: false,
         rule: None,
         files: false,
+        diffs: false,
     }));
     assert_eq!(allowed.state, AgentChatActionState::Done, "{allowed:?}");
     assert_eq!(
@@ -3175,6 +3500,7 @@ fn a_removed_phone_writes_nothing_to_a_chat() {
             partial: false,
             rule: None,
             files: false,
+            diffs: false,
         });
         answer(
             &chats,

@@ -429,3 +429,64 @@ async fn input_inspection_reads_original_receipts_without_execution_or_mutation(
     ));
     reopened.close().await;
 }
+
+#[tokio::test]
+async fn a_legacy_queue_claim_cannot_hide_or_resubmit_an_unanswered_cloud_attempt() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("rollback.sqlite")).await;
+    let input = queued_input(1);
+    let session = &input.interaction_session_id;
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    let attempt = store
+        .prepare_queued_agent_turn_with_admission(session, &input.runtime, 120, true, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(attempt.newly_prepared);
+    assert_eq!(attempt.intent.client_message_id, input.client_message_id);
+    // Replay the pre-admission backend's two operations inside its original
+    // transaction. It records dispatch first, then prepares the queued intent.
+    let mut tx = store.pool.begin().await.unwrap();
+    crate::agent_queue::record_state_on(
+        &mut tx,
+        &interaction_binding(),
+        &input,
+        AgentQueuedTurnStateV1::Dispatched,
+        130,
+    )
+    .await
+    .unwrap();
+    let result = crate::agent_timeline::record_turn_intent_on(
+        &mut tx,
+        &AgentStartTurnIntentV1 {
+            requested_at_ms: 130,
+            ..input.clone()
+        },
+    )
+    .await;
+    match result {
+        Ok(receipt) => {
+            assert!(!receipt.newly_prepared, "a rollback must not send again");
+            tx.commit().await.unwrap();
+        }
+        Err(DomainStoreErrorV1::IdempotencyConflict { .. }) => tx.rollback().await.unwrap(),
+        Err(error) => panic!("unexpected claim failure: {error}"),
+    }
+    let page = tail(&store).await;
+    assert_eq!(
+        page.queued_inputs.inputs.len(),
+        1,
+        "a rollback must keep the input visible"
+    );
+    assert_eq!(
+        page.queued_inputs.inputs[0].client_message_id,
+        input.client_message_id
+    );
+    assert!(
+        store
+            .prepare_queued_agent_turn(session, &input.runtime, 140)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

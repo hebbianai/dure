@@ -10,6 +10,7 @@ struct Fixture {
     request: ManagedCreateRequest,
     creator: ManagedSessionCreator,
     stopper: ManagedSessionStopper,
+    _programs: HeldPrograms,
 }
 
 impl Fixture {
@@ -20,7 +21,6 @@ impl Fixture {
     }
 
     fn at(label: &str, root: &Path, discovery: &Path) -> Self {
-        fs::write(root.join("hold-open"), b"1").unwrap();
         let request = ManagedCreateRequest::new(
             format!("{label}-create"),
             format!("{label}-session"),
@@ -48,6 +48,7 @@ impl Fixture {
             creator: ManagedSessionCreator::new(runtime).with_discovery_root(discovery),
             stopper: ManagedSessionStopper::new(runtime, runtime.parent().unwrap())
                 .with_discovery_root(discovery),
+            _programs: HeldPrograms::new(root),
         }
     }
 

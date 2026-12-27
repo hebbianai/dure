@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { newUncertain } from "../qa/newAgentFixture";
 import {
 	currentLead,
 	finished,
@@ -119,6 +120,29 @@ describe("New attempt recovery", () => {
 		);
 		expect(finished(blocked)).toBe(false);
 		expect(await recoverNew(attempt, ports)).toEqual(result(blocked));
+		expect(ports.start).not.toHaveBeenCalled();
+	});
+	it("is finished once a conversation holds the message and its delivery has an outcome", () => {
+		const long = Date.now() - 10 * 60_000;
+		expect(finished(completed)).toBe(true);
+		expect(finished({ ...completed, conversation: null })).toBe(false);
+		expect(finished(newUncertain("agent_spawn_prompt_unanswered"))).toBe(true);
+		expect(finished(newUncertain("agent_spawn_prompt_unanswered", { conversation: null }))).toBe(false);
+		expect(finished(newUncertain(null))).toBe(false);
+		expect(finished(newUncertain(null, { updatedAtMs: long }))).toBe(true);
+		expect(finished(newUncertain(null, { updatedAtMs: long, conversation: null }))).toBe(false);
+	});
+	it("asks again about a kept start that was still being given its message", async () => {
+		const attempt = {
+			...freezeNew({ hubId: "computer", note: "note", place: { kind: "no_project" } }, "same"),
+			result: newUncertain(null, { updatedAtMs: Date.now() - 60 * 60_000 }),
+		};
+		const unsent: NewResult = {
+			...completed,
+			receipt: { ...completed.receipt!, state: "retry_required" },
+		};
+		const ports = { status: vi.fn(async () => result(unsent)), start: vi.fn() };
+		expect(await recoverNew(attempt, ports)).toEqual(result(unsent));
 		expect(ports.start).not.toHaveBeenCalled();
 	});
 	it("keeps a status transport failure unknown without issuing a new start", async () => {

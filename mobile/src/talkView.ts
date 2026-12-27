@@ -1,13 +1,13 @@
-import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
+import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt, visibleReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
  *
  * It stands on the chats' own frame (`chatFrame.ts`) and reads when it is
  * first shown and each time its computer tells of a change (`told`, from the
- * one watch `personalInbox.ts` holds); it polls nothing. What was read last is
- * shown at once, and stays, with when that was, while the computer can't be
- * reached.
+ * one watch `personalInbox.ts` holds). Pending delivery and receipts follow
+ * the shared delivery timer. While the computer can't be reached, the last
+ * messages stay on screen with the time they were read.
  *
  * An answer is taken or refused at once. Nothing is queued on the phone: one
  * the computer did not take goes back into the field, and what is in the field
@@ -20,9 +20,12 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
  */
 
 import "./talkView.css";
+import { programReport } from "@/lib/agents/programStatus";
+import { followWorkingMinutes, type LiveTurn, setWorkingTime, stateWords, workingWords } from "./workingTurn";
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
+import { questionApart } from "@/lib/team/messageContent";
 import { isSentSecret, type TeamMessage } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
@@ -40,11 +43,12 @@ import { newActionId } from "./actionId";
 import { keepReadingCards } from "./requestCardsScroll";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, type PersonalTalk, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
+import { talkOpenButton } from "./talkAsk";
+import { type CaptionLine, createTalkDelivery } from "./talkDelivery";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { createTalkQuestions, type QuestionDraft, type Unanswered } from "./talkQuestion";
 import { createSecretCards, type SecretPort } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
-import { drawParts, partsAround, type TextPart } from "./textParts";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
@@ -86,6 +90,8 @@ export interface TalkViewOptions {
 	/** What the agent asks the person now, drawn above the box (#3113), or
 	 * nothing. Asked again on `asked`. */
 	readonly asks?: () => HTMLElement | undefined;
+	/** Resolve the agent's terminal from the current listing, including at tap time. */
+	readonly terminal?: () => (() => void) | undefined;
 }
 
 export interface TalkController {
@@ -95,11 +101,13 @@ export interface TalkController {
 	setVisible(visible: boolean): void;
 	/** Its computer told of a change, or can be reached again, or no longer. */
 	told(): void;
+	/** The terminal or the agent's request may have changed. */
+	listed(): void;
 	/** What its agent asks, or whether its computer takes answers, may have
 	 * changed (`asks`, `unanswered`). */
 	asked(): void;
 	/** Whether its agent works now, as home's row for it says. */
-	agentWorks(works: boolean): void;
+	agentWorks(works: boolean | LiveTurn): void;
 	/** Settles once the answers on their way went, or didn't. None: none is. */
 	sent(): Promise<void> | undefined;
 	dispose(): void;
@@ -115,14 +123,6 @@ const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	[undefined, UNREACHABLE],
 	...[...UNSURE].map((reason) => [reason, UNCONFIRMED] as const),
 	["invalid_body.too_long", "talk.refused.tooLong"],
-]);
-
-/** The computer's current delivery hold, without exposing an unknown token. */
-const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
-	["agent.step", "talk.delivery.step"],
-	["agent.approval", "talk.delivery.approval"],
-	["agent.question", "talk.delivery.question"],
-	["delivery.unconfirmed", "talk.delivery.unconfirmed"],
 ]);
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
@@ -161,9 +161,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	const agent = talkAgent(row);
 	const agentName = agent?.name ?? t("talk.agent");
 	const others = new Set(row.with.map((party) => party.principal));
+	/** Replies in a thread, by their ids. A phone's post can't name a thread. */
+	const threaded = new Set<string>();
 	const readPage = (answer: unknown): TeamMessagePage | undefined => {
 		const read = readHostAnswer(answer, (message) => (others.has(message.author) ? "agent" : "local"));
 		if (!("answer" in read) || read.answer !== "messages") return undefined;
+		for (const { id, threadRoot } of read.messages) if (threadRoot !== undefined) threaded.add(id);
 		// A conversation with one agent has no threads: a reply is one more message.
 		return { ...read, messages: read.messages.map(({ threadRoot: _, ...message }) => message) };
 	};
@@ -174,7 +177,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** The last read did not go through. */
 	let stale = false;
 	/** Its agent works now. */
-	let works = false;
+	let works: boolean | LiveTurn = false;
+	let drawnTurn: LiveTurn | undefined;
+	let stopMinutes: (() => void) | undefined;
 	/** The read under way, and the one asked for meanwhile. */
 	let reading: Promise<void> | undefined;
 	let next: Promise<void> | undefined;
@@ -259,6 +264,24 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			return outcome;
 		},
 	});
+	const delivery = createTalkDelivery({
+		parties: row.with,
+		agentName,
+		stands: (clientId) => stands(clientId),
+		conversation: row.conversation,
+		files: options.files === false ? undefined : files,
+		uploads,
+		mayWrite: ({ id, author }) => !closed && !others.has(author) && !threaded.has(id),
+		told,
+		went: (clientId, said) => {
+			posted = [...posted, named(clientId, said)];
+			if (!disposed) paint();
+		},
+		refresh: () => void refresh(),
+		refusedKey: (reason) => REFUSED_TEXT.get(reason) ?? "talk.refused.other",
+		words: refusedWords,
+		changed: () => frame.followEnd(),
+	});
 	const images = createChatImages({
 		ask: files.ask,
 		cache: options.pictures,
@@ -279,6 +302,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** The computer has this answer, whether or not it got to say so. */
 	const arrived = (one: Answer | undefined) =>
 		one !== undefined && pages?.messages.some((message) => message.clientId === one.clientId) === true;
+
+	/** The person's message stands in the conversation under this name, whichever
+	 * device sent it, or the computer took it and the next read shows it. */
+	const stands = (clientId: string) =>
+		posted.some(({ answer }) => answer.clientId === clientId) ||
+		pages?.messages.some((message) => message.clientId === clientId && !others.has(message.author)) === true;
 
 	/** Keeps the field as the person would find it again. */
 	function keepField(): void {
@@ -304,36 +333,33 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		paintComposer();
 	}
 
-	/** What stands under a message: the time, after the last of several said
-	 * together. */
+	/** What stands under a message, including the time after a run of messages. */
 	function caption(
 		message: TeamMessage,
 		last: boolean,
 		next?: TeamMessage,
-	): readonly (readonly TextPart[])[] {
-		const lines = (message.notDelivered ?? []).map(({ agent: principal, reason }) =>
-			partsAround(
-				DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
-				"agent",
-				row.with.find((party) => party.principal === principal)?.name ?? agentName,
-			),
-		);
+	): { lines: readonly CaptionLine[]; waiting: boolean } {
+		const lines = delivery.lines(message);
+		const status = visibleReceipt(message);
 		const continues =
 			next?.author === message.author &&
 			next.deletedAtMs === undefined &&
-			(next.receipt ?? "sent") === (message.receipt ?? "sent");
+			visibleReceipt(next) === status;
 		const receipt =
+			status !== undefined &&
 			!others.has(message.author) &&
 			message.deletedAtMs === undefined &&
 			!continues;
 		const stamp = [];
-		if (receipt) stamp.push(t(`talk.receipt.${message.receipt ?? "sent"}`));
+		if (receipt) stamp.push(t(`talk.receipt.${status}`));
 		if (last || receipt)
 			stamp.push(
 				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
 			);
-		if (stamp.length > 0) lines.push([{ text: stamp.join(" · ") }]);
-		return lines;
+		if (stamp.length > 0) lines.push({ parts: [{ text: stamp.join(" · ") }] });
+		const waiting = !!agent && !closed && !others.has(message.author) && message.deletedAtMs === undefined &&
+			!!message.notDelivered?.some((hold) => hold.agent === agent.principal && hold.reason === DELIVERY_WAITING);
+		return { lines, waiting };
 	}
 
 	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
@@ -359,32 +385,35 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const sent = role === "user" && isSentSecret(message);
 				const secret = offered && (asked || sent) ? secrets : undefined;
 				return {
-					key: JSON.stringify([message, meta, settled, !!secret]),
+					key: JSON.stringify([message, meta.lines, settled, !!secret]),
 					draw: () => {
 						const gone = message.deletedAtMs !== undefined;
 						const pictures = files.pictures(message);
 						const body = sent && message.editedAtMs === undefined
 							? (secret ? "" : t("talk.secret.value"))
 							: message.body;
+						// Text, files, question, choices.
+						const apart = !gone && role === "agent" && message.ask?.response && message.attachments?.length
+							? questionApart(body)
+							: { words: body, question: "" };
 						const drawn = messageRow(
 							role,
-							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : body,
+							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : apart.words,
 							false,
 							options.copyText,
 							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
 							files.others(message),
+							undefined,
+							apart.question,
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
 						const question = gone || secretGiven(settled) === false ? undefined : secret?.card(message.seq, open, sent) ??
 							(role === "agent" ? questions.card(message, settled) : undefined);
 						if (question) drawn.append(question);
-						if (meta.length === 0) return drawn;
+						if (meta.lines.length === 0) return drawn;
 						const caption = element("div", "chat__meta-text");
-						for (const parts of meta) {
-							const line = element("span");
-							line.append(...drawParts(parts));
-							caption.append(line);
-						}
+						caption.append(...meta.lines.map((line) => delivery.draw(line, message)));
+						if (meta.waiting) caption.dataset.terminalWait = "";
 						return withMeta(drawn, caption);
 					},
 				};
@@ -394,7 +423,26 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		}
 	}
 
-	function paint(): void {
+	/** Rows stand in timeline order. Change just the action under the newest
+	 * wait, keeping the rows, their selection and the scroll anchor intact. */
+	function paintTerminal(): void {
+		const waits = frame.list.querySelectorAll<HTMLElement>("[data-terminal-wait]");
+		const newest = waits[waits.length - 1];
+		const target = newest && !stale && options.terminal?.() ? newest : undefined;
+		const previous = frame.list.querySelector(".talk__terminal");
+		if (previous?.previousElementSibling === target) return;
+		previous?.remove();
+		if (!target) return;
+		const button = talkOpenButton(() => {
+			if (!visible || disposed || !frame.list.contains(button)) return;
+			const open = options.terminal?.();
+			open?.();
+		});
+		button.classList.add("talk__terminal");
+		target.after(button);
+	}
+
+	function paintRows(): void {
 		const messages = pages?.messages ?? [];
 		older.hidden = pages?.older !== true;
 		older.disabled = loadingOlder;
@@ -407,8 +455,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		});
 		frame.keepPlace(() => {
 			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? []));
+			paintTerminal();
 			images.prune();
 		});
+	}
+
+	function paint(): void {
+		paintRows();
 		const mine = ({ text, items }: Said) => {
 			const pictures = items.flatMap((item) => ("picture" in item ? [item.picture] : []));
 			const others = items.flatMap((item) => ("file" in item ? [{ name: item.name, label: item.name }] : []));
@@ -421,29 +474,65 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				? [queuedLook(mine(sending), loader(12), progress, ...(uploading ? [stop] : []))]
 				: []),
 		);
+		delivery.repaint();
 		paintStatus();
 		paintComposer();
 		frame.followEnd();
 	}
 
+	function showReport(report: string | undefined) {
+		const previous = status.querySelector(".talk__report");
+		const message = programReport(report);
+		if (!message) return previous?.remove();
+		const text = ` · ${t("agents.row.programQuote", { message })}`;
+		if (!previous) status.append(element("span", "talk__report", text));
+		else if (previous.textContent !== text) previous.textContent = text;
+	}
+
 	function paintStatus(): void {
-		const parts: Node[] = [];
-		if (!pages) {
-			if (!stale) parts.push(loader(12));
-			const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
-			parts.push(element("span", undefined, said));
-		} else if (works && !stale) {
-			// Under the last message, as an agent's own chat says it; what a
-			// computer that can't be reached said last is not said of now.
-			parts.push(loader(12), element("span", undefined, t("chat.status.working")));
+		const turn = pages && !stale && typeof works === "object" ? works : undefined;
+		if (turn) {
+			// The status is a live region. Leave its loader and unchanged words
+			// mounted when a different row or just the program's report changed.
+			const words = status.querySelector<HTMLElement>(".working-turn");
+			if (!drawnTurn || !words) {
+				status.replaceChildren(...(turn.progressUnconfirmed ? [] : [loader(12)]), workingWords(turn));
+			} else {
+				if (drawnTurn.progressUnconfirmed !== turn.progressUnconfirmed) {
+					if (turn.progressUnconfirmed) status.querySelector(".dure-loader")?.remove();
+					else status.prepend(loader(12));
+					if (words.firstChild) words.firstChild.nodeValue = stateWords("working", turn);
+				}
+				if (drawnTurn.workingSinceMs !== turn.workingSinceMs || drawnTurn.turnClock !== turn.turnClock)
+					setWorkingTime(words, turn);
+			}
+			if (!drawnTurn || drawnTurn.programReport !== turn.programReport) showReport(turn.programReport);
+		} else {
+			const parts: Node[] = [];
+			if (!pages) {
+				if (!stale) parts.push(loader(12));
+				const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
+				parts.push(element("span", undefined, said));
+			} else if (works === true && !stale) {
+				parts.push(loader(12), element("span", undefined, t("chat.status.working")));
+			}
+			status.replaceChildren(...parts);
 		}
-		status.replaceChildren(...parts);
-		status.hidden = parts.length === 0;
+		drawnTurn = turn;
+		stopMinutes?.();
+		stopMinutes = visible && !disposed && turn?.turnClock ? followWorkingMinutes(status) : undefined;
+		status.hidden = status.childElementCount === 0;
 		const old = stale && readAtMs !== undefined ? staleText(computer, readAtMs, now()) : undefined;
 		if (closed) {
 			const said = [t("talk.gone", { agent: agentName }), ...(old ? [old] : [])];
 			closed.replaceChildren(...said.map((line) => element("p", undefined, line)));
 		} else frame.showHint(old);
+	}
+
+	/** Why an answer didn't go, in words. */
+	function refusedWords(key: string): string {
+		// The line over the field says already that the computer can't be reached.
+		return t(key === UNREACHABLE && stale && pages ? "talk.refused.unsent" : key, { computer });
 	}
 
 	function paintComposer(): void {
@@ -455,11 +544,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			note.textContent = composerProblemText(problem.added);
 			return;
 		}
-		// The line under this one says already that the computer can't be reached.
-		const said = problem === UNREACHABLE && stale && pages ? "talk.refused.unsent" : problem;
 		// Sent again as it is now, it would go without them.
-		const line = lost.length > 0 ? FILES_LOST : said;
-		note.textContent = line ? t(line, { computer }) : "";
+		const line = lost.length > 0 ? FILES_LOST : problem;
+		note.textContent = line ? refusedWords(line) : "";
 	}
 
 	/** One read at a time; those asked meanwhile are one more after it. */
@@ -739,6 +826,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		setVisible(shown) {
 			if (visible === shown) return;
 			visible = shown;
+			paintStatus();
 			if (visible) void refresh();
 			else {
 				secrets?.leave();
@@ -748,6 +836,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		told() {
 			if (visible) void refresh();
+		},
+		listed() {
+			if (!visible) return;
+			paintAsks();
+			frame.keepPlace(paintTerminal);
+			frame.followEnd();
 		},
 		asked() {
 			paintAsks();
@@ -760,17 +854,27 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		agentWorks(now) {
 			if (works === now) return;
+			if (typeof works === "object" && typeof now === "object" &&
+				works.workingSinceMs === now.workingSinceMs && works.progressUnconfirmed === now.progressUnconfirmed &&
+				works.programReport === now.programReport) {
+				if (works.turnClock !== now.turnClock) {
+					works = now;
+					if (drawnTurn) paintStatus();
+				}
+				return;
+			}
 			works = now;
 			paintStatus();
 			frame.followEnd();
 		},
 		sent: () => {
-			const going = [sent, questions.pending(), secrets?.pending()].filter((one) => one !== undefined);
+			const going = [sent, questions.pending(), secrets?.pending(), delivery.pending()].filter((one) => one !== undefined);
 			return going.length > 0 ? Promise.all(going).then(() => undefined) : undefined;
 		},
 		dispose() {
 			if (disposed) return;
 			disposed = true;
+			stopMinutes?.();
 			followWait();
 			secrets?.dispose();
 			files.dispose();

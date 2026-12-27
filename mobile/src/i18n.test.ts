@@ -8,6 +8,16 @@ describe("mobile message resolution", () => {
 	beforeEach(() => localStorage.clear());
 
 	it.each([
+		["en", "verify", "Restart Dure on the computer"],
+		["ko", "verify", "컴퓨터에서 Dure를 다시 시작"],
+		["en", "unreachable", "local network"],
+		["ko", "unreachable", "로컬 네트워크"],
+	] as const)("gives the recovery advice in %s for %s", (language, code, advice) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		expect(t(`terminal.attach.${code}`)).toContain(advice);
+	});
+
+	it.each([
 		[
 			"en",
 			"Update the backend to start a new agent from this note.",

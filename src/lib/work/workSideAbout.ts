@@ -8,19 +8,15 @@ import {
 	agentTargetBackendProfileId,
 	resolveBackendAgentTarget,
 } from "@/lib/agents/agentBackendProfile";
-import { isSwitchUnderWay } from "@/lib/agents/accountSwitchFailure";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import { agentSourcePanelId } from "@/lib/agents/agentCredentialPort";
 import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
 import {
-	pendingLaunchSelectionChange,
 	requestAgentLaunchSelectionChange,
 } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
 import {
 	type AgentRuntimeProjectionProjectV1,
 	agentRuntimeTransitionBackendProfileId,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
-import { resolveTargetAgent } from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	catalogEffortOptions,
 	catalogModelMenu,
@@ -62,15 +58,6 @@ type AboutLaunchSelection = Pick<
 	DureAgentRuntimeLaunchSelectionV1,
 	"model" | "effort"
 >;
-
-/** The settings change kept for a working agent until it rests (#3902), as
- * About shows it: the one the pane's pills show. A change its backend already
- * admitted is under way rather than kept: the account row says what that one
- * waits on. */
-export function aboutKeptChange(agent: Pick<Agent, "pendingCredentialSwitch">) {
-	const pending = pendingLaunchSelectionChange(agent);
-	return pending && !isSwitchUnderWay(pending.error) ? pending : undefined;
-}
 
 export interface AboutLaunchFacts {
 	readonly model?: AboutLaunchField;
@@ -115,6 +102,7 @@ export function resolveAboutLaunchFacts({
 	catalogError = false,
 	editable,
 	busy = false,
+	unread = false,
 }: {
 	provider: Provider;
 	selection?: AboutLaunchSelection;
@@ -124,7 +112,12 @@ export function resolveAboutLaunchFacts({
 	catalogError?: boolean;
 	editable: boolean;
 	busy?: boolean;
+	/** The backend that knows the selection still starts, or didn't give it: a
+	 * row without one says nothing, rather than Auto. */
+	unread?: boolean;
 }): AboutLaunchFacts {
+	const nothingRead = unread && !selection;
+	const unset = (automatic: string) => (nothingRead ? "—" : automatic);
 	const models = catalog?.models ?? [];
 	const modelMenu = catalogModelMenu(
 		provider,
@@ -164,9 +157,9 @@ export function resolveAboutLaunchFacts({
 					selectedModelOption?.label ??
 						(selectedModelValue !== null
 							? humanizeModelId(selectedModelValue)
-							: t("agents.quickDispatch.autoModel")),
+							: unset(t("agents.quickDispatch.autoModel"))),
 				),
-				editable,
+				editable: editable && !nothingRead,
 				checkedValue: selectedModelValue,
 				options: [
 					{ value: null, label: t("agents.quickDispatch.autoModel") },
@@ -195,9 +188,9 @@ export function resolveAboutLaunchFacts({
 					selectedEffortOption?.label ??
 						(selectedEffortValue !== null
 							? humanizeEffort(selectedEffortValue)
-							: t("agents.quickDispatch.autoEffort")),
+							: unset(t("agents.quickDispatch.autoEffort"))),
 				),
-				editable: editable && !catalogRulesOutEffort,
+				editable: editable && !nothingRead && !catalogRulesOutEffort,
 				checkedValue: selectedEffortValue,
 				options: [
 					{ value: null, label: t("agents.quickDispatch.autoEffort") },
@@ -383,11 +376,9 @@ export async function updateAgentLaunchSelection(
 	request: typeof requestAgentLaunchSelectionChange = requestAgentLaunchSelectionChange,
 ): Promise<{ readonly error?: string; readonly errorTitle?: string }> {
 	try {
-		const agent = resolveTargetAgent(agentId, options.backendProfileId);
 		await request({
 			agentId,
 			backendProfileId: options.backendProfileId,
-			panelId: agentSourcePanelId(agent),
 			...(options.expectedRouteAuthority
 				? { expectedRouteAuthority: options.expectedRouteAuthority }
 				: {}),

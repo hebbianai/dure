@@ -9,7 +9,8 @@ use dure_app::{
     AgentRecoveryHoldV1, AgentRecoveryPinV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeSelectionV1, AgentSignedOutSwitchV1,
     AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
-    DomainStoreFuture, ProviderIdV1, ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1,
+    DomainStoreFuture, ProviderAccountRoomV1, ProviderIdV1, ProviderRecoveryPolicyV1,
+    WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
@@ -24,7 +25,7 @@ use crate::agent_timeline::{
 use crate::checkpoint_bindings::{AUTHORITY_COLUMNS, AUTHORITY_TABLES, authority_from_row};
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 use crate::provider_credential_profiles::{RegisteredAccounts, RegisteredLogin};
-use crate::provider_recovery_usage::{OpenAccounts, UsableAccounts};
+use crate::provider_recovery_usage::{OpenAccounts, Run, UsableAccounts};
 
 pub(crate) const CREATE_RECOVERIES: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_recoveries (
@@ -56,7 +57,7 @@ fn decode(source: &str) -> Result<AgentRecoveryAttemptV1, DomainStoreErrorV1> {
 /// before its turn is admitted or a native attempt before its prompt is
 /// delivered. Native rows always carry a continuation, so the conversation
 /// half is exactly the predicate older backends use and never selects them.
-const UNFINISHED: &str = "json_extract(record_json, '$.stopped') IS NULL \
+pub(crate) const UNFINISHED: &str = "json_extract(record_json, '$.stopped') IS NULL \
     AND (json_extract(record_json, '$.continuation') IS NULL \
     OR (json_extract(record_json, '$.nativeFailure') IS NOT NULL \
     AND json_extract(record_json, '$.continuation.state') != 'delivered'))";
@@ -472,6 +473,8 @@ struct NativeRecoveryScope {
     /// The person's choice for the Agent.
     pin: Option<AgentRecoveryPinV1>,
     terminal_epoch: String,
+    /// Its checkpoint names a conversation, so there is something to move.
+    has_conversation: bool,
 }
 
 /// The scope of `agent_id`, or of every Agent that has one, in one statement:
@@ -507,7 +510,7 @@ async fn native_scopes_on(
         let pin = row
             .get::<Option<bool>, _>("pinned")
             .map(|_| crate::agent_recovery_pin::choice(&row));
-        let terminal_epoch = authority_from_row(&row)?.terminal_epoch;
+        let authority = authority_from_row(&row)?;
         let selection = selection_from_row(row)?;
         if let Some(policy) = pools.policy_on(connection, &selection.provider_id).await? {
             scopes.push(NativeRecoveryScope {
@@ -515,7 +518,8 @@ async fn native_scopes_on(
                 selection,
                 policy,
                 pin,
-                terminal_epoch,
+                terminal_epoch: authority.terminal_epoch,
+                has_conversation: authority.binding.provider_conversation_id.is_some(),
             });
         }
     }
@@ -554,6 +558,7 @@ async fn prepare_native_on(
         policy,
         pin,
         terminal_epoch,
+        ..
     }) = native_scopes_on(connection, &mut scope_pools, Some(agent_id))
         .await?
         .pop()
@@ -574,7 +579,9 @@ async fn prepare_native_on(
     let mut pools = RecoveryPools::at(observed_at_ms);
     let (targets, kept) =
         first_targets_on(connection, &mut pools, &policy, &login, pin.as_ref()).await?;
-    let target = targets.best_on(connection).await?;
+    let target = targets
+        .best_on(connection, Some(Run::Agent(agent_id)), observed_at_ms)
+        .await?;
     let mut record = AgentRecoveryAttemptV1::Native(Box::new(AgentNativeRecoveryRecordV1 {
         schema_version: 1,
         attempt_id,
@@ -606,6 +613,46 @@ async fn prepare_native_on(
     }
     save_on(connection, &record).await?;
     Ok(Some(record))
+}
+
+/// What a recovery gives the agent again for `failure`, and whether that
+/// continues a goal. Read when the attempt is prepared and again when its
+/// turn is: the failure can name another message by then, or none
+/// (`AgentTimelineFailureV1::is_still`).
+async fn input_on(
+    connection: &mut SqliteConnection,
+    session: &dure_app::AgentInteractionSessionIdV1,
+    failure: &dure_app::AgentTimelineFailureV1,
+    cause: AccountRecoveryCauseV1,
+) -> Result<(String, bool), DomainStoreErrorV1> {
+    let input = match &failure.user_input {
+        Some(input) => Some(input.clone()),
+        // Goal continuations deliberately have no human-message row. Retain
+        // their original admitted input from the same turn-effect journal.
+        // An input the turn's provider refused is not it, as
+        // `FAILED_INPUT_SQL` reads the failure's message.
+        None => sqlx::query_scalar::<_, String>("SELECT json_extract(effects.intent_json, '$.input') FROM agent_timeline_rows AS failed \
+            JOIN agent_turn_effects AS effects ON effects.interaction_session_id = failed.interaction_session_id \
+            AND (effects.client_message_id = failed.client_message_id OR effects.turn_id = failed.turn_id) \
+            WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
+            AND (effects.client_message_id IS failed.client_message_id OR effects.state <> 'failed' \
+                OR json_extract(effects.provider_receipt_json, '$.errorCode') IS ?3) \
+            ORDER BY effects.timeline_sequence DESC LIMIT 1")
+            .bind(session.as_str()).bind(failure.item_id.as_str())
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_optional(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?,
+    };
+    // A turn with no input of its own, such as one Claude ran on its own to
+    // read what its background work returned, is told to continue (#2790).
+    let input = input.unwrap_or_else(|| dure_app::continue_stopped_turn(cause));
+    let is_goal_continuation = failure.user_input.is_none() && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_timeline_rows AS failed \
+        JOIN agent_timeline_rows AS original ON original.interaction_session_id = failed.interaction_session_id \
+        AND (original.client_message_id = failed.client_message_id OR original.turn_id = failed.turn_id) \
+        WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
+        AND json_extract(original.body_json, '$.type') = 'goal_continuation')")
+        .bind(session.as_str()).bind(failure.item_id.as_str())
+        .fetch_one(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input_origin", error))?;
+    Ok((input, is_goal_continuation))
 }
 
 async fn prepare_conversation_on(
@@ -670,28 +717,8 @@ async fn prepare_conversation_on(
     {
         return Ok(None);
     }
-    let input = match &failure.user_input {
-        Some(input) => Some(input.clone()),
-        // Goal continuations deliberately have no human-message row. Retain
-        // their original admitted input from the same turn-effect journal.
-        None => sqlx::query_scalar::<_, String>("SELECT json_extract(effects.intent_json, '$.input') FROM agent_timeline_rows AS failed \
-            JOIN agent_turn_effects AS effects ON effects.interaction_session_id = failed.interaction_session_id \
-            AND (effects.client_message_id = failed.client_message_id OR effects.turn_id = failed.turn_id) \
-            WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
-            ORDER BY effects.timeline_sequence DESC LIMIT 1")
-            .bind(source.interaction_session_id.as_str()).bind(failure.item_id.as_str())
-            .fetch_optional(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?,
-    };
-    // A turn with no input of its own, such as one Claude ran on its own to
-    // read what its background work returned, is told to continue (#2790).
-    let input = input.unwrap_or_else(|| dure_app::continue_stopped_turn(cause));
-    let is_goal_continuation = failure.user_input.is_none() && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_timeline_rows AS failed \
-        JOIN agent_timeline_rows AS original ON original.interaction_session_id = failed.interaction_session_id \
-        AND (original.client_message_id = failed.client_message_id OR original.turn_id = failed.turn_id) \
-        WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
-        AND json_extract(original.body_json, '$.type') = 'goal_continuation')")
-        .bind(source.interaction_session_id.as_str()).bind(failure.item_id.as_str())
-        .fetch_one(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input_origin", error))?;
+    let (input, is_goal_continuation) =
+        input_on(connection, &source.interaction_session_id, &failure, cause).await?;
     let login =
         RegisteredLogin::read_on(connection, &source.provider_id, &source.execution_profile)
             .await?;
@@ -707,7 +734,9 @@ async fn prepare_conversation_on(
     let mut pools = RecoveryPools::at(observed_at_ms);
     let (targets, kept) =
         first_targets_on(connection, &mut pools, &policy, &login, pin.as_ref()).await?;
-    let target = targets.best_on(connection).await?;
+    let target = targets
+        .best_on(connection, Some(Run::Agent(agent_id)), observed_at_ms)
+        .await?;
     let goal = crate::agent_goals::read_on(connection, agent_id).await?;
     if is_goal_continuation
         && goal
@@ -842,19 +871,68 @@ async fn prepare_turn_on(
             binding.interaction_session_id == record.source.interaction_session_id
                 && binding.timeline_epoch == record.source.timeline_epoch
         })
-        && goal_revision == record.goal_revision
-        && (!record.is_goal_continuation
-            || goal
-                .as_ref()
-                .is_some_and(|goal| goal.status == dure_app::AgentGoalStatusV1::Active));
+        && goal_revision == record.goal_revision;
     let stands = match &binding {
         Some(binding) if still_authorized => {
-            latest_failure_on(connection, binding).await?.as_ref() == Some(&record.failure)
+            latest_failure_on(connection, binding)
+                .await?
+                .is_some_and(|failure| failure.is_still(&record.failure))
                 || wait_unwritten_on(connection, &record).await?
         }
         _ => false,
     };
+    // What the attempt gives again is read now, as its preparation read it:
+    // a follow-up still on its way to the provider then is not the failed
+    // turn's message once that provider refused it (#4399).
+    if stands
+        && let Some(binding) = &binding
+        && let Some(cause) = record.failure.reason.account_recovery_cause()
+    {
+        record.failure.user_input =
+            crate::agent_timeline::failed_input_of_on(connection, binding, &record.failure.item_id)
+                .await?;
+        (record.input, record.is_goal_continuation) = input_on(
+            connection,
+            &binding.interaction_session_id,
+            &record.failure,
+            cause,
+        )
+        .await?;
+    }
+    // A goal's turn goes on only while its goal does.
+    let stands = stands
+        && (!record.is_goal_continuation
+            || goal
+                .as_ref()
+                .is_some_and(|goal| goal.status == dure_app::AgentGoalStatusV1::Active));
     if stands && let Some(binding) = binding {
+        // A Chat retries the exact input. Keep Dure's explanation separate
+        // in the same transaction, before the continuation takes its cursor.
+        if let Some(target) = &record.target
+            && Run::Agent(&binding.agent_id)
+                .shares_on(connection, &target.profile)
+                .await
+        {
+            let message = SqliteDomainStore::PARENT_ACCOUNT_NOTICE;
+            let mut notice = dure_app::AgentNoticeV1::account_move(record.failure.reason);
+            notice.summary = Some(message.into());
+            crate::agent_timeline::append_item_on(
+                connection,
+                &binding,
+                &dure_app::AgentTimelineItemDraftV1 {
+                    item_id: crate::agent_timeline::stable_item_id("parent-account", &attempt_id)?,
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body: dure_app::AgentTimelineItemBodyV1::Notice {
+                        notice,
+                        markdown: message.into(),
+                    },
+                    created_at_ms: observed_at_ms,
+                },
+            )
+            .await?;
+        }
         let request = AgentContinueTurnRequestV1 {
             expected_cursor: timeline_cursor_on(connection, &binding).await?,
             intent: AgentStartTurnIntentV1 {
@@ -899,6 +977,7 @@ async fn reselect_on(
     connection: &mut SqliteConnection,
     attempt_id: &str,
     set_aside: &AgentRecoverySetAsideV1,
+    rooms: &[ProviderAccountRoomV1],
     failure_code: Option<&str>,
     observed_at_ms: i64,
     last_turn_finished_at_ms: Option<i64>,
@@ -907,6 +986,7 @@ async fn reselect_on(
         .await?
         .ok_or_else(|| not_found(attempt_id))?;
     let provider_id = attempt.provider_id().clone();
+    let agent_id = attempt.agent_id().clone();
     let login =
         RegisteredLogin::read_on(connection, &provider_id, attempt.source_execution_profile())
             .await?;
@@ -964,13 +1044,15 @@ async fn reselect_on(
                 other_organization_targets.as_slice(),
             ]
             .concat();
-            crate::provider_recovery_usage::select_on(
+            crate::provider_recovery_usage::open_accounts_on(
                 connection,
                 &policy.accounts,
-                &login,
-                &skipped,
                 observed_at_ms,
             )
+            .await?
+            .usable_from(&login, &skipped)
+            .with_rooms(rooms)
+            .best_on(connection, Some(Run::Agent(&agent_id)), observed_at_ms)
             .await?
         }
         _ => None,
@@ -1087,8 +1169,9 @@ async fn latest_native_attempts_on(
 
 /// The Agents whose expired sign-in the owner would move now, or is moving,
 /// in Agent order. It would move one within its native scope, with switching
-/// accounts on, the Agent not kept on its account, and a login in the pool the
-/// store does not know to be unusable.
+/// accounts on, the Agent not kept on its account, a login in the pool the
+/// store does not know to be unusable, and a conversation to move: an Agent
+/// still at its first sign-in has none (#4102).
 async fn signed_out_switches_on(
     connection: &mut SqliteConnection,
     at_ms: i64,
@@ -1096,6 +1179,9 @@ async fn signed_out_switches_on(
     let mut pools = RecoveryPools::at(at_ms);
     let mut switches = BTreeMap::new();
     for scope in native_scopes_on(connection, &mut pools, None).await? {
+        if !scope.has_conversation {
+            continue;
+        }
         let (targets, _) = first_targets_on(
             connection,
             &mut pools,
@@ -1472,6 +1558,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
         &'a self,
         attempt_id: &'a str,
         set_aside: &'a AgentRecoverySetAsideV1,
+        rooms: &'a [ProviderAccountRoomV1],
         failure_code: Option<&'a str>,
         observed_at_ms: i64,
         last_turn_finished_at_ms: Option<i64>,
@@ -1486,6 +1573,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 &mut transaction,
                 attempt_id,
                 set_aside,
+                rooms,
                 failure_code,
                 observed_at_ms,
                 last_turn_finished_at_ms,

@@ -316,7 +316,7 @@ pub(super) async fn load_or_admit_with_activation(
                     &transition,
                     operation_id,
                     idempotency_key,
-                    at_rest.mark(),
+                    at_rest,
                 )
                 .await;
             }
@@ -346,6 +346,7 @@ pub(super) async fn load_or_admit_with_activation(
         pending_scheduled_prompts,
         in_place,
         stopped_turn,
+        rests_after_failure,
         target_provider,
     ) = loop {
         let source_projection = match observed.into_explicit_successor_source() {
@@ -384,10 +385,14 @@ pub(super) async fn load_or_admit_with_activation(
         {
             return Err("agent_runtime_transition_conflict".into());
         }
-        let target_execution_profile = body
-            .target_execution_profile
-            .clone()
-            .unwrap_or_else(|| source.execution_profile.clone());
+        let target_execution_profile = match &body.target_execution_profile {
+            Some(requested) => requested.clone(),
+            None => state
+                .credential_profiles
+                .with_generation(&source.provider_id, &source.execution_profile)
+                .await
+                .map_err(|error| error.code().to_string())?,
+        };
         target_execution_profile.validate().map_err(store_error)?;
         if matches!(
             &target_execution_profile,
@@ -432,10 +437,26 @@ pub(super) async fn load_or_admit_with_activation(
             || effective_launch.model != source.model
             || effective_launch.effort != source.effort
             || effective_permission != source.permission_mode;
-        let unchanged = source.interaction_profile == body.target_interaction_profile
-            && source.execution_profile == target_execution_profile
+        let same_selection = source.interaction_profile == body.target_interaction_profile
             && !launch_selection_changed;
-        if !source_already_stopped && !activation.defers_target() && unchanged {
+        let unchanged = same_selection
+            && (body.target_execution_profile.is_none()
+                || source.execution_profile == target_execution_profile);
+        // A login whose generation nobody claimed yet is named again by
+        // every request for its Agent, to claim it. In a request that asks
+        // to wait that is no choice of its person: alone, it is a request
+        // for what the Agent runs on already, which restarts nothing and
+        // removes the change it replaces. That is how the last part of a
+        // waiting change is taken out (#3902).
+        let claims_its_own_login = at_rest.asked_to_wait()
+            && source
+                .execution_profile
+                .unclaimed_reference_id()
+                .is_some_and(|own| target_execution_profile.reference_id() == Some(own));
+        if !source_already_stopped
+            && !activation.defers_target()
+            && (unchanged || (same_selection && claims_its_own_login))
+        {
             return Ok(AdmissionOutcome::AlreadySelected {
                 source: Box::new((source, source_authority)),
                 retain: None,
@@ -473,6 +494,9 @@ pub(super) async fn load_or_admit_with_activation(
         // Why the source's turn stopped, where it settled on a failure: as
         // a terminal source's Host or a Chat source's conversation says.
         let mut stopped_turn = None;
+        // The same for a rest, also where nothing says why the turn failed:
+        // the Host that knows ends with it (#3928).
+        let mut rests_after_failure = None;
         let (source_authority, provider_conversation_ref, in_place) = match source_authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
                 let inspected = inspect_native_source(state, &source, &authority).await;
@@ -563,6 +587,7 @@ pub(super) async fn load_or_admit_with_activation(
                 );
                 let mut goes_at_limit = at_limit.is_some();
                 stopped_turn = inspection.settled_turn_failure().or(at_limit);
+                rests_after_failure = inspection.last_turn_failure();
                 // A restart that explicitly accepts stopping background work
                 // still requires the foreground turn to be over with no open
                 // attention or unsent typed input.
@@ -689,10 +714,11 @@ pub(super) async fn load_or_admit_with_activation(
                 // The Host reports what a turn left only after one that ended
                 // normally. Where it can't say, neither an idle hibernation
                 // nor a restart that waits for scheduled prompts takes the
-                // source: at a turn that settled on an error, which it would
-                // also clear before anyone saw it, and where the records
-                // still name some. Only an idle hibernation, which nobody
-                // asked for, also waits for running work they name.
+                // source while the records still name some. Such a restart
+                // also takes none at a turn that settled on an error, which
+                // it would clear before anyone saw it; a rest keeps the error
+                // (#3928). Only an idle hibernation, which nobody asked for,
+                // also waits for running work the records name.
                 let observed_idle = matches!(
                     body.source_stop_policy,
                     AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. }
@@ -701,7 +727,7 @@ pub(super) async fn load_or_admit_with_activation(
                     && !goes_at_limit
                     && !inspection.is_exited_exact()
                 {
-                    if inspection.is_settled_on_error() {
+                    if !observed_idle && inspection.is_settled_on_error() {
                         return Err(source_busy(AgentBusyReason::AttentionRequired, None));
                     }
                     refuse_recorded_work(
@@ -816,6 +842,9 @@ pub(super) async fn load_or_admit_with_activation(
                         }
                     }
                     stopped_turn = chat_stopped_turn(state, binding).await;
+                    rests_after_failure = stopped_turn.map(|reason| AgentRestAfterFailureV1 {
+                        reason: Some(reason),
+                    });
                 }
                 // A Chat's host doesn't report scheduled prompts at all.
                 if activation.scheduled_work_holds() && !source_already_stopped {
@@ -847,6 +876,7 @@ pub(super) async fn load_or_admit_with_activation(
             pending_scheduled_prompts,
             in_place,
             stopped_turn,
+            rests_after_failure,
             target_provider,
         );
     };
@@ -900,7 +930,7 @@ pub(super) async fn load_or_admit_with_activation(
             &target_execution_profile,
             &target_conversation,
             source_already_stopped,
-            body.share_conversations,
+            at_rest.shares_conversations(body),
         )
         .await?;
         // As a move's apply does (#2902): the launch also prepares the
@@ -994,7 +1024,13 @@ pub(super) async fn load_or_admit_with_activation(
                 None => state.store.admit_agent_runtime_transition(&intent).await,
             }
         }
-        TargetActivation::Deferred | TargetActivation::OnNextStart => {
+        TargetActivation::Deferred => {
+            state
+                .store
+                .admit_agent_rest(&intent, rests_after_failure)
+                .await
+        }
+        TargetActivation::OnNextStart => {
             state
                 .store
                 .admit_deferred_agent_runtime_transition(&intent)
@@ -1319,7 +1355,7 @@ pub(super) async fn validate_replay(
         return Err("agent_runtime_transition_conflict".into());
     }
     let execution_matches = body.target_execution_profile.as_ref().map_or_else(
-        || transition.intent.target_execution_profile == transition.intent.source.execution_profile,
+        || keeps_login(&transition.intent),
         |target| transition.intent.target_execution_profile == *target,
     );
     if !operation_matches
@@ -1341,6 +1377,20 @@ pub(super) async fn validate_replay(
         return Err("agent_runtime_transition_idempotency_conflict".into());
     }
     Ok(())
+}
+
+/// Whether `intent` starts on its source's own login, with the generation it was
+/// given where the source knew none (`with_generation`).
+fn keeps_login(intent: &AgentRuntimeTransitionIntentV1) -> bool {
+    let source = &intent.source.execution_profile;
+    intent.target_execution_profile == *source
+        || matches!(
+            source,
+            AgentExecutionProfileV1::CredentialReference {
+                credential_generation: None,
+                ..
+            }
+        ) && !intent.moves_account()
 }
 
 async fn validate_replay_source_fences(

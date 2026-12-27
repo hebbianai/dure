@@ -126,6 +126,72 @@ fn recent(
 }
 
 #[test]
+fn a_person_can_read_only_their_existing_direct_on_the_authenticated_home() {
+    let (policy, mut host, mina) = founded();
+    let (lead, dm) = own_agent(&policy, &mut host, &mina, "lead");
+    let person = mina_at(&mina, NOW + 3);
+    let lookup = |host: &MemoryHost, who: &Caller, id: &str| {
+        let query: Query = serde_json::from_value(serde_json::json!({
+            "read": "direct_with", "agentId": id,
+        }))
+        .expect("direct read");
+        match host.ask(&policy, who, &query) {
+            Ok(Answer::Recent(page)) => page,
+            other => panic!("the person's own direct: {other:?}"),
+        }
+    };
+    let none = lookup(&host, &person, "absent");
+    assert!(none.items.is_empty() && none.next.is_none());
+    assert_eq!(lookup(&host, &person, "lead"), none);
+    say(
+        &policy,
+        &mut host,
+        &agent_at(&mina, &lead, NOW + 1),
+        &dm,
+        "first",
+    );
+    let (_, newer) = own_agent(&policy, &mut host, &mina, "docs");
+    say(
+        &policy,
+        &mut host,
+        &mina_at(&mina, NOW + 2),
+        &newer,
+        "second",
+    );
+    let before = recent(
+        &policy,
+        &host,
+        &person,
+        vec![ConversationKind::Dm],
+        None,
+        10,
+    );
+    let got = lookup(&host, &person, "lead");
+    assert_eq!(got.items, before.items[1..]);
+    assert!(got.next.is_none());
+    let mut other = person.clone();
+    other.home = Some(home("other"));
+    assert_eq!(lookup(&host, &other, "lead"), none);
+    other.home = None;
+    assert_eq!(lookup(&host, &other, "lead"), none);
+    assert_eq!(
+        lookup(&host, &agent_at(&mina, &lead, NOW + 3), "lead"),
+        none
+    );
+    assert_eq!(
+        recent(
+            &policy,
+            &host,
+            &person,
+            vec![ConversationKind::Dm],
+            None,
+            10
+        ),
+        before
+    );
+}
+
+#[test]
 fn the_list_shows_each_direct_conversation_by_its_newest_message_and_who_is_in_it() {
     let (policy, mut host, mina) = founded();
     let (lead, lead_dm) = own_agent(&policy, &mut host, &mina, "lead");

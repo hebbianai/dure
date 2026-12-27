@@ -31,6 +31,7 @@ export async function buildLocalApp(arguments_, {
   if (problem) throw new Error(problem);
   const build = devTauriCliInvocation([
     "build", "--ci", "--no-sign", "--bundles", "app",
+    "--config", "src-tauri/tauri.macos-package.conf.json",
     "--config", JSON.stringify({ bundle: { createUpdaterArtifacts: false } }),
     "--runner", fileURLToPath(new URL("./native/cargo-build.sh", import.meta.url)),
     "--", "--locked",

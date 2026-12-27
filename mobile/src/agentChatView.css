@@ -191,10 +191,90 @@
   max-width: 100%;
 }
 
+.agent-chat__diff {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-bottom: 4px;
+  background: var(--background);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.agent-chat__diff .diff__row {
+  min-width: 0;
+  padding: 0 6px;
+}
+
+.agent-chat__diff .diff__gutter {
+  display: none;
+}
+
+.agent-chat__diff .diff__text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-chat__diff .diff__sign {
+  margin-inline-end: 1ch;
+}
+
+/* The first revealed line takes the focus for the reading position. It is no
+ * control, so it draws no frame. */
+.agent-chat__diff .diff__row:focus {
+  outline: none;
+}
+
+.agent-chat__tab {
+  display: inline-block;
+  position: relative;
+  width: 4ch;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.agent-chat__tab::before {
+  content: "→";
+  position: absolute;
+  color: var(--muted-foreground);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.agent-chat__change-note {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+
+.agent-chat__diff .diff__body {
+  color: var(--foreground);
+}
+
+.agent-chat__show-diff {
+  width: 100%;
+  min-height: 44px;
+  background: transparent;
+  border: 0;
+  color: var(--foreground);
+  font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
+}
+
 .agent-chat__card-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* The answers to a long change stay whole at the lower edge of the list while
+ * its lines scroll behind them. The list ends 8px below its cards. */
+.agent-chat__card:has(.agent-chat__diff) .agent-chat__card-actions:not(.agent-chat__card-actions--column) {
+  position: sticky;
+  bottom: -8px;
+  margin: 0 -12px -12px;
+  padding: 8px 12px 12px;
+  border-radius: 0 0 11px 11px;
+  background: var(--glass-bubble);
 }
 
 /* Three answers, the main one on top. */
@@ -287,6 +367,13 @@
 
 .agent-chat__stop[hidden] {
   display: none;
+}
+
+/* Keep the full agent name between the two controls, even on a narrow phone. */
+.agent-chat-screen .session__title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .agent-chat-screen__machine {

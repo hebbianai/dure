@@ -13,6 +13,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarNoticeLine } from "@/components/ui/toolbar-notice";
 import { WorkSideAbout } from "@/components/work/WorkSideAbout";
 import { WorkSideFiles } from "@/components/work/WorkSideFiles";
+import { WorkSideFrame } from "@/components/work/WorkSideFrame";
 import { WorkSideMore } from "@/components/work/WorkSideMore";
 import { WorkSideTeam } from "@/components/work/WorkSideTeam";
 import {
@@ -26,11 +27,12 @@ import {
 } from "@/components/work/WorkSideWork";
 import { useTeamUnmanagedServerAgents } from "@/components/work/useWorkSideTeam";
 import { useWorkHasPersonalTerminal } from "@/components/work/useWorkSideTerminal";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import { t } from "@/lib/i18n";
+import { useBackendStarting } from "@/lib/platform/previousBackend";
 import type { ConversationKey } from "@/lib/team/teamModel";
-import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
 import type { WorkPersonalTerminalTarget } from "@/lib/work/workPersonalTerminal";
 import {
@@ -116,6 +118,7 @@ export function WorkSide({
 	const teamCount = useAgentRelations().managedBy(agent.id).length;
 	const unmanagedOnServers = useTeamUnmanagedServerAgents(agent.id).length;
 	const hasTeam = teamCount > 0 || unmanagedOnServers > 0;
+	const backendStarting = useBackendStarting(agentBackendProfileId(agent));
 	const hasPersonalTerminal = useWorkHasPersonalTerminal(rowKey);
 	const hasTerminal = Boolean(
 		rowKey && (hasPersonalTerminal || remembered === "terminal"),
@@ -180,12 +183,6 @@ export function WorkSide({
 	};
 	const focusToken = attentionRequest?.quiet ? undefined : attentionRequest?.token;
 
-	const onAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-		if (!isUnclaimedEscape(event.nativeEvent)) return;
-		event.preventDefault();
-		onClose();
-	};
-
 	const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, tab: WorkSideHeaderTab) => {
 		const next = stepWorkSideTab(tab, tabs, event.key);
 		if (!next) return;
@@ -198,13 +195,7 @@ export function WorkSide({
 	const panelId = `${baseId}-panel-${showingReview ? "review" : active}`;
 
 	return (
-		<aside
-			data-slot="work-side"
-			aria-label={t("work.side.label")}
-			tabIndex={-1}
-			onKeyDown={onAsideKeyDown}
-			className="flex min-h-0 w-[clamp(19rem,45%,28rem)] shrink-0 flex-col border-l border-glass-hairline outline-none"
-		>
+		<WorkSideFrame rowKey={rowKey} onClose={onClose}>
 			<ToolbarNoticeLine value={noticeLine}>
 			{/* Nothing here scrolls, is cut or wraps, down to the panel's 304 px (#4129). */}
 			<header className="@container/chat flex h-10 shrink-0 items-center border-b border-glass-hairline pr-2 pl-3">
@@ -319,6 +310,7 @@ export function WorkSide({
 				) : active === "files" ? (
 					<WorkSideFiles
 						conversation={conversation}
+						starting={backendStarting}
 						previewFile={previewFile}
 						onOpenFilePreview={onOpenFilePreview}
 						onClearFilePreview={onClearFilePreview}
@@ -333,6 +325,6 @@ export function WorkSide({
 					<WorkSideAbout agent={agent} />
 				)}
 			</div>
-		</aside>
+		</WorkSideFrame>
 	);
 }

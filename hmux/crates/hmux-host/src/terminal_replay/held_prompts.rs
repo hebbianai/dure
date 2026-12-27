@@ -220,7 +220,10 @@ impl TerminalReplay {
             .person_enter_holds_keys()
             .then_some(PromptsHeldBy::OpenedByEnter);
         match self.unsubmitted_controller_draft {
-            ControllerDraft::Empty => opened,
+            ControllerDraft::Empty => opened.or_else(|| {
+                self.message_left_on_line()
+                    .then_some(PromptsHeldBy::UnsentText)
+            }),
             ControllerDraft::Uncounted {
                 with_counted_text: false,
             } => opened.or(Some(PromptsHeldBy::UnsentText)),
@@ -230,8 +233,8 @@ impl TerminalReplay {
         }
     }
 
-    /// Whether the person's unsent text is what holds agent prompts back, so
-    /// that a refused sender can be told.
+    /// Whether unsent text is what holds agent prompts back, the person's or a
+    /// sender's message left on the line (`left_message`), so that a refused sender can be told.
     #[must_use]
     pub fn unsent_text_holds_prompts(&self) -> bool {
         self.prompts_held_by() == Some(PromptsHeldBy::UnsentText)

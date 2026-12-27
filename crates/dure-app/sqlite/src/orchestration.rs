@@ -56,6 +56,10 @@ pub const MAX_ORCHESTRATION_CONTEXT_BATCH_ITEMS: usize = 32;
 /// unread backlog (#2429).
 pub const SESSION_REBOUND_WAKE_REASON: &str = "session_rebound";
 
+/// A Work prompt whose provider record must be checked before replay.
+pub const WORK_REBOUND_WAKE_REASON: &str = "work_rebound";
+pub const WORK_CHECK_AT_REST: &str = "work_check_at_rest";
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrchestrationDispatchContextRequestV1 {
@@ -624,8 +628,8 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, OpenInteractionReceipt> {
         let authority = request.interaction.common().target.authority.clone();
         Box::pin(async move {
-            self.mutate(&authority, Scope::Authority, |state| {
-                state.open(request, fingerprint)
+            self.mutate(&authority, Scope::Open(&request), |state| {
+                state.open(request.clone(), fingerprint)
             })
             .await
         })
@@ -636,7 +640,8 @@ impl Store for WorkflowInteractionStore {
         request: &'a GetInteractionRequest,
     ) -> StoreFuture<'a, Option<InteractionRecord>> {
         Box::pin(async move {
-            self.inspect(&request.authority, Scope::Authority, |state| {
+            let scope = Scope::Interaction(&request.interaction_id);
+            self.inspect(&request.authority, scope, |state| {
                 Ok(state.interaction(request))
             })
             .await
@@ -662,8 +667,8 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, AnswerDecisionReceipt> {
         let authority = request.target.authority.clone();
         Box::pin(async move {
-            self.mutate(&authority, Scope::Authority, |state| {
-                state.answer(request, fingerprint)
+            self.mutate(&authority, Scope::Answer(&request), |state| {
+                state.answer(request.clone(), fingerprint)
             })
             .await
         })
@@ -676,8 +681,8 @@ impl Store for WorkflowInteractionStore {
     ) -> StoreFuture<'a, CompleteDispatchReceipt> {
         let authority = request.target.authority.clone();
         Box::pin(async move {
-            self.mutate(&authority, Scope::Authority, |state| {
-                state.complete(request, fingerprint)
+            self.mutate(&authority, Scope::Complete(&request), |state| {
+                state.complete(request.clone(), fingerprint)
             })
             .await
         })
@@ -2135,8 +2140,9 @@ fn rebind_worker_session_state(
     state: &mut StoreState,
     target: &InteractionTarget,
     session_identity: SessionIdentityRef,
+    queues_input: bool,
     rebound_at_ms: i64,
-) -> Result<Option<DeliveryReceiptId>, StoreError> {
+) -> Result<Vec<DeliveryReceiptId>, StoreError> {
     state.validate()?;
     let dispatch = state
         .dispatches
@@ -2174,8 +2180,28 @@ fn rebind_worker_session_state(
         }
     }
 
-    let mut reannounced = None;
+    let mut reannounced = Vec::new();
     if moved_session && endpoint.wake_capability.is_some() {
+        // A prompt accepted by the terminal may survive an exit or be
+        // lost. Reopen each original receipt in cursor order in this move.
+        // The sender checks the resumed conversation before replay.
+        let mut work = BTreeSet::new();
+        if queues_input {
+            let ids: BTreeSet<_> = state
+                .interactions
+                .iter()
+                .filter(|item| wake_messages::owner_work_message(item))
+                .map(|item| &item.common().id)
+                .collect();
+            for event in &state.events {
+                if event.target == *target
+                    && let EventKind::InteractionOpened { interaction_id } = &event.kind
+                    && ids.contains(interaction_id)
+                {
+                    work.insert(event.cursor);
+                }
+            }
+        }
         let mut has_primary_wake = matched.iter().any(|&index| {
             let receipt = &state.deliveries[index].receipt;
             receipt.state == DeliveryState::Queued
@@ -2183,6 +2209,10 @@ fn rebind_worker_session_state(
                     wake.state == DeliveryWakeState::QueuedUntilNextTurn
                         && !wake.superseded()
                         && !wake.rides_with_earlier_wake()
+                        && !wake.reason_code.as_ref().is_some_and(|reason| {
+                            reason.as_str()
+                                == agent_orchestration::contract::UNCONFIRMED_WAKE_REASON
+                        })
                 })
         });
         let rebound_reason = WakeReasonCode::new(SESSION_REBOUND_WAKE_REASON)
@@ -2207,14 +2237,25 @@ fn rebind_worker_session_state(
                 continue;
             }
             let updated_at_ms = rebound_at_ms.max(wake.updated_at_ms);
-            if !has_primary_wake {
+            if work.contains(&receipt.event_cursor) {
+                *wake = DeliveryWakeReceipt {
+                    state: DeliveryWakeState::QueuedUntilNextTurn,
+                    effect_ref: None,
+                    reason_code: Some(
+                        WakeReasonCode::new(WORK_REBOUND_WAKE_REASON)
+                            .expect("static Work rebound wake reason is valid"),
+                    ),
+                    updated_at_ms,
+                };
+                reannounced.push(receipt.receipt_id.clone());
+            } else if !has_primary_wake {
                 *wake = DeliveryWakeReceipt {
                     state: DeliveryWakeState::QueuedUntilNextTurn,
                     effect_ref: None,
                     reason_code: Some(rebound_reason.clone()),
                     updated_at_ms,
                 };
-                reannounced = Some(receipt.receipt_id.clone());
+                reannounced.push(receipt.receipt_id.clone());
                 has_primary_wake = true;
             } else {
                 *wake = DeliveryWakeReceipt {
@@ -2350,13 +2391,17 @@ async fn move_dispatch_session(
             &mut snapshot.state,
             &source.target,
             session_identity(&request.target)?,
+            dure_provider_hooks::program_status::queued_message_key(
+                request.target.provider_id.as_str(),
+            )
+            .is_some(),
             request.rebound_at_ms,
         )
         .map_err(|error| map_orchestration_store("rebind worker Session", error))?;
         persist_state(connection, &source.target.authority, &snapshot)
             .await
             .map_err(|error| map_orchestration_store("persist rebind state", error))?;
-        if let Some(receipt_id) = reannounced {
+        for receipt_id in reannounced {
             let key = authority_key(&source.target.authority)
                 .map_err(|error| map_orchestration_store("reopen rebound wake window", error))?;
             sqlx::query(
@@ -3395,8 +3440,8 @@ async fn persist_state(
         .map(|event| event.recorded_at_ms)
         .max()
         .unwrap_or(0);
-    // Events are append-only, so a longer list means this call added one and
-    // every Dispatch row's `updated_at_ms` follows it, as before.
+    // Events are append-only, so a longer list means this call added one, and
+    // the `updated_at_ms` of the Dispatch rows it restored follows it.
     let events_added = state.events.len() != stored.events.len();
     for dispatch in &state.dispatches {
         if dispatch.target.authority != *authority {
@@ -3432,7 +3477,13 @@ async fn persist_state(
         if updated.rows_affected() != 1 {
             return Err(corrupt());
         }
-        if dispatch.state == DispatchState::Completed {
+        // One stored as completed has its result and task written already.
+        if dispatch.state == DispatchState::Completed
+            && stored
+                .dispatches
+                .get(dispatch.target.dispatch_id.as_str())
+                .is_none_or(|stored| stored.state != DispatchState::Completed)
+        {
             persist_canonical_completion(connection, dispatch, state).await?;
         }
     }

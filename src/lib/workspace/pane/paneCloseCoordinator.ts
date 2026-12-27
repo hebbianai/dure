@@ -256,6 +256,9 @@ async function closePersistedPanel(
         desktopId,
         removePanelIdsFromLayout(current, new Set([panelId])),
       );
+    // The other window may have keyboard focus and ignore ordinary saves.
+    // Force it to project this close before it can write back its old grid.
+    publishLayoutPush([desktopId]);
     return { desktopId, mode: "persisted" as const };
   });
 }
@@ -289,31 +292,6 @@ export async function closePanelById(
     return closePersistedPanel(desktopId, panelId, expectation);
   }
   return null;
-}
-
-export interface KillPanelsReceipt {
-  closed: number;
-  failed: { panelId: string; error: unknown }[];
-}
-
-/**
- * 여러 pane을 순서대로 닫는다. 하나가 실패해도(다른 pane이 하이드레이션을
- * 끝내며 pane_changed를 던지는 등) 나머지는 계속 닫고, 실패 목록을 영수증으로
- * 돌려준다 — 호출자가 사용자에게 부분 실패를 알릴 책임을 진다.
- */
-export async function killPanels(
-  items: readonly { panelId: string; desktopId: string }[],
-): Promise<KillPanelsReceipt> {
-  const receipt: KillPanelsReceipt = { closed: 0, failed: [] };
-  for (const item of items) {
-    try {
-      await closePanelById(item.panelId, item.desktopId);
-      receipt.closed += 1;
-    } catch (error) {
-      receipt.failed.push({ panelId: item.panelId, error });
-    }
-  }
-  return receipt;
 }
 
 /**

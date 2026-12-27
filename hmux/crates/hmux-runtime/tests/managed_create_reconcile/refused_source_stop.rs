@@ -8,7 +8,7 @@ use hmux_client::recovery_journal::{
 };
 use hmux_client::{
     AgentStateReport, AgentStateReportCausality, AgentStateReportOutcome,
-    ManagedAgentStateReporter, ManagedAttachRequest, ProviderConversationIdentity,
+    ManagedAgentStateReporter, ManagedAttachRequest, ProviderConversationIdentity, ReportWait,
     SessionDescriptor,
 };
 use hmux_runtime_contract::{ManagedStopConversationFence, ManagedStopRequest};
@@ -18,6 +18,7 @@ const CONTINUED: &str = "continued-conversation";
 
 struct RefreshFixture {
     name: &'static str,
+    programs: HeldPrograms,
     state: tempfile::TempDir,
     discovery_root: std::path::PathBuf,
     cwd: std::path::PathBuf,
@@ -29,7 +30,7 @@ impl RefreshFixture {
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-        fs::write(state.path().join("hold-open"), b"1").unwrap();
+        let programs = HeldPrograms::new(state.path());
         let request = ManagedCreateRequest::new(
             format!("{name}-create"),
             format!("{name}-session"),
@@ -60,6 +61,7 @@ impl RefreshFixture {
         .unwrap();
         Self {
             name,
+            programs,
             state,
             discovery_root,
             cwd,
@@ -93,21 +95,25 @@ impl RefreshFixture {
             previous_conversation_id: Some(CREATED.into()),
             expected_fence: Some(fence.clone()),
         };
-        let outcome = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &self.cwd)
-            .with_discovery_root(&self.discovery_root)
-            .report_agent_state_for_fence(
-                ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
-                AgentStateReport {
-                    identity_only: false,
-                    causality: Some(AgentStateReportCausality {
-                        sequence: 1,
-                        work_id: None,
-                    }),
-                    ..AgentStateReport::identity_only(continued)
-                },
-                fence,
-            )
-            .unwrap();
+        let outcome = ManagedAgentStateReporter::new(
+            env!("CARGO_BIN_EXE_hmux-runtime"),
+            &self.cwd,
+            ReportWait::Patient,
+        )
+        .with_discovery_root(&self.discovery_root)
+        .report_agent_state_for_fence(
+            ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+            AgentStateReport {
+                identity_only: false,
+                causality: Some(AgentStateReportCausality {
+                    sequence: 1,
+                    work_id: None,
+                }),
+                ..AgentStateReport::identity_only(continued)
+            },
+            fence,
+        )
+        .unwrap();
         assert_eq!(outcome, AgentStateReportOutcome::Applied);
     }
 
@@ -165,7 +171,7 @@ impl RefreshFixture {
     }
 
     fn release(self, live: &SessionDescriptor) {
-        fs::remove_file(self.state.path().join("hold-open")).unwrap();
+        self.programs.let_go();
         self.wait_for_exited(live);
     }
 }
@@ -699,7 +705,7 @@ fn a_replayed_refresh_refuses_before_stopping_when_another_writer_took_the_targe
     );
     assert_eq!(fixture.lifecycle(&source), SessionLifecycle::Ready);
     assert_eq!(fixture.lifecycle(&other), SessionLifecycle::Ready);
-    fs::remove_file(fixture.state.path().join("hold-open")).unwrap();
+    fixture.programs.let_go();
     fixture.wait_for_exited(&other);
     fixture.wait_for_exited(&source);
 }
@@ -724,7 +730,7 @@ fn wait_for_ready(
         identity.session_id(),
         Some(identity.workspace_id().to_string()),
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if let Ok(descriptor) = catalog.find(&selector) {
             if descriptor.lifecycle == SessionLifecycle::Ready {
@@ -1164,10 +1170,9 @@ fn a_changed_refresh_starts_after_a_cut_retirement_left_a_successor() {
     assert!(ready.is_none(), "the replacement was not cut: {ready:?}");
     fixture.wait_for_exited(&source);
     let started = wait_for_ready(&fixture, &replacement_root(&fixture.request));
-    let hold_open = fixture.state.path().join("hold-open");
-    fs::remove_file(&hold_open).unwrap();
+    fixture.programs.let_go();
     fixture.wait_for_exited(&started);
-    fs::write(&hold_open, b"1").unwrap();
+    fixture.programs.hold();
     let retiring = refresh_broker(
         &fixture,
         &fixture.request,
@@ -1374,7 +1379,6 @@ fn assert_corrected_refresh_passes_an_exited_successor(
     cut_settling: bool,
 ) {
     let fixture = RefreshFixture::new(name);
-    let hold_open = fixture.state.path().join("hold-open");
     fixture.source();
     let first = advanced(
         fixture
@@ -1382,17 +1386,17 @@ fn assert_corrected_refresh_passes_an_exited_successor(
             .replace_current_and_advance(fixture.request.clone())
             .expect("the first Refresh must start"),
     );
-    fs::remove_file(&hold_open).unwrap();
+    fixture.programs.let_go();
     fixture.wait_for_exited(&first);
+    fixture.programs.hold();
     if seen_ready {
-        fs::write(&hold_open, b"1").unwrap();
         let successor = advanced(
             fixture
                 .creator()
                 .replace_current_and_advance(fixture.request.clone())
                 .expect("the second Refresh must start a successor"),
         );
-        fs::remove_file(&hold_open).unwrap();
+        fixture.programs.let_go();
         fixture.wait_for_exited(&successor);
     } else {
         let cut = refresh_broker(
@@ -1406,9 +1410,12 @@ fn assert_corrected_refresh_passes_an_exited_successor(
         assert!(cut.is_none(), "the successor launch was not cut: {cut:?}");
         let successor = chain_tip(&fixture, &replacement_root(&fixture.request));
         assert_ne!(successor, replacement_root(&fixture.request));
+        // It gets Ready, but no launch sees that.
+        wait_for_ready(&fixture, &successor);
+        fixture.programs.let_go();
         wait_for_unfinished_launch_to_exit(&fixture.discovery_root, &successor);
     }
-    fs::write(&hold_open, b"1").unwrap();
+    fixture.programs.hold();
     let corrected = with_another_permission_mode(&fixture.request);
     if cut_settling {
         let cut = refresh_broker(
@@ -1447,7 +1454,6 @@ fn a_corrected_refresh_after_a_cut_one_passes_a_successor_that_got_ready_and_exi
 #[test]
 fn a_corrected_refresh_passes_a_successor_whose_host_was_killed() {
     let fixture = RefreshFixture::new("killed-successor-host");
-    let hold_open = fixture.state.path().join("hold-open");
     fixture.source();
     let first = advanced(
         fixture
@@ -1455,9 +1461,9 @@ fn a_corrected_refresh_passes_a_successor_whose_host_was_killed() {
             .replace_current_and_advance(fixture.request.clone())
             .expect("the first Refresh must start"),
     );
-    fs::remove_file(&hold_open).unwrap();
+    fixture.programs.let_go();
     fixture.wait_for_exited(&first);
-    fs::write(&hold_open, b"1").unwrap();
+    fixture.programs.hold();
     let successor = advanced(
         fixture
             .creator()
@@ -1492,4 +1498,89 @@ fn a_corrected_refresh_passes_a_successor_whose_host_was_killed() {
 #[test]
 fn a_corrected_refresh_passes_a_successor_that_exited_before_it_was_seen_ready() {
     assert_corrected_refresh_passes_an_exited_successor("exited-successor-unseen", false, false);
+}
+
+/// The same Refresh in a folder that does not exist, so its launch ends while
+/// its generation is only prepared.
+fn with_missing_folder(
+    fixture: &RefreshFixture,
+    request: &ManagedCreateRequest,
+) -> ManagedCreateRequest {
+    let mut request = serde_json::to_value(request).unwrap();
+    request["providerCwd"] = serde_json::json!(fixture.state.path().join("missing-folder"));
+    serde_json::from_value(request).unwrap()
+}
+
+/// The successor of an exited agent was only prepared: its folder was missing.
+/// Nothing of it ran, so the corrected Refresh starts past it, also when
+/// corrections before it fail the same way, one of them the first launch again.
+#[test]
+fn a_corrected_refresh_passes_a_successor_that_was_only_prepared() {
+    let fixture = RefreshFixture::new("prepared-successor");
+    fixture.source();
+    let first = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the first Refresh must start"),
+    );
+    fixture.programs.let_go();
+    fixture.wait_for_exited(&first);
+    fixture.programs.hold();
+    let missing = with_missing_folder(&fixture, &fixture.request);
+    let mut prepared = Vec::new();
+    for failing in [
+        missing.clone(),
+        with_another_permission_mode(&missing),
+        missing,
+    ] {
+        assert_failed(&fixture.creator().replace_current_and_advance(failing));
+        let tip = chain_tip(&fixture, &replacement_root(&fixture.request));
+        assert!(matches!(
+            reconcile_identity(&fixture.discovery_root, &tip).unwrap(),
+            ManagedCreateReconcileLedgerState::PreSpawnAbsenceCheckpointed(_)
+        ));
+        prepared.push(tip);
+    }
+    prepared.dedup();
+    assert_eq!(prepared.len(), 3, "each correction must be its own launch");
+
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the corrected Refresh must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    let replayed = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the same Refresh answers with the started agent"),
+    );
+    assert_eq!(replayed.host_instance_id, target.host_instance_id);
+    fixture.release(&target);
+}
+
+/// The source is gone, so no replacement is recorded and every correction
+/// follows the target's own chain.
+#[test]
+fn a_refresh_without_a_source_corrected_after_a_missing_folder_starts() {
+    let fixture = RefreshFixture::new("prepared-without-source");
+    let missing = with_missing_folder(&fixture, &fixture.request);
+    for failing in [
+        missing.clone(),
+        with_another_permission_mode(&missing),
+        missing,
+    ] {
+        assert_failed(&fixture.creator().replace_current_and_advance(failing));
+    }
+    let target = advanced(
+        fixture
+            .creator()
+            .replace_current_and_advance(fixture.request.clone())
+            .expect("the second correction must start"),
+    );
+    assert_eq!(fixture.lifecycle(&target), SessionLifecycle::Ready);
+    fixture.release(&target);
 }

@@ -1,9 +1,11 @@
 mod backups;
 mod migration;
+mod opening;
 pub use backups::{StoreBackupsSummary, migration_backups_summary};
 use backups::{UpgradeBackup, backup_path_to_text, prune_backups};
 pub(crate) use backups::{is_recoverable_backup, remove_spent_backups};
 use migration::migrate_schema;
+pub(crate) use opening::open_database;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -2132,6 +2134,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
     crate::agent_kept_awake::CREATE_KEPT_AWAKE,
     crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE,
+    crate::agent_sent_inputs::CREATE_SENT_INPUTS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -2181,6 +2184,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_CLIENT_VIEW_WRITE_RECEIPTS,
     CREATE_AGENT_SPAWN_EVENTS,
     CREATE_AGENT_SPAWN_RECEIPTS,
+    crate::agent_spawn::ADD_PLANNED_AGENT_ID,
+    crate::agent_spawn::ADD_PLANNED_AGENT_NAME,
+    crate::agent_spawn::CREATE_PLANNED_AGENT_ID_INDEX,
+    crate::agent_spawn::CREATE_PLANNED_AGENT_NAME_INDEX,
     CREATE_AGENT_DISPATCH_STOPS,
     CREATE_AGENT_DISPATCH_STOPS_ACTIVE_AGENT_INDEX,
     CREATE_AGENT_DISPATCH_STOPS_ACTIVE_SPAWN_INDEX,
@@ -2213,6 +2220,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_SCHEDULE_MUTATION_RECEIPTS,
     CREATE_SCHEDULE_OCCURRENCES_V39,
     CREATE_SCHEDULE_OCCURRENCES_PENDING_INDEX_V39,
+    ADD_SCHEDULE_PROGRESS,
+    ADD_SCHEDULE_AUTO_PAUSE,
+    ADD_SCHEDULE_PROGRESS_START,
     crate::workflow_graph::schema::DEFINITIONS,
     crate::workflow_graph::schema::VERSIONS,
     crate::workflow_graph::schema::RECEIPTS,
@@ -2226,7 +2236,16 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_recovery_pin::CREATE_PINS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
+    crate::pull_request_events::CREATE_RUN_HISTORY_INDEX,
+    crate::pull_request_events::CREATE_AGENT_HISTORY_INDEX,
+    crate::pull_request_events::CREATE_URL_KIND_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
+    crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
+    crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
+    crate::agent_spawn_lookup::CREATE_SESSIONS_BY_AGENT,
+    crate::agent_timeline::CREATE_USER_MESSAGE_INDEX,
     crate::app_selected_accounts::CREATE_APP_SELECTED_ACCOUNTS,
     crate::agent_recovery_pin::ADD_PIN_CHOICE,
     crate::client_outbox::CREATE_ALL[0],
@@ -2268,70 +2287,6 @@ pub(crate) struct MigrationMarker {
 pub(crate) struct Metadata {
     pub(crate) schema_info: StoreSchemaInfoV1,
     pub(crate) migration: Option<MigrationMarker>,
-}
-
-pub(crate) async fn open_database(
-    path: &Path,
-) -> Result<(SqlitePool, PathBuf, StoreSchemaInfoV1), DomainStoreErrorV1> {
-    let path = absolute_database_path(path)?;
-    validate_database_path(&path)?;
-    inspect_existing_database(&path).await?;
-
-    // Each SQLite connection caches the schema and rechecks it only when a
-    // statement names a table or column the cache lacks. A connection that
-    // read the schema before a migration step can therefore fail a statement
-    // written for the new one ("table has 7 columns but 6 values were
-    // supplied", "index already exists"). Migrating on its own pool, closed
-    // before the store's pool opens, leaves no such connection behind.
-    create_private_file(&path)?;
-    let migration_pool = connect_pool(&path).await?;
-    let migrated = initialize_or_migrate(&migration_pool, &path).await;
-    migration_pool.close().await;
-    migrated?;
-
-    let pool = connect_pool(&path).await?;
-    let metadata = match read_pool_metadata(&pool).await {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            pool.close().await;
-            return Err(error);
-        }
-    };
-    if let Err(error) = metadata.schema_info.validate_for_current_host() {
-        pool.close().await;
-        return Err(error);
-    }
-    if let Some(marker) = metadata.migration {
-        pool.close().await;
-        return Err(interrupted_migration_error(&marker));
-    }
-    // At the current schema with no upgrade in progress, earlier backups are
-    // no longer recovery points.
-    prune_backups(&path);
-    Ok((pool, path, metadata.schema_info))
-}
-
-/// Makes a missing database file its owner's only. SQLite would give it the
-/// umask's mode instead (#4085).
-fn create_private_file(path: &Path) -> Result<(), DomainStoreErrorV1> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    match options.open(path) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(io("create_database", error)),
-    }
-}
-
-async fn connect_pool(path: &Path) -> Result<SqlitePool, DomainStoreErrorV1> {
-    SqlitePoolOptions::new()
-        .max_connections(MAX_CONNECTIONS)
-        .after_release(|connection, _| Box::pin(release_outside_transaction(connection)))
-        .connect_with(writable_connect_options(path))
-        .await
-        .map_err(|error| map_sqlx("open", error))
 }
 
 pub(crate) async fn preflight_database(path: &Path) -> Result<(), DomainStoreErrorV1> {
@@ -4080,6 +4035,163 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     99,
                     &statements,
                     "migrate_v98_to_v99",
+                )
+                .await?;
+            }
+            99 => {
+                // A Run is looked up by its Agent or name through an index,
+                // where every Run's JSON was read (#4218). A column a store
+                // already has is not added twice.
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("planned_agent_id", crate::agent_spawn::ADD_PLANNED_AGENT_ID),
+                    (
+                        "planned_agent_name",
+                        crate::agent_spawn::ADD_PLANNED_AGENT_NAME,
+                    ),
+                ] {
+                    if !table_column_exists(pool, "agent_spawn_receipts", column).await? {
+                        statements.push(statement);
+                    }
+                }
+                statements.push(crate::agent_spawn::CREATE_PLANNED_AGENT_ID_INDEX);
+                statements.push(crate::agent_spawn::CREATE_PLANNED_AGENT_NAME_INDEX);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    99,
+                    100,
+                    &statements,
+                    "migrate_v99_to_v100",
+                )
+                .await?;
+            }
+            100 => {
+                // Finding an agent's or a session's children, or a turn's
+                // message, reads its own rows (#4217). Indexes only: no row
+                // changes, and a host that writes this store keeps them.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    100,
+                    101,
+                    &[
+                        crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
+                        crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
+                        crate::agent_spawn_lookup::CREATE_SESSIONS_BY_AGENT,
+                        crate::agent_timeline::CREATE_USER_MESSAGE_INDEX,
+                    ],
+                    "migrate_v100_to_v101",
+                )
+                .await?;
+            }
+            101 => {
+                // The queued inputs a client sent to the agent (#4189).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    101,
+                    102,
+                    &[crate::agent_sent_inputs::CREATE_SENT_INPUTS],
+                    "migrate_v101_to_v102",
+                )
+                .await?;
+            }
+            102 => {
+                // A rest keeps the failure its Agent's last turn stopped on
+                // (#3928). An older host would reject that transition on load:
+                // it refuses this store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    102,
+                    103,
+                    &[],
+                    "migrate_v102_to_v103",
+                )
+                .await?;
+            }
+            103 => {
+                // A close keeps why its stop kept the source (#2662). The
+                // table keeps its shape; the version tells an older host,
+                // which would reject such a record on load, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    103,
+                    104,
+                    &[],
+                    "migrate_v103_to_v104",
+                )
+                .await?;
+            }
+            104 => {
+                // Older backends reject pr.closed and pr.reopened when reading
+                // event_json. Gate them before they can open the store (#1290).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    104,
+                    105,
+                    &[
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
+                    ],
+                    "migrate_v104_to_v105",
+                )
+                .await?;
+            }
+            105 => {
+                let mut statements = Vec::new();
+                for (table, column, statement) in [
+                    (
+                        "schedule_occurrences",
+                        "progress_json",
+                        ADD_SCHEDULE_PROGRESS,
+                    ),
+                    ("schedules", "auto_pause_json", ADD_SCHEDULE_AUTO_PAUSE),
+                    (
+                        "schedules",
+                        "progress_since_revision",
+                        ADD_SCHEDULE_PROGRESS_START,
+                    ),
+                ] {
+                    if !table_column_exists(pool, table, column).await? {
+                        statements.push(statement);
+                    }
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    105,
+                    106,
+                    &statements,
+                    "migrate_v105_to_v106",
+                )
+                .await?;
+            }
+            106 => {
+                // Readers before this step reject pr.checks and its payload.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    106,
+                    107,
+                    &[
+                        crate::pull_request_events::CREATE_RUN_HISTORY_INDEX,
+                        crate::pull_request_events::CREATE_AGENT_HISTORY_INDEX,
+                        crate::pull_request_events::CREATE_URL_KIND_INDEX,
+                    ],
+                    "migrate_v106_to_v107",
                 )
                 .await?;
             }

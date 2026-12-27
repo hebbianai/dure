@@ -1,6 +1,7 @@
 //! Recovery journal unit tests and their private on-disk fixtures.
 
 use super::*;
+use crate::state_wait::STATE_WAIT;
 use hmux_runtime_contract::{
     ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedRehostLaunchIdentity,
     ManagedStopOutcome, ManagedStopRequest, PermissionMode,
@@ -743,7 +744,7 @@ fn retirement_fence_blocks_new_pending_publication_until_destructive_boundary_re
 
         drop(fence);
         completed_rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(STATE_WAIT)
             .expect("journal publication did not resume")
             .unwrap();
         writer.join().unwrap();
@@ -818,7 +819,7 @@ fn record_publication_waits_for_the_admission_scan_fence() {
 
         drop(admission);
         completed_rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(STATE_WAIT)
             .expect("record publication did not resume after admission")
             .unwrap();
         writer.join().unwrap();
@@ -2377,7 +2378,7 @@ fn completion_acknowledgement_serializes_absence_with_reservation_publication() 
 
         assert!(
             completed_rx
-                .recv_timeout(Duration::from_secs(2))
+                .recv_timeout(STATE_WAIT)
                 .expect("acknowledgement did not resume after admission")
                 .is_err(),
             "a concurrent Reserved record was mistaken for acknowledged absence"

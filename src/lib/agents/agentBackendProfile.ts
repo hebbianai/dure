@@ -5,7 +5,9 @@ import type { Agent } from "@/types";
 
 /** The backend a terminal Agent's managed runtime runs on: its recorded
  * control plane, or the local one for records that predate the field. */
-export function managedBackendProfileId(agent: Agent): string | undefined {
+export function managedBackendProfileId(
+	agent: Pick<Agent, "runtimeBinding">,
+): string | undefined {
 	const binding = agent.runtimeBinding;
 	if (binding?.runtime !== "hmux_managed_v1") return undefined;
 	return binding.source === "local"
@@ -15,7 +17,9 @@ export function managedBackendProfileId(agent: Agent): string | undefined {
 
 /** The backend that keeps an Agent's manager link: the one its runtime runs
  * on. An Agent no backend runs has none. */
-export function agentManagerBackendProfileId(agent: Agent): string | undefined {
+export function agentManagerBackendProfileId(
+	agent: Pick<Agent, "runtimeBinding" | "interactionProfile">,
+): string | undefined {
 	const profile = agent.interactionProfile;
 	return profile?.kind === "structured_protocol"
 		? profile.backendProfileId

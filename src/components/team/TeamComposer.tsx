@@ -9,6 +9,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
+import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import {
 	ChatComposerPlace,
 	ChatComposerSendButton,
@@ -87,9 +88,10 @@ interface ComposerProps {
 
 /** The same box holds the first draft before it has a conversation to post to. */
 export function MessageComposer({
-	here, channel, controls, send, placeholder, to, extraControl, focusRequested, onFocusRequestHandled, fileContext,
+	here, channel, controls, send, placeholder, to, extraControl, focusRequested, onFocusRequestHandled, fileContext, layout = "start",
 }: ComposerProps & {
 	here: DraftPlace;
+	layout?: ChatColumnLayout;
 	channel?: ReturnType<typeof useComposerConversation>;
 	controls: ReturnType<typeof composerControls>;
 	send: () => Promise<unknown>;
@@ -291,7 +293,7 @@ export function MessageComposer({
 	return (
 		<ChatComposerShell
 			to={to}
-			layout="start"
+			layout={layout}
 			onSubmit={() => void submit()}
 			notices={
 				<>

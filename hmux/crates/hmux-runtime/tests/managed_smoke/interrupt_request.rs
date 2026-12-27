@@ -40,13 +40,15 @@ fn escape_during_a_reported_working_turn_admits_the_inbox_wake() {
     let conversation_id = "conversation-interrupt";
     fixture.report_waiting(conversation_id);
     let descriptor = fixture.created.session().descriptor();
-    let working = ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd)
-        .with_discovery_root(&fixture.discovery_root)
-        .report_agent_state(
-            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
-            turn_working(),
-        )
-        .unwrap();
+    let working =
+        ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd, ReportWait::Patient)
+            .with_discovery_root(&fixture.discovery_root)
+            .report_agent_state(
+                ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
+                    .unwrap(),
+                turn_working(),
+            )
+            .unwrap();
     assert_eq!(working, AgentStateReportOutcome::Applied);
 
     let expected = ProviderConversationIdentitySeed::new("codex", conversation_id).unwrap();

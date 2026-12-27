@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { act, render, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
@@ -63,6 +65,12 @@ function lastSent(send: ReturnType<typeof vi.fn>): SidebarLayout {
 	return send.mock.calls[send.mock.calls.length - 1]?.[0] as SidebarLayout;
 }
 
+const working = (message: string): HmuxAgentRuntimeState => ({
+	terminalEpoch: "terminal-1", revision: "4", observedThroughOutputSeq: "9",
+	lifecycle: "running", activity: "working", attention: "none", source: "provider_event",
+	programStatus: { state: "working", message },
+});
+
 describe("useHubSidebarLayout — mobile presentation", () => {
 	beforeEach(() => {
 		mocks.spaces = [];
@@ -75,6 +83,8 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			sessionTitle: {},
 			pinnedPanes: {},
 			sessionAgentRuntimeState: {},
+			sessionAgentRuntimeObservers: {},
+			sessionActivity: {},
 			layouts: {},
 		});
 		useAgentAttention.setState({
@@ -87,6 +97,121 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			readMarks: {},
 			readMarksKnown: {},
 		});
+	});
+
+	it("sends the observed turn open and unopened, and clears it as soon as the stream goes", () => {
+		const id = agent.sessionId;
+		const progress = { progress_unconfirmed: true } as HmuxAgentRuntimeState["progress"];
+		useAgentAttention.setState({ displayStates: { [agent.id]: "working" } });
+		useStore.setState({
+			sessionActivity: { [id]: { at: 42, text: "Start" } },
+			sessionAgentRuntimeState: { [id]: { ...working("Tests"), progress } },
+			sessionAgentRuntimeObservers: { [id]: { stream: "terminal-1" } },
+		});
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const shown = () => lastSent(send).placements["hmux-1"].presentation;
+		const turn = { workingSinceMs: 42, programReport: "Tests", progressUnconfirmed: true };
+		expect(shown()).toMatchObject(turn);
+		mocks.spaces = [{
+			key: "agent:one", kind: "agent", desktopId: "work", projectName: "Dure",
+			title: "Open", hmuxSessionId: "hmux-1", agentId: agent.id,
+		}];
+		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
+		expect(shown()).toMatchObject(turn);
+		act(() => useStore.setState({ sessionAgentRuntimeObservers: { [id]: {} } }));
+		for (const key of Object.keys(turn)) expect(shown()).not.toHaveProperty(key);
+	});
+
+	it("dates a server Chat only from the unanswered message on its own backend", () => {
+		const chat = { ...agent, interactionProfile: { kind: "structured_protocol", backendProfileId: "server" } } as Agent;
+		const list = directConversations();
+		const direct = (profile: string, atMs: number) => ({
+			key: profile, source: { profile }, conversation: "cnv", kind: "dm" as const, notSent: false,
+			with: [{ kind: "agent" as const, principal: "agent", agentId: chat.id }],
+			newest: { author: "me", text: "Go", atMs, seq: 1, files: 0 }, unread: 0, asking: 0, lastReadSeq: 1,
+		});
+		const state = list.getState();
+		const snapshot = { ...state, rows: [direct("local", 99), direct("server", 12)] };
+		const read = vi.spyOn(list, "getState").mockReturnValue(snapshot);
+		try {
+			useAgentAttention.setState({ displayStates: { [chat.id]: "working" } });
+			useStore.setState({ agents: [chat], sessionActivity: { [chat.sessionId]: { at: 999, text: "Go" } } });
+			const send = vi.fn();
+			const { rerender } = renderHook(() => useHubSidebarLayout(send));
+			const shown = () => lastSent(send).placements[chat.id].presentation;
+			expect(shown()?.workingSinceMs).toBe(12);
+			read.mockReturnValue(state);
+			rerender();
+			expect(shown()).not.toHaveProperty("workingSinceMs");
+		} finally {
+			read.mockRestore();
+		}
+	});
+
+	it("sends one layout per five seconds of reports for 30 of 300 agents, and transitions immediately", () => {
+		vi.useFakeTimers();
+		try {
+			const agents = Array.from({ length: 300 }, (_, n) => managedAgentFixture({
+				id: `agent-${n}`, projectId: project.id, sessionId: `s${n}`,
+				runtimeBinding: managedBindingFixture({ sessionId: `h${n}` }),
+			}));
+			const busy = agents.slice(0, 30);
+			const report = (n: number) => Object.fromEntries(busy.map(({ sessionId }) => [sessionId, working(`Test ${n}`)]));
+			useStore.setState({ agents, sessionAgentRuntimeState: report(0) });
+			const send = vi.fn();
+			const { unmount } = renderHook(() => useHubSidebarLayout(send));
+			const displayStates = Object.fromEntries(busy.map(({ id }) => [id, "working" as const]));
+			act(() => useAgentAttention.setState({ displayStates }));
+			expect(send).toHaveBeenCalledTimes(2);
+			for (let n = 1; n <= 60; n++) {
+				act(() => vi.advanceTimersByTime(1000));
+				act(() => useStore.setState({ sessionAgentRuntimeState: report(n) }));
+			}
+			expect(send).toHaveBeenCalledTimes(14);
+			act(() => vi.advanceTimersByTime(5000));
+			expect(lastSent(send).placements.h0.presentation?.programReport).toBe("Test 60");
+			act(() => useStore.setState({ sessionAgentRuntimeState: report(60) }));
+			act(() => vi.advanceTimersByTime(5000));
+			expect(send).toHaveBeenCalledTimes(15);
+			act(() => useStore.setState({ sessionAgentRuntimeState: report(61) }));
+			act(() => useStore.setState({ sessionAgentRuntimeState: report(62) }));
+			act(() => useAgentAttention.setState({ displayStates: {} }));
+			expect(lastSent(send).placements.h0.presentation).not.toHaveProperty("programReport");
+			act(() => vi.advanceTimersByTime(5000));
+			expect(send).toHaveBeenCalledTimes(17);
+			unmount();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("never holds a report over five seconds across a clock step and sends a question immediately", () => {
+		vi.useFakeTimers({ now: 1_800_000 });
+		try {
+			const say = (runtime: HmuxAgentRuntimeState) =>
+				act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: runtime } }));
+			useAgentAttention.setState({ displayStates: { [agent.id]: "working" } });
+			say(working("Build"));
+			const send = vi.fn();
+			const { unmount } = renderHook(() => useHubSidebarLayout(send));
+			const shown = () => lastSent(send).placements["hmux-1"].presentation;
+			say(working("Test"));
+			expect(send).toHaveBeenCalledTimes(1);
+			const questionRequest = { questions: [{ question: "Continue?", options: [{ label: "Yes" }, { label: "No" }] }] };
+			say({ ...working("Test"), attention: "input_required", attentionId: "q", questionRequest });
+			expect(shown()?.question).toEqual({ attentionId: "q", request: questionRequest });
+			act(() => vi.advanceTimersByTime(5_000));
+			expect(send).toHaveBeenCalledTimes(2);
+			say(working("Retry"));
+			vi.setSystemTime(600_000);
+			say(working("Retried"));
+			act(() => vi.advanceTimersByTime(5_000));
+			expect(shown()?.programReport).toBe("Retried");
+			unmount();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("updates the phone title when an unopened Run learns its schedule name", () => {
@@ -287,6 +412,39 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(JSON.stringify(lastSent(send))).not.toContain("/profiles/");
 	});
 
+	/** #3902: the phone has no act for a change that ended without applying,
+	 * so its waiting line goes the moment the change ends. */
+	it("stops publishing a queued switch as soon as the agent's backend ends it", () => {
+		const waiting = {
+			changeId: "change-1",
+			askedRevision: 7,
+			choice: { account: { id: "acct-spare" } },
+			askedAtMs: 1,
+			deadlineMs: 2,
+		};
+		const keep = (atRest: object) =>
+			act(() => useStore.setState((state) => ({
+				agents: state.agents.map((one) => ({ ...one, atRest } as typeof one)),
+			})));
+		useStore.setState({
+			accounts: [
+				{ id: "acct-work", provider: "claude", name: "Work", dir: "/profiles/work" },
+				{ id: "acct-spare", provider: "claude", name: "Spare", dir: "/profiles/spare" },
+			],
+			agents: [{
+				...agent,
+				runtimeBinding: managedBindingFixture({ sessionId: "hmux-1", credentialId: "acct-work" }),
+			}],
+		});
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const account = () => lastSent(send).placements["hmux-1"].presentation?.account;
+		keep(waiting);
+		expect(account()).toEqual({ label: "Work", pending: { label: "Spare" } });
+		keep({ ...waiting, cause: "deadline_passed" });
+		expect(account()).toEqual({ label: "Work" });
+	});
+
 	/** #3901: a remote backend's folders are its own. Its login is no account
 	 * of this computer's for having its folder's name. */
 	it("names a remote backend's login by its ID, not by this computer's account whose folder has that name", () => {
@@ -468,6 +626,24 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(published()).toBeUndefined();
 	});
 
+	/** #4149: the phone calls nobody while the agent's lead may answer. */
+	it("publishes that an Agent waits for its lead for open and unopened rows", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const waits = () => lastSent(send).placements["hmux-1"].presentation?.waitsForLead;
+		expect(waits()).toBeUndefined();
+		act(() => useAgentAttention.setState({ waitsForLead: { [agent.id]: true } }));
+		expect(waits()).toBe(true);
+		mocks.spaces = [{
+			key: "agent:one", kind: "term", desktopId: "work", projectName: "Dure",
+			title: "Open agent", hmuxSessionId: "hmux-1", agentId: agent.id,
+		} as (typeof mocks.spaces)[number]];
+		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
+		expect(waits()).toBe(true);
+		act(() => useAgentAttention.setState({ waitsForLead: {} }));
+		expect(waits()).toBeUndefined();
+	});
+
 	/** #726: the phone's needs-person authority leaves out an error the
 	 * computer's backend continues after the reset, so each Agent row carries
 	 * that backend's wait, open or unopened, and drops it once it ends. */
@@ -514,7 +690,11 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		} as (typeof mocks.spaces)[number]];
 		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
 		expect(state()).toMatchObject({ displayState: "exited", restingSinceMs: 5 });
-		act(() => useAgentAttention.setState({ restingSince: {} }));
+		// After a failed turn the phone shows and counts it as before the rest.
+		act(() => useAgentAttention.setState({ restingAfterFailure: { [agent.id]: true } }));
+		expect(state()).toMatchObject({ displayState: "error", restingSinceMs: 5 });
+		act(() => useAgentAttention.setState({ restingSince: {}, restingAfterFailure: {} }));
+		expect(state()).toMatchObject({ displayState: "exited" });
 		expect(state()).not.toHaveProperty("restingSinceMs");
 	});
 

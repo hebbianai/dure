@@ -1,6 +1,8 @@
+import { useEffect, useRef } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { useNativeAgentQuestionAnswering } from "@/components/agents/useNativeAgentQuestionAnswering";
 import { Button } from "@/components/ui/button";
 import {
 	nativeAgentApprovalCardRequest,
@@ -11,19 +13,36 @@ import { nativeAgentPromptBackendProfileId } from "@/lib/agents/chat/nativeAgent
 import { nativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentInputFailure";
 import {
 	type NativeAgentRequestAnswer,
+	nativeAgentQuestionAnsweredFirst,
 	nativeAgentQuestionCardRequest,
 	nativeAgentQuestionOption,
 	presentNativeAgentAnswerError,
 } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import {
+	ANSWER_QUESTIONS_CAPABILITY,
+	type NativeAgentQuestionAnswering,
+	type NativeAgentQuestionDraft,
+	nativeAgentQuestionAnswers,
+	useNativeAgentQuestionAnswering as useAnswerings,
+	withOption,
+	withOwnWords,
+} from "@/lib/agents/chat/nativeAgentQuestionAnswering";
+import {
 	type NativeAgentRequests,
 	nativeAgentRequests,
 } from "@/lib/agents/chat/nativeAgentRequests";
+import {
+	type AgentQuestion,
+	answerableQuestion,
+	type PendingQuestion,
+} from "@/lib/agents/questionRequest";
 import { t } from "@/lib/i18n";
 import {
 	answerNativeAgentApproval,
 	answerNativeAgentQuestion,
+	answerNativeAgentQuestions,
 } from "@/lib/ipc/dureAgentNativeInput";
+import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import type { Agent } from "@/types";
@@ -40,6 +59,10 @@ export interface NativeAgentRequestAnswerState {
 export interface NativeAgentRequestsView extends NativeAgentRequests {
 	readonly agentId: string;
 	readonly terminalEpoch?: string;
+	/** This window's answers to the whole ask, where the Host takes them. */
+	readonly answering?: NativeAgentQuestionAnswering;
+	pick(question: number, option: number, multiSelect: boolean): void;
+	write(question: number, words: string, multiSelect: boolean): void;
 	answerApproval(answer: unknown): void;
 	answerQuestion(answer: unknown): void;
 }
@@ -54,9 +77,22 @@ export function useNativeAgentRequests(
 	runtime: HmuxAgentRuntimeState | undefined,
 	{ requestAnswer, setRequestAnswer }: NativeAgentRequestAnswerState,
 ): NativeAgentRequestsView {
-	const requests = nativeAgentRequests(runtime, requestAnswer);
-	const { approval, question, answerable, answer } = requests;
+	const answering = useNativeAgentQuestionAnswering(agent, runtime);
+	const requests = nativeAgentRequests(runtime, requestAnswer, answering);
+	const { approval, question, answerable, answer, stage } = requests;
 	const terminalEpoch = runtime?.terminalEpoch;
+	// The attention the agent waits on when a refusal comes back.
+	const waitsOn = useRef<string>(undefined);
+	useEffect(() => {
+		waitsOn.current = runtime?.attentionId;
+	}, [runtime?.attentionId]);
+	// What was given for the question shown, and never for one before it.
+	const given =
+		typeof answering === "object" &&
+		answering.terminalEpoch === terminalEpoch &&
+		answering.question.attentionId === question?.attentionId
+			? answering
+			: undefined;
 	const sendAnswer = async (
 		attentionId: string,
 		send: (target: {
@@ -82,9 +118,79 @@ export function useNativeAgentRequests(
 			});
 		}
 	};
+	const sendOption = (
+		attentionId: string,
+		asked: AgentQuestion,
+		option: string,
+	) =>
+		sendAnswer(attentionId, (target) =>
+			answerNativeAgentQuestion(target, attentionId, asked.question, option),
+		);
+	/** The whole ask's answers, once for this window. */
+	const sendAnswers = async ({ attentionId, request }: PendingQuestion) => {
+		const { byAgent, change } = useAnswerings.getState();
+		const held = byAgent.get(agent.id);
+		if (
+			held?.question.attentionId !== attentionId ||
+			held.outcome?.state === "sending"
+		)
+			return;
+		const answers = nativeAgentQuestionAnswers(request, held.draft);
+		if (!answers) return;
+		const became = (outcome: NativeAgentQuestionAnswering["outcome"]) =>
+			change(agent.id, attentionId, () => ({ outcome }));
+		became({ state: "sending" });
+		try {
+			await answerNativeAgentQuestions(
+				{
+					agentId: agent.id,
+					backendProfileId: nativeAgentPromptBackendProfileId(agent),
+					expectedTerminalEpoch: held.terminalEpoch,
+				},
+				attentionId,
+				answers,
+			);
+			became({ state: "sent", atMs: Date.now() });
+		} catch (cause) {
+			if (dureBackendCapabilityMissing(cause, ANSWER_QUESTIONS_CAPABILITY)) {
+				// Nothing was sent: the question is answered as before.
+				change(agent.id, attentionId, () => ({
+					outcome: undefined,
+					olderBackend: true,
+				}));
+				const asked = answerableQuestion(request);
+				const [option] = answers[0]?.ownWords ? [] : (answers[0]?.labels ?? []);
+				if (asked && option) await sendOption(attentionId, asked, option);
+				return;
+			}
+			const failure = nativeAgentInputFailure(cause);
+			became(
+				nativeAgentQuestionAnsweredFirst(
+					failure,
+					waitsOn.current === attentionId,
+				)
+					? { state: "answered", atMs: Date.now() }
+					: { state: "failed", failure },
+			);
+		}
+	};
+	const { change } = useAnswerings.getState();
+	const redraft = (
+		next: (draft: NativeAgentQuestionDraft) => NativeAgentQuestionDraft,
+	) => {
+		if (!question || !(stage === "open" || answerable)) return;
+		change(agent.id, question.attentionId, ({ draft }) => ({
+			draft: next(draft),
+		}));
+	};
 	return {
 		...requests,
 		agentId: agent.id,
+		...(given ? { answering: given } : {}),
+		pick: (index, option, multiSelect) =>
+			redraft((draft) => withOption(draft, index, option, multiSelect)),
+		write: (index, words, multiSelect) =>
+			redraft((draft) => withOwnWords(draft, index, words, multiSelect)),
 		...(terminalEpoch !== undefined ? { terminalEpoch } : {}),
 		answerApproval: (value) => {
 			const choice =
@@ -103,16 +209,10 @@ export function useNativeAgentRequests(
 			);
 		},
 		answerQuestion: (value) => {
+			if (question && stage === "open") void sendAnswers(question);
 			const option = answerable && nativeAgentQuestionOption(answerable, value);
 			if (!question || !answerable || !option) return;
-			void sendAnswer(question.attentionId, (target) =>
-				answerNativeAgentQuestion(
-					target,
-					question.attentionId,
-					answerable.question,
-					option,
-				),
-			);
+			void sendOption(question.attentionId, answerable, option);
 		},
 	};
 }
@@ -131,17 +231,24 @@ export function NativeAgentRequestCards({
 	onContinueInTerminal?: () => void;
 	className?: string;
 }) {
-	const { approval, question, answerable, answer, terminalEpoch } = requests;
+	const { approval, question, answerable, answer, stage, terminalEpoch } =
+		requests;
 	if ((!approval && !question) || terminalEpoch === undefined) return null;
 	const place = { agentId: requests.agentId, terminalEpoch };
-	const busy = answer?.state === "sending";
+	const busy = answer?.state === "sending" || stage === "sending";
+	const { draft, outcome } = requests.answering ?? {};
+	const failed = answer?.state === "failed" ? answer : outcome;
 	const answerError =
-		answer?.state === "failed" && answer.failure
-			? presentNativeAgentAnswerError(answer.failure)
+		failed?.state === "failed" && failed.failure
+			? presentNativeAgentAnswerError(failed.failure)
 			: undefined;
 	// Why the last answer did not land, or where the request is answered.
 	const notice = (inTerminal: string) =>
-		requests.answersInTerminal ? (
+		stage === "sent" ? undefined : stage === "answered" ? (
+			<p className="leading-4 text-foreground">
+				{t("agents.nativeChat.question.notSent")}
+			</p>
+		) : requests.answersInTerminal && stage !== "failed" ? (
 			<AnswerInTerminal
 				message={t(inTerminal)}
 				onContinueInTerminal={onContinueInTerminal}
@@ -184,12 +291,36 @@ export function NativeAgentRequestCards({
 			) : (
 				question && (
 					<AgentPendingRequestCard
-						pending={nativeAgentQuestionCardRequest(question, place)}
+						pending={nativeAgentQuestionCardRequest(
+							question,
+							place,
+							answerable !== undefined,
+						)}
 						busy={busy}
 						onAnswer={requests.answerQuestion}
-						answersElsewhere={!answerable}
+						answersElsewhere={!answerable && !stage}
 						questionDeclinable={false}
-						notice={notice("agents.nativeChat.question.inTerminal")}
+						questionDraft={
+							(stage || draft) && {
+								selections: draft?.selections ?? {},
+								otherAnswers: draft?.ownWords ?? {},
+								pick: requests.pick,
+								write: requests.write,
+							}
+						}
+						questionSettled={
+							stage !== undefined && stage !== "open" && stage !== "sending"
+						}
+						settledHeading={
+							stage === "sent" || stage === "answered"
+								? t(`agents.nativeChat.question.${stage}`)
+								: undefined
+						}
+						notice={notice(
+							stage === "not_taken"
+								? "agents.nativeChat.question.notTaken"
+								: "agents.nativeChat.question.inTerminal",
+						)}
 					/>
 				)
 			)}

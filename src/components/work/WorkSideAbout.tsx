@@ -12,6 +12,7 @@ import {
 } from "@/components/agents/useAgentRowFacts";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useOlderAgents } from "@/components/agents/useAgentUpdate";
+import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
@@ -29,6 +30,7 @@ import {
 	AmbiguousAgentRuntimeTargetError,
 } from "@/lib/agents/agentBackendProfile";
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
+import { credentialSwitchFailureClause } from "@/lib/agents/credentialSwitchFailureDescription";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import type {
@@ -81,6 +83,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const launch = useWorkSideAboutLaunch(agent, selectedBackendProfileId);
 	const runsOn = useWorkSideRunsOn(agent);
 	const worksFor = useWorksFor(agent.id);
+	const restart = useFinishAgentRestart(agent);
 	const runState = useWorkSideAgentRunState(agent);
 	const stopAgent = useWorkSideStop(agent);
 	// "Update agents" runs in the main window, and opens its list there.
@@ -237,6 +240,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							<LaunchFactValue
 								label={t("agents.chat.modelLabel")}
 								field={launch.facts.model}
+								ended={launch.kept?.error !== undefined}
 								promptInsteadOfMenu={
 									Boolean(launch.computerChoices) || launch.duplicateTarget
 								}
@@ -256,6 +260,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							<LaunchFactValue
 								label={t("agents.chat.effortLabel")}
 								field={launch.facts.effort}
+								ended={launch.kept?.error !== undefined}
 								promptInsteadOfMenu={
 									Boolean(launch.computerChoices) || launch.duplicateTarget
 								}
@@ -267,12 +272,21 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						</Fact>
 					)}
 					<Fact label={t("work.side.about.account")}>
-						<WorkAccount agent={agent} />
+						<WorkAccount agent={agent} model={launch.currentModel} />
 					</Fact>
 					{launch.kept && (
 						<KeptChange
 							failure={launch.kept.error}
-							onCancel={launch.onCancelKept}
+							busy={launch.keptBusy}
+							// Its failure takes the place of another act's older one.
+							onApplyNow={() => {
+								setActionError(null);
+								launch.onApplyKept();
+							}}
+							onCancel={() => {
+								setActionError(null);
+								launch.onCancelKept();
+							}}
 						/>
 					)}
 					<div aria-hidden="true" className="my-2.5 h-px bg-glass-hairline" />
@@ -342,6 +356,11 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						/>
 					) : (
 						<div className="flex flex-wrap gap-2">
+							{restart && (
+								<span role="status" className="basis-full text-xs text-muted-foreground">
+									{restart.text}
+								</span>
+							)}
 							<Button
 								type="button"
 								variant="outline"
@@ -358,7 +377,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							>
 								{t("work.detail.showInSpace")}
 							</Button>
-							{isStopped ? (
+							{isStopped && !restart ? (
 								<Button
 									type="button"
 									variant="outline"
@@ -379,6 +398,12 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 									onClick={onStopClick}
 								>
 									{t("work.side.about.stop")}
+								</Button>
+							)}
+							{/* After Stop, so that it never appears under a press meant for Stop. */}
+							{restart?.action && (
+								<Button type="button" variant="outline" size="sm" onClick={restart.finish} disabled={restart.busy}>
+									{restart.action}
 								</Button>
 							)}
 							{updatable && (
@@ -412,12 +437,16 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 function LaunchFactValue({
 	label,
 	field,
+	ended = false,
 	promptInsteadOfMenu = false,
 	onOpenCatalog,
 	onSelect,
 }: {
 	label: string;
 	field: AboutLaunchField;
+	/** The kept choice the row shows ended without applying: it still names
+	 * the choice, and no longer says that it waits. */
+	ended?: boolean;
 	promptInsteadOfMenu?: boolean;
 	onOpenCatalog: () => void;
 	onSelect: (value: string | null) => void;
@@ -426,16 +455,17 @@ function LaunchFactValue({
 	if (!field.editable) {
 		return <span>{field.display}</span>;
 	}
+	const waits = field.kept && !ended;
 	return (
 		<SelectField
 			variant="value"
 			aria-label={label}
 			title={
-				field.kept
+				waits
 					? t("agents.runtime.settingsPending")
 					: `${label}: ${field.display}`
 			}
-			className={field.kept ? "text-status-warn" : undefined}
+			className={waits ? "text-status-warn" : undefined}
 			value={field.checkedValue ?? ""}
 			display={field.display}
 			disabled={field.busy}
@@ -476,42 +506,80 @@ function LaunchFactValue({
 	);
 }
 
-/** The change kept for a working agent, under the rows it changes: when it
- * applies, or that it could not be, and the one Cancel for all of it. The
- * words are the pane's for the same change. */
+/** The change kept for a working agent, under the rows it changes. While it
+ * waits: when it applies, and the one Cancel for all of it. Once it ended
+ * without applying: why, and the pane's two acts for it. The words are the
+ * pane's for the same change. */
 function KeptChange({
 	failure,
+	busy,
+	onApplyNow,
 	onCancel,
 }: {
 	failure?: string;
+	/** An act on it runs: none of them takes another click. */
+	busy: boolean;
+	onApplyNow: () => void;
 	onCancel: () => void;
 }) {
+	if (failure) {
+		return (
+			<div
+				data-slot="work-side-about-kept"
+				className="flex flex-col items-start gap-1.5 py-1"
+			>
+				<ErrorText title={failure}>
+					{t("agents.runtime.pendingSettingsFailed", {
+						error: credentialSwitchFailureClause(failure),
+					})}
+				</ErrorText>
+				<div className="flex flex-wrap gap-1.5">
+					<Button
+						type="button"
+						variant="outline"
+						size="xs"
+						disabled={busy}
+						// What interrupting costs, in the words the pane's menu
+						// has above the same act.
+						title={t("agents.runtime.discardSourceDescription")}
+						onClick={onApplyNow}
+					>
+						{t("agents.runtime.applySettingsNow")}
+					</Button>
+					<Button
+						type="button"
+						variant="outline"
+						size="xs"
+						disabled={busy}
+						onClick={onCancel}
+					>
+						{t("agents.runtime.keepCurrentSettings")}
+					</Button>
+				</div>
+			</div>
+		);
+	}
 	return (
 		<div
 			data-slot="work-side-about-kept"
 			className="flex min-h-8 flex-wrap items-center justify-end gap-x-2 py-1 text-right"
 		>
-			{failure ? (
-				<ErrorText title={failure}>
-					{t("agents.runtime.pendingSettingsFailed")}
-				</ErrorText>
-			) : (
-				<p
-					role="status"
-					className="m-0 flex items-center gap-1 text-xs text-muted-foreground"
-				>
-					<Clock3
-						aria-hidden="true"
-						className="size-3 shrink-0 text-status-warn"
-					/>
-					{t("agents.runtime.settingsPending")}
-				</p>
-			)}
+			<p
+				role="status"
+				className="m-0 flex items-center gap-1 text-xs text-muted-foreground"
+			>
+				<Clock3
+					aria-hidden="true"
+					className="size-3 shrink-0 text-status-warn"
+				/>
+				{t("agents.runtime.settingsPending")}
+			</p>
 			<Button
 				type="button"
 				variant="outline"
 				size="xs"
 				aria-label={t("agents.runtime.cancelPendingSettings")}
+				disabled={busy}
 				onClick={onCancel}
 			>
 				{t("common.cancel")}

@@ -1,3 +1,4 @@
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import { requireIndependentProviderConversationInputForAgent } from "@/lib/agents/providerConversationInputAuthority";
 import { remoteAccountDir } from "@/lib/agents/providers";
@@ -6,7 +7,9 @@ import {
 	planRemoteHmuxCatalogTarget,
 	type RemoteHmuxCatalogTargetV1,
 } from "@/lib/hmux/remote/remoteHmuxBroker";
+import { waitForExactHmuxPaneAttachment } from "@/lib/hmux/hmuxPaneAttachment";
 import {
+	hmux,
 	remoteHmuxKnownHostTrust,
 	remoteHmuxManagedRehost,
 	remoteHmuxManagedRehostReconcile,
@@ -27,6 +30,7 @@ import {
 	remoteHmuxManagedBinding,
 } from "@/lib/terminal/terminalBinding";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
+import { wakePaneSpace } from "@/lib/workspace/desktop/wakePaneSpace";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import {
 	resolveNamedAgentPaneSelection,
@@ -150,6 +154,41 @@ function assertRemoteManagedSourceAdmission(agent: Agent): void {
 			"invalid_request",
 			"remote_managed_credential_switch_requires_idle_turn",
 		);
+	}
+}
+
+/** The guard below reads what the source's pane shows. In a resting Space it
+ * shows nothing, or what it showed before the rest: have it attach first. */
+async function showFreshSource(
+	pane: { desktopId: string; panelId: string } | undefined,
+	binding: FencedRemoteManagedBinding,
+): Promise<void> {
+	if (!pane || !wakePaneSpace(pane.panelId)) return;
+	try {
+		await waitForExactHmuxPaneAttachment(
+			{
+				windowLabel: getCurrentWebviewWindow().label,
+				desktopId: pane.desktopId,
+				panelId: pane.panelId,
+				sessionId: binding.sessionId,
+				workspaceId: binding.workspaceId,
+			},
+			({ ownerId, sessionId, workspaceId }) =>
+				hmux.paneAttachmentStatus(ownerId, sessionId, workspaceId),
+		);
+	} catch {
+		return; // The guard refuses what it can't see.
+	}
+	const paneHealthId = hmuxPaneHealthId(pane.desktopId, pane.panelId);
+	for (let check = 0; check < 40; check += 1) {
+		const health = getHmuxPaneHealth(paneHealthId);
+		if (
+			health?.state === "live" &&
+			health.receivedSequence === health.presentedSequence
+		) {
+			return;
+		}
+		await new Promise<void>((resolve) => setTimeout(resolve, 50));
 	}
 }
 
@@ -326,8 +365,10 @@ async function requestRemoteManagedRehost(
 			);
 		}
 		assertRemoteManagedSourceAdmission(agent);
-		if (!conversationId)
+		if (!conversationId) {
+			await showFreshSource(freshPane, sourceBinding);
 			freshRemoteSourceGuard(agent, sourceBinding, sourcePaneHealthId);
+		}
 		if (conversationId) {
 			await requireIndependentProviderConversationInputForAgent(
 				agent,
@@ -354,6 +395,8 @@ async function requestRemoteManagedRehost(
 				{ requireCredential: true },
 			);
 		}
+		// The preflight can outlast the wake.
+		if (!conversationId) await showFreshSource(freshPane, sourceBinding);
 		const preflighted = useStore.getState();
 		const currentAgent = preflighted.agents.find(
 			(candidate) => candidate.id === agent.id,

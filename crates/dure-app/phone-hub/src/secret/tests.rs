@@ -279,8 +279,7 @@ fn a_short_or_late_body_ends_without_a_request_or_an_answer() {
     );
 }
 
-/// The real registry writer, held after the greeting. Short deadlines for
-/// the two expiry cases keep the test independent of the socket sweeper.
+/// Hold the real registry writer after the greeting.
 enum Contention {
     Brief,
     Before,
@@ -293,19 +292,10 @@ impl LocalSecrets for Contention {
         let Request::Give(_, value) = request else {
             panic!("expected a give")
         };
-        let phone = SecretPhone {
-            until: if matches!(self, Self::Before | Self::After) {
-                Instant::now() + Duration::from_millis(60)
-            } else {
-                phone.until
-            },
-            ..*phone
-        };
         if !matches!(self, Self::Before) {
-            phone.authorized(|_| ())?
+            phone.authorized(|_| ())?;
         }
-        let busy = phone.registry.writer().unwrap();
-        let install = || {
+        let install = |phone: &SecretPhone<'_>| {
             phone.at_write(move |_| {
                 drop(value);
                 Reply::Accepted {
@@ -316,32 +306,48 @@ impl LocalSecrets for Contention {
             })
         };
         match self {
-            Self::Before => {
-                phone.authorized(|_| ())?;
-                panic!("a busy registry admitted the preparation")
+            Self::Before | Self::After => {
+                let _busy = phone.registry.writer().unwrap();
+                // Expire only the operation under test. For After, preparation
+                // has already succeeded on the original request budget.
+                let expired = SecretPhone {
+                    until: Instant::now(),
+                    ..*phone
+                };
+                if matches!(self, Self::Before) {
+                    expired.authorized(|_| ())?;
+                    panic!("a busy registry admitted the preparation")
+                }
+                install(&expired)
             }
-            Self::After => install(),
             Self::Brief | Self::Removal => std::thread::scope(|scope| {
-                let removing = matches!(self, Self::Removal).then(|| {
-                    scope.spawn(|| {
-                        assert!(
-                            phone
-                                .registry
-                                .revoke(&phone.device.device_id)
-                                .unwrap()
-                                .is_some()
-                        );
-                    })
-                });
+                // Observe contention on a separate open of the real writer
+                // before letting the current writer finish.
+                let probe = phone.registry.writer().unwrap();
+                probe.unlock().unwrap();
+                let busy = phone.registry.writer().unwrap();
+                let (blocked, wait) = mpsc::channel();
                 scope.spawn(move || {
-                    std::thread::sleep(Duration::from_millis(200));
+                    wait.recv().unwrap();
                     drop(busy);
                 });
-                let outcome = install();
-                if let Some(removing) = removing {
-                    removing.join().unwrap();
+                assert!(matches!(
+                    probe.try_lock(),
+                    Err(std::fs::TryLockError::WouldBlock)
+                ));
+                blocked.send(()).unwrap();
+                if matches!(self, Self::Removal) {
+                    // File locks need not be FIFO. Let the pending removal
+                    // finish before the give rechecks the prepared device.
+                    assert!(
+                        phone
+                            .registry
+                            .revoke(&phone.device.device_id)
+                            .unwrap()
+                            .is_some()
+                    );
                 }
-                outcome
+                install(phone)
             }),
         }
     }

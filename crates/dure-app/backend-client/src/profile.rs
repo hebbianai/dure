@@ -3,14 +3,15 @@
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::Read as _;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dure_app_protocol::MAX_ACCEPTED_BACKEND_CAPABILITIES_V1;
+use dure_private_files::{Entry, open_without_following};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::kept_file::{FileState, owner_only_regular};
 use crate::{
     DureBackendTransportError, PERSISTENT_CAPABILITY, SSH_GATEWAY_CAPABILITY, host_links,
     route_authority, ssh_references,
@@ -215,13 +216,7 @@ pub struct ProtocolVersion {
 pub struct FileIdentity {
     pub path: PathBuf,
     pub digest: [u8; 32],
-    pub device: u64,
-    pub inode: u64,
-    pub size: u64,
-    pub modified_seconds: i64,
-    pub modified_nanoseconds: i64,
-    pub changed_seconds: i64,
-    pub changed_nanoseconds: i64,
+    pub state: FileState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -478,57 +473,47 @@ pub fn validate_profile(profile: &BackendProfile) -> Result<(), DureBackendTrans
     }
 }
 
+/// A catalog that is there and can't be opened or read: no permission, a
+/// symlink, too many open files, an I/O error. It says nothing of which
+/// backends this computer has, unlike a missing one
+/// (`backend_transport_profile_unavailable`), which has none (#4302).
+fn unreadable() -> DureBackendTransportError {
+    DureBackendTransportError::new(
+        "backend_transport_profile_unreadable",
+        "the backend profile catalog could not be read",
+    )
+}
+
 pub fn read_owner_file(path: &Path) -> Result<Vec<u8>, DureBackendTransportError> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|_| {
-            DureBackendTransportError::new(
+    // Whatever is wrong with it is told by opening it.
+    let _ = Entry::kept_at(path);
+    let mut file =
+        open_without_following(path, OpenOptions::new().read(true)).map_err(|error| match error
+            .kind()
+        {
+            std::io::ErrorKind::NotFound => DureBackendTransportError::new(
                 "backend_transport_profile_unavailable",
                 "the backend profile catalog is unavailable",
-            )
+            ),
+            _ => unreadable(),
         })?;
-    let before = file.metadata().map_err(|_| {
-        DureBackendTransportError::new(
-            "backend_transport_profile_unavailable",
-            "the backend profile catalog metadata is unavailable",
-        )
-    })?;
-    if !before.is_file()
-        || before.uid() != unsafe { libc::geteuid() }
-        || before.mode() & 0o077 != 0
-        || before.len() == 0
-        || before.len() > MAX_PROFILE_CATALOG_BYTES
-    {
+    let before = Entry::of(&file).map_err(|_| unreadable())?;
+    if !owner_only_regular(&before, MAX_PROFILE_CATALOG_BYTES) {
         return Err(DureBackendTransportError::new(
             "backend_transport_profile_untrusted",
-            "the backend profile catalog is not an owner-only regular file",
+            before
+                .way_out()
+                .unwrap_or("the backend profile catalog is not an owner-only regular file"),
         ));
     }
-    let mut source = Vec::with_capacity(before.len() as usize);
+    let before = FileState::of(&before);
+    let mut source = Vec::with_capacity(before.size as usize);
     (&mut file)
         .take(MAX_PROFILE_CATALOG_BYTES + 1)
         .read_to_end(&mut source)
-        .map_err(|_| {
-            DureBackendTransportError::new(
-                "backend_transport_profile_unavailable",
-                "the backend profile catalog could not be read",
-            )
-        })?;
-    let after = file.metadata().map_err(|_| {
-        DureBackendTransportError::new(
-            "backend_transport_profile_unavailable",
-            "the backend profile catalog metadata is unavailable",
-        )
-    })?;
-    if source.len() as u64 != before.len()
-        || after.dev() != before.dev()
-        || after.ino() != before.ino()
-        || after.len() != before.len()
-        || after.mtime() != before.mtime()
-        || after.mtime_nsec() != before.mtime_nsec()
-    {
+        .map_err(|_| unreadable())?;
+    let after = Entry::of(&file).map_err(|_| unreadable())?;
+    if source.len() as u64 != before.size || !before.same_content(&FileState::of(&after)) {
         return Err(DureBackendTransportError::new(
             "backend_transport_profile_changed",
             "the backend profile catalog changed while it was read",
@@ -599,17 +584,11 @@ pub fn read_catalog(root: &Path) -> Result<BackendCatalog, DureBackendTransportE
     Ok(catalog)
 }
 
-pub fn selected_profile(
-    root: &Path,
+fn selected_entry<'a>(
+    catalog: &'a BackendCatalog,
     config: &RuntimeConfig,
     explicit_selector: Option<&str>,
-) -> Result<SelectedProfile, DureBackendTransportError> {
-    let catalog = read_catalog(root)?;
-    let ids = catalog
-        .profiles
-        .iter()
-        .map(|profile| profile.id.clone())
-        .collect();
+) -> Result<&'a BackendProfile, DureBackendTransportError> {
     let defaults: Vec<_> = catalog
         .profiles
         .iter()
@@ -637,7 +616,7 @@ pub fn selected_profile(
             ));
         }
     };
-    let profile = catalog
+    catalog
         .profiles
         .iter()
         .find(|profile| profile.id == selected_id)
@@ -646,7 +625,31 @@ pub fn selected_profile(
                 "backend_transport_profile_unavailable",
                 "the selected backend profile does not exist",
             )
-        })?;
+        })
+}
+
+/// Whether `explicit_selector` selects a server. The catalog alone says it: a
+/// server whose key was withdrawn is one all the same. Until this computer's
+/// backend has started there may be no catalog, and then it is not one.
+pub fn names_server(root: &Path, config: &RuntimeConfig, explicit_selector: Option<&str>) -> bool {
+    read_catalog(root).is_ok_and(|catalog| {
+        selected_entry(&catalog, config, explicit_selector)
+            .is_ok_and(|profile| matches!(profile.transport, ProfileTransport::Ssh { .. }))
+    })
+}
+
+pub fn selected_profile(
+    root: &Path,
+    config: &RuntimeConfig,
+    explicit_selector: Option<&str>,
+) -> Result<SelectedProfile, DureBackendTransportError> {
+    let catalog = read_catalog(root)?;
+    let ids = catalog
+        .profiles
+        .iter()
+        .map(|profile| profile.id.clone())
+        .collect();
+    let profile = selected_entry(&catalog, config, explicit_selector)?;
     let ssh_references = match (&profile.transport, profile.ssh.as_deref()) {
         (ProfileTransport::Local { .. }, _) => None,
         (ProfileTransport::Ssh { .. }, Some(ssh)) => Some(ssh_references::from_paths(
@@ -681,7 +684,7 @@ pub fn selected_profile(
         ProfileTransport::Ssh { .. } => host_links::profile_links(root, &catalog.profiles)
             .0
             .into_iter()
-            .find(|link| link.profile_id == selected_id)
+            .find(|link| link.profile_id == profile.id)
             .map(|link| link.host_id),
     };
     Ok(SelectedProfile {

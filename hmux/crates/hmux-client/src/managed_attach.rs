@@ -1,3 +1,4 @@
+use crate::error::GRANT_TIMEOUT_CODE;
 use crate::runtime_broker::RuntimeBroker;
 use crate::{
     ClientError, LocalSession, LocalSessionCatalog, LocalSessionController, SessionClass,
@@ -44,6 +45,19 @@ pub fn prepare_managed_attach_receipt(
         authorization_proof_reference,
     )
     .map_err(protocol_error)
+}
+
+/// The code a runtime's attach broker refuses with after `error`. A grant the
+/// Host did not answer in time keeps the code that says so, because its
+/// caller may ask again; the message says why anything else failed.
+#[doc(hidden)]
+#[must_use]
+pub fn managed_attach_refusal_code(error: &ClientError) -> &'static str {
+    if error.missed_deadline() {
+        GRANT_TIMEOUT_CODE
+    } else {
+        "hmux_managed_attach_unavailable"
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +134,10 @@ impl ManagedSessionAttacher {
             ManagedAttachBrokerResponse::Refused(failure) => {
                 broker.close_input();
                 broker.finish()?;
+                // The Host refused nothing here: it did not answer in time.
+                if failure.code == GRANT_TIMEOUT_CODE {
+                    return Err(ClientError::transport(GRANT_TIMEOUT_CODE, failure.message));
+                }
                 return Err(ClientError::transport(
                     "hmux_managed_attach_refused",
                     format!("{}: {}", failure.code, failure.message),
@@ -219,10 +237,7 @@ fn runtime_error(error: impl fmt::Display) -> ClientError {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use hmux_host::local_discovery::{
-        ClaimLinkage, DiscoveryManifest, HostLifetimeIdentity, LocalEndpoint, LocalEndpointKind,
-        ManifestCommon, ReadyManifest, SessionClass,
-    };
+    use crate::report_agent_state::late_host::{fence, managed_manifest};
     use hmux_runtime_contract::{
         ManagedAttachBrokerResponse, ManagedAttachDecision, ManagedAttachReceipt,
         read_managed_attach_finalization, read_managed_attach_request,
@@ -230,8 +245,8 @@ mod tests {
     };
     use hmux_session_protocol::{
         AuthorizationPosture, FrameBody, FrameCodec, FrameLimits, Hello, HelloAck, InputReceipt,
-        InputReceiptState, LifecycleState, PROTOCOL_V1, ProcessProof, RuntimeContext,
-        ScreenSnapshot, ScreenSnapshotEncoding, SessionFence, VersionRange, WireFrame,
+        InputReceiptState, LifecycleState, PROTOCOL_V1, ProcessProof, ScreenSnapshot,
+        ScreenSnapshotEncoding, SessionFence, WireFrame,
     };
     use std::io::Cursor;
     use std::os::unix::net::UnixListener;
@@ -250,7 +265,7 @@ mod tests {
     fn commits_grant_only_after_controller_hello_ack() {
         let temp = tempfile::tempdir().unwrap();
         let socket_path = temp.path().join("host.sock");
-        let manifest = managed_manifest(&socket_path);
+        let manifest = managed_manifest(&socket_path, CAPABILITIES);
         let (hello, host) = serve_controller(socket_path, fence(&manifest));
         let runtime = fake_runtime(
             temp.path(),
@@ -287,7 +302,7 @@ mod tests {
     #[test]
     fn aborts_grant_when_controller_connection_fails() {
         let temp = tempfile::tempdir().unwrap();
-        let manifest = managed_manifest(&temp.path().join("missing.sock"));
+        let manifest = managed_manifest(&temp.path().join("missing.sock"), CAPABILITIES);
         let runtime = fake_runtime(
             temp.path(),
             ManagedAttachBrokerResponse::prepared(
@@ -317,7 +332,7 @@ mod tests {
     fn brokered_managed_controller_confirms_input_without_a_product_daemon() {
         let temp = tempfile::tempdir().unwrap();
         let socket_path = temp.path().join("host.sock");
-        let manifest = managed_manifest(&socket_path);
+        let manifest = managed_manifest(&socket_path, CAPABILITIES);
         let (_hello, host) = serve_controller(socket_path, fence(&manifest));
         let runtime = fake_runtime(
             temp.path(),
@@ -343,68 +358,6 @@ mod tests {
         assert_eq!(receipt.state, crate::ControllerReceiptState::WrittenToPty);
         controller.detach().unwrap();
         host.join().unwrap();
-    }
-
-    fn managed_manifest(socket_path: &std::path::Path) -> DiscoveryManifest {
-        DiscoveryManifest::Ready(ReadyManifest {
-            common: ManifestCommon {
-                launch_program: None,
-                schema_version: 1,
-                host_build_version: "host-build".into(),
-                supported_protocol: VersionRange {
-                    minimum: PROTOCOL_V1,
-                    maximum: PROTOCOL_V1,
-                },
-                capabilities: CAPABILITIES.iter().map(ToString::to_string).collect(),
-                lifetime: HostLifetimeIdentity {
-                    workspace_id: "workspace-1".into(),
-                    session_id: "session-1".into(),
-                    runner_principal: "runner-1".into(),
-                    runner_instance: "instance-1".into(),
-                    channel_epoch: 1,
-                },
-                host_instance_id: "host-1".into(),
-                provider_id: "codex".into(),
-                runtime_context: RuntimeContext::default(),
-                claim_linkage: ClaimLinkage {
-                    claim_id: Some("claim-1".into()),
-                    kickoff_action_id: None,
-                },
-                host_process: ProcessProof {
-                    process_id: 100,
-                    start_marker: "host-start".into(),
-                },
-                created_unix_ms: 1,
-                session_class: SessionClass::Managed,
-                session_name: None,
-                retirement_policy: None,
-            },
-            provider_process: ProcessProof {
-                process_id: 101,
-                start_marker: "provider-start".into(),
-            },
-            terminal_epoch: "terminal-1".into(),
-            ready_output_seq: 1,
-            endpoint: LocalEndpoint {
-                kind: LocalEndpointKind::UnixSocket,
-                address: socket_path.to_string_lossy().into_owned(),
-            },
-            capability_token: "capability-secret".into(),
-            ready_unix_ms: 2,
-        })
-    }
-
-    fn fence(manifest: &DiscoveryManifest) -> SessionFence {
-        let common = manifest.common();
-        SessionFence {
-            workspace_id: common.lifetime.workspace_id.clone(),
-            session_id: common.lifetime.session_id.clone(),
-            runner_principal: common.lifetime.runner_principal.clone(),
-            runner_instance: common.lifetime.runner_instance.clone(),
-            channel_epoch: common.lifetime.channel_epoch,
-            host_instance_id: common.host_instance_id.clone(),
-            terminal_epoch: "terminal-1".into(),
-        }
     }
 
     fn serve_controller(

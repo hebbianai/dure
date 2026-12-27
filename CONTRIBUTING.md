@@ -34,12 +34,13 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Phone native crate | `pnpm verify:push:mobile-rust` | Untested | Untested | CI | Untested |
 | Phone native crate for Android | `pnpm mobile-rust:android` | Untested | Untested | CI | Untested |
 | Phone native crate for iOS | `pnpm mobile-rust:ios` | CI | Untested | No | No |
-| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | No |
-| Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | No |
+| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | CI |
+| Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | CI |
 | Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | [One crate at a time](#hmux-tests-on-linux), x86_64 | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
 | Desktop crate, compiled for Windows | `pnpm app:windows:check` | No | No | No | CI |
+| Private files and pipe on Windows (makes local accounts and a drive) | `pnpm private:windows` | No | No | No | CI |
 | Desktop app | `pnpm app:dev`, `pnpm build:app` | Yes | No | [With a supply](#windows-and-linux-desktop) | [With prepared inputs](#windows-and-linux-desktop) |
 | iOS app | [Mobile setup](#ios-and-android) | Yes | Untested | No | No |
 | Android app | [Mobile setup](#ios-and-android) | Untested | Untested | Untested | Untested |
@@ -345,9 +346,9 @@ client. Shared runtime and protocol changes can affect several platforms.
 | Platform | Development entrypoints | Current verification and distribution |
 | --- | --- | --- |
 | macOS, Apple Silicon | `pnpm app:dev`, `pnpm build:app` | Anonymous source app build and isolated background native smoke verified. Official desktop download available. |
-| Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, cold-launches the app, and runs the app's own Rust tests and lint on a Windows runner. Its installer artifact is a preview, not an official public release. |
+| Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, opens a terminal in the app, uninstalls it, and runs the app's own Rust tests and lint on a Windows runner. Its installer artifact is a preview, not an official public release. |
 | Linux, x86_64 and arm64 | `pnpm app:linux:doctor`, `pnpm app:linux:build` with a [prepared supply](#windows-and-linux-desktop) | The [Linux package workflow](.github/workflows/linux-desktop.yml) builds AppImage and Debian packages for both architectures on Ubuntu 22.04 and starts each architecture's AppImage under a virtual display. The packages carry the Dure CLI and its backend, which the app installs on first start. Every release since v0.2.63 publishes both packages as a public beta, signed for the in-app updater. On x86_64, clean Ubuntu 24.04 containers were verified natively: the `.deb` installs, both packages open a terminal, run `dure ls` and start a managed agent, and the app updated each package from v0.2.123 to v0.2.124 in place. Not verified: arm64 hardware and a desktop with a GPU or a Wayland session. |
-| iOS | `pnpm --dir mobile tauri ios dev` | Mobile source and Xcode project included. Web tests, shared protocol checks, the native crate's tests on Linux and its compile check for iOS run in CI; device builds, signing and distribution require their own verification. |
+| iOS | `pnpm --dir mobile tauri ios dev` | Mobile source and Xcode project included. Web tests, shared protocol checks, the native crate's tests on Linux and the link of its library for iOS run in CI; device builds, signing and distribution require their own verification. |
 | Android | `pnpm --dir mobile android:dev` | Mobile source and Gradle project included. Web tests, shared protocol checks, the native crate's tests on Linux and its compile check for Android run in CI; emulator/device builds and distribution require their own verification. |
 
 ### macOS desktop
@@ -358,6 +359,19 @@ Install Xcode Command Line Tools and finish its installer before continuing:
 ```sh
 xcode-select --install
 ```
+
+The desktop app's dictation builds [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+from source, which needs CMake; the Command Line Tools do not bring it:
+
+```sh
+brew install cmake
+```
+
+On macOS a small app of its own, "Dure Dictation", opens the microphone, because
+the system gives Dure's permissions to every program in its terminals too. App
+packaging builds it; for `pnpm tauri dev`, build it once with
+`node scripts/stage-dictation-helper.mjs`. Its permission is separate from a
+release's.
 
 Use the [official Node macOS binary](https://nodejs.org/download/release/)
 matching `.node-version` for app packaging; the bundled executable must depend
@@ -510,7 +524,10 @@ also expects Git for Windows with Git Bash on PATH and the x86_64 MSVC Rust host
 [windows-desktop-doctor.mjs](scripts/qa/windows-desktop-doctor.mjs) checks the
 commands and the Rust host, not MSVC or WebView2, and says how to install what
 is missing. Linux requires the GTK, WebKitGTK and other packages checked by
-[linux-desktop-doctor.sh](scripts/qa/linux-desktop-doctor.sh).
+[linux-desktop-doctor.sh](scripts/qa/linux-desktop-doctor.sh). The app's
+dictation builds whisper.cpp from source on every host: Windows needs CMake and
+LLVM (for libclang) on PATH, and the Linux doctor checks for CMake and ALSA's
+headers.
 
 Complete the [shared setup](#development-installation), then run the doctor
 for your native host:
@@ -535,7 +552,7 @@ prepared ones to use. Once those inputs are in place, run the matching
 `pnpm app:windows:verify` / `pnpm app:windows:build` commands. The build command
 creates the NSIS installer; it does not install it. The
 [Windows desktop workflow](.github/workflows/windows-desktop.yml) prepares the
-reviewed native inputs, builds the installer, verifies an installed cold launch,
+reviewed native inputs, builds the installer, installs, uses and uninstalls it,
 uploads the x64 installer as a workflow artifact, and runs the app's own Rust
 tests and lint. The unsigned installer
 uses the configured WebView2 download bootstrapper and is not an official
@@ -571,8 +588,8 @@ Hmux links the Ghostty VT core from a proof, which
 hash-checked Zig toolchain. A Mac with Apple silicon builds the proof for every
 target. A Linux x86_64 computer builds the ones for `x86_64-unknown-linux-musl`
 and `aarch64-unknown-linux-musl`, the static targets that Dure ships, with the
-same bytes; the proof script pins those bytes, so either host refuses a proof
-with others. That is enough to test Hmux and to build the Linux desktop supply.
+same bytes; the proof script pins those bytes, so either host builds a proof
+with others once more and refuses it if it differs again. That is enough to test Hmux and to build the Linux desktop supply.
 The Windows proof also needs a reviewed `rust-objcopy`, a macOS ARM64
 executable:
 
@@ -727,11 +744,18 @@ project and signing changes before committing them.
 For mobile Rust changes, use `pnpm verify:push:mobile-rust` on a suitably
 provisioned host and run the relevant device/simulator smoke. CI runs the same
 checks and compiles the crate for Android (`pnpm mobile-rust:android`) on Linux,
-and the merge queue also compiles the crate for iOS; on a Mac with Xcode,
-`pnpm mobile-rust:ios` does the same. Include the device,
+and the merge queue also builds and links its library for iOS; on a Mac with
+Xcode, `pnpm mobile-rust:ios` does the same. The library links without the
+app's Objective-C, so Rust can't name a function that only the app defines: the
+app hands it over instead, as `SecretSheet.m` does. Include the device,
 OS/SDK versions, source commit and observed behavior in the pull request. An
 iOS or Android release requires device acceptance and platform distribution
 credentials; neither is supplied by the public CI jobs.
+
+Before the change that sets an iOS release's version, run `pnpm mobile-rust:ios`
+on the commit you release, on a Mac with the release's Xcode. If it fails, fix
+that first: the App Store build (`pnpm --dir mobile ios:build:app-store`) would
+stop at the same error. Upload only what that build finished.
 
 When a phone release shows something new that a computer's hub serves, such as
 a request, a catalog field or a session flag, the change that sets that
@@ -1004,11 +1028,14 @@ and the CLI link. It also lints the Windows Hmux runtime for
 the Windows SDK. CI runs every Hmux crate's tests on Linux, those that link the
 terminal core as `x86_64-unknown-linux-musl` programs; a Mac runs the tests of
 the code that differs on macOS, the test guardian's fault matrix and the lints;
-`Rust lints on Linux` formats and lints for Linux and Windows, and the desktop
-app for macOS too. `app:verify`
+`Rust lints on Linux` formats and lints for Linux and Windows, the desktop
+app for macOS too, and `hmux-client` as the phone builds it for iOS
+(`pnpm hmux:mobile`). `app:verify`
 checks the generated extension contracts and formats, lints and tests the
-`crates/dure-app` workspace and its provider driver; CI runs the lints and the
-tests, in six parts, side by side. A test that starts a real backend, or measures
+`crates/dure-app` workspace and its provider driver; CI runs the lints
+and the tests side by side: it builds three sets of tests once
+(`pnpm app:verify:workspace`, `app:verify:library` and `app:verify:programs`) and runs
+them in [slices](docs/maintainers/ci.md#app-core-tests). A test that starts a real backend, or measures
 its size, runs with `--profile dev`, which optimizes the backend as `cargo build`
 does; a plain `cargo test` leaves it unoptimized and much larger.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
@@ -1019,8 +1046,10 @@ build the Ghostty core, so they need a Mac with Apple silicon.
 with the same script as the job `Rust lints on Linux`: it formats and lints the
 Hmux workspace, with the Ghostty core's Rust code but without building the core,
 lints the desktop crate, also for macOS when the `aarch64-apple-darwin` target is
-installed, and lints the Windows Hmux runtime and file writer when the
-`x86_64-pc-windows-msvc` target is installed. It needs the libraries that
+installed, lints the Windows Hmux runtime and file writer when the
+`x86_64-pc-windows-msvc` target is installed, and lints `hmux-client` as the
+phone builds it when the `aarch64-apple-ios` target is installed. It needs the
+libraries that
 `pnpm app:linux:doctor` checks. None of these commands proves a native app or live
 provider workflow works. For Rust, terminal or process-lifecycle changes, also
 include the relevant crate checks and native smoke evidence. Runtime QA must use
@@ -1067,7 +1096,7 @@ its Rust jobs run in the merge queue and on `main`, unless it has the label
 | `verify:push:hub-protocol`, `verify:push:hub-client`, `verify:push:team-qa` | Shared protocol | Runs on Linux and Windows; on macOS in the merge queue | The commands you ran |
 | `verify:push:mobile-rust` | Phone Rust checks | Runs on Linux; on macOS in the merge queue | The commands you ran |
 | `verify:push:hmux-core`, `verify:push:terminal-state-protocol`, `verify:push:hmux-mobile-compat` | Hmux checks, Hmux tests on Linux, Rust lints on Linux | The lints run; the Hmux checks and the Hmux tests on Linux run in the merge queue when you change Hmux, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:hmux-core` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
-| `verify:push:desktop` | Desktop checks, Windows compile check, Rust lints on Linux | The lints and the Windows compile check run; the desktop checks run in the merge queue when you change the desktop app, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
+| `verify:push:desktop` | Desktop checks, Windows checks, Rust lints on Linux | The lints and the Windows checks run; the desktop checks run in the merge queue when you change the desktop app, otherwise [after the merge](#what-runs-after-the-merge) | The commit `pnpm verify:push:desktop` passed on; without a Mac, that `pnpm verify:push:rust-linux` passed |
 | `verify:push:sampler` | Sampler checks, Desktop checks, Rust lints on Linux | The sampler checks and the lints run; the desktop checks, which also test the sampler on macOS, run in the merge queue | The commands you ran |
 | `verify:push:process`, `verify:push:feedback`, `verify:push:tooling:syntax`, `verify:push:qa-tooling:syntax` | None | Don't run | That you ran them, or that you couldn't |
 
@@ -1078,8 +1107,7 @@ checks of the media capture tools and of the QA shell and Python scripts. The
 Hmux checks test the terminal state protocol crates with the repository's
 toolchain, but not with the Rust 1.85.0 of
 `verify:push:terminal-state-protocol`, whose checks of the generated code and
-the schema they also leave out. They don't build Hmux for iOS, as
-`verify:push:hmux-mobile-compat` does. When `pnpm gate:scope` lists one of these
+the schema they also leave out. When `pnpm gate:scope` lists one of these
 suites, run it yourself and say so.
 
 <a id="what-runs-after-the-merge"></a>

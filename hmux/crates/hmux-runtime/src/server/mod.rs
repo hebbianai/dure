@@ -7,7 +7,6 @@ pub(crate) use client_connection::{
     AttachReply, ClientTransport, FIRST_OUTBOUND_FRAME_ID, attach_reply, refuse,
     run_subscriber_outbound, send_body, write_error_within,
 };
-#[cfg(feature = "terminal-state-stream")]
 pub(crate) use client_connection::{
     prepare_terminal_viewport, refuse_terminal_viewport_attach, seed_terminal_delivery,
 };

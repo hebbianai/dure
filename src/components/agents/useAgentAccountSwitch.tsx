@@ -25,6 +25,7 @@ import {
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { pendingAccountSwitch } from "@/lib/agents/agentRuntimeAtRest";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -68,6 +69,9 @@ export interface AgentAccountPort {
 	cancelPending(): Promise<unknown>;
 	/** The pane also opens the account menu from its sign-in recovery. */
 	readonly menu?: { open: boolean; onOpenChange(open: boolean): void };
+	/** Signs an account of this computer in where the surface shows it; in a
+	 * pane of the active Space without it. */
+	signIn?(account: AccountProfile): void;
 	/** SSH host sign-in and copy open a terminal in the pane's own dock. */
 	readonly remote?: {
 		readonly hostName?: string;
@@ -185,15 +189,9 @@ export function useAgentAccountSwitch({
 
 	const effectiveAccountId = agentCredentialReferenceId(agent) ?? null;
 	const currentAccount = accountChoices.current(effectiveAccountId);
-	// A launch-selection-only intent keeps its credential; the launch pills
-	// present it, not the account switcher.
-	const pendingCredentialSwitch =
-		binding?.runtime === "hmux_managed_v1" &&
-		(!agent.pendingCredentialSwitch?.targetLaunchSelection ||
-			agent.pendingCredentialSwitch.targetCredentialId !==
-				agent.pendingCredentialSwitch.sourceCredentialId)
-			? agent.pendingCredentialSwitch
-			: undefined;
+	// A change that keeps its account is not drawn here: the launch pills and
+	// the View control present those.
+	const pendingCredentialSwitch = pendingAccountSwitch(agent);
 	// Over SSH without a backend a provider with Chat still moves its
 	// conversation; one that finds it by its account can't, Chat or not.
 	const identityBlock =
@@ -406,11 +404,13 @@ export function useAgentAccountSwitch({
 			? {
 					name: remoteRecoveryAccount.name,
 					signIn: () =>
-						openProviderSignIn(
-							agent.provider,
-							remoteRecoveryAccount.name,
-							remoteRecoveryAccount,
-						),
+						port.signIn
+							? port.signIn(remoteRecoveryAccount)
+							: openProviderSignIn(
+									agent.provider,
+									remoteRecoveryAccount.name,
+									remoteRecoveryAccount,
+								),
 				}
 			: undefined;
 

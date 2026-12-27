@@ -7,13 +7,14 @@ use super::*;
 use crate::fixture_executable::write_fixture_executable;
 use hmux_client::{
     AgentStateReport, AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest,
-    ProviderConversationIdentity, SessionDescriptor,
+    ProviderConversationIdentity, ReportWait, SessionDescriptor,
 };
 
 const OBSERVED: &str = "observed-conversation";
 
 struct FreshFixture {
     name: &'static str,
+    programs: HeldPrograms,
     state: tempfile::TempDir,
     discovery_root: std::path::PathBuf,
     cwd: std::path::PathBuf,
@@ -25,10 +26,11 @@ impl FreshFixture {
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-        fs::write(state.path().join("hold-open"), b"1").unwrap();
+        let programs = HeldPrograms::new(state.path());
         let request = Self::request_for(name, "", &state, &cwd);
         Self {
             name,
+            programs,
             state,
             discovery_root,
             cwd,
@@ -100,19 +102,23 @@ impl FreshFixture {
     /// SessionStart hook or Codex's thread start does.
     fn report_first(&self, source: &SessionDescriptor) -> AgentStateReportOutcome {
         let fence = source.fence().unwrap();
-        ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &self.cwd)
-            .with_discovery_root(&self.discovery_root)
-            .report_agent_state_for_fence(
-                ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
-                AgentStateReport::identity_only(ProviderConversationIdentity {
-                    provider_id: "fixture".into(),
-                    conversation_id: OBSERVED.into(),
-                    previous_conversation_id: None,
-                    expected_fence: Some(fence.clone()),
-                }),
-                fence,
-            )
-            .unwrap()
+        ManagedAgentStateReporter::new(
+            env!("CARGO_BIN_EXE_hmux-runtime"),
+            &self.cwd,
+            ReportWait::Patient,
+        )
+        .with_discovery_root(&self.discovery_root)
+        .report_agent_state_for_fence(
+            ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+            AgentStateReport::identity_only(ProviderConversationIdentity {
+                provider_id: "fixture".into(),
+                conversation_id: OBSERVED.into(),
+                previous_conversation_id: None,
+                expected_fence: Some(fence.clone()),
+            }),
+            fence,
+        )
+        .unwrap()
     }
 
     /// What the Resume button and Refresh send: the same session, resuming
@@ -152,7 +158,7 @@ impl FreshFixture {
     }
 
     fn release(&self, live: &SessionDescriptor) {
-        fs::remove_file(self.state.path().join("hold-open")).unwrap();
+        self.programs.let_go();
         wait_for_exited(&self.discovery_root, &live.workspace_id, &live.session_id);
     }
 }
@@ -255,7 +261,7 @@ fn a_fresh_session_whose_provider_may_still_run_keeps_its_observed_conversation(
         refused.contains(&source.session_id),
         "the refusal names the session that may still write it: {refused}"
     );
-    fs::remove_file(fixture.state.path().join("hold-open")).unwrap();
+    fixture.programs.let_go();
     wait_for_exact_process_absence(&source.provider_process, "observed provider");
 }
 

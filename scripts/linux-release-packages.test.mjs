@@ -411,12 +411,20 @@ function tauriDeb(root) {
   fs.mkdirSync(path.join(tree, "usr/lib/Dure/resources/hmux-remote"), { recursive: true });
   fs.mkdirSync(path.join(tree, "usr/bin"), { recursive: true });
   fs.writeFileSync(path.join(tree, "usr/bin/dure"), "app\n", { mode: 0o755 });
+  for (const name of ["hmux", "hmux-runtime"]) {
+    fs.writeFileSync(path.join(tree, "usr/bin", name), executable(62, name), { mode: 0o755 });
+  }
   fs.writeFileSync(path.join(tree, "usr/lib/Dure/resources/hmux-remote/install.json"), "{}\n");
   fs.writeFileSync(path.join(tree, "DEBIAN/control"), [
     "Package: dure", "Version: 0.2.63", "Architecture: amd64", "Installed-Size: 10",
     "Maintainer: fixture", "Description: fixture", "",
   ].join("\n"));
-  fs.writeFileSync(path.join(tree, "DEBIAN/md5sums"), `${createHash("md5").update("app\n").digest("hex")}  usr/bin/dure\n`);
+  const md5 = (bytes) => createHash("md5").update(bytes).digest("hex");
+  fs.writeFileSync(path.join(tree, "DEBIAN/md5sums"), [
+    `${md5("app\n")}  usr/bin/dure`,
+    ...["hmux", "hmux-runtime"].map((name) => `${md5(executable(62, name))}  usr/bin/${name}`),
+    "",
+  ].join("\n"));
   fs.mkdirSync(path.join(tree, "usr/share/doc/dure"), { recursive: true });
   fs.writeFileSync(path.join(tree, "usr/share/doc/dure/copyright"), "copyright\n");
   // Standard modes whatever the umask, then the one document that has none.
@@ -461,12 +469,29 @@ test.skipIf(!dpkgDeb)("adds the Dure CLI to the Debian package with its links, m
   expect(sums).toContain(`${createHash("md5").update(executable(62, "node")).digest("hex")}  usr/lib/Dure/resources/dure-cli/versions/0.2.63+fixture/bin/node`);
   // md5sums lists regular files only; links travel as links.
   expect(sums.some((line) => line.endsWith("dure-cli/current") || line.endsWith("fixture/bin/dure"))).toBe(false);
+  // The Hmux programs are in the package once, in the payload (#4117).
+  for (const name of ["hmux", "hmux-runtime"]) {
+    const program = path.join(unpacked, "usr/bin", name);
+    expect(fs.readlinkSync(program)).toBe(`../lib/Dure/resources/dure-cli/current/bin/${name}`);
+    expect(fs.readFileSync(program).equals(executable(62, name))).toBe(true);
+    expect(sums.some((line) => line.endsWith(`  usr/bin/${name}`))).toBe(false);
+  }
   const contents = execFileSync("dpkg-deb", ["--contents", deb], { encoding: "utf8" });
   expect(contents).toMatch(/^lrwxrwxrwx root\/root .* \.\/usr\/lib\/Dure\/resources\/dure-cli\/current -> versions\/0\.2\.63\+fixture$/m);
   expect(contents).toMatch(/^-rw-r--r-- root\/root .* \.\/usr\/share\/doc\/dure\/copyright$/m);
   // A finished package is left as it is.
   const before = fs.readFileSync(deb);
   expect(finishDeb({ root, bundleRoot, arch: "x86_64" })).toBe(false);
+  expect(fs.readFileSync(deb).equals(before)).toBe(true);
+});
+
+test.skipIf(!dpkgDeb)("keeps the Debian package when its Hmux programs are not the payload's", () => {
+  const root = checkout();
+  const payload = stageCli(root);
+  const { bundleRoot, deb } = tauriDeb(root);
+  fs.writeFileSync(path.join(payload, "current/bin/hmux"), executable(62, "other"));
+  const before = fs.readFileSync(deb);
+  expect(() => finishDeb({ root, bundleRoot, arch: "x86_64" })).toThrow("usr/bin/hmux differs from the Dure CLI payload's hmux");
   expect(fs.readFileSync(deb).equals(before)).toBe(true);
 });
 

@@ -4,13 +4,18 @@
 //! broker as Claude delivered it. The broker decides what the event reports
 //! with the provider-owned rules (`dure-provider-hooks`) and delivers it to
 //! the exact Host generation, so one owner decides Claude's state on every
-//! platform, whether or not the desktop app runs.
+//! platform, whether or not the desktop app runs. The hook of a question then
+//! goes on as the broker that waits for the person's answers (#2359).
 
 use crate::runtime_broker::RuntimeBroker;
 use crate::{AgentStateReportOutcome, ClientError, SessionFence};
 use hmux_runtime_contract::{
     ClaudeHookObservation, MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND,
     ManagedAgentStateReportBrokerResponse, ManagedAgentStateReportRequest,
+};
+#[cfg(unix)]
+use hmux_runtime_contract::{
+    MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND, ManagedQuestionWaitRequest, write_json_frame,
 };
 use std::path::PathBuf;
 use std::process::Command;
@@ -61,15 +66,7 @@ impl ManagedClaudeHookReporter {
         source_sequence: u64,
         announced_by_process: Option<u32>,
     ) -> Result<ClaudeHookReceipt, ClientError> {
-        if !self.runtime_executable.is_absolute() {
-            return Err(runtime_error("managed Hmux runtime path must be absolute"));
-        }
-        if !self.runtime_working_directory.is_absolute() || !self.runtime_working_directory.is_dir()
-        {
-            return Err(runtime_error(
-                "managed Hmux runtime working directory must be an existing absolute directory",
-            ));
-        }
+        let mut command = self.broker(MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND)?;
         let request = ManagedAgentStateReportRequest::claude_hook(
             expected_fence,
             ClaudeHookObservation {
@@ -81,14 +78,6 @@ impl ManagedClaudeHookReporter {
         .map_err(|error| {
             ClientError::transport("hmux_claude_hook_report_invalid", error.to_string())
         })?;
-        let mut command = Command::new(&self.runtime_executable);
-        command
-            .arg("--no-autostart")
-            .arg(MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND)
-            .current_dir(&self.runtime_working_directory);
-        if let Some(discovery_root) = &self.discovery_root {
-            command.env(crate::DISCOVERY_ROOT_ENV, discovery_root);
-        }
         let mut broker = RuntimeBroker::<ManagedAgentStateReportBrokerResponse>::spawn(
             &mut command,
             "managed Claude hook report",
@@ -109,6 +98,87 @@ impl ManagedClaudeHookReporter {
             )),
         }
     }
+
+    /// Replaces this process, the hook of a reported question, with the
+    /// broker that waits for the person's answers and prints the hook's output
+    /// for Claude. So one process waits, and Claude is the parent it follows.
+    /// `source_sequence` is the one of exactly that report. Returns only when
+    /// the broker could not take over.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn become_question_wait(
+        &self,
+        expected_fence: SessionFence,
+        event: serde_json::Value,
+        source_sequence: u64,
+    ) -> ClientError {
+        let hook = ClaudeHookObservation {
+            event,
+            source_sequence,
+        };
+        let command = ManagedQuestionWaitRequest::claude_hook(expected_fence, hook)
+            .map_err(|error| runtime_error(&error.to_string()))
+            .and_then(|request| {
+                let mut command = self.broker(MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND)?;
+                let input = held_input(&request)
+                    .map_err(|error| runtime_error(&format!("could not hand over: {error}")))?;
+                command.stdin(input);
+                Ok(command)
+            });
+        match command {
+            Ok(mut command) => {
+                let error = std::os::unix::process::CommandExt::exec(&mut command);
+                runtime_error(&format!("could not become the question wait: {error}"))
+            }
+            Err(error) => error,
+        }
+    }
+
+    fn broker(&self, subcommand: &str) -> Result<Command, ClientError> {
+        if !self.runtime_executable.is_absolute() {
+            return Err(runtime_error("managed Hmux runtime path must be absolute"));
+        }
+        if !self.runtime_working_directory.is_absolute() || !self.runtime_working_directory.is_dir()
+        {
+            return Err(runtime_error(
+                "managed Hmux runtime working directory must be an existing absolute directory",
+            ));
+        }
+        let mut command = Command::new(&self.runtime_executable);
+        command
+            .arg("--no-autostart")
+            .arg(subcommand)
+            .current_dir(&self.runtime_working_directory);
+        if let Some(discovery_root) = &self.discovery_root {
+            command.env(crate::DISCOVERY_ROOT_ENV, discovery_root);
+        }
+        Ok(command)
+    }
+}
+
+/// A standard input that holds the whole of `request`, because nobody is left
+/// to write it once this process is replaced. Fails, rather than waits, if
+/// the system takes less than all of it.
+#[cfg(unix)]
+fn held_input(request: &ManagedQuestionWaitRequest) -> std::io::Result<std::process::Stdio> {
+    use std::fs::File;
+    use std::io::Error;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let mut pair = [-1; 2];
+    // SAFETY: pipe initializes both slots on success.
+    if unsafe { libc::pipe(pair.as_mut_ptr()) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: each new descriptor is owned by exactly one File.
+    let (reader, mut writer) = unsafe { (File::from_raw_fd(pair[0]), File::from_raw_fd(pair[1])) };
+    // SAFETY: the descriptor is the new pipe's write end.
+    if unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+        return Err(Error::last_os_error());
+    }
+    write_json_frame(&mut writer, request).map_err(Error::other)?;
+    // A clone closes on exec, and the broker has it as its input alone.
+    reader.try_clone().map(Into::into)
 }
 
 fn runtime_error(message: &str) -> ClientError {

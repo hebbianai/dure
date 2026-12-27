@@ -1,7 +1,11 @@
 import { X } from "lucide-react";
+import { useMemo } from "react";
+import { useAgentRevealTargets } from "@/components/agents/useNextUp";
+import { AgentSessionRehostPublication } from "@/components/workspace/useAgentSessionWindowRehost";
 import {
 	useAgentUpdateNotNow,
 	useAgentUpdateRun,
+	useAgentUpdateSources,
 	useAgentHostBuildReads,
 	useAutomaticAgentUpdate,
 	useOlderAgents,
@@ -13,7 +17,6 @@ import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
 	type AgentUpdateCandidate,
-	agentUpdateCounts,
 	automaticAgentUpdateStage,
 	oneRelease,
 } from "@/lib/agents/agentUpdate";
@@ -28,13 +31,33 @@ import {
 import { agentUpdateStatusText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
+import type { Agent } from "@/types";
 
-/** In the main window: the reads of which Dure each agent's Host runs, and
- * the agents the run takes by itself. It shows nothing. */
+/** The main window reads Host releases, runs automatic updates and answers
+ * large windows for agents with an offer or a row, including a restart.
+ * Work resolves the same panes from mounted Spaces and saved layouts. */
 export function AgentUpdateAutomatic() {
 	useAgentHostBuildReads();
-	useAutomaticAgentUpdate();
-	return null;
+	const older = useOlderAgents();
+	useAutomaticAgentUpdate(older);
+	const agents = useAgentUpdateSources(older);
+	return agents.length ? <AgentUpdateSources agents={agents} /> : null;
+}
+
+function AgentUpdateSources({ agents }: { agents: Agent[] }) {
+	const ids = useMemo(() => agents.map((agent) => agent.id), [agents]);
+	const targets = useAgentRevealTargets(ids);
+	return agents.map((agent) => {
+		const target = targets.get(agent.id);
+		return target?.kind === "pane" ? (
+			<AgentSessionRehostPublication
+				key={agent.id}
+				agent={agent}
+				paneId={target.panelId}
+			/>
+		) : null;
+	});
 }
 
 /** The card the corner shows: while the run updates agents by itself, how
@@ -52,9 +75,9 @@ export type AgentUpdateCard =
 			kind: "automatic";
 			version: string | null;
 			line: string;
-			/** How many agents the run left to the person, once only those are
-			 * left; null while it goes on. */
-			left: number | null;
+			/** The agents the run left to the person, once only those are left;
+			 * null while it goes on. */
+			left: readonly AgentUpdateCandidate[] | null;
 	  }
 	| {
 			kind: "offer";
@@ -89,12 +112,14 @@ export function useAgentUpdateCard(): AgentUpdateCard | null {
 		const states = run.rows.map((row) => row.state);
 		const stage = automaticAgentUpdateStage(states);
 		if (!run.cardAnswered && stage !== "done") {
-			const counts = agentUpdateCounts(states);
 			return {
 				kind: "automatic",
 				version: oneRelease(run.rows),
 				line: agentUpdateStatusText(run, running, []),
-				left: stage === "left" ? counts.total - counts.updated : null,
+				left:
+					stage === "left"
+						? run.rows.filter((row) => row.state.kind !== "updated")
+						: null,
 			};
 		}
 	} else if (
@@ -146,6 +171,28 @@ function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>) {
 	);
 }
 
+/** Says on a Mac that macOS may stop those of `agents`, a card's, that run on
+ * it from reaching other computers on the local network until they restart: it
+ * goes by the app process that started them, which the update ended, and may
+ * not ask (#4060). */
+function LocalNetworkLine({
+	agents,
+}: {
+	agents: readonly AgentUpdateCandidate[];
+}) {
+	if (!isMacPlatform() || agents.every((agent) => agent.hostId !== undefined))
+		return null;
+	return (
+		<p className="mt-2 text-sm text-muted-foreground">
+			{t(
+				agents.length === 1
+					? "agents.update.cardLocalNetworkOne"
+					: "agents.update.cardLocalNetworkMany",
+			)}
+		</p>
+	);
+}
+
 /** After an update, the agents that were running keep the build they started
  * with (#2694). This card says so in the main window's notice corner, after
  * the app's own update, and opens the list; "Not now" keeps it away until an
@@ -162,11 +209,12 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 						? card.version === null
 							? t("agents.update.autoCardTitleReleases")
 							: t("agents.update.autoCardTitle", { version: card.version })
-						: card.left === 1
+						: card.left.length === 1
 							? t("agents.update.cardTitleOne")
-							: t("agents.update.cardTitleMany", { count: card.left })
+							: t("agents.update.cardTitleMany", { count: card.left.length })
 				}
 				line={card.line}
+				left={card.left ?? []}
 			/>
 		);
 	}
@@ -195,6 +243,7 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 						: t("agents.update.cardTitleMany", { count: card.count })}
 				</h2>
 				<p className="mt-3 text-sm text-muted-foreground">{offerBody(card)}</p>
+				<LocalNetworkLine agents={card.offered} />
 				<div className="mt-4 flex flex-wrap items-center gap-2">
 					<Button type="button" size="sm" onClick={openAgentUpdate}>
 						{t("agents.update.open")}
@@ -281,9 +330,11 @@ function AgentUpdateProgressBar({
 function AutomaticAgentUpdateCard({
 	title,
 	line,
+	left,
 }: {
 	title: string;
 	line: string;
+	left: readonly AgentUpdateCandidate[];
 }) {
 	return (
 		<CornerNotice>
@@ -297,6 +348,7 @@ function AutomaticAgentUpdateCard({
 				<p role="status" className="mt-3 text-sm text-muted-foreground">
 					{line}
 				</p>
+				<LocalNetworkLine agents={left} />
 				<div className="mt-4 flex flex-wrap items-center gap-2">
 					<Button type="button" size="sm" onClick={openAgentUpdate}>
 						{t("agents.update.show")}

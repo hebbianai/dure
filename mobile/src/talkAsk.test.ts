@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import type { AgentChatLastFailure } from "./agentChat";
 import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
 import { t } from "./i18n";
@@ -10,7 +11,7 @@ import type { HubProbeSession } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
-import { needsYouKey, renderApprovalRow, type WaitActions } from "./workWaits";
+import { needsYouKey, placeWaits, renderApprovalRow, type WaitActions } from "./workWaits";
 
 const now = 1_700_000_000_000;
 const approval: PendingApproval = {
@@ -72,6 +73,7 @@ function listOf(
 	sessions: HubProbeSession[],
 	talks: string[],
 	chatPending?: CensusModel["chatPending"],
+	chatFailures?: CensusModel["chatFailures"],
 ): WorkList {
 	const hub: HubSessions = { hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions };
 	const said: RecentSource = { id: "qa-hub", label: "QA Mac", reachable: true, readAtMs: now, rows: talks.map(talk) };
@@ -84,6 +86,7 @@ function listOf(
 		layout: { desktop_order: [], placements: {} },
 		said: [said],
 		...(chatPending ? { chatPending } : {}),
+		...(chatFailures ? { chatFailures } : {}),
 	};
 	return projectWork(model).list;
 }
@@ -108,11 +111,11 @@ const everyWait = () =>
 	);
 
 describe("what a conversation shows its agent asks (#3113)", () => {
-	it("is the agent's approval or question, and no other wait", () => {
+	it("is the agent's approval or question, or its failed turn, and no other wait", () => {
 		const list = everyWait();
 		expect(talkAsk(list, talkKey("approves"))?.status.kind).toBe("approval");
 		expect(talkAsk(list, talkKey("asks"))?.status.kind).toBe("input");
-		expect(talkAsk(list, talkKey("errs"))).toBeUndefined();
+		expect(talkAsk(list, talkKey("errs"))?.status.kind).toBe("error");
 		expect(talkAsk(list, talkKey("works"))).toBeUndefined();
 		expect(talkAsk(list, talkKey("nobody"))).toBeUndefined();
 	});
@@ -141,6 +144,12 @@ describe("the conversation an alert opens on (#3113)", () => {
 });
 
 describe("the card above the box (#3113)", () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => vi.useRealTimers());
+
+	/** Lists `card` as home does, which starts its hold on the test's clock. */
+	const place = (card: Parameters<typeof needsYouKey>[0]) =>
+		placeWaits([card], { keys: { cards: [], answers: {} }, folders: { cards: [], answers: {} } });
 	const actions = () => ({
 		open: vi.fn<WaitActions["open"]>(),
 		openTerminal: vi.fn<NonNullable<WaitActions["openTerminal"]>>(),
@@ -216,7 +225,7 @@ describe("the card above the box (#3113)", () => {
 		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
 	});
 
-	it("answers a terminal agent's one-choice question above the box, and leads to its terminal (#2011)", async () => {
+	it("answers a terminal agent's one-choice question above the box, and leads to its terminal (#2011)", () => {
 		const question: PendingQuestion = {
 			attentionId: "attention-8",
 			request: {
@@ -233,6 +242,7 @@ describe("the card above the box (#3113)", () => {
 		const list = listOf([agent("asks", "input", { question_answer: true, presentation: { question } })], ["asks"]);
 		const card = talkAsk(list, talkKey("asks"))!;
 		const act = { ...actions(), answerQuestion: vi.fn<NonNullable<WaitActions["answerQuestion"]>>() };
+		place(card);
 		const node = renderTalkAsk(card, {}, act)!;
 		expect(buttons(node)).toEqual(["Staging", "Production", t("chat.openTerminal")]);
 		// The terminal stands apart, under what it is for, and is no answer.
@@ -240,14 +250,15 @@ describe("the card above the box (#3113)", () => {
 			t("chat.question.wordsInTerminal") + t("chat.openTerminal"),
 		);
 		const production = node.querySelectorAll("button")[1];
-		await vi.waitFor(() => expect(production.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(production.disabled).toBe(false);
 		production.click();
 		expect(act.answerQuestion).toHaveBeenCalledWith(card, "Production");
 		const sent = { [needsYouKey(card)]: { attentionId: question.attentionId, state: "sent" as const } };
 		expect(renderTalkAsk(card, sent, act)).toBeUndefined();
 	});
 
-	it("renders a chat-owned agent's approval and single-choice question inline above the box (#2471)", async () => {
+	it("renders a chat-owned agent's approval and single-choice question inline above the box (#2471)", () => {
 		const chatApproval = agent("chat-a", "blocked", { agent_chat: true, approval_answer: false });
 		const chatQuestion = agent("chat-q", "input", { agent_chat: true, approval_answer: false });
 		const keyOf = (id: string) => rowKey(listOf([agent(id, "blocked", { agent_chat: true })], [id]), id);
@@ -293,10 +304,12 @@ describe("the card above the box (#3113)", () => {
 		).toBeUndefined();
 
 		// Its answer goes the way the Work list's does, past the same owner check.
+		place(approvalCard);
 		const pressed = document.createElement("div");
 		pressed.append(renderTalkAsk(approvalCard, {}, act)!);
 		const deny = [...pressed.querySelectorAll("button")].find((node) => node.textContent === t("agentChat.permission.deny"))!;
-		await vi.waitFor(() => expect(deny.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(deny.disabled).toBe(false);
 		deny.click();
 		expect(act.answerChat).toHaveBeenCalledWith(approvalCard, "req-a", { kind: "permission", allow: false });
 
@@ -309,5 +322,82 @@ describe("the card above the box (#3113)", () => {
 				[needsYouKey(questionCard)]: { requestId: "req-q", state: "sent" },
 			}),
 		).toBeUndefined();
+	});
+});
+
+describe("a failed turn in the conversation (#4290)", () => {
+	const open = vi.fn();
+	const openTerminal = vi.fn();
+	const retryTurn = vi.fn();
+	const lost: AgentChatLastFailure = {
+		sequence: 3,
+		copy: "agents.chat.turnFailure.connectionLost",
+		detail: "socket hang up",
+		recoveries: [{ kind: "retry", text: "Fix the build" }],
+	};
+	const chatAgent = (patch: Partial<HubProbeSession["presentation"]> = {}) =>
+		agent("errs", "error", { agent_chat: true, session_class: "chat_owned", presentation: patch as never });
+	const rowOf = (session: HubProbeSession) => workItems(listOf([session], ["errs"]))[0]?.view?.row.key ?? "";
+	/** The card of the conversation with `session`, after `failure` was read. */
+	function draw(session: HubProbeSession, failure?: AgentChatLastFailure | null, chatAnswers = {}) {
+		const list = listOf([session], ["errs"], undefined, failure === undefined ? undefined : { [rowOf(session)]: failure });
+		const card = talkAsk(list, talkKey("errs"));
+		const node = card && renderTalkAsk(card, {}, { open, openTerminal, retryTurn }, chatAnswers);
+		return { card, node, says: node?.querySelector("[role=status]")?.textContent, button: node?.querySelector("button") };
+	}
+
+	it("says why, and sends the message again where its chat offers that", () => {
+		const { node, says, button } = draw(chatAgent(), lost);
+		// The provider's own words are its chat's to show.
+		expect(says).toBe(t("agents.chat.turnFailure.connectionLost"));
+		expect(node?.querySelectorAll("button")).toHaveLength(1);
+		expect(button?.textContent).toBe(t("chat.retry"));
+	});
+
+	it.each([
+		["a reason only the computer can act on", { ...lost, copy: "agents.chat.turnFailure.authenticationFailed", recoveries: [] },
+			"agents.chat.turnFailure.authenticationFailed"],
+		["a reason nobody knows", { ...lost, copy: "agents.chat.turnFailure.providerError", recoveries: [] },
+			"agents.chat.turnFailure.providerError"],
+		["a timeline that says no failure", null, "home.needsYou.error"],
+	])("opens its chat for %s", (_name, failure, copy) => {
+		const { says, button } = draw(chatAgent(), failure);
+		expect(says).toBe(t(copy));
+		expect(button?.textContent).toBe(t("talk.openChat"));
+		open.mockClear();
+		button?.click();
+		expect(open).toHaveBeenCalledTimes(1);
+	});
+
+	it("adds Dure's own words on a cloud's failure", () => {
+		const detail = { key: "work.cloud.signIn", vars: { name: "Codex Cloud", provider: "Codex", version: "1" } };
+		const { says } = draw(chatAgent(), { ...lost, copy: "agents.chat.turnFailure.providerError", detail, recoveries: [] });
+		expect(says).toContain(t("agents.chat.turnFailure.providerError"));
+		expect(says).toContain(t(detail.key, detail.vars));
+	});
+
+	it("waits until the timeline was read, and goes once the message went again", () => {
+		expect(draw(chatAgent()).card).toBeUndefined();
+		const { card } = draw(chatAgent(), lost);
+		if (!card) throw new Error("no card");
+		const key = needsYouKey(card);
+		expect(draw(chatAgent(), lost, { [key]: { requestId: key, state: "sent" } }).node).toBeUndefined();
+		const failed = (problem: string) =>
+			draw(chatAgent(), lost, { [key]: { requestId: key, state: "failed", problem: { key: problem, giveBack: true } } });
+		const refused = failed("agentChat.notReached");
+		expect(refused.node?.querySelector("[role=alert]")?.textContent).toBe(t("agentChat.notReached"));
+		expect(refused.button?.textContent).toBe(t("chat.retry"));
+		// It may have gone, so a second one is the person's to decide there.
+		expect(failed("agentChat.uncertain").button?.textContent).toBe(t("talk.openChat"));
+	});
+
+	it("stays for an agent that rests after it", () => {
+		expect(draw(chatAgent({ restingSinceMs: now - 1000 } as never), lost).says).toBe(t(lost.copy));
+	});
+
+	it("leads to a terminal agent's terminal, whose computer sends no reason", () => {
+		const { says, button } = draw(agent("errs", "error"));
+		expect(says).toBe(t("agents.chat.turnFailure.providerError"));
+		expect(button?.textContent).toBe(t("chat.openTerminal"));
 	});
 });

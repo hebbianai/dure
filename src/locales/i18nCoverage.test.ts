@@ -13,7 +13,7 @@
 // a few hundred ms.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import { describe, expect, it } from "vitest";
 import { SEMANTIC_ID } from "@/lib/ui/catalogMessage";
 import {
@@ -39,6 +39,7 @@ import { fr } from "./fr";
 import { ja } from "./ja";
 import { pt } from "./pt";
 import { zh } from "./zh";
+import { forEachChild, parseSource } from "../../scripts/lib/typescript-source.mjs";
 
 const SRC_ROOT = join(__dirname, "..");
 const KOREAN = /[가-힣]/;
@@ -72,7 +73,7 @@ const syntaxTrees = new Map<string, ts.SourceFile>();
 function syntaxTree({ path, text }: SourceFile): ts.SourceFile {
   let tree = syntaxTrees.get(path);
   if (!tree) {
-    tree = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
+    tree = parseSource(path, text);
     syntaxTrees.set(path, tree);
   }
   return tree;
@@ -116,7 +117,7 @@ function collectUsedKeys(): Map<string, string[]> {
       ) {
         for (const key of messageKeys(node.initializer)) add(key, source.path);
       }
-      ts.forEachChild(node, visit);
+      forEachChild(node, visit);
     };
     visit(syntaxTree(source));
   }
@@ -158,7 +159,7 @@ function collectSemanticIdProducers(): (key: string) => boolean {
       ) {
         composed.push(composedIdPattern(node));
       }
-      ts.forEachChild(node, visit);
+      forEachChild(node, visit);
     };
     visit(syntaxTree(source));
   }

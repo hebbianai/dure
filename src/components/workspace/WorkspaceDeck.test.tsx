@@ -69,7 +69,15 @@ vi.mock("@/lib/workspace/window/windows", () => ({
 }));
 
 import { WorkspaceDeck } from "@/components/workspace/WorkspaceDeck";
-import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
+import {
+  SPACE_WAKE_MS,
+  SPACES_REST_DELAY_MS,
+  wakeRestingSpace,
+} from "@/lib/workspace/desktop/spacesRest";
+import {
+  hintDesktopPrewarm,
+  requestDesktopPrewarm,
+} from "@/lib/workspace/desktop/desktopPrewarm";
 import { useStore } from "@/store";
 
 const spaces = [
@@ -102,6 +110,53 @@ describe("WorkspaceDeck speculative prewarm", () => {
     });
 
     expect(screen.queryByTestId("workspace-far")).toBeNull();
+  });
+});
+
+describe("WorkspaceDeck with every place taken", () => {
+  const many = Array.from({ length: 16 }, (_, index) => ({
+    id: `full-${index}`,
+    name: `Full ${index}`,
+  }));
+  const mounted = () =>
+    many.filter(({ id }) => screen.queryByTestId(`workspace-${id}`)).length;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useStore.setState({ layouts: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it("mounts a Space that a request names, and not one a hint names", async () => {
+    const settle = () =>
+      act(async () => {
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+    const deck = render(<WorkspaceDeck spaces={many} activeSpaceId="full-0" />);
+    for (let index = 1; index < 14; index += 1) {
+      deck.rerender(<WorkspaceDeck spaces={many} activeSpaceId={`full-${index}`} />);
+      await settle();
+    }
+    deck.rerender(<WorkspaceDeck spaces={many} activeSpaceId="full-6" />);
+    await settle();
+    const places = mounted();
+    expect(screen.queryByTestId("workspace-full-0")).toBeNull();
+
+    act(() => hintDesktopPrewarm("full-0"));
+    await settle();
+    expect(screen.queryByTestId("workspace-full-0")).toBeNull();
+
+    act(() => requestDesktopPrewarm("full-0"));
+    await settle();
+    expect(screen.getByTestId("workspace-full-0").dataset.active).toBe("false");
+    expect(screen.getByTestId("workspace-full-6").dataset.active).toBe("true");
+    expect(mounted()).toBeLessThanOrEqual(places);
   });
 });
 
@@ -167,23 +222,71 @@ describe("WorkspaceDeck behind the Work view", () => {
     vi.useRealTimers();
   });
 
-  it("keeps the active Space mounted and warm, rendered inactive, and never freezes it", async () => {
+  const shell = () => screen.getByTestId("workspace-active");
+  const pass = (ms: number) =>
+    act(async () => {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+  it("keeps the active Space mounted, and lets go of every terminal once Work stays in front", async () => {
     const view = render(<WorkspaceDeck spaces={spaces} activeSpaceId="active" />);
-    const shell = () => screen.getByTestId("workspace-active");
     expect(shell().dataset.active).toBe("true");
 
     view.rerender(
       <WorkspaceDeck spaces={spaces} activeSpaceId="active" occluded />,
     );
-    await act(async () => {
-      await Promise.resolve();
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
+    await pass(SPACES_REST_DELAY_MS - 1_000);
     expect(shell().dataset.active).toBe("false");
     expect(shell().dataset.frozen).toBe("false");
+
+    await pass(1_000);
+    const mounted = screen.getAllByTestId(/^workspace-/);
+    expect(mounted.length).toBeGreaterThan(1);
+    for (const space of mounted) expect(space.dataset.frozen).toBe("true");
 
     view.rerender(<WorkspaceDeck spaces={spaces} activeSpaceId="active" />);
     expect(shell().dataset.active).toBe("true");
     expect(shell().dataset.frozen).toBe("false");
+  });
+
+  it("keeps the terminals through a short look at Work", async () => {
+    const view = render(<WorkspaceDeck spaces={spaces} activeSpaceId="active" />);
+    for (let look = 0; look < 3; look++) {
+      view.rerender(<WorkspaceDeck spaces={spaces} activeSpaceId="active" occluded />);
+      await pass(SPACES_REST_DELAY_MS - 1_000);
+      expect(shell().dataset.frozen).toBe("false");
+      view.rerender(<WorkspaceDeck spaces={spaces} activeSpaceId="active" />);
+      await pass(1_000);
+    }
+  });
+
+  it("attaches no terminal in a window that opens on Work", () => {
+    render(<WorkspaceDeck spaces={spaces} activeSpaceId="active" occluded />);
+    expect(shell().dataset.frozen).toBe("true");
+  });
+
+  it("wakes only the Space a pane command names, and lets it rest again", async () => {
+    render(<WorkspaceDeck spaces={spaces} activeSpaceId="active" occluded />);
+    await pass(0);
+    const neighbor = () => screen.getByTestId("workspace-neighbor");
+
+    act(() => expect(wakeRestingSpace("active")).toBe(true));
+    expect(shell().dataset.frozen).toBe("false");
+    expect(shell().dataset.active).toBe("false");
+    expect(neighbor().dataset.frozen).toBe("true");
+
+    // A second command counts the time anew.
+    await pass(SPACE_WAKE_MS - 1_000);
+    act(() => expect(wakeRestingSpace("active")).toBe(true));
+    await pass(SPACE_WAKE_MS - 1_000);
+    expect(shell().dataset.frozen).toBe("false");
+    await pass(1_000);
+    expect(shell().dataset.frozen).toBe("true");
+  });
+
+  it("has nothing to wake in a Space that is on screen", () => {
+    render(<WorkspaceDeck spaces={spaces} activeSpaceId="active" />);
+    expect(wakeRestingSpace("active")).toBe(false);
   });
 });

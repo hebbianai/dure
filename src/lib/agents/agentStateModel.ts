@@ -88,7 +88,7 @@ export interface HmuxStateInput {
   /** host가 부여한 attention 식별자 — blocked 에피소드 dedupe 서명에만 쓴다 */
   attentionId?: string;
   /** When that attention began, on the Host's clock (Unix ms). Older Hosts
-   * and chat runtimes omit it. */
+   * and backends omit it. */
   attentionSinceUnixMs?: number;
   /** Host-owned observation authority. */
   source?:
@@ -155,6 +155,17 @@ export function restingMarkState(
   restingSinceMs: number | undefined,
 ): AgentDisplayState {
   return restingSinceMs !== undefined && (state === "exited" || state === "unknown") ? "waiting" : state;
+}
+
+/** The state that a mark, a list or a count shows for an ended session whose
+ * agent rests after a failed turn (#3928): that failure, as before the rest.
+ * What reads whether a session runs, or tells of a change, reads the session's
+ * own state. */
+export function shownAgentState(
+  state: AgentDisplayState,
+  restsAfterFailure: boolean | undefined,
+): AgentDisplayState {
+  return restsAfterFailure && (state === "exited" || state === "unknown") ? "error" : state;
 }
 
 /** How long a sign-out recovery lists, but has not taken, still reads as

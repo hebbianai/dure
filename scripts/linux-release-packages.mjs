@@ -12,7 +12,9 @@
 //       image holds those bytes and that payload. A finish that stopped
 //       part way leaves the AppDir edited beside Tauri's image: finishing or
 //       collecting that bundle is refused until `tauri build` writes it again.
-//     - Debian package: add the staged Dure CLI payload through dpkg-deb.
+//     - Debian package: add the staged Dure CLI payload through dpkg-deb, and
+//       make usr/bin/hmux and hmux-runtime links to its copy of them (#4117).
+//       An AppImage needs no links: its file system stores equal files once.
 //     - Both packages: every entry is packed with the packaged modes (0755
 //       for directories and executables, 0644 for data), and each finished
 //       package is checked to carry no entry with group or other write access.
@@ -386,9 +388,30 @@ function writableDebEntries(listing) {
   });
 }
 
+/** Replace the Hmux programs in a package tree's usr/bin with links to the
+ * payload's copies, which must be the same bytes. Returns the paths and the
+ * bytes it freed. */
+function linkHmuxPrograms(tree, relativeCli) {
+  const linked = { paths: [], bytes: 0 };
+  for (const name of ["hmux", "hmux-runtime"]) {
+    const relative = `usr/bin/${name}`;
+    const file = path.join(tree, relative);
+    const target = path.posix.join(relativeCli, "current/bin", name);
+    if (!fs.readFileSync(file).equals(fs.readFileSync(path.join(tree, target)))) {
+      throw new Error(`${relative} differs from the Dure CLI payload's ${name}`);
+    }
+    linked.bytes += fs.statSync(file).size;
+    linked.paths.push(relative);
+    fs.rmSync(file);
+    fs.symlinkSync(path.posix.relative("usr/bin", target), file);
+  }
+  return linked;
+}
+
 /**
  * Add the staged Dure CLI payload to this version's Debian package: unpack it
- * with its control files, add the payload with its links and modes, extend
+ * with its control files, add the payload with its links and modes, link the
+ * Hmux programs in usr/bin to it, extend
  * md5sums and Installed-Size, give every entry its packaged mode, rebuild it
  * with root ownership as Tauri's archive has, and check the rebuilt package
  * unpacks to that payload and has no entry with group or other write access.
@@ -424,7 +447,13 @@ export function finishDeb({ root = process.cwd(), bundleRoot, arch, cli, dpkg = 
         bytes += fs.statSync(file).size;
         sums.push(`${digest("md5", file)}  ${relativeCli}/${relative}\n`);
       }
-      fs.appendFileSync(path.join(tree, "DEBIAN/md5sums"), sums.join(""));
+      const linked = linkHmuxPrograms(tree, relativeCli);
+      bytes -= linked.bytes;
+      // md5sums lists regular files only.
+      const sumsFile = path.join(tree, "DEBIAN/md5sums");
+      const kept = fs.readFileSync(sumsFile, "utf8").split("\n")
+        .filter((line) => line && !linked.paths.some((file) => line.endsWith(`  ${file}`)));
+      fs.writeFileSync(sumsFile, `${kept.join("\n")}\n${sums.join("")}`);
       const controlFile = path.join(tree, "DEBIAN/control");
       const control = fs.readFileSync(controlFile, "utf8");
       const installedSize = control.match(/^Installed-Size: (\d+)$/m);

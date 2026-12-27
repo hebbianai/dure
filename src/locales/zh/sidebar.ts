@@ -43,6 +43,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.plugins.unavailable": "此插件不可用。",
 	"sidebar.rail.settings": "设置（SSH / 终端 / MCP / 插件）",
 	"sidebar.rail.updatesNeedAction": "{count} 个更新需要处理",
+	"sidebar.rail.updatesNeedAction.one": "1 个更新需要处理",
 	"sidebar.rail.hideSidebar": "隐藏侧边栏",
 	"sidebar.rail.showSidebar": "显示侧边栏",
 	"sidebar.rail.more": "更多",

@@ -16,9 +16,8 @@ import { type ComponentProps, type ComponentType, type ReactElement, type ReactN
 import { PluginMark } from "@/components/plugins/PluginMark";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useRailViews } from "@/components/sidebar/useRailViews";
-import { followWaitingCount, readWorkUnread } from "@/lib/agents/waitingCount";
+import { followLocalUnread, followWaitingCount, readLocalUnread, readWorkUnread } from "@/lib/agents/waitingCount";
 import { needYouOnly } from "@/lib/team/teamUnread";
-import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import {
 	ContextMenu,
 	ContextMenuContent,
@@ -49,6 +48,7 @@ import {
 import { RAIL_VIEWS, type RailViewId } from "@/lib/sidebar/railViews";
 import { cn } from "@/lib/utils";
 import {
+	appReleaseMessageKey,
 	closeUpdateCard,
 	openUpdateCard,
 } from "@/lib/updates/updateNotice";
@@ -198,8 +198,8 @@ export function ActivityRail({
 	// unread, else as needing the person.
 	const agentsOnWork = attentionTab === "work";
 	const teamUnread = useSyncExternalStore(
-		agentsOnWork ? followWaitingCount : useTeamUnread.subscribe,
-		agentsOnWork ? readWorkUnread : useTeamUnread.getState,
+		agentsOnWork ? followWaitingCount : followLocalUnread,
+		agentsOnWork ? readWorkUnread : readLocalUnread,
 	);
 	const attentionCount = agentsOnWork
 		? needYouOnly(workNeeds.keys(), teamUnread)
@@ -239,13 +239,14 @@ export function ActivityRail({
 	const lang = resolveLang(language);
 	const updateNotices = useUpdateNoticeSnapshot();
 	const updateCount = updateNotices.unresolvedCount;
-	// The mark is the only thing a new update shows (#4105); it opens the card
-	// and closes it again. Closing does not resolve: the count stays until the
-	// update is acted on.
+	// Closing the card leaves the mark and its count in place.
 	const toggleUpdateCard = updateNotices.open ? closeUpdateCard : openUpdateCard;
-	const updateLabel = t("sidebar.rail.updatesNeedAction", {
-		count: updateCount,
-	});
+	const release = updateNotices.notices[0]?.appRelease;
+	const updateLabel = updateCount !== 1
+		? t("sidebar.rail.updatesNeedAction", { count: updateCount })
+		: release
+			? t(appReleaseMessageKey(release), { version: release.version })
+			: t("sidebar.rail.updatesNeedAction.one");
 
 	/** Opens a view; on the one already open, folds or unfolds the sidebar. */
 	const openView = (id: RailViewId) => {

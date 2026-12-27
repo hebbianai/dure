@@ -82,6 +82,21 @@ describe("resolveWorkRowHoverInfo", () => {
 		expect(info.environment).toEqual({ kind: "server", label: "Build Box" });
 	});
 
+	it("says what an agent this app doesn't list runs on, and for which project, once its backend does (#3622)", () => {
+		const row = (party: object) => ({
+			direct: { source: { profile: "local" }, with: [{ principal: "prn", kind: "agent" as const, ...party }] },
+		});
+		const info = (party: object) => resolveWorkRowHoverInfo({
+			row: row(party), title: "Review", projects: [localProject], sshHosts: [], launchPresentations: {},
+		});
+		const told = { here: false, provider: "codex" as const, project: "storefront" };
+		expect(canShowWorkRowHoverCard(row(told), "Review")).toBe(true);
+		expect(info(told)).toEqual({ title: "Review", repository: "storefront", provider: { id: "codex", label: "Codex" } });
+		// An older backend.
+		expect(canShowWorkRowHoverCard(row({ here: false }), "Review")).toBe(false);
+		expect(info({ here: false })).toEqual({ title: "Review" });
+	});
+
 	it("resolves repository, branch, local environment, and humanized model for a matching backend", () => {
 		const agent = agentFixture({
 			id: "agent-1",

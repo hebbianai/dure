@@ -86,6 +86,7 @@ describe("headless runtime command", () => {
       result: {
         schemaVersion: 1, configuration: "disabled", afterMs: null,
         observedAtMs: null, partial: false, reasonCode: null, agents: [],
+        lastWeek: { rests: 12, wakes: 9, failedWakes: 1 },
         reclamation: {
           schemaVersion: 1, state: "available", observedAtMs: 500,
           scope: "latest_runtime_transition_admissions", scanned: 1, limit: 64,
@@ -103,6 +104,9 @@ describe("headless runtime command", () => {
     expect(output).toContain("sleep-1: source stop completed; wake not_requested");
     expect(output).toContain("Memory bytes and auxiliary-process release: unmeasured");
     expect(output).not.toContain("Wake: dure");
+    expect(output).toContain("Last 7 days: 12 rested · 9 woken · 1 failed to wake");
+    delete report.result.lastWeek;
+    expect(formatAgentRuntimeCommand(report)).not.toContain("Last 7 days");
   });
 
   it.each(["local", "ssh"])("configures one durable backend idle policy over %s", async (kind) => {

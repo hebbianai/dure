@@ -17,10 +17,16 @@ import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection"
 import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { conversationKey } from "@/lib/team/teamModel";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { t } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
+import { AppUpdate } from "@/lib/ipc/appUpdateFeed";
+import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { changeRow, noChoices } from "@/lib/work/workSections";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -59,9 +65,10 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 
 // The person's conversations with their agents, as the direct list last read
 // them: Work counts an exit while the person's message waits for its agent.
-const direct = vi.hoisted(() => ({ rows: [] as DirectConversation[] }));
+const direct = vi.hoisted(() => ({ rows: [] as DirectConversation[], watch: vi.fn(() => () => {}) }));
 vi.mock("@/lib/team/direct/appDirectConversations", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/team/direct/appDirectConversations")>()),
+	watchDirectConversations: direct.watch,
 	directConversations: () => ({
 		getState: () => ({
 			rows: direct.rows,
@@ -341,6 +348,39 @@ describe("ActivityRail", () => {
 		}
 	});
 
+	it("leaves hidden local words off Channels without watching backends in a window without Work", () => {
+		windows.isMainWindow.mockReturnValue(false);
+		direct.watch.mockClear();
+		teamSpace.shown = true;
+		try {
+			direct.rows = [{
+				conversation: "dm", kind: "dm", with: [{ principal: "p", kind: "agent", agentId: "worker" }],
+				newest: { seq: 2, atMs: 1, author: "p", text: "Done", files: 0 },
+				unread: 2, lastReadSeq: 0, key: "local dm", source: { profile: "local" }, notSent: false,
+			}];
+			useTeamUnread.setState({
+				channels: 1, agents: 2, unreadFrom: ["worker"],
+				personal: new Map([[conversationKey("local", "dm"), { unread: 2, lastSeq: 2, agentId: "worker" }]]),
+			});
+			const row = readWorkConversationList().rows.find((row) => row.direct)!;
+			direct.rows = [];
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(direct.watch).not.toHaveBeenCalled();
+			const channels = screen.getByRole("button", { name: new RegExp(`^${t("team.title")}`) });
+			expect(channels.textContent).toBe("3");
+			act(() => useWorkListChoices.setState(changeRow(noChoices, row, { operation: "hide" })));
+			expect(channels.textContent).toBe("1");
+			act(() => useWorkListChoices.setState(noChoices));
+			expect(channels.textContent).toBe("3");
+		} finally {
+			cleanup();
+			teamSpace.shown = false;
+			direct.rows = [];
+			useWorkListChoices.setState(noChoices);
+			useTeamUnread.setState(useTeamUnread.getInitialState(), true);
+		}
+	});
+
 	it("does not expose retired search or decision inbox rail items", () => {
 		render(
 			<ActivityRail onOpenSettings={vi.fn()} />,
@@ -349,6 +389,39 @@ describe("ActivityRail", () => {
 		expect(screen.queryByRole("button", { name: "검색" })).toBeNull();
 		expect(screen.getByRole("button", { name: "스페이스" })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "결정함" })).toBeNull();
+	});
+
+	it("names Dure alone and counts one tool or several updates", () => {
+		setLang("en");
+		try {
+			const app = new AppUpdateSession("dure.app", new AppUpdate({
+				rid: 1, currentVersion: "0.3.77", version: "0.3.78",
+			}), async () => {});
+			app.publish();
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const mark = screen.getByRole("button", { name: "Dure 0.3.78 is ready" });
+			const tool = () => upsertUpdateNotice({
+				sourceRef: "tool", revision: "1", title: "Tool", description: "", impact: "",
+				primaryAction: { label: "Update", progressLabel: "Updating", completion: "resolve", run: vi.fn() },
+			});
+			act(tool);
+			expect(mark.getAttribute("aria-label")).toBe("2 updates need action");
+			act(() => { resetUpdateNotices(); tool(); });
+			expect(screen.getByRole("button", { name: "1 update needs action" })).toBeTruthy();
+		} finally {
+			setLang("ko");
+		}
+	});
+
+	it("names the installed Dure version when only a restart remains", () => {
+		upsertUpdateNotice({
+			sourceRef: "dure.app", revision: "1", importance: "application",
+			appRelease: { version: "0.3.78", installed: true },
+			title: "Card", description: "", impact: "",
+			primaryAction: { label: "Restart", progressLabel: "Restarting", completion: "retain", run: vi.fn() },
+		});
+		render(<ActivityRail onOpenSettings={vi.fn()} />);
+		expect(screen.getByRole("button", { name: "Dure 0.3.78 설치됨" })).toBeTruthy();
 	});
 
 	it("marks a waiting update and opens and closes its card", () => {

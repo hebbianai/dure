@@ -51,6 +51,22 @@ export interface ProviderSpec {
    *  status reports (OSC 7501), so such a report reads by the provider's
    *  name. Only a token the program was seen sending. */
   programStatusApp?: string;
+  /** What this provider's terminal prompt still runs as a command (`/name …`)
+   *  when Dure writes it as one bracketed paste; it reads anything beyond as
+   *  pasted text, and hands it to the model as a message. Only measured
+   *  values: a provider without them is not known to have a limit. */
+  terminalCommand?: {
+    /** The longest command, in UTF-16 code units, a tab as `tabCharacters`. */
+    maxCharacters: number;
+    /** It counts whole characters: an emoji is one, not two. */
+    countsCodePoints?: boolean;
+    /** The most lines, when their number matters. */
+    maxLines?: number;
+    /** What the prompt makes of a tab, when more than one character. */
+    tabCharacters?: number;
+    /** Commands that run only with nothing after their name. */
+    withoutText?: string[];
+  };
   /** 새 세션 실행 명령. 설치 감지도 이 명령의 첫 낱말로 한다. */
   cmd: string;
   /** 직전 대화 이어서. 모르면 비워둔다 — 새 세션으로 폴백한다. */
@@ -75,6 +91,8 @@ export interface ProviderSpec {
   skipPermFlag?: string;
   /** 계정 로그인 명령 (없으면 cmd를 그냥 실행 — claude처럼 실행 시 로그인하는 CLI) */
   loginCmd?: string;
+  /** Interactive sign-in on this computer when the installed Dure CLI supports it. */
+  localLoginCmd?: string;
   /** Login without a browser or localhost callback on the provider host. */
   remoteLoginCmd?: string;
   /** A backend signs this provider in on its own host (`dure accounts add`);

@@ -2,10 +2,18 @@ import { describe, expect, it, vi } from "vitest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { CensusModel } from "./censusView";
+import cases from "@/lib/work/finishedAgents.cases.json";
+import { changeRow, noChoices } from "@/lib/work/workSections";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { workConversationList, type WorkConversationRow } from "@/lib/work/conversationList";
+import { readHostAnswer } from "@/lib/team/client/contract";
+import { sessionPresentation } from "@/lib/hub/sessionPresentation";
+import { keepDraft } from "./personalKept";
 import type { HubSessions } from "./allSessions";
 import type { HubProbeSession } from "./ipc";
 import {
 	projectWork,
+	finishedWorkRows,
 	searchWork,
 	type WorkItem,
 	type WorkList,
@@ -14,11 +22,15 @@ import {
 	workItems,
 	workItemWords,
 	workItemWorks,
+	workRowState,
 	workScopes,
 } from "./workList";
 import { waitingElsewhere } from "./workDrawer";
 import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
-import { agentWay } from "./homeListing";
+import { agentWay, createHomeListing } from "./homeListing";
+import { type HomeRow, openRequests } from "./homeProjection";
+import { rowStateWords } from "./homeSessionRow";
+import { t } from "./i18n";
 import { talkAskCard } from "./talkAsk";
 
 const now = 1_700_000_000_000;
@@ -131,6 +143,57 @@ const grouped = (list: WorkList) =>
 	list.groups.map((group) => [group.pinned ? "(pinned)" : group.name, ...names(group.items)]);
 /** The rows under the groups' headings, in the list's order. */
 const inGroups = (list: WorkList) => list.groups.flatMap((group) => group.items);
+
+describe("failed starts in Work", () => {
+	const failedStart = { startFailedAtMs: now - 1440 * MINUTE, stage: "runtime_launch" as const };
+	const laptop = hub("a", "Alpha Mac", []);
+	const direct = talk("a", 1440, "First note", { mine: true });
+	const source = said("a", "Alpha Mac", [{ ...direct, failedStart,
+		with: [{ ...direct.with[0], name: "Notes", provider: "codex", project: "Atlas" }] }]);
+	it("keeps New's failed start once above Finished for as long as its direct conversation is listed", () => {
+		const list = listOf(model([laptop], [source]));
+		expect(names(list.top)).toEqual(["Notes"]);
+		expect(list.waiting).toBe(1);
+		expect(list.groups).toEqual([]);
+		expect(workItems(list)).toHaveLength(1);
+		expect(workItemOpens(list.top[0])).toBeUndefined();
+		expect(names(searchWork(list, { query: "atlas" }))).toEqual(["Notes"]);
+		expect(list.top[0].failedStart?.computer).toBe("Alpha Mac");
+	});
+	it("lists a declined start without counting it, until it is hidden", () => {
+		const declined = said("a", "Alpha Mac", [{ ...direct, failedStart: { ...failedStart, stage: "folder_not_trusted" } }]);
+		const context = model([laptop], [declined]);
+		const list = listOf(context);
+		expect(list.waiting).toBe(0);
+		expect(list.top).toEqual([]);
+		const hidden = workItems(list)[0].failedStart?.hideOnRemove;
+		expect(hidden).toBeDefined();
+		const after = listOf({ ...context, choices: { ...noChoices, hidden: hidden! } });
+		expect(after.waiting).toBe(0);
+		expect(workItems(after)).toEqual([]);
+	});
+	it("can hide a declined start whose first message was never confirmed", () => {
+		const row = { ...direct, failedStart: { ...failedStart, stage: "folder_not_trusted" as const } };
+		const declined = said("a", "Alpha Mac", [row]);
+		const context = { ...model([laptop], [declined]), notSent: new Set([recentKey(declined.id, row.conversation)]) };
+		const hidden = workItems(listOf(context))[0].failedStart?.hideOnRemove;
+		expect(hidden).toBeDefined();
+		expect(workItems(listOf({ ...context, choices: { ...noChoices, hidden: hidden! } }))).toEqual([]);
+	});
+	it("ignores a catalog of unrelated failed starts without a direct conversation", () => {
+		const old = { ...laptop, agentSpawn: { version: 1 as const, capabilities: [], failed_starts:
+			["dure-run", "child", "schedule"].map((agentId) => ({ agentId, name: agentId, ...failedStart })) } };
+		expect(workItems(listOf(model([old])))).toEqual([]);
+	});
+	it("lets a real session win and forgets the failure on the next good answer", () => {
+		const running = { ...laptop, sessions: [agent("a", "working")] };
+		const resumed = { ...laptop, sessions: [agent("a", "error", { patch: { presentation: { restingSinceMs: now } } })] };
+		expect(names(workItems(listOf(model([running], [source]))))).toEqual(["Agent a"]);
+		expect(workItems(listOf(model([resumed], [source])))[0].view?.restingSinceMs).toBe(now);
+		expect(names(workItems(listOf(model([laptop], [source]))))).toEqual(["Notes"]);
+		expect(workItems(listOf(model([laptop])))).toEqual([]);
+	});
+});
 
 describe("the Work list's order", () => {
 	it("keeps both pins at a tied position and all unranked pins in their prior order", () => {
@@ -698,8 +761,9 @@ describe("an ended agent on the Work list", () => {
 		expect(names(list.top)).toEqual(["Agent asked"]);
 		expect(list.top[0].waits).toBe(true);
 		expect(list.top[0].card?.status.kind).toBe("unexpected_exit");
-		// Its own words came last, or the person stopped it: plain, by time.
-		expect(grouped(list)).toEqual([["Atlas", "Agent answered", "Agent stopped"]]);
+		// The person stopped it before it had their message: plain, by time.
+		// Its own words came last: it is finished.
+		expect(grouped(list)).toEqual([["Atlas", "Agent stopped"], [undefined, "Agent answered"]]);
 		expect(inGroups(list).filter((item) => item.waits)).toEqual([]);
 		expect(list.waiting).toBe(1);
 		expect(workScopes(list).waiting).toBe(1);
@@ -723,12 +787,58 @@ describe("an ended agent on the Work list", () => {
 		expect(list.top[0].waits).toBe(true);
 		expect(grouped(list)).toEqual([
 			["(pinned)", "Agent kept"],
-			["Atlas", "Agent talked"],
+			[undefined, "Agent talked"],
 		]);
 		expect(inGroups(list).filter((item) => item.waits)).toEqual([]);
 		expect(list.others).toEqual([]);
 		expect(list.waiting).toBe(1);
 		expect(workScopes(list).waiting).toBe(1);
+	});
+
+	it("keeps an agent under its lead while its lead may answer its request, and shows the request where it is opened (#4149)", () => {
+		const listing = (waitsForLead?: true, code?: string) =>
+			model(
+				[
+					hub("alpha", "Alpha Mac", [
+						agent("lead", "working", { minutes: 1 }),
+						agent("worker", "blocked", {
+							manager: "lead",
+							patch: {
+								presentation: { waitsForLead },
+								...(code ? ended("worker") : {}),
+							},
+						}),
+					]),
+				],
+				[said("alpha", "Alpha Mac", [talk("worker", 5, "On it.")])],
+			);
+		const asks = (of: CensusModel) =>
+			talkAskCard(
+				{ listing: () => of, answers: () => ({}), open: vi.fn(), answer: vi.fn() },
+				{ key: recentKey("alpha", "cnv-worker") },
+			);
+
+		const { list, rows } = projectWork(listing(true));
+		expect(list.top).toEqual([]);
+		expect(list.waiting).toBe(0);
+		expect(openRequests(rows).map((card) => [card.status.kind, card.view.need])).toEqual([["approval", undefined]]);
+		const row = workItems(list).find((item) => workItemName(item) === "Agent worker") as WorkItem;
+		expect(list.groups.some((group) => group.under.has(row.key))).toBe(true);
+		expect([row.card, row.waits, workRowState(row.view as HomeRow)]).toEqual([undefined, false, "waiting"]);
+		expect(rowStateWords(row.view as HomeRow, now)).toMatchObject({ namesState: true });
+		expect(rowStateWords(row.view as HomeRow, now).fields.map((field) => field.textContent)).toEqual([
+			t("work.row.waitsForLead"),
+		]);
+		expect(asks(listing(true))).toBeDefined();
+
+		// A computer that says no more of a lead needs the person now.
+		const needed = projectWork(listing()).list;
+		expect(needed.top.map(workItemName)).toEqual(["Agent worker"]);
+		expect(needed.waiting).toBe(1);
+		expect(asks(listing())).toBeDefined();
+
+		// An exit is the person's, whatever the last state said.
+		expect(openRequests(projectWork(listing(true, "exit")).rows).map((card) => card.status.kind)).toEqual(["unexpected_exit"]);
 	});
 
 	it("puts a running agent whose turn failed on top, waiting, as the desktop does", () => {
@@ -741,5 +851,243 @@ describe("an ended agent on the Work list", () => {
 		expect(grouped(list)).toEqual([["Atlas", "Agent quiet"]]);
 		expect(list.waiting).toBe(1);
 		expect(workScopes(list).waiting).toBe(1);
+	});
+});
+
+describe("Finished on the phone", () => {
+	it.each(cases)("$name", (test) => {
+		const atMs = now - (test.minutes ?? 1440) * MINUTE;
+		const row = (id: string, lead?: string): WorkConversationRow => ({
+			key: `alpha\n${id}`,
+			agent: {
+				id, profile: "alpha", session: "live", managed: !!lead, lead, leads: !lead,
+				needsPerson: !!test.needsPerson, pinned: test.pinned,
+				activityAt: test.maintenance ? now : test.active !== undefined ? now - test.active * MINUTE : test.noMessage ? undefined : atMs,
+				...(test.rested !== undefined && { restingSince: now - test.rested * MINUTE }),
+			},
+			waits: false,
+			startWaits: test.startWaits,
+			...(!test.noMessage && {
+				atMs,
+				direct: {
+					...talk(id, test.minutes ?? 1440, "Done", { ...test, mine: test.person }),
+					...(test.received && { messagesReceived: true as const }),
+					key: id, source: { profile: "alpha" }, notSent: test.notSent,
+				},
+			}),
+		});
+		const lead = row("lead");
+		const rows = test.worker ? [lead, row("worker", lead.key)] : [lead];
+		const choices = test.section ? changeRow(noChoices, lead, { operation: "move", section: test.section })
+			: test.marked ? changeRow(noChoices, lead, { operation: "unread" }) : noChoices;
+		const states = { lead: test.state ?? "waiting", worker: test.worker } as Record<string, AgentDisplayState>;
+		const turns = new Map(rows.map((each) => [each.key, test.completed ?? true]));
+		const { finished } = finishedWorkRows(rows, choices, states, { nowMs: now, turns });
+		expect(finished).toEqual(test.finished ? rows : []);
+	});
+
+	const old = talk("lead", 1440, "The build passed.");
+	const settledAtMs = old.newest.atMs;
+	const idle = agent("lead", "waiting", { minutes: 0, patch: { presentation: { settledAtMs } } });
+	const project = (sessions: HubProbeSession[], words: TeamRecentConversation[]) =>
+		projectWork(model([hub("alpha", "Mac", sessions)], [said("alpha", "Mac", words)]), { now }).list;
+	const finished = (list: WorkList) => names(list.groups.find((group) => group.key === "finished")?.items ?? []);
+
+	it.each(["terminal", "Chat", "cloud"])("matches the desktop's exact message milliseconds for a %s row", (kind) => {
+		const time = settledAtMs - 123;
+		const newest = { ...old.newest, atMs: time };
+		const read = readHostAnswer({ answer: "recent", with: { items: [{ ...old, newest }] } }, () => "agent");
+		if (!("answer" in read) || read.answer !== "recent") throw new Error("No recent conversations");
+		const desktop = workConversationList([{
+			id: "agent-lead", profile: "local", managed: false, leads: false,
+			needsPerson: false, session: "live", activityAt: now,
+		}], [{ ...read.items[0], key: "local cnv-lead", source: { profile: "local" } }]).rows[0];
+		expect(desktop.atMs).toBe(time);
+		const presentation = sessionPresentation({
+			kind: "agent", provider: "codex", displayState: "waiting", activityAt: now, settledAtMs: desktop.atMs,
+		}, undefined, { agentId: "agent-lead" });
+		const session = agent("lead", "waiting", { patch: {
+			agent_chat: kind !== "terminal", provider_id: "codex", presentation: JSON.parse(JSON.stringify(presentation)),
+		} });
+		expect(finished(project([session], [...read.items]))).toEqual(["Agent lead"]);
+		expect(workItems(project([session], [...read.items]))[0].atMs).toBe(time);
+	});
+
+	it("folds an agent without a conversation by the rest and activity it lists, as the desktop", () => {
+		const rested = (restingSinceMs: number, settled: number | undefined, minutes: number) => finished(project([
+			agent("lead", "exited", { minutes, patch: {
+				lifecycle: "exited", ready: false, presentation: { settledAtMs: settled, restingSinceMs },
+			} }),
+		], []));
+		const two = now - 2880 * MINUTE;
+		expect(rested(two, two, 0)).toEqual(["Agent lead"]);
+		expect(rested(now, two, 2880)).toEqual(["Agent lead"]);
+		expect(rested(two, undefined, 2880)).toEqual([]);
+		expect(rested(now - 120 * MINUTE, now - 120 * MINUTE, 0)).toEqual([]);
+		// The computer means another moment: a message this phone hasn't read.
+		expect(rested(two, two - 1, 0)).toEqual([]);
+	});
+
+	it("requires the exact time of the message, or of the last activity without one, even when both dates are old", () => {
+		for (const value of [undefined, settledAtMs - 1, settledAtMs + 1, settledAtMs - MINUTE, 0, NaN]) {
+			const session = agent("lead", "waiting", { patch: { presentation: { settledAtMs: value } } });
+			expect(finished(project([session], [old]))).toEqual([]);
+		}
+		expect(finished(project([agent("lead", "waiting", {
+			minutes: 1441, patch: { presentation: { settledAtMs } },
+		})], []))).toEqual([]);
+	});
+
+	it("uses the listing computer's value for a server Chat and its namesake", () => {
+		const server = agent("lead", "waiting", { patch: { agent_chat: true, runs_on: "build", presentation: { settledAtMs } } });
+		const other = agent("lead", "waiting", { patch: { session_id: "second" } });
+		const place = JSON.stringify(["mac", "build"]);
+		const { list } = projectWork(model(
+			[hub("mac", "Mac", [server]), hub("other", "Other", [other])],
+			[said(place, "Build", [old]), said("other", "Other", [old])],
+		), { now });
+		expect(workItems(list)).toHaveLength(2);
+		expect(list.groups.find((group) => group.key === "finished")?.items.map((item) => item.talk?.source.id)).toEqual([place]);
+	});
+
+	it("does not borrow confirmation from a different computer listing the same session", () => {
+		const both = (first: HubProbeSession, chosen: HubProbeSession) => projectWork(model(
+			[hub("other", "Other", [{ ...first, ready: false }]), hub("alpha", "Mac", [chosen])],
+			[said("alpha", "Mac", [old])],
+		), { now }).list;
+		const missing = agent("lead", "waiting");
+		expect(finished(both(idle, missing))).toEqual([]);
+		expect(finished(both(idle, agent("lead", "working", { patch: { presentation: { settledAtMs } } })))).toEqual([]);
+		expect(finished(both(missing, idle))).toEqual(["Agent lead"]);
+	});
+
+	it("folds on the message clock and returns on a turn, either writer's message or a question", () => {
+		const build = (session = idle, message = old) => project([{ ...session, presentation: { ...session.presentation, settledAtMs } }], [message]);
+		const list = build();
+		expect(finished(list)).toEqual(["Agent lead"]);
+		expect(names(searchWork(list, { query: "build" }))).toEqual(["Agent lead"]);
+		expect(workItemOpens(workItems(list)[0])).toEqual({ talk: workItems(list)[0].talk });
+		expect(grouped(build(agent("lead", "working")))).toEqual([["Atlas", "Agent lead"]]);
+		for (const mine of [true, false])
+			expect(grouped(build(idle, talk("lead", 0, "Again", { mine })))).toEqual([["Atlas", "Agent lead"]]);
+		expect(names(build(idle, { ...old, asking: 1 }).top)).toEqual(["Agent lead"]);
+		expect(names(build(agent("lead", "input")).top)).toEqual(["Agent lead"]);
+	});
+
+	it("keeps pins and unread rows and leaves the back count alone", () => {
+		const list = project(
+			[idle, agent("pin", "waiting", { pinned: true, patch: { presentation: { settledAtMs } } }), agent("new", "waiting", { patch: { presentation: { settledAtMs } } })],
+			[old, talk("pin", 1440, "Pinned"), talk("new", 1440, "Answer", { unread: 2 })],
+		);
+		expect(finished(list)).toEqual(["Agent lead"]);
+		expect(names(list.top)).toEqual(["Agent new"]);
+		expect(list.top[0].talk?.row.unread).toBe(2);
+		expect(names(list.groups[0].items)).toEqual(["Agent pin"]);
+		expect([list.waiting, workScopes(list).waiting, waitingElsewhere(list, undefined)]).toEqual([1, 1, 1]);
+	});
+
+	it("keeps a lead for working, asking or unconfirmed workers and folds the whole quiet team together", () => {
+		const team = (state: string, confirmed = true) => project(
+			[idle, agent("worker", state, { manager: "lead", patch: {
+				presentation: { waitsForLead: true, settledAtMs: confirmed ? settledAtMs : undefined },
+			} })],
+			[old, talk("worker", 1440, "Done")],
+		);
+		expect(finished(team("working"))).toEqual([]);
+		expect(finished(team("blocked"))).toEqual([]);
+		expect(finished(team("waiting", false))).toEqual([]);
+		expect(finished(team("waiting"))).toEqual(["Agent lead", "Agent worker"]);
+	});
+
+	it("keeps a failed resting agent visible without a settled time even with an old confirmation", () => {
+		const failed = agent("lead", "error", { patch: {
+			lifecycle: "exited", ready: false, presentation: { settledAtMs, restingSinceMs: now },
+		} });
+		const { list, rows } = projectWork(model([hub("alpha", "Mac", [failed])], [said("alpha", "Mac", [old])]), { now });
+		expect(finished(list)).toEqual([]);
+		expect(names(list.top)).toEqual(["Agent lead"]);
+		expect(rows[0].settledAtMs).toBeUndefined();
+	});
+
+	it("keeps unsent replies visible and accepts the desktop's confirmation for resting agents", () => {
+		const session = agent("lead", "exited", { patch: {
+			lifecycle: "exited", ready: false, presentation: { settledAtMs, restingSinceMs: now },
+		} });
+		const listing = hub("alpha", "Mac", [session]);
+		const home = createHomeListing(() => ({
+			hubs: [], servers: [], hubSessions: { alpha: listing }, hubErrors: {}, hubLayouts: {}, serverListings: {},
+		}), vi.fn());
+		const folded = () => finished(projectWork({ ...home.current(), said: [said("alpha", "Mac", [old])] }, { now }).list);
+		try {
+			expect(folded()).toEqual(["Agent lead"]);
+			keepDraft(localStorage, "alpha", "cnv-lead", { text: "Again", answer: { text: "Again", clientId: "retry" } }, () => true);
+			expect(folded()).toEqual([]);
+			keepDraft(localStorage, "alpha", "cnv-lead", { text: "" }, () => true);
+			expect(folded()).toEqual(["Agent lead"]);
+		} finally {
+			home.dispose();
+			localStorage.clear();
+		}
+	});
+
+	it("folds agents that ended or were removed at once, as the desktop does, unless something waits (#4436)", () => {
+		const gone = { ready: false, lifecycle: "exited" };
+		const removed = (id: string, options?: TalkOptions) => {
+			const row = talk(id, 5, "Done", options);
+			return { ...row, with: row.with.map((party) => ({ ...party, here: false, provider: "codex" as const })) };
+		};
+		const list = project(
+			[
+				agent("ended", "exited", { patch: gone }),
+				agent("received", "exited", { patch: gone }),
+				agent("unheard", "exited", { patch: gone }),
+				agent("unread", "exited", { patch: gone }),
+				agent("moving", "exited", { patch: { ...gone, presentation: { switchingAccount: true } } }),
+				agent("running", "waiting"),
+			],
+			[
+				talk("ended", 5, "Done"),
+				{ ...talk("received", 6, "Rebase it", { mine: true }), messagesReceived: true },
+				talk("unheard", 7, "Rebase it", { mine: true }),
+				talk("unread", 8, "Done", { unread: 1 }),
+				talk("moving", 9, "Done"),
+				talk("running", 10, "Done"),
+				removed("removed"),
+			],
+		);
+		expect(finished(list)).toEqual(["Agent ended", "Talk removed", "Agent received"]);
+		expect(names(list.top)).toEqual(["Agent unread"]);
+		expect(names(workItems(list))).toHaveLength(7);
+	});
+
+	it("keeps a lead that ended in its place while its worker still runs", () => {
+		const team = (state: string) => project(
+			[
+				agent("lead", "exited", { patch: { ready: false, lifecycle: "exited" } }),
+				agent("worker", state, { manager: "lead", patch: state === "exited" ? { ready: false, lifecycle: "exited" } : {} }),
+			],
+			[talk("lead", 5, "Done"), talk("worker", 6, "Done")],
+		);
+		expect(finished(team("working"))).toEqual([]);
+		expect(finished(team("exited"))).toEqual(["Agent lead", "Agent worker"]);
+	});
+
+	it("never takes a count, an old computer's missing state or a cached inbox for confirmation", () => {
+		const read = { terminalEpoch: "epoch-lead", turns: 2, readThrough: 2 };
+		for (const agent_chat of [true, false]) {
+			const session = agent("lead", "waiting", { patch: { agent_chat, presentation: { read } } });
+			expect(grouped(project([session], [old]))).toEqual([["Atlas", "Agent lead"]]);
+		}
+		for (const presentation of [
+			{ displayState: undefined }, { displayState: "input" as const, signedOut: true as const },
+			{ displayState: "error" as const, continuesAtMs: now + MINUTE }, { switchingAccount: true as const },
+			{ heldPrompts: 1 }, { terminalDialog: true as const },
+		]) {
+			const session = agent("lead", "waiting", { patch: { presentation: { settledAtMs, ...presentation } } });
+			expect(finished(project([session], [old]))).toEqual([]);
+		}
+		const stale = { ...said("alpha", "Mac", [old]), reachable: false };
+		const census = model([hub("alpha", "Mac", [idle])], [stale]);
+		expect(finished(projectWork(census, { now }).list)).toEqual([]);
 	});
 });

@@ -17,7 +17,7 @@ use dure_team::host::Command;
 
 /// What the fixture Host reports of the agent's Session, with the provider's
 /// conversation, which the Host knows once the provider reported it.
-fn report(
+pub(super) fn report(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     activity: &str,
@@ -184,7 +184,7 @@ impl WorkflowPromptDeliverer for HeldReceipt {
     }
 }
 
-async fn terminal(
+pub(super) async fn terminal(
     outcomes: Vec<DeliveryOutcome>,
     held: usize,
 ) -> (
@@ -223,7 +223,7 @@ async fn terminal(
     (root, repository, state, agent.clone(), prompts, release)
 }
 
-async fn pass_once(state: &ServiceState) {
+pub(super) async fn pass_once(state: &ServiceState) {
     let opened = opened_at_home(state).await;
     pass(state, &opened, &mut Route::default(), &Runtimes)
         .await
@@ -351,6 +351,19 @@ async fn an_answer_clears_uncertainty_on_pages_events_and_phones() {
         .unwrap();
     assert_eq!(reply["reply"]["reply"], "posted", "{reply}");
     check_views(&state, &dm, &cursor, Value::Null, Value::Null).await;
+    // A search hit doesn't tell the stored attempt either.
+    let search = dure_team::host::Query::Search {
+        text: "edited".into(),
+        kinds: vec![dure_team::conversation::ConversationKind::Dm],
+        conversation: None,
+        before: None,
+        limit: 10,
+    };
+    let found = query(&state, None, &search).await.unwrap();
+    let hits = found["answer"]["with"]["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{found}");
+    assert_eq!(hits[0]["body"], "edited");
+    assert!(hits[0].get("notDelivered").is_none(), "{found}");
 }
 
 /// A later message in a turn can hold up settlement. The Host's answer
@@ -934,12 +947,13 @@ async fn a_schedules_prompt_wakes_an_agent_that_hibernated_in_its_terminal() {
     );
 }
 
-/// An agent that may stop at a startup question could be started for nothing:
-/// it sleeps on, and the prompt waits for the person who wakes it.
+/// An agent whose program doesn't say before its first turn that it rests at
+/// its prompt could be started for nothing: it sleeps on, and the prompt waits
+/// for the person who wakes it.
 #[tokio::test]
 async fn a_schedules_prompt_leaves_asleep_an_agent_it_could_not_prompt_at_once() {
     let (_root, mut state, _launcher, asleep, _worktree) =
-        hibernated_native("check-in-antigravity", "antigravity").await;
+        hibernated_native("check-in-cursor", "cursor").await;
     make_fixture_mutation_authority(&mut state);
     check_in(&state, &asleep.intent.source.agent_id).await;
 

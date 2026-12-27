@@ -9,6 +9,21 @@ const remote = agentKey("server", "agent-a");
 describe("Work side panels", () => {
 	beforeEach(() => localStorage.clear());
 
+	it("remembers widths across tabs and closing, resetting only the chosen computer's row", () => {
+		const first = createWorkSideStore(localStorage).getState();
+		first.openTab(local, "files");
+		first.setWidth(local, 604);
+		first.setWidth(remote, 442);
+		first.openTab(local, "work");
+		first.close(local);
+		const next = createWorkSideStore(localStorage).getState();
+		expect(next.byRow.has(local)).toBe(false);
+		expect(next.widthByRow.get(local)).toBe(604);
+		expect(createWorkSideStore().getState().widthByRow.size).toBe(0);
+		next.setWidth(local, undefined);
+		expect(createWorkSideStore(localStorage).getState().widthByRow).toEqual(new Map([[remote, 442]]));
+	});
+
 	it("opens at the requested tab, switches tabs, and remembers the last tab when closed", () => {
 		const store = createWorkSideStore();
 		const { openTab, close } = store.getState();

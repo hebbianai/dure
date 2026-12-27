@@ -5,11 +5,13 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { type FileTarget, fileTargetFromParams } from "@/lib/files/fileTarget";
+import { followDurableStore } from "@/lib/persistence/followDurableStore";
+import { rehydrateFromDurableStorage } from "@/lib/persistence/persistStorage";
+import { createHiddenPaneStorage } from "@/lib/workspace/pane/hiddenPaneStorage";
 import {
 	type HiddenPaneAnchor,
 	normalizeHiddenPaneAnchor,
 } from "@/lib/workspace/pane/hiddenPanesStore";
-import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 
 export interface HiddenFilePaneRecord {
 	desktopId: string;
@@ -55,6 +57,33 @@ export function normalizeHiddenFilePanes(
 	return Object.fromEntries(entries);
 }
 
+/** What the saved records say. A record this window holds stays the object it
+ *  is while the saved one says the same: a restore under way holds its record
+ *  as the handle of what it brings back. */
+function savedHiddenFilePanes(
+	saved: unknown,
+	held: Record<string, HiddenFilePaneRecord>,
+): Record<string, HiddenFilePaneRecord> {
+	const heldById = new Map(Object.entries(held));
+	const sameAs = new Map(
+		Object.entries(normalizeHiddenFilePanes(held)).map(([panelId, record]) => [
+			panelId,
+			JSON.stringify(record),
+		]),
+	);
+	return Object.fromEntries(
+		Object.entries(normalizeHiddenFilePanes(saved)).map(([panelId, record]) => [
+			panelId,
+			sameAs.get(panelId) === JSON.stringify(record)
+				? (heldById.get(panelId) ?? record)
+				: record,
+		]),
+	);
+}
+
+const STORAGE_KEY = "agent-ide-hidden-file-panes";
+const storage = createHiddenPaneStorage(normalizeHiddenFilePanes);
+
 export const useHiddenFilePanes = create<HiddenFilePanesStore>()(
 	persist(
 		(set) => ({
@@ -71,19 +100,29 @@ export const useHiddenFilePanes = create<HiddenFilePanesStore>()(
 				}),
 		}),
 		{
-			name: "agent-ide-hidden-file-panes",
+			name: STORAGE_KEY,
 			version: 1,
-			storage: createReferenceAwareLocalStorage(),
+			storage,
 			partialize: (state) => ({ hidden: state.hidden }),
 			merge: (persisted, current) => ({
 				...current,
-				hidden: normalizeHiddenFilePanes(
+				hidden: savedHiddenFilePanes(
 					(persisted as { hidden?: unknown } | undefined)?.hidden,
+					current.hidden,
 				),
 			}),
 		},
 	),
 );
+
+/** Keeps this window's hidden file panes in step with what the other windows
+ *  hide and bring back, until the returned function is called. */
+export const followHiddenFilePanesOfOtherWindows = (): (() => void) =>
+	followDurableStore(STORAGE_KEY, () =>
+		rehydrateFromDurableStorage(storage, STORAGE_KEY, () =>
+			useHiddenFilePanes.persist.rehydrate(),
+		),
+	).stop;
 
 export function markFilePaneHidden(
 	panelId: string,

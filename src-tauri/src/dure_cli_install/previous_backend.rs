@@ -104,6 +104,20 @@ impl End {
     }
 }
 
+/// Whether this computer's backend can be asked (#4418). Windows show what they
+/// knew while it starts, and a failure only once its start has failed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum BackendStart {
+    /// It starts, also while a failed attempt is repeated.
+    #[default]
+    Starting,
+    /// It started; one that recovers is up.
+    Up,
+    /// Its start took longer than the app allows. Attempts go on.
+    Failed,
+}
+
 /// What every full window shows; both are none while nothing is in the way.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,6 +131,8 @@ pub(crate) struct ShownPreviousBackend {
     pub(crate) starting_current: bool,
     /// This computer's backend is still starting while its store schema upgrades.
     pub(crate) updating_data: bool,
+    /// Follows from the coordinator's phase, which sets it with each change.
+    pub(crate) start: BackendStart,
 }
 
 impl Default for ShownPreviousBackend {
@@ -127,6 +143,7 @@ impl Default for ShownPreviousBackend {
             end: None,
             starting_current: false,
             updating_data: false,
+            start: BackendStart::default(),
         }
     }
 }

@@ -2462,3 +2462,53 @@ CREATE TABLE IF NOT EXISTS agents_kept_awake (
 
 -- step 98 -> 99 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN interaction_profile TEXT;
+
+-- step 99 -> 100 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_spawn_receipts ADD COLUMN planned_agent_id TEXT
+GENERATED ALWAYS AS (
+    CASE WHEN json_valid(receipt_json)
+        THEN json_extract(receipt_json, '$.plan.agentId')
+    END
+) VIRTUAL;
+ALTER TABLE agent_spawn_receipts ADD COLUMN planned_agent_name TEXT
+GENERATED ALWAYS AS (
+    CASE WHEN json_valid(receipt_json)
+        THEN json_extract(receipt_json, '$.plan.request.agentName')
+    END
+) VIRTUAL;
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_planned_agent_id ON agent_spawn_receipts(planned_agent_id);
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_planned_agent_name ON agent_spawn_receipts(planned_agent_name);
+
+-- step 100 -> 101 (oldest reader 53, oldest writer 53)
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_by_parent_session ON agent_spawn_receipts (CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json, '$.plan.request.parent.sessionId') END, CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json, '$.plan.request.parent.workspaceId') END, operation_id);
+CREATE INDEX IF NOT EXISTS agent_spawn_receipts_by_parent_agent ON agent_spawn_receipts (CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json, '$.plan.request.parentAgent.agentId') END, operation_id);
+CREATE INDEX IF NOT EXISTS agent_runtime_session_history_by_agent ON agent_runtime_session_history (agent_id, session_id, runtime_workspace_id);
+CREATE INDEX IF NOT EXISTS agent_timeline_rows_user_messages
+ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, turn_id, client_message_id)
+WHERE body_type = 'message' AND json_extract(body_json, '$.role') = 'user';
+
+-- step 101 -> 102 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_sent_inputs (
+    interaction_session_id TEXT NOT NULL
+        REFERENCES agent_interaction_sessions(interaction_session_id) ON DELETE CASCADE,
+    client_message_id TEXT NOT NULL,
+    PRIMARY KEY (interaction_session_id, client_message_id)
+);
+
+-- step 102 -> 103 (oldest reader 53, oldest writer 53)
+
+-- step 103 -> 104 (oldest reader 53, oldest writer 53)
+
+-- step 104 -> 105 (oldest reader 53, oldest writer 53)
+CREATE INDEX IF NOT EXISTS pull_request_events_url_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'));
+CREATE INDEX IF NOT EXISTS pull_request_events_agent_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId'));
+
+-- step 105 -> 106 (oldest reader 53, oldest writer 53)
+ALTER TABLE schedule_occurrences ADD COLUMN progress_json TEXT;
+ALTER TABLE schedules ADD COLUMN auto_pause_json TEXT;
+ALTER TABLE schedules ADD COLUMN progress_since_revision INTEGER;
+
+-- step 106 -> 107 (oldest reader 53, oldest writer 53)
+CREATE INDEX IF NOT EXISTS pull_request_events_run_history_idx ON pull_request_events(run_operation_id) WHERE kind <> 'pr.checks';
+CREATE INDEX IF NOT EXISTS pull_request_events_agent_history_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId')) WHERE kind <> 'pr.checks';
+CREATE INDEX IF NOT EXISTS pull_request_events_url_kind_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'), kind, sequence);

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
-import type { AccountProfile } from "@/types";
+import { type AccountProfile, PROVIDERS } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	getDockview: vi.fn(),
@@ -27,8 +27,8 @@ vi.mock("@/lib/agents/loginIdentity", () => ({
 }));
 
 import {
-	openProviderAccountRemoval,
 	openProviderSignIn,
+	providerAccountRemoval,
 } from "@/lib/agents/providerSignIn";
 import {
 	providerAccountRemoveCmd,
@@ -71,7 +71,7 @@ describe("openProviderSignIn", () => {
 
 		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
 		expect(mocks.openCommandTerminalOn).toHaveBeenCalledWith(api, {
-			title: t("common.loginWithName", { name: "agy-work" }),
+			title: t("common.loginWithName", { provider: PROVIDERS.antigravity.label, name: "agy-work" }),
 			command: providerLoginCmd("antigravity", account),
 			closeOnSuccess: true,
 			onExit: expect.any(Function),
@@ -137,23 +137,26 @@ describe("openProviderSignIn", () => {
 	});
 });
 
-describe("openProviderAccountRemoval", () => {
-	it("reveals the active Space when opening an account removal pane", () => {
-		const account: AccountProfile = {
-			id: "acc-agy",
-			provider: "antigravity",
-			name: "agy-work",
-			dir: "/tmp/antigravity-work",
-		};
+describe("providerAccountRemoval", () => {
+	const account: AccountProfile = {
+		id: "acc-agy",
+		provider: "antigravity",
+		name: "agy-work",
+		dir: "/tmp/antigravity-work",
+	};
+
+	it("names the account and runs the backend's own removal", () => {
 		const command = providerAccountRemoveCmd(account);
 		expect(command).toBeTruthy();
-
-		expect(openProviderAccountRemoval(account)).toBe(true);
-		expect(useWindowSidebarStore.getState().tab).toBe("spaces");
-		expect(mocks.openCommandTerminalOn).toHaveBeenCalledWith(api, {
-			title: t("common.removeWithName", { name: "agy-work" }),
-			command,
-			closeOnSuccess: true,
+		expect(providerAccountRemoval(account)).toEqual({
+			label: t("common.removeWithName", { provider: PROVIDERS.antigravity.label, name: "agy-work" }),
+			action: { kind: "command", command },
+			// The app forgets the account as it starts, so it goes on alone.
+			finishesAlone: true,
 		});
+	});
+
+	it("has nothing to run for an account whose folder stays", () => {
+		expect(providerAccountRemoval({ ...account, provider: "codex" })).toBeUndefined();
 	});
 });

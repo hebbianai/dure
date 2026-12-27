@@ -55,6 +55,23 @@ describe.skipIf(process.platform === "win32")("local backend provider environmen
     expect(environment.PATH).toContain("/npm:");
   });
 
+  it("finds a provider that is installed while the backend runs, after the person's own PATH", () => {
+    const { root, environment } = fixture();
+    const { PATH } = localBackendServiceEnvironment(environment);
+    const run = (program) =>
+      spawnSync("/usr/bin/env", [program], { env: { ...environment, PATH }, encoding: "utf8" });
+    const install = (folder, program) => {
+      mkdirSync(join(root, "home", folder), { recursive: true });
+      writeFileSync(join(root, "home", folder, program), "#!/bin/sh\nprintf 'installed\\n'\n", { mode: 0o700 });
+    };
+    expect(run("kimi").status).toBe(127);
+    install(".kimi-code/bin", "kimi");
+    expect(run("kimi").stdout.trim()).toBe("installed");
+    install(".local/bin", "codex");
+    expect(run("codex").stdout.trim()).toBe("standalone");
+    expect(localBackendServiceEnvironment({ ...environment, LOGIN_PROVIDER_PATH: PATH }).PATH).toBe(PATH);
+  });
+
   it("refuses a failed login-shell probe without choosing the inherited provider", () => {
     const { environment } = fixture();
     writeFileSync(environment.SHELL, "#!/bin/sh\nexit 7\n");

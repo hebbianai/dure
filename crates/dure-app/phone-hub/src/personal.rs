@@ -40,9 +40,7 @@ use std::time::{Duration, Instant};
 /// The backend that keeps the messages of one box's agents to the person. Each
 /// call waits no longer than `within` ([`BackendFailure::deadline_exceeded`]).
 pub trait PersonalBackend: Send + Sync {
-    /// Whether there is anything to read yet. Every catalog asks it, so it only
-    /// looks: the place the messages are kept in is made by the first of them,
-    /// not by a phone that has come to see.
+    /// Whether the workspace exists. Looking must never create it.
     fn has_any(&self) -> bool;
 
     /// One of the backend's own operations, as the person. One that writes asks

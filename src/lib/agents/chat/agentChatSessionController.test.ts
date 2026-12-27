@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
+import { chatCardMessage } from "@/lib/agents/chat/chatCardMessage";
 import { createAgentChatSessionRegistry } from "@/lib/agents/chat/agentChatSessionRegistry";
 import { observedProviderExit } from "@/lib/agents/chat/observedRuntimeFacts";
 import type {
@@ -9,11 +10,13 @@ import type {
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentNoticeV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
 import type {
 	AgentConversationInvalidationV1,
 	DureAgentConversationClient,
 } from "@/lib/ipc/dureAgentConversation";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { t } from "@/lib/i18n";
 import { backendWithoutDeliverInput } from "@/test/agentConversationClientFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
@@ -26,6 +29,8 @@ import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
 const storedSubmissions = vi.hoisted(
 	() => new Map<string, AgentChatSubmission>(),
 );
+/** How many of the store's next removals fail. */
+const failingRemovals = vi.hoisted(() => ({ left: 0 }));
 vi.mock("./agentChatSubmissionStore", () => ({
 	agentChatSubmissionStore: {
 		subscribe: () => () => {},
@@ -38,11 +43,18 @@ vi.mock("./agentChatSubmissionStore", () => ({
 			storedSubmissions.set(agentChatSubmissionKey(x), x);
 		},
 		remove: async (x: AgentChatSubmission) => {
+			if (failingRemovals.left > 0) {
+				failingRemovals.left -= 1;
+				throw new Error("store unavailable");
+			}
 			storedSubmissions.delete(agentChatSubmissionKey(x));
 		},
 	},
 }));
-beforeEach(() => storedSubmissions.clear());
+beforeEach(() => {
+	storedSubmissions.clear();
+	failingRemovals.left = 0;
+});
 
 const ROUTE_AUTHORITY = testDureBackendRouteAuthority("backend", "one");
 
@@ -346,6 +358,301 @@ function deltaRange(
 }
 
 describe("AgentChatSessionController", () => {
+	it("clears the slow wait when recovery starts and exposes a terminal failure and Retry", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const subscribe = vi.mocked(fixture.transport.subscribe);
+		subscribe.mockRejectedValueOnce(new DureBackendRequestError("backend_request_deadline_exceeded", "late", {
+			kind: "operation", disposition: "retry_same",
+		})).mockImplementationOnce(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 11_000));
+			throw runtimeUnavailable();
+		});
+		let refuse!: (error: unknown) => void;
+		vi.mocked(fixture.transport.recover).mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(controller.getSnapshot().backendWait).toBe("busy");
+			await vi.advanceTimersByTimeAsync(1_250);
+			expect(fixture.transport.recover).toHaveBeenCalledOnce();
+			expect.soft(controller.getSnapshot().backendWait).toBeUndefined();
+			refuse(terminalProviderFailure());
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(controller.getSnapshot()).toMatchObject({ phase: "error", error: "provider failed" });
+			expect.soft(controller.getSnapshot().backendWait).toBeUndefined();
+			expect(chatCardMessage(controller.getSettledSnapshot())?.action?.run).toBe("retryConnection");
+			controller.retryConnection();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(controller.getSnapshot().phase).toBe("ready");
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("finishes a runtime handoff while hidden even when the first inspection misses", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "hidden" }));
+			vi.mocked(fixture.transport.inspect).mockRejectedValueOnce(new Error("switching"));
+			fixture.invalidation()?.({
+				kind: "changed", interactionSessionId: "interaction-1",
+				timelineCursor: { epoch: "timeline-1", sequence: 2 }, kinds: ["runtime"],
+			});
+			await vi.advanceTimersByTimeAsync(250);
+			expect(fixture.transport.subscribe).toHaveBeenCalledTimes(2);
+			expect(controller.getSnapshot().reconnecting).toBe(false);
+		} finally {
+			controller.stop();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it.each(["visible", "hidden"])("does not infer a busy backend from an inspection deadline while %s", async (visibilityState) => {
+		vi.useFakeTimers();
+		const page = Object.assign(new EventTarget(), { visibilityState });
+		vi.stubGlobal("document", page);
+		const fixture = client(delta(1));
+		vi.mocked(fixture.transport.inspect).mockRejectedValueOnce(
+			new DureBackendRequestError("backend_request_deadline_exceeded", "late", {
+				kind: "operation", disposition: "retry_same",
+			}),
+		);
+		const status = vi.fn().mockResolvedValue({ says: "unreachable" });
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+			backend: { profile: "build", status, serverName: () => "Build room" },
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			if (visibilityState === "hidden") {
+				await vi.advanceTimersByTimeAsync(12_000);
+				expect(status).not.toHaveBeenCalled();
+				expect(controller.getSnapshot().backendWait).toBe("waiting");
+				page.visibilityState = "visible";
+				page.dispatchEvent(new Event("visibilitychange"));
+			} else {
+				expect(controller.getSnapshot().backendWait).toBe("unreachable");
+				expect(status).toHaveBeenCalledOnce();
+			}
+			await vi.advanceTimersByTimeAsync(250);
+			expect(controller.getSnapshot().backendWait).toBeUndefined();
+			expect(controller.getSnapshot().phase).toBe("ready");
+		} finally {
+			controller.stop();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("checks the server before calling a late inspection unreachable", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const late = new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" });
+		vi.mocked(fixture.transport.inspect).mockRejectedValueOnce(late).mockRejectedValueOnce(late);
+		const status = vi.fn().mockResolvedValueOnce({ says: "old" }).mockResolvedValueOnce({ says: "unreachable" });
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+			backend: { profile: "build", status, serverName: () => "Build room" },
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(controller.getSnapshot()).toMatchObject({ backendWait: "waiting", backendServer: "Build room" });
+			await vi.advanceTimersByTimeAsync(250);
+			expect(controller.getSnapshot().backendWait).toBe("unreachable");
+			await vi.advanceTimersByTimeAsync(500);
+			expect(controller.getSnapshot().backendWait).toBeUndefined();
+			expect(status).toHaveBeenCalledTimes(2);
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("waits for evidence of a live server after a subscription breaks", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const timeout = new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" });
+		const status = vi.fn(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 10_000));
+			return { says: "unreachable" } as const;
+		});
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+			backend: { profile: "build", status, serverName: () => "Build room" },
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			vi.mocked(fixture.transport.inspect).mockImplementationOnce(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 11_000));
+				throw timeout;
+			});
+			fixture.invalidation()?.({ kind: "error", error: timeout });
+			await vi.advanceTimersByTimeAsync(10_250);
+			expect(status).not.toHaveBeenCalled();
+			expect.soft(controller.getSnapshot().backendWait).toBe("waiting");
+			await vi.advanceTimersByTimeAsync(10_999);
+			expect(status).toHaveBeenCalledOnce();
+			expect.soft(controller.getSnapshot().backendWait).toBe("waiting");
+			await vi.advanceTimersByTimeAsync(1);
+			expect(controller.getSnapshot().backendWait).toBe("unreachable");
+			await vi.advanceTimersByTimeAsync(500);
+			expect(controller.getSnapshot().backendWait).toBeUndefined();
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("starts the quiet interval at the first successful inspection after a disconnect", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			vi.mocked(fixture.transport.subscribe).mockReturnValueOnce(new Promise(() => {}));
+			fixture.invalidation()?.({
+				kind: "error",
+				error: new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" }),
+			});
+			// The first reconnect inspects at 250 ms, then waits on subscribe.
+			await vi.advanceTimersByTimeAsync(10_249);
+			expect(fixture.transport.inspect).toHaveBeenCalledTimes(2);
+			expect(controller.getSnapshot().backendWait).toBe("waiting");
+			await vi.advanceTimersByTimeAsync(1);
+			expect(controller.getSnapshot().backendWait).toBe("busy");
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("holds an earlier slow timer until the pending status answers", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const timeout = new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" });
+		vi.mocked(fixture.transport.subscribe).mockRejectedValueOnce(timeout);
+		const status = vi.fn(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 10_000));
+			return { says: "old" } as const;
+		});
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+			backend: { profile: "build", status, serverName: () => "Build room" },
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			vi.mocked(fixture.transport.inspect).mockRejectedValueOnce(timeout);
+			await vi.advanceTimersByTimeAsync(10_249);
+			expect(status).toHaveBeenCalledOnce();
+			expect(controller.getSnapshot().backendWait).toBe("waiting");
+			await vi.advanceTimersByTimeAsync(1);
+			expect(controller.getSnapshot().backendWait).toBe("busy");
+			await vi.advanceTimersByTimeAsync(500);
+			expect(controller.getSnapshot().backendWait).toBeUndefined();
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
+	it("defers a failed delta while hidden and catches an event during resubscription", async () => {
+		vi.useFakeTimers();
+		const fixture = client(delta(1));
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+		});
+		const changed = (sequence: number): AgentConversationInvalidationV1 => ({
+			kind: "changed", interactionSessionId: "interaction-1",
+			timelineCursor: { epoch: "timeline-1", sequence }, kinds: ["timeline"],
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(0);
+			const subscribe = vi.mocked(fixture.transport.subscribe);
+			const next = subscribe.getMockImplementation()!;
+			subscribe.mockImplementationOnce(async (request, notify) => {
+				const opened = await next(request, notify);
+				notify(changed(3));
+				return { ...opened, initial: deltaRange(1, 2) };
+			});
+			const read = vi.mocked(fixture.transport.read);
+			read.mockRejectedValueOnce(new DureBackendRequestError("backend_transport_timeout", "late", { kind: "transport" }))
+				.mockResolvedValueOnce({ backend: ROUTE_AUTHORITY.backend, routeAuthority: ROUTE_AUTHORITY, read: delta(3) });
+			fixture.invalidation()?.(changed(2));
+			await vi.advanceTimersByTimeAsync(0);
+			const page = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+			vi.stubGlobal("document", page);
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(subscribe).toHaveBeenCalledOnce();
+			page.visibilityState = "visible";
+			page.dispatchEvent(new Event("visibilitychange"));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(read.mock.calls[1][0].cursor?.sequence).toBe(2);
+			expect(controller.getSnapshot().page?.rows).toEqual([messageRow(1), messageRow(2), messageRow(3)]);
+		} finally {
+			controller.stop();
+			vi.unstubAllGlobals();
+			vi.useRealTimers();
+		}
+	});
+
+	it("waits for a late subscription while inspection answers, then shows the whole tail once", async () => {
+		vi.useFakeTimers();
+		const fixture = client(deltaRange(1, 3));
+		const subscribe = vi.mocked(fixture.transport.subscribe);
+		const next = subscribe.getMockImplementation()!;
+		subscribe.mockImplementationOnce(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 20_001));
+			throw new DureBackendRequestError("backend_request_deadline_exceeded", "late", {
+				kind: "operation", disposition: "retry_same",
+			});
+		});
+		subscribe.mockImplementationOnce(async (...args) => {
+			await new Promise((resolve) => setTimeout(resolve, 12_000));
+			return next(...args);
+		});
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1", interactionSessionId: "interaction-1", client: fixture.transport,
+		});
+		try {
+			controller.start();
+			await vi.advanceTimersByTimeAsync(20_001);
+			expect(controller.getSnapshot().phase).toBe("connecting");
+			expect(controller.getSnapshot().error).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(9_999);
+			expect(fixture.transport.inspect).toHaveBeenCalledTimes(2);
+			expect(controller.getSnapshot().backendWait).toBe("waiting");
+			await vi.advanceTimersByTimeAsync(1);
+			expect(controller.getSnapshot().backendWait).toBe("busy");
+			await vi.advanceTimersByTimeAsync(3_000);
+			expect(controller.getSnapshot().backendWait).toBeUndefined();
+			expect(controller.getSnapshot().page?.rows).toEqual([messageRow(1), messageRow(2), messageRow(3)]);
+			expect(subscribe).toHaveBeenCalledTimes(2);
+		} finally {
+			controller.stop();
+			vi.useRealTimers();
+		}
+	});
+
 	it.each([true, false])(
 		"reconciles recovery retirement without dropping an unpersisted input (stored=%s)",
 		async (persisted) => {
@@ -408,9 +715,13 @@ describe("AgentChatSessionController", () => {
 			}
 		},
 	);
-	it.each(["same backend", "other backend"])(
-		"retains a lost edit response after reopening on %s",
-		async (destination) => {
+	it.each([
+		["same backend", "canceled"],
+		["same backend", "uncertain"],
+		["other backend", "canceled"],
+	])(
+		"retains a lost edit response after reopening on %s (%s)",
+		async (destination, outcome) => {
 			let route = ROUTE_AUTHORITY;
 			const fixture = client(read(), () => route);
 			const create = () =>
@@ -441,6 +752,13 @@ describe("AgentChatSessionController", () => {
 			const original = [...storedSubmissions.values()][0];
 			expect(original.kind).toBe("edit");
 			first.stop();
+			if (outcome === "uncertain") {
+				vi.mocked(fixture.transport.inspectInput).mockResolvedValue({
+					kind: "turn",
+					state: "uncertain",
+					intent: fixture.queued.get(id)!.intent,
+				});
+			}
 			route = testDureBackendRouteAuthority(
 				destination === "same backend" ? "backend" : "other",
 				"replacement",
@@ -460,6 +778,11 @@ describe("AgentChatSessionController", () => {
 				if (destination === "same backend") {
 					await reopened.dequeueMessage(id, restore);
 					expect(restore).toHaveBeenCalledWith(original.request.input);
+					expect(reopened.getSnapshot().pendingQueueEdits).toEqual([]);
+					if (outcome === "uncertain")
+						expect(reopened.getSnapshot().actionError).toBe(
+							t("ipc.agentConversation.deliveryUnconfirmed"),
+						);
 					expect(fixture.transport.cancelQueuedTurn).toHaveBeenLastCalledWith(
 						{
 							schemaVersion: 1,
@@ -646,6 +969,64 @@ describe("AgentChatSessionController", () => {
 			controller.stop();
 		}
 		expect(stop).toHaveBeenCalledOnce();
+	});
+
+	it.each(["ordinary withdrawal", "failed inspection"])(
+		"restores text and warns only if delivery is unknown after cancellation (%s)",
+		async (outcome) => {
+			const fixture = client();
+			const controller = await started(fixture);
+			try {
+				await controller.queueMessage("check the build");
+				const id = controller.getSnapshot().queuedMessages[0].clientMessageId;
+				if (outcome === "failed inspection") {
+					const inspect = vi.mocked(fixture.transport.inspectInput);
+					const read = inspect.getMockImplementation()!;
+					inspect
+						.mockImplementationOnce(read)
+						.mockRejectedValueOnce(new Error("offline"));
+				}
+				const restore = vi.fn(() => true);
+				await controller.dequeueMessage(id, restore);
+				expect(restore).toHaveBeenCalledWith("check the build");
+				expect(controller.getSnapshot().actionError).toBe(
+					outcome === "ordinary withdrawal"
+						? undefined
+						: t("ipc.agentConversation.deliveryUnconfirmed"),
+				);
+				expect(controller.getSnapshot().pendingQueueEdits).toEqual([]);
+			} finally {
+				controller.stop();
+			}
+		},
+	);
+
+	it("restores withdrawn text and warns when the cloud may already have it", async () => {
+		const fixture = client();
+		const controller = await started(fixture);
+		try {
+			await controller.queueMessage("check the build");
+			const id = controller.getSnapshot().queuedMessages[0].clientMessageId;
+			const inspect = fixture.transport.inspectInput;
+			const read = vi.mocked(inspect).getMockImplementation()!;
+			vi.mocked(inspect).mockImplementation(async (request, route) => {
+				const input = await read(request, route);
+				return input?.state === "canceled"
+					? { kind: "turn", state: "uncertain", intent: { ...input.intent, turnId: "cloud-attempt" } }
+					: input;
+			});
+			const restore = vi.fn(() => true);
+			await controller.dequeueMessage(id, restore);
+			expect(restore).toHaveBeenCalledWith("check the build");
+			expect(controller.getSnapshot()).toMatchObject({
+				actionError: t("ipc.agentConversation.deliveryUnconfirmed"),
+				queuedMessages: [],
+				pendingQueueEdits: [],
+			});
+			expect(fixture.transport.startTurn).not.toHaveBeenCalled();
+		} finally {
+			controller.stop();
+		}
 	});
 
 	it("withdraws Dure's queued notice only as the revision the person saw", async () => {
@@ -4396,6 +4777,75 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		controller.stop();
 	});
 
+	/** A conversation whose newest message Dure could not confirm. */
+	const unconfirmedMessage = () => {
+		const value = read();
+		if (value.type !== "page") throw new Error("expected page fixture");
+		const row = (
+			sequence: number,
+			body: AgentTimelineRowV1["item"]["body"],
+		): AgentTimelineRowV1 => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `item-${sequence}`,
+				turnId: "turn-1",
+				clientMessageId: "message-1",
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		value.page.rows = [
+			row(1, { type: "message", role: "user", markdown: "and run clippy" }),
+			row(2, {
+				type: "error",
+				code: "agent_conversation_turn_unconfirmed",
+				message: "Message delivery could not be confirmed.",
+			}),
+		];
+		value.page.finalCursor = { epoch: "timeline-1", sequence: 2 };
+		return value;
+	};
+
+	it("sends a message whose delivery could not be confirmed again once, as a new message of the person's", async () => {
+		const fixture = client(unconfirmedMessage());
+		vi.mocked(fixture.transport.deliverInput).mockResolvedValue("started");
+		const controller = await started(fixture);
+		// Two surfaces press it at once; reads still show the same message.
+		await Promise.all([
+			controller.sendUnconfirmedAgain("message-1"),
+			controller.sendUnconfirmedAgain("message-1"),
+		]);
+		await vi.waitFor(() => expect(fixture.transport.read).toHaveBeenCalled());
+		await settle();
+		await controller.sendUnconfirmedAgain("message-1");
+		const sent = asked(fixture);
+		expect(sent).toMatchObject([{ input: "and run clippy", origin: "person" }]);
+		expect(sent[0]?.clientMessageId).not.toBe("message-1");
+		controller.stop();
+	});
+
+	it("says why that message did not go again, and offers it again", async () => {
+		const value = unconfirmedMessage();
+		if (value.type !== "page") throw new Error("expected page fixture");
+		// Over the input limit: refused before anything is sent or kept.
+		const body = value.page.rows[0]!.item.body;
+		if (body.type !== "message") throw new Error("expected a message");
+		body.markdown = "x".repeat(256 * 1024 + 1);
+		const fixture = client(value);
+		const controller = await started(fixture);
+		await expect(controller.sendUnconfirmedAgain("message-1")).rejects.toThrow();
+		expect(asked(fixture)).toEqual([]);
+		const { actionError, sentAgainMessageId, sending } = controller.getSnapshot();
+		expect(actionError).toBeTruthy();
+		expect(sentAgainMessageId).toBeUndefined();
+		expect(sending).toBe(false);
+		expect(unconfirmedToSendAgain(controller.getSnapshot())).toMatchObject({
+			clientMessageId: "message-1",
+		});
+		controller.stop();
+	});
+
 	it("asks again under the same IDs on Retry when it could not confirm the input", async () => {
 		for (const unknown of [
 			new Error("response lost"),
@@ -4419,6 +4869,119 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 			untouched(fixture);
 			controller.stop();
 		}
+	});
+
+	/** A send the backend answers as unconfirmed under its IDs every time,
+	 * and what the conversation keeps of it: each read gives the next of
+	 * `states`, the last one from then on. Any other input is taken. */
+	async function unconfirmedSend(
+		states: readonly ("prepared" | "failed" | "uncertain")[],
+		{ cloud = false, editOf }: { cloud?: boolean; editOf?: string } = {},
+	) {
+		const page = running();
+		if (page.type === "page" && cloud) page.page.place = { kind: "cloud" };
+		const fixture = client(page);
+		const deliver = vi.mocked(fixture.transport.deliverInput);
+		let firstId: string | undefined;
+		deliver.mockImplementation(async ({ clientMessageId }) => {
+			firstId ??= clientMessageId;
+			return clientMessageId === firstId ? "unconfirmed" : "steered";
+		});
+		const controller = await started(fixture);
+		await expect(
+			controller.send("hello", undefined, editOf),
+		).rejects.toThrow();
+		const [request] = deliver.mock.calls[0]!;
+		let reads = 0;
+		vi.mocked(fixture.transport.inspectInput).mockImplementation(
+			async ({ clientMessageId }) =>
+				clientMessageId === request.clientMessageId
+					? {
+							kind: "turn",
+							intent: { ...request, turnId: "turn-1" },
+							state: states[Math.min(reads++, states.length - 1)]!,
+						}
+					: null,
+		);
+		return { fixture, controller, first: asked(fixture)[0]! };
+	}
+
+	it.each([
+		["failed", "a chat message"],
+		["uncertain", "an edited Work message"],
+	] as const)(
+		"sends a turn that ended without a confirmation (%s) as a new message on Retry: %s",
+		async (state, message) => {
+			const editOf =
+				message === "an edited Work message" ? "team-mention-abc" : undefined;
+			const { fixture, controller, first } = await unconfirmedSend([state], {
+				editOf,
+			});
+			// One press delivers the text once, and Send opens again.
+			await controller.retryTurn();
+			const [, again, fresh, ...more] = asked(fixture);
+			expect(again).toEqual(first);
+			expect(fresh).toMatchObject({ input: "hello", origin: "person" });
+			expect(fresh?.clientMessageId).not.toBe(first.clientMessageId);
+			expect(fresh?.turnId).not.toBe(first.turnId);
+			// An edited Work message stays one: its answer still goes to Work.
+			if (editOf)
+				for (const sent of [first, fresh])
+					expect(sent?.clientMessageId).toMatch(/^team-mention-abc-edited-/);
+			expect(more).toEqual([]);
+			expect(controller.getSnapshot()).toMatchObject({
+				sending: false,
+				retryTurnAvailable: false,
+				actionError: undefined,
+			});
+			expect(storedSubmissions.size).toBe(0);
+			untouched(fixture);
+			controller.stop();
+		},
+	);
+
+	it.each([
+		// Its provider may still confirm it.
+		["a turn its provider is still taking", ["prepared"], false],
+		// It was read before the backend was asked: one that ends meanwhile
+		// may have been refused and queued again by the request that sent it.
+		["a turn that ended while Retry ran", ["prepared", "failed"], false],
+		// Its cloud may hold a message this conversation does not show.
+		["a cloud agent's ended turn", ["failed"], true],
+	] as const)(
+		"asks again under the same IDs on Retry for %s",
+		async (_, states, cloud) => {
+			const { fixture, controller, first } = await unconfirmedSend(states, {
+				cloud,
+			});
+			await expect(controller.retryTurn()).rejects.toMatchObject({
+				code: "agent_conversation_turn_unconfirmed",
+			});
+			expect(asked(fixture)).toEqual([first, first]);
+			expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+			expect(storedSubmissions.size).toBe(1);
+			untouched(fixture);
+			controller.stop();
+		},
+	);
+
+	it("keeps the old send alone for Retry when the new message could not take its place", async () => {
+		const { fixture, controller, first } = await unconfirmedSend(["failed"]);
+		const [key] = [...storedSubmissions.keys()];
+		failingRemovals.left = 1;
+		await expect(controller.retryTurn()).rejects.toThrow("store unavailable");
+		// Nothing new was sent, and the store holds what it held.
+		expect(asked(fixture)).toEqual([first, first]);
+		expect([...storedSubmissions.keys()]).toEqual([key]);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+		await controller.retryTurn();
+		const sent = asked(fixture);
+		expect(sent.slice(0, 3)).toEqual([first, first, first]);
+		expect(sent).toHaveLength(4);
+		expect(sent[3]?.clientMessageId).not.toBe(first.clientMessageId);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+		expect(storedSubmissions.size).toBe(0);
+		controller.stop();
 	});
 
 	it("settles a lost answer by what the backend kept: a steer, or a copy the person withdrew", async () => {

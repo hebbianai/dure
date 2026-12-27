@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { verifyDistributedCopies, verifyMacosDistribution, verifyReleaseEntitlements } from "./lib/macos-distribution-verification.mjs";
+import { verifyDistributedCopies, verifyMacosDistribution, verifyMacosHostTools, verifyReleaseEntitlements } from "./lib/macos-distribution-verification.mjs";
 
 const identity = "Developer ID Application: Fixture (TEAM123456)";
 let root;
@@ -104,6 +104,40 @@ test.each([false, true])("inspects executable slices in a universal Mach-O resou
 	expect(calls[0][2]).toContain(file);
 	expect(calls[0][2].join(" ")).not.toContain("TEAM123456");
 	expect(calls[0][2].join(" ")).toContain("certificate leaf[field.1.2.840.113635.100.6.1.13] exists");
+});
+
+describe("the programs a Mac Host gets (#4117)", () => {
+	const names = ["dure-git-checkout-helper", "hmux", "hmux-runtime"];
+	const program = Buffer.alloc(32);
+	program.writeUInt32LE(0xfeedfacf, 0);
+	program.writeUInt32LE(2, 12);
+	const verify = (contents, answer = () => hardened, entitlements = () => ({})) => {
+		const check = vi.fn((stage, _command, args) => {
+			if (stage !== "host_tools_unpack") return answer(stage, args);
+			const folder = path.join(args.at(-1), "host-tools");
+			fs.mkdirSync(folder);
+			for (const [name, bytes] of Object.entries(contents)) fs.writeFileSync(path.join(folder, name), bytes);
+			return "";
+		});
+		verifyMacosHostTools("tools.tar.gz", check, entitlements);
+		return check.mock.calls.slice(1).map(([stage, , args]) => [stage, path.basename(args.at(-1))]);
+	};
+	const signed = Object.fromEntries(names.map((name) => [name, program]));
+
+	test("each one is checked as the app's own programs are", () => {
+		expect(verify(signed)).toEqual(names.flatMap((name) => [["resource_signature", name], ["resource_identity", name]]));
+	});
+
+	test("one signed ad hoc, not a Mac program, missing or with an entitlement is refused", () => {
+		expect(() => verify(signed, (stage) => {
+			if (stage === "resource_signature") throw new Error("ad hoc");
+			return hardened;
+		})).toThrow("ad hoc");
+		expect(() => verify(signed, () => "Signature=adhoc")).toThrow("hardened_runtime_required");
+		expect(() => verify({ ...signed, hmux: "#!/bin/sh\n" })).toThrow("host_tools_not_programs");
+		expect(() => verify({ hmux: program })).toThrow("host_tools_not_programs");
+		expect(() => verify(signed, undefined, () => ({ "keychain-access-groups": ["x"] }))).toThrow("entitlement_leak");
+	});
 });
 
 test("refuses a truncated Mach-O resource instead of skipping its signature", () => {

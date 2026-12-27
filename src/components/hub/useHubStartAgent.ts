@@ -24,7 +24,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useRef } from "react";
 import { visibleProviders } from "@/lib/agents/agentInstalls";
-import { loadRepoBranchState } from "@/lib/agents/repoBranchLoad";
+import {
+	loadRepoBranchState,
+	type RepoBranchState,
+} from "@/lib/agents/repoBranchLoad";
 import {
 	projectLaunchCapabilities,
 	seatOfLaunchTarget,
@@ -39,10 +42,16 @@ import {
 import { t } from "@/lib/i18n";
 import { spawnJournal } from "@/lib/ipc/spawn";
 import { hubStartAgentResult } from "@/lib/ipc/system";
-import { planWorktree } from "@/lib/scm/worktrees/worktreePlan";
+import {
+	agentNamedWorktree,
+	planNamedAgentWorktree,
+	planWorktree,
+	worktreePlanRefusal,
+} from "@/lib/scm/worktrees/worktreePlan";
 import { spawnFailureMessage } from "@/lib/sessions/launch/spawnFailure";
 import {
 	artifactIdFromReceipt,
+	defaultAgentName,
 	runSpawnSagaFromCli,
 } from "@/lib/sessions/launch/spawnSaga";
 import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
@@ -50,7 +59,7 @@ import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
-import type { Provider } from "@/types";
+import type { Project, Provider } from "@/types";
 
 /** How long to wait for a space to mount before calling it unavailable. */
 const REVEAL_DEADLINE_MS = 5_000;
@@ -130,7 +139,46 @@ function branchRefusal(
 }
 
 /**
- * The worktree plan for a branch somebody typed on their phone.
+ * The agent's name and the plan of the worktree named after it, for a start
+ * without a typed branch.
+ *
+ * The name travels with the plan because the folder and the branch come from
+ * it. A folder another worktree holds is planned all the same, where the planner
+ * would reuse that worktree: the saga looks at the folder before it makes
+ * anything and refuses a taken one, and one deleted by hand is made again.
+ */
+function agentNamedPlan(
+	project: Project,
+	provider: Provider,
+	state: RepoBranchState,
+): Record<string, unknown> {
+	const name = defaultAgentName(
+		useStore.getState().agents,
+		project,
+		provider,
+	);
+	const refusal = worktreePlanRefusal(
+		planNamedAgentWorktree({
+			repoPath: project.path,
+			agentName: name,
+			...state,
+		}),
+	);
+	if (refusal) throw new Error(refusal);
+	const named = agentNamedWorktree(project.path, name);
+	return {
+		name,
+		worktreePlan: {
+			...named,
+			action: state.branches.some((one) => one.name === named.branch)
+				? "checkout-existing-branch"
+				: "create-new-branch",
+		},
+	};
+}
+
+/**
+ * What the saga request says about the worktree of a phone start.
  *
  * Runs the desk's own planner rather than deriving a path here. The planner is
  * what knows that `agent/refactor-auth` lives in `.worktrees/refactor-auth`,
@@ -139,17 +187,18 @@ function branchRefusal(
  * derivation would get subtly wrong, and the disagreement would only show up
  * as a saga that fails on a repository somebody has been working in.
  *
- * Nothing typed means nothing planned: the saga then names the branch after
- * the agent, exactly as it does for the desk's own dialog.
+ * Nothing typed means the desk names the agent and its branch.
  */
 async function worktreePlanFor(
 	plan: StartAgentPlan,
 ): Promise<Record<string, unknown>> {
-	if (!plan.useWorktree || !plan.branch) return {};
+	if (!plan.useWorktree) return {};
 	const store = useStore.getState();
 	const project = store.projects.find((one) => one.id === plan.projectId);
 	if (!project) return {};
 	const state = await loadRepoBranchState(project, store.sshHosts);
+	if (!plan.branch)
+		return agentNamedPlan(project, plan.kindId as Provider, state);
 	const planned = planWorktree({
 		repoPath: project.path,
 		agentName: plan.branch,
@@ -182,10 +231,19 @@ async function worktreePlanFor(
 	};
 }
 
-async function runStartSaga(
-	plan: StartAgentPlan,
-): Promise<{ agentId: string }> {
-	await ensureProviderLaunchDefaultsProjection();
+/**
+ * The journaled saga of this press.
+ *
+ * The phone's name for the press is the key: a retry lands on the same receipt
+ * and the resume path finishes the run already in flight, while a second press
+ * carries a new name and is a second agent, which is what was asked. A retry
+ * is recognised before anything is planned, because the first run may already
+ * hold the worktree a second plan would call taken.
+ */
+async function sagaOfPress(plan: StartAgentPlan): Promise<string> {
+	const key = `hub-start:${plan.actionId}`;
+	const begun = await spawnJournal.findByIdempotencyKey(key);
+	if (begun) return begun.receiptId;
 	const skipPermissions =
 		useStore.getState().skipPermissions[plan.kindId as Provider];
 	const created = await spawnJournal.createSaga(
@@ -198,21 +256,24 @@ async function runStartSaga(
 			permissionMode: skipPermissions ? "skip-permissions" : "default",
 			...(await worktreePlanFor(plan)),
 		},
-		// The phone's name for the press. A retry lands on the same receipt and
-		// the resume path finishes the run already in flight; a second press
-		// carries a new name and is a second agent, which is what was asked.
-		`hub-start:${plan.actionId}`,
+		key,
 	);
+	return created.receiptId;
+}
+
+async function runStartSaga(
+	plan: StartAgentPlan,
+): Promise<{ agentId: string }> {
+	await ensureProviderLaunchDefaultsProjection();
+	const receiptId = await sagaOfPress(plan);
 	let running = true;
-	const run = runSpawnSagaFromCli({ receiptId: created.receiptId }).finally(
-		() => {
-			running = false;
-		},
-	);
+	const run = runSpawnSagaFromCli({ receiptId }).finally(() => {
+		running = false;
+	});
 	// The first run must share the retry's watch deadline. Wait for its return
 	// before accepting a terminal receipt: a retry may still be resuming the
 	// previous failure. The race observes runner rejections even after timeout.
-	const watch = settledReceipt(created.receiptId, () => running, plan.answerBy);
+	const watch = settledReceipt(receiptId, () => running, plan.answerBy);
 	const receipt = await Promise.race([run.then(() => watch), watch]);
 	if (receipt.state !== "succeeded")
 		throw new Error(spawnFailureMessage(receipt));

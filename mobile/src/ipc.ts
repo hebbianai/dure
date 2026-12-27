@@ -11,6 +11,7 @@ import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
+import type { EndedSessionOffers } from "./sessionResume";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
@@ -84,12 +85,11 @@ export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" |
   fingerprint: string;
 }
 
-/** 허브 하나에 붙어 본 결과. `hub_probe`와 `hub_open`이 같은 모양을 돌려준다. */
-export interface HubProbe extends ListedBoxes {
+/** Both hub_probe and hub_open return the paired computer's identity and its answer. */
+export interface HubProbe extends ListedBoxes, Pick<HubRow, "id" | "box_label"> {
+  /** This computer's clock at reply time. Never kept in the layout. */
+  now_unix_ms?: number;
   agent_spawn?: { version: 1; capabilities: string[] };
-  /** `HubRow.id`와 같은 값(인증서 지문). 방금 저장된 줄을 목록에서 찾는 열쇠다. */
-  id: string;
-  box_label: string;
   /** 허브가 이 폰을 무엇으로 인식했는지. 화면이 기억한 값이 아니라 저쪽의 답이다. */
   device_label: string;
   /** QR이 릴레이 주소를 나르고 있었는지. 아니면 같은 네트워크에서만 닿는다. */
@@ -504,7 +504,7 @@ export interface HubLayout {
   desktop_order: string[];
 }
 
-export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
+export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers, EndedSessionOffers {
   presentation?: SessionPresentation | null;
   /**
    * The session's own hmux name. `session_name` carries the laptop's sidebar
@@ -547,8 +547,6 @@ export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
   prompt_images?: boolean;
   /** The computer saves a picture pasted into this session's terminal itself (`StageSessionFileV2`). */
   paste_images?: boolean;
-  /** The Host ended, and the computer reads the agent's last conversation, read only (#844): the row opens on it. */
-  last_conversation?: boolean;
   /** The computer raises the read mark of the row's agent (`MarkAgentReadV1`, #2056). Missing from older computers and for a remote box's row. */
   mark_read?: boolean;
   box_id: string;

@@ -1,11 +1,9 @@
 //! One Hmux client connection's protocol and lifecycle boundaries.
 
-#[cfg(feature = "terminal-state-stream")]
 mod attach_seed;
 mod protocol;
 mod transport;
 
-#[cfg(feature = "terminal-state-stream")]
 pub(crate) use attach_seed::{
     prepare_terminal_viewport, refuse_terminal_viewport_attach, seed_terminal_delivery,
 };

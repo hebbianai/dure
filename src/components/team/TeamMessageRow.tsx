@@ -22,18 +22,21 @@ import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
 import { draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
+import { canSendAgain, sentAgainAs, visibleReceipt } from "@/lib/team/deliveryWait";
 import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { messageQuote } from "@/lib/team/messageQuote";
 import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
 import {
 	type ConversationKey,
+	type PrincipalId,
 	type TeamMessage,
 	type TeamNotice,
 	type TeamOutcome,
 	isSentSecret,
 	unnamedAuthor,
 } from "@/lib/team/teamModel";
+import { questionApart } from "@/lib/team/messageContent";
 import { settle } from "@/lib/team/teamNotices";
 import { clockTime } from "@/lib/ui/moment";
 import type { ThreadSummary } from "@/lib/team/timelineRows";
@@ -227,9 +230,32 @@ export function TeamMessageRow({
 		setMode("confirmTakeDown");
 	};
 	const sentSecret = message.author === viewer && actions.secrets?.sent && isSentSecret(message);
-	const content = (
+	// Its agent never got it, or may not have.
+	const missed = message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true;
+	// Where its words stand below again for an agent, what became of them is
+	// said there.
+	const beside = missed ? (snapshot.messages.get(conversation) ?? []) : [];
+	const notDelivered = message.notDelivered?.filter(
+		({ agent, reason }) =>
+			!canSendAgain(reason) || !beside.some((each) => each.author === viewer && each.clientId === sentAgainAs(message, agent)),
+	);
+	// One's own words, as an edit takes them: a question or a chosen answer
+	// stands once.
+	const sendAgain = controls.edit && !sentSecret ? actions.sendAgain : undefined;
+	// A thread reaches the agent that started it with every message. Another
+	// agent's message can't go there again without that one getting it twice.
+	const starter = beside.find((each) => each.seq === message.threadRoot)?.author;
+	const reachesOnly = (agent: PrincipalId) =>
+		message.threadRoot === undefined || starter === agent || (starter !== undefined && snapshot.directory.get(starter)?.kind === "person");
+	const receipt = visibleReceipt(message);
+	// Text, files, question, choices.
+	const { words, question } =
+		message.ask?.response && message.attachments?.length
+			? questionApart(message.body)
+			: { words: message.body, question: "" };
+	const said = (body: string) => (
 		<TeamMessageContent
-			body={message.body}
+			body={body}
 			mentions={mentioned}
 			viewer={viewer}
 			// An agent names files in its own folder; a person's words may
@@ -239,6 +265,7 @@ export function TeamMessageRow({
 			className="max-w-[var(--prose-message-max-width,75ch)]"
 		/>
 	);
+	const content = words || !question ? said(words) : null;
 	// While it is edited or asks to confirm, a right-click is the field's.
 	const offered =
 		mode === "read" && !removed ? { ...controls, takeDown: takeDownQuestion !== undefined } : NO_MESSAGE_CONTROLS;
@@ -318,6 +345,7 @@ export function TeamMessageRow({
 					) : content
 				)}
 				{!deleted && <TeamAttachments conversation={conversation} message={message} />}
+				{!deleted && mode !== "edit" && question && said(question)}
 				{!deleted && (message.ask?.response || message.ask?.permission) && (
 					<TeamAsk conversation={conversation} message={message} />
 				)}
@@ -332,10 +360,15 @@ export function TeamMessageRow({
 					/>
 				)}
 				{thread && <ThreadLine thread={thread} onOpen={(opener) => onOpenThread(seq, opener)} />}
-				<NotDeliveredLines message={message} />
-				{!deleted && !sentSecret && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
+				<NotDeliveredLines
+					message={{ ...message, notDelivered }}
+					busy={busy}
+					sendsAgain={sendAgain && reachesOnly}
+					onSendAgain={sendAgain && ((agent) => void request(() => sendAgain(conversation, seq, agent)))}
+				/>
+				{!deleted && !sentSecret && message.author === viewer && organization?.personal && place?.kind === "dm" && receipt && (
 					<p className="mt-1 text-[11px] text-muted-foreground" role="status">
-						{t(`team.message.receipt.${message.receipt ?? "sent"}`)}
+						{t(`team.message.receipt.${receipt}`)}
 					</p>
 				)}
 				{mode === "confirmDelete" && controls.remove && (

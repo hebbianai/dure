@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createPortal } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -87,6 +88,18 @@ describe("useSecondaryWindowBoot", () => {
 });
 
 describe("windowChromeDragHandler", () => {
+	it("leaves a press in a dialog the strip opened alone", () => {
+		render(
+			<div data-testid="strip" onMouseDown={windowChromeDragHandler()}>
+				{createPortal(<div data-testid="dialog" />, document.body)}
+			</div>,
+		);
+		fireEvent.mouseDown(screen.getByTestId("dialog"), { button: 0, detail: 1 });
+		expect(mocks.startDragging).not.toHaveBeenCalled();
+		fireEvent.mouseDown(screen.getByTestId("strip"), { button: 0, detail: 1 });
+		expect(mocks.startDragging).toHaveBeenCalledOnce();
+	});
+
 	it("drags on press, maximizes on double-click, leaves buttons alone", () => {
 		render(
 			<header data-testid="strip" onMouseDown={windowChromeDragHandler()}>

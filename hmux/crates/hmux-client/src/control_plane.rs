@@ -1011,6 +1011,7 @@ mod tests {
     mod inspection_projection;
 
     use super::*;
+    use crate::state_wait::STATE_WAIT;
     use crate::{
         EndpointDescriptor, EndpointKind, HostErrorCode, ProcessDescriptor,
         ProtocolVersion as ClientProtocolVersion, SessionClass as ClientSessionClass,
@@ -1229,9 +1230,6 @@ mod tests {
 
     #[test]
     fn exact_batch_deadline_bounds_a_stalled_exact_lookup() {
-        // Only a batch that waits for the lookup ever reaches this; it then
-        // fails below instead of hanging.
-        const STALL_LIMIT: Duration = Duration::from_secs(10);
         let selector = SessionSelector::new("session-1", Some("workspace".into()));
         // Long enough for a loaded host to start the worker, which skips the
         // lookup once the deadline has passed.
@@ -1250,7 +1248,9 @@ mod tests {
             1,
             budget,
             move |_selector| {
-                let _ = released.lock().unwrap().recv_timeout(STALL_LIMIT);
+                // Only a batch that waits for the lookup ever reaches this
+                // limit; it then fails below instead of hanging.
+                let _ = released.lock().unwrap().recv_timeout(STATE_WAIT);
                 lookup_finished_by_worker.store(true, Ordering::SeqCst);
                 Ok(ready_descriptor(1))
             },
@@ -1275,7 +1275,7 @@ mod tests {
         // The worker drops the probe, and with it the only sender, when it exits.
         let _ = release.send(());
         assert_eq!(
-            probe_started.recv_timeout(STALL_LIMIT),
+            probe_started.recv_timeout(STATE_WAIT),
             Err(mpsc::RecvTimeoutError::Disconnected),
             "late discovery must not start a probe"
         );
@@ -1598,7 +1598,7 @@ mod tests {
             SessionProbeStatus::StaleTransport
         );
         hello_receiver
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(STATE_WAIT)
             .expect("probe must complete a real Hello write before the injected EOF");
         server.join().unwrap();
     }

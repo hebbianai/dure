@@ -68,7 +68,6 @@ export const sessions: Record<string, string> = {
 	"sessions.hubAccountSwitch.sessionMissing": "此会话已不在这台电脑上。",
 	"sessions.hubAccountSwitch.unsupported": "此会话无法切换账户。",
 	"sessions.hubAccountSwitch.accountMissing": "该账户已不在这台电脑上注册。",
-	"sessions.hubAccountSwitch.alreadyCurrent": "此会话已在使用该账户。",
 	"sessions.hubAccountSwitch.busy": "会话正忙，无法安排切换。请在本轮结束后重试。",
 	"sessions.hubAccountSwitch.stillSwitching": "这台电脑上的账户切换仍在进行中。重试前请先检查会话。",
 	"sessions.hubAccountSwitch.needsComputer": "这次切换会先改变账户对话的列出方式，需要在电脑上确认。请先在电脑上切换一次，之后在这里也可以切换。",

@@ -36,8 +36,10 @@ import {
   withInstalledHostBuild,
   withRecoveryWaits,
   withRestingAgents,
+  withTurnModels,
 } from "../cli/lib/session-query-collector.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
+import { NATIVE_SESSION_LIST_CAPABILITY } from "../cli/lib/session-backend-projection.mjs";
 import { sessionTableRow } from "../cli/lib/session-table.mjs";
 import { shortId } from "../cli/lib/short-id.mjs";
 
@@ -438,6 +440,26 @@ describe("dure ls canonical session projection", () => {
     expect(read(state)).toEqual({ activity: "input_required", gate: undefined });
     expect(read({ ...state, attention: "none", attention_id: null, input_reason: "first_run_prompt" }))
       .toEqual({ activity: "waiting", gate: undefined });
+  });
+
+  it("says what became of the prompt a Host held, and nothing for what it doesn't know (#4363)", () => {
+    const state = { terminal_epoch: "terminal-1", revision: "2", observed_through_output_seq: "11", lifecycle: "running",
+      activity: "waiting", attention: "none", attention_id: null, source: "process_lifecycle", turn_completed_count: "0" };
+    const read = (fresh_prompt) => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(root, [hmuxSession(1, { agentRuntimeState: { ...state, fresh_prompt } })], {
+        capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"],
+      });
+      const { agentRuntimeState } = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout).sessions[0].runtime;
+      expect(agentRuntimeState).toMatchObject({ activity: "waiting" });
+      return agentRuntimeState.freshPrompt;
+    };
+    expect(read({ state: "held" })).toEqual({ state: "held" });
+    expect(read({ state: "let_go", reason: "agent_exited" })).toEqual({ state: "let_go", reason: "agent_exited" });
+    // An older Host, then a newer one.
+    for (const unknown of [undefined, { state: "handed_over" }, { state: "let_go", reason: "moon_phase" }, "held"]) {
+      expect(read(unknown)).toBeUndefined();
+    }
   });
 
   it("drops a startup gate that does not ride a running input request", () => {
@@ -1430,6 +1452,9 @@ function requestedOperations(remote) {
     .map((line) => JSON.parse(line).operation).sort();
 }
 
+/** The place of the CONTINUES column in a row. */
+const CONTINUES = 16;
+
 function rowOf(stdout, sessionId) {
   return stdout.trim().split("\n").find((line) => line.startsWith(`${sessionId}\t`)).split("\t");
 }
@@ -1475,9 +1500,9 @@ describe("dure ls recovery waits", () => {
       ["session-2", []],
     ]);
     expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
-    expect(table.stdout.split("\n")[0].split("\t").at(-1)).toBe("CONTINUES");
-    expect(rowOf(table.stdout, "session-1").at(-1)).toBe("in 2h 10m");
-    expect(rowOf(table.stdout, "session-2").at(-1)).toBe("-");
+    expect(table.stdout.split("\n")[0].split("\t")[CONTINUES]).toBe("CONTINUES");
+    expect(rowOf(table.stdout, "session-1")[CONTINUES]).toBe("in 2h 10m");
+    expect(rowOf(table.stdout, "session-2")[CONTINUES]).toBe("-");
     expect(requestedOperations(remote)).toEqual([
       "agent_recovery.waits", "agent_recovery.waits", "backend.release", "backend.release",
       "sessions.list", "sessions.list",
@@ -1497,8 +1522,8 @@ describe("dure ls recovery waits", () => {
     expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
     expect(JSON.parse(json.stdout).sessions.map((session) => session.recoveryWaits)).toEqual([null, null]);
     // Only a row that names an Agent has a wait to be unknown.
-    expect(rowOf(table.stdout, "session-1").at(-1)).toBe("unknown");
-    expect(rowOf(table.stdout, "session-2").at(-1)).toBe("-");
+    expect(rowOf(table.stdout, "session-1")[CONTINUES]).toBe("unknown");
+    expect(rowOf(table.stdout, "session-2")[CONTINUES]).toBe("-");
     expect(requestedOperations(remote)).toEqual([
       "backend.release", "backend.release", "sessions.list", "sessions.list",
     ]);
@@ -1546,7 +1571,7 @@ describe("dure ls recovery waits", () => {
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(JSON.parse(result.stdout).sessions[0].recoveryWaits).toBeNull();
-    expect(rowOf(table.stdout, "session-1").at(-1)).toBe("unknown");
+    expect(rowOf(table.stdout, "session-1")[CONTINUES]).toBe("unknown");
     expect(existsSync(join(root, "backend", "control-plane.json"))).toBe(false);
     expect(existsSync(join(root, "server.json"))).toBe(false);
   });
@@ -1616,6 +1641,49 @@ describe("dure ls says which exited Sessions an Agent rests from", () => {
     const cells = sessionTableRow(session).split("\t");
     expect(cells[4]).toBe("resting 2d 3h");
     expect(cells[11]).toBe("worker");
+  });
+});
+
+describe("dure ls says what each live Agent's latest turn ran on (#4181)", () => {
+  const row = (id, agents, state = "alive", conversationId = null) => ({ sessionId: id,
+    runtime: conversationId && { conversationIdentity: { conversationId } }, workspaceId: `w-${id}`, provider: { id: "claude", pid: 1 },
+    liveness: { state, observedAtMs: 1 }, chatRuntime: null, backendProjection: null,
+    clientProjection: { state: "current", agents: agents.map((agentId) => ({ id: agentId })) } });
+  const entry = (agentId, model, selected = null) => ({ agentId, selected: { model: selected, effort: null },
+    latestTurn: model && { model, effort: "high", atMs: 5 }, differs: selected !== null });
+  const listed = async (sessions, { agents = [], capabilities = ["agent_runtime.turn_model.list.v1"] } = {}) => {
+    const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, agents } }));
+    const collect = withTurnModels(async () => ({ kind: "dure.sessions.list", sessions }),
+      { localBackend: { profile: { id: "local", expected: { capabilities } } } });
+    const report = await collect({ requestBackend });
+    return { requestBackend, rows: report.sessions, cells: report.sessions.map((session) => sessionTableRow(session).split("\t").at(-1)) };
+  };
+
+  it("asks once for the Agents of live rows, and names the model an Agent is set to where another ran", async () => {
+    const { requestBackend, rows, cells } = await listed(
+      [row("one", ["agent-1"], "alive", "conversation-1"), row("two", ["agent-2"]), row("three", ["agent-3"]), row("four", ["agent-4"], "exited"), row("five", [])],
+      { agents: [entry("agent-1", "claude-opus-5-6"), entry("agent-2", "claude-opus-5-6", "claude-fable-5-2"), entry("agent-3", null)] });
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+    expect(requestBackend.mock.calls[0][1]).toMatchObject({ operation: "agent_runtime.turn_model.list",
+      body: { schemaVersion: 1, agents: [
+        { agentId: "agent-1", running: { sessionId: "one", conversationId: "conversation-1" } }, { agentId: "agent-2" }, { agentId: "agent-3" }] } });
+    expect(rows[0].turnModels).toEqual([entry("agent-1", "claude-opus-5-6")]);
+    expect(cells).toEqual(["claude-opus-5-6/high", "claude-opus-5-6/high (set to claude-fable-5-2)", "-", "-", "-"]);
+  });
+
+  it("leaves it to the backend which of two Sessions an Agent runs in, and never sends an unusable ID", async () => {
+    const { requestBackend } = await listed([row("old", ["agent-1"], "alive", "conversation-old"),
+      row("new", ["agent-1", null], "alive", "conversation-new")]);
+    expect(requestBackend.mock.calls[0][1].body.agents).toEqual([{ agentId: "agent-1" }]);
+  });
+
+  it("says unknown where the backend cannot say, and asks nothing when no row names a live Agent", async () => {
+    const older = await listed([row("one", ["agent-1"]), row("two", [])], { capabilities: [] });
+    expect(older.requestBackend).not.toHaveBeenCalled();
+    expect(older.rows.map(({ turnModels }) => turnModels)).toEqual([null, []]);
+    expect(older.cells).toEqual(["unknown", "-"]);
+    expect((await listed([row("one", ["agent-1"])], { agents: [{}] })).cells).toEqual(["unknown"]);
+    expect((await listed([row("one", ["agent-1"], "exited")])).requestBackend).not.toHaveBeenCalled();
   });
 });
 
@@ -1751,6 +1819,86 @@ describe("dure ls names the Agent of a live Session the app does not list (#1295
     expect(rowOf(table, "session-1")[AGENTS]).toBe("agent-app");
     expect(rowOf(table, "session-2").slice(AGENTS, ACCOUNT + 1)).toEqual(["nightly-refit", "acc-run-2"]);
     expect(operations.filter((operation) => operation === NATIVE_SESSION_RESOLVE_CAPABILITY)).toHaveLength(2);
+  });
+
+  // The same facts as backendResults, as a backend that lists them answers.
+  const listedAgent = (changes = {}) => ({
+    agentId: "agent-run-2", name: "nightly-refit", workspaceId: "workspace-2",
+    executionProfile: { kind: "credential_reference", reference_id: "acc-run-2", credential_generation: "generation-1" },
+    credentialReferenceId: "acc-run-2",
+    generation: { runnerPrincipal: "runner", runnerInstance: "runner-1", channelEpoch: "7",
+      hostInstanceId: "host-1", terminalEpoch: "terminal-1" },
+    ...changes,
+  });
+
+  it("names the Agents of all rows with one request where the backend lists them (#4264)", async () => {
+    const byRow = await listLocal(backendResults());
+    const { sessions, table, operations } = await listLocal({
+      ...backendResults(),
+      "agent_runtime.native_session.list": { schemaVersion: 1, sessions: [{ sessionId: "session-2", agents: [listedAgent()] }] },
+    }, [...LOOKUP_CAPABILITIES, NATIVE_SESSION_LIST_CAPABILITY]);
+
+    expect(sessions.map((session) => session.backendProjection))
+      .toEqual(byRow.sessions.map((session) => session.backendProjection));
+    expect(rowOf(table, "session-2").slice(AGENTS, ACCOUNT + 1)).toEqual(["nightly-refit", "acc-run-2"]);
+    // Once per run, and nothing for one row alone.
+    expect(operations.filter((operation) => operation === "agent_runtime.native_session.list")).toHaveLength(2);
+    for (const operation of LOOKUP_CAPABILITIES.slice(1)) expect(operations).not.toContain(operation);
+  });
+
+  describe("with a backend that lists them", () => {
+    const generation = listedAgent().generation;
+    const row = (number, changes = {}) => ({
+      sessionId: `session-${number}`, workspaceId: `workspace-${number}`, chatRuntime: null, runtime: { generation },
+      liveness: { state: "alive", exactGeneration: true }, clientProjection: { state: "absent", agents: [] }, ...changes,
+    });
+    const listedWith = async (sessions, answer) => {
+      const requestBackend = vi.fn(async (_profile, request) => ({ result: await answer(request) }));
+      const readProjection = vi.fn(async () => ({ state: "absent", agents: [] }));
+      const report = await withBackendProjections(async () => ({ kind: "dure.sessions.list", sessions }), {
+        localBackend: { profile: { id: "local", transport: { kind: "local" },
+          expected: { capabilities: [NATIVE_SESSION_LIST_CAPABILITY] } } },
+        readProjection,
+      })({ requestBackend });
+      return { requestBackend, readProjection, projections: report.sessions.map((session) => session.backendProjection) };
+    };
+
+    it("asks for the rows the app names none for, 256 at a time", async () => {
+      const rows = Array.from({ length: 300 }, (_, index) => row(index));
+      const { requestBackend, readProjection, projections } = await listedWith(
+        [row("named", { clientProjection: { state: "current", agents: [{ id: "agent-app" }] } }), ...rows],
+        ({ body }) => ({ schemaVersion: 1, sessions: body.sessionIds.map((sessionId) => ({ sessionId, agents: [] })) }));
+      expect(requestBackend.mock.calls.map(([, { body }]) => body.sessionIds.length)).toEqual([256, 44]);
+      expect(projections).toEqual([null, ...rows.map(() => ({ state: "absent", agents: [] }))]);
+      expect(readProjection).not.toHaveBeenCalled();
+    });
+
+    it("says null for a row it cannot say, and stale for an earlier runtime", async () => {
+      const earlier = { ...generation, terminalEpoch: "terminal-0" };
+      const { projections } = await listedWith([row(1), row(2), row(3), row(4)], () => ({ schemaVersion: 1, sessions: [
+        { sessionId: "session-1", agents: [{ name: "no ID" }] },
+        { sessionId: "session-2", agents: [listedAgent({ generation: earlier })] },
+        { sessionId: "session-3", agents: [listedAgent({ workspaceId: "another-workspace" })] },
+      ] }));
+      expect(projections).toEqual([null, { state: "stale", agents: [expect.objectContaining({ id: "agent-run-2" })] },
+        { state: "absent", agents: [] }, null]);
+    });
+
+    it("loses only the rows of a request that failed, and doesn't ask for them one by one", async () => {
+      const rows = Array.from({ length: 257 }, (_, index) => row(index));
+      const { readProjection, projections } = await listedWith(rows, ({ body }) => {
+        if (body.sessionIds.length > 1) throw Object.assign(new Error("busy"), { code: "backend_busy" });
+        return { schemaVersion: 1, sessions: body.sessionIds.map((sessionId) => ({ sessionId, agents: [] })) };
+      });
+      expect(projections).toEqual([...rows.slice(1).map(() => null), { state: "absent", agents: [] }]);
+      expect(readProjection).not.toHaveBeenCalled();
+    });
+
+    it("says ambiguous when two Agents are bound to one runtime", async () => {
+      const { projections } = await listedWith([row(2)], () => ({ schemaVersion: 1,
+        sessions: [{ sessionId: "session-2", agents: [listedAgent(), listedAgent({ agentId: "agent-run-3" })] }] }));
+      expect(projections).toMatchObject([{ state: "ambiguous", agents: [{ id: "agent-run-2" }, { id: "agent-run-3" }] }]);
+    });
   });
 
   it("keeps the account unknown when the backend bound the Agent to an earlier runtime", async () => {
@@ -1985,7 +2133,7 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
     const shown = [1, 2, 3, 4, 5, 6, 7, 8].map((index) => {
       const row = rowOf(table.stdout, `session-${index}`);
-      return [row[ACTIVITY], row.at(-1)];
+      return [row[ACTIVITY], row[CONTINUES]];
     });
     expect(shown).toEqual([
       ["error:rate_limit", "no, limit resets in 2h 10m"],
@@ -2095,6 +2243,35 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => [chat.activity, chat.backgroundWork]))
       .toEqual([["working", true], ["waiting", false], ["waiting", undefined], ["waiting", undefined],
         ["working", undefined]]);
+  });
+
+  it("says how many messages wait in a Chat's queue and for how long, in the column terminal rows use (#4189)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const sinceMs = Date.now() - 12 * 60_000;
+    const chat = (index, queuedInputs) => hmuxSession(index, {
+      provider_id: "claude", chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, queuedInputs }),
+    });
+    const remote = installRemoteBackendFixture(root, [
+      chat(1, { count: 2, sinceMs }),
+      // Nothing waits, or the backend predates the field; and a malformed one.
+      chat(2),
+      chat(3, { count: "2", sinceMs }),
+    ]);
+    const env = remoteEnvironment(root, remote);
+
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const HELD = table.stdout.split("\n")[0].split("\t").indexOf("HELD");
+    const held = [1, 2, 3].map((index) => rowOf(table.stdout, `session-${index}`)[HELD]);
+    expect(held[0]).toMatch(/^2 for 1[12]m \d+s$/);
+    expect(held.slice(1)).toEqual(["-", "-"]);
+    expect(JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => chat.queuedInputs))
+      .toEqual([{ count: 2, sinceMs }, undefined, undefined]);
+    expect(requestedOperations(remote).filter((operation) => operation !== "backend.release"))
+      .toEqual(["sessions.list", "sessions.list"]);
   });
 
   it("keeps the Host's state when the Chat runtime is malformed or the Session is not live", () => {

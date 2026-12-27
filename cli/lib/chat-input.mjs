@@ -17,7 +17,8 @@ import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
 // backend returns counts as delivered; a Chat runtime's terminal never does.
 
 const INSPECT = "agent_conversation.inspect";
-export const INSPECT_INPUT = "agent_conversation.inspect_input";
+const INSPECT_INPUT = "agent_conversation.inspect_input";
+const INPUT_WAIT = "agent_conversation.inspect_input.wait.v1";
 export const READ = "agent_conversation.read";
 export const READ_CAPABILITY = "agent_conversation.read.v7";
 const START_TURN = "agent_conversation.start_turn";
@@ -49,6 +50,29 @@ export function conversationRequest({ backend, requestBackend = performBackendPr
     }, { ...backend.transportOptions, maxResponseBytes: MAX_RESPONSE_BYTES,
       ...(deadlineMs === undefined ? {} : { deadlineMs }), ...(signal === undefined ? {} : { signal }) })).result;
   };
+}
+
+export const supportsInputWait = (backend) => backend.profile.expected?.capabilities?.includes(INPUT_WAIT);
+
+/** A sender only needs the kind and the number ahead. Never pass provider
+ * fields or a future kind through to a diagnostic or JSON receipt. */
+function inputWait(wait) {
+  switch (wait?.kind) {
+    case "turn":
+    case "question":
+    case "permission":
+    case "not_taken_up":
+      return { kind: wait.kind };
+    case "earlier":
+      if (Number.isSafeInteger(wait.count) && wait.count > 0) return { kind: wait.kind, count: wait.count };
+  }
+}
+
+export async function inspectChatInput(call, backend, interactionSessionId, clientMessageId) {
+  const waits = supportsInputWait(backend);
+  const answer = await call(INSPECT_INPUT, { schemaVersion: 1, interactionSessionId, clientMessageId },
+    waits ? INPUT_WAIT : INSPECT_INPUT);
+  if (answer?.input) return { inputId: clientMessageId, found: answer.input, wait: waits ? inputWait(answer.wait) : undefined };
 }
 
 /** The input's IDs, the same for every send with the same idempotency key, so
@@ -92,15 +116,27 @@ export async function readConversationTail(call, interactionSessionId, limit = 1
   return read?.type === "page" && record(read.page) ? read.page : undefined;
 }
 
+/** Marks input the queue already gave to a turn, which its sender still reports
+ * queued: that is where the input went. */
+const taken = (input) => (input?.kind === "queued" && input.receipt?.state === "dispatched" ? { dispatched: true } : {});
+
+/** An acknowledgement lost after handing over the input can also be
+ * recorded as a failed turn with the provider's unconfirmed code. */
+export function unconfirmedTurn(input) {
+  return input?.kind === "turn" && (input.receipt?.state === "uncertain" ||
+    (input.receipt?.state === "failed" && input.receipt.providerReceipt?.errorCode === "agent_conversation_turn_unconfirmed"));
+}
+
 /** What the backend's receipt for one input says became of it: the
  * provider's reason when it refused the input, and the client message ID
  * the conversation keeps it under when it took it. */
 function delivery(input, ids) {
   const receipt = input?.receipt;
+  if (unconfirmedTurn(input)) return { uncertain: true };
   if (input?.kind === "queued" && receipt?.state === "canceled") return { withdrawn: true };
   const outcome = agentInputOutcome({ kind: input?.kind, ...receipt }, ids);
   if (outcome.failed) return { ...outcome, providerReceipt: receipt.providerReceipt };
-  return outcome.delivery ? { ...outcome, inputId: ids.clientMessageId } : outcome;
+  return outcome.delivery ? { ...outcome, inputId: ids.clientMessageId, ...taken(input) } : outcome;
 }
 
 export function providerFailure(providerReceipt) {
@@ -118,11 +154,17 @@ function delivered(answer, body) {
   if (answer.delivery === "refused") return { failed: true, providerReceipt: receipt.providerReceipt };
   if (answer.delivery === "withdrawn") return { withdrawn: true };
   const delivery = DELIVERED[answer.delivery];
-  if (!delivery) return { uncertain: true };
+  // A turn that ended without its provider's confirmation: asked again under
+  // this ID, the backend answers the same. One its provider is still taking
+  // can still be confirmed under it.
+  const ended = answer.delivery === "unconfirmed" && answer.input.kind === "turn" &&
+    (receipt.state === "failed" || receipt.state === "uncertain");
+  if (!delivery) return { uncertain: true, ...(ended ? { endedUnconfirmed: true } : {}) };
   // Queued for a provider that isn't running: its sender reports it queued,
   // and reads what the queue waits on (chat-queue-wait.mjs).
   const providerGone = answer.delivery === "relaunching";
-  return { delivery, inputId: receipt.intent.clientMessageId, ...(providerGone ? { providerGone } : {}) };
+  return { delivery, inputId: receipt.intent.clientMessageId, ...(providerGone ? { providerGone } : {}),
+    ...taken(answer.input) };
 }
 
 /** Has the backend deliver the input. While the backend refuses it for now
@@ -187,8 +229,9 @@ function notSent(code, reason, error) {
  * `backend`. Returns the input as `dure send` reports it, with a
  * `structured_chat` receipt whose delivery is sent, steered or queued and
  * whose inputId is the client message ID the conversation keeps it under,
- * and with `providerGone` when the backend queued it because the agent's
- * provider isn't running.
+ * with `providerGone` when the backend queued it because the agent's
+ * provider isn't running, and with `dispatched` once a turn took it from the
+ * queue.
  * Throws only SendFailure, when nothing was sent or the outcome is
  * unknown; the message says which, and a send with the same idempotency key
  * is never delivered twice; without one the send is a new message.
@@ -253,15 +296,24 @@ export async function sendChatInput({
   };
   const keyConflict = () => new SendFailure("idempotency_conflict",
     "This key belongs to a different Chat message. Nothing was sent. Check the original message before retrying.");
-  const uncertain = (error, checked = "was not retried", retrySame = false) => {
+  /** Whether the agent runs on its backend's machine, by the hint a backend
+   * puts beside a read of a cloud agent's conversation. Unknown reads as no. */
+  const runsLocally = () => call(READ, { schemaVersion: 1, interactionSessionId, direction: "tail", limit: 1 }, READ_CAPABILITY)
+    .then((answer) => answer?.read?.type === "page" && answer.place?.kind !== "cloud", () => false);
+  const uncertain = (error, checked = "was not retried", retrySame = false, sendAgain = false) => {
     const code = error ? backendRefusalCode(error) ?? error.code ?? "request_failed" : "its provider has not confirmed it";
+    // The conversation shows a message from when it is handed to the
+    // provider, so what tells is the agent's answer.
+    const read = sendAgain
+      ? `Read dure transcript ${agentId} to see whether the agent answered it; the message shows there either way. ` +
+        "If it did not, send it again without --idempotency-key: the same key gets this answer again."
+      : `Read it with dure transcript ${agentId} before sending again with --idempotency-key ${idempotencyKey}.`;
     const message = retrySame
       ? `The backend is busy or starting (${code}). Dure could not confirm the message to ${agentId}; ` +
         `delivery is uncertain and ${checked}. ${uncertainNext?.() ??
           `Sending again with --idempotency-key ${idempotencyKey} won't deliver it twice.`}`
       : `Dure could not confirm the message to ${agentId} (${code}); ` +
-        `delivery is uncertain and ${checked}. ${uncertainNext?.() ?? `Read it with dure transcript ${agentId} ` +
-          `before sending again with --idempotency-key ${idempotencyKey}.`}`;
+        `delivery is uncertain and ${checked}. ${uncertainNext?.() ?? read}`;
     return new SendFailure("chat_input_uncertain", message, { deliveryState: OUTCOME_UNKNOWN, cause: error });
   };
   const input = (outcome) => {
@@ -282,6 +334,7 @@ export async function sendChatInput({
       agentId, sessionId: interactionSessionId, enter: true, byteLength: Buffer.byteLength(text, "utf8") + 1,
       receipt: { kind: "structured_chat", delivery: outcome.delivery, inputId: outcome.inputId },
       ...(outcome.providerGone ? { providerGone: true } : {}),
+      ...(outcome.dispatched ? { dispatched: true } : {}),
     };
   };
 
@@ -313,7 +366,13 @@ export async function sendChatInput({
   const outcome = await deliverInput(call, { schemaVersion: 1, interactionSessionId, ...ids.direct, input: text,
     requestedAtMs: now() }, { pause, checking, nextPauseMs });
   if (outcome.refused === "agent_conversation_conflict") throw keyConflict();
-  if (outcome.uncertain) throw uncertain(outcome.error, "stayed so when Dure checked", outcome.retrySame === true);
+  if (outcome.uncertain) {
+    // A cloud may hold a message this conversation does not show, so a cloud
+    // agent keeps the advice it had (#4205, #4324). A tracked send says
+    // where to read what became of it.
+    const sendAgain = outcome.endedUnconfirmed === true && !uncertainNext && await runsLocally();
+    throw uncertain(outcome.error, "stayed so when Dure checked", outcome.retrySame === true, sendAgain);
+  }
   return input(outcome);
 }
 

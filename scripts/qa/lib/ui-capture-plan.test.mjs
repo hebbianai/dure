@@ -12,6 +12,20 @@ import {
 const repoRoot = resolve(import.meta.dirname, "../../..");
 
 describe("ui:capture arguments", () => {
+  it("shows a slow server in the agent transcript in both languages and themes", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-conversation-wait"]);
+    for (const scene of ["transcript", "transcript-ko"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
+  it("shows the first screen before the backend answers, after it, and after a failed start", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-backend-start"]);
+    for (const scene of ["starting", "up", "failed"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("captures a fixture alone, or before and after a change", () => {
     expect(parseUiCaptureArguments(["app"])).toEqual({ fixture: "app", before: null });
     expect(parseUiCaptureArguments(["app", "--before"])).toEqual({
@@ -51,6 +65,51 @@ describe("ui:capture arguments", () => {
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows the Markdown diagram and source at both panel widths in both themes", () => {
+    for (const width of [380, 960]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 380 ? "markdown-svg-narrow" : "markdown-svg"];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["picture", "source", "wide", "tall"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
+  it("shows the old Host update in the large window in both languages, widths and themes", () => {
+    for (const width of [1100, 720]) {
+      const fixture = UI_CAPTURE_FIXTURES[`agent-update-${width}`];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["large-update-en", "large-update-ko"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
+  it("shows command messages in both languages at the minimum and a wider window size", () => {
+    for (const width of [900, 1200]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 900 ? "backend-commands-narrow" : "backend-commands"];
+      expect(fixture?.viewport.width).toBe(width);
+      for (const lang of ["en", "ko"]) {
+        for (const state of ["on", "off", "shared", "shared-off", "paired", "absent"]) {
+          expect(uiCaptureViews(fixture)).toContainEqual({ scene: `commands-${lang}-${state}`, theme: "dark" });
+        }
+      }
+    }
+  });
+
+  it("covers both transcript lengths, languages, widths and themes for resting terminals in Work", () => {
+    for (const name of ["work-resting", "work-resting-narrow"]) {
+      const fixture = UI_CAPTURE_FIXTURES[name];
+      expect(fixture?.viewport.width).toBe(name.endsWith("narrow") ? 440 : 1100);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("are pages of this checkout", () => {
     for (const [name, { page, viewport }] of Object.entries(UI_CAPTURE_FIXTURES)) {
       expect(existsSync(resolve(repoRoot, page)), name).toBe(true);
@@ -72,6 +131,10 @@ describe("ui:capture fixtures", () => {
     expect(uiCaptureViews(UI_CAPTURE_FIXTURES["ssh-config-routes"])).toContainEqual({
       scene: "refused",
       theme: "dark",
+    });
+    expect(uiCaptureViews(UI_CAPTURE_FIXTURES["chat-cloud"])).toContainEqual({
+      scene: "cloud_refused_followup",
+      theme: "light",
     });
     expect(uiCaptureFileName(null, "light", "few")).toBe("few-light.png");
     expect(uiCaptureFileName("before", "dark", "few")).toBe("before-few-dark.png");

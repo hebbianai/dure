@@ -10,6 +10,14 @@ describe("agentRowModel", () => {
 		const resting = { agentId: "a", title: "t", restingSinceMs: 5 };
 		expect(agentRowModel({ ...resting, state: "exited" })).toMatchObject({ restingSinceMs: 5, dot: { state: "waiting" } });
 		expect(agentRowModel({ ...resting, state: "working" })).not.toHaveProperty("restingSinceMs");
+		// One whose last turn failed keeps that mark, and says that it rests
+		// where nothing else says why it is listed.
+		for (const state of ["exited", "unknown"] as const) {
+			expect(agentRowModel({ ...resting, state, restsAfterFailure: true })).toMatchObject({
+				restingSinceMs: 5,
+				dot: { state: "error" },
+			});
+		}
 	});
 
 	it("keeps only the facts it has: every agent still gets a row", () => {
@@ -333,6 +341,25 @@ describe("the activity line", () => {
 				programNotice: { kind: "question", app: "Claude Code" },
 			}).activity,
 		).toEqual({ kind: "terminal_wait", reason: "code_mode" });
+		// So does an agent that has reported nothing since it started.
+		expect(
+			agentRowModel({
+				...input,
+				hostWait: { reason: "start_held" },
+				programNotice: { kind: "question", app: "Claude Code" },
+			}).activity,
+		).toEqual({ kind: "terminal_wait", reason: "start" });
+		// A provider that is signed out waits in its terminal too.
+		const signedOut = { ...base, needsPerson: { reason: "sign_in" as const } };
+		expect(agentRowModel({ ...signedOut, providerName: "Claude" }).activity).toEqual({
+			kind: "terminal_wait",
+			reason: "auth",
+			app: "Claude",
+		});
+		expect(agentRowModel(signedOut).activity).toEqual({
+			kind: "terminal_wait",
+			reason: "auth",
+		});
 		// A failure keeps the program's words, attributed.
 		expect(
 			agentRowModel({

@@ -10,6 +10,7 @@ import type {
 } from "@/lib/agents/accountRecoveryContract";
 import type { AgentRecoveryFacts } from "@/lib/agents/agentAttentionStore";
 import {
+	endedOnError,
 	type AgentRecoveryWaitRuntimeDependencies,
 	type BackendAgentLists,
 	type BackendRecoveryReport,
@@ -76,7 +77,7 @@ function lists(
 }
 
 function report(
-	reported: RecoveryWaits & Pick<BackendAgentLists, "restingSince">,
+	reported: RecoveryWaits & Pick<BackendAgentLists, "resting">,
 	covers: readonly string[],
 ): BackendRecoveryReport {
 	return { lists: reported, covers: new Set(covers), failures: 0 };
@@ -131,7 +132,7 @@ describe("recovery waits", () => {
 							{
 								...lists([wait("c", 30), wait("unknown", 40)], [move("b")]),
 								// Another backend's rest never speaks for its Agent.
-								restingSince: { a: 5, b: 7 },
+								resting: { since: { a: 5, b: 7 }, afterFailure: { a: true, b: true } },
 							},
 							["b", "c"],
 						),
@@ -141,6 +142,7 @@ describe("recovery waits", () => {
 		).toEqual({
 			waits: { a: 10, c: 30 },
 			restingSince: { b: 7 },
+			restingAfterFailure: { b: true },
 			signedOutSwitches: { a: move("a"), b: move("b") },
 			unknown: {},
 		});
@@ -335,7 +337,9 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		const refreshes = new Set<(profileId: string) => void>();
 		const published: AgentRecoveryFacts[] = [];
 		const readWaits = vi.fn<(profileId: string) => Promise<RecoveryWaits>>();
+		const awaited = new Set<string>();
 		const deps: AgentRecoveryWaitRuntimeDependencies = {
+			awaited: (profileId) => awaited.has(profileId),
 			readState: () => state,
 			subscribe: (listener) => {
 				listeners.add(listener);
@@ -352,6 +356,7 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		};
 		return {
 			deps,
+			awaited,
 			readWaits,
 			published,
 			change(next: typeof initial) {
@@ -462,6 +467,25 @@ describe("installAgentRecoveryWaitRuntime", () => {
 		run.readWaits.mockResolvedValue(lists([], [move("a")]));
 		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
 		expect(last(run.published)?.signedOutSwitches).toEqual({ a: move("a") });
+		stop();
+	});
+
+	/** #4418: an Agent that rests has ended its session, and only its backend
+	 * says that it rests. */
+	it("knows nothing from a backend that isn't there yet, however often it is asked", async () => {
+		vi.useFakeTimers();
+		const run = harness({ agents: [terminal("a")], projects: [project] });
+		run.awaited.add("local");
+		run.readWaits.mockRejectedValue(new Error("not started yet"));
+		const stop = installAgentRecoveryWaitRuntime(run.deps);
+		for (let read = 0; read < RECOVERY_FAILED_READS_KEPT + 3; read += 1) {
+			await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
+			expect(last(run.published)?.unknown).toEqual({ a: true });
+		}
+		// It is there now, and keeps failing all the same: as before.
+		run.awaited.clear();
+		await vi.advanceTimersByTimeAsync(RECOVERY_WAIT_REFRESH_MS);
+		expect(last(run.published)?.unknown).toEqual({});
 		stop();
 	});
 
@@ -578,4 +602,13 @@ it("offers server groups absent from this window only on a fresh read", () => {
 	expect(facts().limitMoves).toEqual(lists.limitMoves);
 	report.failures++;
 	expect(facts().limitMoves).toBeUndefined();
+});
+
+/** #3928: only its backend's list says that a session ended for a rest. */
+describe("endedOnError", () => {
+	it("asks for a read when a session that showed an error ends, and at no other change", () => {
+		expect(endedOnError({ a: "error" }, { a: "exited" })).toBe(true);
+		expect(endedOnError({ a: "waiting" }, { a: "exited" })).toBe(false);
+		expect(endedOnError({ a: "exited" }, { a: "exited", b: "error" })).toBe(false);
+	});
 });

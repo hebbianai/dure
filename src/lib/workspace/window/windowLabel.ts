@@ -6,12 +6,22 @@ export const SECONDARY_WINDOW_LABEL_PREFIX = "win-";
 
 const WINDOW_LABEL = /^[A-Za-z0-9_-]{1,128}$/;
 
+const POPOUT_WINDOW_LABEL_PREFIX = `${SECONDARY_WINDOW_LABEL_PREFIX}popout-`;
+
 export function popoutWindowLabel(desktopId: string): string {
-	const label = `${SECONDARY_WINDOW_LABEL_PREFIX}popout-${desktopId}`;
+	const label = `${POPOUT_WINDOW_LABEL_PREFIX}${desktopId}`;
 	if (!WINDOW_LABEL.test(label)) {
 		throw new Error(`invalid popout window label for desktop ${desktopId}`);
 	}
 	return label;
+}
+
+/** The Space whose popout window has this label, or none for another
+ *  window's label. */
+export function popoutWindowSpaceId(label: string): string | undefined {
+	return label.startsWith(POPOUT_WINDOW_LABEL_PREFIX)
+		? label.slice(POPOUT_WINDOW_LABEL_PREFIX.length)
+		: undefined;
 }
 
 /** One stable window for an agent's large view. */
@@ -42,7 +52,7 @@ export function tornOutWindowOpened(label: string): readonly [number, number] | 
 export function holdsPanes(label: string): boolean {
 	return (
 		isFullDesktopWindowLabel(label) ||
-		label.startsWith(`${SECONDARY_WINDOW_LABEL_PREFIX}popout-`) ||
+		popoutWindowSpaceId(label) !== undefined ||
 		label.startsWith(agentSessionWindowLabel(""))
 	);
 }

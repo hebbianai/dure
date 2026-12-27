@@ -232,6 +232,8 @@ test("release admission is manual, canonical-main-only and read-only by default"
   ).toBe('node scripts/release-public.mjs preflight "$RUNNER_TEMP/selection.json"');
   expect(workflow.on.workflow_dispatch.inputs.source_ref).toMatchObject({ default: "main", required: false });
   expect(workflow.on.workflow_dispatch.inputs).not.toHaveProperty("source_sha");
+  // The version floor costs a few reads, so a stuck one ends soon (#1598).
+  expect(workflow.jobs.source["timeout-minutes"]).toBe(5);
   const selection = workflow.jobs.source.steps.at(-1);
   expect(selection.with).toMatchObject({ name: "release-selection", path: "${{ runner.temp }}/selection.json" });
   expect(selection.with.overwrite).not.toBe(true);
@@ -456,8 +458,12 @@ test("only the protected build step receives signing credentials and offers the 
   expect(build.env).not.toHaveProperty("VITE_DURE_INTERFACE_MODE_POLICY");
   expect(build.run).toContain("node ../scripts/check-macos-signing.mjs");
   expect(build.run).toContain(
-    "node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json --bundles app",
+    "node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json \"$@\" --bundles app",
   );
+  expect(build.run).toContain(
+    'set --\npackage=src-tauri/tauri.macos-package.conf.json\nif [ -f "$package" ]; then set -- --config "$package"; fi\n'.replace(/^(?=.)/gm, "  "),
+  );
+  expect(fs.existsSync("src-tauri/tauri.macos-package.conf.json")).toBe(true);
   // The bundler never packages the DMG here: see the dedicated step below.
   expect(build.run).not.toMatch(/--bundles\s+\S*dmg/);
   expect(build.env).not.toHaveProperty("TAURI_BUNDLER_DMG_IGNORE_CI");
@@ -498,7 +504,7 @@ test("the signed build runs under the protected guard that keeps it out of backg
   expect(lines[0].trim()).toMatch(/^node \.\.\/scripts\/run-with-foreground-priority\.mjs /);
   const argv = execFileSync(
     "bash",
-    ["--noprofile", "--norc", "-c", `set -- ${lines[0].trim().replace(/^node \S+ /, "")}; printf '%s\\n' "$@"`],
+    ["--noprofile", "--norc", "-c", `set -- --config package.json; set -- ${lines[0].trim().replace(/^node \S+ /, "")}; printf '%s\\n' "$@"`],
     { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" },
   ).trim().split("\n");
   expect(parseForegroundPriorityCommand(argv)).toEqual({
@@ -506,7 +512,7 @@ test("the signed build runs under the protected guard that keeps it out of backg
     command: "node",
     args: [
       "scripts/run-with-build-storage.mjs", "full", "--",
-      "corepack", "pnpm", "tauri", "build", "--config", "src-tauri/tauri.beta.conf.json", "--bundles", "app",
+      "corepack", "pnpm", "tauri", "build", "--config", "src-tauri/tauri.beta.conf.json", "--config", "package.json", "--bundles", "app",
     ],
   });
 });
@@ -679,6 +685,7 @@ test("Linux packages stay off until the repository variable switches them on", (
     "tauri-config": "src-tauri/tauri.beta.conf.json",
     "artifact-prefix": "linux-packages-${{ needs.version.outputs.tag }}",
     telemetry: true,
+    "published-host-tools": true,
     "release-dependencies": "${{ needs.source.outputs.release_of_main == 'true' }}",
   });
   expect(packages.permissions).toEqual({ contents: "read", actions: "read" });
@@ -893,7 +900,12 @@ test("linux-sign downloads exactly both packages in parallel, bounded, with one 
   expect([...new Set(uploaded.map(tag))].filter((name) => path.matchesGlob(name, tag(first.with.pattern))).sort())
     .toEqual(["linux-packages-v1.2.3-aarch64", "linux-packages-v1.2.3-x86_64"]);
   expect(steps.indexOf(retry)).toBe(steps.indexOf(first) + 1);
-  expect(steps.indexOf(retry) + 1).toBe(steps.findIndex((step) => step.name === "Sign the Linux packages"));
+  // What is downloaded is checked, and those bytes are signed next.
+  const check = steps.findIndex((step) => step.name === "Check the AppImages' lists of the SSH host programs");
+  expect(steps.indexOf(retry) + 1).toBe(check);
+  expect(steps[check]["continue-on-error"]).toBeUndefined();
+  expect(steps[check].run).toContain('node ../scripts/host-tools.mjs check-appimages "$RUNNER_TEMP/linux-packages"');
+  expect(check + 1).toBe(steps.findIndex((step) => step.name === "Sign the Linux packages"));
   // Both bounded attempts fit inside the job deadline with room to sign and upload.
   expect(workflow.jobs["linux-sign"]["timeout-minutes"]).toBeGreaterThanOrEqual(2 * 10 + 20);
   expect(workflow.jobs["linux-sign"]["timeout-minutes"]).toBeLessThan(120);
@@ -1123,6 +1135,8 @@ test("the launch check counts only on a Mac that stops what no profile vouches f
 const DEVELOPMENT_BUILDS = [
   // The debug backend that a QA run asks for by commit.
   ".github/workflows/control-plane-macos-artifact.yml",
+  // The phone library that CI links for iOS and throws away (#4211).
+  "package.json mobile-rust:ios",
   // The app on the maintainer's own iPhone.
   "scripts/ios-device-dev.mjs",
   // A helper that development scripts on Windows build for themselves.

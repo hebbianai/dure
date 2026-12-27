@@ -1,4 +1,6 @@
 import { pendingPresentation, pendingRequestText, permissionFilesText, presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
+import { inputTakenAgain } from "./contracts/agent-input-shown-once.mjs";
+import { bodyAsGiven } from "./contracts/agent-notice-words.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import {
@@ -110,12 +112,15 @@ function markHeldPrompts(entries, rows, turn, epoch) {
   return entries.map((entry) => (held.has(entry.id) ? { ...entry, held: true } : entry));
 }
 
-/** `entries` without the prompts compactions stand for, each shown as its
- * summary instead (`summarizedPrompt`). `rows` are every row read. */
-function withoutSummarizedPrompts(entries, rows, epoch) {
+/** `entries` without the prompts another entry stands for: those a
+ * compaction's summary does (`summarizedPrompt`), and input Dure queued
+ * again once a turn took its copy (`inputTakenAgain`), each of which prints
+ * once, where it ran. `rows` are every row read. */
+function withoutReplacedPrompts(entries, rows, epoch) {
   const summarized = summarizedPrompt(rows);
+  const again = inputTakenAgain(rows);
   const prompts = new Set(
-    rows.flatMap(({ cursor, item }) => (summarized(item) ? [entryId(epoch, cursor.sequence)] : [])),
+    rows.flatMap((row) => (summarized(row.item) || again.has(row) ? [entryId(epoch, row.cursor.sequence)] : [])),
   );
   return prompts.size === 0 ? entries : entries.filter((entry) => !prompts.has(entry.id));
 }
@@ -160,7 +165,7 @@ function transcriptEntry(row, epoch) {
         },
       };
     case "goal_continuation":
-      if (typeof body.objective !== "string" || !Number.isSafeInteger(body.goal_revision) || body.goal_revision < 1) {
+      if (typeof body.objective !== "string" || ![body.goalRevision, body.goal_revision].some((value) => Number.isSafeInteger(value) && value >= 1)) {
         fail("agent_transcript_response_invalid", "A goal continuation row is invalid.");
       }
       return { ...base, kind: "goal_continuation", text: body.objective };
@@ -380,7 +385,7 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
   );
   // A compaction's evidence reads as its summary (`readConversationSummary`).
   const rows = page.rows.map((row) =>
-    record(row.item) ? { ...row, item: { ...row.item, body: readConversationSummary(row.item.body) } } : row,
+    record(row.item) ? { ...row, item: { ...row.item, body: readConversationSummary(bodyAsGiven(row.item.body)) } } : row,
   );
   const entries = rows
     .map((row) => transcriptEntry(row, parsedBinding.timelineEpoch))
@@ -697,7 +702,7 @@ export async function collectAgentTranscript({
       turn = page.activeTurn;
     }
     rows = [...page.rows, ...rows];
-    entries = withoutSummarizedPrompts(
+    entries = withoutReplacedPrompts(
       [...page.entries, ...entries],
       rows,
       page.binding.timelineEpoch,

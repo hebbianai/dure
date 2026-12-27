@@ -5,11 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::Host;
 use super::ask::MAX_OPEN_ASKS;
 use super::page::page_limit;
-use crate::conversation::{ConversationKind, beginning};
+use super::{Caller, Host};
+use crate::conversation::{Conversation, ConversationKind, beginning, dm_parties};
 use crate::id::{AgentRef, OrgId, PrincipalId, PrincipalKind, ResourceId};
+use crate::policy::Actor;
 
 /// The most characters of the newest message a row carries.
 pub const RECENT_TEXT_CHARACTERS: usize = 280;
@@ -51,6 +52,11 @@ pub struct Recent {
     /// still queued for this conversation. The preview stays as written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub messages_withdrawn: bool,
+    /// The person's backend knows that the agent has all they wrote since
+    /// its last answer, besides what they withdrew: nothing of theirs still
+    /// waits for it, answered or not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub messages_received: bool,
     /// How many messages came after the reader's read mark.
     pub unread: u64,
     /// How many questions there wait for an answer, at most
@@ -77,6 +83,13 @@ pub struct Party {
     /// Whether an agent's home still runs it. The home fills it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub here: Option<bool>,
+    /// The provider an agent runs on, by its id, and the name of the project
+    /// it works in (#3622). The home fills them in, also for an agent it
+    /// removed, while it has its record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 /// The newest message of a conversation, as a row shows it.
@@ -126,43 +139,75 @@ impl Host<'_> {
         let items = found
             .into_iter()
             .take(limit)
-            .map(|(conversation, _)| {
-                let with = conversation
-                    .parties
-                    .iter()
-                    .flatten()
-                    .filter(|party| *party != reader)
-                    .filter_map(|party| self.party(party))
-                    .collect();
-                let newest = self
-                    .facts
-                    .message(&conversation.id, conversation.last_seq)
-                    .map(|message| Newest {
-                        seq: message.seq,
-                        at_ms: message.created_at_ms,
-                        author: message.author,
-                        text: beginning(&message.body, RECENT_TEXT_CHARACTERS),
-                        files: message.attachments.len(),
-                    });
-                let asking = self.facts.open_asks(&conversation.id, MAX_OPEN_ASKS).len();
-                let listed = self.listed(reader, conversation);
-                Recent {
-                    conversation: listed.conversation.id,
-                    kind: listed.conversation.kind,
-                    with,
-                    newest,
-                    messages_withdrawn: false,
-                    unread: listed.unread,
-                    asking,
-                    last_read_seq: listed.last_read_seq,
-                }
-            })
+            .map(|(conversation, _)| self.recent_row(reader, conversation))
             .collect();
         RecentPage {
             organization_id: self.organization.clone(),
             kinds: listed,
             items,
             next,
+        }
+    }
+
+    /// Look up one existing DM by both parties. No request can choose
+    /// either the person or the agent's home. Never open or seat anyone.
+    pub(super) fn direct_with(
+        &self,
+        actor: &Actor,
+        caller: &Caller,
+        agent: &AgentRef,
+    ) -> RecentPage {
+        let reader = &actor.principal;
+        let find = || {
+            let home = caller.home.as_ref().filter(|_| caller.acting.is_none())?;
+            let other = self.facts.agent_principal(home, agent)?;
+            let parties = dm_parties(reader, &other);
+            let id = self.facts.dm_between(&parties)?;
+            super::query::read(self, actor, caller, &id).ok()?;
+            let row = self.facts.conversation(&id)?;
+            (row.kind == ConversationKind::Dm
+                && row.parties.as_ref() == Some(&parties)
+                && row.last_seq > 0)
+                .then(|| self.recent_row(reader, row))
+        };
+        RecentPage {
+            organization_id: self.organization.clone(),
+            kinds: vec![ConversationKind::Dm],
+            items: find().into_iter().collect(),
+            next: None,
+        }
+    }
+
+    fn recent_row(&self, reader: &PrincipalId, conversation: Conversation) -> Recent {
+        let with = conversation
+            .parties
+            .iter()
+            .flatten()
+            .filter(|party| *party != reader)
+            .filter_map(|party| self.party(party))
+            .collect();
+        let newest = self
+            .facts
+            .message(&conversation.id, conversation.last_seq)
+            .map(|message| Newest {
+                seq: message.seq,
+                at_ms: message.created_at_ms,
+                author: message.author,
+                text: beginning(&message.body, RECENT_TEXT_CHARACTERS),
+                files: message.attachments.len(),
+            });
+        let asking = self.facts.open_asks(&conversation.id, MAX_OPEN_ASKS).len();
+        let listed = self.listed(reader, conversation);
+        Recent {
+            conversation: listed.conversation.id,
+            kind: listed.conversation.kind,
+            with,
+            newest,
+            messages_withdrawn: false,
+            messages_received: false,
+            unread: listed.unread,
+            asking,
+            last_read_seq: listed.last_read_seq,
         }
     }
 
@@ -181,6 +226,8 @@ impl Host<'_> {
             agent_id,
             name: None,
             here: None,
+            provider: None,
+            project: None,
         })
     }
 }

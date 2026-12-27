@@ -183,7 +183,7 @@ pub(super) async fn exercise(
     let slow_finished = Arc::new(AtomicBool::new(false));
     let server_started = Arc::clone(&slow_started);
     let server_finished = Arc::clone(&slow_finished);
-    let server = tokio::spawn(async move {
+    let server = crate::spawn(async move {
         while let Ok((mut socket, _)) = listener.accept().await {
             let mut request = [0; 4096];
             let _ = socket.read(&mut request).await;

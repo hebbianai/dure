@@ -177,6 +177,7 @@ function classifyPanel(
 }
 
 function readOpenPanels(
+	identity: "session" | "pane",
 	layouts: Record<string, unknown>,
 	activeSpaceId: string,
 	desktopOrder: readonly string[],
@@ -189,15 +190,18 @@ function readOpenPanels(
 		panel: SerializedPanelRef,
 		hidden = false,
 	) => {
-		if (seen.has(panel.id)) return;
+		const key = identity === "pane" ? JSON.stringify([desktopId, panel.id]) : panel.id;
+		if (seen.has(key)) return;
 		const space = classifyPanel(desktopId, panel, hidden);
 		if (!space) return;
 		spaces.push(space);
-		seen.add(panel.id);
+		seen.add(key);
 	};
 	if (livePanels) {
 		for (const panel of livePanels) {
-			add(activeSpaceId, panel, !panel.isVisible);
+			// An inactive tab is still a mounted pane. Desktop hidden views
+			// have explicit restoration records, independent of tab visibility.
+			add(activeSpaceId, panel, identity === "session" && !panel.isVisible);
 		}
 	}
 	for (const desktopId of desktopOrder) {
@@ -224,7 +228,7 @@ function sameSessions(
 
 /** Share one interpreted pane list between row identity and presentation. The
  * inputs remain owned by the layout store and the mounted Dockview. */
-export function createSpacesPaneProjection() {
+export function createSpacesPaneProjection(identity: "session" | "pane" = "session") {
 	let previous: readonly SpacePane[] | undefined;
 	let sourceLayouts: Record<string, unknown> | undefined;
 	let sourceDesktopId: string | undefined;
@@ -245,7 +249,7 @@ export function createSpacesPaneProjection() {
 			live === sourceLive
 		)
 			return previous;
-		const panes = readOpenPanels(layouts, activeDesktopId, desktopOrder, live);
+		const panes = readOpenPanels(identity, layouts, activeDesktopId, desktopOrder, live);
 		// A re-read pane carries new identity objects; equal ones keep the
 		// previous objects, so an unchanged pane keeps its row.
 		const comparable = panes.map((pane, index) => {

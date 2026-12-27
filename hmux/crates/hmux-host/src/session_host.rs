@@ -1,5 +1,6 @@
 mod input;
 mod inspection;
+mod question_answers;
 
 use crate::local_discovery::{LifetimeLock, SessionDiscovery};
 use crate::local_protocol::{
@@ -377,6 +378,21 @@ impl SessionHost {
         Ok(())
     }
 
+    pub fn observe_managed_shell_launch(
+        &mut self,
+        expected_fence: &SessionFence,
+        provider: crate::local_protocol::AgentProvider,
+    ) -> Result<(), SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.observe_managed_shell_launch(provider);
+        Ok(())
+    }
+
     /// How to read what this terminal's program reports of itself; see
     /// `TerminalReplay::read_program_status_with`.
     pub fn read_program_status_with(
@@ -394,13 +410,12 @@ impl SessionHost {
         Ok(())
     }
 
-    /// The provider's own state says its launch's first-run question is
-    /// still unanswered, and what `ends` it in this terminal; see
-    /// `TerminalReplay::expect_first_run_prompt`.
-    pub fn expect_first_run_prompt(
+    /// The provider this session launched reports its own start; see
+    /// `TerminalReplay::expect_start`.
+    pub fn expect_start(
         &mut self,
         expected_fence: &SessionFence,
-        ends: crate::terminal_replay::FirstRunPromptEnd,
+        expected: crate::terminal_replay::ExpectedStart,
     ) -> Result<(), SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -408,7 +423,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        replay.expect_first_run_prompt(std::time::Instant::now(), ends);
+        replay.expect_start(std::time::Instant::now(), expected);
         Ok(())
     }
 
@@ -571,9 +586,7 @@ impl SessionHost {
                 expected_fence
                     .ensure_matches(replay.fence())
                     .map_err(|_| SessionHostError::FenceMismatch)?;
-                replay
-                    .apply_agent_state_report_with_identity(report, conversation_identity)
-                    .map_err(SessionHostError::from)
+                Ok(replay.apply_agent_state_report_with_identity(report, conversation_identity)?)
             }
             ProviderEpoch::Exited(completed) => {
                 expected_fence
@@ -596,19 +609,21 @@ impl SessionHost {
             }
             return Err(SessionHostError::FenceMismatch);
         }
-        let (final_snapshot, final_output_seq) = match &mut self.current {
+        let (final_snapshot, final_output_seq, changed_state) = match &mut self.current {
             ProviderEpoch::Running { replay, .. } => {
                 expected_fence
                     .ensure_matches(replay.fence())
                     .map_err(|_| SessionHostError::FenceMismatch)?;
-                if replay.has_agent_runtime_state() {
-                    replay.observe_agent_runtime_state(AgentRuntimeObservation::exited())?;
-                }
+                let changed_state = if replay.has_agent_runtime_state() {
+                    replay.observe_agent_runtime_state(AgentRuntimeObservation::exited())?
+                } else {
+                    None
+                };
                 let mut final_snapshot = replay.snapshot(ScreenSnapshotProfile::Full)?;
                 // An exited provider has no load; its last reading must not
                 // outlive it in the retained epoch.
                 final_snapshot.process_load = None;
-                (final_snapshot, replay.current_output_seq())
+                (final_snapshot, replay.current_output_seq(), changed_state)
             }
             ProviderEpoch::Transitioning => return Err(SessionHostError::ProviderStillRunning),
             ProviderEpoch::Exited(_) => unreachable!("the exited case returned above"),
@@ -643,6 +658,7 @@ impl SessionHost {
                 failure: status.failure,
             },
             final_snapshot,
+            changed_agent_runtime_state: changed_state,
         };
         self.controller_generation = self.controller_generation.saturating_add(1);
         self.current = ProviderEpoch::Exited(Box::new(completed));
@@ -1320,6 +1336,37 @@ mod tests {
                 .unwrap()
         });
         assert_full_history(&completed);
+    }
+
+    #[test]
+    fn an_exit_publishes_agent_state_only_where_it_changes_it() {
+        for left_before in [false, true] {
+            let mut host = host();
+            let current = fence("runner-1", 1, "terminal-1");
+            host.observe_agent_runtime_state(
+                &current,
+                AgentRuntimeObservation::waiting(
+                    crate::local_protocol::AgentRuntimeStateSource::ProcessLifecycle,
+                ),
+            )
+            .unwrap()
+            .unwrap();
+            if left_before {
+                // An agent's CLI that a shell or an installer ran, and that is gone.
+                host.observe_agent_runtime_state(&current, AgentRuntimeObservation::exited())
+                    .unwrap()
+                    .unwrap();
+            }
+            let completed = host
+                .complete_provider(&current, exit_status(ProviderExitKind::Normal))
+                .unwrap();
+            let last = completed.final_snapshot.agent_runtime_state;
+            assert_eq!(last.as_ref().unwrap().revision, 2);
+            assert_eq!(
+                completed.changed_agent_runtime_state,
+                if left_before { None } else { last }
+            );
+        }
     }
 
     #[test]

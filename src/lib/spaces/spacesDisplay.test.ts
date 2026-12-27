@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import { compareUnopenedAgents, latestAgentActivity } from "@/lib/spaces/spacesDisplay";
-import { SPACES_STATUS_RANK } from "@/lib/spaces/spacesViewOptions";
+import { SPACES_STATUS_RANK } from "@/lib/spaces/spacesDisplay";
 
 describe("resolveAgentState", () => {
   it("prefers hmux semantic state over heuristic", () => {

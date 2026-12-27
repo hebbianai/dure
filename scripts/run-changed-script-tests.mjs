@@ -3,7 +3,6 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import ts from "typescript";
 import {
   gitDiffNameOnlyArgs,
   parseNullDelimitedGitPaths,
@@ -23,6 +22,7 @@ import {
   scriptTestOpaqueResourceSuffix,
 } from "./lib/script-test-graph-paths.mjs";
 import { rustToolchainTestEnvironment } from "./lib/rust-toolchain-test-environment.mjs";
+import { forEachChild, isStringLiteralLike, parseSource, syntaxErrorOf, ts } from "./lib/typescript-source.mjs";
 
 const SCRIPT_TEST_SUFFIX = ".test.mjs";
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
@@ -105,7 +105,7 @@ function isStringConcatenation(node) {
 }
 
 function dynamicStringFragments(node) {
-  if (ts.isStringLiteralLike(node)) return [node.text];
+  if (isStringLiteralLike(node)) return [node.text];
   if (ts.isTemplateExpression(node)) {
     return [
       node.head.text,
@@ -139,26 +139,13 @@ function dynamicOpaqueHint(sourcePath, node) {
 }
 
 function scriptModuleAnalysis(sourcePath, source) {
-  const parsed = ts.createSourceFile(
-    sourcePath,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.JS,
-  );
-  if (parsed.parseDiagnostics.length > 0) {
-    const diagnostic = parsed.parseDiagnostics[0];
-    throw new Error(
-      `script syntax invalid: ${sourcePath}: ${ts.flattenDiagnosticMessageText(
-        diagnostic.messageText,
-        " ",
-      )}`,
-    );
-  }
+  const syntaxError = syntaxErrorOf(sourcePath, source);
+  if (syntaxError) throw new Error(`script syntax invalid: ${sourcePath}: ${syntaxError}`);
+  const parsed = parseSource(sourcePath, source, ts.ScriptKind.JS);
   const references = new Set();
   const ambiguousOpaqueHints = [];
   const visit = (node) => {
-    if (ts.isStringLiteralLike(node)) {
+    if (isStringLiteralLike(node)) {
       const candidates = referenceCandidates(sourcePath, node.text);
       for (const candidate of candidates) {
         references.add(candidate);
@@ -179,7 +166,7 @@ function scriptModuleAnalysis(sourcePath, source) {
       const hint = dynamicOpaqueHint(sourcePath, node);
       if (hint) ambiguousOpaqueHints.push(hint);
     }
-    ts.forEachChild(node, visit);
+    forEachChild(node, visit);
   };
   visit(parsed);
   return {

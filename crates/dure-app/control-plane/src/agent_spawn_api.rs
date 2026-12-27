@@ -38,6 +38,10 @@ pub(crate) struct AgentSpawnStatusBody {
     pub(crate) observe_conversation: bool,
     #[serde(default)]
     pub(crate) include_start: bool,
+    /// Adds what became of a first prompt the Host held (`first_prompt`), for
+    /// a client that knows it (`agent_spawn.first_prompt.v1`).
+    #[serde(default)]
+    pub(crate) observe_first_prompt: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1069,6 +1073,7 @@ mod tests {
                 operation_id: None,
                 idempotency_key: Some("spawn-request-1".into()),
                 observe_conversation: false,
+                observe_first_prompt: false,
                 include_start: false,
             },
         )
@@ -1106,13 +1111,60 @@ mod tests {
             agent_id: receipt.plan.agent_id.clone(),
             run: receipt.operation_id.clone(),
         };
+        let other = dure_app::PullRequestEventSubjectV1 {
+            run: dure_app::OperationIdV1::new("off-page").unwrap(),
+            ..subject.clone()
+        };
+        let event = |kind, number, owner, at| {
+            dure_app::PullRequestEventV1::observed(
+                kind,
+                dure_app::PullRequestRefV1 {
+                    number,
+                    url: format!("https://github.com/example/app/pull/{number}"),
+                    ..reference.clone()
+                },
+                owner,
+                at,
+                250,
+            )
+        };
+        use dure_app::PullRequestEventKindV1::{Closed, Opened, Reopened};
         store
             .record_pull_request_events(&[
+                // Only the opening or merge puts a pull request on this Run.
+                event(Opened, 13, other.clone(), 100),
+                event(Closed, 13, subject.clone(), 120),
+                event(Reopened, 13, subject.clone(), 140),
+                event(Opened, 14, subject.clone(), 100),
+                dure_app::PullRequestEventV1::observed_checks(
+                    reference.clone(),
+                    other.clone(),
+                    dure_app::PullRequestChecksV1 {
+                        state: dure_app::PullRequestCheckStateV1::Failed,
+                        head_commit: "a".repeat(40),
+                    },
+                    160,
+                ),
+                event(Closed, 14, other, 120),
                 dure_app::PullRequestEventV1::observed(
                     dure_app::PullRequestEventKindV1::Opened,
                     reference.clone(),
                     subject.clone(),
                     100,
+                    150,
+                ),
+                dure_app::PullRequestEventV1::observed(
+                    dure_app::PullRequestEventKindV1::Reopened,
+                    reference.clone(),
+                    subject.clone(),
+                    140,
+                    150,
+                ),
+                dure_app::PullRequestEventV1::observed(
+                    dure_app::PullRequestEventKindV1::Closed,
+                    reference.clone(),
+                    subject.clone(),
+                    120,
                     150,
                 ),
                 dure_app::PullRequestEventV1::observed(
@@ -1143,8 +1195,18 @@ mod tests {
             serde_json::json!([{
                 "number": 12,
                 "url": "https://github.com/example/app/pull/12",
+                "state": "merged",
                 "openedAtMs": 100,
-                "mergedAtMs": 200
+                "closedAtMs": 120,
+                "reopenedAtMs": 140,
+                "mergedAtMs": 200,
+                "checks": {"state":"failed", "headCommit":"a".repeat(40), "atMs":160}
+            }, {
+                "number": 14,
+                "url": "https://github.com/example/app/pull/14",
+                "state": "closed",
+                "openedAtMs": 100,
+                "closedAtMs": 120
             }])
         );
         // Every repository is observed, so the page carries no notices.

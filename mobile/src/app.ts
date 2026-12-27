@@ -4,6 +4,7 @@ import { pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
 import { syncAlertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
+import { showRemoval } from "./workFailedStart";
 import { projectWork, type WorkSearch, workItems } from "./workList";
 import { createIncomingBanner } from "./incomingBanner";
 import { countListBack } from "./listBack";
@@ -23,14 +24,15 @@ import {
   allSessionRows,
   flattenRows,
   hubKnowing,
-  hubSessionOrigin,
   mergeLayouts,
   notificationsMutedFor,
+  type SessionSource,
+  sessionOrigin,
   sourceOpenable,
 } from "./allSessions";
 import { renderHomeScreen } from "./censusView";
 import { t } from "./i18n";
-import { describeError, isCommandError } from "./commandError";
+import { describeError, hubTerminalFailure, isCommandError } from "./commandError";
 import {
   type AttachedSession,
   type HubLayout,
@@ -54,15 +56,14 @@ import { NEW_CAPABILITY } from "./newAgent";
 import type { PersonalTalk } from "./personalCommands";
 import {
   accountHub,
-  accountName,
-  choiceId,
-  outcomeNotice,
+  accountPress,
   refusalText,
   retryKeepsPress,
 } from "./accountSwitch";
 import { type AccountSheetStage, renderAccountSheet } from "./accountSwitchView";
+import type { SessionAccountChoice } from "./sessionAccountWire";
 import { type AgentSettingAction, agentSettingActions, agentSettingMenuItem, executeAgentSetting } from "./agentSettings";
-import { type RemovableAgent, type RemoveConfirmState, createAgentRemover, removeAgentMenuItem, renderRemoveAgentConfirm } from "./agentRemove";
+import { type RemoveConfirmState, createAgentRemover, removeAgentMenuItem } from "./agentRemove";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
@@ -108,6 +109,7 @@ import {
   lowerKeyboard,
   paintArmedKey,
   paintSessionState,
+  renderFailedTerminal,
   renderSessionScreen,
   showTrackpadDirection,
   yieldTrayDrawer,
@@ -222,7 +224,7 @@ interface AccountSheet {
    * happened sends the same name, so the computer reaches the switch already
    * running rather than restarting the session a second time.
    */
-  readonly press?: { readonly accountId: string | null; readonly actionId: string; readonly keep: boolean };
+  readonly press?: { readonly key: string; readonly actionId: string; readonly keep: boolean };
 }
 
 /** The info sheet a row menu opened. See `State.rowInfo`. */
@@ -378,6 +380,7 @@ type Screen =
       drafts: HostKeysDraft;
       returnTo?: Screen;
     }
+  | { kind: "terminal-failed"; source: SessionSource; session: RemoteSession; returnTo: Screen; detail: string }
   | {
       kind: "terminal";
       source: SessionSource;
@@ -396,10 +399,6 @@ type Screen =
   | { kind: "agent-chat"; source: Extract<SessionSource, { kind: "hub" }>; session: RemoteSession; returnTo: Screen }
   /** A conversation with an agent that said something to the person (#2824). */
   | { kind: "talk"; talk: PersonalTalk; returnTo: Screen };
-
-type SessionSource =
-  | { kind: "ssh"; id: string; label: string }
-  | ReturnType<typeof hubSessionOrigin>;
 
 /**
  * Where the person came from, so cancelling gives their input back.
@@ -533,6 +532,7 @@ interface State {
    * that left the listing takes its sheet with it.
    */
   rowInfo?: RowInfo;
+  failedStartKey?: string;
   /**
    * The account sheet over one session row (#287). Held by session id like
    * `rowInfo`, but it keeps its own title: the switch it sends may replace the
@@ -822,22 +822,24 @@ export function startApp(root: HTMLElement): () => void {
    */
   let chat: ChatController | undefined;
   let chatKey: string | undefined;
-  /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
+  const openFromTalk = (source: UnifiedSource, intent?: "terminal") =>
+    actionsOpenSession(source, intent, state.screen.kind === "talk" && !opensChatOnly(source.session) ? state.screen : undefined);
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    paired: (id) => home.reach().some((place) => place.id === id),
+    place: (id) => home.reach().find((place) => place.id === id),
     write: async (id, agentId, target) => {
-      const from = state.screen, here = trackScreen(), generation = sessionOpenGeneration;
-      const talk = await home.openWith(id, agentId, target);
-      if (!here() || state.screen !== from || generation !== sessionOpenGeneration) return;
+      const here = trackScreen("session"), talk = await home.openWith(id, agentId, target);
+      if (!here()) return;
       if ("problem" in talk) return talk.problem;
       openTalk(talk);
     },
-    agent: (id, place) => home.agentWay(id, place, actionsOpenSession), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
+    resume: { trackScreen: () => trackScreen("session"), refresh: () => readHubs({ fresh: true }), leave: () => setState({ screen: { kind: "home" } }) },
+    agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
-      open: actionsOpenSession, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer) } });
+      open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer), retryTurn: (card) => home.retryTurn(card) } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
+  let pendingHubAttach: number | undefined;
   /**
    * Which change request the source-control screen is waiting on.
    *
@@ -856,9 +858,9 @@ export function startApp(root: HTMLElement): () => void {
   // Editing a field keeps the pending answer. Leaving the stage or
   // starting a new scan makes it stale, even if the person comes back.
   let screenGeneration = 0;
-  function trackScreen(): () => boolean {
-    const generation = screenGeneration;
-    return () => !disposed && generation === screenGeneration;
+  function trackScreen(scope?: "session"): () => boolean {
+    const generation = screenGeneration, from = state.screen, opened = sessionOpenGeneration;
+    return () => !disposed && generation === screenGeneration && (!scope || (state.screen === from && opened === sessionOpenGeneration));
   }
 
   let hostRetryTimer: number | undefined;
@@ -879,7 +881,7 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => !disposed && setState({}), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
@@ -896,6 +898,7 @@ export function startApp(root: HTMLElement): () => void {
    */
   function writeState(next: Partial<State>): void {
     const prior = state.screen;
+    if (next.screen && next.screen !== prior && pendingHubAttach === sessionOpenGeneration) void leaveTerminal();
     const nextStage = prior.kind === "pair" && next.screen?.kind === "pair" && next.screen.stage.kind !== prior.stage.kind;
     if (next.screen && (next.screen.kind !== prior.kind || nextStage)) {
       screenGeneration += 1;
@@ -908,8 +911,9 @@ export function startApp(root: HTMLElement): () => void {
     if (listed) { home.landed(); chatOnly.listed(); }
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
     if (!("screen" in next)) return;
-    // Search closes with the list, and the conversation now open is the one the app opens on next time.
-    if (state.screen.kind !== "home" && state.screen.kind !== "sessions") state = { ...state, workSearch: undefined };
+    // Search and a failed start's sheet close with the list, and the conversation now open is the one the app opens on next time.
+    const isList = (screen: State["screen"]) => screen.kind === "home" || screen.kind === "sessions";
+    if (!isList(state.screen)) state = { ...state, workSearch: undefined, ...(isList(prior) ? { failedStartKey: undefined } : {}) };
     const open = conversationOf(state.screen);
     if (open && !sameConversation(open, state.lastConversation)) {
       state = { ...state, lastConversation: open };
@@ -917,13 +921,15 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
+  const refreshWork = (failedStartHub?: string) => failedStartHub
+    ? home.readTalks(failedStartHub) : readHubs({ fresh: true });
   const newAgent = createNewAgentView({
     storage: localStorage,
     computers: () => sortHubs(state.hubs).map((hub) => ({
       id: hub.id, label: hubTitle(hub), server: !!hub.account, reachable: !!state.hubSessions[hub.id]?.reachable && !state.hubErrors[hub.id],
       offered: state.hubSessions[hub.id]?.agentSpawn?.capabilities.includes(NEW_CAPABILITY) === true,
     })),
-    refresh: () => readHubs({ fresh: true }), browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
+    refresh: refreshWork, browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
     offer: ipc.hubAgentSpawnOffer, start: ipc.hubAgentSpawnStart, status: ipc.hubAgentSpawnStatus,
     opened: async (hubId, result) => {
       const from = state.screen;
@@ -1062,14 +1068,14 @@ export function startApp(root: HTMLElement): () => void {
 
   const listBeside = () => Boolean(view.querySelector(".workspace__list")?.getClientRects().length);
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.computersSheet &&
-    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.removeConfirm && !state.workSearch && !state.opening &&
+    !state.rowMenu && !state.rowInfo && !state.failedStartKey && !state.accountSheet && !state.removeConfirm && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
   /**
    * Put what home lists into the state and redraw the list where it shows. A
    * background update redraws the list only, keeping its scroll.
    */
   function publishHome(patch: Partial<State>, background: boolean, visible: boolean): void {
-    if (!background && (state.screen.kind === "home" || state.screen.kind === "sessions")) {
+    if ((!background || state.failedStartKey) && (state.screen.kind === "home" || state.screen.kind === "sessions")) {
       setState(patch);
       return;
     }
@@ -1091,7 +1097,7 @@ export function startApp(root: HTMLElement): () => void {
     root,
     current: () => state,
     epoch: () => connectionEpoch,
-    home: () => homeVisible() || (state.screen.kind === "agent-chat" && chatOnly.needsListing()),
+    home: () => homeVisible() || ((state.screen.kind === "agent-chat" || state.screen.kind === "talk") && chatOnly.needsListing()),
     detached: () => dispose(),
     publish: publishHome,
     reconcile: async (publish) => { await Promise.all([refreshHubs(publish), refresh(publish)]); },
@@ -1116,7 +1122,7 @@ export function startApp(root: HTMLElement): () => void {
     const attachmentId = liveAttachment(state.screen);
     if (!attachmentId) { action(); return; }
     const from = state.screen;
-    const detached = leaveTerminal(attachmentId);
+    const detached = leaveTerminal(pendingHubAttach === sessionOpenGeneration ? undefined : attachmentId);
     const generation = sessionOpenGeneration;
     void detached.then(() => {
       // A newer selection keeps this screen until its attach resolves. Screen
@@ -1192,7 +1198,7 @@ export function startApp(root: HTMLElement): () => void {
     // the visible viewport, and a document taller than that is what iOS drags
     // up and down under a finger. Set here for the same reason as `data-scan` —
     // this is the one place that knows which screen is up.
-    if (["terminal", "agent-chat", "talk"].includes(state.screen.kind)) {
+    if (["terminal", "terminal-failed", "agent-chat", "talk"].includes(state.screen.kind)) {
       document.documentElement.setAttribute("data-screen", "session");
     } else {
       document.documentElement.removeAttribute("data-screen");
@@ -1214,11 +1220,11 @@ export function startApp(root: HTMLElement): () => void {
     // Both columns exist at every width. Only CSS changes their visibility and
     // geometry, so fold/rotation/resize never replaces the terminal or its IME.
     const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
-      ["home", "sessions", "terminal", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
+      ["home", "sessions", "terminal", "terminal-failed", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     let detail = view;
-    // The conversation home stands over as a drawer (#3089), drawn but not
-    // shown: its chat neither reads nor marks anything read.
-    let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined;
+    // A conversation behind its terminal or the Work drawer keeps its place without reading.
+    const covered = (state.screen.kind === "terminal-failed" ? state.screen : chatScreen)?.returnTo;
+    let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined = covered?.kind === "talk" ? covered : undefined;
     if (hasWorkspace) {
       const home = state.screen.kind === "home" || state.screen.kind === "sessions";
       const under = home ? behind() : undefined;
@@ -1474,6 +1480,14 @@ export function startApp(root: HTMLElement): () => void {
         }
         break;
       }
+      case "terminal-failed": {
+        const { source, session, returnTo, detail: unavailable } = state.screen;
+        const back = nativeBack.bind(() => setState({ screen: returnTo }));
+        const retry = () => void openSession(source, session, returnTo, "reconnect");
+        const model = { session, machineLabel: source.label, unavailable, opening: state.opening, waiting: listWaiting(state.screen) };
+        detail.append(swipeOpensList(renderFailedTerminal(model, back, retry), swipeToList(returnTo, back)));
+        break;
+      }
       case "terminal":
         detail.append(renderTerminal(state.screen));
         break;
@@ -1508,10 +1522,9 @@ export function startApp(root: HTMLElement): () => void {
         if (sheet) view.append(sheet);
       }
     }
-    if (state.removeConfirm) {
-      const target = state.removeConfirm;
-      const cancel = nativeBack.bind(() => { if (!state.removeConfirm?.busy) setState({ removeConfirm: undefined }); });
-      view.append(renderRemoveAgentConfirm(target, { cancel, confirm: () => removeAgent(target) }));
+    if (state.removeConfirm || state.failedStartKey) {
+      showRemoval(view, state, setState, nativeBack.bind, remover,
+        () => workItems(projectWork(homeListing()).list).find((row) => row.key === state.failedStartKey)?.failedStart);
     }
     if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
       nativeBack.bind(() => setState({ workSearch: undefined }));
@@ -2200,6 +2213,7 @@ export function startApp(root: HTMLElement): () => void {
               ? { ...sheet, stage: { ...sheet.stage, confirm: choice } }
               : sheet),
         cancelConfirm,
+        cancelSwitch: (choice) => void switchSessionAccount(open.sessionId, choice),
         confirm: () => void switchSessionAccount(open.sessionId),
       },
     );
@@ -2233,25 +2247,25 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   /**
-   * Send the confirmed switch and draw the computer's answer.
+   * Send the confirmed switch, or the press that takes a waiting one back, and draw the computer's answer.
    *
    * The press is named and stored before it is sent. A lost answer leaves the
    * list as it was with the error said, and pressing the same account again
    * reaches the computer under the same name.
    */
-  async function switchSessionAccount(sessionId: string): Promise<void> {
+  async function switchSessionAccount(sessionId: string, pressed?: SessionAccountChoice): Promise<void> {
     const sheet = state.accountSheet;
-    if (!sheet || sheet.sessionId !== sessionId || sheet.stage.kind !== "ready" || !sheet.stage.confirm) return;
-    const target = sheet.stage.confirm;
-    const accountId = choiceId(target);
-    const actionId = sheet.press?.keep === true && sheet.press.accountId === accountId
+    const target = pressed ?? (sheet?.stage.kind === "ready" ? sheet.stage.confirm : undefined);
+    if (!sheet || sheet.sessionId !== sessionId || sheet.stage.kind !== "ready" || !target) return;
+    const { accountId, key, notice } = accountPress(sheet.stage.accounts, target);
+    const actionId = sheet.press?.keep === true && sheet.press.key === key
       ? sheet.press.actionId
       : newActionId();
     const accounts = sheet.stage.accounts;
     setState({
       accountSheet: {
         ...sheet,
-        press: { accountId, actionId, keep: true },
+        press: { key, actionId, keep: true },
         stage: { kind: "ready", accounts, switching: target },
       },
     });
@@ -2259,11 +2273,11 @@ export function startApp(root: HTMLElement): () => void {
       const answer = await ipc.hubSwitchSessionAccount(sheet.hubId, sessionId, actionId, accountId);
       updateAccountSheet(sessionId, (current) => ({
         ...current,
-        press: { accountId, actionId, keep: retryKeepsPress(answer) },
+        press: { key, actionId, keep: retryKeepsPress(answer) },
         stage: {
           kind: "ready",
           accounts: answer.accounts.length > 0 ? answer.accounts : accounts,
-          notice: outcomeNotice(answer, accountName(target)),
+          notice: notice(answer),
         },
       }));
       // The row's account line comes from the catalog; ask for it again.
@@ -2282,18 +2296,13 @@ export function startApp(root: HTMLElement): () => void {
   });
 
   const remover = createAgentRemover({
-    gate: homeGate, newActionId, describeError, report, refresh: () => readHubs({ fresh: true }), onRefusal: (banner) => setState({ banner }),
+    gate: homeGate, newActionId, describeError, report, refresh: refreshWork, hideRemoved: home.hideRemoved, onRefusal: (banner) => setState({ banner }),
     finish: (removed) => {
       const { removeConfirm: target, screen } = state;
-      const shown = (screen.kind === "agent-chat" || screen.kind === "terminal") && screen.session.session_id === target?.sessionId;
+      const shown = "session" in screen && screen.session.session_id === target?.sessionId;
       setState({ removeConfirm: undefined, ...(removed && shown ? { screen: { kind: "home" } } : {}) });
     },
   });
-  const removeAgent = (target: RemovableAgent) => {
-    if (state.removeConfirm?.busy) return;
-    setState({ removeConfirm: { ...target, busy: true } });
-    void remover.remove(target);
-  };
 
   /** Remember why this session's attach was refused, for its info sheet. */
   function noteAttachFailure(sessionId: string, detail: string | undefined): void {
@@ -2316,9 +2325,9 @@ export function startApp(root: HTMLElement): () => void {
   function openNew(): void {
     const from = state.screen;
     const hubId = from.kind === "talk" ? from.talk.source.id
-      : (from.kind === "terminal" || from.kind === "agent-chat") && from.source.kind === "hub" ? from.source.id : undefined;
+      : "session" in from && from.source.kind === "hub" ? from.source.id : undefined;
     const agentId = from.kind === "talk" ? from.talk.row.with.find((party) => party.kind === "agent")?.agentId : undefined;
-    const session = from.kind === "terminal" || from.kind === "agent-chat" ? from.session
+    const session = "session" in from ? from.session
       : hubId && agentId ? state.hubSessions[hubId]?.sessions.find((row) => row.presentation?.agentId === agentId || row.session_id === agentId) : undefined;
     const presentation = (session as HubProbeSession | undefined)?.presentation;
     leaveForHomeAction(() => {
@@ -2396,8 +2405,9 @@ export function startApp(root: HTMLElement): () => void {
           if (opening) queueMicrotask(() => view.querySelector<HTMLInputElement>(".work-search__input")?.focus());
         },
         typed: (workSearch) => writeState({ workSearch }),
-        refresh: () => void census(),
+        refresh: () => void census(), finishAt: sessionCensus.finishAt,
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
+        openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,
         openLink: (url) => void openLink(url),
@@ -2426,7 +2436,7 @@ export function startApp(root: HTMLElement): () => void {
       if (state.screen.kind === "new") newAgent.release();
       setState({
         screen: { kind: "home" }, workSearch: undefined, panel: "none", armed: undefined, banner: undefined,
-        computersSheet: false, rowMenu: undefined, rowInfo: undefined, accountSheet: undefined,
+        computersSheet: false, rowMenu: undefined, rowInfo: undefined, failedStartKey: undefined, accountSheet: undefined,
         removeConfirm: state.removeConfirm?.busy ? state.removeConfirm : undefined,
       });
     }),
@@ -2438,23 +2448,12 @@ export function startApp(root: HTMLElement): () => void {
     say: (banner) => setState({ banner }),
   });
 
-  /** Attaching from the list, wherever the press came from. */
-  function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open"): void {
-    const origin: SessionSource =
-      source.kind === "ssh"
-        ? { kind: "ssh", id: source.serverId, label: source.serverLabel }
-        : hubSessionOrigin(source);
-    void openSession(origin, source.session, { kind: "sessions" }, intent);
+  /** A terminal opened from a conversation returns there. List actions return to Work. */
+  function actionsOpenSession(source: UnifiedSource, intent: "open" | "terminal" | "reconnect" = "open", returnTo: Screen = { kind: "sessions" }): void {
+    void openSession(sessionOrigin(source), source.session, returnTo, intent);
   }
 
-  /**
-   * Attaches a session and changes the screen only after it succeeds.
-   *
-   * The attach command retires the previous transport before dialing. A failed
-   * reattach therefore returns to the supplied non-terminal screen; retaining
-   * the old terminal would leave the UI pointing at an attachment that can no
-   * longer deliver frames.
-   */
+  /** Return a refusal only when the observer should still be tried. */
   async function attach(
     source: SessionSource,
     session: RemoteSession,
@@ -2463,13 +2462,16 @@ export function startApp(root: HTMLElement): () => void {
     generation: number,
     isCurrent: () => boolean,
     watchReason?: string,
-  ): Promise<boolean | undefined> {
+  ): Promise<string | undefined> {
     if (!isCurrent()) return undefined;
     try {
+      if (source.kind === "hub") pendingHubAttach = generation;
       const attached =
         source.kind === "ssh"
           ? await ipc.attachSession(source.id, session, writable)
-          : await ipc.attachHubSession(source.id, source.boxId, session, writable);
+          : await ipc.attachHubSession(source.id, source.boxId, session, writable).finally(() => {
+              if (pendingHubAttach === generation) pendingHubAttach = undefined;
+            });
       if (!isCurrent()) {
         if (generation === sessionOpenGeneration) {
           await leaveTerminal(attached.terminal.attachment_id);
@@ -2501,25 +2503,28 @@ export function startApp(root: HTMLElement): () => void {
           ...(view === undefined ? {} : { view }),
         },
       });
-      return true;
+      return undefined;
     } catch (error) {
       if (!isCurrent() || (isCommandError(error) && error.code === "terminal_attach_superseded")) {
         return undefined;
       }
-      noteAttachFailure(session.session_id, describeError(error));
-      setState({ screen: returnTo, banner: describeError(error) });
-      return false;
+      const reason = source.kind === "hub" ? hubTerminalFailure(error) : undefined;
+      const detail = reason?.detail ?? describeError(error);
+      noteAttachFailure(session.session_id, reason?.diagnostic ?? detail);
+      const tryWatching = writable && !reason?.sameForObserver;
+      if (!tryWatching || source.kind === "ssh") {
+        if (reason) setState({ banner: undefined, screen: { kind: "terminal-failed", source, session, returnTo, detail } });
+        else setState({ screen: returnTo, banner: detail });
+      }
+      // A conversation may need a fresh listing to find the new session on its next tap.
+      if (!tryWatching && returnTo.kind === "talk") void census();
+      return tryWatching ? detail : undefined;
     }
   }
 
   /**
-   * 세션을 연다: 쓰기로 시도하고, 거부되면 관찰로라도 붙는다.
-   *
-   * 쓰기가 기본이 된 뒤로 이 되돌리기가 필수다. 세션의 쓰기 리스는 하나뿐이고
-   * 노트북이 쥐고 있으면 ControllerConflict가 나는데 — 이 앱에서 가장 흔한
-   * 거부다 — 되돌리지 않으면 폰은 그 세션을 *구경조차* 못 하고 목록으로
-   * 튕긴다. 그리고 `attach_session`은 실패보다 먼저 기존 attach를 끊으므로,
-   * 터미널 화면에서 시도했다면 화면은 죽은 attach 위에 남는다.
+   * Hmux grants one write lease. A controller conflict is the most common
+   * refusal, so try watching next. Each attach ends the previous one first.
    */
   async function openSession(
     source: SessionSource,
@@ -2580,21 +2585,10 @@ export function startApp(root: HTMLElement): () => void {
         }
         session = current;
       }
-      const writable = await attach(source, session, true, returnTo, generation, isCurrent);
-      if (writable !== false) return;
-      const refusal = state.banner && asNotice(state.banner).title;
-      // 이유는 세션 화면의 읽기 전용 줄이 들고 간다. 위쪽 빨간 배너로 남기면
-      // **열린** 세션 위에 실패가 얹히고, 그 화면이 이미 제대로 말하고 있는 것을
-      // 프로토콜 문장으로 한 번 더 말하게 된다.
-      await attach(
-        source,
-        session,
-        false,
-        returnTo,
-        generation,
-        isCurrent,
-        watchingBecause(refusal),
-      );
+      const refusal = await attach(source, session, true, returnTo, generation, isCurrent);
+      if (refusal !== undefined) {
+        await attach(source, session, false, returnTo, generation, isCurrent, watchingBecause(refusal));
+      }
     } catch (error) {
       if (isCurrent()) {
         const banner = isCommandError(error) && error.code === "hmux_protocol_version_unsupported"
@@ -4391,6 +4385,7 @@ export function startApp(root: HTMLElement): () => void {
   })();
   const dispose = () => {
     if (disposed) return;
+    if (pendingHubAttach === sessionOpenGeneration) void leaveTerminal();
     disposed = true;
     nativeBack.dispose();
     alerts.dispose();

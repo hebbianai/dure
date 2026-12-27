@@ -4,9 +4,10 @@
 
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import { SURFACE_ANCHORS, type SurfaceAnchor } from "./anchors.ts";
 import type { CoverageError, SurfaceCandidate } from "./types.ts";
+import { forEachChild, parseSource } from "../../scripts/lib/typescript-source.mjs";
 
 const COMPONENT_ROOT = "src/components";
 
@@ -28,17 +29,11 @@ function walkTsx(dir: string, out: string[]) {
 }
 
 function parse(file: string): ts.SourceFile {
-  return ts.createSourceFile(
-    file,
-    readFileSync(file, "utf8"),
-    ts.ScriptTarget.ES2022,
-    false,
-    ts.ScriptKind.TSX,
-  );
+  return parseSource(file, readFileSync(file, "utf8"), ts.ScriptKind.TSX);
 }
 
-const hasExportModifier = (node: ts.HasModifiers) =>
-  (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+const hasExportModifier = (node: ts.Node) =>
+  (node.getModifiers() ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
 
 /** Exported PascalCase value identifiers in one file (type-only exports skipped). */
 export function exportedComponentNames(source: ts.SourceFile): string[] {
@@ -113,7 +108,7 @@ function registryReferences(source: ts.SourceFile): { names: string[]; modules: 
     ) {
       modules.push(node.arguments[0].text);
     }
-    ts.forEachChild(node, visit);
+    forEachChild(node, visit);
   };
   visit(source);
   return { names, modules };

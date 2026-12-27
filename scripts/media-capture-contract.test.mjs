@@ -2781,9 +2781,9 @@ describe("media capture scenarios", () => {
     expect(capture).toContain("sessionActivity: Object.fromEntries");
     expect(capture).toContain('code: element.getAttribute("title")');
     expect(capture).toContain("dureMediaSessionId");
-    expect(capture).toContain('classList.contains("bg-glass-pane/75")');
+    expect(capture).toContain('hasAttribute("data-space-selected")');
     // A picked Spaces row draws through the shared picked surface, and every
-    // place in a run starts with the face the capture waits for.
+    // place in a run uses the same face.
     expect(spacesRows).toContain("pickedRowSurface(");
     expect(rowPicks).toContain("return `bg-glass-pane/75 ");
     // v4 전환(2026-08-17): ring-inset은 v3 문법이라 inset-ring 계열로 바뀌었다.

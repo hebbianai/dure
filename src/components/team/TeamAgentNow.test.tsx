@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenAgentWorkProvider, TeamAgentNow } from "@/components/team/TeamAgentNow";
@@ -8,7 +8,7 @@ import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type {
 	TeamAgent,
@@ -16,13 +16,17 @@ import type {
 	TeamListedConversation,
 	TeamPrincipal,
 } from "@/lib/team/teamModel";
-import { compactDuration } from "@/lib/ui/moment";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
+import { compactDuration, momentLabel } from "@/lib/ui/moment";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
 const resume = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: resume }));
+const signIn = vi.hoisted(() => ({ needed: { signIn: false, signedOut: false }, open: vi.fn(() => Promise.resolve(true)) }));
+vi.mock("@/components/work/useWorkNeedsSignIn", () => ({ useWorkNeedsSignIn: () => signIn.needed }));
+vi.mock("@/components/work/useWorkAgentSignIn", () => ({ useWorkAgentSignIn: () => ({ label: "", open: signIn.open }) }));
 const needs = vi.hoisted(() => new Map<string, NeedsPerson>());
 vi.mock("@/components/agents/useNeedsPerson", () => ({ useNeedsPerson: () => needs }));
 afterEach(() => needs.clear());
@@ -96,6 +100,19 @@ function runsHere(display: AgentDisplayState, programStatus?: HmuxAgentRuntimeSt
 		sessionAgentRuntimeObservers: programStatus ? { "session-helper": { stream: "terminal-1" } } : {},
 	});
 }
+
+/** The helper's Host reports an error, since when it says. */
+const reportsError = (sinceMs?: number) =>
+	useStore.setState({
+		sessionAgentRuntimeState: {
+			"session-helper": {
+				...runtime(undefined, false),
+				activity: "waiting",
+				attention: "error",
+				...(sinceMs === undefined ? {} : { attentionSinceUnixMs: sinceMs }),
+			},
+		},
+	});
 
 beforeEach(() => {
 	said = [["prn-helper", 600], [viewer, 65]];
@@ -180,24 +197,91 @@ describe("TeamAgentNow", () => {
 		cleanup();
 		runsHere("signedOut");
 		shows(undefined, openWork);
-		expect(line()).toBe(`${t("agents.status.signedOut")}${t("work.conversation.showWork")}`);
-		fireEvent.click(showWork() as HTMLElement);
+		// The sign-in is what the terminal is opened for, so the line names it (#4173).
+		expect(line()).toBe(`${t("agents.status.signedOut")}${t("agents.row.signInExit")}`);
+		fireEvent.click(screen.getByRole("button", { name: t("agents.row.signInExit") }));
 		expect(openWork).toHaveBeenNthCalledWith(3, "signedOut");
 	});
 
-	it("stays a non-clickable bar where there is no work to open, and uses danger tone for errors", () => {
+	it("stays a non-clickable bar where there is no work to open", () => {
 		runsHere("input", { state: "blocked", blocked_kind: "question", message: "Which branch?" });
 		shows();
 		expect(showWork()).toBeNull();
 		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
-		cleanup();
+	});
+
+	it("says that the turn failed and leads to the agent's work, never the bare word Error (#4284)", () => {
+		const openWork = vi.fn();
 		runsHere("error");
-		shows(undefined, vi.fn());
-		expect(line()).toBe(t("agents.status.error"));
-		expect(showWork()).toBeNull();
+		shows(undefined, openWork);
+		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${t("work.conversation.showWork")}`);
+		fireEvent.click(showWork() as HTMLElement);
+		expect(openWork).toHaveBeenCalledWith("error");
 		const errorBar = document.querySelector("[data-slot=team-agent-now] [data-tone=danger]");
 		expect(errorBar).toBeTruthy();
 		expect(errorBar?.className).toContain("border-status-error");
+	});
+
+	it("says when an agent stopped at its limit continues by itself, with nothing to press, and names the limit and the time of a turn nothing continues (#4550)", () => {
+		const now = Date.now();
+		const at = now + 3_600_000;
+		runsHere("waiting");
+		useAgentAttention.setState({ recoveryWaits: { "agent-helper": at } });
+		shows();
+		// A listed wait alone is no stop: it may have finished since.
+		expect(line()).toBeNull();
+		act(() => reportsError());
+		expect(line()).toBe(t("agents.row.continuesAt", { time: clockTimeLabel(at, currentLang(), now) }));
+		expect(document.querySelector("[data-slot=team-agent-now] button")).toBeNull();
+		cleanup();
+		runsHere("error");
+		reportsError(now);
+		useAgentAttention.setState({ recoveryWaits: {}, recoveryLimits: { "agent-helper": at } });
+		shows();
+		expect(line()).toBe(t("agents.row.limitReached", { time: clockTimeLabel(at, currentLang(), now) }));
+		cleanup();
+		useAgentAttention.setState({ recoveryLimits: {} });
+		shows();
+		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${momentLabel(now, now)}`);
+	});
+
+	it("says that a message waits for a Chat only a person can start again, never that a turn failed (#4550)", () => {
+		runsHere("error");
+		const [helperAgent] = useStore.getState().agents;
+		useStore.setState({
+			agents: [
+				{
+					...helperAgent,
+					interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "i-1" },
+				},
+			],
+			structuredAgentRuntimeTiers: {
+				local: {
+					"agent-helper": {
+						agentId: "agent-helper",
+						interactionSessionId: "i-1",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "error",
+						attentionId: "wait-1",
+						timelineEpoch: "e-1",
+						turnCompletedSequence: "0",
+						wait: { kind: "resume" },
+					},
+				},
+			},
+		});
+		shows();
+		expect(line()).toBe(t("work.conversations.notRunningMessageWaits"));
+		useStore.setState({ structuredAgentRuntimeTiers: {} });
+	});
+
+	it("says that it switches account, without the time its message waits (#4550)", () => {
+		said = [["prn-helper", 600], [viewer, 200]];
+		runsHere("connecting");
+		useAgentAttention.setState({ switchingAccount: { "agent-helper": true } });
+		shows();
+		expect(line()).toBe(t("agents.row.switchingAccount"));
 	});
 
 	it("says the session ended, and never calls one it can't reach ended", () => {
@@ -295,5 +379,46 @@ describe("TeamAgentNow", () => {
 		shows(undefined, vi.fn());
 		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
 		expect(line()).toContain(t("agents.status.approvalRequired"));
+	});
+
+	it("offers the sign-in to an agent that ended at it, and Resume once it is signed in (#4173)", () => {
+		runsHere("exited");
+		signIn.needed = { signIn: true, signedOut: true };
+		resume.mockClear();
+		const view = shows();
+		expect(line()).toBe(`${t("agents.status.signedOut")}${t("agents.row.signInExit")}`);
+		fireEvent.click(screen.getByRole("button", { name: t("agents.row.signInExit") }));
+		expect(signIn.open).toHaveBeenCalledOnce();
+		expect(resume).not.toHaveBeenCalled();
+		// Its login may work all the same: both ways on, the sign-in first.
+		signIn.needed = { signIn: true, signedOut: false };
+		view.rerender(<TeamAgentNow listed={listed} />);
+		expect(line()).toBe(`${t("agents.row.stoppedAtSignIn")}${t("agents.row.signInExit")}${t("common.resumeContinue")}`);
+		signIn.needed = { signIn: false, signedOut: false };
+		view.rerender(<TeamAgentNow listed={listed} />);
+		expect(screen.getByRole("button", { name: t("common.resumeContinue") })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("agents.row.signInExit") })).toBeNull();
+	});
+
+	it("opens a signed-out Chat agent's sign-in itself, and a terminal agent's own terminal (#4173)", () => {
+		const openWork = vi.fn();
+		runsHere("signedOut");
+		const act = () => fireEvent.click(screen.getByRole("button", { name: t("agents.row.signInExit") }));
+		signIn.open.mockClear();
+		shows(undefined, openWork);
+		act();
+		expect(openWork).toHaveBeenCalledExactlyOnceWith("signedOut");
+		expect(signIn.open).not.toHaveBeenCalled();
+		cleanup();
+		useStore.setState({
+			agents: [agentFixture({
+				id: "agent-helper", sessionId: "session-helper",
+				interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "i-1" },
+			})],
+		});
+		shows(undefined, openWork);
+		act();
+		expect(signIn.open).toHaveBeenCalledOnce();
+		expect(openWork).toHaveBeenCalledOnce();
 	});
 });

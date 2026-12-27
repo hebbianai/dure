@@ -31,8 +31,8 @@ import { agentSshHostId } from "@/lib/agents/agentHostReferences";
 import {
 	agentCredentialReferenceId,
 	loginPlainName,
-	pendingAccountSwitch,
 } from "@/lib/agents/agentLaunchCredential";
+import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import {
 	supportsAccounts,
 	supportsStructuredChat,
@@ -64,6 +64,7 @@ type AccountAgent = Pick<
 	| "executionProfile"
 	| "credentialId"
 	| "accountId"
+	| "atRest"
 	| "pendingCredentialSwitch"
 >;
 
@@ -91,6 +92,19 @@ export function sessionAccountUsageObservable(
 	return agentSshHostId(agent, projects) === undefined;
 }
 
+/** The account switch the phone shows as pending. The phone has no words
+ * for a change that ended, and one a backend kept never applies once it
+ * ended, so that one is no pending line. This app's own switch stays armed
+ * after a try that failed. */
+function pendingAccountTarget(
+	agent: AccountAgent,
+): { readonly id: string | null } | undefined {
+	const change = agentWaitingChange(agent);
+	return change?.owner === "backend" && change.cause !== undefined
+		? undefined
+		: change?.account;
+}
+
 /** The pool's choice an ID names, as the selector finds it. */
 function choiceIn(pool: AccountChoices, id: string | null | undefined) {
 	return id
@@ -112,12 +126,11 @@ export function sessionAccountSummary(
 	const nameOf = (id: string) =>
 		loginPlainName(agent.provider, id, accounts, serverLogins);
 	const id = agentCredentialReferenceId(agent);
-	const pending = pendingAccountSwitch(agent);
-	const pendingTarget = pending?.targetCredentialId ?? null;
+	const pending = pendingAccountTarget(agent);
 	return {
 		...(id ? { label: nameOf(id) } : {}),
 		...(pending
-			? { pending: pendingTarget === null ? {} : { label: nameOf(pendingTarget) } }
+			? { pending: pending.id === null ? {} : { label: nameOf(pending.id) } }
 			: {}),
 	};
 }
@@ -196,11 +209,11 @@ export function sessionAccountChoices(
 		reference === undefined
 			? null
 			: (choiceIn(pool, reference)?.id ?? reference);
-	const pendingTarget = pendingAccountSwitch(agent)?.targetCredentialId;
+	const pendingTarget = pendingAccountTarget(agent);
 	const pendingId =
 		pendingTarget === undefined
 			? undefined
-			: (choiceIn(pool, pendingTarget)?.id ?? pendingTarget);
+			: (choiceIn(pool, pendingTarget.id)?.id ?? pendingTarget.id);
 	const ran = agentRanAccountIds(readings.agentRan);
 	const choices: (Partial<Omit<AccountChoice, "id">> & {
 		id: string | null;

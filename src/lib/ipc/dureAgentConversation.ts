@@ -79,8 +79,15 @@ function readEnvelope(
 	request: AgentTimelineReadRequestV1,
 ) {
 	const read = parseAgentTimelineReadV1(result.read, request);
-	if (read?.type === "page" && record(result.place)?.kind === "cloud") {
-		read.page.place = { kind: "cloud" };
+	if (read?.type === "page") {
+		if (record(result.place)?.kind === "cloud") read.page.place = { kind: "cloud" };
+		// Backends through 0.3.78 say the place but not `stops`. The Claude
+		// clause goes once none of them is supported.
+		if (
+			result.stops === false ||
+			(read.page.place && read.page.binding.providerId === "claude")
+		)
+			read.page.stops = false;
 	}
 	return read;
 }
@@ -511,16 +518,16 @@ function failedCommandReceipt(receipt: Record<string, unknown>) {
 		typeof diagnostic?.errorDetail === "string" && diagnostic.errorDetail
 			? diagnostic.errorDetail
 			: undefined;
-	const message = detail
-		? providerCode
-			? `${providerCode}: ${detail}`
-			: detail
-		: (providerCode ?? t("agents.chat.error.providerFailed"));
+	const prefix = providerCode?.startsWith("cloud_") ? undefined : providerCode;
+	const message = prefix && detail
+		? `${prefix}: ${detail}`
+		: (detail ?? prefix ?? t("agents.chat.error.providerFailed"));
+	const clientMessageId = record(receipt.intent)?.clientMessageId;
 	return new DureBackendRequestError(
 		"agent_conversation_provider_failed",
 		message,
 		{ kind: "operation", disposition: "terminal" },
-		{ state: "failed", ...(providerCode ? { providerCode } : {}) },
+		{ state: "failed", ...(providerCode ? { providerCode, clientMessageId } : {}) },
 	);
 }
 

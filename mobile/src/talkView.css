@@ -21,6 +21,41 @@
   justify-content: flex-start;
 }
 
+/* Why an agent never got a message, then Send again: beside it where it fits,
+   else under it, and what became of the last press under both. */
+.talk__missed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  padding-bottom: 6px;
+}
+
+/* A chip as low as the other actions under a message. Its target reaches past
+   it to 44px, over the room above and below. */
+.talk__again {
+  position: relative;
+}
+
+.talk__again::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+
+.talk__again:disabled {
+  opacity: 0.5;
+}
+
+.talk__again-note {
+  flex: 1 0 100%;
+}
+
+.talk__again-note:empty {
+  display: none;
+}
+
 /* An agent that was removed takes no message: that, and how old its messages
    are while the computer can't be reached. */
 .talk__closed {
@@ -64,4 +99,43 @@
 /* A question has the approval's frame: one kind of card above the box. */
 .talk__asks > .talk-ask {
   border: 1px solid color-mix(in srgb, var(--status-blocked) 24%, transparent);
+}
+
+/* A failed turn: the reason over the one way on, both the card's full width. */
+.talk__asks > .talk-ask--failed {
+  border-color: color-mix(in srgb, var(--status-error) 24%, transparent);
+  background: color-mix(in srgb, var(--status-error) 8%, transparent);
+  color: var(--foreground);
+}
+
+.talk-ask__why > p {
+  margin: 0;
+}
+
+.talk-ask__why > .needs-you__ask {
+  color: var(--error);
+}
+
+.talk-ask__why > .talk-ask__more {
+  margin-top: 2px;
+}
+
+.talk-ask__way {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.talk .working-turn {
+  flex: none;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.talk__report {
+  /* Its dot sits one space after the words, not at the row's gap. */
+  margin-left: -4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

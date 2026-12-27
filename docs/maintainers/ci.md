@@ -90,6 +90,24 @@ one, with the changes it covered. To run the three jobs without a new commit on
 `main`, dispatch `after-merge.yml`. On any other branch a dispatch of
 `public-repository.yml` runs every check, so a change to these jobs can run them first.
 
+## App core tests
+
+Compiling the control plane takes longer than its tests, so the app core job
+compiles once and runs in parallel (#4359). `App core checks (build …)` builds the
+test programs of one set, runs its doc tests and hands the programs on as an
+artifact; `App core checks (<set> K/N)` runs every Nth test of the set
+([script](../../scripts/app-core-tests.mjs)). A new test is in a slice without any
+list to edit. When a slice gets slow, give its set one more in the job's matrix.
+The checkout's path is compiled into the programs, so these jobs run on hosted
+machines in the merge queue too.
+
+To run one slice yourself:
+
+```sh
+node scripts/app-core-tests.mjs build library
+node scripts/app-core-tests.mjs run library 1/2
+```
+
 ## The required result
 
 The required `Public repository checks` result runs for every pull request, merge
@@ -123,9 +141,9 @@ checks run on Linux, and the shared desktop/mobile protocol and the hub client
 that speaks it are formatted, tested and linted on Linux, Windows and macOS. The
 phone's native crate is formatted, tested and linted on Linux with the commands
 of `pnpm verify:push:mobile-rust`, compiled for Android (`aarch64-linux-android`)
-with `pnpm mobile-rust:android` there, and compiled for iOS (`aarch64-apple-ios`)
+with `pnpm mobile-rust:android` there, and built and linked for iOS (`aarch64-apple-ios`)
 with `pnpm mobile-rust:ios` on macOS, the only host with the iOS SDK its build
-scripts need. Each merge queue
+scripts and the link need. Each merge queue
 entry runs both on the tree it puts on `main`, so two pull requests that pass on
 their own can't combine into a phone that doesn't build. The desktop app's
 Windows program is compiled on a Windows runner with `pnpm app:windows:check`
@@ -133,8 +151,13 @@ Windows program is compiled on a Windows runner with `pnpm app:windows:check`
 checks would test, on the pull request too: the desktop checks build that code
 for macOS only, and its Windows program has its own module tree. Empty files
 stand in for the sidecars, which tauri-build copies and the check never runs.
+Its part `private` runs beside that with `pnpm private:windows`: it tests what
+keeps sign-in files (`dure-private-files`) and the backend's pipe
+(`dure-backend-client`, `hmux-local-platform`) to one account there. These tests
+make local accounts and a small drive, so run them only on a machine that is
+thrown away.
 The process sampler, which Hmux, the app core and the desktop app link without
-its tests, is formatted, tested and linted on Linux with `pnpm sampler:verify`,
+its tests, is formatted, tested and linted on Linux and Windows with `pnpm sampler:verify`,
 the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
 code differs on macOS, so the desktop checks also run `pnpm sampler:test` and
 `pnpm sampler:clippy` there when the plan selects the sampler: a step of a job that takes a hosted Mac
@@ -158,9 +181,9 @@ They build only its unit tests: Cargo compiles the whole app once more for an
 integration test, an example or the program, so a new desktop test belongs in
 `src-tauri/src`. `Rust lints on Linux` compiles and lints everything else, for
 Linux and for macOS, and `pnpm verify:push:desktop`, which the nightly full
-verification runs, builds and links it on a Mac. CI builds the app's tests without debug info, which saves
-about 100 seconds; a failing test still names its file and line. For a backtrace with
-line numbers, run the test on a Mac with full debug info:
+verification runs, builds and links it on a Mac. CI builds the app's tests without debug info;
+a failing test still names its file and line. For a backtrace with
+line numbers in the app's own code, run the test on a Mac:
 `pnpm hmux:runtime:stage:dev`, then
 `RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --package dure <test>`.
 In CI, dispatch the workflow on a branch whose `desktop:verify:ci` drops
@@ -201,9 +224,20 @@ off](ci-switches.md) without a merge.
 ## The Windows installer
 
 The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) builds
-the installer, starts the packaged app, and then runs the Rust tests and lint of
+the installer and runs the Rust tests and lint of
 the desktop app's Windows program, the same two commands as in
-`pnpm app:windows:verify`, which no other check runs. It is not part of
+`pnpm app:windows:verify`, which no other check runs. On another Windows machine
+[a smoke](../../scripts/qa/windows-desktop-smoke.mjs) then goes a person's way:
+it installs the app without choices, opens a terminal, closes the app, installs
+it again, finds that terminal still running, and uninstalls the app with
+terminals open, first cancelling at the warning about them. Nothing is left
+behind but the person's data.
+[The installer's hooks](../../src-tauri/windows/installer-hooks.nsh) make those
+last two work. [Another smoke](../../scripts/qa/windows-update-smoke.mjs)
+installs the last nightly build and updates it to the new one from the app, with
+a terminal open. It answers the update feed's address on its own machine and never
+reads the public feed. The kept build's own updater does the work, so a change
+that breaks the updater shows one night later. The workflow is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a
@@ -214,9 +248,43 @@ otherwise wait for. For a change to Windows code, set the label before the push 
 the branch: `gh workflow run windows-desktop.yml --ref <branch>`. From a fork,
 ask for it in a comment: a maintainer sets the label `ci: macos`, then reruns
 all jobs of the pull request's `Windows desktop installer` run. Without the
-label, a change to the desktop's code still gets the Windows compile check
-([above](#the-required-result)); the installer workflow adds the packaging, a
-launch, and those tests and lint.
+label, a change to the desktop's code still gets the Windows checks
+([above](#the-required-result)); the installer workflow adds the packaging, the
+smoke, and those tests and lint.
+
+[Windows release build](../../.github/workflows/windows-release.yml) runs the same
+build and smokes for every release once its Release run has succeeded, from the
+release's own commit. The release doesn't wait for it, and it takes no Mac: the
+checkout helpers come from the release's Linux supply, and the terminal core
+proof from the newest nightly Windows build with the same recipe. It publishes
+nothing; its installer is unsigned and kept for 3 days. A failure opens an issue.
+A release run that made a draft of a branch, which is never published, gets no
+build.
+If the recipe changed since the last night, the run fails; start it again after
+the next one with `gh workflow run windows-release.yml -f tag=vX.Y.Z`. It also
+fails for a release without Linux packages (`DURE_RELEASE_LINUX` off).
+
+Signing is prepared and off. The job `sign` takes the tested installer, has
+Microsoft's Azure Artifact Signing sign every program in it and the installer
+itself, and checks each signature. It uploads the result for 3 days and publishes
+nothing. Before the repository variable `WINDOWS_SIGNING` is set to `on`, a
+maintainer creates, in this order:
+
+1. in this repository, the environment `windows-release`, as `macos-release` is set
+   up: open to `main` only, with a required reviewer and without administrator
+   bypass. It comes first, and stays as long as the next step's credential exists:
+   GitHub makes a missing environment by itself, without any protection, and then
+   anybody who can push a branch could sign;
+2. in Azure, a signing account with a public trust certificate profile, and an app
+   registration without a password. Its role is `Artifact Signing Certificate
+   Profile Signer` on that profile only. Its federated credential has the subject
+   `repo:hebbianai@212116736/dure@1316923296:environment:windows-release`;
+3. in the environment, the variables `AZURE_SIGNING_ENDPOINT`,
+   `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`, `AZURE_CLIENT_ID` and
+   `AZURE_TENANT_ID`. None of them is a secret.
+
+Approve a signing within 3 days: the installer is gone after that, and the Windows
+builds of later releases wait until then.
 
 ## Dependency advisories
 
@@ -279,26 +347,35 @@ release, `main` or merge queue job waits for such a runner.
 ## Pull requests give way to merges and releases
 
 The account runs only so many hosted jobs at once, and GitHub gives a free
-machine to the job that has waited longest. So when the machines are full, pull
-request jobs that came first stand in front of the merge queue's and the
-release's. A pull request run therefore plans in one of three lanes, by the last
-digit of its number, one at a time in each: the others wait for their turn in
-the plan job's concurrency group, without a machine. The run at the front of a
-lane gives way while a job of `main`, its merge queue or a release has waited a
-minute or more for a hosted Linux or Windows machine; the Macs have [their own
-line](#the-line-for-hosted-macos-runners). It goes on once no such job waits, 15
-minutes after the run started at the latest, or at once when GitHub can't be
+machine to the job that has waited longest. So when the machines are full, jobs
+that came first stand in front of `main`'s, its merge queue's and the release's.
+Pull request runs, and dispatches of the public checks on a branch, therefore
+stand in one line of their own before they start: they plan one at a time, and
+the others wait in the plan job's concurrency group, without a machine. The run
+at the front gives way while any job, whoever's it is, has waited a minute or
+more for a hosted Linux or Windows machine, but not a job stuck for over an hour;
+the Macs have [their own line](#the-line-for-hosted-macos-runners). The line has
+100 places, and GitHub cancels every run beyond them. It goes on once no job waits that long,
+after 15 minutes at the front at the latest, or at once when GitHub can't be
 read, and it never fails the run. Its step summary names what it gave way to
-([script](../../scripts/pull-request-turn.mjs)). A pull request's run of the
-Linux package workflow gives way the same way before it builds, in a job of its
-own and without a lane.
+([script](../../scripts/pull-request-turn.mjs)). `main`, its merge queue, the
+release and a dispatch on `main` or a release tag never stand in this line. So
+only the jobs of the last run or two are in front of them. A pull request's run of
+the Linux package workflow gives way the same way before it builds, in a job of
+its own outside the line.
 
-On a calm day a lane costs a pull request about half a minute. When the machines
-are full, a run also waits behind the others in its lane, each of which still
-waits for a machine to plan. That is the point: pull requests give way. A newer
-push to the pull request cancels the waiting run, and the new one joins at the
-back of the lane. Maintainers can [switch it off](ci-switches.md#pull-requests-giving-way)
-without a merge.
+A branch that replaces a workflow with jobs of its own and dispatches it goes
+around this line. Such a run gives way when its jobs need a first job like
+`give-way` in [linux-desktop.yml](../../.github/workflows/linux-desktop.yml).
+
+On a calm day the line costs a run about half a minute. When the machines are
+full, a run also waits behind the others in the line. That is the point: these
+runs give way. A newer push to the pull request cancels the waiting run, and the
+new one joins at the back. Maintainers can [switch it
+off](ci-switches.md#pull-requests-giving-way) without a merge.
+
+To see how long `main` waits, compare each job's `created_at` and `started_at` in
+`gh api repos/hebbianai/dure/actions/runs/<run>/jobs`.
 
 ## A control-plane build for macOS QA
 

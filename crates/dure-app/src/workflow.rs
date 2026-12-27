@@ -815,6 +815,10 @@ pub struct WorkflowSessionLaunchRequestV1 {
     /// (`AgentProviderSessionLaunchPlanV1::first_run_prompts`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub first_run_prompts: Vec<ProviderLaunchFeatureIdV1>,
+    /// Nobody is at this start to answer them: another agent, a schedule or a
+    /// workflow makes it. Whoever launches says so; a stored launch does not.
+    #[serde(skip)]
+    pub unattended: bool,
 }
 
 impl WorkflowSessionLaunchRequestV1 {
@@ -1038,6 +1042,8 @@ pub enum WorkflowPromptDeliveryIntentV1 {
     /// counts the distinct messages waiting behind the recipient's prompt,
     /// which the Host shows while a person's unsent text holds them.
     AgentMessage {
+        /// A single person's message backed by its durable Work receipt.
+        work_message: bool,
         provider_conversation_id: String,
         limit_resets_at_ms: Option<i64>,
         held_messages: Option<HeldMessagesV1>,
@@ -1651,6 +1657,7 @@ mod tests {
                 WorkflowSessionPrelaunchCommandV1::new("pnpm install").unwrap(),
             ),
             first_run_prompts: Vec::new(),
+            unattended: false,
         };
         assert!(launch.validate().is_ok());
         let code_mode = ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap();
@@ -1705,6 +1712,7 @@ mod tests {
             working_directory: "/tmp/workspace".into(),
             prelaunch_command: None,
             first_run_prompts: Vec::new(),
+            unattended: false,
         };
         let generation = |session_id: &str| WorkflowSessionGenerationV1 {
             session_id: session_id.into(),

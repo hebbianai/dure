@@ -41,8 +41,14 @@ interface StructuredAgentPaneRecoveryV1 {
 	/** The button that signs the Agent's login in again, in words that name it
 	 * and its computer when that is another one; null when the pane can't. */
 	readonly signIn: string | null;
+	/** The login's folder on its remote backend, when it signs in there in the
+	 * dialog of the surface that asks; null when the pane runs the sign-in. */
+	readonly signInDirectory: string | null;
 	/** The failure was already answered by a move to another account. */
 	readonly answered: boolean;
+	/** The one model whose own limit the latest failed turn reached; the
+	 * account has room for others (#4493). */
+	readonly limitedModel?: string;
 	/** The backend continues the failed turn at this Unix millisecond, once
 	 * the provider's limit has reset. */
 	readonly continuesAtMs: number | null;
@@ -171,6 +177,9 @@ export type StructuredAgentPaneCommand =
 	| { readonly kind: "recovery_switch_account" }
 	| { readonly kind: "recovery_move_provider" }
 	| { readonly kind: "sign_in" }
+	/** The Agent's login was signed in again on its backend, in the dialog of
+	 * the surface that says so. */
+	| { readonly kind: "signed_in" }
 	| { readonly kind: "resume_runtime_repair" };
 
 /** What a command reports back instead of throwing: a refused View switch
@@ -237,7 +246,9 @@ function parseRecovery(
 		!hasOnlyKeys(candidate, [
 			"switchAccountTarget",
 			"signIn",
+			"signInDirectory",
 			"answered",
+			"limitedModel",
 			"continuesAtMs",
 			"held",
 			"moves",
@@ -246,7 +257,9 @@ function parseRecovery(
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
 		!nullableText(candidate.signIn) ||
+		!nullableText(candidate.signInDirectory, ID_LIMIT) ||
 		typeof candidate.answered !== "boolean" ||
+		(candidate.limitedModel !== undefined && !identifier(candidate.limitedModel)) ||
 		!(
 			candidate.continuesAtMs === null ||
 			nonNegativeInteger(candidate.continuesAtMs)
@@ -267,7 +280,11 @@ function parseRecovery(
 	return {
 		switchAccountTarget: candidate.switchAccountTarget as string | null,
 		signIn: candidate.signIn as string | null,
+		signInDirectory: candidate.signInDirectory as string | null,
 		answered: candidate.answered,
+		...(candidate.limitedModel !== undefined && {
+			limitedModel: candidate.limitedModel as string,
+		}),
 		continuesAtMs: candidate.continuesAtMs as number | null,
 		held,
 		moves,
@@ -491,6 +508,7 @@ const PLAIN_COMMANDS = new Set([
 	"recovery_switch_account",
 	"recovery_move_provider",
 	"sign_in",
+	"signed_in",
 	"resume_runtime_repair",
 ]);
 

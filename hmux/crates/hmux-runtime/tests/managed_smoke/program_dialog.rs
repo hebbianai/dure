@@ -491,7 +491,7 @@ fn a_settle_that_stops_the_terminal_model_never_wedges_a_fenced_stop() {
     let fixture = UnixAgentPromptFixture::with_runtime(
         "settle-stop",
         "stty -echo; while [ ! -e \"$1.go\" ]; do sleep 0.02; done; \
-         printf 'UNREAD_OUTPUT\\r\\n'; : > \"$1.written\"; exec sleep 30",
+         printf 'UNREAD_OUTPUT\\r\\n'; : > \"$1.written\"; exec sleep 120",
         &runtime,
     );
     let conversation_id = "conversation-settle-stop";
@@ -620,7 +620,7 @@ fn an_idle_stop_is_refused_while_the_output_reader_holds_the_input_frame() {
     let fixture = UnixAgentPromptFixture::with_runtime(
         "held-frame-stop",
         "stty -echo; while [ ! -e \"$1.go\" ]; do sleep 0.02; done; \
-         printf 'LATE_OUTPUT\\r\\n'; exec sleep 30",
+         printf 'LATE_OUTPUT\\r\\n'; exec sleep 120",
         &runtime,
     );
     fixture.report_waiting("conversation-held-frame-stop");

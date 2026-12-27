@@ -39,6 +39,7 @@ import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { createPreviewWait } from "../cli/lib/agent-spawn-preview.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
+import { runReceiptGuidance } from "../cli/lib/run-presentation.mjs";
 import { recordedStartupGate, stoppedAtStartupGate } from "../cli/lib/run-startup-gate.mjs";
 import {
   agentSpawnLaunchProjection,
@@ -275,6 +276,42 @@ describe("agent spawn query contract", () => {
       expect(JSON.stringify(report)).not.toContain("private path");
     });
 
+  it("names the step a cloud start is missing, whose it is and what it means", async () => {
+    const report = (code, over = {}, stage = "structured_prompt_delivery") => {
+      const request = { providerId: "codex", idempotencyKey: "spawn-request-1", worktree: { kind: "cloud" }, ...over };
+      const recovery = { stage, error_code: code };
+      return { receipt: { plan: { request }, recovery }, source: { profileId: "local" } };
+    };
+    const said = runReceiptGuidance(report("cloud_sign_in"));
+    expect(said).toContain("Codex Cloud couldn't start this task: Codex needs a ChatGPT sign-in");
+    expect(said).toContain("sign in on the backend's computer with ");
+    expect(said).toContain("Only a person does this step.");
+    expect(said).toContain("Their code goes to OpenAI, and they use up that account's usage.");
+    expect(said).toContain("run the command again with a new --idempotency-key");
+    const registered = { executionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "g" } };
+    expect(runReceiptGuidance(report("cloud_sign_in", registered))).toContain("sign in to account work again");
+    expect(runReceiptGuidance(report("cloud_environment_unavailable", registered)))
+      .toContain("dure run --cloud --list-environments --account work --backend local and choose one with --env NAME");
+    // An agent that didn't launch goes on with its key: a new one would leave two.
+    const unlaunched = runReceiptGuidance(report("cloud_claude_github", {}, "structured_launch"));
+    expect(unlaunched).toContain("run the same command with --idempotency-key spawn-request-1");
+    expect(unlaunched).not.toContain("a new --idempotency-key");
+    expect(runReceiptGuidance(report("cloud_environment_unavailable"))).toContain("https://chatgpt.com/cloud-environments/new");
+    // Not a step of the person's, and not a cloud start.
+    expect(runReceiptGuidance(report("cloud_turn_failed"))).toBeNull();
+    expect(runReceiptGuidance(report("cloud_sign_in", { worktree: { kind: "none" } }))).toBeNull();
+    // The backend refuses these before it records a Run.
+    const refused = await collectAgentSpawnQuery({
+      action: "status", idempotencyKey: "spawn-request-1", backend: { profile: profile() },
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", { details: { code: "cloud_claude_github", message: "private path" } });
+      },
+    });
+    expect(formatAgentSpawnQuery(refused)).toContain("gh auth login was done with a GitHub account that may read");
+    expect(formatAgentSpawnQuery(refused)).toContain("Their code goes to Anthropic");
+    expect(JSON.stringify(refused)).not.toContain("private path");
+  });
+
   it("says what a refused account login means instead of a bare backend refusal", () => {
     const refused = (remoteCode) => formatAgentSpawnQuery({ kind: "dure.agent_spawn.error",
       error: { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" } });
@@ -394,7 +431,8 @@ describe("agent spawn query contract", () => {
           "and, because this Run made the branch agent/codex-1, another --worktree name " +
           "(or --branch, if you named the branch). " +
           "dure accounts list codex --backend remote-a shows the accounts.\n" +
-          "To keep this Run, sign in on that host with codex login --device-auth, then run the same command with " +
+          "To keep this Run, sign in on that host with dure accounts login codex --device-auth " +
+          "(or codex login --device-auth on an older host without that command), then run the same command with " +
           "--idempotency-key spawn-request-1.",
       );
       expect(runReceiptSummary(report).error).toEqual({
@@ -458,7 +496,8 @@ describe("agent spawn query contract", () => {
     it("says how to show the person the waiting terminal, and that the task goes on by itself", async () => {
       const value = trustGatedNativeReceipt();
       expect(guidance(await stopped(value), headless)).toEqual([
-        "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. Show it to them with " +
+        "The agent was started, but was not working yet. Dure didn't ask the person about this folder, so the agent asks in its own terminal, " +
+          "and only they decide that. Show it to them with " +
           `dure runs open ${value.plan.agentId} --space SPACE --backend remote-a in the app.`,
         "Once they're past it, the agent starts on the task by itself: do not send the task again.",
       ]);
@@ -471,7 +510,7 @@ describe("agent spawn query contract", () => {
     it("needs no command when the agent's pane is open in the app", async () => {
       const opened = { state: "opened", pane: { spaceId: "space-1", panelId: "panel-1" } };
       const [where] = guidance(await stopped(loginGatedNativeReceipt()), opened);
-      expect(where).toBe("The agent's account is not signed in, and only a person signs it in. " +
+      expect(where).toBe("The agent was started, but was not working yet. The agent's account is not signed in, and only a person signs it in. " +
         "Its pane is open in the app.");
     });
 
@@ -485,7 +524,7 @@ describe("agent spawn query contract", () => {
         "is missing or expired; nothing ran and Claude does not retry that turn, so sign in again with /login in the " +
         "session, then send the prompt again";
       expect(guidance(await stopped(value), headless).map((line) => line.split(". Show")[0])).toEqual([
-        "The agent's account is not signed in, and only a person signs it in",
+        "The agent was started, but was not working yet. The agent's account is not signed in, and only a person signs it in",
         "The detail says what becomes of the task once they're past it.",
       ]);
       // A prompt that went in after the question and was not taken up, and a
@@ -522,7 +561,7 @@ describe("agent spawn query contract", () => {
         error_detail: "waiting for the person to answer in Dure whether to trust /work/cedar" };
       const { message, detail } = runReceiptSummary(applied(value), headless).error;
       expect(detail).toContain("/work/cedar");
-      expect(message).toMatch(/only they can answer\. Once they trust it, the agent starts by itself\. .*Do not run the command again\./u);
+      expect(message).toMatch(/only they can answer\. They answer in .* or on the phone paired with that computer\. Once they trust it, the agent starts by itself\. .*Do not run the command again\./u);
       expect(message).toContain(`runs show ${value.plan.agentId}`);
       expect(formatAgentRun(applied(value), { presentation: headless })).toContain(message);
     });
@@ -545,7 +584,7 @@ describe("agent spawn query contract", () => {
       delete value.completed[1].evidence.startup_gate;
       value.recovery.error_code = "agent_spawn_prompt_behind_hook_review";
       const [where, task] = guidance(await stopped(value), headless);
-      expect(where).toMatch(/^The agent is asking about hooks that are new or changed, and only a person decides that\. /u);
+      expect(where).toMatch(/^The agent was started, but was not working yet\. The agent is asking about hooks that are new or changed, and only a person decides that\. /u);
       expect(task).toBe("The detail says what becomes of the task once they're past it.");
     });
 
@@ -2232,6 +2271,8 @@ describe("dure run and spawn CLI", () => {
       expect(starts.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
       for (const { expected, body } of starts) {
         expect(expected.requiredCapabilities).toEqual(expect.arrayContaining(capabilities));
+        // This backend can't read conversations: the Run started all the same.
+        if (providerId === "codex") expect(JSON.parse(result.stdout).summary.cloud).toEqual({ provider: "codex", pushRequest: null });
         if (providerId === "antigravity") expect(JSON.parse(result.stdout).summary.cloud).toMatchObject({
           delivery: "sent", provider: "antigravity", read: expect.stringContaining("dure read"),
         });
@@ -2247,12 +2288,62 @@ describe("dure run and spawn CLI", () => {
     } finally { await new Promise((resolve) => backend.server.close(resolve)); }
   });
 
+  it.each([
+    [[], "private", prompt],
+    [["--provider", "claude"], "private", prompt],
+    [["--push"], "public", `${prompt}\n\nPush your changes when you are done.`],
+    [["--no-push"], "unknown", `${prompt}\n\nDon't publish your changes: don't push them.`],
+  ])("sends the push choice %j as words of the task and says what Dure added", async (flags, repository, note) => {
+    const root = temporaryRoot();
+    const { profile, socketPath } = managedLocalCatalog(root, ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1",
+      "agent_spawn.cloud.v1", "agent_spawn.cloud_claude.v1", "agent_conversation.inspect", "agent_conversation.read.v7"], { backendId: "fixture" });
+    const provider = flags[1] ?? "codex";
+    const branch = `${provider}/dure-0123456789abcdef0123`;
+    let binding;
+    const backend = localBackendServer(profile, ({ operation, body }) => {
+      if (operation === "agent_conversation.inspect") return { schemaVersion: 1, binding };
+      if (operation === "agent_conversation.read") return { schemaVersion: 1, place: { kind: "cloud" }, read: { type: "page", page: {
+        binding, liveText: [], pendingRequests: [], activeTurn: null, latestFailure: null, hasMore: false,
+        finalCursor: { epoch: binding.timelineEpoch, sequence: 1 },
+        rows: [{ cursor: { epoch: binding.timelineEpoch, sequence: 1 }, item: { itemId: "item-1", turnId: null,
+          clientMessageId: null, providerMessageId: null, createdAtMs: 1, body: { type: "provider_evidence",
+            namespace: "dure", kind: "cloud_push_request", value: { branch, repository } } } }],
+      } } };
+      const { note: sent, place, name, prepareOnly, ...settings } = body;
+      const applied = succeededStructuredReceipt({ ...settings, agentName: name, agentNameSupplied: true,
+        projectId: place.projectId, promptDigest: `sha256:${createHash("sha256").update(sent).digest("hex")}` });
+      binding = applied.completed.map(({ evidence }) => evidence?.binding).find(Boolean);
+      const preview = receipt(applied.plan.request);
+      preview.plan = applied.plan;
+      return { schemaVersion: 1, receipt: prepareOnly ? preview : applied,
+        place: { kind: "project", projectId: place.projectId, path: root },
+        conversation: prepareOnly ? null : { conversation: "personal-start", seq: 1 } };
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const run = (...more) => runCliAsync(root, ["run", "--cloud", ...flags, "--project", "dure", "--name", "worker",
+        "--no-parent", ...more, prompt], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
+      const result = await run("--json");
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(backend.requests.filter(({ operation }) => operation === "agent_spawn.start").map(({ body }) => body.note))
+        .toEqual([note, note]);
+      const { cloud } = JSON.parse(result.stdout).summary;
+      expect(cloud).toMatchObject({ provider, pushRequest: { branch, repository, message: expect.stringContaining(branch) } });
+      const text = await run();
+      expect(text.status, text.stdout + text.stderr).toBe(0);
+      expect(text.stdout).toContain(cloud.pushRequest.message);
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  });
+
   it("never falls back to local when Cloud is unavailable or options conflict", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     for (const [args, message] of [
       [["--cloud"], "Update the backend"],
       [["--env", "scope~asenvcfg_example"], "--env requires --cloud"],
+      [["--push"], "--push and --no-push require --cloud"],
+      [["--cloud", "--push", "--no-push"], "not both"],
+      [["--cloud", "--provider", "antigravity", "--env", "project_a", "--account", "work", "--push"], "for Codex and Claude"],
       [["--cloud", "--env", "https://example.com"], "published environment ID"],
       [["--cloud", "--provider", "claude"], "Update the backend"],
       [["--cloud", "--provider", "claude", "--env", "asenvcfg_demo"], "Omit it for Claude"],
@@ -3774,7 +3865,7 @@ describe("dure run and spawn CLI", () => {
     };
 
     const json = await run(true);
-    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(1);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(4);
     const report = JSON.parse(json.stdout);
     expect(Object.keys(report)[0]).toBe("summary");
     expect(report.summary).toMatchObject({
@@ -3788,12 +3879,12 @@ describe("dure run and spawn CLI", () => {
     });
 
     // Its pane is open, and the brief rode the launch command (#3181).
-    const advice = "The agent's account is not signed in, and only a person signs it in. Its pane is open in " +
+    const advice = "The agent was started, but was not working yet. The agent's account is not signed in, and only a person signs it in. Its pane is open in " +
       "the app.\nOnce they're past it, the agent starts on the task by itself: do not send the task again.";
     expect(report.summary.error.message).toBe(advice);
 
     const text = await run(false);
-    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(1);
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(4);
     expect(text.stdout).toContain("state\tprompt_delivery_uncertain");
     expect(text.stdout).toContain("startup_gate\tlogin");
     expect(text.stdout).toContain("detail\tCodex is showing its sign-in screen");
@@ -3820,17 +3911,17 @@ describe("dure run and spawn CLI", () => {
     };
 
     const json = await run(true);
-    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(1);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(4);
     const { summary } = JSON.parse(json.stdout);
     expect(summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "workspace_trust",
       presentation: "headless" });
-    const advice = "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. " +
+    const advice = "The agent was started, but was not working yet. Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. " +
       `Show it to them with dure runs open ${summary.agentId} --space SPACE --backend remote-a in the app.\n` +
       "Once they're past it, the agent starts on the task by itself: do not send the task again.";
     expect(summary.error.message).toBe(advice);
 
     const text = await run(false);
-    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(1);
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(4);
     expect(text.stdout).toContain(`\n${advice}\npane\theadless`);
   });
 
@@ -3855,7 +3946,7 @@ describe("dure run and spawn CLI", () => {
           PATH: `${remote.bin}:${process.env.PATH}`,
         },
       );
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(4);
       const report = JSON.parse(result.stdout);
       expect(report.receipt.completed[1].evidence.startup_gate).toBeUndefined();
       expect(report.summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "login" });

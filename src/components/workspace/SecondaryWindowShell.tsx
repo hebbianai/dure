@@ -47,6 +47,9 @@ export function useSecondaryWindowBoot(title: string): string {
  */
 export function windowChromeDragHandler(onToggleMaximize?: () => void) {
 	return (event: React.MouseEvent) => {
+		// React also brings presses here from a menu or dialog the strip opened,
+		// which is drawn elsewhere.
+		if (!event.currentTarget.contains(event.target as Node)) return;
 		const intent = chromeDragIntent(event);
 		if (intent === undefined) return;
 		if (intent === "toggle-maximize") {

@@ -30,12 +30,12 @@ import {
 } from "@/lib/agents/chat/conversationPresentationState";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { programStatusNotice } from "@/lib/agents/programStatus";
-import { programStatusAppLabel } from "@/lib/agents/providerCatalog";
+import { PROVIDERS, programStatusAppLabel } from "@/lib/agents/providerCatalog";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { shellRelationNodeIndexOf } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { saidUnreachable } from "@/lib/platform/backendStatus";
+import { type BackendStatus, saidGone, saidUnreachable } from "@/lib/platform/backendStatus";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
@@ -127,7 +127,7 @@ export function useAgentAccountName(
 
 /** The server `agent` runs on, by its SSH Host's name, as in Spaces, or by its
  * backend profile's. */
-function serverName(
+export function agentServerName(
 	state: ReturnType<typeof useStore.getState>,
 	agent: Agent,
 ): string {
@@ -145,7 +145,7 @@ function serverName(
 export function useAgentServerName(agentId: string): string | undefined {
 	return useStore((state) => {
 		const agent = agentIndexOf(state.agents).get(agentId);
-		return agent && serverName(state, agent);
+		return agent && agentServerName(state, agent);
 	});
 }
 
@@ -158,7 +158,7 @@ export function useAgentServerNames(
 			const index = agentIndexOf(state.agents);
 			return agentIds.map((id) => {
 				const agent = index.get(id);
-				return agent && serverName(state, agent);
+				return agent && agentServerName(state, agent);
 			});
 		}),
 	);
@@ -178,16 +178,36 @@ function serverOf(
 	const backend = agentManagerBackendProfileId(agent);
 	const profileId = backend === "local" ? undefined : backend;
 	return hostId || profileId
-		? { profileId, location: serverName(state, agent) }
+		? { profileId, location: agentServerName(state, agent) }
 		: undefined;
 }
 
-/** "on build-box", and that its backend can't be reached while its status
- * says so. */
-function runsOnWords(location: string, unreachable: boolean): string {
-	return unreachable
-		? t("agents.row.runsOnUnreachable", { location })
-		: t("agents.row.runsOn", { location });
+/** What stops the way to the backend of profile `profileId`, as its status says. */
+const outOfReach =
+	(profileId: string | undefined) =>
+	(state: {
+		readonly backends: readonly BackendStatus[];
+	}): "gone" | "unreachable" | undefined =>
+		saidGone(profileId)(state)
+			? "gone"
+			: saidUnreachable(profileId)(state)
+				? "unreachable"
+				: undefined;
+
+/** "on build-box", and that its backend can't be reached or is gone from its
+ * server (#2245) while its status says so. */
+function runsOnWords(
+	location: string,
+	stopped: ReturnType<ReturnType<typeof outOfReach>>,
+): string {
+	switch (stopped) {
+		case "gone":
+			return t("agents.row.runsOnGone", { location });
+		case "unreachable":
+			return t("agents.row.runsOnUnreachable", { location });
+		default:
+			return t("agents.row.runsOn", { location });
+	}
 }
 
 /** Where `agentId` runs, in words, for its row. An agent listed under another
@@ -221,10 +241,8 @@ function useRunsElsewhere(
 				: undefined;
 		}),
 	);
-	const unreachable = useBackendCompatibilityStore(
-		saidUnreachable(elsewhere?.profileId),
-	);
-	return elsewhere && runsOnWords(elsewhere.location, unreachable);
+	const stopped = useBackendCompatibilityStore(outOfReach(elsewhere?.profileId));
+	return elsewhere && runsOnWords(elsewhere.location, stopped);
 }
 
 /** The same words for each of `agentIds` that a server runs, in their order,
@@ -248,17 +266,17 @@ export function useAgentsOnServers(
 	const profileIds = useStore(
 		useShallow((state) => serversOf(state).map((server) => server?.profileId)),
 	);
-	const unreachable = useBackendCompatibilityStore(
-		useShallow((state) => profileIds.map((id) => saidUnreachable(id)(state))),
+	const stopped = useBackendCompatibilityStore(
+		useShallow((state) => profileIds.map((id) => outOfReach(id)(state))),
 	);
 	return useMemo(
 		() =>
 			locations.map((location, index) =>
 				location === undefined
 					? undefined
-					: runsOnWords(location, unreachable[index]),
+					: runsOnWords(location, stopped[index]),
 			),
-		[locations, unreachable],
+		[locations, stopped],
 	);
 }
 
@@ -296,6 +314,7 @@ export function useAgentRowFacts(
 	const promptActivity = useStore((state) => state.sessionActivity[sessionId]);
 	const { continuesAtMs, heldReason, limitResetsAtMs, switchingAccount, restingSinceMs } =
 		useAgentRecovery(agentId);
+	const restsAfterFailure = useAgentAttention((state) => state.restingAfterFailure[agentId]);
 	const heldAccount = useAgentAccountName(agent);
 	const projectName = useAgentProjectName(agentId);
 	const title = useStore((state) =>
@@ -356,6 +375,7 @@ export function useAgentRowFacts(
 		...(path.length > 0 ? { path } : {}),
 		...(managed ? { managed } : {}),
 		...(programNotice ? { programNotice } : {}),
+		providerName: PROVIDERS[agent.provider].label,
 		...(hostWait ? { hostWait } : {}),
 		...(approval
 			? {
@@ -373,5 +393,6 @@ export function useAgentRowFacts(
 		...(switchingAccount ? { switchingAccount } : {}),
 		...(limitResetsAtMs === undefined ? {} : { limitResetsAtMs }),
 		...(restingSinceMs === undefined ? {} : { restingSinceMs }),
+		...(restsAfterFailure ? { restsAfterFailure } : {}),
 	};
 }

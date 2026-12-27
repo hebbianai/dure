@@ -8,7 +8,9 @@ use dure_app::{
     RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1,
     WorkflowSessionGenerationV1,
 };
-use dure_app_sqlite::{QueuedOrchestrationWakeV1, SESSION_REBOUND_WAKE_REASON};
+use dure_app_sqlite::{
+    QueuedOrchestrationWakeV1, SESSION_REBOUND_WAKE_REASON, WORK_REBOUND_WAKE_REASON,
+};
 use dure_provider_profile::transcript::inbox_wake::InboxWake;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
@@ -22,6 +24,7 @@ mod digest;
 mod host_watch;
 mod person;
 mod unread;
+pub(crate) mod work;
 
 pub(crate) use host_watch::{QueuedWakeWatch, SessionWatchKey};
 
@@ -63,8 +66,15 @@ pub(super) async fn wake_exact_session_delivery(
         .wake_capability
         .clone()
         .ok_or_else(|| BackendDispatchError::from("orchestration_wake_capability_missing"))?;
-    deliveries[delivery_index] =
-        claim_and_deliver(state, session, context, delivery, wake_capability).await?;
+    deliveries[delivery_index] = claim_and_deliver(
+        state,
+        session,
+        context,
+        delivery,
+        wake_capability,
+        work::Order::Normal,
+    )
+    .await?;
     Ok(())
 }
 
@@ -89,7 +99,9 @@ async fn claim_and_deliver(
     context: &DispatchContextReceipt,
     delivery: &DeliveryReceipt,
     wake_capability: CapabilityRef,
+    order: work::Order,
 ) -> Result<DeliveryReceipt, BackendDispatchError> {
+    let mut pace = state.wake_watch.inputs.acquire(session).await;
     let wake = delivery
         .wake
         .as_ref()
@@ -109,115 +121,199 @@ async fn claim_and_deliver(
     if !claim.applied {
         return Ok(claim.delivery);
     }
-    if let Some(backlog) = &claim.backlog
-        && (unread::waits_for_earlier_read(backlog, claimed_at_ms)
-            || (backlog.unread_wake_at_ms.is_some()
-                && unread::replaces_unread_request(state, &context.target, &claim.delivery).await))
-    {
-        return record_queued_wake(
-            state,
-            session,
-            context,
-            &claim.delivery,
-            wake_capability,
-            UNREAD_WAKE_REASON,
-            claimed_at_ms,
-        )
-        .await;
-    }
-
-    let backlog = claim
-        .backlog
-        .as_ref()
-        .filter(|backlog| backlog.messages >= digest::DIGEST_WAKE_MIN_MESSAGES);
-    let handoff = match backlog {
-        Some(backlog) => digest::handoff(backlog, digest::reads_by_selection(context)),
-        None => InboxWake::for_message(wake_reference(claim.delivery.receipt_id.as_str())),
-    };
-    let handoff = match person::include(
-        state,
-        handoff,
-        claim.delivery.receipt_id.as_str(),
-        backlog.map(|backlog| backlog.through.get()),
-    )
-    .await
-    {
-        Ok(handoff) => handoff,
-        Err(_) => {
+    let check_record = matches!(order, work::Order::Resumed { .. });
+    let reference = claim.delivery.receipt_id.as_str();
+    let prepared = prepare_claim(state, session, context, &claim, claimed_at_ms, order).await;
+    let PreparedClaim {
+        request,
+        digest,
+        message,
+    } = match prepared {
+        Ok(prepared) => prepared,
+        Err(reason) => {
+            // A refusal before the conversation could be checked must
+            // retain that obligation for every later attempt.
             return record_queued_wake(
                 state,
                 session,
                 context,
                 &claim.delivery,
                 wake_capability,
-                person::UNAVAILABLE,
+                if check_record {
+                    WORK_REBOUND_WAKE_REASON
+                } else {
+                    reason
+                },
                 claimed_at_ms,
             )
             .await;
         }
     };
-    let held_messages = claim.backlog.as_ref().and_then(held_messages);
-    let request = match prepare_wake_request(
+    let recorded = if let (Some(message), Some(pace)) = (message, pace.as_deref_mut()) {
+        match work::recorded_on_resume(state, &request, &message, reference, order, pace).await {
+            Ok(taken) => taken,
+            Err(reason) => {
+                return record_queued_wake(
+                    state,
+                    session,
+                    context,
+                    &claim.delivery,
+                    wake_capability,
+                    reason,
+                    claimed_at_ms,
+                )
+                .await;
+            }
+        }
+    } else {
+        false
+    };
+    // A recorded prompt needs no second write. Leave the inbox event
+    // unread until a real read even when the provider already took it.
+    let effect_ref = if recorded {
+        wake_effect_ref(["work-input", reference, request.handoff.as_str()])?
+    } else {
+        let result = state.workflow_prompt_deliverer.deliver(request).await;
+        if let Some(pace) = pace.as_mut()
+            && result
+                .as_ref()
+                .err()
+                .is_none_or(|failure| failure.may_have_written)
+        {
+            pace.wrote();
+        }
+        match result {
+            Ok(evidence) => wake_effect_ref(evidence.delivery_identity_parts())?,
+            Err(failure) if !failure.may_have_written => {
+                return record_queued_wake(
+                    state,
+                    session,
+                    context,
+                    &claim.delivery,
+                    wake_capability,
+                    &failure.code,
+                    claimed_at_ms,
+                )
+                .await;
+            }
+            Err(_) => return Ok(claim.delivery),
+        }
+    };
+    let recorded_at_ms = now_ms()
+        .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?
+        .max(claimed_at_ms);
+    let transition = match digest {
+        Some(through) => DeliveryWakeTransition::TriggeredDigest {
+            effect_ref,
+            through,
+        },
+        None => DeliveryWakeTransition::Triggered { effect_ref },
+    };
+    transition_wake(
+        state,
+        context,
+        &claim.delivery,
+        Some(wake_capability),
+        transition,
+        recorded_at_ms,
+    )
+    .await
+    .map(|outcome| outcome.delivery)
+}
+
+struct PreparedClaim {
+    request: WorkflowPromptDeliveryRequestV1,
+    digest: Option<agent_orchestration::domain::EventCursor>,
+    message: Option<person::WorkMessage>,
+}
+
+/// A queued Work message needs a distinct provider input. Verify the
+/// person's words before bypassing coalescing, and never jump past an
+/// earlier message the terminal has not admitted.
+async fn prepare_claim(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+    context: &DispatchContextReceipt,
+    claim: &TransitionDeliveryWakeReceipt,
+    claimed_at_ms: i64,
+    order: work::Order,
+) -> Result<PreparedClaim, &'static str> {
+    let reference = claim.delivery.receipt_id.as_str();
+    let queued_input = work::queues(&session.provider_id);
+    let single = if queued_input {
+        Some(
+            work::handoff(state, reference, queued_input)
+                .await
+                .map_err(|_| person::UNAVAILABLE)?,
+        )
+    } else {
+        None
+    };
+    let (single, message) = single.map_or((None, None), |(text, message)| (Some(text), message));
+    let separate = message.is_some();
+    if !matches!(order, work::Order::Normal) && !separate {
+        return Err(person::UNAVAILABLE);
+    }
+    if let Some(backlog) = &claim.backlog {
+        if separate
+            && backlog.named != claim.delivery.receipt_id
+            && !matches!(order, work::Order::BeforeReplay)
+        {
+            return Err("workflow_prompt_provider_busy");
+        }
+        if !separate
+            && (unread::waits_for_earlier_read(backlog, claimed_at_ms)
+                || (backlog.unread_wake_at_ms.is_some()
+                    && unread::replaces_unread_request(state, &context.target, &claim.delivery).await))
+        {
+            return Err(UNREAD_WAKE_REASON);
+        }
+    }
+    let mut digest = None;
+    if !separate
+        && let Some(backlog) = claim
+            .backlog
+            .as_ref()
+            .filter(|backlog| backlog.messages >= digest::DIGEST_WAKE_MIN_MESSAGES)
+    {
+        let (text, includes_work) = person::include(
+            state,
+            digest::handoff(backlog, digest::reads_by_selection(context)),
+            reference,
+            Some(backlog.through.get()),
+            queued_input,
+        )
+        .await
+        .map_err(|_| person::UNAVAILABLE)?;
+        if !queued_input || includes_work.is_none() {
+            digest = Some((text, backlog.through));
+        }
+    }
+    let (handoff, through) = match (digest, single) {
+        (Some((text, through)), _) => (text, Some(through)),
+        (None, Some(text)) => (text, None),
+        (None, None) => (
+            work::handoff(state, reference, queued_input)
+                .await
+                .map_err(|_| person::UNAVAILABLE)?
+                .0,
+            None,
+        ),
+    };
+    let request = prepare_wake_request(
         state,
         session,
-        format!("wake:{}", claim.delivery.receipt_id),
+        format!("wake:{reference}"),
         handoff,
-        held_messages,
+        claim.backlog.as_ref().and_then(held_messages),
+        separate,
     )
-    .await
-    {
-        Ok(request) => request,
-        Err(reason_code) => {
-            return record_queued_wake(
-                state,
-                session,
-                context,
-                &claim.delivery,
-                wake_capability,
-                reason_code,
-                claimed_at_ms,
-            )
-            .await;
-        }
-    };
-    match state.workflow_prompt_deliverer.deliver(request).await {
-        Ok(evidence) => {
-            let effect_ref = wake_effect_ref(evidence.delivery_identity_parts())?;
-            let recorded_at_ms = now_ms()
-                .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?
-                .max(claimed_at_ms);
-            let transition = match backlog {
-                Some(backlog) => DeliveryWakeTransition::TriggeredDigest {
-                    effect_ref,
-                    through: backlog.through,
-                },
-                None => DeliveryWakeTransition::Triggered { effect_ref },
-            };
-            transition_wake(
-                state,
-                context,
-                &claim.delivery,
-                Some(wake_capability),
-                transition,
-                recorded_at_ms,
-            )
-            .await
-            .map(|outcome| outcome.delivery)
-        }
-        Err(failure) if !failure.may_have_written => {
-            record_queued_wake(
-                state,
-                session,
-                context,
-                &claim.delivery,
-                wake_capability,
-                &failure.code,
-                claimed_at_ms,
-            )
-            .await
-        }
-        Err(_) => Ok(claim.delivery),
-    }
+    .await?;
+    Ok(PreparedClaim {
+        request,
+        digest: through,
+        message,
+    })
 }
 
 async fn transition_wake(
@@ -252,6 +348,7 @@ pub(crate) async fn prepare_wake_request(
     delivery_idempotency_key: String,
     handoff: String,
     held_messages: Option<HeldMessagesV1>,
+    work_message: bool,
 ) -> Result<WorkflowPromptDeliveryRequestV1, &'static str> {
     let run_authority = state
         .store
@@ -277,6 +374,16 @@ pub(crate) async fn prepare_wake_request(
         .and_then(|observed| observed.provider_conversation_identity)
         .map(|identity| identity.conversation_id)
     {
+        Some(current)
+            if work_message
+                && run_authority
+                    .provider_conversation_id
+                    .as_ref()
+                    .is_some_and(|bound| bound != &current) =>
+        {
+            // Refusal harm (access): the Host names a different conversation that would receive the person's private message.
+            return Err(RUNTIME_CHANGED_WAKE_REASON);
+        }
         Some(current) => current,
         None => run_authority
             .provider_conversation_id
@@ -287,6 +394,7 @@ pub(crate) async fn prepare_wake_request(
         delivery_idempotency_key,
         session: session.clone(),
         intent: WorkflowPromptDeliveryIntentV1::AgentMessage {
+            work_message,
             provider_conversation_id,
             limit_resets_at_ms,
             held_messages,
@@ -449,7 +557,7 @@ const WAKE_REFERENCE_LEN: usize = 12;
 /// The short delivery reference a wake prompt names. Agents read the inbox
 /// itself; Codex progress echoes this back, `dure wait --message` matches it
 /// to the delivery's receipt, and a view reads the wake's messages by it.
-fn wake_reference(receipt_id: &str) -> &str {
+pub(crate) fn wake_reference(receipt_id: &str) -> &str {
     let digest = receipt_id
         .strip_prefix(RECEIPT_PREFIX)
         .unwrap_or(receipt_id);
@@ -540,12 +648,17 @@ const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 /// after the next.
 const OLD_FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 
-/// Whether a message may start a `provider_id` agent that sleeps. Whether agy
-/// or Cursor is past its startup questions shows only once it runs, so one
-/// could be started for nothing: its message waits for the person.
+/// Whether a message may start a `provider_id` agent that sleeps. The Host has
+/// to see that the new process rests at its prompt before it types there, and
+/// Cursor reports only which conversation it is on until its first turn: one
+/// would be started for nothing, so its message waits for the person.
 pub(crate) fn reaches_a_fresh_process(provider_id: &str) -> bool {
-    !matches!(provider_id, "antigravity" | "cursor")
+    provider_id != "cursor"
 }
+
+/// The same refusal whether we observe the changed conversation before
+/// sending the prompt or the Host catches the change during admission.
+const RUNTIME_CHANGED_WAKE_REASON: &str = "hmux_agent_prompt_runtime_changed";
 
 /// The Host held the wake: the provider is stopped at a usage or rate limit
 /// that has not reset (`recorded_limit_reset`), and nobody has typed into
@@ -558,10 +671,12 @@ const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
 /// cannot change by waiting.
 const RETRYABLE_WAKE_REASONS: &[&str] = &[
     UNREAD_WAKE_REASON,
+    WORK_REBOUND_WAKE_REASON,
+    work::CHECK_AT_REST,
     SESSION_REBOUND_WAKE_REASON,
     person::UNAVAILABLE,
     OLD_FIRST_TURN_WAKE_REASON,
-    "hmux_agent_prompt_runtime_changed",
+    RUNTIME_CHANGED_WAKE_REASON,
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
     "workflow_prompt_provider_busy",
@@ -573,10 +688,12 @@ const RETRYABLE_WAKE_REASONS: &[&str] = &[
 /// 30 s–5 min retry interval. `UNREAD_WAKE_REASON` stays on its own two-minute
 /// earlier-wake window (`unread::UNREAD_WAKE_WINDOW_MS`).
 const IMMEDIATE_FLUSH_WAKE_REASONS: &[&str] = &[
+    WORK_REBOUND_WAKE_REASON,
+    work::CHECK_AT_REST,
     SESSION_REBOUND_WAKE_REASON,
     person::UNAVAILABLE,
     OLD_FIRST_TURN_WAKE_REASON,
-    "hmux_agent_prompt_runtime_changed",
+    RUNTIME_CHANGED_WAKE_REASON,
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
     "workflow_prompt_provider_busy",
@@ -674,7 +791,12 @@ async fn sync_watched_sessions(state: &ServiceState, now: i64, flush_rebound: bo
                 .wake
                 .as_ref()
                 .and_then(|wake| wake.reason_code.as_ref())
-                .is_some_and(|reason| reason.as_str() == SESSION_REBOUND_WAKE_REASON)
+                .is_some_and(|reason| {
+                    matches!(
+                        reason.as_str(),
+                        SESSION_REBOUND_WAKE_REASON | WORK_REBOUND_WAKE_REASON
+                    )
+                })
             {
                 state.wake_watch.request_flush_session(&entry.session);
             }
@@ -706,14 +828,12 @@ pub(crate) async fn flush_session_wakes(
         return;
     };
     let queued = eligible_wakes(state, queued).await;
-    let due = queued
+    let due: Vec<_> = queued
         .iter()
         .filter(|entry| sessions.contains(&SessionWatchKey::of_session(&entry.session)))
-        .take(WAKE_RETRY_ATTEMPTS_PER_TICK);
-    for entry in due {
-        attempted.insert(entry.delivery.receipt_id.to_string(), now);
-        let _ = retry_queued_wake(state, entry).await;
-    }
+        .filter(|entry| !checking_at_rest(entry, now))
+        .collect();
+    retry_round(state, now, attempted, due).await;
 }
 
 /// `attempted` remembers attempts that left no wake transition, such as a
@@ -756,10 +876,40 @@ pub(crate) async fn retry_queued_wakes(
             );
         now - last_attempt >= retry_interval_ms(now - queued.opened_at_ms)
     });
-    let due: Vec<_> = due.take(WAKE_RETRY_ATTEMPTS_PER_TICK).collect();
+    let due: Vec<_> = due.filter(|entry| !checking_at_rest(entry, now)).collect();
+    retry_round(state, now, attempted, due).await;
+}
+
+/// An exact exit leaves every receipt on that generation waiting for the
+/// next session move. Remember the interval, but reserve the eight attempts
+/// for other sessions. An unreachable Host alone never proves exit.
+async fn retry_round(
+    state: &ServiceState,
+    now: i64,
+    attempted: &mut HashMap<String, i64>,
+    due: Vec<&QueuedOrchestrationWakeV1>,
+) {
+    let mut exited = BTreeSet::new();
+    let mut remaining = WAKE_RETRY_ATTEMPTS_PER_TICK;
     for queued in due {
         attempted.insert(queued.delivery.receipt_id.to_string(), now);
-        let _ = retry_queued_wake(state, queued).await;
+        let session = SessionWatchKey::of_session(&queued.session);
+        if exited.contains(&session) {
+            continue;
+        }
+        if let Err(error) = retry_queued_wake(state, queued).await
+            && error.code == "orchestration_generation_conflict"
+            && error
+                .details
+                .is_some_and(|details| details["reasonCode"] == "hmux_session_exited")
+        {
+            exited.insert(session);
+            continue;
+        }
+        remaining -= 1;
+        if remaining == 0 {
+            break;
+        }
     }
 }
 
@@ -793,6 +943,15 @@ fn remote_profile(queued: &QueuedOrchestrationWakeV1) -> Option<&str> {
     crate::client_link::remote_message_profile_tag(queued.interaction_id.as_deref()?)
 }
 
+fn checking_at_rest(queued: &QueuedOrchestrationWakeV1, now: i64) -> bool {
+    queued.delivery.wake.as_ref().is_some_and(|wake| {
+        wake.reason_code
+            .as_ref()
+            .is_some_and(|reason| reason.as_str() == work::CHECK_AT_REST)
+            && now - wake.updated_at_ms < work::CHECK_WINDOW_MS
+    })
+}
+
 async fn retry_queued_wake(
     state: &ServiceState,
     queued: &QueuedOrchestrationWakeV1,
@@ -812,12 +971,47 @@ async fn retry_queued_wake(
         .wake_capability
         .clone()
         .ok_or_else(|| BackendDispatchError::from("orchestration_wake_capability_missing"))?;
+    let reason = queued
+        .delivery
+        .wake
+        .as_ref()
+        .and_then(|wake| wake.reason_code.as_ref())
+        .map(|code| code.as_str());
+    let order = if matches!(reason, Some(WORK_REBOUND_WAKE_REASON | work::CHECK_AT_REST)) {
+        if let Some(first) = work::first_waiting(state, &queued.session).await
+            && addressed_to(&first, &context)
+        {
+            let submitted = claim_and_deliver(
+                state,
+                &queued.session,
+                &context,
+                &first,
+                wake_capability.clone(),
+                work::Order::BeforeReplay,
+            )
+            .await?;
+            if !submitted
+                .wake
+                .as_ref()
+                .is_some_and(|wake| wake.state == DeliveryWakeState::Triggered)
+            {
+                return Ok(());
+            }
+        }
+        work::Order::Resumed {
+            moved_at: queued.held_at_ms.unwrap_or(i64::MAX),
+            expired: reason == Some(work::CHECK_AT_REST),
+        }
+    } else {
+        work::Order::Normal
+    };
     claim_and_deliver(
         state,
         &queued.session,
         &context,
         &queued.delivery,
         wake_capability,
+        order,
     )
     .await
     .map(drop)
@@ -864,11 +1058,11 @@ mod tests {
     }
 
     #[test]
-    fn a_message_starts_no_agent_whose_startup_questions_show_only_once_it_runs() {
-        for provider in ["antigravity", "cursor"] {
-            assert!(!reaches_a_fresh_process(provider));
+    fn a_message_starts_no_agent_whose_rest_shows_only_after_a_turn() {
+        assert!(!reaches_a_fresh_process("cursor"));
+        for provider in ["antigravity", "claude", "codex"] {
+            assert!(reaches_a_fresh_process(provider));
         }
-        assert!(reaches_a_fresh_process("claude") && reaches_a_fresh_process("codex"));
     }
 
     #[test]

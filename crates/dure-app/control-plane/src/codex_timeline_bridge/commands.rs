@@ -83,7 +83,7 @@ where
                 AgentProviderCommandErrorV1::new("turn_not_ready", "Codex turn has no provider id")
             })?;
             self.client
-                .request(
+                .request_once(
                     "turn/steer",
                     json!({
                         "threadId": self.thread_id,
@@ -93,7 +93,13 @@ where
                     }),
                 )
                 .await
-                .map_err(provider_client_error)
+                .map_err(|lost| {
+                    if lost.unanswered {
+                        crate::agent_conversation::steer_unanswered("Codex")
+                    } else {
+                        provider_client_error(lost.error)
+                    }
+                })
         })
     }
 

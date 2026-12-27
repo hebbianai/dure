@@ -1,13 +1,20 @@
 // @vitest-environment jsdom
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { agentFixture, stopFenceFixture } from "@/test/agentFixtures";
+import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
+import { useStore } from "@/store";
+import { agentFixture, managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 import type { Agent, AgentRuntimeBindingV1 } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	startAgentFirstSessionInPane: vi.fn(),
 	recoverManagedConversationPane: vi.fn(),
 	resumeAgentChat: vi.fn(),
+	recoverExited: vi.fn(),
+}));
+
+vi.mock("@/lib/sessions/managed/managedConversationLaunch", () => ({
+	recoverExitedManagedConversationPane: mocks.recoverExited,
 }));
 
 vi.mock("@/lib/agents/chat/agentChatSessionRuntime", () => ({
@@ -118,6 +125,32 @@ describe("useEndedSessionRecovery", () => {
 		expect(mocks.recoverManagedConversationPane).toHaveBeenCalledExactlyOnceWith(started.id, "pane-7", "conv-1");
 		await resumeEndedAgent(started);
 		expect(mocks.recoverManagedConversationPane).toHaveBeenLastCalledWith(started.id, `agent:${started.id}`, "conv-1");
+	});
+
+	it("starts afresh an Agent that stopped at its sign-in before it had a conversation (#4173)", async () => {
+		const agent = managedAgentFixture({
+			id: "agent-1", sessionId: "s-1", projectId: "p-1", conversationId: undefined,
+			runtimeBinding: managedBindingFixture({ sessionId: "s-1", workspaceId: "ws-1", stopFence: stopFenceFixture() }),
+		});
+		const surface = { showAgent: vi.fn(), close: vi.fn() };
+		const project = { id: "p-1", name: "api", path: "/app", kind: "local" };
+		const recovery = () => renderHook(() => useEndedSessionRecovery(agent, surface)).result.current.recovery;
+		useStore.setState({ projects: [project] as never, hmuxSessionMetadata: {} });
+		expect(recovery().unresumable).toBe(true);
+		useStore.setState({
+			hmuxSessionMetadata: {
+				[hmuxSessionMetadataKey("ws-1", "s-1")]: { failure: { code: "provider_exited_at_sign_in" } },
+			} as never,
+		});
+		expect(recovery().unresumable).toBeUndefined();
+		await recovery().resume();
+		expect(mocks.recoverExited).toHaveBeenCalledExactlyOnceWith({
+			agentId: "agent-1", panelId: "agent:agent-1", target: { kind: "fresh" },
+		});
+		expect(mocks.recoverManagedConversationPane).not.toHaveBeenCalled();
+		useStore.setState({ projects: [] });
+		expect(recovery().unresumable).toBe(true);
+		useStore.setState({ hmuxSessionMetadata: {} });
 	});
 
 	it("runs a Chat's own Resume, which has no terminal session to bring back (#3631)", async () => {

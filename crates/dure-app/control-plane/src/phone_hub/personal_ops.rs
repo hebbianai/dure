@@ -71,6 +71,8 @@ pub(crate) const KEPT_NOTICES: &str = "kept_notices.v1";
 /// The longest a watch waits for something to be logged before it answers
 /// that nothing was: well within a client's 10 s for a request.
 const WATCH_WAIT: Duration = Duration::from_secs(6);
+/// How often one request reads on for the rows that discarded starts leave out.
+const MAX_REFILLS: usize = 8;
 
 /// The most agents and principals one `team.personal_agents` asks about,
 /// each.
@@ -110,17 +112,76 @@ pub(super) async fn serve(
             let request: QueryRequest = parse(body)?;
             let (opened, home) = opened(state, given).await?;
             let who = who(state, request.agent.as_ref()).await?;
-            let mut asked = match opened.ask(&home, who, request.query).await {
-                Ok(asked) => asked,
-                Err(error) => return Err(personal_error(error)),
+            let personal = matches!(who, Who::Person { .. });
+            let mut query = request.query;
+            let mut kept = Vec::new();
+            let mut refills = 0;
+            let mut starts = personal_direct::Starts::new();
+            let size = match &query {
+                Query::Recent { limit, .. } if personal && given.is_some() => {
+                    Some((*limit).clamp(1, dure_team::host::MAX_PAGE_ITEMS))
+                }
+                _ => None,
             };
-            if let Decided::Done(Answer::Recent(page)) = &mut asked {
-                personal_direct::name_parties(state, &opened, page).await?;
-                if request.agent.is_none() {
-                    super::personal_delivery::annotate_recent(state, &opened, page).await?;
+            let asked = loop {
+                let mut asked = opened
+                    .ask(&home, who.clone(), query)
+                    .await
+                    .map_err(personal_error)?;
+                if let Decided::Done(answer) = &mut asked {
+                    if personal {
+                        opened
+                            .project_orders(state, &home, answer, given.is_some())
+                            .await;
+                    }
+                    if let Answer::Recent(page) = answer {
+                        personal_direct::name_parties(
+                            state,
+                            &opened,
+                            page,
+                            size.map(|_| &mut starts),
+                        )
+                        .await?;
+                        if let Some(size) = size {
+                            kept.append(&mut page.items);
+                            // Follow the authorized cursor for exactly the missing rows.
+                            // Past the bound the page stays short, with its place to go on.
+                            if kept.len() < size
+                                && refills < MAX_REFILLS
+                                && let Some(after) = page.next.take()
+                            {
+                                refills += 1;
+                                query = Query::Recent {
+                                    kinds: page.kinds.clone(),
+                                    after: Some(after),
+                                    limit: size - kept.len(),
+                                };
+                                continue;
+                            }
+                            page.items = kept;
+                        }
+                        if personal {
+                            super::personal_delivery::annotate_recent(state, &opened, page).await;
+                        }
+                    }
+                }
+                break asked;
+            };
+            let mut result = query_answer(state, &opened, given, asked).await?;
+            if !starts.is_empty()
+                && let Some(items) = result
+                    .pointer_mut("/answer/with/items")
+                    .and_then(Value::as_array_mut)
+            {
+                for item in items {
+                    if let Some(id) = item.pointer("/with/0/agentId").and_then(Value::as_str)
+                        && let Some(start) = starts.get(id)
+                    {
+                        item["failedStart"] = json!(start);
+                    }
                 }
             }
-            query_answer(state, &opened, given, asked).await
+            Ok(result)
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;
@@ -189,7 +250,13 @@ pub(super) async fn serve(
                     asked
                 }
             };
-            query_answer(state, &opened, given, watched.map_err(personal_error)?).await
+            let mut watched = watched.map_err(personal_error)?;
+            if let Decided::Done(answer) = &mut watched {
+                opened
+                    .project_orders(state, &home, answer, given.is_some())
+                    .await;
+            }
+            query_answer(state, &opened, given, watched).await
         }
         AGENTS => {
             let request: AgentsRequest = parse(body)?;
@@ -300,6 +367,12 @@ async fn check_alert_reply(
 }
 
 impl PhoneHubService {
+    pub(crate) async fn personal_route_wake(
+        &self,
+    ) -> Result<Arc<tokio::sync::Notify>, BackendDispatchError> {
+        Ok(self.personal().await?.0.route_wake())
+    }
+
     /// The personal workspace of this hosting, and whether turning it off
     /// is still to be kept.
     async fn personal(&self) -> Result<(Arc<PersonalWorkspace>, bool), BackendDispatchError> {

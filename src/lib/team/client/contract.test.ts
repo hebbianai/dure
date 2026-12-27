@@ -12,13 +12,40 @@ import {
 	readUnsent,
 } from "@/lib/team/client/contract";
 
+it("reads only the failed start of its own recent conversation, even beside an unknown stage", () => {
+	const row = { conversation: "dm", kind: "dm", with: [{ principal: "agent", kind: "agent", agentId: "a" }],
+		newest: { seq: 1, atMs: 10, author: "me", text: "hello", files: 0 }, unread: 0, lastReadSeq: 1 };
+	const start = { startFailedAtMs: 15, stage: "runtime_launch" };
+	const good = { ...start, reason: "agent_runtime_workspace_unavailable" };
+	const read = (items: unknown[]) => readHostAnswer({ answer: "recent", with: { items } }, () => "agent");
+	for (const odd of [false, { ...start, startFailedAtMs: 0 },
+		{ ...start, startFailedAtMs: 9e15 }, { ...start, startFailedAtMs: "1" }]) {
+		expect(read([{ ...row, failedStart: odd }, { ...row, failedStart: good }, row])).toEqual({
+			answer: "recent", items: [row, { ...row, failedStart: good }, row],
+		});
+	}
+	const declined = { ...start, stage: "folder_not_trusted" };
+	expect(read([{ ...row, failedStart: { ...declined, reason: good.reason } }])).toEqual({
+		answer: "recent", items: [{ ...row, failedStart: declined }],
+	});
+	for (const stage of ["future", 7, undefined]) {
+		expect(read([{ ...row, failedStart: { ...start, stage } }])).toEqual({
+			answer: "recent", items: [{ ...row, failedStart: { ...start, stage: "other" } }],
+		});
+	}
+	expect(read([{ ...row, failedStart: { ...start, reason: "made up /home/private --secret" } }])).toEqual({
+		answer: "recent", items: [{ ...row, failedStart: start }],
+	});
+});
+
 it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }, { seq: 9, status: "answered" }] }])(
 	"reads an old or newer personal receipt page without dropping its message: %j", ({ receipts }) => {
 		const result = readHostAnswer({ answer: "messages", with: {
 			messages: [{ id: "m", conversation: "c", seq: 1, author: "p", body: "My question", mentions: [], clientId: "q", createdAtMs: 1, replies: 0 }],
 			more: false, ...(receipts ? { receipts } : {}),
 		} }, () => "local");
-		expect(result).toMatchObject({ answer: "messages", messages: [{ body: "My question", ...(receipts ? { receipt: "sent" } : {}) }] });
+		expect(result).toMatchObject({ answer: "messages", messages: [{ body: "My question" }] });
+		expect(result).not.toHaveProperty("messages.0.receipt");
 	});
 
 it("reads optional quiet interim progress on a personal message page and ignores malformed fields", () => {
@@ -249,7 +276,7 @@ describe("readShown", () => {
 	});
 
 	it("reads the conversations by their newest message, and where the next page goes on", () => {
-		const agent = { principal: "prn-000004", kind: "agent", agentId: "agent-1", name: "Reviewer", here: true };
+		const agent = { principal: "prn-000004", kind: "agent", agentId: "agent-1", name: "Reviewer", here: true, provider: "codex", project: "storefront" };
 		const newest = { seq: 7, atMs: 3000, author: "prn-000004", text: "Which tokens stay?", files: 2 };
 		const dm = { conversation: "cnv-1", kind: "dm", with: [agent], newest, unread: 2, asking: 1, lastReadSeq: 5 };
 		const page = { organizationId: "org-1", items: [dm], next: { atMs: 3000, conversation: "cnv-1" } };
@@ -274,6 +301,14 @@ describe("readShown", () => {
 		const { asking: _asking, ...before } = dm;
 		const gone = { ...before, with: [{ ...agent, here: false }] };
 		expect(recent({ organizationId: "org-1", items: [gone] })).toStrictEqual({ answer: "recent", items: [gone] });
+		// A provider this build has no logo for, and an older computer that names none.
+		const { provider: _provider, project: _project, ...bare } = agent;
+		for (const party of [{ ...bare, provider: "newcomer" }, bare]) {
+			expect(recent({ organizationId: "org-1", items: [{ ...before, with: [party] }] })).toStrictEqual({
+				answer: "recent",
+				items: [{ ...before, with: [bare] }],
+			});
+		}
 	});
 
 	it("leaves out a conversation of a kind it has no words for, or without a newest message", () => {

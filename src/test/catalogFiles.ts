@@ -9,9 +9,10 @@
 // relative `.ts` path only.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
 import { SEMANTIC_ID } from "../lib/ui/catalogMessage.ts";
 import { LANGUAGES } from "../locales/languages.ts";
+import { forEachChild, parseSource } from "../../scripts/lib/typescript-source.mjs";
 
 /** One app's catalogs. Paths are relative to the repository root, with "/". */
 export interface CatalogSet {
@@ -98,12 +99,7 @@ function parseCatalog(text: string): {
 	entries: CatalogEntry[];
 	jsonSpreads: string[];
 } {
-	const source = ts.createSourceFile(
-		"catalog.ts",
-		text,
-		ts.ScriptTarget.Latest,
-		true,
-	);
+	const source = parseSource("catalog.ts", text);
 	const entries: CatalogEntry[] = [];
 	const jsonImports = new Map<string, string>();
 	const spreads: string[] = [];
@@ -117,7 +113,7 @@ function parseCatalog(text: string): {
 			jsonImports.set(node.importClause.name.text, node.moduleSpecifier.text);
 		}
 		if (!ts.isObjectLiteralExpression(node)) {
-			ts.forEachChild(node, visit);
+			forEachChild(node, visit);
 			return;
 		}
 		for (const property of node.properties) {

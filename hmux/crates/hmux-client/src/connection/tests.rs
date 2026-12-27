@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "terminal-state-stream")]
+use crate::state_wait::STATE_WAIT;
 use hmux_session_protocol::transport::memory::MemoryEndpoint;
 use hmux_session_protocol::transport::{FrameOutcome, PayloadOutcome, TransportError};
 use hmux_session_protocol::{
@@ -1353,15 +1355,13 @@ fn detach_handle_releases_a_blocked_surface_only_after_host_cleanup_close() {
             .unwrap();
     });
 
-    read_started_rx
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap();
+    read_started_rx.recv_timeout(STATE_WAIT).unwrap();
     assert!(departure.begin_detach().unwrap());
-    detach_seen_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    detach_seen_rx.recv_timeout(STATE_WAIT).unwrap();
     assert!(result_rx.recv_timeout(Duration::from_millis(50)).is_err());
     cleanup_release_tx.send(()).unwrap();
     let (read_error, detach_result) = result_rx
-        .recv_timeout(Duration::from_secs(1))
+        .recv_timeout(STATE_WAIT)
         .expect("blocked read should finish after Host cleanup close");
     assert_eq!(read_error, "hmux_transport_closed");
     detach_result.expect("clean Host close should confirm detach");
@@ -1566,6 +1566,7 @@ fn terminal_surface_carries_initial_and_live_runtime_state_with_one_revision_fen
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -1677,6 +1678,7 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -1810,6 +1812,7 @@ fn terminal_surface_with_controls_between_frames() -> crate::TerminalSurfaceAtta
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         }),
     );
     write_viewport(&mut host, 2);
@@ -1914,6 +1917,7 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -2535,6 +2539,65 @@ impl<F: Fn() -> Instant> crate::FrameHold for HeldUntil<F> {
     fn due(&self) -> Instant {
         (self.0)()
     }
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn delivery_without_frames_returns_the_records_between_them() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    write_bell(&mut host, 3, 2);
+    write_viewport_revision(&mut host, 4);
+    host.close_write().unwrap();
+
+    assert_delivered_event(surface.read_delivery_record_without_frames().unwrap());
+    assert!(surface.read_delivery_record_without_frames().is_err());
+    assert_eq!(surface.buffered_delivery_usage_for_test(), (0, 0));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn delivery_without_frames_ends_with_the_last_screen_and_the_exit() {
+    use terminal_state_protocol::{decode_record, terminal_state_record};
+
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    write_viewport_revision(&mut host, 3);
+    write_bell(&mut host, 4, 3);
+    host.write_frame(
+        &codec()
+            .encode(&WireFrame {
+                protocol_version: PROTOCOL_V1,
+                frame_id: 5,
+                body: FrameBody::Exit(Exit {
+                    final_output_seq: 3,
+                    exit_code: Some(3),
+                    platform_status: None,
+                    reason: "test exit".into(),
+                }),
+            })
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert_delivered_event(surface.read_delivery_record_without_frames().unwrap());
+    let ConnectionRecord::TerminalState(last) =
+        surface.read_delivery_record_without_frames().unwrap()
+    else {
+        panic!("the exit came without the last screen");
+    };
+    let Some(terminal_state_record::Body::ViewportFrame(last)) =
+        decode_record(&last).unwrap().record.body
+    else {
+        panic!("the record before the exit was not a screen");
+    };
+    assert_eq!(last.title, "frame-3");
+    let ConnectionRecord::Control(exit) = surface.read_delivery_record_without_frames().unwrap()
+    else {
+        panic!("the exit was lost");
+    };
+    assert!(matches!(exit.as_ref(), FrameBody::Exit(_)));
+    assert_eq!(surface.buffered_delivery_usage_for_test(), (0, 0));
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -3328,6 +3391,7 @@ fn terminal_surface_delivery_counts_hidden_future_controls_against_the_pull_cap(
                         turn_failure: None,
                         startup_gate: None,
                         input_reason: None,
+                        fresh_prompt: None,
                     }),
                 })
                 .unwrap(),
@@ -3832,7 +3896,7 @@ fn agent_prompt_surface_with_capabilities(
 
 #[cfg(feature = "terminal-state-stream")]
 fn read_agent_prompt_payload(host: &mut PeerNotifyingEndpoint) -> Vec<u8> {
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if let Some(payload) = host.try_read_complete_payload(&codec()).unwrap() {
             return payload;
@@ -3854,7 +3918,7 @@ fn read_next_client_payload(
     host: &mut impl hmux_session_protocol::transport::FrameReader,
     what: &str,
 ) -> Vec<u8> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + STATE_WAIT;
     loop {
         if let Some(payload) = host.try_read_complete_payload(&codec()).unwrap() {
             return payload;
@@ -5132,6 +5196,11 @@ fn draft_guarded_keys_are_one_intent_only_where_the_host_selected_them() {
         ],
     );
     assert!(surface.supports_draft_guarded_keys(&keys()));
+    // Older Hosts accept messages and general guarded keys, but scanning
+    // the queue key there would create a draft. No extra write precedes
+    // the ordinary guarded requests below (record IDs 1 and 2).
+    #[cfg(feature = "local-runtime")]
+    assert!(!surface.supports_queued_message_key(&keys()));
     let Err(refused) =
         surface.send_draft_guarded_keys_confirmed(keys(), Duration::ZERO, Duration::from_secs(2))
     else {
@@ -6404,6 +6473,7 @@ fn terminal_stream_reducer_fences_agent_runtime_state_by_output_and_revision() {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         })
     };
     let mut reducer = TerminalStreamReducer::new(fence(), 2, None, Some(3), None, None);
@@ -6521,6 +6591,7 @@ fn structured_semantic_staging_keeps_fences_revisions_and_identity_fail_closed()
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         })
     };
     let identity = |conversation_id: &str, revision: u64, output_seq: u64| {

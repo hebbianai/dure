@@ -12,6 +12,7 @@ import {
 	rememberPaneFloatAnchor,
 	takePaneFloatAnchor,
 } from "@/lib/workspace/pane/paneFloatAnchor";
+import { tellPaneMoveFailed } from "@/lib/workspace/pane/paneMoveFailureNotice";
 import { enqueuePaneMove } from "@/lib/workspace/pane/paneMoveQueue";
 import { recordPaneMoveSnapshot } from "@/lib/workspace/pane/paneMoveUndo";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
@@ -94,6 +95,7 @@ export function movePanelWithinDesktopDrop(
  * Cross-window drop transaction. The target Dockview accepts and serializes
  * the pane first. Only then does one durable update add that exact target
  * layout and remove the source, so target rejection leaves the source intact.
+ * A drop that failed says so in the window it was dropped in.
  */
 export function movePanelToDesktopDrop(
 	item: DesktopPaneMoveItem,
@@ -121,10 +123,15 @@ export function movePanelToDesktopDrop(
 			);
 		}
 		return commitDesktopPaneDrop(item, targetDesktopId, position);
-	}).catch((error) => {
-		console.error(`[pane window drop:${targetDesktopId}]`, error);
-		return moveFailure("move_execution_failed", targetDesktopId);
-	});
+	})
+		.catch((error) => {
+			console.error(`[pane window drop:${targetDesktopId}]`, error);
+			return moveFailure("move_execution_failed", targetDesktopId);
+		})
+		.then((receipt) => {
+			if (receipt.error) tellPaneMoveFailed([item]);
+			return receipt;
+		});
 }
 
 /** Return a floating (overlay) pane to the grid — the explicit escape from

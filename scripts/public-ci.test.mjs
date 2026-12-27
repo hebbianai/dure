@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { REPLACED_ENTRY_STEP } from "./lib/main-merge-queue.mjs";
+import { PUSH_GATE_SCRIPTS } from "./lib/push-gate-contract.mjs";
 import { MACOS_LABEL } from "./lib/pull-request-macos-checks.mjs";
 import { classifyChangedPaths, onSensitiveGround, PUSH_GATE_SCOPES, SENSITIVE_GROUND, suiteOwnsPath } from "./lib/push-gate-scope.mjs";
 import {
@@ -69,6 +70,7 @@ const codeResults = {
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   HMUX_LINUX_RESULT: "RUN_HMUX_CHECKS",
   APP_LINTS_RESULT: "RUN_APP_CHECKS",
+  APP_BUILD_RESULT: "RUN_APP_TESTS",
   APP_RESULT: "RUN_APP_TESTS",
   DESKTOP_RESULT: "RUN_DESKTOP_CHECKS",
   RELAY_RESULT: "RUN_RELAY_CHECKS",
@@ -221,7 +223,7 @@ describe("public CI main pushes", () => {
     expect(JSON.stringify(workflow.jobs.plan)).not.toMatch(/github\.actor|secrets\./);
   });
 
-  it("reads GitHub only in the push base step, on pull requests for the labels and to give way, and on pushes to main for main's caches", () => {
+  it("reads GitHub only in the push base step, on pull requests for the labels, on them and on dispatches to give way, and on pushes to main for main's caches", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     expect(lookup.run).toBe("node scripts/public-ci.mjs push-base");
     expect(lookup.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}", CI_TIER: "${{ inputs.tier }}" });
@@ -238,9 +240,8 @@ describe("public CI main pushes", () => {
       CI_HEAD_SHA: "${{ github.sha }}",
       CI_LAST_RUN_SHA: "${{ steps.push-base.outputs.last-run }}",
     });
-    // It reads the runs of main and releases, and orders pull request runs behind them (#2866).
+    // It reads which jobs wait for a machine, and only orders runs (pull-request-turn.test.mjs).
     const giveWay = workflow.jobs.plan.steps.find((step) => step.name === "Give way to merges and releases");
-    expect(giveWay.if).toBe("github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off'");
     expect(giveWay.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     // In the merge queue it reads whether GitHub still has the entry (#2866).
@@ -941,7 +942,7 @@ describe("public CI workflow wiring", () => {
     .scripts;
 
   // A job's limit on an event: a number, or an expression of the event's name
-  // (the plan gives pull requests time to give way, #2866).
+  // (the plan has time to give way on pull requests and dispatches, #2866).
   const EVENTS = ["pull_request", "merge_group", "push", "workflow_dispatch"];
   const timeoutOf = (job, eventName) =>
     typeof job["timeout-minutes"] === "number"
@@ -1155,14 +1156,15 @@ describe("public CI workflow wiring", () => {
     expect(plan.env.CI_PASSED_IN_PULL_REQUEST).toBe("${{ steps.passed.outputs.jobs }}");
     // Each long job's names match its jobs in the workflow, and no other job.
     expect(Object.keys(LONG_JOB_NAMES)).toEqual(Object.keys(LONG_JOBS));
-    const names = Object.values(workflow.jobs).flatMap((job) =>
-      job.strategy?.matrix?.part ? job.strategy.matrix.part.map((part) => job.name.replace("${{ matrix.part }}", part)) : [job.name ?? ""],
-    );
-    const owners = { runAppTests: "app", runDesktopChecks: "desktop", runHmuxChecks: "hmux" };
+    const namesOf = ({ name = "", strategy: { matrix: { include = [], ...axes } = {} } = {} }) => {
+      const lists = Object.entries(axes).filter(([key]) => name.includes(`\${{ matrix.${key} }}`));
+      const variants = lists.length > 0 ? lists.flatMap(([key, values]) => values.map((value) => ({ [key]: value }))) : include.length > 0 ? include : [{}];
+      return variants.map((variant) => name.replace(/\$\{\{ matrix\.(\w+) \}\}/g, (_, key) => variant[key]));
+    };
+    const names = Object.values(workflow.jobs).flatMap(namesOf);
+    const owners = { runAppTests: ["app-build", "app"], runDesktopChecks: ["desktop"], runHmuxChecks: ["hmux"] };
     for (const [key, pattern] of Object.entries(LONG_JOB_NAMES)) {
-      const job = workflow.jobs[owners[key]];
-      const own = job.strategy?.matrix?.part ? job.strategy.matrix.part.map((part) => job.name.replace("${{ matrix.part }}", part)) : [job.name];
-      expect(names.filter((name) => pattern.test(name)), key).toEqual(own);
+      expect(names.filter((name) => pattern.test(name)), key).toEqual(owners[key].flatMap((owner) => namesOf(workflow.jobs[owner])));
     }
   });
 
@@ -1235,26 +1237,43 @@ describe("public CI workflow wiring", () => {
     for (const path of elsewhere) expect(onSensitiveGround(path), path).toBe(false);
   });
 
-  it("runs the parts of the app core gate side by side, which together are the whole gate", () => {
-    const job = workflow.jobs.app;
-    expect([job.needs].flat()).toEqual(["plan"]);
-    expect(job.if).toBe("${{ needs.plan.outputs.run_app_tests == 'true' }}");
-    const { part: parts } = job.strategy.matrix;
-    // A failure in one part must not hide what the others find.
-    expect(job.strategy["fail-fast"]).toBe(false);
-    expect(job.steps.at(-1)).toEqual({
+  it("builds the app core's tests once and runs their slices side by side, which together are the whole gate", () => {
+    const { "app-build": build, app: run, "app-lints": lints } = workflow.jobs;
+    expect([build.needs].flat()).toEqual(["plan"]);
+    expect([run.needs].flat()).toEqual(["plan", "app-build"]);
+    // A failure in one part must not hide what the others find, nor a set that does not build.
+    expect(build.if).toBe("${{ needs.plan.outputs.run_app_tests == 'true' }}");
+    expect(run.if).toBe("${{ !cancelled() && needs.plan.outputs.run_app_tests == 'true' }}");
+    for (const job of [build, run]) {
+      expect(job.strategy["fail-fast"]).toBe(false);
+      // The checkout's path is compiled into the programs, and only hosted machines share it.
+      expect(job["runs-on"]).toBe("ubuntu-24.04");
+    }
+    const { set: sets } = build.strategy.matrix;
+    expect(sets).toEqual(["workspace", "library", "programs"]);
+    const slices = Object.groupBy(run.strategy.matrix.include, ({ set }) => set);
+    expect(Object.keys(slices)).toEqual(sets);
+    // The slices of a set are 1/N to N/N, so that no test is left out.
+    for (const [set, entries] of Object.entries(slices)) {
+      expect(entries.map(({ slice }) => slice), set).toEqual(entries.map((_, index) => `${index + 1}/${entries.length}`));
+    }
+    const archive = "app-core-tests.tar.zst";
+    const artifact = "app-core-tests-${{ matrix.set }}";
+    const named = (job, action) => job.steps.find((step) => step.uses?.startsWith(`actions/${action}@`));
+    expect(build.steps.at(-2).run).toBe(`node scripts/app-core-tests.mjs build \${{ matrix.set }} --archive ${archive}`);
+    expect(build.steps.at(-1)).toBe(named(build, "upload-artifact"));
+    expect(build.steps.at(-1).with).toMatchObject({ name: artifact, path: archive, "if-no-files-found": "error", overwrite: true });
+    expect(named(run, "download-artifact").with).toEqual({ name: artifact });
+    expect(run.steps.at(-1)).toEqual({
       name: "Test app core",
-      env: { CARGO_INCREMENTAL: "0" },
-      run: "pnpm app:verify:${{ matrix.part }}",
+      run: `node scripts/app-core-tests.mjs run \${{ matrix.set }} \${{ matrix.slice }} --archive ${archive}`,
     });
-    expect(parts).toEqual(["tests", "control-plane", "control-plane-programs", "backends", "backend-replacement", "backend-links"]);
-    const lints = workflow.jobs["app-lints"];
     expect([lints.needs].flat()).toEqual(["plan"]);
     // A change waits for the lints wherever it touches the app core.
     expect(lints.if).toBe("${{ needs.plan.outputs.run_app_checks == 'true' }}");
     expect(lints.steps.at(-1)).toEqual({ name: "Lint app core", run: "pnpm app:verify:lints" });
-    // The whole gate is the lints and every test. Every test, a new one included, runs
-    // in one part: the first has every package but the control plane.
+    // The whole gate is the lints and every test. Every test, a new one included, is in
+    // one set: the first has every package but the control plane.
     expect(packageScripts["app:verify"]).toBe("pnpm app:verify:lints && pnpm app:test");
     const cargoTest = "cargo test --locked --manifest-path crates/dure-app/Cargo.toml";
     // A program that starts or measures a real backend builds it optimized, as
@@ -1271,45 +1290,31 @@ describe("public CI workflow wiring", () => {
     // It links no control plane, whose size limit is what the members are optimized for,
     // and unoptimized they compile in a third of the time.
     const unoptimized = "--config profile.dev.opt-level=0";
-    expect(packageScripts["app:verify:tests"]).toBe(
+    expect(packageScripts["app:verify:workspace"]).toBe(
       `${everyTest} --exclude dure-control-plane ${unoptimized} && ${hubTests} ${unoptimized}`,
     );
-    // The second has the control plane's library tests, and the third each of its programs
-    // but the one whose name starts with a d.
+    // The second has the control plane's library tests, and the third its programs and doc tests.
     const plane = `${cargoTest} -p dure-control-plane`;
-    expect(packageScripts["app:verify:control-plane"]).toBe(`${plane} --lib`);
-    expect(packageScripts["app:verify:control-plane-programs"]).toBe(
-      `${plane} --profile dev --bins --test '[!d]*' && ${plane} --profile dev --doc`,
-    );
-    // Cargo takes tests/<name>.rs and tests/<name>/main.rs as programs, and what a manifest names.
-    const controlPlane = resolve(repositoryRoot, "crates/dure-app/control-plane");
-    const programs = readdirSync(join(controlPlane, "tests"), { withFileTypes: true })
-      .filter((entry) => (entry.isDirectory() ? existsSync(join(controlPlane, "tests", entry.name, "main.rs")) : entry.name.endsWith(".rs")))
-      .map((entry) => entry.name);
-    expect(programs.filter((name) => name.startsWith("d"))).toEqual(["default_checkpoint.rs"]);
-    expect(readFileSync(join(controlPlane, "Cargo.toml"), "utf8")).not.toMatch(/^\s*(?:\[\[test\]\]|autotests\b)/m);
-    // Of that one, a part skips exactly the names that the other two select.
-    const backends = `${plane} --profile dev --test default_checkpoint --`;
-    const selected = ["backend-replacement", "backend-links"].flatMap((part) => {
-      const command = packageScripts[`app:verify:${part}`];
-      expect(command.startsWith(`${backends} `), part).toBe(true);
-      return command.slice(`${backends} `.length).split(" ");
-    });
-    expect(packageScripts["app:verify:backends"]).toBe(`${backends} ${selected.map((name) => `--skip ${name}`).join(" ")}`);
-    const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
-    for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
-    const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    // Hosted parts share the control plane's copy. Persistent runners keep
-    // their local caches without the action's destructive cargo/bin cleanup.
-    expect(cache.if).toBe("runner.environment == 'github-hosted'");
+    expect(packageScripts["app:verify:library"]).toBe(`${plane} --lib`);
+    expect(packageScripts["app:verify:programs"]).toBe(`${plane} --profile dev --bins --test '*' && ${plane} --profile dev --doc`);
+    // A program without Cargo's test harness lists no test, so no slice would run it,
+    // and Cargo builds no new file of a package that names its tests itself.
+    const manifests = execFileSync("git", ["-C", repositoryRoot, "ls-files", "crates/dure-app/Cargo.toml", "crates/dure-app/**/Cargo.toml"], {
+      env: withoutLocalGitOverrides(),
+      encoding: "utf8",
+    }).trim().split("\n");
+    expect(manifests.length).toBeGreaterThan(10);
+    for (const path of manifests) expect(readFileSync(resolve(repositoryRoot, path), "utf8"), path).not.toMatch(/^\s*(?:harness|autotests)\s*=\s*false/m);
+    const cache = build.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    // The sets share the control plane's copy.
     expect(cache.with).toEqual({
       workspaces: "crates/dure-app\n",
       "shared-key": "app-core",
-      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.part == 'control-plane' }}",
+      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.set == 'library' }}",
     });
-    const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
+    const toolchain = build.steps.findIndex((step) => step.run === "rustup show active-toolchain");
     expect(toolchain).toBeGreaterThan(-1);
-    expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
+    expect(toolchain).toBeLessThan(build.steps.indexOf(cache));
   });
 
   const planOutput = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
@@ -1365,7 +1370,7 @@ describe("public CI workflow wiring", () => {
     expect(partlyMacos.map(([, key]) => key)).toEqual(PARTLY_MACOS_JOBS);
   });
 
-  it("checks the phone crate on Linux with its local gate's commands and Android compile check, and compiles it for iOS on macOS", () => {
+  it("checks the phone crate on Linux with its local gate's commands and Android compile check, and links its library for iOS on macOS", () => {
     const job = workflow.jobs["mobile-rust"];
     const on = (system) => job.steps.filter((step) => step.if === undefined || evaluateExpression(step.if, { runner: { os: system, environment: "github-hosted" } }));
     const commands = (system) => on(system).map((step) => step.run).filter(Boolean);
@@ -1389,8 +1394,10 @@ describe("public CI workflow wiring", () => {
       "node scripts/ci-prepare-pnpm.mjs",
       "pnpm mobile-rust:ios",
     ]);
+    // `cargo build`, not `cargo check`: only the link finds a function that
+    // nothing in the library defines (#4211).
     expect(packageScripts["mobile-rust:ios"]).toBe(
-      "cargo check --locked --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios",
+      "cargo build --locked --lib --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios",
     );
     expect(packageScripts["mobile-rust:android"]).toBe(
       "node scripts/mobile-rust-android.mjs",
@@ -1415,13 +1422,17 @@ describe("public CI workflow wiring", () => {
     const job = workflow.jobs.windows;
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
-    expect(job.strategy.matrix.os).toEqual(["windows-2025"]);
+    expect(job.strategy.matrix).toEqual({ os: ["windows-2025"], part: ["app", "private"] });
     expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     // PowerShell, a Windows job's default. Only the download of Node runs in
     // Git Bash.
     expect(job.defaults).toBeUndefined();
     expect(job.steps.filter((step) => step.shell).map((step) => step.run)).toEqual(["bash scripts/fetch-pinned-node.sh"]);
-    expect(job.steps.map((step) => step.run).filter(Boolean).at(-1)).toBe("pnpm app:windows:check");
+    // Each part runs its own command, and the other's never.
+    const partOf = (run) => job.steps.find((step) => step.run === run).if;
+    expect(partOf("pnpm app:windows:check")).toBe("matrix.part == 'app'");
+    // It makes local accounts and a drive, so never on a machine that stays.
+    expect(partOf("pnpm private:windows")).toBe("matrix.part == 'private' && runner.environment == 'github-hosted'");
     // The program the installer builds; the app's tests don't build on Windows.
     expect(packageScripts["app:windows:check"]).toBe(
       "cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --bins",
@@ -1447,12 +1458,12 @@ describe("public CI workflow wiring", () => {
     }
   });
 
-  it("checks the process sampler on Linux with its gate's commands, and tests it on macOS in the desktop checks", () => {
+  it("checks the process sampler on Linux and Windows with its gate's commands, and tests it on macOS in the desktop checks", () => {
     const job = workflow.jobs.sampler;
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_sampler_checks == 'true' }}");
-    expect(job.strategy.matrix.os).toEqual(["ubuntu-24.04"]);
-    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
+    expect(job.strategy.matrix.os).toEqual(["ubuntu-24.04", "windows-2025"]);
+    for (const os of job.strategy.matrix.os) expect(hostedRunner(job, os)).toBe(os);
     expect(job.steps.map((step) => step.run).filter(Boolean)).toEqual([
       "rustup show active-toolchain",
       "bash scripts/fetch-pinned-node.sh",
@@ -1491,7 +1502,7 @@ describe("public CI workflow wiring", () => {
 
   // Runs the Linux lint script in a fixture whose cargo and rustc only record
   // what they were asked, and whose cargo checks the stand-ins are in place.
-  function runLinuxLints({ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"], existing = {}, failOn = "" } = {}) {
+  function runLinuxLints({ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-ios", "aarch64-apple-darwin"], existing = {}, failOn = "" } = {}) {
     const { cwd } = repositoryFixture();
     const bin = join(cwd, ".stub-bin");
     const log = join(cwd, "commands.log");
@@ -1541,14 +1552,18 @@ describe("public CI workflow wiring", () => {
     ]);
     expect(packageScripts["verify:push:rust-linux"]).toBe(LINUX_LINTS);
     expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
-    // The commands of the Hmux and desktop gates. On a Mac the test runner only
-    // adds its Ghostty proof to one, and another drops the proof again.
-    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"]
+    // The commands of the Hmux and desktop gates, and the phone's build of
+    // hmux-client (#3449). On a Mac the test runner only adds its Ghostty proof
+    // to one, and another drops the proof again.
+    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows", "hmux:mobile"]
       .flatMap((name) => packageScripts[name].split(" && "))
       .map((command) => command.replace(/^(?:node scripts\/run-hmux-tests\.mjs --|env -u HMUX_GHOSTTY_VT_PROOF_PREFIX) /, ""));
     // The core that ships is linted for Linux and for Windows, the Windows one
     // without the Mac's proof that the macOS job exports.
-    expect(gate.filter((command) => command.includes("--features terminal-state-stream"))).toHaveLength(2);
+    expect(gate.filter((command) => command.startsWith("cargo clippy ") && / (--workspace|-p hmux-runtime) /.test(command))).toEqual([
+      "cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings",
+      "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --target x86_64-pc-windows-msvc -- -D warnings",
+    ]);
     expect(packageScripts["hmux:windows"]).toMatch(/^env -u HMUX_GHOSTTY_VT_PROOF_PREFIX cargo clippy .*--target x86_64-pc-windows-msvc /);
     expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));
@@ -1567,6 +1582,40 @@ describe("public CI workflow wiring", () => {
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
   });
 
+  it("lints hmux-client as the phone builds it in the Linux lints, which every job of its scope selects (#3449)", () => {
+    // The suite `pnpm gate:scope` lists for the scope is this one lint: without
+    // the features of a computer, for iOS, tests and examples included.
+    expect(packageScripts[PUSH_GATE_SCRIPTS["hmux-mobile-compat"]]).toBe("pnpm hmux:mobile");
+    const lint = packageScripts["hmux:mobile"];
+    expect(lint).toBe(
+      "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-client --no-default-features --target aarch64-apple-ios --all-targets -- -D warnings",
+    );
+    const { run, commands } = runLinuxLints();
+    expect(run.status, run.stderr).toBe(0);
+    expect(commands.filter((line) => line.includes("--target aarch64-apple-ios"))).toEqual([lint]);
+    // A failure of it fails the job.
+    const failed = runLinuxLints({ failOn: "--target aarch64-apple-ios" });
+    expect(failed.run.status).toBe(3);
+    expect(failed.commands.at(-1)).toBe(lint);
+
+    // Every job that the scope selects has its code linted on Linux, so a change
+    // of the scope always starts this job, and no job is added for it.
+    const selected = Object.keys(RUST_JOB_SCOPES).filter((job) => RUST_JOB_SCOPES[job].includes("hmux-mobile-compat"));
+    expect(selected).toEqual(["runHmuxChecks"]);
+    for (const job of selected) expect(LINUX_LINTED_JOBS).toContain(job);
+    const lintJobs = Object.entries(workflow.jobs).filter(([, { steps = [] }]) => steps.some((step) => step.run === LINUX_LINTS));
+    expect(lintJobs.map(([name]) => name)).toEqual(["linux-lints"]);
+    expect(lintJobs[0][1].if).toBe("${{ needs.plan.outputs.run_linux_lints == 'true' }}");
+    // It runs on Linux for a pull request, and no other job runs the lint.
+    expect(evaluateExpression(lintJobs[0][1]["runs-on"], {
+      vars: { QUEUE_RUNNERS: "self" },
+      github: { repository: "hebbianai/dure", event_name: "pull_request" },
+    })).toBe("ubuntu-24.04");
+    for (const [name, { steps = [] }] of Object.entries(workflow.jobs)) {
+      expect(steps.filter((step) => /hmux:mobile|hmux:verify(?![:\w])|-p hmux-client --no-default-features/.test(step.run ?? "")), name).toEqual([]);
+    }
+  });
+
   it("stands in for what tauri-build looks for, and leaves the checkout as it found it", () => {
     const { cwd, run, commands } = runLinuxLints({ existing: { "dist/index.html": "<main>built</main>\n" } });
     expect(run.status, run.stderr).toBe(0);
@@ -1582,7 +1631,7 @@ describe("public CI workflow wiring", () => {
   });
 
   it("skips the Windows lints with a note only where the Windows target is missing", () => {
-    const { run, commands } = runLinuxLints({ targets: ["aarch64-apple-darwin"] });
+    const { run, commands } = runLinuxLints({ targets: ["aarch64-apple-ios", "aarch64-apple-darwin"] });
     expect(run.status, run.stderr).toBe(0);
     expect(commands.filter((line) => line.includes("--target x86_64-pc-windows-msvc"))).toEqual([]);
     expect(commands.at(-1)).toContain("--package dure");
@@ -1594,8 +1643,28 @@ describe("public CI workflow wiring", () => {
     expect(toolchain.targets).toContain("x86_64-pc-windows-msvc");
   });
 
+  it("skips the iOS lint with a note only where the iOS target is missing", () => {
+    const { run, commands } = runLinuxLints({ targets: ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"] });
+    expect(run.status, run.stderr).toBe(0);
+    expect(commands.filter((line) => line.includes("--target aarch64-apple-ios"))).toEqual([]);
+    expect(commands.filter((line) => line.includes("--target x86_64-pc-windows-msvc"))).toHaveLength(2);
+    expect(commands.at(-1)).toContain("--target aarch64-apple-darwin");
+    expect(run.stdout).toContain(
+      "Skipped the iOS lint: the aarch64-apple-ios target is not installed (rustup target add aarch64-apple-ios).",
+    );
+    for (const targets of [undefined, ["aarch64-apple-ios"]]) {
+      expect(runLinuxLints({ targets }).run.stdout).not.toContain("Skipped the iOS lint");
+    }
+    // rustup installs every target the toolchain file lists, so CI never skips
+    // it, and the job adds no target for it.
+    const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
+    expect(toolchain.targets).toContain("aarch64-apple-ios");
+    const added = workflow.jobs["linux-lints"].steps.map((step) => step.run ?? "").filter((run) => run.includes("rustup target add"));
+    expect(added).toEqual(["rustup target add aarch64-apple-darwin"]);
+  });
+
   it("skips the macOS lint with a note only where the macOS target is missing", () => {
-    const { run, commands } = runLinuxLints({ targets: ["x86_64-pc-windows-msvc"] });
+    const { run, commands } = runLinuxLints({ targets: ["x86_64-pc-windows-msvc", "aarch64-apple-ios"] });
     expect(run.status, run.stderr).toBe(0);
     expect(commands.filter((line) => line.includes("--target aarch64-apple-darwin"))).toEqual([]);
     expect(commands.at(-1)).toContain("--package dure");
@@ -1607,11 +1676,11 @@ describe("public CI workflow wiring", () => {
   it("checks the desktop app in CI with the local gate's commands that need its Mac, and names where the others run", () => {
     const local = packageScripts["verify:push:desktop"].split(" && ");
     // CI builds these tests without debug info. On the 3-core macOS runner that
-    // took the dure crate's unit-test build from 251 s to 147 s (#1598). Panic
+    // took the dure crate's unit-test build from 251 s to 147 s (#1598), before
+    // the local build stopped at line tables of the app's own crate. Panic
     // messages keep their file and line; only backtraces lose line numbers
-    // (docs/maintainers/ci.md says how to get them back). The local gate keeps
-    // full debug info for a person's debugger. The presence crate's tests run
-    // here because the app's build compiles it anyway.
+    // (docs/maintainers/ci.md says how to get them back). The presence crate's
+    // tests run here because the app's build compiles it anyway.
     const desktopTests =
       "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime --package dure-presence";
     // CI builds only the unit tests. For the program and the examples Cargo
@@ -2033,6 +2102,7 @@ describe("public CI required result", () => {
         "HMUX_RESULT",
         "HMUX_LINUX_RESULT",
         "APP_LINTS_RESULT",
+        "APP_BUILD_RESULT",
         "APP_RESULT",
         "DESKTOP_RESULT",
         "RELAY_RESULT",
@@ -2243,13 +2313,15 @@ describe("public CI change planning", () => {
       ["src-tauri/src/forge.rs", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["src-tauri/tauri.conf.json", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["crates/dure-app/presence/src/macos.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
+      ["crates/dure-app/dictation/src/whisper.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       // Hmux and the app core link it, too.
       ["crates/hebbian-process-sampler/src/os.rs", ["runDesktopChecks"], all],
       ["hmux/crates/hmux-client/src/lib.rs", ["runHmuxChecks"], all],
       // Files outside a part that its tests start, read or compile in.
       ["cli/lib/accounts-command.mjs", ["runAppTests"], ["runAppTests"]],
       ["cli/lib/managed-rehost-status.mjs", ["runAppTests", "runHmuxChecks"], ["runAppTests", "runHmuxChecks"]],
-      ["src-tauri/resources/managed-claude-hook.py", ["runDesktopChecks", "runHmuxChecks"], ["runDesktopChecks", "runHmuxChecks"]],
+      ["src-tauri/resources/managed-claude-hook.py", ["runAppTests", "runDesktopChecks", "runHmuxChecks"], ["runAppTests", "runDesktopChecks", "runHmuxChecks"]],
+      ["src-tauri/src/managed_hook_rendering.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       ["src-tauri/src/dure_backend_transport/operations.json", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       ["mobile/push-service/service.mjs", ["runAppTests"], ["runAppTests", "runDesktopChecks"]],
       ["crates/dure-hub-protocol/src/lib.rs", ["runAppTests"], all],
@@ -2430,6 +2502,37 @@ describe("public CI change planning", () => {
       }
       // Rust that neither Hmux nor the desktop builds is linted by its own job.
       for (const path of ["mobile/src-tauri/src/lib.rs", "src/app.ts", "README.md"]) expect(lints(path), path).toBe(false);
+    });
+
+    it("have the phone's build of hmux-client linted on Linux for a change of its scope, and for no other (#3449)", () => {
+      const events = ["pull_request", "merge_group", "push", "workflow_dispatch"];
+      // A test of hmux-client as in #3381, the lockfile of the workspace, and the
+      // provider identity that every client of the Hmux protocol links.
+      for (const path of [
+        "hmux/crates/hmux-client/src/lib.rs",
+        "hmux/crates/hmux-client/src/connection/tests.rs",
+        "hmux/Cargo.lock",
+        "crates/hebbian-process-sampler/agent-provider/src/lib.rs",
+      ]) {
+        expect(classifyChangedPaths([path]), path).toContain("hmux-mobile-compat");
+        for (const eventName of events) {
+          expect(plan([path], { eventName }).runLinuxLints, `${path}: ${eventName}`).toBe(true);
+        }
+      }
+      // A change outside the scope that selects neither Hmux nor the desktop
+      // starts no job for it. (A dispatch runs every check, whatever changed.)
+      for (const path of [
+        "mobile/src-tauri/src/lib.rs",
+        "mobile/src/App.tsx",
+        "crates/dure-feedback-intake/src/main.rs",
+        "src/app.ts",
+        "README.md",
+      ]) {
+        expect(classifyChangedPaths([path]), path).not.toContain("hmux-mobile-compat");
+        for (const eventName of events.filter((name) => name !== "workflow_dispatch")) {
+          expect(plan([path], { eventName }), `${path}: ${eventName}`).toMatchObject({ runLinuxLints: false, runHmuxChecks: false });
+        }
+      }
     });
 
     it("all run when the change can't be compared", () => {
@@ -2825,6 +2928,8 @@ describe("Rust job inputs", () => {
       if (!packageScripts[name] || seen.has(name)) return [];
       return commandsOf(packageScripts[name], seen.add(name));
     }),
+    // It builds what this package script tests.
+    ...[...command.matchAll(/\bapp-core-tests\.mjs build (\w+)/g)].flatMap(([, set]) => commandsOf(packageScripts[`app:verify:${set}`], seen)),
   ];
   const CARGO_BUILD = /\bcargo (?:\+\S+ )?(?:build|check|clippy|run|test)\b/;
   const cargoBuilds = (commands) =>
@@ -2832,11 +2937,12 @@ describe("Rust job inputs", () => {
   // Each Rust job's plan key, the cargo commands its steps and their package
   // scripts spell out, and the manifests those name, not what a script file they
   // start builds.
-  // A step that names the matrix part runs once for each.
+  // A step that names the matrix part or set runs once for each.
   const runsOf = (job) =>
-    job.steps.flatMap(({ run = "" }) =>
-      run.includes("${{ matrix.part }}") ? job.strategy.matrix.part.map((part) => run.replaceAll("${{ matrix.part }}", part)) : [run],
-    );
+    job.steps.flatMap(({ run = "" }) => {
+      const [name, key] = /\$\{\{ matrix\.(part|set) \}\}/.exec(run) ?? [];
+      return name ? job.strategy.matrix[key].map((value) => run.replaceAll(name, value)) : [run];
+    });
   const rustJobs = Object.keys(RUST_JOB_SCOPES).map((key) => {
     const output = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
     const [name, job] = Object.entries(workflow.jobs).find(([, { if: condition }]) =>
@@ -2915,7 +3021,7 @@ describe("Rust job inputs", () => {
   // The features a build turns on in each crate of `folders`, as Cargo unifies
   // what their path dependencies ask for. `roots` are built with their default
   // features and their dev-dependencies. An optional dependency counts once a
-  // feature turns it on.
+  // feature turns it on; a crate nothing takes in is left out of the answer.
   function enabledFeatures(read, folders, roots) {
     const manifests = new Map(folders.map((folder) => [folder, parseToml(read(`${folder}/Cargo.toml`))]));
     const enabled = new Map(folders.map((folder) => [folder, new Set()]));
@@ -2964,7 +3070,7 @@ describe("Rust job inputs", () => {
       enable(root, "default");
       build(root);
     }
-    return enabled;
+    return new Map([...enabled].filter(([folder]) => built.has(folder)));
   }
 
   // The repository's own files a build of `manifest` reads. Its lockfile lists
@@ -3017,7 +3123,7 @@ describe("Rust job inputs", () => {
           expect(crateFolders.get(name), `the folder of crate ${name}`).toHaveLength(1);
           return crateFolders.get(name)[0];
         })
-      : pathClosure(workspace);
+      : [...enabledFeatures(read, pathClosure(workspace), [workspace]).keys()];
     const found = { crates: folders, inputs: [lock], compiled: [], opened: [], unresolved: [], unresolvedOpened: [] };
     const roots = folders.filter((folder) => folder === workspace || folder.startsWith(`${workspace}/`));
     const features = enabledFeatures(read, folders, roots);

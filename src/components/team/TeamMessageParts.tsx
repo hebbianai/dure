@@ -32,7 +32,7 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
-import { AGENT_STEP, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
+import { canSendAgain, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
@@ -360,7 +360,19 @@ export function ThreadLine({
 	);
 }
 
-export function NotDeliveredLines({ message }: { message: TeamMessage }) {
+/** Whom a message did not reach, and why. `onSendAgain` sends it again to an
+ * agent that never got it or may not have, where `sendsAgain` offers that. */
+export function NotDeliveredLines({
+	message,
+	busy = false,
+	sendsAgain,
+	onSendAgain,
+}: {
+	message: TeamMessage;
+	busy?: boolean;
+	sendsAgain?(agent: PrincipalId): boolean;
+	onSendAgain?(agent: PrincipalId): void;
+}) {
 	const { snapshot } = useTeamChannels();
 	const openTerminal = useContext(OpenAgentTerminal);
 	if (!message.notDelivered?.length) return null;
@@ -384,9 +396,14 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 							{t("team.notDelivered.until", { time: momentLabel(each.untilMs, Date.now()) })}
 						</span>
 					)}
-					{(each.reason === DELIVERY_WAITING || each.reason === AGENT_STEP) && openTerminal && (
+					{each.reason === DELIVERY_WAITING && openTerminal && (
 						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" onClick={openTerminal}>
 							{t("work.conversation.openTerminal")}
+						</Button>
+					)}
+					{canSendAgain(each.reason) && sendsAgain?.(each.agent) && (
+						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" disabled={busy} onClick={() => onSendAgain?.(each.agent)}>
+							{t("team.notDelivered.sendAgain")}
 						</Button>
 					)}
 					</span>

@@ -11,13 +11,14 @@ use super::hub::{HubLink, Unanswered};
 use super::screen::read_question;
 use super::wire::{self, RemoteAttachAnswer, RemoteAttachRequest, RemotePasteRequest};
 use crate::attach::{copy_gateway, other_host_not_opened};
-use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
+use crate::host::{GatewayError, ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
 use crate::own_boxes::{KnownBoxes, OwnBoxes, OwnReach, PersonsSsh};
 use crate::permission::{Asks, PhonePermission};
 use crate::remote_rows::RemoteRows;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::session_file::PasteTarget;
+use dure_hub_protocol::attach::Failure;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::prompt_image::{self, MAX_PROMPT_IMAGE_BYTES, PromptImageHeader};
 use dure_hub_protocol::session_file::{self, SessionFileResult};
@@ -70,7 +71,7 @@ impl ScreenBoxes {
         host: &RemoteHost,
         writable: bool,
         permission: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, GatewayError> {
         let (answer, stream) = self
             .link
             .ask(
@@ -89,11 +90,14 @@ impl ScreenBoxes {
             )
             .map_err(unanswered)?;
         match answer {
-            RemoteAttachAnswer::Refused { detail } => Err(detail),
+            RemoteAttachAnswer::Refused { detail, code } => Err(GatewayError {
+                detail,
+                failure: code,
+            }),
             RemoteAttachAnswer::Opened => stream
                 .stay_open()
                 .and_then(|(socket, open)| RemoteGateway::over(socket, open))
-                .map_err(|error| error.to_string()),
+                .map_err(|error| error.to_string().into()),
         }
     }
 }
@@ -168,9 +172,10 @@ impl RemoteBoxes for ScreenBoxes {
         host: &RemoteHost,
         writable: bool,
         permission: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
-        self.open(host, writable, permission)
-            .inspect_err(|why| other_host_not_opened(permission, None, why))
+    ) -> Result<RemoteGateway, GatewayError> {
+        self.open(host, writable, permission).inspect_err(|why| {
+            other_host_not_opened(permission, why.failure.map(Failure::code), &why.detail);
+        })
     }
 }
 
@@ -259,17 +264,17 @@ impl RemoteBoxes for HubBoxes {
         host: &RemoteHost,
         writable: bool,
         asked: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, GatewayError> {
         if self.screen.link.attached() {
             return self.screen.gateway(host, writable, asked);
         }
         let (own, host, asked) = (Arc::clone(&self.own), self.told(host), asked.clone());
         self.reach
             .wait_for(move || own.gateway(&host, writable, &asked))
-            .unwrap_or_else(|| Err(STOPPING.to_string()))
+            .unwrap_or_else(|| Err(STOPPING.to_string().into()))
             .and_then(|gateway| {
                 let opened = self.reach.opened(gateway);
-                opened.ok_or_else(|| STOPPING.to_string())
+                opened.ok_or_else(|| STOPPING.to_string().into())
             })
     }
 }
@@ -316,7 +321,7 @@ pub fn answer_paste(
 /// gives, then copy its frames until either side ends.
 pub fn answer_attach(
     stream: UnixStream,
-    open: impl FnOnce(&str, bool, Duration, &PhonePermission) -> Result<RemoteGateway, String>,
+    open: impl FnOnce(&str, bool, Duration, &PhonePermission) -> Result<RemoteGateway, GatewayError>,
 ) {
     let Some((request, mut stream)) = read_question::<RemoteAttachRequest>(stream) else {
         return;
@@ -325,10 +330,16 @@ pub fn answer_attach(
     let permission = stream.permission();
     let (answer, gateway) = match open(&request.host_id, request.writable, within, &permission) {
         Ok(gateway) => (RemoteAttachAnswer::Opened, Some(gateway)),
-        Err(detail) => (RemoteAttachAnswer::Refused { detail }, None),
+        Err(error) => (
+            RemoteAttachAnswer::Refused {
+                detail: String::new(),
+                code: error.failure,
+            },
+            None,
+        ),
     };
     let told = frame::encode(&answer, wire::MAX_REQUEST_BYTES)
-        .is_ok_and(|framed| stream.write_all(&framed).is_ok());
+        .is_ok_and(|framed| permission.holds() && stream.write_all(&framed).is_ok());
     let (true, Some(gateway)) = (told, gateway) else {
         return;
     };

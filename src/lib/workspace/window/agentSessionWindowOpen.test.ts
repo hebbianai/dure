@@ -11,6 +11,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
 	created: [] as Array<{ label: string; options: Record<string, unknown> }>,
+	availableMonitors: vi.fn(),
 	getByLabel: vi.fn(),
 	emitTo: vi.fn(async () => {}),
 	once: vi.fn(),
@@ -44,6 +45,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 	listen: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/window", () => ({
+	availableMonitors: mocks.availableMonitors,
 	getCurrentWindow: () => ({ label: mocks.windowLabel }),
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -67,6 +69,7 @@ import {
 	openAgentDiffWindow,
 	openingSpaceId,
 	openPopoutWindow,
+	openPopoutWindowQuietly,
 	rememberMainDesktopId,
 	restoreWindowAfterSecondaryClose,
 	startSpaceWindowRequests,
@@ -90,6 +93,7 @@ import { useStore } from "@/store";
 
 beforeEach(() => {
 	mocks.created.length = 0;
+	mocks.availableMonitors.mockReset().mockResolvedValue([]);
 	mocks.getByLabel.mockReset().mockResolvedValue(null);
 	mocks.emitTo.mockReset().mockResolvedValue(undefined);
 	mocks.once.mockReset().mockImplementation(async (event, handler) => {
@@ -415,6 +419,75 @@ describe("a popout window and the keyboard", () => {
 	});
 });
 
+describe("a popout window's size and place", () => {
+	const display = {
+		scaleFactor: 1,
+		workArea: { position: { x: 0, y: 0 }, size: { width: 1920, height: 1080 } },
+	};
+	/** A frame as an earlier run of the app left it for this Space's window. */
+	const leftAt = (
+		spaceId: string,
+		frame: { x: number; y: number; width: number; height: number; maximized?: boolean },
+	) =>
+		localStorage.setItem(
+			"dure-window-frames",
+			JSON.stringify({ [popoutWindowLabel(spaceId)]: frame }),
+		);
+
+	it("opens at the default size, where the system puts it, when none were saved", async () => {
+		expect(await openPopoutWindow("new-popout", "chat-a")).toBe(true);
+
+		const { options } = mocks.created[0];
+		expect(options).toMatchObject({ width: 1200, height: 820 });
+		expect(options).not.toHaveProperty("x");
+		expect(options).not.toHaveProperty("y");
+		expect(options).not.toHaveProperty("maximized");
+		expect(mocks.availableMonitors).not.toHaveBeenCalled();
+	});
+
+	it("comes back where it was left, at the size it had, maximized if it was", async () => {
+		const left = { x: 300, y: 200, width: 900, height: 600, maximized: true };
+		leftAt("left-popout", left);
+		mocks.availableMonitors.mockResolvedValue([display]);
+
+		expect(
+			await openPopoutWindow("left-popout", "chat-a", { focus: false }),
+		).toBe(true);
+
+		// Its smallest size stays the popout window's own.
+		expect(mocks.created[0].options).toMatchObject({
+			...left,
+			minWidth: 480,
+			minHeight: 320,
+		});
+	});
+
+	it("keeps its size and lets the system place it when no display shows that place", async () => {
+		leftAt("far-popout", { x: 2900, y: 200, width: 900, height: 600 });
+		mocks.availableMonitors.mockResolvedValue([display]);
+
+		expect(await openPopoutWindow("far-popout", "chat-a")).toBe(true);
+
+		const { options } = mocks.created[0];
+		expect(options).toMatchObject({ width: 900, height: 600 });
+		expect(options).not.toHaveProperty("x");
+		expect(options).not.toHaveProperty("y");
+	});
+
+	it("is left as it is when the window is already there", async () => {
+		leftAt("existing-popout", { x: 300, y: 200, width: 900, height: 600 });
+		mocks.getByLabel.mockResolvedValue({
+			show: mocks.show,
+			unminimize: mocks.unminimize,
+			setFocus: mocks.setFocus,
+		});
+
+		expect(await openPopoutWindow("existing-popout", "chat-a")).toBe(true);
+		expect(mocks.created).toEqual([]);
+		expect(mocks.availableMonitors).not.toHaveBeenCalled();
+	});
+});
+
 describe("a popout Space a person goes to from another window", () => {
 	let stop = () => {};
 	let spaces = useStore.getState().spaces;
@@ -582,6 +655,154 @@ describe("a popout Space a person goes to from another window", () => {
 		} finally {
 			log.mockRestore();
 		}
+	});
+});
+
+describe("a popout Space's window opened for what a person did not go to", () => {
+	const label = popoutWindowLabel("held");
+	const existing = { show: mocks.show, unminimize: mocks.unminimize, setFocus: mocks.setFocus };
+	const answerIn = <T>(ms: number, value: T) =>
+		new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+	let spaces = useStore.getState().spaces;
+
+	beforeEach(() => {
+		spaces = useStore.getState().spaces;
+		useStore.setState({
+			spaces: [
+				{ id: "home", name: "Home" },
+				{ id: "held", name: "chat-a", kind: "popout", originSpaceId: "home" },
+			],
+		});
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		useStore.setState({ spaces });
+	});
+
+	it("opens without the keyboard and answers its label once it shows the Space", async () => {
+		let shown = () => {};
+		mocks.waitForMountedWorkspaceWindow.mockReturnValue(
+			new Promise<void>((resolve) => {
+				shown = resolve;
+			}),
+		);
+		let answer: string | undefined = "none yet";
+		const opened = openPopoutWindowQuietly("held", 3_000).then((value) => {
+			answer = value;
+		});
+		await vi.waitFor(() =>
+			expect(mocks.waitForMountedWorkspaceWindow).toHaveBeenCalledOnce(),
+		);
+		expect(mocks.created).toHaveLength(1);
+		expect(mocks.created[0]).toMatchObject({
+			label,
+			options: { title: "chat-a", focus: false },
+		});
+		expect(mocks.show).not.toHaveBeenCalled();
+		expect(mocks.setFocus).not.toHaveBeenCalled();
+		const [spaceId, windowLabel, wait] =
+			mocks.waitForMountedWorkspaceWindow.mock.calls[0];
+		expect([spaceId, windowLabel]).toEqual(["held", label]);
+		expect(wait).toBeGreaterThan(2_000);
+		expect(wait).toBeLessThanOrEqual(3_000);
+		// A window that is still loading its page would hear nothing.
+		expect(answer).toBe("none yet");
+
+		shown();
+		await opened;
+		expect(answer).toBe(label);
+	});
+
+	it("leaves a window that is there as it is", async () => {
+		mocks.getByLabel.mockResolvedValue(existing);
+		await expect(openPopoutWindowQuietly("held", 3_000)).resolves.toBe(label);
+		expect(mocks.created).toHaveLength(0);
+		expect(mocks.show).not.toHaveBeenCalled();
+		expect(mocks.setFocus).not.toHaveBeenCalled();
+	});
+
+	it("waits for the window that an opening already under way brings", async () => {
+		vi.useFakeTimers();
+		// A person's opening of it holds the label; its window comes later.
+		mocks.getByLabel.mockImplementationOnce(() => answerIn(1_000, null));
+		const first = openPopoutWindow("held", "chat-a");
+		await vi.advanceTimersByTimeAsync(0);
+		let there = false;
+		mocks.getByLabel.mockImplementation(async () => (there ? existing : null));
+		const second = openPopoutWindowQuietly("held", 3_000);
+		await vi.advanceTimersByTimeAsync(500);
+		expect(mocks.waitForMountedWorkspaceWindow).not.toHaveBeenCalled();
+
+		there = true;
+		await vi.advanceTimersByTimeAsync(1_000);
+		await expect(second).resolves.toBe(label);
+		await first;
+		// One window: the second opening made none.
+		expect(mocks.created.length).toBeLessThanOrEqual(1);
+		const wait = mocks.waitForMountedWorkspaceWindow.mock.calls[0][2];
+		expect(wait).toBeGreaterThan(0);
+		expect(wait).toBeLessThan(3_000);
+	});
+
+	it("answers nothing when an opening under way brings no window in time", async () => {
+		vi.useFakeTimers();
+		mocks.getByLabel.mockImplementation(() => answerIn(5_000, null));
+		const first = openPopoutWindow("held", "chat-a");
+		await vi.advanceTimersByTimeAsync(0);
+		const second = openPopoutWindowQuietly("held", 3_000);
+		await vi.advanceTimersByTimeAsync(3_100);
+
+		await expect(second).resolves.toBeUndefined();
+		expect(mocks.waitForMountedWorkspaceWindow).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(10_000);
+		await first;
+	});
+
+	it("opens nothing for a Space without a window of its own", async () => {
+		await expect(openPopoutWindowQuietly("home", 3_000)).resolves.toBeUndefined();
+		await expect(openPopoutWindowQuietly("gone", 3_000)).resolves.toBeUndefined();
+		expect(mocks.getByLabel).not.toHaveBeenCalled();
+		expect(mocks.created).toHaveLength(0);
+		expect(mocks.waitForMountedWorkspaceWindow).not.toHaveBeenCalled();
+	});
+
+	it("answers nothing when the window does not show the Space, and logs why", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const reason = new Error("not mounted");
+		mocks.waitForMountedWorkspaceWindow.mockRejectedValue(reason);
+		await expect(openPopoutWindowQuietly("held", 3_000)).resolves.toBeUndefined();
+		expect(mocks.created).toHaveLength(1);
+		expect(log).toHaveBeenCalledExactlyOnceWith(
+			"[popout window:held] not ready for a request",
+			reason,
+		);
+		log.mockRestore();
+	});
+
+	it("gives the showing what the opening left of the wait", async () => {
+		vi.useFakeTimers();
+		mocks.getByLabel.mockImplementation(() => answerIn(2_000, null));
+		const opened = openPopoutWindowQuietly("held", 3_000);
+		await vi.advanceTimersByTimeAsync(2_100);
+
+		await expect(opened).resolves.toBe(label);
+		const wait = mocks.waitForMountedWorkspaceWindow.mock.calls[0][2];
+		expect(wait).toBeGreaterThan(0);
+		expect(wait).toBeLessThanOrEqual(1_000);
+	});
+
+	it("answers nothing when the opening takes longer than the wait", async () => {
+		vi.useFakeTimers();
+		mocks.getByLabel.mockImplementation(() => answerIn(4_000, null));
+		const opened = openPopoutWindowQuietly("held", 3_000);
+		await vi.advanceTimersByTimeAsync(3_000);
+
+		await expect(opened).resolves.toBeUndefined();
+		expect(mocks.waitForMountedWorkspaceWindow).not.toHaveBeenCalled();
+		// The window goes on opening.
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(mocks.created).toHaveLength(1);
+		expect(mocks.created[0].options).toMatchObject({ focus: false });
 	});
 });
 

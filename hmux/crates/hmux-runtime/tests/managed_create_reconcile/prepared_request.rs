@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn chain_stop_closes_the_root_before_a_late_advance_and_replays_its_receipt() {
     let state = tempfile::tempdir().unwrap();
-    fs::write(state.path().join("hold-open"), b"1").unwrap();
+    let _programs = HeldPrograms::new(state.path());
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let request = ManagedCreateRequest::new(
@@ -62,7 +62,7 @@ fn chain_stop_closes_the_root_before_a_late_advance_and_replays_its_receipt() {
 fn prelaunch_reservation_shares_the_runtime_create_and_stop_authority() {
     for launch in [false, true] {
         let state = tempfile::tempdir().unwrap();
-        fs::write(state.path().join("hold-open"), b"1").unwrap();
+        let _programs = HeldPrograms::new(state.path());
         let discovery_root = state.path().join("discovery");
         DiscoveryRoot::create(&discovery_root).unwrap();
         let request = ManagedCreateRequest::new(

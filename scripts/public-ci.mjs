@@ -60,9 +60,8 @@ import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { cacheHashes, externalLockEntries, readMainCaches, removeReplacedCopies } from "./lib/main-caches.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { entryReplaced, mergeQueueEntryBase, mergeQueueEntryPullRequest, queueBranchCommits } from "./lib/main-merge-queue.mjs";
-import { isReleaseTag } from "./lib/public-release-contract.mjs";
 import { howToAskForMacosChecks, macosRequest } from "./lib/pull-request-macos-checks.mjs";
-import { replaceVersion, VERSION_FILES } from "./lib/release-version.mjs";
+import { isReleaseTag, replaceVersion, VERSION_FILES } from "./lib/release-version.mjs";
 import {
   classifyChangedPaths,
   gitDiffNameOnlyArgs,
@@ -103,7 +102,7 @@ export const RUST_JOB_SCOPES = Object.freeze({
   // scenarios that speak it: one job on Linux, Windows and macOS.
   runSharedProtocolChecks: Object.freeze(["hub-client", "hub-protocol", "team-qa"]),
   // The phone's native crate (mobile/src-tauri) and every crate it links:
-  // tested, linted and compiled for Android on Linux (#2156), and compiled for
+  // tested, linted and compiled for Android on Linux (#2156), and linked for
   // iOS on macOS, whose SDK only a Mac has. A change that builds for the
   // computer can still fail on mobile (#2101).
   runMobileRustChecks: Object.freeze(["mobile-rust"]),
@@ -186,6 +185,7 @@ const CODE_RESULTS = Object.freeze({
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   HMUX_LINUX_RESULT: "RUN_HMUX_CHECKS",
   APP_LINTS_RESULT: "RUN_APP_CHECKS",
+  APP_BUILD_RESULT: "RUN_APP_TESTS",
   APP_RESULT: "RUN_APP_TESTS",
   DESKTOP_RESULT: "RUN_DESKTOP_CHECKS",
   RELAY_RESULT: "RUN_RELAY_CHECKS",

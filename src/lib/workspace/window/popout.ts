@@ -140,13 +140,18 @@ const returning = new Map<string, Promise<boolean>>();
  *  reaches a Space that another window shows.
  *
  *  Panes whose move back failed stay in their Space, and the first of them
- *  says so. A caller that asks while a return of that Space is under way joins
- *  it: the "Return" button, the pane menu and a closing window share one. */
+ *  says so. A return that ends in an error is logged and answers false. A
+ *  caller that asks while a return of that Space is under way joins it: the
+ *  pane menu and a closing window share one. */
 export function returnPopoutPanels(popoutDesktopId: string): Promise<boolean> {
   let underWay = returning.get(popoutDesktopId);
   if (!underWay) {
-    underWay = returnPanels(popoutDesktopId).finally(() =>
-      returning.delete(popoutDesktopId));
+    underWay = returnPanels(popoutDesktopId)
+      .catch((error) => {
+        console.error(`[pane return:${popoutDesktopId}]`, error);
+        return false;
+      })
+      .finally(() => returning.delete(popoutDesktopId));
     returning.set(popoutDesktopId, underWay);
   }
   return underWay;
@@ -154,8 +159,8 @@ export function returnPopoutPanels(popoutDesktopId: string): Promise<boolean> {
 
 async function returnPanels(popoutDesktopId: string): Promise<boolean> {
   // A draft still arriving in this Space is confirmed first. Begun over it, the
-  // move back is refused, and a window that closes then leaves its pane in a
-  // Space no window shows (#3635).
+  // move back is refused, and its window stays open for a move that only had
+  // to be settled (#3635).
   try {
     await confirmArrivingAgentChatDrafts(popoutDesktopId);
   } catch (error) {
@@ -212,16 +217,16 @@ async function returnPanels(popoutDesktopId: string): Promise<boolean> {
   return true;
 }
 
-/** "Return" in a popout window: its panes go back and the window closes with
- *  them. A window that still shows a pane, or a draft move to settle, stays
- *  open; one with neither closes. */
-export async function returnPopoutWindow(popoutDesktopId: string): Promise<void> {
-  // Panes that went back took the window of their Space with them.
-  if (await returnPopoutPanels(popoutDesktopId)) return;
-  if (
+/** Whether a popout window is to stay open once its panes were asked to go
+ *  back, by "Return" or by the window's own close button: it still shows a
+ *  pane of its Space, which could not go back, or has a draft move to settle.
+ *  A window with neither closes, and so does one whose Space is gone. */
+export function popoutWindowStays(popoutDesktopId: string): boolean {
+  const state = useStore.getState();
+  const space = state.spaces.find((candidate) => candidate.id === popoutDesktopId);
+  if (space?.kind !== "popout") return false;
+  return Boolean(
     getDockview(popoutDesktopId)?.panels.length ||
-    pendingAgentChatDraftMoves(useStore.getState().chatDraftMoves, popoutDesktopId).length
-  ) return;
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  await getCurrentWindow().close();
+      pendingAgentChatDraftMoves(state.chatDraftMoves, popoutDesktopId).length,
+  );
 }

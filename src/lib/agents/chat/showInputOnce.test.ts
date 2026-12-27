@@ -3,8 +3,8 @@ import { withoutCutNotice } from "@/lib/agents/attachmentPrompt";
 import { projectAgentChatTranscript } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import { presentUserMessage } from "@/lib/agents/chat/messageImages";
-import { showInputOnce } from "@/lib/agents/chat/showInputOnce";
 import { cutNoticeWith } from "@/test/cutNoticeFixture";
+import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 import vectors from "../../../../crates/dure-app/testdata/input-shown-once-v1.json";
 
 type Body = AgentTimelineRowV1["item"]["body"];
@@ -218,6 +218,65 @@ describe("messages steered into a cut turn", () => {
 		expect(
 			counted("a page begins below two messages of a cut turn that were queued again"),
 		).toEqual([1]);
+	});
+});
+
+describe("a follow-up its provider refused as a steer", () => {
+	const page = (name: string) => {
+		const vector = vectors.cases.find((entry) => entry.case === name);
+		if (!vector) throw new Error(`no case "${name}"`);
+		return vector.rows as unknown as AgentTimelineRowV1[];
+	};
+	// The journal keeps the steer's row in the turn that never took it.
+	const ran = page("a turn took the copy of a follow-up whose steer was refused");
+
+	it("leaves the turn it joined while its copy waits in the queue", () => {
+		// Up to the end of that turn: the copy waits, as its queue row says.
+		expect(drawn(ran.slice(0, 8), [{ clientMessageId: "q1-queued" }])).toEqual([
+			{ turn: "completed", holds: ["Run the tests.", "All passed."] },
+		]);
+	});
+
+	it("shows once, in the turn that runs its copy", () => {
+		expect(drawn(ran)).toEqual([
+			{ turn: "completed", holds: ["Run the tests.", "All passed."] },
+			{ turn: "completed", holds: ["And the linter.", "Clean."] },
+		]);
+	});
+
+	it("is none of the messages a later cut of that turn queued again", () => {
+		const cut = page(
+			"a follow-up refused as a steer stays out of a turn that was cut afterwards, and that turn's message waits again",
+		);
+		// Both wait: the follow-up by the refusal, the turn's own message by the cut.
+		const waiting = [{ clientMessageId: "d1-queued" }, { clientMessageId: "m1-queued" }];
+		expect([...showInputOnce(cut, waiting).queuedAgainRows]).toEqual([["item-6", 1]]);
+		expect(drawn(cut, waiting)).toEqual(["session_exited", "queued again"]);
+	});
+
+	it("stays none of them once turns took both copies", () => {
+		const taken = page(
+			"turns took the copies of a cut turn's message and of a follow-up refused in that turn before",
+		);
+		expect([...showInputOnce(taken, []).queuedAgainRows]).toEqual([["item-6", 1]]);
+		const shows = drawn(taken);
+		expect(shows.slice(0, 3)).toEqual([
+			"session_exited",
+			"queued again",
+			{ turn: "completed", holds: ["What is the capital of France?", "Paris."] },
+		]);
+		expect(shows.slice(3)).toMatchObject([{ holds: ["And of Italy?"] }]);
+	});
+
+	it("leaves the turn when it was sent while the turn ran, by the queue alone", () => {
+		const sent = page(
+			"a message sent while a turn ran and refused as a steer, by the queue alone",
+		);
+		expect(showInputOnce(sent, [{ clientMessageId: "d1-queued" }]).rows).toEqual(
+			sent.slice(0, 2),
+		);
+		// Before the refusal nothing waits under its second ID, and it stays.
+		expect(showInputOnce(sent, []).rows).toEqual(sent);
 	});
 });
 

@@ -3,11 +3,18 @@ import {
 	agentRemovalRegistrationIdentity,
 	sameAgentRemovalTarget,
 } from "@/lib/agents/agentRemovalRegistration";
-import { agentReferencesHost } from "@/lib/agents/agentHostReferences";
+import {
+	agentHostProfileId,
+	agentReferencesHost,
+} from "@/lib/agents/agentHostReferences";
 import {
 	sameProjectOperationalIdentity,
 	sameSshHostOperationalIdentity,
 } from "@/lib/agents/resourceOperationalIdentity";
+import {
+	type ProfileHostEvidence,
+	profilesOfHost,
+} from "@/lib/ipc/dureBackendProfiles";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 export interface SshHostRemovalScopeState {
@@ -21,12 +28,54 @@ export interface SshHostRemovalScopeSnapshot {
 	readonly host?: SshHostConfig;
 	readonly projects: readonly Project[];
 	readonly agents: readonly AgentRemovalRegistrationIdentity[];
+	/** The backend profiles that were the Host's (`profilesOfHost`): a Chat
+	 * agent without a project here names its server by its profile alone.
+	 * Absent while the catalog was not read. */
+	readonly backendProfileIds?: readonly string[];
 }
 
+function onHostByProfiles(
+	agent: Agent,
+	hostId: string,
+	projects: readonly Project[],
+	backendProfileIds: readonly string[],
+): boolean {
+	return agentReferencesHost(
+		agent,
+		hostId,
+		projects,
+		new Map(backendProfileIds.map((id) => [id, hostId])),
+	);
+}
+
+/** Whether an Agent outside the Host's projects is on the Host, by the backend
+ * profiles that were the Host's when `snapshot` was captured. Where they were
+ * not read, one that only they place may be on it, and counts as on it: the
+ * removal is refused rather than leave it behind. */
+export function agentOnRemovedSshHost(
+	agent: Agent,
+	snapshot: Pick<SshHostRemovalScopeSnapshot, "hostId" | "backendProfileIds">,
+	projects: readonly Project[],
+): boolean {
+	const { hostId, backendProfileIds } = snapshot;
+	return (
+		onHostByProfiles(agent, hostId, projects, backendProfileIds ?? []) ||
+		(backendProfileIds === undefined &&
+			agentHostProfileId(agent, projects) !== undefined)
+	);
+}
+
+/** `profiles` is the whole catalog; it can be left out only while no Agent
+ * needs it to be placed (`agentHostProfileId`). The scope matches no state
+ * that has such an Agent then. */
 export function captureSshHostRemovalScope(
 	hostId: string,
 	state: SshHostRemovalScopeState,
+	profiles?: readonly ProfileHostEvidence[],
 ): SshHostRemovalScopeSnapshot {
+	const backendProfileIds =
+		profiles &&
+		profilesOfHost(hostId, profiles, state.sshHosts).map(({ id }) => id);
 	const projects = state.projects
 		.filter((project) => project.sshHostId === hostId)
 		.map((project) => ({ ...project }));
@@ -39,9 +88,16 @@ export function captureSshHostRemovalScope(
 		agents: state.agents
 			.filter(
 				(agent) =>
-					projectIds.has(agent.projectId) || agentReferencesHost(agent, hostId),
+					projectIds.has(agent.projectId) ||
+					onHostByProfiles(
+						agent,
+						hostId,
+						state.projects,
+						backendProfileIds ?? [],
+					),
 			)
 			.map(agentRemovalRegistrationIdentity),
+		...(backendProfileIds && { backendProfileIds }),
 	};
 }
 
@@ -77,7 +133,7 @@ export function matchesSshHostRemovalScope(
 		(agent) =>
 			projectIds.has(agent.projectId) ||
 			agentIds.has(agent.id) ||
-			agentReferencesHost(agent, snapshot.hostId),
+			agentOnRemovedSshHost(agent, snapshot, state.projects),
 	);
 	return (
 		currentAgents.length === snapshot.agents.length &&

@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentRecoverySetAsideV1, DomainStoreErrorV1,
-    PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialProfileDirectoryNameV1,
-    ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
-    ProviderCredentialProfileV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryLoginV1,
-    ProviderRecoveryPolicyV1, ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
+    PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderAccountRoomV1,
+    ProviderCredentialProfileDirectoryNameV1, ProviderCredentialProfileRegistrationV1,
+    ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderIdV1,
+    ProviderOrganizationV1, ProviderRecoveryLoginV1, ProviderRecoveryPolicyV1,
+    ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
     provider_credential_environment_policy_v1,
 };
 use hmux_client::ProviderStateEnvironment;
@@ -297,8 +298,8 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
 pub(crate) struct RecoveryPoolObservationV1 {
     /// The app's latest reading for each account, for the usage owner.
     pub(crate) usage: Vec<ProviderRecoveryUsageV1>,
-    /// Per-model readings for a new launch only, never written to the store.
-    pub(crate) launch_usage: Vec<ProviderRecoveryUsageV1>,
+    /// Per-model readings that only rank accounts, never written to the store.
+    pub(crate) rooms: Vec<ProviderAccountRoomV1>,
     /// Accounts known to be signed out or to be the source's own login, and
     /// accounts outside the source's organization the policy does not group
     /// with it.
@@ -1061,12 +1062,16 @@ where
         launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
     ) -> Self {
         Self {
+            sign_ins: ProviderSignIns::at_startup(&home),
             home,
             store,
             launch_preparer,
             listed_sign_ins: ListedSignIns::default(),
-            sign_ins: ProviderSignIns::default(),
         }
+    }
+
+    pub(crate) fn dure_home(&self) -> &Path {
+        &self.home
     }
 
     /// The provider sign-ins this backend runs in its profile directories.
@@ -2046,10 +2051,17 @@ where
                 None => login.launch_window(model),
             };
             if let Some(window) = room {
-                pool.launch_usage.push(ProviderRecoveryUsageV1 {
-                    profile: account.profile.clone(),
-                    used_percent: Some(window.used_percent),
-                    observed_at_ms: window.captured_at_ms,
+                let models = match matching {
+                    Some((_, models)) => models.iter().map(Option::as_deref).collect(),
+                    None => vec![model],
+                };
+                pool.rooms.push(ProviderAccountRoomV1 {
+                    usage: ProviderRecoveryUsageV1 {
+                        profile: account.profile.clone(),
+                        used_percent: Some(window.used_percent),
+                        observed_at_ms: window.captured_at_ms,
+                    },
+                    week: login.week(&models, observed_at_ms),
                 });
             }
             if login.signed_in == Some(false)
@@ -2640,6 +2652,29 @@ where
         )
         .ok()
         .map(|folder| folder.canonical_path)
+    }
+
+    /// `profile` with the generation its account is registered with now, where
+    /// it names none: an adopted session knows only its account, not the
+    /// generation its process started on. For what starts next, never as the
+    /// running process's own.
+    pub(crate) async fn with_generation(
+        &self,
+        provider_id: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<AgentExecutionProfileV1, ProviderCredentialProfileErrorV1> {
+        let AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation: None,
+        } = profile
+        else {
+            return Ok(profile.clone());
+        };
+        let registered = self.registered_reference(provider_id, reference_id).await?;
+        Ok(AgentExecutionProfileV1::CredentialReference {
+            reference_id: reference_id.clone(),
+            credential_generation: Some(registered.profile().credential_generation.clone()),
+        })
     }
 
     /// Read one public execution-profile reference without accepting private

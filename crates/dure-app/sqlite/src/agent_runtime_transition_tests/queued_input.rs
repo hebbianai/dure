@@ -197,6 +197,47 @@ async fn commit(
 }
 
 #[tokio::test]
+async fn switching_to_a_terminal_retires_a_reserved_queue_attempt_as_uncertain() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = agent_with_conversation(&temp_dir, &chat_selection()).await;
+    let prompt = input("reserved", 135);
+    let session = &prompt.interaction_session_id;
+    store.enqueue_agent_turn(&prompt, None).await.unwrap();
+    store
+        .prepare_queued_agent_turn_with_admission(session, &prompt.runtime, 136, true, None)
+        .await
+        .unwrap()
+        .expect("reserved for cloud admission");
+    let plan = to_terminal("switch-to-terminal");
+    store.admit_agent_runtime_transition(&plan).await.unwrap();
+    step(
+        &store,
+        &plan,
+        AgentRuntimeTransitionAdvanceV1::SourceStopped,
+        150,
+    )
+    .await;
+    commit_to_terminal(&store, &plan).await;
+
+    assert!(!store.has_queued_agent_turns(session).await.unwrap());
+    let kept = store
+        .inspect_agent_input(session, &prompt.client_message_id)
+        .await
+        .unwrap();
+    let Some(AgentInputReceiptV1::Turn { receipt }) = kept else {
+        panic!("the canceled input should expose its reserved attempt");
+    };
+    assert_eq!(receipt.state, dure_app::AgentTurnEffectStateV1::Uncertain);
+    assert!(
+        store
+            .interrupted_turn(&chat_binding())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn input_for_an_agent_switching_to_a_terminal_is_refused_and_earlier_input_is_canceled() {
     let temp_dir = TempDir::new().unwrap();
     let store = agent_with_conversation(&temp_dir, &chat_selection()).await;

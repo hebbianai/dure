@@ -34,7 +34,7 @@ pub(crate) struct WindowsTerminalSurface {
     process_observed_agent_prompt: bool,
     agent_prompt_while_working: bool,
     draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
-    attention_response_input: bool,
+    attention_response_input: hmux_runtime_contract::AttentionResponseInput,
     draft_resolution_input: bool,
 }
 
@@ -65,9 +65,7 @@ impl WindowsTerminalSurface {
         let draft_guarded_input =
             hmux_runtime_contract::DraftGuardedInput::selected(selected_capabilities);
         let attention_response_input =
-            hmux_runtime_contract::terminal_attention_response_input_permitted(
-                selected_capabilities,
-            );
+            hmux_runtime_contract::AttentionResponseInput::selected(selected_capabilities);
         let draft_resolution_input =
             hmux_runtime_contract::terminal_draft_resolution_input_permitted(
                 selected_capabilities,
@@ -223,18 +221,6 @@ pub(crate) fn terminal_record(
     }
 }
 
-pub(crate) fn input_written(
-    record_id: u64,
-    input_baseline_output_sequence: u64,
-    agent_runtime_revision: Option<u64>,
-) -> terminal_state_record::Body {
-    terminal_state_record::Body::InputReceipt(crate::input_receipt::written(
-        record_id,
-        input_baseline_output_sequence,
-        agent_runtime_revision,
-    ))
-}
-
 pub(crate) fn input_refused(
     record_id: u64,
     reason: InputRefusalReason,
@@ -250,16 +236,6 @@ pub(crate) fn input_not_written(
     detail: Option<String>,
 ) -> terminal_state_record::Body {
     terminal_state_record::Body::InputReceipt(crate::input_receipt::not_written(
-        record_id, reason, detail,
-    ))
-}
-
-pub(crate) fn input_failed(
-    record_id: u64,
-    reason: OperationReceiptReason,
-    detail: Option<String>,
-) -> terminal_state_record::Body {
-    terminal_state_record::Body::InputReceipt(crate::input_receipt::failed(
         record_id, reason, detail,
     ))
 }

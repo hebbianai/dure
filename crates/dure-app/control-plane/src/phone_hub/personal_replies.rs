@@ -6,36 +6,69 @@ use std::collections::BTreeSet;
 use agent_orchestration::domain::SenderOrigin;
 use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnStageEvidenceV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
-use dure_team::conversation::ConversationKind;
+use dure_team::conversation::{ConversationKind, Delivery, DeliveryState, MAX_BODY_BYTES};
 use dure_team::host::{Answer, Command, Query};
 use dure_team::id::{AgentRef, ClientId, HomeId};
 use sha2::{Digest, Sha256};
 
 use crate::agent_final_response::{cut, turn};
-use crate::team::{Decided, Opened, PersonalError, Who};
-use crate::{ServiceState, caller_agent_claim::CallerAgentClaimV1};
+use crate::team::{Decided, EndedTurn, Opened, PersonalError, TurnSaid, Who};
+use crate::{ServiceState, agent_start, caller_agent_claim::CallerAgentClaimV1};
 
 use super::personal_direct::KeptAt;
 use super::personal_route::mention_ids;
 
+#[cfg(test)]
+tokio::task_local! {
+    /// A notice's read limit in a test, which passes once the answer is stored
+    /// and not when a busy machine reads slowly.
+    pub(crate) static LIMIT_PASSED_AFTER_STORING: std::time::Duration;
+}
+
+/// How long a notice waits for the files of the answer before it.
+const FILES_BEFORE_A_NOTICE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long an answer waits to learn its question's project.
+const PROJECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How the person's words are answered, as the agent that received them or
 /// is reminded of them is told. Being kept is not being notified: an agent
 /// that takes one for the other reports it wrongly, or sends it again.
+///
+/// It names each form this backend keeps, so an agent need not find them in the
+/// guide (#4479). The block a response ends with is read by
+/// [`super::answer_block`]. The first page of `cli/skills/dure/SKILL.md` says
+/// the same.
 pub(super) fn how_to_answer(auto_reply: bool) -> String {
-    let delivery = if auto_reply {
-        "Your final response returns to this conversation automatically unless you already wrote \
-         to the person after their latest message. You can write directly with `dure notify -- \
-         <text>`. If you do after their latest message, send your final answer with it too."
+    let (delivery, choice, instead) = if auto_reply {
+        (
+            "Your final response returns to this conversation automatically, as text.",
+            "A choice for the person, or a picture, page or document: end your response with a \
+             fenced code block marked `dure`. It holds a line `file: <path>` for each file, and \
+             `question: <question>` with 2 to 6 lines `- <choice>`, not a numbered list. A file \
+             outside your working folder: `dure notify --file PATH -- <text>`. A question that asks \
+             leave to spend, delete, publish, give access or sign in: `dure notify --permission \
+             --option A --option B -- <question>`.",
+            " Once a message by `dure notify` without `--progress` is kept, your final response is \
+             not sent: put your whole answer in that message.",
+        )
     } else {
         // Dure cannot read this provider's transcript.
-        "Your terminal response is not sent to this conversation automatically. To answer the \
-         user, run `dure notify -- <text>`."
+        (
+            "Your terminal response is not sent to this conversation automatically. To answer the \
+             user, run `dure notify -- <text>`.",
+            "A choice for the person: `dure notify --option A --option B -- <question>`, not a \
+             numbered list; add `--permission` only when it asks leave to spend, delete, \
+             publish, give access or sign in. A picture, page or document: `dure notify --file \
+             PATH -- <text>`.",
+            "",
+        )
     };
     format!(
-        "{delivery} An answer kept in this conversation is there for the person to read, even \
-         when no app or phone could be notified: the command's receipt says both, and a kept \
-         answer is never sent again. Give a command the person should run in a fenced code block \
-         of its own: the exact text to paste, without `$`. Say why first."
+        "{delivery} Use the form that fits. {choice} More than a minute of work: first `dure \
+         notify --progress -- <one line>`. Several things compared: a table. Give a command the \
+         person should run in a fenced code block of its own: the exact text to paste, without \
+         `$`. Say why first.{instead} A kept message can be read even when nobody was notified: \
+         never send it again."
     )
 }
 
@@ -46,9 +79,12 @@ pub(crate) async fn discover(
     home: &HomeId,
 ) -> Result<BTreeSet<AgentRef>, PersonalError> {
     let mut agents = BTreeSet::new();
+    // A recoverable answer must end before the next turn starts and
+    // that turn must start before the notice. Older notices stand.
+    let cutoff = opened.reply_cutoff();
     for agent in recent_agents(opened, home).await? {
         if !opened
-            .reply_candidates(home.clone(), agent.clone())
+            .reply_window(home.clone(), agent.clone(), Some(cutoff))
             .await?
             .is_empty()
         {
@@ -94,14 +130,30 @@ pub(crate) async fn recent_agents(
     Ok(agents)
 }
 
+#[derive(Debug)]
+pub(crate) enum Failure {
+    Unreadable,
+    Post(String),
+}
+
+impl From<PersonalError> for Failure {
+    fn from(_: PersonalError) -> Self {
+        Self::Unreadable
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Finished {
     pub posted: bool,
     pub waiting: bool,
     /// This completed turn took Work input but supplied no final text.
     pub unanswered: bool,
-    /// None of the person's words that wait for a reply was taken yet.
-    pub untaken: bool,
+    /// An answer waits for its files, and later ones for it.
+    pub(super) reading: bool,
+    pub(super) missing: bool,
+    pub(super) limited: bool,
+    pub(super) expired: Vec<String>,
+    pub(super) skipped: Vec<String>,
 }
 
 pub(crate) async fn finish(
@@ -109,12 +161,37 @@ pub(crate) async fn finish(
     opened: &Opened,
     home: &HomeId,
     agent: &AgentIdV1,
-) -> Result<Finished, PersonalError> {
+    may_have_finished: bool,
+) -> Result<Finished, Failure> {
+    finish_with_read_limit(state, opened, home, agent, may_have_finished, None).await
+}
+
+// Share the notice's deadline across source lookups and the transcript
+// read. No settlement, post or alert is cancelled when it expires.
+async fn read_before<T>(
+    deadline: Option<tokio::time::Instant>,
+    read: impl Future<Output = T>,
+) -> Result<T, Failure> {
+    match deadline {
+        Some(end) => tokio::time::timeout_at(end, read)
+            .await
+            .map_err(|_| Failure::Unreadable),
+        None => Ok(read.await),
+    }
+}
+
+pub(super) async fn finish_with_read_limit(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    agent: &AgentIdV1,
+    may_have_finished: bool,
+    limit: Option<std::time::Duration>,
+) -> Result<Finished, Failure> {
+    let agent_ref = AgentRef::new(agent.as_str()).map_err(unavailable)?;
+    let cutoff = opened.reply_cutoff();
     let candidates = opened
-        .reply_candidates(
-            home.clone(),
-            AgentRef::new(agent.as_str()).map_err(unavailable)?,
-        )
+        .reply_window(home.clone(), agent_ref.clone(), Some(cutoff))
         .await?;
     let Some(first) = candidates.first() else {
         return Ok(Finished::default());
@@ -125,39 +202,193 @@ pub(crate) async fn finish(
             candidates.iter().map(|message| message.seq).collect(),
         )
         .await?;
-    if !deliveries.iter().any(|delivery| {
-        delivery.agent.as_str() == agent.as_str()
-            && delivery.state == dure_team::conversation::DeliveryState::Taken
-    }) {
+    let mut result = Finished {
+        waiting: true,
+        ..Finished::default()
+    };
+    #[cfg(test)]
+    let limit = limit.map(|limit| LIMIT_PASSED_AFTER_STORING.try_get().unwrap_or(limit));
+    let deadline = limit.map(|limit| tokio::time::Instant::now() + limit);
+    // Receipt can be proven even while a first turn is still running.
+    let initial = held_start(state, agent, &deliveries, may_have_finished, deadline).await?;
+    if !may_have_finished {
+        return Ok(result);
+    }
+    let (source, at) = if let Some((source, at)) = initial {
+        (source, Some(at))
+    } else if deliveries
+        .iter()
+        .any(|delivery| delivery.agent == agent_ref && delivery.state == DeliveryState::Taken)
+    {
+        match read_before(deadline, turn::source(state, agent)).await? {
+            Ok(Some(source)) => (source, None),
+            Ok(None) => {
+                result.missing = true;
+                return Ok(result);
+            }
+            Err(error) if error.code == "agent_runtime_native_history_unsupported" => {
+                return Ok(finish_unsupported_native(
+                    state,
+                    opened,
+                    home,
+                    agent,
+                    &candidates,
+                    &deliveries,
+                )
+                .await?);
+            }
+            Err(_) => return Err(Failure::Unreadable),
+        }
+    } else {
+        return Ok(result);
+    };
+    let history = read_before(
+        deadline,
+        source.read(state, at, first.created_at_ms.max(cutoff)),
+    )
+    .await?
+    .map_err(|_| Failure::Unreadable)?;
+    let turns = history.turns;
+    result.limited = history.limited;
+    result.missing = turns.is_empty() && history.preceding_ms.is_none() && !history.limited;
+    let latest = turns
+        .last()
+        .and_then(|turn| turn.finished_at_ms)
+        .or(history.preceding_ms);
+    if let Some(end) = history.preceding_ms
+        && end >= first.created_at_ms
+        && end < cutoff
+        && !turns.iter().any(|turn| turn.finished_at_ms == Some(end))
+    {
+        result.expired.push(end.to_string());
+    }
+    // An unchanged, exhausted history cannot improve on a timed retry.
+    // New input, a workspace wake or a running turn can reopen the search.
+    if history.limited
+        || latest
+            .is_some_and(|end| end < cutoff && candidates.iter().all(|m| m.created_at_ms <= end))
+    {
+        result.waiting = false;
+    }
+    // The existing transaction advances a high-water mark. A failed
+    // earlier post must therefore stop this pass before any later one.
+    for (index, completed) in turns.iter().enumerate() {
+        if let Some(end) = completed.finished_at_ms {
+            if end < first.created_at_ms {
+                continue;
+            }
+            if end < cutoff {
+                result.expired.push(completed.key.clone());
+                continue;
+            }
+        } else if history.limited || first.created_at_ms < cutoff {
+            // No timestamp proves that a partial or old history is recent.
+            if !history.limited {
+                result.skipped.push(completed.key.clone());
+            }
+            continue;
+        }
+        let next = turns.get(index + 1).and_then(|turn| turn.started_at_ms);
+        // A notice behind this answer waits for its files, but not for long.
+        let files = limit.map(|_| FILES_BEFORE_A_NOTICE);
+        match conclude(state, opened, home, agent, completed, (next, files)).await {
+            Ok(TurnAnswer::Posted) => {
+                result.posted = true;
+                if opened
+                    .reply_window(home.clone(), agent_ref.clone(), Some(cutoff))
+                    .await?
+                    .is_empty()
+                {
+                    break;
+                }
+            }
+            Ok(TurnAnswer::NoText) => result.unanswered = true,
+            Ok(TurnAnswer::Reading) => {
+                result.unanswered = false;
+                result.waiting = true;
+                result.reading = true;
+                return Ok(result);
+            }
+            Ok(TurnAnswer::Skipped) => result.skipped.push(completed.key.clone()),
+            Err(_) => return Err(Failure::Post(completed.key.clone())),
+        }
+    }
+    if result.posted {
+        // Recheck what still needs a reply before sending any reminder.
+        result.unanswered = false;
+    } else if opened
+        .reply_window(home.clone(), agent_ref, latest)
+        .await?
+        .is_empty()
+    {
+        // The notice preceded the last known end. Only a later notice
+        // could still need another turn to disambiguate it.
         return Ok(Finished {
-            waiting: true,
-            untaken: true,
+            limited: result.limited,
             ..Finished::default()
         });
     }
-    let completed = match turn::read(state, agent).await {
-        Ok(Some(completed)) => completed,
-        Ok(None) => {
-            return Ok(Finished {
-                waiting: true,
-                ..Finished::default()
-            });
-        }
-        Err(error) if error.code == "agent_runtime_native_history_unsupported" => {
-            return finish_unsupported_native(state, opened, home, agent, &candidates, &deliveries)
-                .await;
-        }
-        Err(error) => return Err(unavailable(error.code)),
+    Ok(result)
+}
+
+/// Recover the first answer before a later one advances the reply cutoff.
+/// After a crash between settlement and posting, the unanswered note is
+/// already Taken but the spawn journal still records the uncertain handoff.
+async fn held_start(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    deliveries: &[Delivery],
+    may_have_finished: bool,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<Option<(turn::Source, u64)>, Failure> {
+    let Some(note) = deliveries.iter().find(|delivery| {
+        delivery.agent.as_str() == agent.as_str()
+            && agent_start::is_note_delivery(&delivery.id)
+            && (delivery.state == DeliveryState::Held
+                || may_have_finished && delivery.state == DeliveryState::Taken)
+    }) else {
+        return Ok(None);
     };
-    let answer = conclude(state, opened, home, agent, &completed).await?;
-    // The next pass verifies the remaining cutoff, including any later
-    // input, without another discovery query in the person's name.
-    Ok(Finished {
-        posted: answer == TurnAnswer::Posted,
-        waiting: true,
-        unanswered: answer == TurnAnswer::NoText,
-        untaken: false,
-    })
+    let Some(receipt) =
+        read_before(deadline, agent_start::terminal_note(state, agent, &note.id)).await?
+    else {
+        return Ok(None);
+    };
+    if note.state == DeliveryState::Taken
+        && receipt.state != dure_app::AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    {
+        return Ok(None);
+    }
+    let source = match read_before(deadline, turn::source(state, agent)).await? {
+        Ok(Some(source)) => source,
+        Ok(None) => return Ok(None),
+        Err(error) if error.code == "agent_runtime_native_history_unsupported" => return Ok(None),
+        Err(_) => return Err(Failure::Unreadable),
+    };
+    let turn::Source::Native {
+        selection,
+        conversation,
+    } = &source
+    else {
+        return Ok(None);
+    };
+    let Some((digest, at)) = read_before(
+        deadline,
+        crate::agent_runtime_native_io::native_initial_prompt(state, selection, conversation),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if !crate::agent_spawn_apply::terminal_prompt_taken(&receipt, Some(&digest)) {
+        return Ok(None);
+    }
+    if note.state == DeliveryState::Held {
+        agent_start::finish_note(state, &receipt)
+            .await
+            .map_err(|_| Failure::Unreadable)?;
+    }
+    Ok(Some((source, at)))
 }
 
 /// Native CLI providers without a transcript reader cannot return a turn's
@@ -203,8 +434,7 @@ async fn finish_unsupported_native(
         return Ok(Finished {
             posted: false,
             waiting: has_inbox_record,
-            unanswered: false,
-            untaken: false,
+            ..Finished::default()
         });
     };
     let Decided::Done(_) = opened
@@ -225,7 +455,7 @@ async fn finish_unsupported_native(
         posted: false,
         waiting: !nudged,
         unanswered: !nudged,
-        untaken: false,
+        ..Finished::default()
     })
 }
 
@@ -233,6 +463,8 @@ async fn finish_unsupported_native(
 pub(crate) enum TurnAnswer {
     Skipped,
     NoText,
+    /// Its files are still read. The route is woken when they are.
+    Reading,
     Posted,
 }
 
@@ -244,7 +476,8 @@ pub(crate) async fn answer(
     agent: &AgentIdV1,
     turn: &turn::Completed,
 ) -> Result<bool, PersonalError> {
-    Ok(conclude(state, opened, home, agent, turn).await? == TurnAnswer::Posted)
+    let answer = conclude(state, opened, home, agent, turn, (None, None)).await?;
+    Ok(answer == TurnAnswer::Posted)
 }
 
 pub(crate) async fn conclude(
@@ -253,6 +486,7 @@ pub(crate) async fn conclude(
     home: &HomeId,
     agent: &AgentIdV1,
     turn: &turn::Completed,
+    (next_started, files_at_most): (Option<i64>, Option<std::time::Duration>),
 ) -> Result<TurnAnswer, PersonalError> {
     let Some(started_at_ms) = turn.started_at_ms else {
         return Ok(TurnAnswer::Skipped);
@@ -268,8 +502,11 @@ pub(crate) async fn conclude(
         return Ok(TurnAnswer::Skipped);
     }
     let agent_ref = AgentRef::new(agent.as_str()).map_err(unavailable)?;
+    // A direct notice suppresses this answer unless a later turn
+    // demonstrably started after this end and before the notice.
+    let next = next_started.filter(|start| turn.finished_at_ms.is_some_and(|end| end <= *start));
     let candidates = opened
-        .reply_candidates(home.clone(), agent_ref.clone())
+        .reply_window(home.clone(), agent_ref.clone(), next)
         .await?;
     let Some(first) = candidates.first() else {
         return Ok(TurnAnswer::Skipped);
@@ -379,7 +616,7 @@ pub(crate) async fn conclude(
         )
         .await?
     else {
-        return Ok(TurnAnswer::Skipped);
+        return Err(unavailable("reply_post_failed"));
     };
     let Some(text) = turn
         .response
@@ -388,33 +625,106 @@ pub(crate) async fn conclude(
     else {
         return Ok(TurnAnswer::NoText);
     };
-    let client_id = client_id(agent.as_str(), &turn.key, received);
-    let (text, _) = cut(text, dure_team::conversation::MAX_BODY_BYTES);
-    let posted = opened
-        .answer_turn(
-            home,
-            agent_ref,
-            (conversation.clone(), received),
-            text.to_owned(),
-            client_id,
-        )
-        .await?;
-    let Decided::Done(Some(seq)) = posted else {
-        return Ok(TurnAnswer::Skipped);
+    let kept = EndedTurn {
+        home: home.clone(),
+        agent: agent_ref,
+        conversation: conversation.clone(),
+        received_seq: received,
+        client_id: client_id(agent.as_str(), &turn.key, received),
+        next_start: next,
     };
-    state
-        .phone_hub
-        .personal_progress
-        .clear_through(&opened.organization, &conversation, received);
     let claim = CallerAgentClaimV1 {
         agent_id: Some(agent.clone()),
         session: None,
     };
+    let as_written = TurnSaid {
+        text: cut(text, MAX_BODY_BYTES).0.to_owned(),
+        ..TurnSaid::default()
+    };
+    // A question or a file the host does not take is no reason to lose the
+    // answer: then it goes as it was written, with its files if it can.
+    let mut ways = vec![as_written];
+    let mut file_names = String::new();
+    if let Some(block) = super::answer_block::read(text) {
+        // The files of one already answered are not read.
+        if !opened.turn_waits(kept.clone()).await? {
+            state.phone_hub.answer_files.forget(kept.client_id.as_str());
+            return Ok(TurnAnswer::Skipped);
+        }
+        let sender = super::notices::resolve(state, &claim).await;
+        let finished = turn.finished_at_ms;
+        let sender = sender.as_ref();
+        let files = (&block.files[..], files_at_most);
+        let sent = super::answer_files::sent(state, opened, &kept, sender, finished, files).await;
+        let Some(sent) = sent else {
+            return Ok(TurnAnswer::Reading);
+        };
+        file_names = sent.names.join(", ");
+        let mut said = TurnSaid {
+            text: block.body(&sent.not_sent, MAX_BODY_BYTES),
+            ask: None,
+            attachments: sent.attachments.clone(),
+        };
+        let not_sent = sent.not_sent.join("\n");
+        let room = MAX_BODY_BYTES.saturating_sub(not_sent.len() + 2);
+        let plain = format!("{}\n\n{not_sent}", cut(text, room).0.trim_end());
+        ways.push(TurnSaid {
+            text: plain.trim_end().to_owned(),
+            ..said.clone()
+        });
+        if let Some((_, mut question)) = block.asks {
+            // As for `dure notify`, only this backend names the project.
+            if let Some(sender) = sender {
+                // A disk that does not answer holds no answer back.
+                let project = super::notices::project_of(state, sender);
+                let project = tokio::time::timeout(PROJECT_WITHIN, project).await;
+                question.project = project.ok().flatten();
+            }
+            said.ask = Some(question);
+        }
+        ways.push(said);
+    }
+    let (said, posted) = loop {
+        let Some(said) = ways.pop() else {
+            return Err(unavailable("reply_post_failed"));
+        };
+        let posted = opened.answer_turn(kept.clone(), said.clone()).await?;
+        if let Decided::Done(posted) = posted {
+            break (said, posted);
+        }
+    };
+    state.phone_hub.answer_files.forget(kept.client_id.as_str());
+    let Some(seq) = posted else {
+        return Ok(TurnAnswer::Skipped);
+    };
+    #[cfg(test)]
+    if let Ok(limit) = LIMIT_PASSED_AFTER_STORING.try_get() {
+        tokio::time::pause();
+        tokio::time::advance(limit).await;
+        tokio::time::resume();
+    }
+    state
+        .phone_hub
+        .personal_progress
+        .clear_through(&opened.organization, &conversation, received);
+    // A Run replay still settles and keeps its answer. Only the person's
+    // alerts and unread count exclude an answer to another agent's order.
+    // The answer is already committed. A failed lookup must leave its
+    // alert eligible now because a retry will see the posted answer.
+    if received == 1 && opened.order_report(state, home, &conversation, seq).await {
+        return Ok(TurnAnswer::Posted);
+    }
     if let Some(sender) = super::notices::resolve(state, &claim).await {
+        // An answer that is only files is announced by their names.
+        let alert = if said.text.trim().is_empty() {
+            &file_names
+        } else {
+            &said.text
+        };
         super::notices::alert_kept(
             state,
             &sender,
-            text,
+            alert,
             KeptAt {
                 organization: opened.organization.clone(),
                 conversation,
@@ -493,6 +803,9 @@ pub(crate) async fn answers_a_work_message(
                 .is_some_and(|id| id.starts_with(super::personal_route::WORK_INPUT_PREFIX))
     }) {
         return Ok(true);
+    }
+    if turn.chat_turn_id.is_none() && turn.initial_prompt_digest.is_none() {
+        return Ok(false);
     }
     let Some(receipt) = state
         .store

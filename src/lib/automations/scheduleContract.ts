@@ -238,8 +238,9 @@ export const AGENT_ENDED = "schedule_agent_ended";
 /** The backend has no agent to send the prompt to. */
 export const AGENT_NOT_FOUND = "schedule_agent_not_found";
 
-/** Why a prompt for an agent that exists was not sent. */
-const PROMPT_NOT_SENT: Record<string, string> = {
+/** Why a prompt for an agent that exists did not have a confirmed delivery. */
+const PROMPT_FAILURES: Record<string, string> = {
+	agent_conversation_turn_unconfirmed: "ipc.agentConversation.deliveryUnconfirmed",
 	schedule_prompt_merged: "automations.agentPrompt.merged",
 	schedule_prompt_withdrawn: "automations.agentPrompt.withdrawn",
 	schedule_prompt_outdated: "automations.agentPrompt.outdated",
@@ -266,14 +267,14 @@ const PROMPT_WAITS: Record<string, string> = {
 function promptStatus({ launchState, errorCode, runtime }: ScheduleOccurrence): string {
 	if (launchState === "started") return t("automations.agentPrompt.sent");
 	if (launchState === "failed")
-		return t(PROMPT_NOT_SENT[errorCode ?? ""] ?? "automations.agentPrompt.notSent");
+		return t(PROMPT_FAILURES[errorCode ?? ""] ?? "automations.agentPrompt.notSent");
 	return t(PROMPT_WAITS[schedulePromptWait(runtime) ?? ""] ?? "automations.agentPrompt.waiting");
 }
 
 /** Whether the run's status already says in words why it didn't start, or
  * why its prompt was not sent. */
 export function saysWhyNotStarted({ launchState, errorCode, agentId }: ScheduleOccurrence): boolean {
-	const said = agentId === undefined ? START_FAILURES : PROMPT_NOT_SENT;
+	const said = agentId === undefined ? START_FAILURES : PROMPT_FAILURES;
 	return launchState === "failed" && errorCode !== undefined && errorCode in said;
 }
 

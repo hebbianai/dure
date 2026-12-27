@@ -440,6 +440,30 @@ describe("normalizePersistedAgents", () => {
 		expect(orphanReason.pendingCredentialSwitch).toBeUndefined();
 	});
 
+	// Its backend is read again when its change feed opens (#3902).
+	it("keeps the change a backend holds for the agent's rest as last read, and drops a malformed one", () => {
+		const atRest = {
+			changeId: "change-1",
+			askedRevision: 4,
+			choice: { account: { id: null }, effort: { id: "high" } },
+			askedAtMs: 1_000,
+			deadlineMs: 2_000,
+			cause: "deadline_passed",
+		};
+		const [kept, ...malformed] = normalizePersistedAgents([
+			{ ...agent, atRest },
+			{ ...agent, id: "agent-2", atRest: { ...atRest, changeId: 7 } },
+			{ ...agent, id: "agent-3", atRest: { ...atRest, choice: undefined } },
+			{ ...agent, id: "agent-4", atRest: "change-1" },
+		]);
+		expect(kept.atRest).toEqual(atRest);
+		expect(malformed.map((entry) => entry.atRest)).toEqual([
+			undefined,
+			undefined,
+			undefined,
+		]);
+	});
+
 	it("keeps only a complete workflow Dispatch generation link", () => {
 		const digest = "d".repeat(64);
 		const [valid, malformed] = normalizePersistedAgents([

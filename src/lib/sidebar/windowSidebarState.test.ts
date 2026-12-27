@@ -9,7 +9,7 @@ import {
 import { createWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 
 describe("window sidebar state", () => {
-	it("restores Space for an old plugin tab with no saved container", () => {
+	it("returns to Spaces from Work for an old plugin tab with no saved container", () => {
 		const saved = JSON.stringify({
 			state: { open: true, width: 360, tab: "plugin" },
 			version: 1,
@@ -17,7 +17,8 @@ describe("window sidebar state", () => {
 		expect(initialWindowSidebarState("main", saved, null)).toMatchObject({
 			open: true,
 			width: 360,
-			tab: "spaces",
+			tab: "work",
+			spacesTab: "spaces",
 		});
 	});
 	it("persists plugin container and view changes only through its own window writer", () => {
@@ -38,6 +39,7 @@ describe("window sidebar state", () => {
 		expect(save).toHaveBeenLastCalledWith({
 			...MAIN_WINDOW_SIDEBAR_DEFAULT,
 			tab: "plugin",
+			spacesTab: "plugin",
 			pluginSelection: selection,
 		});
 		main.getState().selectPluginView({ ...selection, viewId: "other" });
@@ -45,6 +47,7 @@ describe("window sidebar state", () => {
 		expect(save).toHaveBeenLastCalledWith({
 			...MAIN_WINDOW_SIDEBAR_DEFAULT,
 			tab: "plugin",
+			spacesTab: "plugin",
 			pluginSelection: { ...selection, viewId: "other" },
 		});
 		main.getState().selectPluginView({ ...selection, viewId: "other" });
@@ -68,6 +71,7 @@ describe("window sidebar state", () => {
 				open: false,
 				width: 412,
 				tab: "plugin",
+				spacesTab: "plugin",
 				pluginSelection: { containerKey: "missing", viewId: null },
 			},
 			save,
@@ -77,6 +81,7 @@ describe("window sidebar state", () => {
 			open: false,
 			width: 412,
 			tab: "spaces",
+			spacesTab: "spaces",
 			pluginSelection: null,
 		});
 		store.getState().setTab("files");
@@ -95,7 +100,8 @@ describe("window sidebar state", () => {
 		expect(initialWindowSidebarState("main", saved, null)).toEqual({
 			open: false,
 			width: 360,
-			tab: "spaces",
+			tab: "work",
+			spacesTab: "spaces",
 			pluginSelection: null,
 		});
 	});
@@ -106,7 +112,8 @@ describe("window sidebar state", () => {
 		expect(initialWindowSidebarState("main", null, legacy)).toEqual({
 			open: true,
 			width: 400,
-			tab: "spaces",
+			tab: "work",
+			spacesTab: "spaces",
 			pluginSelection: null,
 		});
 	});
@@ -144,7 +151,8 @@ describe("window sidebar state", () => {
 		expect(initialWindowSidebarState("main", null, legacy)).toEqual({
 			open: false,
 			width: 412,
-			tab: "files",
+			tab: "work",
+			spacesTab: "files",
 			pluginSelection: null,
 		});
 	});
@@ -154,6 +162,7 @@ describe("window sidebar state", () => {
 			open: true,
 			width: 360,
 			tab: "recovery",
+			spacesTab: "recovery",
 			pluginSelection: null,
 		});
 		const legacy = JSON.stringify({
@@ -168,6 +177,7 @@ describe("window sidebar state", () => {
 			open: true,
 			width: 360,
 			tab: "recovery",
+			spacesTab: "recovery",
 			pluginSelection: null,
 		});
 	});
@@ -201,6 +211,7 @@ describe("window sidebar state", () => {
 			open: false,
 			width: MAIN_WINDOW_SIDEBAR_DEFAULT.width,
 			tab: MAIN_WINDOW_SIDEBAR_DEFAULT.tab,
+			spacesTab: "spaces",
 			pluginSelection: null,
 		});
 	});
@@ -208,7 +219,13 @@ describe("window sidebar state", () => {
 	it("writes a migrated main-window snapshot before shared state can drop legacy fields", () => {
 		const saveMain = vi.fn();
 		createWindowSidebarStore(
-			{ open: false, width: 412, tab: "files", pluginSelection: null },
+			{
+				open: false,
+				width: 412,
+				tab: "files",
+				spacesTab: "files",
+				pluginSelection: null,
+			},
 			saveMain,
 			true,
 		);
@@ -218,12 +235,45 @@ describe("window sidebar state", () => {
 			open: false,
 			width: 412,
 			tab: "files",
+			spacesTab: "files",
 			pluginSelection: null,
 		});
 	});
 });
 
 describe("window main view", () => {
+	it.each([
+		["spaces", "spaces"],
+		["files", "files"],
+		["plugin", "plugin"],
+		["channels", "spaces"],
+		["work", "spaces"],
+	] as const)(
+		"opens on Work once from %s, keeping the Spaces tab",
+		(tab, spacesTab) => {
+			const pluginSelection = { containerKey: "tracker", viewId: "issues" };
+			const previous = { open: false, width: 375, tab, pluginSelection };
+			const raw = JSON.stringify({ state: previous, version: 2 });
+			const first = initialWindowSidebarState("main", raw, null);
+			expect(first).toEqual({ ...previous, tab: "work", spacesTab });
+			const saved = serializeWindowSidebarState({ ...first, tab });
+			expect(initialWindowSidebarState("main", saved, null)).toEqual({
+				...previous,
+				spacesTab,
+			});
+			expect(initialWindowSidebarState("auxiliary", raw, null)).toEqual(
+				AUXILIARY_WINDOW_SIDEBAR_DEFAULT,
+			);
+		},
+	);
+
+	it("opens on Work with a clean Spaces tab for a broken record", () => {
+		expect(initialWindowSidebarState("main", "{", null)).toEqual({
+			...MAIN_WINDOW_SIDEBAR_DEFAULT,
+			spacesTab: "spaces",
+		});
+	});
+
 	it("keeps a saved Work tab, so a window that showed Work opens on it", () => {
 		const saved = serializeWindowSidebarState({
 			...MAIN_WINDOW_SIDEBAR_DEFAULT,
@@ -232,7 +282,7 @@ describe("window main view", () => {
 		expect(initialWindowSidebarState("main", saved, null).tab).toBe("work");
 	});
 
-	it("opens a new main window on Work and keeps every saved window's view", () => {
+	it("opens new and tabless windows on Work and respects a subsequent choice of Spaces", () => {
 		expect(initialWindowSidebarState("main", null, null).tab).toBe("work");
 		// A saved window keeps its tab, Spaces included.
 		const spaces = serializeWindowSidebarState({
@@ -240,17 +290,24 @@ describe("window main view", () => {
 			tab: "spaces",
 		});
 		expect(initialWindowSidebarState("main", spaces, null).tab).toBe("spaces");
-		// A snapshot from a build before Work, or a legacy one, without a tab
-		// reads as Spaces.
+		// Both older formats without a tab start on Work, with Spaces to return to.
 		const tabless = JSON.stringify({
 			state: { open: false, width: 320 },
 			version: 2,
 		});
-		expect(initialWindowSidebarState("main", tabless, null).tab).toBe("spaces");
+		expect(initialWindowSidebarState("main", tabless, null)).toMatchObject({
+			tab: "work",
+			spacesTab: "spaces",
+		});
 		const legacy = JSON.stringify({ state: { sidebarOpen: true } });
-		expect(initialWindowSidebarState("main", null, legacy).tab).toBe("spaces");
+		expect(initialWindowSidebarState("main", null, legacy)).toMatchObject({
+			tab: "work",
+			spacesTab: "spaces",
+		});
 		// Other windows have no Work view to open on.
-		expect(initialWindowSidebarState("auxiliary", null, null).tab).toBe("spaces");
+		expect(initialWindowSidebarState("auxiliary", null, null).tab).toBe(
+			"spaces",
+		);
 	});
 
 	it("returns from Work to the tab Spaces was last shown with", () => {
@@ -286,6 +343,32 @@ describe("window main view", () => {
 		expect(store.getState().tab).toBe("spaces");
 	});
 
+	it("keeps a person in place whose saved tabs this build doesn't know", () => {
+		const saved = JSON.stringify({
+			state: { open: true, width: 300, tab: "later", spacesTab: "later" },
+			version: 2,
+		});
+		expect(initialWindowSidebarState("main", saved, null)).toMatchObject({
+			tab: "spaces",
+			spacesTab: "spaces",
+		});
+	});
+	it("opens on Work once more after an older version rewrote the record", () => {
+		const { spacesTab: _, ...older } = MAIN_WINDOW_SIDEBAR_DEFAULT;
+		const saved = JSON.stringify({
+			state: { ...older, tab: "files" },
+			version: 2,
+		});
+		const next = initialWindowSidebarState("main", saved, null);
+		expect(next).toMatchObject({ tab: "work", spacesTab: "files" });
+		expect(
+			initialWindowSidebarState(
+				"main",
+				serializeWindowSidebarState({ ...next, tab: "files" }),
+				null,
+			).tab,
+		).toBe("files");
+	});
 	it("starts a window restored on Work with Spaces to return to", () => {
 		const store = createWindowSidebarStore({
 			...MAIN_WINDOW_SIDEBAR_DEFAULT,

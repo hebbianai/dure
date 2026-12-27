@@ -1,12 +1,24 @@
+import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { observeRuntimeConvergence } from "@/lib/agents/agentRuntimeConvergence";
 import {
 	type AgentRuntimeLaunchPresentation,
+	nativeRehostApplying,
 	projectAgentRuntimeLaunchPresentation,
 } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { inspectAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionInspection";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
+
+export function useNativeRehostApplying(target: Agent | string | undefined) {
+	return useStore((state) => {
+		const agent = typeof target === "string"
+			? state.agents.find((one) => one.id === target)
+			: target;
+		return !!agent && nativeRehostApplying(agent, state.agentRuntimeLaunchPresentation[agent.id]);
+	});
+}
 
 /** Reads of a runtime that is still changing before this one gives up. */
 const READ_LIMIT = 8;
@@ -50,9 +62,33 @@ export async function readTerminalLaunchPresentation(
 	if (!observed) {
 		throw new Error("The backend did not say what the agent runs with.");
 	}
+	recordTerminalObservation(getAgent(), backendProfileId, observed);
+}
+
+/** A failed replacement can have left a reservation without changing the
+ * selection. Read once, preserving the original error and the source owner. */
+export function refreshAfterFailedRehost(agent: Agent): void {
+	const backendProfileId = managedBackendProfileId(agent);
+	if (!backendProfileId) return;
+	const agentId = agent.id;
+	const owner = agentRuntimePresentationOwnerKey(agent);
+	void inspectAgentRuntimeProjection({ agentId, backendProfileId })
+		.then((observed) => {
+			const current = useStore.getState().agents.find((one) => one.id === agentId);
+			if (current && agentRuntimePresentationOwnerKey(current) === owner) {
+				recordTerminalObservation(current, backendProfileId, observed);
+			}
+		})
+		.catch(() => {});
+}
+
+export function recordTerminalObservation(
+	agent: Agent | undefined,
+	backendProfileId: string,
+	observed: DureAgentRuntimeProjectionInspectResultV1,
+): void {
 	// Nothing runs that has settings to show: a pick reads its own source.
 	if (observed.state !== "stable") return;
-	const agent = getAgent();
 	const binding = agent?.runtimeBinding;
 	if (
 		!agent ||
@@ -64,10 +100,11 @@ export async function readTerminalLaunchPresentation(
 	) {
 		return;
 	}
-	recordAgentLaunchPresentation(agentId, {
+	recordAgentLaunchPresentation(agent.id, {
 		ownerKey: agentRuntimePresentationOwnerKey(agent),
 		routeAuthority: observed.routeAuthority,
 		selectionRevision: observed.selectionRevision,
 		launchSelection: observed.launchSelection,
+		pendingNativeRehost: observed.pendingNativeRehost,
 	});
 }

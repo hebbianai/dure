@@ -24,6 +24,9 @@ impl From<Refusal> for Failure {
 
 pub type Outcome = Result<Reply, Failure>;
 
+/// See [`LocalSecrets::budget`].
+pub const REQUEST_BUDGET: Duration = Duration::from_secs(10);
+
 /// The holder resolves this workspace's direct conversation and the agent's
 /// proven local session on inspection and again at commit. It orders give,
 /// release and take-back under one lock. Check the phone before reserving
@@ -31,6 +34,12 @@ pub type Outcome = Result<Reply, Failure>;
 /// retry and take-back run inside [`SecretPhone::at_write`], taking the
 /// holder lock second. Neither lock spans a store or network wait.
 pub trait LocalSecrets: Send + Sync {
+    /// How long a phone has to send its request, and then how long it has
+    /// here until its answer.
+    fn budget(&self) -> Duration {
+        REQUEST_BUDGET
+    }
+
     fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Outcome;
 }
 
@@ -133,12 +142,12 @@ pub(super) fn serve(
     }
     // The connection sweeper also interrupts reads inside a partial TLS
     // record. A socket timeout alone restarts with each arriving byte.
-    let budget = Duration::from_secs(10);
+    let budget = holder.budget();
     connection.allow(budget);
     let Some(request) = receive(stream, Instant::now() + budget) else {
         return;
     };
-    connection.allow(crate::roundtrip::ROUND_TRIP_DEADLINE);
+    connection.allow(crate::roundtrip::ROUND_TRIP_DEADLINE.max(budget));
     let phone = SecretPhone {
         registry,
         device,

@@ -12,6 +12,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
 	isConversationHeldElsewhere,
@@ -25,7 +26,10 @@ import {
 	managedAgentRecoveryHasDeadInput,
 } from "@/lib/sessions/managed/managedAgentRecoveryEntry";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
-import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
+import {
+	ManagedConversationAlreadyActiveError,
+	recoverExitedManagedConversationPane,
+} from "@/lib/sessions/managed/managedConversationLaunch";
 import { useManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import {
 	type HmuxManagedPaneBindingV1,
@@ -233,6 +237,10 @@ export function ManagedAgentRecoveryBar({
 				agentId: agent.id,
 				panelId,
 				target: { kind: "id", id: conversationId },
+			}).catch((error: unknown) => {
+				if (!(error instanceof ManagedConversationAlreadyActiveError)) throw error;
+				// Another Agent has it: that one shows, and nothing started.
+				revealAgent(error.agentId);
 			});
 		});
 	};

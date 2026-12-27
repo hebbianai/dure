@@ -1,5 +1,6 @@
-import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
+import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import { assertShowableWithoutProject } from "@/lib/agents/agentRuntimeTransitionTarget";
 import { t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
@@ -33,12 +34,15 @@ export interface ManagedClosedLineageWakeDependencies {
 	client(
 		backendProfileId: string,
 	): Pick<DureAgentRuntimeObservationClient, "inspect" | "hibernate" | "wake">;
+	/** Refuses an answer this window could not show, before a write. */
+	assertShowable: typeof assertShowableWithoutProject;
 	project(agentId: string, runtime: StableRuntime): void;
 }
 
 const defaultDependencies: ManagedClosedLineageWakeDependencies = {
 	snapshot: () => useStore.getState(),
 	client: (profileId) => createDureAgentRuntimeClient({ profileId }),
+	assertShowable: assertShowableWithoutProject,
 	project: (agentId, runtime) => {
 		projectAgentRuntimeTransition(agentId, runtime);
 	},
@@ -72,7 +76,7 @@ export function isClosedManagedSourceLineage(error: unknown): boolean {
  * The backend refuses that where the Session's Host names another one, such as
  * after a `/clear` this app missed, and records it. An ended SSH Session then
  * starts again on that conversation, the one it ended in.
- * Returns undefined when this Agent has no backend runtime route. */
+ * Returns undefined when no backend is known to run this Agent. */
 export async function wakeClosedManagedLineage(
 	agentId: string,
 	conversationId: string | null,
@@ -84,9 +88,10 @@ export async function wakeClosedManagedLineage(
 	const project = snapshot.projects.find(
 		(candidate) => candidate.id === agent?.projectId,
 	);
-	const route = agent && agentRuntimeTransitionRoute(agent, project);
-	if (!route) return undefined;
-	const client = dependencies.client(route.backendProfileId);
+	const backendProfileId =
+		agent && agentRuntimeTransitionBackendProfileId(agent, project);
+	if (!backendProfileId) return undefined;
+	const client = dependencies.client(backendProfileId);
 	// An Agent on this computer may still run here: hibernating it takes the
 	// conversation from its Host, as before.
 	const endedRemote = (
@@ -96,7 +101,12 @@ export async function wakeClosedManagedLineage(
 		runtime.state === "stable" &&
 		runtime.interactionProfile === "native_cli" &&
 		runtime.sessionId === failedSessionId;
-	let source = await client.inspect(agentId);
+	const inspect = async () => {
+		const observed = await client.inspect(agentId);
+		dependencies.assertShowable(agentId, observed, backendProfileId);
+		return observed;
+	};
+	let source = await inspect();
 	let conversation = conversationId;
 	if (source.state === "stable") {
 		const observed = source.providerConversationRef;
@@ -134,7 +144,7 @@ export async function wakeClosedManagedLineage(
 					throw new Error(t("terminal.recovery.backendOlder"));
 				}
 				if (!dureBackendRefused(cause, HOST_NAMES_ANOTHER)) throw cause;
-				source = await client.inspect(agentId);
+				source = await inspect();
 				if (!endedRemote(source) || source.providerConversationRef === null) {
 					throw cause;
 				}

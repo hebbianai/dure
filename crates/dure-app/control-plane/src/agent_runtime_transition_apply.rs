@@ -1,14 +1,14 @@
 use dure_app::{
     AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentProviderConversationPlanV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeLaunchSelectionV1, AgentRuntimeReplacementAuthorityUpdateV1,
-    AgentRuntimeReplacementAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
-    AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
-    AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
-    AgentRuntimeTransitionSupersedeRequestV1, DomainStore, DomainStoreErrorV1, OperationIdV1,
-    ProviderIdV1,
+    AgentInteractionProfileV1, AgentProviderConversationPlanV1, AgentRestAfterFailureV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeLaunchSelectionV1,
+    AgentRuntimeReplacementAuthorityUpdateV1, AgentRuntimeReplacementAuthorityV1,
+    AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1, AgentRuntimeTargetFailureKindV1,
+    AgentRuntimeTargetFailureV1, AgentRuntimeTransitionAdvanceRequestV1,
+    AgentRuntimeTransitionAdvanceV1, AgentRuntimeTransitionEffectAuthorizationV1,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionStore, AgentRuntimeTransitionSupersedeRequestV1, DomainStore,
+    DomainStoreErrorV1, OperationIdV1, ProviderIdV1,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -34,7 +34,7 @@ mod account_conversations;
 mod admission;
 mod at_rest;
 pub(crate) use at_rest::{
-    AgentRuntimeAtRestProjectionV1, Look, Tried, ask as ask_at_rest,
+    AgentRuntimeAtRestProjectionV1, Look, Tried, ask as ask_at_rest, holding as at_rest_holding,
     try_locked as try_at_rest_locked,
 };
 mod inspection;
@@ -58,9 +58,11 @@ mod replacement;
 pub(super) use replacement::retry_parked_chat;
 pub(super) mod schedule_notice;
 mod session_settings;
+pub(crate) use session_settings::limit_message;
 pub(super) mod source_background_work;
 mod successor_prompt;
 pub(crate) use provider_handover::newest_step;
+pub(crate) use successor_prompt::HeldNotice;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
 pub(crate) use successor_prompt::tell_restored_session;

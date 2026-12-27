@@ -49,12 +49,26 @@ function downloaded({ bytes, downloadMs }) {
 }
 
 const PROGRESS = Object.freeze({
-  download: ({ name, bytes }) =>
-    `Downloading and verifying ${name}${Number.isSafeInteger(bytes) ? ` (${megabytes(bytes)} MB)` : ""}…`,
+  download: ({ name, bytes, onHost, hostSaid }) => {
+    const named = `${name}${Number.isSafeInteger(bytes) ? ` (${megabytes(bytes)} MB)` : ""}`;
+    if (onHost) return `Downloading ${named} on the host…`;
+    return hostSaid === undefined
+      ? `Downloading and verifying ${named}…`
+      : `The host can't download it itself (${hostSaid}). Downloading and verifying ${named} here…`;
+  },
   install: (event) => `${downloaded(event)}Installing it on the host and starting its backend…`,
   connect: () => "Connecting to the new backend…",
   check: () =>
     "Setting its start at boot, removing releases nothing uses there and checking what else it needs…",
+});
+
+/** The same for the steps of `dure backend remove`. */
+const REMOVE_PROGRESS = Object.freeze({
+  settings: "Taking Dure's entries out of Claude's and Codex's settings there…",
+  service: "Taking away its start with the server…",
+  phones: "Telling its phones…",
+  backend: "Stopping the backend…",
+  files: "Deleting Dure's files there…",
 });
 
 /** Run `perform` and print its report, or its error report and exit 2. */
@@ -79,12 +93,10 @@ async function reportOutcome(opts, perform, { format, errorReport }) {
  * JSON line per stage, so stdout keeps the single report. A reader that went
  * away (the app that started the update quit) does not stop the install
  * halfway, past its rollback: the failed write is dropped. */
-const progressFor = (opts) => {
+const progressFor = (opts, inJson = backendSetupProgress, inWords = backendSetupProgressText) => {
   process.stderr.on("error", () => {});
   return (event) => {
-    process.stderr.write(
-      `${opts.json ? JSON.stringify(backendSetupProgress(event)) : backendSetupProgressText(event)}\n`,
-    );
+    process.stderr.write(`${opts.json ? JSON.stringify(inJson(event)) : inWords(event)}\n`);
   };
 };
 
@@ -95,14 +107,17 @@ export function backendSetupProgressText(event) {
 
 /** The JSON line a stage prints: `stage`; the package name and size (`bytes`)
  * while it downloads and once it installs; and then how long the download and
- * its check took (`downloadMs`). */
-export function backendSetupProgress({ stage, name, bytes, downloadMs }) {
+ * its check took (`downloadMs`). A download says whether the host makes it
+ * (`onHost`), or why the host could not and it is made here (`hostSaid`). */
+export function backendSetupProgress({ stage, name, bytes, onHost, hostSaid, downloadMs }) {
   return {
     schemaVersion: 1,
     kind: "dure.backend.install.progress",
     stage,
     ...(name === undefined ? {} : { name }),
     ...(bytes === undefined ? {} : { bytes }),
+    ...(onHost === undefined ? {} : { onHost }),
+    ...(hostSaid === undefined ? {} : { hostSaid }),
     ...(downloadMs === undefined ? {} : { downloadMs }),
   };
 }
@@ -265,6 +280,12 @@ export async function runBackendRepinCommand(opts, context) {
   });
 }
 
+const removalProgress = (opts) => progressFor(
+  opts,
+  (stage) => ({ schemaVersion: 1, kind: "dure.backend.remove.progress", stage }),
+  (stage) => REMOVE_PROGRESS[stage],
+);
+
 /** `dure backend remove <ID>`: what removing the backend on the host profile
  * `<ID>` reaches would stop, remove and leave, with the token that carries it
  * out. It changes nothing; `--plan <token>` does. */
@@ -281,7 +302,7 @@ export async function runBackendRemoveCommand(opts, context) {
   await reportOutcome(
     opts,
     async () => {
-      if (carriesOut) return removeBackend({ profileId, token });
+      if (carriesOut) return removeBackend({ profileId, token }, { onStep: removalProgress(opts) });
       const plan = await planBackendRemoval({ profileId });
       return { ...plan, token: removalToken(plan) };
     },

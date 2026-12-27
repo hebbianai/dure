@@ -10,6 +10,7 @@
 //! asks it to check now with [`REFRESH_OPERATION`].
 
 mod antigravity_host;
+pub(crate) mod by_agent;
 mod claude_host;
 mod codex_host;
 mod launch;
@@ -81,6 +82,7 @@ pub(crate) fn checks<R: AccountUsageReader>() -> bool {
 /// refresh asks for too. Each is `None` in a build that does not check that
 /// provider's ([`checks`]).
 pub(crate) struct AccountUsage {
+    calls: Arc<tokio::sync::Mutex<by_agent::CachedCalls>>,
     claude: Option<Arc<ProviderAccounts<ClaudeUsage>>>,
     codex: Option<Arc<ProviderAccounts<CodexUsage>>>,
     /// Registered accounts only: the person's own agy login is in their
@@ -91,12 +93,18 @@ pub(crate) struct AccountUsage {
 }
 
 impl AccountUsage {
+    #[cfg(test)]
+    pub(crate) async fn hold_call_cache(&self) -> impl Drop + '_ {
+        self.calls.lock().await
+    }
+
     pub(crate) fn new(home: &Path, person_home: Option<PathBuf>) -> Self {
         let home = Arc::new(BackendHome {
             root: home.to_path_buf(),
             person: person_home.clone(),
         });
         Self {
+            calls: Arc::default(),
             claude: accounts_of(&home),
             codex: accounts_of(&home),
             antigravity: accounts_of(&home),

@@ -15,13 +15,14 @@ import {
 	isDureDomainIdV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import { isRecord } from "@/lib/payloadGuards";
-import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
+import { mountSpace } from "@/lib/workspace/desktop/mountSpace";
 import { dockPanelParameters } from "@/lib/workspace/dock/dockPanelParameters";
+import { getDockview } from "@/lib/workspace/dock/dockRegistry";
+import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
 import {
-	getDockview,
-	waitForDesktopDockview,
-} from "@/lib/workspace/dock/dockRegistry";
-import { openOrFocusPanel } from "@/lib/workspace/dock/openOrFocusPanel";
+	type OpenOrFocusPanelOptions,
+	openOrFocusPanel,
+} from "@/lib/workspace/dock/openOrFocusPanel";
 import { createPaneId } from "@/lib/workspace/pane/paneIdentity";
 import { spaceWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { useStore } from "@/store";
@@ -104,9 +105,26 @@ interface Dependencies {
 	resolveRoute: typeof resolveSelectedDureBackendRouteAuthority;
 	client: typeof createDureBrowserClient;
 	dockview(spaceId: string): DockviewApi | undefined;
-	prepareSpace(spaceId: string): void;
-	waitForSpace(spaceId: string): Promise<DockviewApi | undefined>;
-	open: typeof openOrFocusPanel;
+	mountSpace(spaceId: string): Promise<DockviewApi | undefined>;
+	open(options: OpenOrFocusPanelOptions, spaceId: string): void;
+}
+
+/** Opens the page and saves the Space's layout at once: an agent's page mostly
+ * opens in a Space that is not in front, and only the one in front saves its
+ * own changes. */
+export function openAndSaveBrowserPage(
+	options: OpenOrFocusPanelOptions,
+	spaceId: string,
+): void {
+	commitExplicitDockviewMutation({
+		desktopId: spaceId,
+		api: options.api,
+		mutate: () => openOrFocusPanel(options),
+		targetChangedError: () =>
+			Object.assign(new Error("The Space's mounted workspace has changed."), {
+				code: "browser_presentation_workspace_changed",
+			}),
+	});
 }
 
 const dependencies: Dependencies = {
@@ -126,9 +144,8 @@ const dependencies: Dependencies = {
 	resolveRoute: resolveSelectedDureBackendRouteAuthority,
 	client: createDureBrowserClient,
 	dockview: getDockview,
-	prepareSpace: requestDesktopPrewarm,
-	waitForSpace: waitForDesktopDockview,
-	open: openOrFocusPanel,
+	mountSpace: (spaceId) => mountSpace(spaceId),
+	open: openAndSaveBrowserPage,
 };
 
 /** Show an existing Host page. This transaction owns only pane presentation;
@@ -169,11 +186,7 @@ export async function presentBrowserPage(
 			"The requested Browser page is no longer available.",
 		);
 	runtime.assertSpace(request);
-	let api = runtime.dockview(request.spaceId);
-	if (!api) {
-		runtime.prepareSpace(request.spaceId);
-		api = await runtime.waitForSpace(request.spaceId);
-	}
+	const api = await runtime.mountSpace(request.spaceId);
 	runtime.assertSpace(request);
 	if (!api || runtime.dockview(request.spaceId) !== api)
 		fail(
@@ -220,14 +233,17 @@ export async function presentBrowserPage(
 			followCurrent: false,
 		},
 	};
-	runtime.open({
-		api,
-		panelId,
-		component: "browser",
-		title: t("workspace.paneKind.browser"),
-		params: existing ? params : { ...params, browserPurpose: "resource" },
-		onExisting: (panel) => panel.api.updateParameters(params),
-	});
+	runtime.open(
+		{
+			api,
+			panelId,
+			component: "browser",
+			title: t("workspace.paneKind.browser"),
+			params: existing ? params : { ...params, browserPurpose: "resource" },
+			onExisting: (panel) => panel.api.updateParameters(params),
+		},
+		request.spaceId,
+	);
 	return {
 		state: "requested" as const,
 		spaceId: request.spaceId,

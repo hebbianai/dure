@@ -6,8 +6,10 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { showInputOnce } from "@/lib/agents/chat/showInputOnce";
+import { isCloudChangesRow, readCloudPushRequest, withoutUnpushedLine } from "@/lib/agents/chat/cloudResult";
+import { type LostAnswer, lostAnswer } from "@/lib/agents/chat/lostAnswer";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
+import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 import {
@@ -62,6 +64,8 @@ export interface AgentChatProjectedRow {
 	 * shows as that turn's one line (`showInputOnce`): how many of the turn's
 	 * messages were. */
 	queuedAgain?: number;
+	/** Absent while Dure still tries, and for every other row. */
+	lostAnswer?: LostAnswer;
 }
 
 export type AgentChatRowSegment =
@@ -399,7 +403,7 @@ function onlyItsMessage(
 ): boolean {
 	const held = rows
 		.map(({ timeline }) => timeline.item.body)
-		.filter(({ type }) => type !== "lifecycle");
+		.filter((body) => body.type !== "lifecycle" && !readCloudPushRequest(body));
 	return (
 		startedAtMs !== null &&
 		held.length === 1 &&
@@ -479,6 +483,8 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 		case "plan":
 		case "error":
 			return true;
+		case "provider_evidence":
+			return readCloudPushRequest(row.item.body) !== undefined;
 		default:
 			return false;
 	}
@@ -487,12 +493,12 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 /** `row` as a notice of its own, outside any turn. */
 function standaloneBlocks(
 	row: AgentTimelineRowV1,
-	queuedAgain?: number,
+	more?: Pick<AgentChatProjectedRow, "queuedAgain" | "lostAnswer">,
 ): AgentChatStandaloneRowBlock[] {
 	return foldToolSnapshots([row]).map((projected) => ({
 		kind: "row",
 		key: `standalone:${projected.key}`,
-		row: queuedAgain ? { ...projected, queuedAgain } : projected,
+		row: { ...projected, ...more },
 		partial: false,
 	}));
 }
@@ -502,12 +508,13 @@ function standaloneBlocks(
  * conversation contract permits one active turn, so unkeyed rows between its
  * durable start and terminal lifecycle belong to that turn. Provider evidence
  * remains durable but is intentionally absent from the transcript, except for
- * the hooks that don't run now (`currentSkippedHooksRow`). */
+ * the hooks that don't run now (`currentSkippedHooksRow`) and what Dure says
+ * about a cloud agent's branch. */
 export function projectAgentChatTranscript(
 	journal: readonly AgentTimelineRowV1[],
 	queued: readonly { clientMessageId: string }[] = [],
 ): AgentChatTranscriptBlock[] {
-	const { rows, queuedAgainRows } = showInputOnce(journal, queued);
+	const { rows, queuedAgainRows } = showInputOnce(withoutUnpushedLine(journal), queued);
 	const blocks: AgentChatTranscriptBlock[] = [];
 	let active: PendingTurn | undefined;
 	let sessionUp = false;
@@ -530,6 +537,12 @@ export function projectAgentChatTranscript(
 	// The /compact a summary holds shows as that summary's row.
 	const summarized = summarizedPrompt(rows);
 	const skippedHooks = currentSkippedHooksRow(rows);
+	// Where a cloud turn's changes are stands below that turn.
+	let cloudResult: AgentTimelineRowV1 | undefined;
+	const placeCloudResult = () => {
+		if (cloudResult) blocks.push(...standaloneBlocks(cloudResult));
+		cloudResult = undefined;
+	};
 	for (const [at, row] of rows.entries()) {
 		const body = row.item.body;
 		// The turn this row failed left the page with its message, which Dure
@@ -537,7 +550,7 @@ export function projectAgentChatTranscript(
 		const queuedAgain = queuedAgainRows.get(row.item.itemId);
 		if (queuedAgain) {
 			flushPartialRows();
-			blocks.push(...standaloneBlocks(row, queuedAgain));
+			blocks.push(...standaloneBlocks(row, { queuedAgain }));
 			partialAnchor = timelineRevision(row);
 			continue;
 		}
@@ -547,9 +560,13 @@ export function projectAgentChatTranscript(
 			blocks.push(...standaloneBlocks(row));
 			continue;
 		}
+		if (isCloudChangesRow(body)) {
+			cloudResult = row;
+			continue;
+		}
 		// A queue's state row draws nothing: `showInputOnce` has read it.
 		if (
-			body.type === "provider_evidence" ||
+			(body.type === "provider_evidence" && !readCloudPushRequest(body)) ||
 			body.type === "queued_input" ||
 			summarized(row.item)
 		)
@@ -559,6 +576,7 @@ export function projectAgentChatTranscript(
 			if (active && repeatsActiveTurnStart(row, active)) continue;
 			flushPartialRows();
 			if (active) blocks.push(finishTurn(active, "active"));
+			placeCloudResult();
 			active = {
 				key: timelineRevision(row),
 				turnId: row.item.turnId,
@@ -583,6 +601,7 @@ export function projectAgentChatTranscript(
 							: interruptedTurnState(rows.slice(at + 1), active),
 					),
 				);
+				placeCloudResult();
 				active = undefined;
 			} else if (active) {
 				active.session.sawSpawn = true;
@@ -597,6 +616,7 @@ export function projectAgentChatTranscript(
 			blocks.push(
 				finishTurn(active, terminalState, row.item.createdAtMs, row, rows),
 			);
+			placeCloudResult();
 			active = undefined;
 			partialAnchor = timelineRevision(row);
 			continue;
@@ -618,6 +638,7 @@ export function projectAgentChatTranscript(
 					rows,
 				),
 			);
+			placeCloudResult();
 			partialRows = [];
 			partialAnchor = timelineRevision(row);
 			continue;
@@ -633,8 +654,11 @@ export function projectAgentChatTranscript(
 				body.type !== "lifecycle" ||
 				presentLifecycleRow(body.state, body.detail).kind !== "hidden"
 			) {
-				blocks.push(...standaloneBlocks(row));
+				const became = lostAnswer(journal, row);
+				blocks.push(...standaloneBlocks(row, became && { lostAnswer: became }));
 			}
+			// The page can begin after everything else of the result's turn.
+			placeCloudResult();
 			partialAnchor = timelineRevision(row);
 		}
 	}

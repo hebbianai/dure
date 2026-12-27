@@ -1,4 +1,5 @@
 use super::*;
+use crate::state_wait::STATE_WAIT;
 
 fn reserve_terminal_successor_with_interleave<F, G>(
     discovery_root: &Path,
@@ -132,6 +133,42 @@ fn fill_create_shard_to_capacity(root: &Path, index: usize, workspace_id: &str) 
 }
 
 #[test]
+fn successor_intent_replays_before_its_source_retires() {
+    let root = secure_root();
+    let source = ManagedCreateReconcileRequest::new(
+        "create-source",
+        "session-source",
+        "workspace-intent-replay",
+    )
+    .unwrap();
+    let first_target = successor_in_source_shard(&source, "first-target", &request_digest(2));
+    let retry_target = successor_in_source_shard(&source, "retry-target", &request_digest(2));
+    assert_ne!(first_target, retry_target);
+    let ManagedCreateLedgerState::Prepared(reservation) = reserve(
+        root.path(),
+        source.workspace_id(),
+        source.session_id(),
+        source.idempotency_key(),
+        &request_digest(1),
+    )
+    .unwrap() else {
+        panic!("source must be prepared")
+    };
+
+    assert_eq!(
+        reserve_successor_intent(root.path(), &source, || Ok(first_target.clone())).unwrap(),
+        ManagedCreateSuccessorLedgerState::Created(first_target.clone()),
+    );
+    // The first try stops here: its source is still not terminal.
+    drop(reservation);
+    assert_eq!(
+        reserve_successor_intent(root.path(), &source, || Ok(retry_target)).unwrap(),
+        ManagedCreateSuccessorLedgerState::Existing(first_target),
+        "a retry before source retirement must not allocate a different target",
+    );
+}
+
+#[test]
 fn successor_intent_replays_after_the_retirement_crash_boundary() {
     let root = secure_root();
     let workspace_id = "workspace-preflight-target-replay";
@@ -246,7 +283,7 @@ fn unproven_v3_root_successor_intent_recovers_before_source_lock() {
 
     assert_eq!(
         result_rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(STATE_WAIT)
             .expect("Root proof recovery must not reacquire the held source lock")
             .unwrap(),
         ManagedCreateSuccessorLedgerState::Created(target),
@@ -282,7 +319,7 @@ fn unproven_v3_root_terminal_successor_recovers_before_source_lock() {
 
     assert_eq!(
         result_rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(STATE_WAIT)
             .expect("Root proof recovery must not reacquire the held source lock")
             .unwrap(),
         ManagedCreateSuccessorLedgerState::Created(target),

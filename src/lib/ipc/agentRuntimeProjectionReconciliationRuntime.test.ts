@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { omitRemovedAgentRecords } from "@/lib/agents/removedAgentRecords";
 import { inspectAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionInspection";
 import { installAgentRuntimeProjectionReconciliationRuntime } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
-import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import { projectAgentRuntimeAtRest, projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import type { HmuxControlPlaneCensus, HmuxSessionSummary } from "@/lib/ipc";
 import type { DureAgentRuntimeInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { useStore } from "@/store";
@@ -186,6 +186,7 @@ function harness() {
 	let censusListener: ((value: HmuxControlPlaneCensus) => void) | undefined;
 	const inspect = vi.fn();
 	const projectRuntime = vi.fn();
+	const projectAtRest = vi.fn();
 	const warn = vi.fn();
 	const convergeUnmanaged = vi.fn().mockResolvedValue(true);
 	const runtime = installAgentRuntimeProjectionReconciliationRuntime({
@@ -199,12 +200,14 @@ function harness() {
 		inspect,
 		convergeUnmanaged,
 		project: projectRuntime,
+		projectAtRest,
 		warn,
 	});
 	return {
 		inspect,
 		convergeUnmanaged,
 		projectRuntime,
+		projectAtRest,
 		publish: (value: HmuxControlPlaneCensus) => censusListener?.(value),
 		runtime,
 		warn,
@@ -738,12 +741,34 @@ it("adopts a successor published after an early read still named the retired sou
 	runtime.stop();
 });
 
-it("records an unchanged answer as handled only after its bounded rereads", async () => {
+it("shows a journaled restart until an announcement, without polling it", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, projectAtRest, runtime } = harness();
+	projectAtRest.mockImplementation(projectAgentRuntimeAtRest);
+	const pendingNativeRehost = { state: "applying", operationId: "held-1" };
+	inspect.mockResolvedValue({ ...stableNative(agent), pendingNativeRehost });
+	runtime.request({ agentId: agent.id, evidence: "retired", origin: "hmux" });
+	await vi.runAllTimersAsync();
+	const shown = () => useStore.getState().agentRuntimeLaunchPresentation[agent.id]?.pendingNativeRehost;
+	expect(shown()).toEqual(pendingNativeRehost);
+	expect(inspect).toHaveBeenCalledOnce();
+
+	inspect.mockResolvedValue(stableNative(agent));
+	runtime.request({ agentId: agent.id, evidence: "refused", origin: "backend" });
+	await vi.runAllTimersAsync();
+	expect(shown()).toBeUndefined();
+	expect(inspect).toHaveBeenCalledTimes(2);
+	runtime.stop();
+});
+
+it.each([undefined, { state: "unavailable" }])("records an unchanged answer with restart %j as handled only after its bounded rereads", async (pendingNativeRehost) => {
 	vi.useFakeTimers();
 	const agent = nativeAgent();
 	setAgents([agent]);
 	const { inspect, projectRuntime, runtime } = harness();
-	inspect.mockResolvedValue(stableNative(agent));
+	inspect.mockResolvedValue({ ...stableNative(agent), pendingNativeRehost });
 
 	runtime.request({
 		agentId: agent.id,
@@ -834,6 +859,59 @@ it("settles a backend announcement with one read", async () => {
 	await vi.runAllTimersAsync();
 	expect(inspect).toHaveBeenCalledOnce();
 	expect(projectRuntime).not.toHaveBeenCalled();
+	runtime.stop();
+});
+
+it("shows on the agent's record the change its backend keeps for its rest, and takes it off once the agent is closed (#3902)", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, projectAtRest, projectRuntime, runtime } = harness();
+	const kept = {
+		changeId: "change-1",
+		askedRevision: 1,
+		choice: { model: { id: "opus" } },
+		askedAtMs: 1,
+		deadlineMs: 2,
+	};
+	const stable = stableNative(agent);
+	inspect.mockResolvedValue({ ...stable, atRest: kept });
+	runtime.request({
+		agentId: agent.id,
+		evidence: "backend_runtime_changed:1",
+		origin: "backend",
+	});
+	await vi.runAllTimersAsync();
+	// With what the agent runs with: the change is drawn over it.
+	expect(projectAtRest).toHaveBeenCalledExactlyOnceWith(
+		agent.id,
+		kept,
+		"local",
+		expect.objectContaining({
+			selectionRevision: stable.selectionRevision,
+			launchSelection: stable.launchSelection,
+		}),
+	);
+	// The read changed nothing else this window shows.
+	expect(projectRuntime).not.toHaveBeenCalled();
+
+	// A stop and a removal delete the change that waited.
+	inspect.mockResolvedValue({
+		state: "closed",
+		agentId: agent.id,
+		operationId: "stop-1",
+		stage: "source_stopped",
+		backend: stable.backend,
+		backendProfileId: stable.backendProfileId,
+		routeAuthority: stable.routeAuthority,
+	});
+	runtime.request({
+		agentId: agent.id,
+		evidence: "backend_runtime_changed:2",
+		origin: "backend",
+	});
+	await vi.runAllTimersAsync();
+	expect(projectAtRest).toHaveBeenLastCalledWith(agent.id, undefined, "local");
 	runtime.stop();
 });
 

@@ -41,6 +41,12 @@ runs processes keeps its name until they exit, and nothing is deleted.
 other live process trees and the shared hook scripts, and `dure computer`
 permission failures name the copy macOS checks for the session.
 
+Its `refusals` section counts the starts, account moves and restarts that a check
+stopped on this computer in the last 30 days, by first reason, and whether the
+next try got through. It reads the local backend's records without starting the
+backend, sends nothing and never changes the exit status. `coverage: partial`
+means that some refusals leave no record yet; `not_recorded` names them.
+
 Read-only inspection, runtime mutation and connected-client presentation have
 different effects. A delivery receipt does not prove provider acceptance or
 task completion, and a timeout does not prove that an operation stopped. Inspect
@@ -179,7 +185,9 @@ Every send starts terminal and chat input with a header the CLI builds:
 Chat agent's tool shell, named as the app lists it or, when the app does not list
 it, by its Run), or `[dure send · unregistered]` otherwise. A tracked message carries it as its
 title. `--from NAME` adds a self-chosen ` · label NAME`, and a provider command
-such as `/compact` (input whose first word is `/name`) is sent without the header, or refused where it would not run
+such as `/compact` (input whose first word is `/name`) is sent without the header, or refused where it would not run,
+as in a terminal that takes a long one for pasted text: over 800 characters or 3 lines in
+Claude Code, over 1,000 characters in Codex
 (`dure send --help`). The header marks input an
 agent or script sent; a missing header does not prove that a person typed the
 text, so approvals for money, limits or credentials must come from the person in
@@ -216,14 +224,19 @@ that folder. The selected backend must advertise `schedule.worktree_project_root
 older backends refuse the opt-in before a schedule is changed. Git-specific
 `--base-commit`, `--branch` and `--setup-command` options cannot accompany it.
 
-An agent started by a schedule hibernates after 30 minutes of confirmed idle. Its
-conversation is kept and `dure runtime wake` resumes it. `dure ls` and
+An agent hibernates after one day of confirmed idle, or after 30 minutes if a schedule
+started it. `dure runtime idle set` changes the day, and `dure runtime idle` counts the
+rests and wakes of the last seven days. A person's agent stays awake while a command
+still runs in its terminal, while account recovery is going to continue its failed turn,
+or as a
+Cursor terminal. A
+hibernated agent keeps its conversation, and `dure runtime wake` resumes it. `dure ls` and
 `dure runs list` show it as `resting`, and for how long. A `dure send` wakes a
 hibernated terminal agent, and a hibernated chat-runtime agent it reaches through its
 backend, as where no app runs. While the account of a hibernated terminal agent is at
 its usage limit, `dure send` sends nothing and says until when. A message no program
 waits on, such as a mention or a child's result, is kept and wakes the agent after
-the reset. No message wakes an ended agent, or a hibernated Antigravity or Cursor
+the reset. No message wakes an ended agent, or a hibernated Cursor
 terminal. `dure runtime idle disable`
 covers agents a person started, not scheduled ones; `dure runs keep-awake NAME on`
 keeps one agent of either kind awake. Once a scheduled agent has
@@ -246,7 +259,7 @@ stopped at a usage limit or its sign-in, the occurrence waits, and a later one o
 the same schedule is merged into it. A prompt that still waits when its schedule
 is turned off or deleted, or comes to send another prompt or to another agent, is
 not sent. A hibernated agent wakes
-for it, except an Antigravity or Cursor terminal, whose prompt waits until it runs
+for it, except a Cursor terminal, whose prompt waits until it runs
 again. Once the agent was ended or removed, the schedule turns
 itself off, and `dure schedule runs` says why.
 It needs `schedule.agent_target_v1` on the backend.
@@ -255,6 +268,14 @@ Pause a schedule in place with `dure schedule set ID --disabled --expected-revis
 and resume it with `--enabled`. The same command can change `--cron`, `--timezone`,
 `--name`, `--prompt`, `--model` or `--effort`. It keeps the schedule's other fields,
 its ID and its revision history, and the backend refuses a stale revision.
+
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
+folder trust or an answer before its first turn, and a sign-in or usage limit still counts
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
 
 A scheduled run whose provider doesn't trust its folder waits for the person's
 answer in Dure while the app is open on the backend's computer. `dure schedule
@@ -375,7 +396,18 @@ glibc, a 32-bit userland, too little free space, or a newer installed release
 (unless `--allow-downgrade`). It then installs this CLI's release there: the
 release's Linux backend payload (the Dure CLI and its backend, without the desktop
 app), checked against the release's recorded digest and Dure's
-release signature, installed in the host user's home without root, and its
+release signature, which this CLI reads and verifies itself. The host downloads the
+payload into a folder only its user can read, with `curl`, over HTTPS alone, and
+reports its size, SHA-256 and BLAKE2b-512 (`sha256sum`, `b2sum`, `od`); it unpacks
+that file only once the CLI has checked them. A file that doesn't match stops the
+install and changes nothing there. A host that can't get it from that address, or
+lacks one of those programs, gets it over SSH from this computer, which then
+downloads it. A host that can't keep the file or work out its digests stops the
+install with the reason, and nothing is sent. When the connection ends during the
+download, the host stops it and removes what it has; one that is lost without a
+word ends when the host's SSH server notices, and until then the host answers a
+new try that an install is running. The payload is
+installed in the host user's home without root, and its
 backend activated in the user's login shell, whose environment it keeps. If activation fails, or the backend then running is not that
 build, the host's previous Dure commands are put back. Once the profile is pinned
 it sets up the systemd user service `dure-backend`, which starts the backend when

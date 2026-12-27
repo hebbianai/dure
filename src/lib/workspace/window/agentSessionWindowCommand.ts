@@ -31,7 +31,8 @@ import type {
 } from "@/lib/agents/chatHandover";
 import { t } from "@/lib/i18n";
 import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
-import { listenWhenReady } from "@/lib/platform/tauriBridge";
+import { emitWhenReady, listenWhenReady } from "@/lib/platform/tauriBridge";
+import { AGENT_SESSION_SOURCE_READY } from "./agentSessionWindowPaneChannel";
 import type { AgentSessionChatPaneResult } from "./agentSessionWindowChatPane";
 import {
 	AgentSessionWindowCommandError,
@@ -39,6 +40,7 @@ import {
 	agentSessionWindowCommandRefusal,
 } from "./agentSessionWindowCommandRefusal";
 import type { AgentSessionLaunchSelectionResult } from "./agentSessionWindowLaunchSelection";
+import type { AgentSessionRehostResult } from "./agentSessionWindowRehost";
 import {
 	type AgentSessionPaneChannelStep,
 	agentSessionPaneChannelStep,
@@ -52,6 +54,14 @@ import {
 	agentSessionProjectMoveStep,
 	agentSessionProjectMoveStepValid,
 } from "./agentSessionWindowProjectMoveCommand";
+import {
+	type AgentSessionChatHandoverStep,
+	type AgentSessionViewCommand,
+	type AgentSessionViewCommandResult,
+	agentSessionViewPort,
+	CHAT_HANDOVER_STEPS,
+	NATIVE_VIEWS,
+} from "./agentSessionWindowViewCommand";
 import { parseLargeViewSourcePaneOwnerId } from "./largeViewReturnSourceCoordinator";
 import {
 	type MountedPaneWindow,
@@ -88,15 +98,6 @@ type AgentSessionForkPresentationCommand = {
 	action: "present_fork";
 	forkedAgentId: string;
 };
-
-const NATIVE_VIEWS: readonly NativeAgentViewV1[] = ["terminal", "conversation"];
-const CHAT_HANDOVER_STEPS = ["request", "apply_now", "cancel"] as const;
-type AgentSessionChatHandoverStep = (typeof CHAT_HANDOVER_STEPS)[number];
-
-/** The View control's moves, executed where the source pane owns the runtime. */
-type AgentSessionViewCommand =
-	| { action: "set_native_view"; view: NativeAgentViewV1 }
-	| { action: "chat_handover"; step: AgentSessionChatHandoverStep };
 
 export interface AgentSessionDraftAppendRequest {
 	readonly target: PreparedAgentChatDraftTarget;
@@ -146,13 +147,6 @@ export type AgentSessionCredentialCommandResult =
 
 export type AgentSessionForkPresentationResult = { kind: "presented" };
 
-type AgentSessionViewCommandResult =
-	| { kind: "view_set" }
-	| {
-			kind: "chat_handover";
-			outcome: "completed" | "scheduled" | "applied" | "cancelled";
-	  };
-
 export type AgentSessionWindowCommandResult =
 	| AgentSessionCredentialCommandResult
 	| AgentSessionForkPresentationResult
@@ -160,6 +154,7 @@ export type AgentSessionWindowCommandResult =
 	| AgentSessionProjectMoveResult
 	| AgentSessionLaunchSelectionResult
 	| AgentSessionChatPaneResult
+	| AgentSessionRehostResult
 	| { kind: "drafted" }
 	| AgentChatDraftMoveReceipt
 	| AgentChatPaneMoveResult;
@@ -203,6 +198,7 @@ type ResultPayload =
 
 export interface AgentSessionWindowCommandBackend {
 	currentWindowLabel(): string;
+	announceReady?(): Promise<void>;
 	/** The app's windows, to learn that the one a command went to has closed. */
 	openWindows(): Pick<OpenWindows, "labels" | "listenChanged">;
 	listenCommand(listener: (payload: unknown) => void): Promise<() => void>;
@@ -216,6 +212,7 @@ export interface AgentSessionWindowCommandBackend {
 
 const backend: AgentSessionWindowCommandBackend = {
 	currentWindowLabel: () => getCurrentWebviewWindow().label,
+	announceReady: () => emitWhenReady(AGENT_SESSION_SOURCE_READY, getCurrentWebviewWindow().label),
 	openWindows: tauriOpenWindows,
 	listenCommand: (listener) =>
 		listenWhenReady<unknown>(
@@ -590,23 +587,12 @@ export function agentSessionWindowViewPort(
 	route: AgentSessionWindowRoute,
 	transport: AgentSessionWindowCommandBackend = backend,
 ): NativeAgentViewPort {
-	const send = async (command: AgentSessionViewCommand) =>
+	return agentSessionViewPort((command) =>
 		requestAgentSessionViewCommand(
 			{ ...command, ...sourcePaneRoute(route) },
 			transport,
-		);
-	return {
-		setView: async (view) => {
-			await send({ action: "set_native_view", view });
-		},
-		requestChat: () => send({ action: "chat_handover", step: "request" }),
-		applyChatNow: async () => {
-			await send({ action: "chat_handover", step: "apply_now" });
-		},
-		cancelChat: async () => {
-			await send({ action: "chat_handover", step: "cancel" });
-		},
-	};
+		),
+	);
 }
 
 /** A large window's project move. Every step runs in the window that owns the
@@ -828,6 +814,7 @@ function commandExecution(
 			return { ...target, ...agentSessionProjectMoveStep(payload) };
 		case "launch_selection":
 		case "chat_pane":
+		case "agent_rehost":
 			return {
 				...target,
 				...agentSessionPaneChannelStep(payload),
@@ -884,7 +871,10 @@ export function subscribeAgentSessionWindowCommands(
 		})
 		.then((unlisten) => {
 			if (disposed) unlisten();
-			else stop = unlisten;
+			else {
+				stop = unlisten;
+				return transport.announceReady?.();
+			}
 		})
 		.catch(() => {});
 	return () => {

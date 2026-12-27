@@ -400,21 +400,8 @@ describe("AgentCredentialSwitcher", () => {
 			<AgentCredentialSwitcher
 				{...props}
 				pending={{
-					schemaVersion: 1,
 					requestId: "switch-after-turn",
 					targetCredentialId: personal.id,
-					targetCredentialDirectory: personal.dir,
-					sourceSessionId: "source-session",
-					sourceWorkspaceId: "source-workspace",
-					sourceConversationId: "source-conversation",
-					sourceCredentialId: work.id,
-					sourceCreateIdempotencyKey: null,
-					sourceCredentialGeneration: null,
-					sourceTerminalEpoch: "source-epoch",
-					baselineRuntimeRevision: "1",
-					baselineTurnCompletedCount: "0",
-					panelId: "source-pane",
-					requestedAtMs: 1,
 				}}
 			/>,
 		);
@@ -722,21 +709,8 @@ describe("AgentCredentialSwitcher", () => {
 					pending={
 						deferred
 							? {
-									schemaVersion: 1,
 									requestId: "retry-account",
 									targetCredentialId: available.id,
-									targetCredentialDirectory: available.dir,
-									sourceSessionId: "source-session",
-									sourceWorkspaceId: "source-workspace",
-									sourceConversationId: "source-conversation",
-									sourceCredentialId: current.id,
-									sourceCreateIdempotencyKey: null,
-									sourceCredentialGeneration: null,
-									sourceTerminalEpoch: "source-epoch",
-									baselineRuntimeRevision: "1",
-									baselineTurnCompletedCount: "0",
-									panelId: "source-pane",
-									requestedAtMs: 1,
 									lastError: failure,
 								}
 							: undefined

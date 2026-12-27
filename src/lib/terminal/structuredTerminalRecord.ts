@@ -14,6 +14,8 @@ interface StructuredTerminalControlPayload {
 	readonly exit_code?: number | null;
 	readonly platform_status?: string | null;
 	readonly reason?: string;
+	/** Not from the Host: an end told before, shown again with its last lines. */
+	readonly repeated?: true;
 }
 
 export type StructuredTerminalAdapterRecord =
@@ -59,6 +61,8 @@ export type StructuredTerminalAdapterRecord =
 export interface HmuxSessionExitReceipt {
 	readonly exitCode?: number;
 	readonly reason?: string;
+	/** The pane heard of this end before. */
+	readonly repeated?: true;
 }
 
 export function decodeHmuxSessionExitReceipt(
@@ -67,7 +71,19 @@ export function decodeHmuxSessionExitReceipt(
 	return {
 		exitCode: typeof payload?.exit_code === "number" ? payload.exit_code : undefined,
 		reason: typeof payload?.reason === "string" ? payload.reason : undefined,
+		...(payload?.repeated ? { repeated: true } : {}),
 	};
+}
+
+/** News for the person: the program ended without being asked to. A Host says in its reason that it
+ * ended the program itself, for whoever closed, replaced or moved the
+ * session; an attach refused because the session is long over has no code. */
+export function endedByItself(receipt: HmuxSessionExitReceipt): boolean {
+	return (
+		!receipt.repeated &&
+		receipt.exitCode !== undefined &&
+		!/^provider (?:Job )?terminated by /.test(receipt.reason ?? "")
+	);
 }
 
 export type StructuredTerminalCarrierRecord =

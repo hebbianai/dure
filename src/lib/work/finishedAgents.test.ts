@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import cases from "./finishedAgents.cases.json";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import {
 	cleanupFinishedAgents,
@@ -21,6 +23,7 @@ function makeRow(
 		asking?: number;
 		notSent?: boolean;
 		withDirect?: boolean;
+		received?: boolean;
 	} = {},
 ): WorkConversationRow {
 	const hasDirect =
@@ -61,6 +64,7 @@ function makeRow(
 						},
 						unread: options.unread ?? 0,
 						lastReadSeq: 2,
+						...(options.received ? { messagesReceived: true as const } : {}),
 						...(options.asking ? { asking: options.asking } : {}),
 						...(options.notSent ? { notSent: options.notSent } : {}),
 						source: { profile: "local" },
@@ -71,6 +75,30 @@ function makeRow(
 }
 
 describe("finishedAgents", () => {
+	it.each(cases)("$name", (test) => {
+		const lead = makeRow("lead", {
+			...test, session: "live", withDirect: !test.noMessage,
+			newestAuthor: test.person ? "person" : undefined,
+		});
+		lead.startWaits = test.startWaits;
+		const worker = makeRow("worker", { lead: "lead", session: "live", withDirect: true });
+		const rows = test.worker ? [lead, worker] : [lead];
+		const choices = test.section ? changeRow(noChoices, lead, { operation: "move", section: test.section })
+			: test.marked ? changeRow(noChoices, lead, { operation: "unread" }) : noChoices;
+		const states = { lead: test.state ?? "waiting", worker: test.worker } as Record<string, AgentDisplayState>;
+		const nowMs = 1_000 + (test.minutes ?? 1440) * 60_000;
+		if (test.maintenance) lead.agent!.activityAt = nowMs;
+		if (test.active !== undefined) lead.agent!.activityAt = nowMs - test.active * 60_000;
+		if (test.rested !== undefined) lead.agent!.restingSince = nowMs - test.rested * 60_000;
+		const facts = {
+			nowMs,
+			turns: new Map(rows.map((row) => [row.key, test.completed ?? true])),
+		};
+		const leads = collectActiveLeadKeys(rows, choices, states, facts);
+		expect(isFinishedWorkRow(lead, choices, states, leads, facts)).toBe(test.finished);
+		if (test.worker) expect(isFinishedWorkRow(worker, choices, states, leads, facts)).toBe(test.finished);
+	});
+
 	it("classifies ended idle agents with no pending person wait as finished", () => {
 		const endedQuiet = makeRow("quiet", { session: "ended" });
 		const endedReplied = makeRow("replied", {
@@ -93,6 +121,65 @@ describe("finishedAgents", () => {
 		const row = makeRow("removed", { newestAuthor: "person-me" });
 		const withdrawn = { ...row, direct: { ...row.direct!, messagesWithdrawn: true as const } };
 		expect(isFinishedWorkRow(withdrawn, noChoices, {}, new Set())).toBe(true);
+	});
+
+	it("lets an ended agent finish once it had the person's last message, unless something is for the person (#4436)", () => {
+		const had = { newestAuthor: "person-me", received: true };
+		const finished = (options: Parameters<typeof makeRow>[1]) =>
+			isFinishedWorkRow(makeRow("ended", options), noChoices, {}, new Set());
+		expect(finished(had)).toBe(true);
+		expect(finished({ newestAuthor: "person-me" })).toBe(false);
+		for (const more of [{ unread: 1 }, { asking: 1 }, { notSent: true }, { needsPerson: true }])
+			expect(finished({ ...had, ...more }), JSON.stringify(more)).toBe(false);
+	});
+
+	describe("a conversation whose agent was removed (#3622)", () => {
+		/** The app lists no agent for it; `here` is what its backend says. */
+		function unlisted(id: string, here: boolean | undefined, options: Parameters<typeof makeRow>[1] = {}) {
+			const { agent: _agent, ...row } = makeRow(id, { withDirect: true, ...options });
+			const [party] = row.direct!.with;
+			return { ...row, direct: { ...row.direct!, with: [{ ...party, ...(here === undefined ? {} : { here }) }] } };
+		}
+
+		it("folds, and has nothing left to clean up", () => {
+			const removed = unlisted("removed", false);
+			expect(isFinishedWorkRow(removed, noChoices, {}, new Set())).toBe(true);
+			expect(removableFinishedAgentIds([removed])).toEqual([]);
+		});
+
+		it("stays where it is when its backend doesn't say the agent is gone", () => {
+			for (const here of [true, undefined]) {
+				expect(isFinishedWorkRow(unlisted("unlisted", here), noChoices, {}, new Set())).toBe(false);
+			}
+			const { direct: _direct, ...startWaits } = unlisted("never-started", false);
+			expect(isFinishedWorkRow(startWaits, noChoices, {}, new Set())).toBe(false);
+		});
+
+		it("stays while the person has the last word, which its agent's start may still carry", () => {
+			const lastWord = unlisted("last-word", false, { newestAuthor: "person-me" });
+			expect(isFinishedWorkRow(lastWord, noChoices, {}, new Set())).toBe(false);
+			const [party] = lastWord.direct.with;
+			const wasHere = { ...lastWord, direct: { ...lastWord.direct, with: [{ ...party, provider: "claude" as const }] } };
+			expect(isFinishedWorkRow(wasHere, noChoices, {}, new Set()), "its backend had it once").toBe(true);
+			const withdrawn = { ...lastWord, direct: { ...lastWord.direct, messagesWithdrawn: true as const } };
+			expect(isFinishedWorkRow(withdrawn, noChoices, {}, new Set())).toBe(true);
+		});
+
+		it("stays while something in it is for the person, or they gave it a place", () => {
+			const removed = unlisted("removed", false);
+			for (const row of [
+				unlisted("unread", false, { unread: 1 }),
+				unlisted("asks", false, { asking: 1 }),
+				unlisted("not-sent", false, { notSent: true }),
+				{ ...removed, startWaits: true },
+			]) {
+				expect(isFinishedWorkRow(row, noChoices, {}, new Set()), row.key).toBe(false);
+			}
+			for (const change of [{ operation: "move", section: "Release" }, { operation: "unread" }] as const) {
+				expect(isFinishedWorkRow(removed, changeRow(noChoices, removed, change), {}, new Set())).toBe(false);
+			}
+			expect(isFinishedWorkRow(removed, noChoices, {}, new Set([removed.key]))).toBe(false);
+		});
 	});
 
 	it("never classifies pinned, urgent, unread, sectioned, waiting-on-person, or active-lead agents as finished", () => {
@@ -171,5 +258,15 @@ describe("finishedAgents", () => {
 			[2, 3],
 			[3, 3],
 		]);
+	});
+
+	it("checks each target against current work after the preceding removal", async () => {
+		const active = new Set<string>();
+		const remove = vi.fn(async () => { active.add("resumed"); });
+		const result = await cleanupFinishedAgents(
+			["first", "resumed", "last"], remove, undefined, (key) => !active.has(key),
+		);
+		expect(result).toEqual({ removed: ["first", "last"], failed: [] });
+		expect(remove.mock.calls).toEqual([["first"], ["last"]]);
 	});
 });

@@ -1,5 +1,6 @@
 //! What usage readings decided about the error episodes a native terminal
-//! Agent's Host gave no reason for (#1925).
+//! Agent's Host gave no reason for (#1925), and about the dialogs Claude
+//! shows at its limit, which reach the Host as any dialog does (#2662).
 //!
 //! agy reports a turn its group's quota stopped as a plain error. Whether
 //! that was the limit, and when the group runs again, only the account's
@@ -30,9 +31,15 @@ pub(crate) enum LimitDecisionV1 {
     /// (`None`: there was none) said nothing, and only a newer one decides
     /// again.
     Undecided { read_at_ms: Option<i64> },
-    /// The agent's model has no family word, so it belongs to no group and
-    /// no reading makes the error a limit.
-    NoGroup,
+    /// Claude's dialog showed, but no look since `first_looked_at_ms` found
+    /// its limit message, or could read its records: Claude writes the
+    /// message apart from the dialog, so each pass asks the owner again
+    /// until a look long enough after the first decides.
+    Unread { first_looked_at_ms: i64 },
+    /// No reading makes the episode a limit: agy's model has no family word,
+    /// so it belongs to no group, or Claude's dialog follows no limit
+    /// message of its own (#2662).
+    NeverALimit,
     /// The model's group ran out and recovery does not continue the agent:
     /// the reading captured at `read_at_ms` says it runs again at
     /// `resets_at_ms`, until a newer one says otherwise.
@@ -46,7 +53,7 @@ impl LimitDecisionV1 {
         match self {
             Self::Undecided { read_at_ms } => Some(read_at_ms),
             Self::Reached { read_at_ms, .. } => Some(Some(read_at_ms)),
-            Self::NoGroup => None,
+            Self::NeverALimit | Self::Unread { .. } => None,
         }
     }
 }
@@ -79,15 +86,79 @@ impl Decided {
     }
 }
 
+/// A dialog a pass saw, by the turn it stood over.
+#[derive(Debug)]
+struct DialogTurn {
+    terminal_epoch: String,
+    turn: u64,
+    attention_id: String,
+}
+
 /// The decisions of the episodes the Host pass sees open, one per Agent.
 /// Clones share them: the owner writes them, the pass forgets the ones that
 /// ended, and `agent_recovery.waits` reads them.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct LimitEpisodes(Arc<Mutex<BTreeMap<AgentIdV1, Decided>>>);
+pub(crate) struct LimitEpisodes {
+    decided: Arc<Mutex<BTreeMap<AgentIdV1, Decided>>>,
+    /// The dialog each Agent's Host last waited on, with its terminal epoch
+    /// and the turns completed before it: once the dialog is closed, a
+    /// provider its limit stopped reads as working on that same turn, with
+    /// no attention, and the episode stays the dialog's (#2662).
+    dialog_turns: Arc<Mutex<BTreeMap<AgentIdV1, DialogTurn>>>,
+}
 
 impl LimitEpisodes {
     fn decided(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, Decided>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.decided.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn dialog_turns(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, DialogTurn>> {
+        self.dialog_turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The pass saw the Agent's Host wait on the dialog `attention_id`, over
+    /// the turn after `turn` completed ones, in `terminal_epoch`.
+    pub(crate) fn saw_dialog(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        turn: u64,
+        attention_id: &str,
+    ) {
+        self.dialog_turns().insert(
+            agent_id.clone(),
+            DialogTurn {
+                terminal_epoch: terminal_epoch.to_owned(),
+                turn,
+                attention_id: attention_id.to_owned(),
+            },
+        );
+    }
+
+    /// The dialog the pass last saw over the turn the Agent works on.
+    pub(crate) fn dialog_of(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        turn: u64,
+    ) -> Option<String> {
+        self.dialog_turns()
+            .get(agent_id)
+            .filter(|dialog| dialog.terminal_epoch == terminal_epoch && dialog.turn == turn)
+            .map(|dialog| dialog.attention_id.clone())
+    }
+
+    /// The Agent's turn after its dialog ended, or its terminal did.
+    pub(crate) fn dialog_turn_ended(&self, agent_id: &AgentIdV1) {
+        self.dialog_turns().remove(agent_id);
+    }
+
+    /// A complete pass read only `read` of the Agents dialogs are kept for.
+    pub(crate) fn retain_dialog_turns(&self, read: &BTreeSet<AgentIdV1>) {
+        self.dialog_turns()
+            .retain(|agent_id, _| read.contains(agent_id));
     }
 
     /// The owner decided the Agent's episode from a reading read after
@@ -132,33 +203,73 @@ impl LimitEpisodes {
         let Some(decided) = decided.get_mut(agent_id) else {
             return false;
         };
-        let unchanged = decided
-            .decision
-            .read_at_ms()
-            .is_none_or(|decided_on| decided_on == read_at_ms);
+        let unchanged = !matches!(decided.decision, LimitDecisionV1::Unread { .. })
+            && decided
+                .decision
+                .read_at_ms()
+                .is_none_or(|decided_on| decided_on == read_at_ms);
         if unchanged {
             decided.stamp = stamp;
         }
         unchanged
     }
 
-    /// Whether the pass wakes the owner for this open episode: a newer
-    /// reading may decide it again, and the app wrote its readings since the
-    /// decision, or that cannot be told.
+    /// Whether the pass wakes the owner for this open episode: the owner
+    /// looks again for Claude's limit message, or a newer reading may decide
+    /// it again, and the app wrote its readings since the decision, or that
+    /// cannot be told.
     pub(crate) fn awaits_reading(
         &self,
         (agent_id, terminal_epoch, attention_id): &Episode,
     ) -> bool {
         let stamp = {
             let decided = self.decided();
-            let Some(decided) = decided.get(agent_id).filter(|decided| {
-                decided.is(terminal_epoch, attention_id) && decided.decision.read_at_ms().is_some()
-            }) else {
+            let Some(decided) = decided
+                .get(agent_id)
+                .filter(|decided| decided.is(terminal_epoch, attention_id))
+            else {
                 return false;
             };
+            if matches!(decided.decision, LimitDecisionV1::Unread { .. }) {
+                return true;
+            }
+            if decided.decision.read_at_ms().is_none() {
+                return false;
+            }
             decided.stamp.clone()
         };
         stamp.is_none_or(|stamp| stamp.changed())
+    }
+
+    /// When the owner first looked for Claude's limit message at this open
+    /// dialog without finding it, while no look has decided it since.
+    pub(crate) fn unread_since(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        attention_id: &str,
+    ) -> Option<i64> {
+        let decided = self.decided();
+        let decided = decided
+            .get(agent_id)
+            .filter(|decided| decided.is(terminal_epoch, attention_id))?;
+        match decided.decision {
+            LimitDecisionV1::Unread { first_looked_at_ms } => Some(first_looked_at_ms),
+            _ => None,
+        }
+    }
+
+    /// Makes the owner's first look for Claude's limit message at the
+    /// Agent's dialog `ms` earlier than it was.
+    #[cfg(test)]
+    pub(crate) fn look_earlier(&self, agent_id: &AgentIdV1, ms: i64) {
+        if let Some(Decided {
+            decision: LimitDecisionV1::Unread { first_looked_at_ms },
+            ..
+        }) = self.decided().get_mut(agent_id)
+        {
+            *first_looked_at_ms -= ms;
+        }
     }
 
     /// The pass read the Agent's Host showing `open`, the episode of an
@@ -259,7 +370,7 @@ mod tests {
             &a,
             "terminal-1",
             "attention-1",
-            LimitDecisionV1::NoGroup,
+            LimitDecisionV1::NeverALimit,
             None,
         );
         assert!(limits.unchanged(&a, Some(5_000), None));
@@ -316,7 +427,7 @@ mod tests {
             &agent("c"),
             "terminal-1",
             "attention-1",
-            LimitDecisionV1::NoGroup,
+            LimitDecisionV1::NeverALimit,
             None,
         );
         let listed = |now_ms| {

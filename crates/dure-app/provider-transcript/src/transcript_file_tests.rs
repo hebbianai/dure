@@ -211,7 +211,7 @@ fn a_compressed_codex_rollout_reads_as_its_conversation() {
     let stale = read_roots_activity_page(&roots, "codex", ROLLOUT_ID, ROLLOUT_LEN + 1, 0);
     assert!(stale.unwrap_err().contains("changed"));
 
-    let settings = read_session_settings_roots(&roots, "codex", ROLLOUT_ID).unwrap();
+    let settings = read_session_settings_roots(&roots, "codex", ROLLOUT_ID, None).unwrap();
     assert_eq!(settings.model.as_deref(), Some("model-a"));
     assert_eq!(settings.effort.as_deref(), Some("high"));
 }

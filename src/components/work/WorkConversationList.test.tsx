@@ -13,6 +13,7 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { compactDuration } from "@/lib/ui/moment";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
@@ -90,6 +91,14 @@ function row(key: string, unread: number, extra: Partial<DirectConversation> = {
 		},
 	};
 }
+
+it("shows the logo of an agent this app doesn't list once its backend names its provider (#3622)", () => {
+	const party = { principal: "agent", kind: "agent", agentId: "told", name: "told" } as const;
+	listed.rows = [row("told", 0, { with: [{ ...party, provider: "claude" }] }), row("untold", 0), agentRow("own", 0, "waiting")];
+	render(<WorkConversationList />);
+	const logo = (key: string) => named(key).querySelector<HTMLElement>("[data-provider]")?.dataset.provider;
+	expect([logo("told"), logo("own"), logo("untold")]).toEqual(["claude", "claude", undefined]);
+});
 
 describe("the account on a Work row (#3901)", () => {
 	/** The agent's row on the login registered under its folder's name, which
@@ -276,6 +285,20 @@ describe("a Work row whose agent never started (#3532)", () => {
 		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
 	});
 
+	it("says that its folder wasn't trusted, without a sign that it waits (#4391)", () => {
+		listed.rows = [row("declined", 0), row("lost", 0)];
+		const ended = { onlyRemove: true } as FailedStart;
+		useFailedStarts.setState({ starts: new Map([["declined", { ...ended, folderDeclined: true }], ["lost", ended]]) });
+		render(<WorkConversationList />);
+		const words = screen.getByText(t("agents.startFailure.folderNotTrusted"));
+		expect(words.classList.contains("truncate")).toBe(false);
+		expect(words.classList.contains("text-muted-foreground")).toBe(true);
+		const button = words.closest("button") as HTMLButtonElement;
+		expect(button.textContent).toContain("declined");
+		expect(button.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("neutral");
+		expect(screen.getByText(t("work.conversations.notStarted")).closest("button")?.textContent).toContain("lost");
+	});
+
 	it("says no message waits once nothing can go on with it", () => {
 		listed.rows = [row("lost", 0)];
 		useFailedStarts.setState({ starts: new Map([["lost", { onlyRemove: true } as FailedStart]]) });
@@ -339,16 +362,49 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect(words("wrote")).toBe(`${t("agents.progress.unconfirmed")} · ${compactDuration([[34, "minute"]])}`);
 	});
 
-	it("keeps the newest words while they wait for the person, at rest, and for any wait", () => {
-		runsHere(["unread", "rests", "approval", "failed"], 3 * MINUTE);
+	it("keeps the newest words while they wait for the person, at rest, and for a wait its mark names", () => {
+		runsHere(["unread", "rests", "approval"], 3 * MINUTE);
 		listed.rows = [
 			agentRow("unread", 1, "working"),
 			agentRow("rests", 0, "waiting"),
 			agentRow("approval", 0, "blocked"),
-			agentRow("failed", 0, "error"),
 		];
 		render(<WorkConversationList />);
-		for (const key of ["unread", "rests", "approval", "failed"]) expect(words(key)).toBe(`${key} says`);
+		for (const key of ["unread", "rests", "approval"]) expect(words(key)).toBe(`${key} says`);
+	});
+
+	it("says why its agent stopped, or when it continues, until it works again (#4550)", () => {
+		const now = Date.now();
+		runsHere(["failed", "limited", "continues", "moves", "asks"], 3 * MINUTE);
+		useStore.setState(({ sessionAgentRuntimeState: sessions }) => ({
+			sessionAgentRuntimeState: Object.fromEntries(
+				Object.entries(sessions).map(([id, runtime]) => [id, { ...runtime, attention: "error", attentionSinceUnixMs: now }]),
+			) as typeof sessions,
+		}));
+		listed.rows = [
+			agentRow("failed", 1, "error"),
+			agentRow("limited", 0, "error"),
+			agentRow("continues", 0, "waiting"),
+			agentRow("moves", 0, "connecting"),
+			agentRow("asks", 0, "error"),
+		];
+		listed.rows = listed.rows.map((each) =>
+			each.key === "asks" ? { ...each, direct: { ...each.direct, asking: 1 } as DirectConversation } : each,
+		);
+		useAgentAttention.setState({
+			recoveryLimits: { limited: now + 60 * MINUTE },
+			recoveryWaits: { continues: now + 60 * MINUTE },
+			switchingAccount: { moves: true },
+		});
+		render(<WorkConversationList />);
+		const resets = clockTimeLabel(now + 60 * MINUTE, currentLang(), now);
+		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
+		expect(words("limited")).toBe(t("agents.row.limitReached", { time: resets }));
+		expect(words("continues")).toBe(t("agents.row.continuesAt", { time: resets }));
+		expect(words("moves")).toBe(t("agents.row.switchingAccount"));
+		expect(words("asks")).toBe("asks says");
+		act(() => useAgentAttention.setState((state) => ({ displayStates: { ...state.displayStates, failed: "waiting" } })));
+		expect(words("failed")).toBe("failed says");
 	});
 
 	it("keeps them for an agent this app doesn't run", () => {
@@ -419,6 +475,18 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		render(<WorkConversationList />);
 		expect(words("rests")).toBe(t("work.conversations.restingMessageWaits"));
 		expect(words("crashed")).toBe(t("work.conversations.unexpectedExitMessageWaits"));
+	});
+
+	it("says only that it isn't running once its agent received the message (#4436)", () => {
+		const received = { ...mine, messagesReceived: true as const };
+		rows([
+			["ended", "exited", 0, received],
+			["crashed", "exited", 0, received],
+		]);
+		listed.needs.set("crashed", { reason: "unexpected_exit" });
+		render(<WorkConversationList />);
+		expect(words("ended")).toBe(t("work.conversations.notRunning"));
+		expect(words("crashed")).toBe(t("agents.row.unexpectedExit"));
 	});
 
 	it("keeps authorship but drops the wait after a queue withdrawal", () => {

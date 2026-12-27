@@ -41,7 +41,7 @@ cat <&3 >> first
 /bin/sh -c 'cat <&3 > second'
 cat /dev/fd/3 > reopened
 touch complete
-exec sleep 45
+exec sleep 120
 "#
             .into(),
         ],

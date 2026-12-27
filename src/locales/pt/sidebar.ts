@@ -43,6 +43,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.plugins.unavailable": "Este plugin não está disponível.",
 	"sidebar.rail.settings": "Configurações (SSH · terminal · MCP · plugins)",
 	"sidebar.rail.updatesNeedAction": "{count} atualizações exigem ação",
+	"sidebar.rail.updatesNeedAction.one": "1 atualização exige ação",
 	"sidebar.rail.hideSidebar": "Ocultar barra lateral",
 	"sidebar.rail.showSidebar": "Mostrar barra lateral",
 	"sidebar.rail.more": "Mais",

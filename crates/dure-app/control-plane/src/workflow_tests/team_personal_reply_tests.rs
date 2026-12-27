@@ -137,6 +137,42 @@ async fn read_marks(mentioned: &Mentioned, conversation: &ResourceId) -> (u64, u
 }
 
 #[tokio::test]
+async fn old_order_scan_failure_does_not_lose_the_persons_first_alert() {
+    let mut mentioned = Mentioned::start().await;
+    mentioned.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(mentioned._root.path(), true);
+    let (_subscriber, mut alerts) = mentioned.state.phone_hub.notices.join().unwrap();
+    let conversation = direct(&mentioned).await;
+    let first = post(&mentioned, &conversation, None, "first", "One thought").await;
+    let turn = completed(&mentioned, &conversation, vec![first], "provider-turn-1").await;
+    // Break just the optional receipt lookup in this fixture, leaving the
+    // agent, its binding and the separate personal store available.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(mentioned._root.path().join("domain.sqlite")),
+    )
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE agent_spawn_receipts RENAME COLUMN plan_token TO missing_token")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    assert!(reply(&mentioned, &turn).await);
+    assert!(alerts.try_recv().is_ok());
+    assert!(!reply(&mentioned, &turn).await);
+    assert!(alerts.try_recv().is_err());
+    assert_eq!(
+        messages(&mentioned, &conversation)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
 async fn a_restarted_turn_answers_its_received_stretch_once_and_leaves_a_late_message() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;
@@ -277,6 +313,197 @@ async fn a_later_message_after_an_earlier_agent_post_still_gets_its_automatic_re
     let list = posted.as_array().unwrap();
     assert_eq!(list.len(), 4);
     assert_eq!(list[3]["body"], "The final answer");
+}
+
+/// Another agent's `dure send` that joined the person's turn changes neither
+/// where its answer goes nor how often (#4189).
+#[tokio::test]
+async fn a_turn_an_agents_send_joined_still_answers_the_person_once() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "first", "A question").await;
+    let mut turn = completed(&mentioned, &conversation, vec![seq], "provider-turn-1").await;
+    turn.inputs.push(Input {
+        taken: true,
+        client_message_id: Some("dure-send-1".into()),
+        origin: InputOrigin::Unattributed,
+    });
+    assert!(reply(&mentioned, &turn).await);
+    assert!(!reply(&mentioned, &turn).await);
+    let posted = messages(&mentioned, &conversation).await;
+    let posted = posted.as_array().unwrap();
+    assert_eq!(posted.len(), 2);
+    assert_eq!(posted[1]["body"], "The final answer");
+}
+
+#[tokio::test]
+async fn a_final_response_that_ends_with_a_question_asks_it_with_a_card() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let asked = post(&mentioned, &conversation, None, "p1", "Make the chart").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-1").await;
+    turn.response = Some(
+        "It is ready.\n\n```dure\nquestion: Which one goes in?\n- The chart\n- A table\n```".into(),
+    );
+    assert!(reply(&mentioned, &turn).await);
+    // Read again, as after a restart: asked once.
+    assert!(!reply(&mentioned, &turn).await);
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept.as_array().unwrap().len(), 2);
+    assert_eq!(kept[1]["body"], "It is ready.\n\nWhich one goes in?");
+    assert_eq!(kept[1]["ask"]["state"], "open");
+    assert_eq!(kept[1]["ask"]["response"]["options"][1]["label"], "A table");
+}
+
+/// Waits for the files of `turn`, which are read beside the route.
+async fn until_posted(mentioned: &Mentioned, turn: &Completed) {
+    for _ in 0..200 {
+        if reply(mentioned, turn).await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the answer was not posted");
+}
+
+/// An agent with a chart in its working folder, and their conversation.
+async fn with_a_chart() -> (Mentioned, tempfile::TempDir, ResourceId) {
+    // The backend is running before the turn ends.
+    crate::phone_hub::answer_files::started_at_ms();
+    let mut mentioned = Mentioned::start().await;
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    let agent = mentioned.state.store.agent(&agent).await.unwrap().unwrap();
+    let workspace = mentioned.state.store.workspace(&agent.workspace_id);
+    let folder = PathBuf::from(workspace.await.unwrap().unwrap().root_path);
+    // The fixture keeps Dure's home and the project in one folder.
+    let dure_home = tempfile::tempdir().unwrap();
+    mentioned.state.home = dure_home.path().to_path_buf();
+    std::fs::write(folder.join("chart.txt"), "a chart").unwrap();
+    let conversation = direct(&mentioned).await;
+    (mentioned, dure_home, conversation)
+}
+
+#[tokio::test]
+async fn a_file_a_final_response_names_goes_with_it_once() {
+    let (mentioned, _dure_home, conversation) = with_a_chart().await;
+    let response = "It is ready.\n\n```dure\nfile: chart.txt\nfile: /etc/hosts\n```";
+
+    let asked = post(&mentioned, &conversation, None, "p1", "Make the chart").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-1").await;
+    turn.response = Some(response.into());
+    turn.finished_at_ms = Some(crate::now_ms().unwrap());
+    until_posted(&mentioned, &turn).await;
+    assert!(!reply(&mentioned, &turn).await);
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept.as_array().unwrap().len(), 2);
+    assert_eq!(kept[1]["attachments"].as_array().unwrap().len(), 1);
+    assert_eq!(kept[1]["attachments"][0]["name"], "chart.txt");
+    assert_eq!(kept[1]["attachments"][0]["bytes"], 7);
+    assert_eq!(
+        kept[1]["body"],
+        "It is ready.\n\nFile not sent: hosts (it is outside the agent's folder and its \
+         temporary folders)."
+    );
+
+    // An answer from before this backend started, read after a restart.
+    let asked = post(&mentioned, &conversation, None, "p2", "Again").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-2").await;
+    turn.response = Some("Here.\n\n```dure\nfile: chart.txt\n```".into());
+    turn.finished_at_ms = Some(1);
+    until_posted(&mentioned, &turn).await;
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept[3]["attachments"], Value::Null);
+    let body = kept[3]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("Here.\n\nFile not sent: chart.txt (the answer came in late"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_is_only_files_is_alerted_by_their_names() {
+    let (mut mentioned, dure_home, conversation) = with_a_chart().await;
+    mentioned.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(dure_home.path(), true);
+    let (_subscriber, mut alerts) = mentioned.state.phone_hub.notices.join().unwrap();
+    let asked = post(&mentioned, &conversation, None, "p1", "Make the chart").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-1").await;
+    turn.response = Some("```dure\nfile: chart.txt\n```".into());
+    turn.finished_at_ms = Some(crate::now_ms().unwrap());
+    until_posted(&mentioned, &turn).await;
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept[1]["body"], "");
+    assert_eq!(kept[1]["attachments"][0]["name"], "chart.txt");
+    assert_eq!(alerts.try_recv().unwrap().text, "chart.txt");
+}
+
+#[tokio::test]
+async fn an_answer_waits_for_its_files_and_a_notice_only_so_long() {
+    use crate::phone_hub::personal_replies::{TurnAnswer, conclude};
+    async fn outcome(
+        mentioned: &Mentioned,
+        turn: &Completed,
+        files_at_most: Option<std::time::Duration>,
+    ) -> TurnAnswer {
+        conclude(
+            &mentioned.state,
+            &mentioned.opened().await,
+            &mentioned.home(),
+            &AgentIdV1::new(AGENT).unwrap(),
+            turn,
+            (None, files_at_most),
+        )
+        .await
+        .unwrap()
+    }
+    let (mentioned, _dure_home, conversation) = with_a_chart().await;
+    let reads = &mentioned.state.phone_hub.answer_files;
+    let answer = async |key: &str| {
+        let asked = post(&mentioned, &conversation, None, key, "Make the chart").await;
+        let mut turn = completed(&mentioned, &conversation, vec![asked], key).await;
+        turn.response = Some("Here.\n\n```dure\nfile: chart.txt\n```".into());
+        turn.finished_at_ms = Some(crate::now_ms().unwrap());
+        turn
+    };
+
+    // The route comes back for it.
+    let held = reads.hold().await;
+    let turn = answer("turn-1").await;
+    assert_eq!(outcome(&mentioned, &turn, None).await, TurnAnswer::Reading);
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept.as_array().unwrap().len(), 1);
+    drop(held);
+    until_posted(&mentioned, &turn).await;
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept[1]["attachments"][0]["name"], "chart.txt");
+
+    // A notice behind it is not kept waiting.
+    let _held = reads.hold().await;
+    let turn = answer("turn-2").await;
+    let soon = Some(std::time::Duration::from_millis(10));
+    assert_eq!(outcome(&mentioned, &turn, soon).await, TurnAnswer::Posted);
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept[3]["attachments"], Value::Null);
+    assert_eq!(
+        kept[3]["body"],
+        "Here.\n\nFile not sent: chart.txt (reading it took too long)."
+    );
+}
+
+#[tokio::test]
+async fn a_question_the_host_refuses_leaves_the_final_response_as_it_was_written() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let asked = post(&mentioned, &conversation, None, "p1", "Make the chart").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-1").await;
+    // One choice is no choice.
+    let written = "It is ready.\n\n```dure\nquestion: Which one goes in?\n- The chart\n```";
+    turn.response = Some(written.into());
+    assert!(reply(&mentioned, &turn).await);
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept.as_array().unwrap().len(), 2);
+    assert_eq!(kept[1]["body"], written);
+    assert_eq!(kept[1]["ask"], Value::Null);
 }
 
 #[tokio::test]
@@ -571,6 +798,202 @@ async fn an_agents_conversation_read_mark_counts_as_read_but_the_persons_does_no
     assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
     command(&mentioned.state, Some(AGENT), &mark).await.unwrap();
     assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
+}
+
+#[tokio::test]
+async fn personal_chat_recovers_two_delayed_answers_from_accepted_turns() {
+    delayed_chat_answers(ChatCase::Delayed).await;
+}
+
+#[tokio::test]
+async fn personal_chat_recovers_answers_after_the_same_conversation_resumes() {
+    delayed_chat_answers(ChatCase::Resume).await;
+}
+
+#[tokio::test]
+async fn personal_chat_ignores_an_interleaved_late_row() {
+    delayed_chat_answers(ChatCase::LateRow).await;
+}
+
+#[tokio::test]
+async fn personal_chat_working_is_quiet() {
+    delayed_chat_answers(ChatCase::Working).await;
+}
+
+#[tokio::test]
+async fn personal_chat_working_after_a_long_history_is_quiet() {
+    delayed_chat_answers(ChatCase::LongWorking).await;
+}
+
+#[tokio::test]
+async fn personal_chat_keeps_a_complete_turn_at_the_page_limit() {
+    delayed_chat_answers(ChatCase::Limit).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ChatCase {
+    Delayed,
+    Resume,
+    LateRow,
+    Working,
+    LongWorking,
+    Limit,
+}
+
+async fn delayed_chat_answers(case: ChatCase) {
+    let mut mentioned = Mentioned::start().await;
+    let (mut chat, provider) = chat_coordinator(&mentioned.state).await;
+    let agent = chat.binding.agent_id.clone();
+    mentioned.agent = add(&mentioned.state, agent.as_str(), &mentioned.notes).await;
+    let dm = direct(&mentioned).await;
+    let opened = mentioned.opened().await;
+    for (key, text) in [("one", "First answer"), ("two", "Second answer")] {
+        if key == "two" && matches!(case, ChatCase::Working | ChatCase::LongWorking) {
+            crate::phone_hub::personal_replies::finish(
+                &mentioned.state,
+                &opened,
+                &mentioned.home(),
+                &agent,
+                true,
+            )
+            .await
+            .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let seq = post(&mentioned, &dm, None, key, "Question").await;
+        let delivery = opened
+            .message_deliveries(dm.clone(), vec![seq])
+            .await
+            .unwrap()
+            .remove(0);
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        mentioned
+            .keep(Vec::new(), vec![(delivery.id, Settlement::Taken)])
+            .await;
+        let intent = dure_app::AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: chat.binding.interaction_session_id.clone(),
+            runtime: chat.binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new(key).unwrap(),
+            client_message_id: AgentClientMessageIdV1::new(ids.input_id).unwrap(),
+            input: "Question".into(),
+            requested_at_ms: chat.at_ms(),
+        };
+        let effect = mentioned
+            .state
+            .agent_conversations
+            .service()
+            .start_turn(provider.as_ref(), &intent, None)
+            .await
+            .unwrap();
+        assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Accepted);
+        if key == "two" && matches!(case, ChatCase::Working | ChatCase::LongWorking) {
+            let _ = crate::backend_log::take_recorded();
+            mentioned
+                .pass(&mut Route::default(), &Turns::new(counted(1, true)))
+                .await;
+            let events = crate::backend_log::take_recorded();
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| event.name() == "work_step_failed"),
+                "{events:?}"
+            );
+            return;
+        }
+        if key == "one" && matches!(case, ChatCase::LongWorking | ChatCase::Limit) {
+            let batches = if case == ChatCase::Limit { 65 } else { 2 };
+            let filler = if case == ChatCase::Limit {
+                "a".into()
+            } else {
+                "a".repeat(1024)
+            };
+            for batch in 0..batches {
+                let mut rows = Vec::new();
+                for line in 0..64 {
+                    let mut row = chat.message(
+                        &format!("earlier-{batch}-{line}"),
+                        AgentTimelineMessageRoleV1::Assistant,
+                        &filler,
+                    );
+                    if let AgentTimelineMutationV1::Append { item } = &mut row {
+                        item.turn_id = Some(intent.turn_id.clone());
+                    }
+                    rows.push(row);
+                }
+                chat.commit(&mentioned.state, rows).await;
+            }
+        }
+        let mut rows = vec![
+            chat.message(
+                &format!("answer-{key}"),
+                AgentTimelineMessageRoleV1::Assistant,
+                text,
+            ),
+            chat.lifecycle(
+                &format!("done-{key}"),
+                AgentTimelineLifecycleStateV1::TurnCompleted,
+            ),
+        ];
+        for row in &mut rows {
+            if let AgentTimelineMutationV1::Append { item } = row {
+                item.created_at_ms = crate::now_ms().unwrap();
+                item.turn_id = Some(intent.turn_id.clone());
+                item.client_message_id = Some(intent.client_message_id.clone());
+            }
+        }
+        if key == "two" && case == ChatCase::LateRow {
+            let mut late = chat.message("late", AgentTimelineMessageRoleV1::Assistant, "Late row");
+            if let AgentTimelineMutationV1::Append { item } = &mut late {
+                item.turn_id = Some(AgentTurnIdV1::new("one").unwrap());
+            }
+            rows.insert(1, late);
+        }
+        chat.commit(&mentioned.state, rows).await;
+    }
+    if case == ChatCase::Resume {
+        let source = &chat.binding;
+        let resumed = mentioned
+            .state
+            .store
+            .replace_agent_interaction_runtime(&dure_app::AgentRuntimeReplacementV1 {
+                schema_version: 1,
+                interaction_session_id: source.interaction_session_id.clone(),
+                expected_binding_revision: source.binding_revision,
+                source: source.runtime.clone(),
+                source_execution_profile: source.execution_profile.clone(),
+                target: dure_app::AgentProviderRuntimeFenceV1 {
+                    runtime_generation: "resumed-runtime".into(),
+                    provider_epoch: "resumed-provider".into(),
+                },
+                target_execution_profile: source.execution_profile.clone(),
+                provider_conversation_ref: source.provider_conversation_ref.clone(),
+                replaced_at_ms: crate::now_ms().unwrap(),
+                target_provider_id: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(source.timeline_epoch, resumed.timeline_epoch);
+    }
+    for _ in 0..3 {
+        crate::phone_hub::personal_replies::finish(
+            &mentioned.state,
+            &opened,
+            &mentioned.home(),
+            &agent,
+            true,
+        )
+        .await
+        .unwrap();
+    }
+    let page = messages(&mentioned, &dm).await;
+    if case == ChatCase::Limit {
+        assert_eq!(page[2]["body"], "Second answer");
+        return;
+    }
+    assert_eq!(page.as_array().unwrap().len(), 4, "{page}");
+    assert_eq!(page[2]["body"], "First answer");
+    assert_eq!(page[3]["body"], "Second answer");
 }
 
 #[tokio::test]
@@ -1354,6 +1777,7 @@ async fn only_a_completed_work_input_without_final_text_qualifies_for_a_nudge() 
             &mentioned.home(),
             &AgentIdV1::new(AGENT).unwrap(),
             turn,
+            (None, None),
         )
         .await
         .unwrap()
@@ -1503,19 +1927,47 @@ async fn a_late_message_before_a_partial_reply_keeps_the_stretch_start() {
 
 async fn mentioned_with_provider(provider: &'static str) -> Mentioned {
     let source_authority = SourceLaunchAuthorityFixture {
+        credential_reference_id: (provider == "antigravity").then(|| "test".into()),
         source_provider_id: provider,
         agent_provider_id: ProviderIdV1::new(provider).unwrap(),
         ..SourceLaunchAuthorityFixture::default()
     };
     let (root, state, _launcher, wakes, _) = fixture_with_source_launch_authority(
         vec![LaunchOutcome::Succeed],
-        vec![DeliveryOutcome::Succeed; 4],
+        vec![DeliveryOutcome::Succeed; 6],
         vec![ActivityOutcome::Observed("9")],
         HmuxPermissionMode::Default,
         "coordinator-terminal",
         source_authority,
     )
     .await;
+    // A disposable transcript root, independent of the machine's provider state.
+    let execution_profile = if provider == "antigravity" {
+        let accounts = root.path().join("accounts");
+        let directory = accounts.join("antigravity-test");
+        fs::create_dir_all(&directory).unwrap();
+        for folder in [&accounts, &directory] {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let profile = state
+            .credential_profiles
+            .register(
+                provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: 1,
+                    provider_id: provider.into(),
+                    reference_id: "test".into(),
+                    profile_directory_name: "antigravity-test".into(),
+                },
+            )
+            .await
+            .unwrap();
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: profile.reference_id,
+            credential_generation: Some(profile.credential_generation),
+        }
+    } else {
+        AgentExecutionProfileV1::ProviderDefault
+    };
     let agent_id = AgentIdV1::new(AGENT).unwrap();
     let authority = state
         .store
@@ -1545,7 +1997,7 @@ async fn mentioned_with_provider(provider: &'static str) -> Mentioned {
             agent_id,
             provider_id: ProviderIdV1::new(provider).unwrap(),
             interaction_profile: AgentInteractionProfileV1::NativeCli,
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            execution_profile,
             permission_mode: ProviderPermissionModeV1::Default,
             model: None,
             effort: None,
@@ -1590,14 +2042,9 @@ async fn read_inbox_events(mentioned: &Mentioned) -> Value {
 }
 
 fn assert_command_guidance(body: &str) {
-    assert_eq!(body.matches("fenced code block").count(), 1, "{body}");
-    assert!(
-        body.contains(
-            "Give a command the person should run in a fenced code block of its own: the exact \
-             text to paste, without `$`. Say why first."
-        ),
-        "{body}"
-    );
+    let guidance = "Give a command the person should run in a fenced code block of its own: the \
+                    exact text to paste, without `$`. Say why first.";
+    assert_eq!(body.matches(guidance).count(), 1, "{body}");
 }
 
 #[tokio::test]
@@ -1786,6 +2233,7 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
         &opened,
         &mentioned.home(),
         &agent_id,
+        true,
     )
     .await
     .unwrap();
@@ -1801,6 +2249,7 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
         &opened,
         &mentioned.home(),
         &agent_id,
+        true,
     )
     .await
     .unwrap();
@@ -1838,6 +2287,7 @@ async fn unsupported_native_provider_gets_explicit_notify_guidance_and_nudges_on
         &opened,
         &mentioned.home(),
         &agent_id,
+        true,
     )
     .await
     .unwrap();
@@ -2180,3 +2630,6 @@ async fn quiet_interim_progress_updates_in_place_survives_follow_up_and_reconnec
         "Fixed both the retry storm and the missing backoff cap."
     );
 }
+
+#[path = "antigravity_delivery_tests.rs"]
+mod antigravity_delivery;

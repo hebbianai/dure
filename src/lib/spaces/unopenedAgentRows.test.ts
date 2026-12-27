@@ -41,6 +41,7 @@ function input(
 		activity: {},
 		displayStates: {},
 		waitsForLead: {},
+		restingAfterFailure: {},
 		episodes: {},
 		turns: {},
 		readMarks: {},

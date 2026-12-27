@@ -14,7 +14,9 @@ import { useStore } from "@/store";
 /** The phones each server had when it last answered, while the app runs, by
  *  backend profile: a server that can't be reached still shows them. */
 const lastKnown = new Map<string, readonly PairedDevice[]>();
-const knownOf = (profileId: string) => lastKnown.get(profileId) ?? [];
+/** Read only what Settings already learned, without opening a connection. */
+export const knownServerPhones = (profileId: string) => lastKnown.get(profileId);
+const knownOf = (profileId: string) => knownServerPhones(profileId) ?? [];
 
 type ByServer<T> = Readonly<Record<string, T>>;
 function without<T>(all: ByServer<T>, profileId: string): ByServer<T> {
@@ -150,5 +152,5 @@ export function useServerPhones(shown: boolean) {
 		removing: removing[server.profileId],
 		unconfirmed: unconfirmed[server.profileId],
 	}));
-	return { rows, loaded, devices, read, expectChange, retry, remove };
+	return { sshHosts: hosts, rows, loaded, devices, read, expectChange, retry, remove };
 }

@@ -12,6 +12,8 @@ export interface NotifyPrefs {
   agentExited: boolean;
   /** An agent or a command sent the person a message with `dure notify`. */
   agentMessage: boolean;
+  /** Backend profile IDs whose commands stay on this computer. */
+  commandMessagesOff: string[];
   /** A teammate sent the person a direct message or mentioned them. */
   teamMessages: boolean;
   /** 백그라운드 터미널이 벨(BEL)을 울렸을 때 */
@@ -51,6 +53,7 @@ export const DEFAULT_NOTIFY_PREFS: NotifyPrefs = {
   approvalRequired: true,
   agentExited: true,
   agentMessage: true,
+  commandMessagesOff: [],
   teamMessages: true,
   terminalBell: true,
   sound: NOTIFICATION_SOUND_SYSTEM,
@@ -71,6 +74,18 @@ export interface AppStats {
   since: number;
 }
 
+/** What can be read of the stored list: an entry that is no ID is dropped
+ *  alone. The durable writer also sees the raw list, before hydration. */
+export function normalizedCommandMessagesOff(value: unknown): string[] {
+  return Array.isArray(value)
+    ? [...new Set(value.filter((id) => typeof id === "string" && id !== ""))]
+    : [];
+}
+
+export function commandMessagesEnabled(prefs: NotifyPrefs, profiles: ReadonlySet<string>): boolean {
+  return !prefs.commandMessagesOff.some((id) => profiles.has(id));
+}
+
 const NOTIFY_PREF_KEYS: ReadonlySet<string> = new Set(Object.keys(DEFAULT_NOTIFY_PREFS));
 
 /** The preferences as stored, with the defaults for what they don't name:
@@ -84,6 +99,7 @@ export function normalizedNotifyPrefs(stored: Record<string, unknown>): NotifyPr
   return {
     ...DEFAULT_NOTIFY_PREFS,
     ...known,
+    commandMessagesOff: normalizedCommandMessagesOff(stored.commandMessagesOff),
     sound: normalizedNotificationSoundPreference(stored.sound),
   } as NotifyPrefs;
 }

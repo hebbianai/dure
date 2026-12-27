@@ -1,8 +1,9 @@
+import { managedRehostFinishCommand } from "./managed-rehost-identity.mjs";
 import { randomUUID } from "node:crypto";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
-import { scheduledUntold } from "./background-work-summary.mjs";
+import { normalizeBackgroundWork, scheduledUntold } from "./background-work-summary.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   agentExecutionProfile,
@@ -10,6 +11,8 @@ import {
   agentRuntimeChangeOutcome,
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
+  AGENT_RUNTIME_AT_REST_CAPABILITY,
+  agentRuntimeTerminalSession,
   agentRuntimeTargetCheck,
   agentRuntimeTargetFailure,
   agentRuntimeTransitionBody,
@@ -21,6 +24,7 @@ import {
   parseAgentRuntimeIdleInspection,
   parseRuntimeReclamation,
   parseAgentRuntimeTransitionEnvelope,
+  parseAgentRuntimeWaitingEnvelope,
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
@@ -52,6 +56,27 @@ export async function inspectRuntimeIntent({ agentId, target, stage, backend, re
     message: `The backend did not describe the ${stage === "admitted" ? "pending" : "failed"} change. Inspect it with dure runtime get ${agentId}; nothing was started.` } };
 }
 
+const HOLD_READ_MS = 10 * 60_000;
+
+/** Reads what holds the change that waits for an Agent's rest, each time ten
+ * minutes passed since that was last heard: the turn it waited for may have
+ * ended and left work running (#2961). A read, which can't apply the change.
+ * Resolves to the busy reason and the work behind it, or to nothing, also
+ * where a backend can't be asked. */
+export const runtimeHoldReader = ({ agentId, requestBackend, now, heardAt }) => async (backend) => {
+  if (now() - heardAt < HOLD_READ_MS) return undefined;
+  heardAt = now();
+  try {
+    // Short: Ctrl-C and the end of the wait come after it.
+    const { result } = await requestBackend({ ...backend.profile, deadlineMs: 10_000 }, { operation: "agent_runtime.at_rest.inspect",
+      requiredCapabilities: [AGENT_RUNTIME_AT_REST_CAPABILITY], body: { schemaVersion: 1, agentId } }, backend.transportOptions);
+    if (typeof result?.reasonCode !== "string") return undefined;
+    return { reasonCode: result.reasonCode, backgroundWork: normalizeBackgroundWork(result.backgroundWork) };
+  } catch {
+    return undefined;
+  }
+};
+
 export const RUNTIME_HELP = `Usage:
   dure runtime idle [--backend ID] [--json]
   dure runtime idle set <milliseconds> --expected-revision N [--backend ID] [--json]
@@ -70,9 +95,11 @@ get also takes the first 6 or more characters of an Agent ID; the others take wh
 Idle shows retained observations for a bounded page, not a complete session census.
 Journal outcomes cover hibernations among the latest 64 runtime transition admissions.
 Confirmed source stops do not measure reclaimed memory or every auxiliary process.
-Automatic hibernation defaults off for agents a person started. Agents started
-by a schedule always hibernate after 30 minutes of confirmed idle; this setting
-can shorten that, but idle disable does not cover them.
+An agent rests after one day of confirmed idle, in a terminal or as a Chat, and a
+message, a click or typing in the app wakes it with its conversation. Cursor
+terminals, which no message can wake, stay awake. Agents started by a schedule
+rest after 30 minutes; this setting can shorten that, but idle disable does not cover
+them. To keep one agent awake, use dure runs keep-awake.
 Idle set persists a backend policy across restarts
 (1000..2592000000 milliseconds); idle disable persists an opt-out.
 Use idle to read the policy revision before configuring. Host-measured idle time
@@ -222,7 +249,15 @@ export async function collectAgentRuntimeCommand({
   // The app's Agent list with how much of it was read (loadSessionClientProjection).
   loadAgentList,
   credentialGeneration,
+  // The model, effort and permission mode a switch starts the agent with; without it they stay.
+  launchSelection,
   onlyIfEnded = false,
+  // A switch its backend keeps for the Agent's rest instead of refusing it
+  // while the Agent is busy (#3902): how long it may wait (`withinMs`), and
+  // the waiting change it was built on, which it replaces (`replaces`). The
+  // report of one that waits has `waits` (the change and the busy reason)
+  // and no `result`.
+  atRest,
   wakeAfterStop = false,
   // What a sender wakes a resting terminal agent for (wakeAgentRuntime).
   message,
@@ -274,6 +309,7 @@ export async function collectAgentRuntimeCommand({
     (account !== undefined && !accountSwitch) ||
     (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
+    (atRest !== undefined && (action !== "switch" || onlyIfEnded || stay || expectedRevision === undefined)) ||
     (wakeAfterStop && action !== "hibernate") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (account === "default" ? credentialGeneration !== undefined : !isDureDomainIdV1(credentialGeneration)))) ||
@@ -312,6 +348,7 @@ export async function collectAgentRuntimeCommand({
         requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
           ...(provider === undefined ? [] : [PROVIDER_MOVE_CAPABILITY]),
           ...(stay ? [KEEP_CURRENT_LOGIN_CAPABILITY] : []),
+          ...(atRest ? [AGENT_RUNTIME_AT_REST_CAPABILITY] : []),
           ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : []),
           ...(message === undefined ? [] : [WAKE_MESSAGE_CAPABILITY])],
         body: action === "switch"
@@ -324,12 +361,19 @@ export async function collectAgentRuntimeCommand({
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
+              targetLaunchSelection: launchSelection,
               ...(provider === undefined ? {} : { targetProviderId: provider }),
+              atRest,
             })
           : idleBody ?? lifecycleBody ?? (idle ? { schemaVersion: 1 } : { schemaVersion: 1, agentId }),
       },
       { ...backend.transportOptions, deadlineMs },
     );
+    const waits = atRest ? parseAgentRuntimeWaitingEnvelope(response.result) : undefined;
+    if (waits) {
+      const backgroundWork = normalizeBackgroundWork(response.result.backgroundWork);
+      return { ...base, ok: true, backend: response.backend, waits: { ...waits, ...(backgroundWork ? { backgroundWork } : {}) } };
+    }
     const result = idle ? parseAgentRuntimeIdleInspection(response.result) : action !== "switch"
       ? parseAgentRuntimeInspectionEnvelope(response.result, agentId)
       : parseAgentRuntimeTransitionEnvelope(response.result, agentId);
@@ -357,6 +401,16 @@ export async function collectAgentRuntimeCommand({
         error: { code: "agent_runtime_target_exited",
           message: "The switch was saved, but the provider exited as it started, so nothing is running. " +
             `Restart its conversation with: dure runs resume ${agentId} --confirm-restart${backendOption}` } };
+    }
+    const pending = result.pendingNativeRehost;
+    if (action === "get" && pending?.state === "applying") {
+      const source = agentRuntimeTerminalSession(result);
+      const local = backend.profile.transport?.kind === "local";
+      const finish = managedRehostFinishCommand({ agentId, operationId: pending.operationId,
+        sourceSessionId: source.sessionId, sourceWorkspaceId: source.workspaceId,
+        backendId: local ? backend.profile.id : undefined });
+      return { ...base, ok: true, backend: response.backend, result,
+        continuation: { finish, ...(!local && { onExecutionHost: true }) } };
     }
     return { ...base, ok: true, backend: response.backend, result };
   } catch (error) {
@@ -509,6 +563,23 @@ function registryAgentName(registry, agentId) {
   return match ? agentDisplayName(match) : undefined;
 }
 
+/** Older backends count nothing. */
+function formatLastWeek(week) {
+  const counts = [week?.rests, week?.wakes, week?.failedWakes];
+  return counts.every((count) => Number.isSafeInteger(count) && count >= 0)
+    ? [`Last 7 days: ${counts[0]} rested · ${counts[1]} woken · ${counts[2]} failed to wake`] : [];
+}
+
+export function nativeRehostLines(restart, continuation) {
+  if (!restart) return [];
+  if (restart.state !== "applying") {
+    return ["Restart status unavailable. Dure could not read the Hmux journal."];
+  }
+  if (!continuation?.finish) return [];
+  const label = continuation.onExecutionHost ? "Finish on the execution host" : "Finish";
+  return [`${label}: ${dureCommandLine(continuation.finish)}`];
+}
+
 export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   const labelFor = (agentId, explicitName) =>
@@ -534,6 +605,7 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
       `Scope: ${status.partial ? "partial page" : "last scan page"} (${status.agents.length} agents)`,
       ...(status.reasonCode ? [`Reason: ${status.reasonCode}`] : []),
       ...status.agents.map((agent) => `${labelFor(agent.agentId, agent.name)}: ${agent.state}${agent.reasonCode ? ` · ${agent.reasonCode}` : ""}${agent.observedIdleMs === null ? "" : ` · ${agent.observedIdleMs} ms observed idle`}`),
+      ...formatLastWeek(status.lastWeek),
       ...formatReclamation(status.reclamation, labelFor),
       `Request: ${report.requestId}`,
     ].join("\n");
@@ -544,8 +616,12 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const repair = agentRuntimeRepairTarget(report.result);
   const failure = agentRuntimeTargetFailure(report.result);
   const label = labelFor(report.agentId, report.agentName ?? report.result.projectionContext?.agent?.name);
+  const restart = report.action === "get" ? report.result.pendingNativeRehost : undefined;
+  const state = restart?.state === "applying" ? "applying" :
+    restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable";
   const lines = [
-    `${label}: ${restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
+    `${label}: ${state}${profile ? ` (${profile})` : ""}`,
+    ...nativeRehostLines(restart, report.continuation),
     ...(restingSinceMs === undefined ? [] : [`Resting since: ${new Date(restingSinceMs).toISOString()}`]),
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
     ...(report.result.closedBy ? [`Closed by: ${report.result.closedBy}`] : []),

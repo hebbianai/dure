@@ -14,7 +14,7 @@ import {
   withReadMarks,
   withReadThrough,
 } from "@/lib/agents/agentReadMarks";
-import { type AgentDisplayState, restingMarkState } from "@/lib/agents/agentStateModel";
+import { type AgentDisplayState, restingMarkState, shownAgentState } from "@/lib/agents/agentStateModel";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
  *  입력 요청(input_required)을 구분할 수 없어 watcher가 전이 시점에 확정한다.
@@ -59,6 +59,8 @@ export interface AgentRecoveryFacts {
   /** agentId → since when it rests (Unix ms): Dure stopped it while it was
    *  idle and keeps its conversation, until a message or a person wakes it. */
   readonly restingSince?: Record<string, number>;
+  /** Those of them whose last turn failed. */
+  readonly restingAfterFailure?: Record<string, true>;
 }
 
 /** What says whether an Agent has a result nobody has read (#2056): its
@@ -126,6 +128,9 @@ interface AgentAttentionStore extends AgentReadFacts {
   recoveryLimits: Record<string, number>;
   /** agentId → since when it rests, as its backend last listed. */
   restingSince: Record<string, number>;
+  /** The resting Agents whose last turn failed; the attention watcher reads
+   *  it, so they keep the state of that failure. */
+  restingAfterFailure: Record<string, true>;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -209,6 +214,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   limitMoves: [],
   recoveryLimits: {},
   restingSince: {},
+  restingAfterFailure: {},
   setRecoveryFacts: ({
     waits,
     signedOutSwitches,
@@ -218,6 +224,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     limitsReached = {},
     limitMoves = [],
     restingSince = {},
+    restingAfterFailure = {},
   }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = {};
@@ -234,6 +241,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         next.recoveryLimits = limitsReached;
       }
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
+      if (!sameRecord(s.restingAfterFailure, restingAfterFailure)) next.restingAfterFailure = restingAfterFailure;
       return Object.keys(next).length === 0 ? s : next;
     }),
   applyAttentionResolution: ({
@@ -380,6 +388,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         recoveryKept: filterKeys(s.recoveryKept, aliveAgentIds),
         recoveryLimits: filterKeys(s.recoveryLimits, aliveAgentIds),
         restingSince: filterKeys(s.restingSince, aliveAgentIds),
+        restingAfterFailure: filterKeys(s.restingAfterFailure, aliveAgentIds),
       };
       const unchanged = (Object.keys(next) as (keyof typeof next)[]).every(
         (key) => Object.keys(next[key]).length === Object.keys(s[key]).length,
@@ -390,19 +399,21 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
 
 type ListedFacts = Pick<
 	ReturnType<typeof useAgentAttention.getState>,
-	"displayStates" | "restingSince" | "recoveryUnknown" | "waitsForLead"
+	"displayStates" | "restingSince" | "restingAfterFailure" | "recoveryUnknown" | "waitsForLead"
 >;
 let listed: (ListedFacts & { readonly states: ListedFacts["displayStates"] }) | undefined;
 
 /** Each Agent's state for a list that puts ended ones away: one that its
  * backend put to rest (#3928) counts as idle there, since a message wakes it,
- * and an exit counts as one only once its backend said whether it rests.
+ * or as failed when its last turn did, and an exit counts as one only once its backend said whether it rests.
  * One whose request is still its lead's to answer waits, for nobody here.
  * Same facts, same map, so a store selector can return it. */
-export function listedDisplayStates({ displayStates, restingSince, recoveryUnknown, waitsForLead }: ListedFacts): ListedFacts["displayStates"] {
+export function listedDisplayStates(facts: ListedFacts): ListedFacts["displayStates"] {
+	const { displayStates, restingSince, restingAfterFailure, recoveryUnknown, waitsForLead } = facts;
 	if (
 		listed?.displayStates !== displayStates ||
 		listed.restingSince !== restingSince ||
+		listed.restingAfterFailure !== restingAfterFailure ||
 		listed.recoveryUnknown !== recoveryUnknown ||
 		listed.waitsForLead !== waitsForLead
 	) {
@@ -410,9 +421,9 @@ export function listedDisplayStates({ displayStates, restingSince, recoveryUnkno
 		for (const agentId of Object.keys(recoveryUnknown))
 			if (states[agentId] === "exited") states[agentId] = "unknown";
 		for (const [agentId, since] of Object.entries(restingSince))
-			states[agentId] = restingMarkState(states[agentId] ?? "unknown", since);
+			states[agentId] = restingMarkState(shownAgentState(states[agentId] ?? "unknown", restingAfterFailure[agentId]), since);
 		for (const agentId of Object.keys(waitsForLead)) states[agentId] = "waiting";
-		listed = { displayStates, restingSince, recoveryUnknown, waitsForLead, states };
+		listed = { displayStates, restingSince, restingAfterFailure, recoveryUnknown, waitsForLead, states };
 	}
 	return listed.states;
 }

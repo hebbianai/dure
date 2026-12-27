@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     projects: [{ id: "project-a", name: "Workspace" }],
     sessionAgentRuntimeState: {} as Record<string, unknown>,
     sessionAgent: {} as Record<string, string | null>,
+    sshHosts: [] as unknown[],
     structuredAgentRuntimeTiers: {} as Record<string, Record<string, unknown>>,
   },
 }));
@@ -30,7 +31,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: mocks.getCurrentWebviewWindow,
 }));
 vi.mock("@/lib/agents/agentRecoveryWaitRuntime", () => ({
-  agentRecoveryBackendProfileId: () => "local",
+  agentRecoveryBackendProfileId: vi.fn(() => "local"),
   refreshAgentRecovery: mocks.refreshAgentRecovery,
 }));
 vi.mock("@/lib/ipc/dureAgentRuntime", () => ({
@@ -85,6 +86,10 @@ import {
   notifyAgentExited,
 } from "@/lib/agents/agentAttentionNotifier";
 import type { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentRecoveryBackendProfileId } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { managedAgentFixture } from "@/test/agentFixtures";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { windowChatViews } from "@/lib/team/chatViews";
 
@@ -186,12 +191,32 @@ describe("phone push delivery", () => {
         sessionId: "session-b",
         runtimeBinding: { ...binding, sessionId: "managed_b" },
       },
+      // A Chat agent of no project here is where its backend is.
+      {
+        id: "agent-c",
+        name: "Codex",
+        projectId: "agent-c",
+        sessionId: "session-c",
+        interactionProfile: { kind: "structured_protocol", backendProfileId: "build" },
+      },
     ];
+    const remote = { host: "build.example.test", port: 22, user: "dure" };
+    mocks.storeState.sshHosts = [{ id: "ssh:build-box", ...remote }];
+    useBackendCompatibilityStore.setState({
+      profiles: [
+        testDureBackendProfile("build", "ssh", {
+          target: { source: "ssh", hostId: "build", appHostId: "ssh:build-box", remote },
+        }),
+      ],
+    });
     notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-a" });
     notifyAgentEvent("agent-b", "approval", "Approval", { eventId: "event-b" });
+    notifyAgentEvent("agent-c", "approval", "Approval", { eventId: "event-c" });
+    useBackendCompatibilityStore.setState({ profiles: [] });
     expect(mocks.pushAgentNotification.mock.calls.map(([, , onHost]) => onHost)).toEqual([
       { boxId: "ssh:build-box", profileId: "build" },
       undefined,
+      { boxId: "ssh:build-box", profileId: "build" },
     ]);
   });
 
@@ -239,6 +264,23 @@ describe("phone push delivery", () => {
 });
 
 describe("notifyAgentExited", () => {
+  it("checks a live child in an unregistered folder for rest before announcing its exit", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/agents/agentRecoveryWaitRuntime")>(
+      "@/lib/agents/agentRecoveryWaitRuntime",
+    );
+    vi.mocked(agentRecoveryBackendProfileId).mockImplementationOnce(actual.agentRecoveryBackendProfileId);
+    mocks.storeState.agents = [{
+      ...managedAgentFixture({ id: "child", provider: "codex" }),
+      projectId: "child", runParent: { agentId: "lead" },
+      canonicalSpawn: { schemaVersion: 1, operationId: "run-child", backendProfileId: "local" },
+    }];
+    mocks.inspect.mockResolvedValue({ state: "dormant", restingSinceMs: 5 });
+    await notifyAgentExited("child");
+    expect(mocks.inspect).toHaveBeenCalledWith("child");
+    expect(mocks.systemNotify).not.toHaveBeenCalled();
+    expect(mocks.refreshAgentRecovery).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["dormant", "transitioning"])("tells nothing of an agent its backend stopped, now %s, and reads who rests", async (state) => {
     mocks.inspect.mockResolvedValue({ state });
     await notifyAgentExited("agent-a");
@@ -649,11 +691,11 @@ describe("a request the person answers in Work (#3113, #4173)", () => {
     });
   });
 
-  it("keeps the pane of an agent's sign-in and its exit", async () => {
+  it("names the agent of a sign-in too, and keeps the pane of an exit", async () => {
     await notifyAgentEvent("agent-a", "signIn", "Signed out", { eventId: "event-6" });
     expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Signed out", {
       eventId: "event-6",
-      target: pane,
+      target: { ...pane, agent: "agent-a" },
     });
     await notifyAgentEvent("agent-a", "exited", "Session ended", { eventId: "event-7" });
     expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Session ended", {

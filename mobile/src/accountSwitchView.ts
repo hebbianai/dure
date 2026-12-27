@@ -7,7 +7,9 @@
  * A sheet over the list, like the info sheet: the list is where the person
  * returns once the switch is asked for. Choosing an account opens the
  * confirmation over the sheet — a switch restarts the session, and the
- * computer refuses one that was not confirmed.
+ * computer refuses one that was not confirmed. The account a switch waits
+ * for says "Cancel switch" instead: one press takes that switch back, with
+ * no question, since nothing restarts (#3902).
  *
  * Draws only. What each answer means is `accountSwitch.ts`; when to ask is
  * `app.ts`.
@@ -15,7 +17,7 @@
 
 import iconCheck from "./assets/icon-check.svg";
 import iconHistory from "./assets/icon-history.svg";
-import { type AccountNotice, accountName, limitReached, separateLimitText, usageText } from "./accountSwitch";
+import { type AccountNotice, accountName, limitReached, separateLimitText, stayedAccount, usageText } from "./accountSwitch";
 import { renderConfirmDialog } from "./confirmDialog";
 import { element, glyph, loader, sheetShell } from "./dom";
 import { t } from "./i18n";
@@ -47,6 +49,8 @@ export interface AccountSheetActions {
   /** Ask the computer again after a failed read. */
   readonly reload: () => void;
   readonly choose: (choice: SessionAccountChoice) => void;
+  /** Take back the switch that waits for `choice`. */
+  readonly cancelSwitch: (choice: SessionAccountChoice) => void;
   readonly confirm: () => void;
   readonly cancelConfirm: () => void;
 }
@@ -72,12 +76,14 @@ export function renderAccountSheet(model: AccountSheetModel, actions: AccountShe
   } else {
     if (stage.switching) {
       const waiting = element("div", "account-sheet__waiting");
-      waiting.append(loader(16), element("span", undefined, t("account.switching", { account: accountName(stage.switching) })));
+      // A press on the account that waits takes its switch back.
+      const line = stayedAccount(stage.accounts, stage.switching) ? "account.cancelling" : "account.switching";
+      waiting.append(loader(16), element("span", undefined, t(line, { account: accountName(stage.switching) })));
       panel.append(waiting);
     } else if (stage.notice) {
       panel.append(notice(stage.notice));
     }
-    panel.append(accountList(stage.accounts, stage.switching !== undefined, actions.choose));
+    panel.append(accountList(stage.accounts, stage.switching !== undefined, actions));
   }
 
   const close = element("button", "pair-button pair-button--ghost pair-button--block", t("common.close"));
@@ -110,12 +116,13 @@ function notice(value: AccountNotice): HTMLElement {
 /**
  * Current account first, under its own heading, then the rest. The current
  * row is not a button: choosing the account already in use asks the computer
- * for nothing, and a press that does nothing reads as a broken one.
+ * for nothing, and a press that does nothing reads as a broken one. The
+ * account a switch waits for is pressed to take that switch back.
  */
 function accountList(
   accounts: readonly SessionAccountChoice[],
   locked: boolean,
-  choose: (choice: SessionAccountChoice) => void,
+  actions: Pick<AccountSheetActions, "choose" | "cancelSwitch">,
 ): HTMLElement {
   const list = element("div", "account-sheet__list");
   const current = accounts.filter((choice) => choice.current);
@@ -127,7 +134,8 @@ function accountList(
   if (others.length > 0) {
     list.append(element("h3", "account-sheet__heading", t("account.switchTo")));
     for (const choice of others) {
-      const row = accountRow(choice, () => choose(choice));
+      const cancels = stayedAccount(accounts, choice) !== undefined;
+      const row = accountRow(choice, () => (cancels ? actions.cancelSwitch : actions.choose)(choice), cancels);
       if (row instanceof HTMLButtonElement) row.disabled = locked;
       list.append(row);
     }
@@ -135,7 +143,7 @@ function accountList(
   return list;
 }
 
-function accountRow(choice: SessionAccountChoice, press?: () => void): HTMLElement {
+function accountRow(choice: SessionAccountChoice, press?: () => void, cancels = false): HTMLElement {
   const row = element(press ? "button" : "div", "account-sheet__row");
   row.dataset.account = choice.account_id ?? "default";
   if (row instanceof HTMLButtonElement && press) {
@@ -160,6 +168,8 @@ function accountRow(choice: SessionAccountChoice, press?: () => void): HTMLEleme
   if (choice.agent_ran === false) copy.append(detailLine(t("account.noAgentRanYet"), false));
   row.append(copy);
   if (choice.current) row.append(glyph(iconCheck, 14, "account-sheet__mark"));
+  // The row says what its press does, where the others say nothing: they switch.
+  else if (cancels) row.append(element("span", "account-sheet__cancel", t("account.cancelSwitch")));
   else if (choice.pending) row.append(glyph(iconHistory, 14, "account-sheet__mark account-sheet__mark--pending"));
   return row;
 }

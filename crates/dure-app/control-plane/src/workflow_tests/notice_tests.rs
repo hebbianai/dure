@@ -396,7 +396,7 @@ impl dure_phone_hub::push::PushHttp for TakingPush {
 }
 
 /// An app's screen that answers nothing: it only says the person's choices.
-struct QuietScreen;
+pub(super) struct QuietScreen;
 
 impl dure_phone_hub::screen_link::screen::Answers for QuietScreen {
     fn serves(&self) -> Vec<String> {

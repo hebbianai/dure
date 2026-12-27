@@ -63,8 +63,8 @@ describe("preflightDisplay", () => {
 			key: "missing",
 			label: t("common.notInstalled"),
 			tone: "warn",
+			// The native words would say the same again.
 			detail: t("settings.providers.cli.notFound", { command: "kimi" }),
-			message: NATIVE,
 		});
 		expect(preflightDisplay(make("path_missing"))).toEqual({
 			key: "missing",
@@ -180,6 +180,6 @@ describe("preflightDisplay", () => {
 	it("keeps the native words beneath the sentence, and drops a blank one", () => {
 		const message = "qwen --version exited with exit status: 1: Error: Cannot find module 'undici'";
 		expect(preflightDisplay(make("version_failed", { message })).message).toBe(message);
-		expect(preflightDisplay(make("not_found", { message: "  " }))).not.toHaveProperty("message");
+		expect(preflightDisplay(make("path_missing", { message: "  " }))).not.toHaveProperty("message");
 	});
 });

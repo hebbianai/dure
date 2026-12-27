@@ -15,7 +15,7 @@ import {
 import { sessionIdForPane } from "@/lib/workspace/layout/paneSessionReference";
 import { openRemoteHmuxTerminal } from "@/lib/hmux/remote/remoteHmuxTerminalSession";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, Space } from "@/types";
 import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import {
   moveFailure,
@@ -173,7 +173,10 @@ async function preparePersistedPaneDesktop(
   }
 }
 
-async function preparePersistedPanelDesktop(panelId: string): Promise<void> {
+async function preparePersistedPanelDesktop(
+  panelId: string,
+  mayMount?: (space: Space) => boolean,
+): Promise<void> {
   const state = useStore.getState();
   const desktopIds = Object.entries(state.layouts)
     .filter(([, layout]) => panelDefinitionFromLayout(layout, panelId) !== undefined)
@@ -187,6 +190,8 @@ async function preparePersistedPanelDesktop(panelId: string): Promise<void> {
   }
 
   const [desktopId] = desktopIds;
+  const space = state.spaces.find((row) => row.id === desktopId);
+  if (mayMount && !(space && mayMount(space))) return;
   requestDesktopPrewarm(desktopId);
   const deadline = Date.now() + 2500;
   while (Date.now() < deadline) {
@@ -500,11 +505,28 @@ export function movePaneToSpace(
   });
 }
 
+/** The pane menu's "Move to Space": the same move, made by the person, so one
+ * that failed says so at the pane that stayed. */
+export function movePaneToSpaceFromMenu(
+  panelId: string,
+  fromSpaceId: string,
+  spaceId: string,
+): Promise<void> {
+  return movePaneToSpace(panelId, fromSpaceId, spaceId).then(
+    () => undefined,
+    (error: unknown) => {
+      console.error(`[pane move:${spaceId}]`, error);
+      tellPaneMoveFailed([{ panelId, fromDesktopId: fromSpaceId }]);
+    },
+  );
+}
+
 /** Resolve one pane by durable Dockview identity without assuming which
  * terminal session it currently consumes. Transactional handoffs use this to
  * recover when the pane and Agent records are on opposite sides of a CAS. */
 export async function resolvePaneById(
   referencePanelId: string,
+  mayMount?: (space: Space) => boolean,
 ): Promise<{ desktopId: string; api: DockviewApi; panelId: string; cwd?: string }> {
   const panelId = referencePanelId.trim();
   if (!panelId) {
@@ -512,7 +534,7 @@ export async function resolvePaneById(
   }
   let matches = findMountedPanelById(panelId);
   if (matches.length === 0) {
-    await preparePersistedPanelDesktop(panelId);
+    await preparePersistedPanelDesktop(panelId, mayMount);
     matches = findMountedPanelById(panelId);
   }
   if (matches.length === 0) {

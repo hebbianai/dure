@@ -23,58 +23,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub use dure_provider_profile::usage_scan::{
+    for_each_marked_line, for_each_marked_line_from, head_fingerprint, recent_jsonl, resume_at,
+    scan_plan, ClaudeRecord, FileStamp, Resume, ResumePlan,
+};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
-
-/// 파일이 바뀌었는지 판정하는 지문. 내용 해시가 아니라 메타데이터인 이유는
-/// 내용을 읽는 순간 캐시의 목적이 사라지기 때문이다.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct FileStamp {
-    #[serde(rename = "m", alias = "mtime")]
-    pub mtime: u64,
-    #[serde(rename = "s", alias = "size")]
-    pub size: u64,
-}
-
-impl FileStamp {
-    pub fn of(path: &Path) -> Option<Self> {
-        let meta = fs::metadata(path).ok()?;
-        let mtime = meta
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_nanos()
-            .min(u128::from(u64::MAX)) as u64;
-        Some(FileStamp { mtime, size: meta.len() })
-    }
-
-    pub fn modified_seconds(self) -> u64 {
-        self.mtime / 1_000_000_000
-    }
-}
-
-/// Claude 로그 한 줄에서 뽑은 usage 레코드.
-///
-/// id는 파일을 가로지르는 중복 제거 키라 보관한다. 날짜가 아니라 **전체
-/// 타임스탬프**를 담는 이유는 캐시가 창에 종속되지 않게 하기 위해서다 —
-/// 배지는 5시간, 설정은 N일 창을 쓰는데 날짜만 남기면 5시간 창에서 하루치가
-/// 통째로 딸려 들어온다. 창 필터는 읽는 쪽이 건다.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
-pub struct ClaudeRecord {
-    #[serde(rename = "i", alias = "id")]
-    pub id: Option<String>,
-    #[serde(rename = "n", alias = "input")]
-    pub input: u64,
-    #[serde(rename = "o", alias = "output")]
-    pub output: u64,
-    #[serde(rename = "r", alias = "cache_read")]
-    pub cache_read: u64,
-    #[serde(rename = "w", alias = "cache_write")]
-    pub cache_write: u64,
-    #[serde(rename = "t", alias = "ts")]
-    pub ts: String,
-}
 
 /// Codex 파일 하나를 **날짜별로** 접은 값.
 ///
@@ -194,48 +148,6 @@ pub struct TimedLimit {
     pub used_percent_weekly: Option<f64>,
     pub resets_at: Option<u64>,
     pub weekly_resets_at: Option<u64>,
-}
-
-/// 캐시 항목의 재개 지점.
-///
-/// `parsed_bytes`는 **마지막 완결 줄 다음** 오프셋이다. 쓰는 중인 파일은
-/// 마지막 줄이 잘려 있을 수 있으므로, 여기서 개행까지만 인정하지 않으면
-/// 다음 스캔이 반 토막 줄을 이어 붙여 레코드를 잃는다.
-///
-/// `head`는 앞 4KB 지문이다. append-only라는 가정이 깨졌을 때(회전·재작성)
-/// 꼬리만 읽으면 조용히 남의 파일을 이어 붙이게 된다 — 그 경우를 잡는다.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Resume {
-    #[serde(rename = "p", alias = "parsed_bytes")]
-    pub parsed_bytes: u64,
-    #[serde(rename = "h", alias = "head")]
-    pub head: u64,
-}
-
-/// 캐시 항목을 어떻게 쓸지.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum ResumePlan {
-    /// 지문이 그대로 — 파일을 아예 열지 않는다.
-    Reuse,
-    /// append-only로 자랐다 — 이 오프셋부터 끝까지만 읽는다.
-    Tail(u64),
-    /// 처음부터 다시 (캐시 없음·절단·재작성).
-    Full,
-}
-
-/// 지문과 앞부분이 맞을 때만 꼬리 읽기를 허용한다.
-///
-/// 크기가 줄었으면 절단/회전이고, 앞 4KB가 달라졌으면 다른 파일이 같은
-/// 이름을 차지한 것이다. 둘 다 이어 붙이면 없던 사용량이 생긴다.
-pub fn resume_plan(cached: Option<(Resume, FileStamp)>, now: FileStamp, head: u64) -> ResumePlan {
-    let Some((resume, was)) = cached else { return ResumePlan::Full };
-    if was == now {
-        return ResumePlan::Reuse;
-    }
-    if resume.head != head || now.size < resume.parsed_bytes {
-        return ResumePlan::Full;
-    }
-    ResumePlan::Tail(resume.parsed_bytes)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -588,10 +500,7 @@ impl UsageScanCache {
             return ResumePlan::Full;
         }
         // 지문이 같으면 앞부분을 읽을 이유조차 없다.
-        if e.stamp == now {
-            return ResumePlan::Reuse;
-        }
-        resume_plan(Some((e.resume, e.stamp)), now, head_fingerprint(path, e.resume))
+        scan_plan(path, now, Some((e.resume, e.stamp)))
     }
 
     /// Reuse 판정이 난 항목의 레코드.
@@ -627,14 +536,10 @@ impl UsageScanCache {
         self.mark_claude_dirty(key);
     }
 
-
     pub fn codex_plan(&self, path: &Path, now: FileStamp) -> ResumePlan {
         let Some(key) = path.to_str() else { return ResumePlan::Full };
         let Some(e) = self.codex.get(key) else { return ResumePlan::Full };
-        if e.stamp == now {
-            return ResumePlan::Reuse;
-        }
-        resume_plan(Some((e.resume, e.stamp)), now, head_fingerprint(path, e.resume))
+        scan_plan(path, now, Some((e.resume, e.stamp)))
     }
 
     pub fn codex_recent_plan(
@@ -1151,144 +1056,6 @@ fn compact_claude(records: Vec<ClaudeRecord>) -> Vec<ClaudeRecord> {
     anonymous
 }
 
-/// 앞부분 지문에 쓸 길이. 이어 붙이기 전 "같은 파일이 맞는지"만 보므로
-/// 암호학적 강도가 필요 없고, 수백 MB 파일에서도 4KB만 읽으면 된다.
-const HEAD_LEN: u64 = 4096;
-
-/// 이 재개 지점에 대응하는 지문 길이.
-///
-/// **고정 길이여야 한다.** 처음엔 "읽을 수 있는 만큼"을 해싱했는데, 그러면
-/// 4KB보다 작은 파일은 한 줄만 덧붙어도 지문이 달라져 꼬리 읽기가 영영
-/// 안 걸린다(테스트가 잡았다). 이미 파싱한 구간 안에서 고정 길이를 잡으면
-/// append로는 절대 변하지 않는다.
-fn head_len_for(parsed_bytes: u64) -> u64 {
-    parsed_bytes.min(HEAD_LEN)
-}
-
-/// 파일 앞 `len` 바이트의 지문. 파일이 그보다 짧으면 0 — 호출자는 전체
-/// 재파싱으로 폴백한다(짧아졌다는 것 자체가 절단 신호다).
-pub fn head_fingerprint_of(path: &Path, len: u64) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    use std::io::Read;
-
-    if len == 0 {
-        return 0;
-    }
-    let Ok(mut file) = fs::File::open(path) else { return 0 };
-    let mut buf = vec![0u8; len as usize];
-    let mut filled = 0usize;
-    // read는 짧게 돌려줄 수 있다 — 요청한 길이를 채우거나 EOF일 때까지 읽는다.
-    while filled < buf.len() {
-        match file.read(&mut buf[filled..]) {
-            Ok(0) => return 0, // 요청 길이에 못 미친다 = 짧아졌다
-            Ok(n) => filled += n,
-            Err(_) => return 0,
-        }
-    }
-    let mut hasher = DefaultHasher::new();
-    buf.hash(&mut hasher);
-    hasher.finish()
-}
-
-/// 이 재개 지점을 검증할 때 쓸 지문.
-pub fn head_fingerprint(path: &Path, resume: Resume) -> u64 {
-    head_fingerprint_of(path, head_len_for(resume.parsed_bytes))
-}
-
-/// 새로 기록할 재개 지점 — 오프셋과 그에 맞는 지문을 함께 만든다.
-pub fn resume_at(path: &Path, parsed_bytes: u64) -> Resume {
-    Resume {
-        parsed_bytes,
-        head: head_fingerprint_of(path, head_len_for(parsed_bytes)),
-    }
-}
-
-/// 줄 단위로 읽어 `marker`가 든 줄만 넘긴다.
-///
-/// read_to_string은 파일 하나를 통째로 메모리에 올린다 — Codex 세션 로그는
-/// 수백 MB짜리도 있어서 그 자체로 문제였다. BufReader는 줄 하나씩만 든다.
-/// UTF-8이 깨진 줄은 건너뛴다(read_to_string이면 파일 전체를 잃었다).
-pub fn for_each_marked_line<F>(path: &Path, marker: &str, f: F)
-where
-    F: FnMut(&str),
-{
-    let _ = for_each_marked_line_from(path, 0, marker, f);
-}
-
-/// `from` 바이트부터 읽어 `marker`가 든 줄만 넘기고, **마지막 완결 줄 다음**
-/// 오프셋을 돌려준다.
-///
-/// 반환값이 파일 크기가 아니라 개행 기준인 것이 핵심이다. 로그는 쓰이는
-/// 도중에도 읽히므로 마지막 줄이 잘려 있을 수 있고, 거기까지 읽었다고
-/// 기록하면 다음 스캔이 남은 반쪽을 새 줄로 오해해 레코드를 잃는다.
-///
-/// 개행으로 끝나지 않은 마지막 줄은 **레코드로 세지 않는다.** 세면서 오프셋을
-/// 전진시키지 않으면 다음 스캔이 같은 줄을 또 센다 — Codex는 합산이라 그대로
-/// 이중 계상이 된다. 반대로 전진시키면 쓰는 중이던 줄의 나머지를 잃는다.
-/// 둘 다 틀리므로 완결될 때까지 기다린다. 기록기가 `{...}\n`을 한 번에 쓰므로
-/// 다음 스캔이면 잡힌다.
-pub fn for_each_marked_line_from<F>(path: &Path, from: u64, marker: &str, mut f: F) -> u64
-where
-    F: FnMut(&str),
-{
-    use std::io::{Seek, SeekFrom};
-
-    let Ok(mut file) = fs::File::open(path) else { return from };
-    if from > 0 && file.seek(SeekFrom::Start(from)).is_err() {
-        return from;
-    }
-
-    let mut reader = BufReader::new(&mut file);
-    let mut consumed = from;
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        let n = match reader.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        // 개행으로 끝나지 않았으면 아직 쓰이는 중인 꼬리다 — 인정하지 않는다.
-        if !buf.ends_with(b"\n") {
-            break;
-        }
-        consumed += n as u64;
-        // UTF-8이 깨진 줄은 그 줄만 버린다. 오프셋은 이미 전진했으므로
-        // 다음 스캔이 같은 줄을 다시 시도하지 않는다.
-        if let Ok(line) = std::str::from_utf8(&buf[..n - 1]) {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if line.contains(marker) {
-                f(line);
-            }
-        }
-    }
-    consumed
-}
-
-/// mtime이 window 안에 드는 .jsonl 파일 목록 (재귀). usage.rs에서 옮겨왔다 —
-/// 캐시가 같은 목록을 필요로 한다.
-pub fn recent_jsonl(dir: &Path, since: SystemTime, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        // The listing already says what most entries are; only a link has to
-        // be followed to know.
-        let is_dir = match e.file_type() {
-            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
-            _ => p.is_dir(),
-        };
-        if is_dir {
-            recent_jsonl(&p, since, out);
-        } else if p.extension().is_some_and(|x| x == "jsonl") {
-            if let Ok(meta) = p.metadata() {
-                if meta.modified().map(|m| m >= since).unwrap_or(false) {
-                    out.push(p);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1350,17 +1117,6 @@ mod tests {
         file.flush().unwrap();
         let stamp = FileStamp::of(path).unwrap();
         (stamp, resume_at(path, stamp.size))
-    }
-
-    #[test]
-    fn stamp_changes_when_the_file_grows() {
-        let dir = tmpdir("stamp");
-        let f = dir.join("a.jsonl");
-        fs::write(&f, "one\n").unwrap();
-        let before = FileStamp::of(&f).unwrap();
-        fs::write(&f, "one\ntwo\n").unwrap();
-        let after = FileStamp::of(&f).unwrap();
-        assert_ne!(before, after, "append-only 로그가 자라면 지문이 달라져야 한다");
     }
 
     #[test]
@@ -1484,30 +1240,6 @@ mod tests {
 
         assert!(cache.claude_cached(Path::new("/older.jsonl")).is_none());
         assert!(cache.claude_cached(Path::new("/newer.jsonl")).is_some());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn recent_logs_are_found_through_linked_folders() {
-        let dir = tmpdir("linked");
-        fs::create_dir_all(dir.join("elsewhere")).unwrap();
-        fs::create_dir_all(dir.join("projects/real")).unwrap();
-        fs::write(dir.join("elsewhere/linked.jsonl"), "x\n").unwrap();
-        fs::write(dir.join("projects/real/own.jsonl"), "x\n").unwrap();
-        fs::write(dir.join("projects/real/notes.txt"), "x\n").unwrap();
-        std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("projects/link")).unwrap();
-
-        let mut found = Vec::new();
-        recent_jsonl(&dir.join("projects"), UNIX_EPOCH, &mut found);
-        found.sort();
-
-        assert_eq!(
-            found,
-            vec![
-                dir.join("projects/link/linked.jsonl"),
-                dir.join("projects/real/own.jsonl"),
-            ]
-        );
     }
 
     #[test]
@@ -2524,115 +2256,5 @@ mod tests {
         assert_eq!(loaded.claude_cached(&f).unwrap()[0].input, 11);
         assert!(!tmp.exists());
         assert!(!retired.exists());
-    }
-
-    #[test]
-    fn offset_stops_at_the_last_complete_line() {
-        let dir = tmpdir("offset");
-        let f = dir.join("a.jsonl");
-        // 마지막 줄은 쓰이는 중이라 개행이 없다.
-        fs::write(&f, "{\"usage\":1}\n{\"usage\":2}\n{\"usage\":3").unwrap();
-
-        let mut seen = Vec::new();
-        let consumed = for_each_marked_line_from(&f, 0, "\"usage\"", |l| seen.push(l.to_string()));
-
-        assert_eq!(seen, vec!["{\"usage\":1}", "{\"usage\":2}"]);
-        assert_eq!(consumed, 24, "완결된 두 줄까지만 인정해야 한다");
-        assert!(consumed < fs::metadata(&f).unwrap().len());
-    }
-
-    /// 잘려 있던 줄이 완성되면 그때 정확히 한 번 잡혀야 한다. 미완결 줄을
-    /// 세면서 오프셋을 안 올리면 두 번 세고, 올리면 나머지를 잃는다.
-    #[test]
-    fn a_half_written_line_is_counted_exactly_once_when_it_completes() {
-        let dir = tmpdir("halfline");
-        let f = dir.join("a.jsonl");
-        fs::write(&f, "{\"usage\":1}\n{\"usa").unwrap();
-
-        let mut first = Vec::new();
-        let after_first = for_each_marked_line_from(&f, 0, "\"usage\"", |l| first.push(l.to_string()));
-        assert_eq!(first, vec!["{\"usage\":1}"]);
-
-        // 기록기가 줄을 완성하고 하나 더 붙였다.
-        fs::write(&f, "{\"usage\":1}\n{\"usage\":2}\n{\"usage\":3}\n").unwrap();
-        let mut second = Vec::new();
-        for_each_marked_line_from(&f, after_first, "\"usage\"", |l| second.push(l.to_string()));
-
-        assert_eq!(second, vec!["{\"usage\":2}", "{\"usage\":3}"]);
-        assert!(!second.contains(&"{\"usage\":1}".to_string()), "이미 센 줄을 또 세면 안 된다");
-    }
-
-    #[test]
-    fn resume_plan_reuses_only_an_identical_stamp() {
-        let was = FileStamp { mtime: 10, size: 100 };
-        let resume = Resume { parsed_bytes: 100, head: 7 };
-        assert_eq!(resume_plan(Some((resume, was)), was, 7), ResumePlan::Reuse);
-    }
-
-    #[test]
-    fn resume_plan_tails_an_append() {
-        let was = FileStamp { mtime: 10, size: 100 };
-        let now = FileStamp { mtime: 11, size: 180 };
-        let resume = Resume { parsed_bytes: 100, head: 7 };
-        assert_eq!(resume_plan(Some((resume, was)), now, 7), ResumePlan::Tail(100));
-    }
-
-    /// 크기가 줄면 절단·회전이다. 꼬리만 읽으면 남은 앞부분을 또 세거나
-    /// 엉뚱한 위치에서 이어 붙인다.
-    #[test]
-    fn resume_plan_restarts_after_truncation() {
-        let was = FileStamp { mtime: 10, size: 100 };
-        let now = FileStamp { mtime: 11, size: 40 };
-        let resume = Resume { parsed_bytes: 100, head: 7 };
-        assert_eq!(resume_plan(Some((resume, was)), now, 7), ResumePlan::Full);
-    }
-
-    /// 같은 이름에 다른 파일이 들어앉으면(크기는 더 커도) 앞부분이 달라진다.
-    /// 이걸 못 잡으면 남의 파일 꼬리를 우리 레코드에 이어 붙인다.
-    #[test]
-    fn resume_plan_restarts_when_the_head_changed() {
-        let was = FileStamp { mtime: 10, size: 100 };
-        let now = FileStamp { mtime: 11, size: 400 };
-        let resume = Resume { parsed_bytes: 100, head: 7 };
-        assert_eq!(resume_plan(Some((resume, was)), now, 999), ResumePlan::Full);
-    }
-
-    #[test]
-    fn head_fingerprint_is_stable_under_append_and_catches_a_rewrite() {
-        let dir = tmpdir("head");
-        let a = dir.join("a.jsonl");
-        fs::write(&a, "first line\nrest\n").unwrap();
-        let len = 16; // 이미 파싱한 구간 안의 고정 길이
-        let before = head_fingerprint_of(&a, len);
-        assert_ne!(before, 0);
-
-        // append는 앞부분을 건드리지 않는다 — 4KB보다 작은 파일에서도.
-        fs::write(&a, "first line\nrest\nmore\n").unwrap();
-        assert_eq!(head_fingerprint_of(&a, len), before);
-
-        // 앞을 갈아엎으면 달라져야 한다.
-        fs::write(&a, "OTHER line\nrest\n").unwrap();
-        assert_ne!(head_fingerprint_of(&a, len), before);
-
-        // 요청 길이보다 짧아지면 0 — 호출자가 전체 재파싱으로 간다.
-        fs::write(&a, "tiny").unwrap();
-        assert_eq!(head_fingerprint_of(&a, len), 0);
-    }
-
-    #[test]
-    fn marked_lines_are_streamed_and_bad_utf8_only_costs_its_line() {
-        let dir = tmpdir("stream");
-        let f = dir.join("a.jsonl");
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"{\"usage\":1}\n");
-        bytes.extend_from_slice(&[0xff, 0xfe, b'\n']); // 깨진 줄
-        bytes.extend_from_slice(b"{\"usage\":2}\n");
-        bytes.extend_from_slice(b"{\"other\":3}\n");
-        fs::write(&f, bytes).unwrap();
-
-        let mut seen = Vec::new();
-        for_each_marked_line(&f, "\"usage\"", |l| seen.push(l.to_string()));
-
-        assert_eq!(seen, vec!["{\"usage\":1}", "{\"usage\":2}"]);
     }
 }

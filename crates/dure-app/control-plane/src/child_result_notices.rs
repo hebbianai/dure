@@ -149,7 +149,7 @@ pub(crate) async fn serve(
     }
     if operation == crate::agent_conversation_api::READ_OPERATION
         && let Ok(read) = &mut result
-        && let Err(error) = crate::agent_conversation_api::project_place(state, read).await
+        && let Err(error) = crate::agent_conversation_api::project_hints(state, read).await
     {
         return Some(Err(error));
     }
@@ -468,7 +468,12 @@ impl<'a> Notice<'a> {
             Steering::QueueOnly => InputState::Undelivered,
         };
         let held = api
-            .queue_unsteered(&intent, steered, None, None)
+            .queue_unsteered(
+                &intent,
+                steered,
+                None,
+                dure_app::AgentQueuedInputRouteV1::Backend(None),
+            )
             .await
             .map_err(failed)?;
         match held.state {

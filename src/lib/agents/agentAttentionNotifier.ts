@@ -18,23 +18,29 @@ import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
+import { pathBasename } from "@/lib/files/paths";
 import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
 import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
+import { sshHostIdsByProfile } from "@/lib/ipc/dureBackendProfiles";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import {
   type NotificationDispatchReceipt,
+  type NotificationPaneTarget,
   pushAgentNotification,
 } from "@/lib/ipc/notifications";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { agentAlertTarget } from "@/lib/settings/notificationActivation";
 import { selectNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
+import { shellPaneSession, shellPaneTitle } from "@/lib/spaces/shellRow";
 import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
 import { windowChatViews } from "@/lib/team/chatViews";
 import {
   agentPaneLocations,
   isAgentPaneSeen,
+  terminalPaneLocations,
 } from "@/lib/workspace/layout/agentPaneLocations";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
@@ -79,7 +85,7 @@ const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificat
   // only a person can sign it in. Phones hear it on
   // the input push, whose body is generic, under the same "all" preference
   // that hears a question.
-  signIn: { pref: "approvalRequired", suppressWhenVisible: true, phone: "input", answeredInWork: false },
+  signIn: { pref: "approvalRequired", suppressWhenVisible: true, phone: "input", answeredInWork: true },
   exited: { pref: "agentExited", suppressWhenVisible: true, phone: null, answeredInWork: false },
   // `dure notify`: a visible pane shows nothing of it, so does not hide it; its
   // kept conversation in view does (`kept`). A backend raises the phones' part itself (`phone_hub/notices.rs`).
@@ -129,6 +135,8 @@ export function skippedAgentNotification(
     phone: { status: "not_sent", reason },
   };
 }
+
+type NotificationPane = Pick<NotificationPaneTarget, "desktopId" | "panelId">;
 
 type StoreAgent = ReturnType<typeof useStore.getState>["agents"][number];
 
@@ -248,6 +256,7 @@ function pushToPhone(
   const sessionId = agentSeatKey(agent);
   const runtime = useStore.getState().sessionAgentRuntimeState[agent.sessionId];
   const approval = kind === "approval" && sessionId ? alertApproval(runtime) : undefined;
+  const { projects, sshHosts } = useStore.getState();
   void pushAgentNotification(
     {
       kind,
@@ -256,7 +265,11 @@ function pushToPhone(
       ...(approval ? { approval } : {}),
     },
     agent.provider,
-    agentOnHost(agent, useStore.getState().projects),
+    agentOnHost(
+      agent,
+      projects,
+      sshHostIdsByProfile(useBackendCompatibilityStore.getState().profiles, sshHosts),
+    ),
   ).catch(() => {
     console.warn("Could not deliver the agent event to paired phone notifications");
   });
@@ -265,7 +278,7 @@ function pushToPhone(
 
 /**
  * One notification for the person, from an agent or, with `agentId` null,
- * from a command run outside any agent. Sent only when it passes the kind's
+ * from a free terminal or a command run outside any agent. Sent only when it passes the kind's
  * policy, the preferences, visibility suppression and the throttle. Its
  * callers run in the window that shows the app's alerts (alertingWindow.ts).
  */
@@ -282,6 +295,9 @@ export async function notifyAgentEvent(
     kept?: ChatMessagePlace;
     /** A notice for Work as a whole, with no single pane to open. */
     workTitle?: string;
+    /** The free terminal the alert is about: its title, and the pane a click
+     *  opens and that hides the alert while it is seen. */
+    terminal?: { title: string; pane: NotificationPane | undefined };
   },
 ): Promise<AgentNotificationReceipt> {
   const policy = NOTIFICATION_POLICY[kind];
@@ -298,9 +314,14 @@ export async function notifyAgentEvent(
   const phone = pushToPhone(agent, policy, options?.eventId);
   if (!np.enabled || !np[policy.pref]) return { agent: sender, desktop: { status: "disabled" }, phone };
   const st = useStore.getState();
-  if (agent && policy.suppressWhenVisible && np.suppressWhenVisible) {
+  const terminalPane = options?.terminal?.pane;
+  if (policy.suppressWhenVisible && np.suppressWhenVisible) {
     const api = getDockview(st.activeSpaceId);
-    const panel = api && findAgentPanel(api, agent.id);
+    const panel = agent
+      ? api && findAgentPanel(api, agent.id)
+      : terminalPane?.desktopId === st.activeSpaceId
+        ? api?.getPanel(terminalPane.panelId)
+        : undefined;
     // AgentPanel의 unread ack와 같은 술어 — 억제와 ack가 어긋나면 알림 없이
     // 보이지 않는 dot만 남는다 (최대화된 다른 그룹 케이스). A pane behind the
     // Work view is not seen either.
@@ -323,10 +344,10 @@ export async function notifyAgentEvent(
     }
     lastNotified.set(notificationId, now);
   }
-  const receipt = await systemNotify(options?.workTitle ?? title, body, {
+  const receipt = await systemNotify(options?.workTitle ?? options?.terminal?.title ?? title, body, {
     eventId: options?.eventId,
     target: agentAlertTarget({
-      pane: agent ? agentPaneTarget(st, agent.id) : undefined,
+      pane: agent ? agentPaneTarget(st, agent.id) : terminalPane,
       work: options?.workTitle ? "list" : options?.kept,
       asking: policy.answeredInWork ? agent?.id : undefined,
       windowLabel: getCurrentWebviewWindow().label,
@@ -338,15 +359,49 @@ export async function notifyAgentEvent(
 /** The pane a click on the agent's notification opens. */
 function agentPaneTarget(st: ReturnType<typeof useStore.getState>, agentId: string) {
   const mounted = mountedDockviewEntries();
-  const candidates = agentPaneLocations(st.layouts, mounted).filter(
-    (pane) => pane.agentId === agentId,
+  return alertPane(
+    st.activeSpaceId,
+    mounted,
+    agentPaneLocations(st.layouts, mounted).filter((pane) => pane.agentId === agentId),
   );
+}
+
+function alertPane(
+  activeSpaceId: string,
+  mounted: ReturnType<typeof mountedDockviewEntries>,
+  candidates: readonly NotificationPane[],
+): NotificationPane | undefined {
   const mountedSpaces = new Set(mounted.map(([desktopId]) => desktopId));
   const mountedCandidates = candidates.filter((pane) => mountedSpaces.has(pane.desktopId));
   return selectNotificationPaneTarget(
-    st.activeSpaceId,
+    activeSpaceId,
     mountedCandidates.length > 0 ? mountedCandidates : candidates,
   );
+}
+
+/** One notification about a free terminal, titled by its agent, else as a
+ * terminal, with its folder. A session no pane shows has nothing to open and tells nothing. */
+export async function notifyTerminalEvent(
+  sessionId: string,
+  kind: Exclude<AgentNotificationKind, "message">,
+  body: string,
+  eventId?: string,
+): Promise<void> {
+  const st = useStore.getState();
+  const mounted = mountedDockviewEntries();
+  const candidates = terminalPaneLocations(sessionId, st.layouts, mounted);
+  if (candidates.length === 0) return;
+  const session = shellPaneSession({ sessionId, cwd: candidates[0].cwd }, st);
+  await notifyAgentEvent(null, kind, body, {
+    eventId,
+    terminal: {
+      title: agentNotificationTitle({
+        name: session.provider ? shellPaneTitle(session) : t("common.terminal"),
+        project: pathBasename(session.cwd),
+      }),
+      pane: alertPane(st.activeSpaceId, mounted, candidates),
+    },
+  });
 }
 
 /** Whether the Agent's backend stopped it to rest it or for a change, so its

@@ -38,6 +38,9 @@ fn local(cwd: &Path) -> Result<(String, String), CommandError> {
             "--not",
             "HEAD",
             "--remotes=origin",
+            // What Dure brought back from a cloud agent was on GitHub, also
+            // once its branch there is merged and gone.
+            "--glob=refs/dure/cloud/*",
         ])?
         .is_empty()
         || !read(&[
@@ -74,7 +77,7 @@ pub(super) async fn verify(
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ResultRef {
-    sha: String,
+    pub(super) sha: String,
     pub(super) pull: Option<u64>,
 }
 

@@ -8,6 +8,7 @@ import {
 	type AgentDisplayState,
 	recoveryAdjustedDisplayState,
 	restingMarkState,
+	shownAgentState,
 } from "@/lib/agents/agentStateModel";
 import type { AgentHostWait } from "@/lib/agents/inputReason";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
@@ -60,7 +61,8 @@ export type TerminalWaitReason =
 	| "permission"
 	| "question"
 	| "auth"
-	| "code_mode";
+	| "code_mode"
+	| "start";
 
 /** The row's activity. It comes only from structured facts: a pending
  * approval or question the Host projected, a program reporting that it waits
@@ -130,6 +132,8 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 	readonly agentId: string;
 	readonly title: string;
 	readonly state?: AgentDisplayState;
+	/** It rests, and its last turn had failed. */
+	readonly restsAfterFailure?: boolean;
 	/** True when `state` is a quiet fallback mark and nothing reported a state
 	 * (such as a plain shell running no provider). */
 	readonly stateUnreported?: boolean;
@@ -172,6 +176,8 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 		readonly app?: string;
 		readonly message?: string;
 	};
+	/** The provider's name, for a wait that no report of its program names. */
+	readonly providerName?: string;
 	/** Why the Host itself waits on the person, for a row the needs-person
 	 * authority put here: a dialog the program shows in its terminal, or the
 	 * messages its unsent text holds. */
@@ -225,7 +231,7 @@ export function agentRowModel(facts: AgentRowFacts): AgentRowModel {
 	const dotState = folderWaits
 		? "input"
 		: facts.state
-			? recoveryAdjustedDisplayState(facts.state, facts.continuesAtMs)
+			? recoveryAdjustedDisplayState(shownAgentState(facts.state, facts.restsAfterFailure), facts.continuesAtMs)
 			: undefined;
 	return {
 		agentId: facts.agentId,
@@ -263,7 +269,7 @@ export function agentRecoveryNote(
 	}
 	if (listed) return {};
 	if (recovery.switchingAccount) return { switchingAccount: true };
-	if (recovery.restingSinceMs !== undefined && (!state || state === "exited" || state === "unknown"))
+	if (recovery.restingSinceMs !== undefined && (!state || state === "exited" || state === "unknown" || state === "error"))
 		return { restingSinceMs: recovery.restingSinceMs };
 	if (recovery.continuesAtMs === undefined || state === "working") return {};
 	return {
@@ -312,10 +318,13 @@ function agentRowActivity(
 		return { kind: "question", question: oneLine(question), more: more.length };
 	}
 	const hostWait = facts.needsPerson ? facts.hostWait : undefined;
-	// Claude draws this question before it reports anything, so a report still
-	// here is older.
+	// Both stand before the agent reports anything, so a report still here is
+	// older.
 	if (hostWait?.reason === "first_run_prompt") {
 		return { kind: "terminal_wait", reason: "code_mode" };
+	}
+	if (hostWait?.reason === "start_held") {
+		return { kind: "terminal_wait", reason: "start" };
 	}
 	// A program's report only ever adds to a wait the authority already
 	// found; on a result it is history. A wait reads in Dure's words with the
@@ -337,6 +346,14 @@ function agentRowActivity(
 			reason: notice ? WAIT_REASON[notice.kind] : "dialog",
 			...app,
 			...message,
+		};
+	}
+	// Only a terminal's Host says that its provider is signed out.
+	if (status?.kind === "sign_in") {
+		return {
+			kind: "terminal_wait",
+			reason: "auth",
+			...(facts.providerName ? { app: facts.providerName } : {}),
 		};
 	}
 	const prompt = facts.prompt && oneLine(markdownPlainText(facts.prompt));

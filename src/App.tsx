@@ -25,6 +25,7 @@ import { installAccountServersLeft } from "@/lib/agents/accountServersLeft";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
+import { installTerminalAttentionNotifier } from "@/lib/agents/terminalAttentionNotifier";
 import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
 import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
 import { installAutomaticManagedShellService } from "@/lib/sessions/managed/automaticManagedShellService";
@@ -35,7 +36,7 @@ import { followQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDisp
 import { resumeInterruptedSpawnSagas } from "@/lib/sessions/launch/spawnResume";
 import { resumeInterruptedDelegateOnceIntents } from "@/lib/workflows/delegateOnceRuntime";
 import { installDeferredCredentialSwitchWatch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
-import { installChatHandoverWatch } from "@/lib/agents/chatHandoverRuntime";
+import { installSavedChangeHandOver } from "@/lib/agents/agentRuntimeAtRestHandOver";
 import { installDesktopVisibilityLeasePublisher } from "@/lib/workspace/desktop/desktopVisibilityLeaseRuntime";
 import { replayDesktopCloseIntents } from "@/lib/workspace/desktop/desktopCloseIntent";
 import { replayPaneCloseIntents } from "@/lib/workspace/pane/paneCloseIntent";
@@ -328,6 +329,8 @@ export default function App() {
   // attention watcher — 해석 표시 상태·에피소드의 단일 생산자.
   // 모든 창에서 돈다 (dot/unread는 창별 스토어).
   useEffect(() => installAgentAttentionWatch(), []);
+  // The same alerts for an agent started by hand in a free terminal.
+  useEffect(() => installTerminalAttentionNotifier(), []);
   // When each agent and shell provider came to rest, in every window for its
   // whole life, so Idle times a rest from its end whether or not a list is
   // open. It follows the display states the attention watch publishes.
@@ -349,11 +352,11 @@ export default function App() {
     if (!isMainWindow()) return;
     return installDeferredCredentialSwitchWatch();
   }, []);
-  // A Terminal → Chat move requested while the agent worked runs at its next
-  // idle turn boundary, from the same main-window owner as credential intents.
+  // A change this app saved for a backend-run agent before its backend kept
+  // such changes is handed to that backend once (#3902).
   useEffect(() => {
     if (!isMainWindow()) return;
-    return installChatHandoverWatch();
+    return installSavedChangeHandOver();
   }, []);
   // Local Agents whose Host is gone (after a reboot) are restored from the one
   // main window, with or without a pane.

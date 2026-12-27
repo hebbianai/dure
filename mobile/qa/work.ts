@@ -3,7 +3,12 @@
  * of `workFixture.ts`. `&lang=en|ko` as the other pages, and `?scene=`
  * - `list` (default): the list as a drawer over login-fix's conversation,
  *   as the app opens on the last conversation;
+ * - `working`: the three pinned agents at work, the last with unconfirmed progress;
+ * - `turn-failed`: agents that stopped (#4550), with why in their rows;
  * - `first`: the list alone, as on a phone with no conversation yet;
+ * - `declined`, `declined-open`, `declined-remove`, `declined-restart`: a
+ *   declined folder, its sheet, confirmation and the list after removal;
+ * - `finished`: a quiet agent, with `&open` and `&light` for captures;
  * - `search`: Search open, with `&search=<words>` typed and
  *   `&scope=waiting|working|pinned` taken;
  * - `servers`: the list at what agents on two servers the laptop reaches
@@ -21,6 +26,10 @@
 import "../src/styles.css";
 import "./device.css";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
+import { noChoices } from "@/lib/work/workSections";
+import { keepWorkChoices, keptWorkChoices } from "../src/personalKept";
+import { renderRemoveAgentConfirm } from "../src/agentRemove";
+import { renderFailedStart } from "../src/workFailedStart";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { endLine } from "../src/secretEnds";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
@@ -34,14 +43,17 @@ import { placeId } from "../src/personalPlaces";
 import { drawerParts, waitingElsewhere } from "../src/workDrawer";
 import { projectWork, workItemName, workItems } from "../src/workList";
 import { needsYouKey } from "../src/workWaits";
+import { withChatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
-import { ASKING, LIMITED, OPEN_TALK, RESTING, workFixture } from "./workFixture";
+import { ASKING, LIMITED, OPEN_TALK, RESTING, STOPPED, WORKING, workFixture } from "./workFixture";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 watchTextSize();
 const ko = document.documentElement.lang === "ko";
 const scene = query.get("scene") ?? "list";
+const declined = ["declined", "declined-open", "declined-remove", "declined-restart"].includes(scene);
+const failed = declined || scene === "failed" || scene === "failed-open" || scene === "failed-remove" || scene === "failed-away" || scene === "failed-server";
 /** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
 const alone = scene === "open" || scene === "incoming" || scene === "incoming-plain";
 const now = Date.now();
@@ -60,7 +72,15 @@ function onServer(box: string, label: string, agent: string, minutes: number, wo
 	};
 	return { id: placeId("laptop", box), label, reachable: true, readAtMs: now, rows: [row] };
 }
-const fixture = workFixture(ko, now, scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : {});
+const fixture = workFixture(ko, now,
+	scene === "finished" ? {
+		"certificate-check": { minutes: 1440, settled: "terminal" },
+		"help-ko": { minutes: 1500, settled: "chat" },
+		"search-index": { minutes: 1620, settled: "cloud", name: "cloud-index",
+			said: { en: "The search index is up to date.", ko: "검색 색인을 업데이트했어요." } },
+	} :
+	scene === "working" ? WORKING : scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : scene === "turn-failed" ? STOPPED : {});
+if (query.has("light")) document.documentElement.classList.add("qa-light");
 const servers = [
 	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
 	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),
@@ -84,6 +104,19 @@ const sheet = sheetComputers({
 const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
 let model: CensusModel = {
 	...fixture,
+	...(failed ? { said: fixture.said?.map((source) => source.id !== "laptop" ? source : {
+		...source,
+		...(scene === "failed-away" ? { reachable: false } : {}),
+		rows: [...source.rows, {
+			conversation: "cnv-failed", kind: "dm" as const,
+			with: [{ principal: "prn-notes", kind: "agent" as const, agentId: "notes", name: "release-draft", provider: "codex" as const, project: "Atlas" }],
+			newest: { seq: 1, atMs: now - MINUTE, author: "me", text: "Release notes", files: 0 },
+			unread: 0, lastReadSeq: 1,
+			failedStart: declined
+				? { stage: "folder_not_trusted" as const, startFailedAtMs: now - MINUTE }
+				: { stage: "runtime_launch" as const, startFailedAtMs: now - MINUTE, reason: "agent_runtime_workspace_unavailable" },
+		}],
+	}) } : {}),
 	...(scene === "servers" ? { said: [...(fixture.said ?? []), ...servers] } : {}),
 	...(scene === "first" || scene === "asks" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
 	...(scene === "search"
@@ -96,6 +129,14 @@ let model: CensusModel = {
 		: {}),
 	...(scene === "computers" || scene === "some" ? { computers: footComputers(sheet) } : {}),
 };
+
+if (scene === "declined-restart") {
+	// The same ended Run comes back from the computer. Read the phone's saved choice afresh.
+	const hidden = workItems(projectWork(model).list).find((row) => row.failedStart)?.failedStart?.hideOnRemove;
+	if (!hidden) throw new Error("Missing declined folder");
+	keepWorkChoices(sessionStorage, { ...noChoices, hidden });
+	model = { ...model, choices: keptWorkChoices(sessionStorage) };
+}
 
 if (scene === "asks" && query.has("lines")) {
 	const asked = fixture.hubs?.flatMap((hub) => hub.sessions).find((session) => session.presentation?.question);
@@ -178,8 +219,10 @@ function conversation(): HTMLElement {
 	return page;
 }
 
+model = withChatDiff(model, query);
 const root = document.getElementById("root")!;
 const actions: CensusActions = {
+	...(query.has("diff") ? { answerChat: () => {} } : {}),
 	open: () => {},
 	openTalk: () => {},
 	answerApproval: () => {},
@@ -214,7 +257,7 @@ function draw(): void {
 		root.replaceChildren(view);
 		return;
 	}
-	const under = scene !== "first" && scene !== "asks";
+	const under = !failed && scene !== "first" && scene !== "asks" && scene !== "working" && scene !== "turn-failed";
 	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
 	const sidebar = element("aside", "workspace__list");
 	sidebar.append(renderHomeScreen(model, actions));
@@ -234,10 +277,25 @@ function draw(): void {
 		workspace.append(parts.peek);
 	}
 	view.append(workspace);
+	if (failed && scene !== "failed" && scene !== "declined" && scene !== "declined-restart") {
+		const start = workItems(projectWork(model).list).find((row) => row.failedStart)?.failedStart;
+		if (!start) throw new Error("Missing failed start");
+		const shown = scene === "failed-server" ? { ...start, computer: "build box", removable: false } : start;
+		const sheet = renderFailedStart(shown, () => {}, (target) => {
+			sheet.replaceWith(renderRemoveAgentConfirm(target, { cancel: () => {}, confirm: () => {} }));
+		});
+		view.append(sheet);
+		if (scene === "failed-remove" || scene === "declined-remove") sheet.querySelector<HTMLButtonElement>("[data-remove]")!.click();
+	}
 	if (scene === "computers") view.append(renderComputersSheet(sheet, { dismiss: () => {}, pair: () => {}, addHost: () => {} }, now));
 	root.replaceChildren(view);
 }
 draw();
+if (scene === "finished") {
+	const group = root.querySelector<HTMLButtonElement>('[data-group="finished"]');
+	if (group?.getAttribute("aria-expanded") !== String(query.has("open"))) group?.click();
+	group?.parentElement?.scrollTo(0, group.parentElement.scrollHeight);
+}
 // `row=<agent>` stands that agent's row in the middle.
 const row = query.get("row");
 if (row) root.querySelector(`[data-session-id="${CSS.escape(`s-${row}`)}"]`)?.scrollIntoView({ block: "center" });

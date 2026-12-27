@@ -142,6 +142,73 @@ async fn row_id(state: &ServiceState) -> Option<String> {
     id
 }
 
+/// What holds a waiting change is read without asking for one (#2961): the
+/// change stays as it is, and an Agent that keeps none has nothing to name.
+#[tokio::test]
+async fn what_holds_a_waiting_change_is_read_and_changes_nothing() {
+    async fn read(state: &ServiceState) -> Value {
+        let mut request = orchestration_backend_request(state, "read", "", Value::Null);
+        request.operation = "agent_runtime.at_rest.inspect".into();
+        request.expected.required_capabilities.clear();
+        request.body = json!({"schemaVersion": 1, "agentId": "coordinator-1"});
+        dispatch(state, &request).await.unwrap()
+    }
+    let left_work = AgentActivityEvidence {
+        background_work: Some(true),
+        ..Default::default()
+    };
+    let (root, _destination, state, _runtime) = chat("claude", false, left_work).await;
+    assert_eq!(read(&state).await, json!({"schemaVersion": 1}));
+
+    request(&state, "waits", &chat_account_switch(), Some(json!({})))
+        .await
+        .unwrap();
+    let (kept, runs_on) = (held(&state).await, selection(&state).await);
+    assert!(kept.is_some());
+    // The work the turn left is on record only after the change was asked for.
+    record_running_background_shell(root.path());
+    let holds = read(&state).await;
+    assert_eq!(holds["reasonCode"], "agent_background_work", "{holds}");
+    assert_eq!(
+        holds["backgroundWork"]["items"][0]["label"], "Run the release checks",
+        "{holds}"
+    );
+    assert_eq!(held(&state).await, kept);
+    assert_eq!(selection(&state).await, runs_on);
+}
+
+/// The answer names the work its Agent's turn left, as the refusal of a
+/// request without the wait does (#2961). It is what the records said then,
+/// so the same request read again names none.
+#[tokio::test]
+async fn a_change_that_waits_for_background_work_is_answered_with_its_names() {
+    let left_work = AgentActivityEvidence {
+        background_work: Some(true),
+        ..Default::default()
+    };
+    let (root, _destination, state, _runtime) = chat("claude", false, left_work).await;
+    record_running_background_shell(root.path());
+
+    let body = chat_account_switch();
+    let refused = request(&state, "refused", &body, None).await.unwrap_err();
+    let waits = request(&state, "waits", &body, Some(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(waits["reasonCode"], "agent_background_work", "{waits}");
+    let work = &waits["backgroundWork"];
+    assert_eq!(
+        work["items"][0]["label"], "Run the release checks",
+        "{waits}"
+    );
+    assert_eq!(work, &refused.details.unwrap()["backgroundWork"]);
+
+    let again = request(&state, "waits", &body, Some(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(again["atRest"], waits["atRest"]);
+    assert!(again.get("backgroundWork").is_none(), "{again}");
+}
+
 #[tokio::test]
 async fn a_busy_chat_keeps_an_account_change_and_takes_it_as_its_turn_ends() {
     for provider in ["claude", "codex"] {

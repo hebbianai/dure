@@ -226,6 +226,95 @@ impl PromptFrame {
             }
         }
     }
+
+    /// Whether this prompt is one `message_line` can read.
+    fn shows_messages(&self) -> bool {
+        matches!(self.boundary, FrameBoundary::RuleBelow(_))
+            && !self.marker.iter().all(RowCell::is_blank)
+    }
+
+    /// What `screen` shows of a message at this prompt, whose text may take
+    /// several rows: the marker stands before the first, blanks as wide before
+    /// each other one, and the rule runs below the last, where the cursor
+    /// stands after the text. Only a marked prompt between two rules is told
+    /// from other text this way.
+    fn message_line(
+        &self,
+        screen: &CursorRow,
+        row_at: impl Fn(u16) -> Option<Vec<RowCell>>,
+    ) -> Option<MessageLine> {
+        let FrameBoundary::RuleBelow(rule) = &self.boundary else {
+            return None;
+        };
+        if !self.shows_messages() || drawn_rule(screen.below.as_deref()?) != Some(rule) {
+            return None;
+        }
+        // Text after the cursor that is not faint: a hint only where the
+        // cursor stands at the start of the line.
+        let hint = !(screen.after_cursor().iter().all(RowCell::is_blank)
+            || screen.suggestion_follows_cursor());
+        if hint && screen.cells.get(..usize::from(screen.column))? != self.marker {
+            return None;
+        }
+        let mut row = screen.row;
+        let mut cells = screen.cells.get(..usize::from(screen.column))?.to_vec();
+        let mut shows_text = false;
+        loop {
+            let (lead, text) = cells.split_at_checked(self.marker.len())?;
+            if text.iter().any(RowCell::is_faint_text) {
+                return None;
+            }
+            shows_text |= !text.iter().all(RowCell::is_blank);
+            row = row.checked_sub(1)?;
+            let above = row_at(row)?;
+            if lead == self.marker {
+                // The rule above may carry a title, but begins as a rule.
+                if above.first() != Some(rule) {
+                    return None;
+                }
+                return Some(if shows_text {
+                    let first = text.iter().find(|cell| !cell.is_blank());
+                    MessageLine::Text {
+                        command: matches!(first, Some(RowCell::Text { text, .. }) if text == "/"),
+                    }
+                } else if hint {
+                    MessageLine::Hint
+                } else {
+                    MessageLine::Empty
+                });
+            }
+            if !lead.iter().all(RowCell::is_blank) {
+                return None;
+            }
+            cells = above;
+        }
+    }
+}
+
+/// What the program's prompt shows after a message was submitted there.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MessageLine {
+    Empty,
+    /// The cursor at the start of the line, and text after it in a colour of
+    /// its own. Claude Code draws "Press up to edit queued messages" there once
+    /// it has queued a message. Text whose cursor a person moved back looks the
+    /// same.
+    Hint,
+    /// Text that is not faint, on one row or more, with the cursor after it,
+    /// and whether it begins with `/`, as a provider's command does.
+    Text {
+        command: bool,
+    },
+}
+
+/// Whether `row`, below the prompt, says that Claude Code still reads what a
+/// message pasted. It draws this for as long as that takes, with its prompt
+/// empty (2.1.358).
+pub(super) fn says_pasting(row: &[RowCell]) -> bool {
+    let mut cells = row.iter().skip_while(|cell| cell.is_blank());
+    "Pasting…"
+        .chars()
+        .all(|shown| matches!(cells.next(), Some(RowCell::Text { text, .. }) if text.chars().eq([shown])))
 }
 
 /// The character drawn in every column of `row`, if one is.
@@ -442,6 +531,15 @@ impl LineView {
         self.prompt.submitted.clone()
     }
 
+    /// The Host's own Enter submits the line an earlier Enter left there.
+    /// Returns where that line started, if the Host knows.
+    pub(super) fn submitted_again(&mut self) -> Option<LineAnchor> {
+        self.text_undrawn = true;
+        self.drew_since_submit = false;
+        self.empty_looks = SteadyLooks::default();
+        self.prompt.submitted.clone()
+    }
+
     /// An Enter, or a key a dialog took as its answer, submitted no text the
     /// Host knows of. A turn that follows proves no prompt: text the Host
     /// stopped following may stand before the cursor.
@@ -517,6 +615,11 @@ impl LineView {
     #[must_use]
     pub(super) fn submitted_text_undrawn(&self) -> bool {
         self.text_undrawn && !self.drew_since_submit
+    }
+
+    /// Where the last submitted line started, if the Host knows.
+    pub(super) fn submitted_start(&self) -> Option<LineAnchor> {
+        self.prompt.submitted.clone()
     }
 
     /// Forgets what was read. Returns whether there was a reading.
@@ -648,6 +751,34 @@ impl LineView {
             && self
                 .prompt_line_on(row, pressed_at)
                 .is_some_and(|text| text.chars() == 0)
+    }
+
+    /// What `screen` shows at the known prompt, or else at the one a message
+    /// was `typed_at`, once it shows all the text submitted so far. `row_at`
+    /// gives the cells of the rows above the cursor's.
+    #[must_use]
+    pub(super) fn message_line(
+        &self,
+        screen: &CursorRow,
+        typed_at: Option<&PromptFrame>,
+        row_at: impl Fn(u16) -> Option<Vec<RowCell>>,
+    ) -> Option<MessageLine> {
+        if self.text_undrawn {
+            return None;
+        }
+        self.message_prompt(typed_at)?.message_line(screen, row_at)
+    }
+
+    /// Whether a message sent at the known prompt, or else at the one it was
+    /// `typed_at`, can be told from other text there.
+    #[must_use]
+    pub(super) fn shows_messages(&self, typed_at: Option<&PromptFrame>) -> bool {
+        self.message_prompt(typed_at)
+            .is_some_and(PromptFrame::shows_messages)
+    }
+
+    fn message_prompt<'a>(&'a self, typed_at: Option<&'a PromptFrame>) -> Option<&'a PromptFrame> {
+        self.prompt.frame.as_ref().or(typed_at)
     }
 
     /// The text the line showed once the program had drawn the last key, if

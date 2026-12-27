@@ -12,7 +12,7 @@ export const RUN_HELP = `dure run — backend-owned Run + optional connected-cli
 Usage:
   dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
-           [--cloud [--env NAME|ID|default] | --worktree NAME [--base-commit SHA] [--branch REF]]
+           [--cloud [--env NAME|ID|default] [--push | --no-push] | --worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
@@ -52,7 +52,15 @@ Use dure read NAME --json for the session link and any verified branch or PR.
 Follow-ups are queued from standard input. Open Claude to
 read replies or stop the remote session. Set up environments at https://claude.ai/code.
 Only Codex accepts --env.
-Codex starts from what's pushed to GitHub. Review changes in Codex. Use --account to select
+Codex starts from what's pushed to GitHub. When the project's repository on GitHub is private,
+Dure asks the agent to push its changes to a branch that Dure names, unless the task says not
+to publish. Otherwise, also when Dure can't tell, it asks for a push only if the task does.
+For Codex, choosing Always for a repository in the app counts as private does.
+--push adds a request to push to the task, --no-push one not to publish.
+Dure brings the pushed branch into the project when the turn
+ends, without changing its checkout. Otherwise the changes stay in the cloud. --json says what
+Dure asked in summary.cloud.pushRequest, or null when it couldn't read that back. Dure sees
+that a Claude agent is done only by its push or PR. Use --account to select
 the login that owns the environment. --list-environments shows its published names and marks
 the project choice with *. Use --env NAME or the complete published configuration ID, including
 its scope. Omit --env to reuse the last successful choice for this project and login. Use
@@ -85,7 +93,8 @@ interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, works
 sign-in, its folder-trust prompt, its one-time Code Mode question or its question about new hooks) and error (stage, code and detail of the
 failure when the Run stopped short, and in message what to do, if known: at a gate, the command that shows
 a person the waiting terminal, and what becomes of the task once they answer); a value the receipt cannot vouch for is null. The full receipt,
-presentation and registration follow unchanged. source.backend carries the backend
+presentation and registration follow unchanged. startWait is there when the CLI saw Claude wait for a person
+at its start and the receipt did not say so yet: on is login, code_mode, approval or terminal (something else in its terminal). source.backend carries the backend
 identity, protocol and capabilityCount; --verbose adds its full capabilities list.
 The preview waits up to 15 seconds and retries once on timeout with the same key.
 --deadline-ms N (1 to 60000) limits project lookup, preview and launch to N milliseconds
@@ -95,6 +104,11 @@ Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or reques
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes
 that one plan); 3 the Run succeeded but its pane did not open. On 3 the agent keeps
 working headlessly: do not start it again; presentation.error.message gives the command that opens its pane.
+4 the start was made but waits, mostly for a person: at sign-in, a folder-trust prompt, Claude's
+Code Mode question or Codex's question about hooks. Do not start another agent for the task:
+summary.error (and startWait) says what it waited for and what to do. The receipt keeps that answer,
+so follow the agent with dure runs show, and send the task or run the command again only where
+summary.error says so.
 ${RUN_PROMPT_HELP}
 Run from inside an agent's terminal pane on the local backend, the new Run records that
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's

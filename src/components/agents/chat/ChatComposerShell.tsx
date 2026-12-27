@@ -1,14 +1,17 @@
 import { ArrowUp } from "lucide-react";
-import { type ComponentProps, Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ComponentProps, Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import type { ChatColumnLayout } from "@/components/agents/chat/AgentChatVirtualTimeline";
+import { ChatComposerDictationButton, ChatComposerDictationLine } from "@/components/agents/chat/ChatComposerDictation";
+import { useComposerPlace } from "@/components/agents/chat/useComposerPlace";
+import { useDictation } from "@/components/agents/chat/useDictation";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Textarea } from "@/components/ui/textarea";
-import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
+import { useShownToPerson } from "@/components/workspace/PaneShownContext";
 import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
+import { withDictation } from "@/lib/dictation/dictationText";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
-import { claimComposerPlace } from "@/lib/ui/composerClearance";
 import { composingKey } from "@/lib/ui/imeComposition";
 import { FLOATING_DARK_EDGE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
@@ -29,14 +32,9 @@ type ChatComposerInputProps = Omit<
 };
 
 /** What no notice of the app covers while its Space is on screen: the
- * composer, and the bars with controls that sit right above it. A Space
- * behind another keeps its size, but nobody sees it. */
+ * composer, and the bars with controls that sit right above it. */
 export function KeptClear({ className, children }: { className?: string; children: ReactNode }) {
-	const onScreen = useWorkspaceRuntimeActive();
-	const ref = useCallback(
-		(element: HTMLElement | null) => (element && onScreen ? claimComposerPlace(element) : undefined),
-		[onScreen],
-	);
+	const ref = useComposerPlace();
 	return (
 		<div ref={ref} className={className}>
 			{children}
@@ -60,7 +58,9 @@ const CHAT_COMPOSER_FLOATING_BOX = `flex flex-col gap-0.5 rounded-2xl border bor
  * box, optional rows inside it (queue, attachments), a single-line
  * auto-growing input and a control row with the primary action on the
  * right. Enter submits; Shift+Enter and IME composition insert a newline.
- * Callers own the draft, the submission and what each control does. */
+ * Callers own the draft, the submission and what each control does. The
+ * microphone beside the action is the shell's own: what is dictated goes to
+ * the end of the draft, through the same `onValueChange` as typing. */
 export function ChatComposerShell({
 	onSubmit,
 	notices,
@@ -70,6 +70,7 @@ export function ChatComposerShell({
 	input,
 	controls,
 	action,
+	below,
 	layout = "centered",
 	floating = false,
 }: {
@@ -86,11 +87,31 @@ export function ChatComposerShell({
 	input: ChatComposerInputProps;
 	controls?: ReactNode;
 	action: ReactNode;
+	/** A quiet line under the box. */
+	below?: ReactNode;
 	/** The box alone in a window of its own, with no chat around it. */
 	floating?: boolean;
 }) {
 	const { value, onValueChange, onKeyDown, ...textarea } = input;
 	const Place = floating ? Fragment : ChatComposerPlace;
+	// What was said is added to the draft as it is when the reading ends, not
+	// as it was when the recording began.
+	const draft = useRef(value);
+	draft.current = value;
+	const locked = Boolean(textarea.disabled || textarea.readOnly);
+	const dictation = useDictation({
+		onScreen: useShownToPerson(),
+		locked,
+		onText: (said) => {
+			noteUserInput();
+			onValueChange(withDictation(draft.current, said));
+		},
+	});
+	const stopOnEscape = (event: KeyboardEvent<HTMLElement>) => {
+		if (event.key !== "Escape" || event.defaultPrevented || !dictation.cancellable) return;
+		event.preventDefault();
+		dictation.cancel();
+	};
 	return (
 		<Place>
 			{/* `w-full`: directly inside a flex column, as in the quick message box,
@@ -106,6 +127,9 @@ export function ChatComposerShell({
 						event.preventDefault();
 						onSubmit();
 					}}
+					// From any control of the box: its microphone has the focus when
+					// it was pressed with the keyboard.
+					onKeyDown={stopOnEscape}
 				>
 					{popover && (
 						<KeptClear className="absolute inset-x-0 bottom-full z-20 mb-1.5">{popover}</KeptClear>
@@ -119,6 +143,7 @@ export function ChatComposerShell({
 					>
 						{to}
 						{header}
+						<ChatComposerDictationLine dictation={dictation} />
 						{/* The grid mirror owns intrinsic height without a geometry read;
 						    the sentinel preserves an empty trailing line. */}
 						<div className="grid min-w-0">
@@ -136,6 +161,9 @@ export function ChatComposerShell({
 									onValueChange(event.target.value);
 								}}
 								onKeyDown={(event) => {
+									// Before the caller's own Escape, which may close the box.
+									stopOnEscape(event);
+									if (event.defaultPrevented) return;
 									onKeyDown?.(event);
 									if (event.defaultPrevented) return;
 									if (event.key === "Enter" && !event.shiftKey && !composingKey(event.nativeEvent)) {
@@ -158,10 +186,14 @@ export function ChatComposerShell({
 							<div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
 								{controls}
 							</div>
-							<div className="shrink-0 self-end pl-2">{action}</div>
+							<div className="flex shrink-0 items-center gap-1 self-end pl-2">
+								<ChatComposerDictationButton dictation={dictation} disabled={locked} />
+								{action}
+							</div>
 						</div>
 					</div>
 				</form>
+				{below}
 			</div>
 		</Place>
 	);

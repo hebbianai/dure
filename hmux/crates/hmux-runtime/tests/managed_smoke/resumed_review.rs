@@ -62,7 +62,7 @@ fn a_launch_frees_the_review_its_resumed_conversation_shows() {
     let attach =
         || ManagedAttachRequest::new("resumed-review", "workspace-resumed-review").unwrap();
     let name_resumed_turn = || {
-        ManagedAgentStateReporter::new(runtime, &cwd)
+        ManagedAgentStateReporter::new(runtime, &cwd, ReportWait::Patient)
             .with_discovery_root(&discovery_root)
             .report_agent_state(
                 attach(),

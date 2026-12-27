@@ -13,8 +13,8 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runWithBuildStorage } from "../run-with-build-storage.mjs";
 import { hmuxTestBinaries, linuxTestRunnerVariable } from "../run-hmux-tests.mjs";
-import { LIBRARIES, listedTests, PROVIDER_TESTS, selectOnDemandTests, TEST_FILES } from "./lib/on-demand-backend-tests.mjs";
-import { builtPrograms } from "./managed-provider-fixture.mjs";
+import { builtPrograms, listedTests } from "../lib/cargo-tests.mjs";
+import { LIBRARIES, PROVIDER_TESTS, selectOnDemandTests, TEST_FILES } from "./lib/on-demand-backend-tests.mjs";
 
 const test = process.argv[2];
 if (!test || !process.env.DURE_HMUX_TEST_STATE_ROOT) {

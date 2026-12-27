@@ -1,12 +1,12 @@
 import { useCallback, useMemo } from "react";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
+import { useAppAgentNow } from "@/components/team/useAgentNow";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentRevealTargets } from "@/components/agents/useNextUp";
-import { hostWaitOf } from "@/lib/agents/inputReason";
+import { hostWaitOf, waitsInTerminal } from "@/lib/agents/inputReason";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { agentNow } from "@/lib/work/agentNow";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
 import {
@@ -48,7 +48,7 @@ export function useWorkAttentionRouting(agent: Agent | undefined) {
 		store.sessionAgentRuntimeState[agent.sessionId], store.sessionAgentRuntimeObservers[agent.sessionId],
 	));
 	const wait = observed && runtime?.attention === "input_required" ? hostWaitOf(runtime) : undefined;
-	const inTerminal = wait?.reason === "terminal_dialog" || wait?.reason === "first_run_prompt";
+	const inTerminal = waitsInTerminal(wait);
 	const display = inTerminal ? "input" : presentedAgentDisplayState(resolved, activity);
 	const routeFor = useCallback(
 		(candidateDisplay: AgentDisplayState): WorkAttentionRoute =>
@@ -66,7 +66,9 @@ export function useWorkAttentionRouting(agent: Agent | undefined) {
 		: undefined;
 	// Also from what was last seen of a session no Host reports on any more.
 	const ended = (resolved ?? activity) === "exited";
-	return { currentRoute, routeFor, dialog, ended, now: agentNow(display, { runtime, observed }) };
+	const own = useAppAgentNow(agent?.id, undefined);
+	const now = inTerminal ? agentNow("input", { runtime, observed }) : (own ?? undefined);
+	return { currentRoute, routeFor, dialog, ended, now };
 }
 
 /** Store and runtime wiring for the Work side panel's Work tab (#2651):
@@ -145,21 +147,10 @@ export function useWorkSideWork({
 			agent,
 			project,
 		);
-		const base = localNativeAgentViewPort(
-			agent.id,
-			async (sourceStopPolicy, expectedSourceRevision) => {
-				await transitionAgentRuntime({
-					agentId: agent.id,
-					...(backendProfileId !== undefined ? { backendProfileId } : {}),
-					targetInteractionProfile: "structured_protocol",
-					sourceStopPolicy,
-					expectedSourceRevision,
-					credentialAction: {
-						targetCredentialId: agentCredentialReferenceId(agent) ?? null,
-					},
-				});
-			},
-		);
+		const base = localNativeAgentViewPort({
+			agentId: agent.id,
+			...(backendProfileId !== undefined && { backendProfileId }),
+		});
 		return {
 			...base,
 			setView: async (next) => {

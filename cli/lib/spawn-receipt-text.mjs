@@ -4,6 +4,7 @@ import { normalizedLaunch } from "./agent-spawn-query.mjs";
 import { previewTimeoutText } from "./agent-spawn-preview.mjs";
 import { shortIds } from "./short-id.mjs";
 import { spawnUnavailableText } from "./spawn-credential-refusal.mjs";
+import { startWaitLines } from "./start-wait.mjs";
 
 /** What a Run asked for: its account, the Session or Agent that started it
  * and how it takes dure send, each ID as `show` gives it. */
@@ -48,6 +49,7 @@ export function formatAgentSpawnQuery(report, show = (id) => id) {
     ...receiptRequestLines(receipt.plan.request, show),
     launch?.interactionProfile === "native_cli" ? `session\t${show(launch.sessionId)}` : "interaction\tstructured_protocol",
     ...receiptOutcomeLines(receipt),
+    ...startWaitLines(report.startWait, report.source?.profileId),
   ].join("\n");
 }
 

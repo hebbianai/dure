@@ -6,7 +6,6 @@ import {
 	type AgentRuntimeProjectionProjectV1,
 	agentRuntimeTransitionBackendProfileId,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
-import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { supportsAccounts } from "@/lib/agents/providers";
 import {
 	type AccountChoice,
@@ -38,8 +37,10 @@ export function agentLoginBackendProfileId(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): string | undefined {
-	if (project && project.kind !== "ssh") return undefined;
-	// A folderless Chat names its backend even without a project in this window.
+	// Without a project in this window, a Terminal's binding says whether it
+	// runs on this computer; it and a Chat both name their backend.
+	const source = project?.kind ?? agent.runtimeBinding?.source;
+	if (source === "local") return undefined;
 	const profileId = agentRuntimeTransitionBackendProfileId(agent, project);
 	return profileId === LOCAL_BACKEND_PROFILE ? undefined : profileId;
 }
@@ -130,18 +131,6 @@ export function loginLabel(
 	return accountChoiceName(
 		choice ?? registeredLoginChoice(provider, referenceId),
 	).name;
-}
-
-/** The command that adds a login to a remote backend from any computer that
- * reaches it, where that backend signs the provider in on its host;
- * undefined for a provider it does not sign in. */
-export function backendAddLoginCommand(
-	provider: Provider,
-	backendProfileId: string,
-): string | undefined {
-	return PROVIDERS[provider].backendSignIn
-		? `dure accounts add ${provider} --backend ${backendProfileId}`
-		: undefined;
 }
 
 /** This computer's accounts of the provider, each under its own ID, with

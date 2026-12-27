@@ -62,6 +62,7 @@ async fn report_in(
         serde_json::to_vec(event).unwrap(),
     )
     .await
+    .map(drop)
 }
 
 async fn report(runtime: PathBuf, event: &Value) -> Result<(), HookFailure> {

@@ -35,10 +35,7 @@ pub(super) async fn dispatch(
             boxed_operation(|| agent_runtime_transition_apply::project_move::apply(state, body))
                 .await
         }
-        "agent_runtime.native.read"
-        | "agent_runtime.native.input"
-        | "agent_runtime.native.answer"
-        | "agent_runtime.native.answer_question" => {
+        operation if agent_runtime_native_io::takes(operation) => {
             boxed_operation(|| agent_runtime_native_io::dispatch(state, request)).await
         }
         "agent_runtime.idle.inspect" => {
@@ -52,6 +49,9 @@ pub(super) async fn dispatch(
         }
         agent_runtime_resting::OPERATION => {
             Ok(boxed_operation(|| agent_runtime_resting::list(state, &request.body)).await?)
+        }
+        agent_turn_model::OPERATION => {
+            Ok(boxed_operation(|| agent_turn_model::list(state, &request.body)).await?)
         }
         agent_keep_awake::GET_OPERATION => {
             boxed_operation(|| agent_keep_awake::get(state, &request.body)).await
@@ -124,6 +124,15 @@ pub(super) async fn dispatch(
             serde_json::to_value(observation)
                 .map_err(|_| "agent_runtime_projection_inspect_response_invalid".into())
         }
+        "agent_runtime.at_rest.inspect" => {
+            let body: agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 =
+                serde_json::from_value(request.body.clone())
+                    .map_err(|_| "agent_runtime_projection_inspect_request_invalid".to_string())?;
+            Ok(
+                boxed_operation(|| agent_runtime_transition_apply::at_rest_holding(state, body))
+                    .await?,
+            )
+        }
         "agent_runtime.conversation_account.inspect" => {
             let body: ConversationAccountInspectBodyV1 =
                 serde_json::from_value(request.body.clone()).map_err(|_| {
@@ -142,6 +151,12 @@ pub(super) async fn dispatch(
                     "agent_runtime_native_session_resolve_request_invalid".to_string()
                 })?;
             Ok(boxed_operation(|| agent_runtime_session_lookup::resolve(state, body)).await?)
+        }
+        agent_runtime_session_lookup::LIST_OPERATION => {
+            Ok(
+                boxed_operation(|| agent_runtime_session_lookup::list(state, &request.body))
+                    .await?,
+            )
         }
         agent_runtime_stake::OPERATION => {
             boxed_operation(|| agent_runtime_stake::inspect(state, &request.body)).await

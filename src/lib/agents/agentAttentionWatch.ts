@@ -242,7 +242,10 @@ export function deriveAttentionResolution(
     // 시작을 지키고, 새 blocked 에피소드만 다시 잰다(아래 bump 지점).
     if (!PERSON_WAIT_EPISODES.has(episode) && episode !== "working" && episode !== "unknown") {
       approvalSignatures.delete(source.agentId);
-      waitingSince.delete(source.agentId);
+      // An Agent whose last turn failed keeps its time while it rests: its
+      // person is needed since then (#3928). A wait after it begins anew.
+      const failedBefore = prev === "error" || prev === "exited";
+      if (episode !== "exited" || !failedBefore) waitingSince.delete(source.agentId);
     }
     const leadRequest = leadRequestSighting(
       source,
@@ -426,8 +429,8 @@ function signOutSighting(
 /** The open request of an agent with a lead. A new request is a new
  *  attention, so each has its own time: the moment this window saw it begin,
  *  or for one already open then, what its Host says, whose clock may differ
- *  from this computer's. One its Host doesn't date (an older Host, a chat
- *  runtime) counts from the round this window first saw it. */
+ *  from this computer's. One its Host doesn't date (an older Host or
+ *  backend) counts from the round this window first saw it. */
 function leadRequestSighting(
   source: AgentAttentionSource,
   state: AgentDisplayState,

@@ -36,6 +36,7 @@ import { renderComputerAsks } from "./workWaits";
 
 /** What a computer serves, as the shared vector has it. */
 const [asked, gone, scheduled] = vector.catalog.folder_questions as HubFolderQuestion[];
+const [onServer] = vector.catalog.server_folder_questions as HubFolderQuestion[];
 
 function hub(id: string, folderQuestions: HubFolderQuestion[], reachable = true): HubSessions {
 	return { hubId: id, hubLabel: `Mac ${id}`, reachable, sessions: [], folderQuestions };
@@ -59,7 +60,7 @@ describe("the folder card", () => {
 			t("home.folderAsk.title", { provider: "Antigravity" }),
 			t("home.folderAsk.account", { account: "Work" }),
 			t("home.folderAsk.askedBy", { asker: "planner", agent: "report-builder" }),
-			t("home.folderAsk.effectAntigravity"),
+			t("home.folderAsk.effectAntigravity", { where: t("home.folderAsk.onComputer") }),
 			"Mac a",
 		])
 			expect(card.textContent).toContain(said);
@@ -73,7 +74,45 @@ describe("the folder card", () => {
 		const effect = t("home.folderAsk.effectCodex");
 		expect(said(codex)).toBe(effect);
 		const { account: _account, account_name: _name, ...own } = codex;
-		expect(said(own)).toBe(t("home.folderAsk.effectCodexOwnLogin", { effect }));
+		expect(said(own)).toBe(t("home.folderAsk.effectCodexOwnLogin", { effect, where: t("home.folderAsk.onComputer") }));
+	});
+
+	it("names the server the folder is on, and the computer that tells of it", () => {
+		const server = onServer.server!.name;
+		const card = draw([onServer]);
+		for (const said of [
+			t("home.folderAsk.titleOnServer", { provider: "Claude Code", server }),
+			t("home.folderAsk.effectClaude", { where: t("home.folderAsk.onServer", { server }) }),
+		])
+			expect(card.textContent).toContain(said);
+		expect(card.querySelector(".work-approval__where")?.textContent).toBe("Mac a");
+		expect(draw([{ ...onServer, account_gone: true }]).textContent).toContain(
+			t("home.folderAsk.goneTitleOnServer", { agent: onServer.agent_name, server }),
+		);
+	});
+
+	it("never splits a server's name, with what is joined to it", () => {
+		const name = "gpu-runner-eu-west-1.corp.example";
+		const named = { ...onServer, server: { id: "ssh-1", name } };
+		const { account: _account, account_name: _name, ...own } = { ...named, provider_id: "codex" };
+		for (const [question, times] of [
+			[named, 2],
+			[{ ...named, account_gone: true }, 1],
+			// Codex's effect names it only in what the person's own login adds.
+			[own, 2],
+		] as const) {
+			const card = draw([question]);
+			const whole = [...card.querySelectorAll(".text-whole")].map((part) => part.textContent);
+			expect(whole).toHaveLength(times);
+			for (const part of whole) expect(part).toMatch(/^\S*gpu-runner-eu-west-1\.corp\.example\S*$/);
+			expect(card.textContent).not.toContain("\u0000");
+		}
+	});
+
+	it("keeps a server's start apart from the computer's of the same name", () => {
+		const { server: _server, ...here } = onServer;
+		const [there, own] = folderCards([hub("a", [onServer, here])]);
+		expect(folderCardKey(there!)).not.toBe(folderCardKey(own!));
 	});
 
 	it("breaks the path only between folders", () => {
@@ -226,10 +265,24 @@ describe("answering from home", () => {
 		expect(answers()).toEqual([
 			["hub_folder_answer", {
 				id: "qa-hub",
-				input: { operationId: operation_id, folder, providerId: provider_id, account, trust },
+				input: { operationId: operation_id, folder, providerId: provider_id, account, server: null, trust },
 			}],
 		]);
 		expect(root.querySelector(".folder-ask")).toBeNull();
+	});
+
+	it("answers a server's question for that server, through the computer", async () => {
+		native.hubOpen.mockResolvedValue(probe([onServer]));
+		outcome("trusted");
+		await open();
+		await press("home.folderAsk.trust");
+		const { operation_id, folder, provider_id, server, trust } = vector.server_request;
+		expect(answers()).toEqual([
+			["hub_folder_answer", {
+				id: "qa-hub",
+				input: { operationId: operation_id, folder, providerId: provider_id, account: null, server, trust },
+			}],
+		]);
 	});
 
 	it.each([
@@ -265,6 +318,7 @@ describe("answering from home", () => {
 	it.each([
 		["refused", "home.folderAsk.notTrusted"],
 		["phone_not_allowed", "answer.phoneNotAllowed"],
+		["unconfirmed", "home.folderAsk.unconfirmed"],
 		["stale", undefined],
 		["unknown", undefined],
 	])("keeps the card while the computer still lists it after %s", async (what, problem) => {

@@ -59,7 +59,7 @@ use tokio::sync::{Mutex, Notify, Semaphore};
 use super::*;
 use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
-use convergence::{HANG_DEADLINE, eventually};
+use convergence::{HANG_DEADLINE, clock_advances, eventually};
 
 mod account_server_tests;
 mod admitted_login_check_tests;
@@ -88,9 +88,11 @@ mod deliver_input_tests;
 mod desktop_operations_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;
+mod first_prompt_tests;
 mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
+pub(super) mod hmux_query;
 mod inbox_digest_tests;
 mod kept_notice_tests;
 mod managed_create_reconcile_tests;
@@ -98,6 +100,7 @@ mod managed_rehost_sweep_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_group_limit_tests;
+mod native_limit_dialog_tests;
 mod native_session_lookup_tests;
 mod notice_tests;
 mod orchestration_completion_tests;
@@ -107,6 +110,7 @@ mod orchestration_observation_tests;
 mod phone_hub_authority_tests;
 mod phone_hub_chat_tests;
 mod phone_hub_seat_tests;
+mod phone_resume_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
 mod reread_tests;
@@ -153,7 +157,16 @@ async fn apply_agent_spawn(
     body: agent_spawn_apply::AgentSpawnApplyBody,
 ) -> Result<Value, BackendDispatchError> {
     let cause = dure_app::AgentStartCauseV1::Request;
-    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch, cause).await
+    let attendance = start_attendance::Attendance::Recorded;
+    apply_agent_spawn_in(
+        state,
+        authority,
+        body,
+        UntrustedFolder::Launch,
+        cause,
+        attendance,
+    )
+    .await
 }
 
 /// The process's own home, which only a QA runner's own may be written to: a
@@ -1753,6 +1766,7 @@ async fn fixture_with_source_launch_authority(
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
         typed_messages: crate::agent_inbox::TypedMessages::default(),
+        first_prompts: crate::first_prompt::FirstPrompts::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
@@ -1768,6 +1782,7 @@ async fn fixture_with_source_launch_authority(
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        schedule_review: Default::default(),
         agent_directory_root: root.path().join("Dure/Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
@@ -1781,8 +1796,10 @@ async fn fixture_with_source_launch_authority(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        turn_models: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
+        rehost_watches: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
         runtime_idle: Default::default(),
@@ -2056,6 +2073,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
         typed_messages: crate::agent_inbox::TypedMessages::default(),
+        first_prompts: crate::first_prompt::FirstPrompts::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
@@ -2071,6 +2089,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        schedule_review: Default::default(),
         agent_directory_root: state.agent_directory_root.clone(),
         run_links: Default::default(),
         child_hosts: Default::default(),
@@ -2084,8 +2103,10 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        turn_models: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
+        rehost_watches: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
         runtime_idle: Default::default(),
@@ -6017,7 +6038,7 @@ async fn closed_reporting_agent_candidate_is_terminal_without_mutating_dispatch(
         ),
         (
             "source-retained",
-            Some(AgentRuntimeCloseAdvanceV1::SourceRetained),
+            Some(AgentRuntimeCloseAdvanceV1::source_retained(None)),
             "orchestration_generation_conflict",
             "unassigned",
         ),
@@ -9382,6 +9403,7 @@ async fn exact_existing_session_persists_then_wakes_once_without_replaying_messa
     assert_eq!(
         wake_requests[0].intent,
         WorkflowPromptDeliveryIntentV1::AgentMessage {
+            work_message: false,
             provider_conversation_id: "coordinator-conversation".into(),
             limit_resets_at_ms: None,
             // The one message waits, from no recorded sender.

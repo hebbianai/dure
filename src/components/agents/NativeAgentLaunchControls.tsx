@@ -1,6 +1,7 @@
 import { AgentLaunchSelectionSurfaceControls } from "@/components/agents/AgentLaunchSelectionControls";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
+import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import type { Agent } from "@/types";
 
 /** A terminal Agent's launch pills (model, effort, permissions), from the
@@ -27,7 +28,7 @@ export function NativeAgentLaunchControls({
 				transitioning ||
 				surface.presentation.switching ||
 				surface.presentation.busy === true ||
-				!!agent.pendingCredentialSwitch
+				agentWaitingChange(agent)?.owner === "app"
 			}
 			presentation={presentation}
 		/>

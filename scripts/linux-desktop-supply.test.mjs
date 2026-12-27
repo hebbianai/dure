@@ -297,6 +297,31 @@ test.each([
   expect(() => checkLinuxSshPrograms(output, resources)).toThrow(message);
 });
 
+test("an app that downloads the SSH host programs lists the receipt's digests (#4117)", () => {
+  const { parent, root } = repository();
+  const output = path.join(parent, "supply");
+  supply(root, output);
+  const { files } = JSON.parse(fs.readFileSync(path.join(output, "receipt.json"), "utf8"));
+  const resources = path.join(parent, "resources");
+  const list = (target, change = {}) => write(path.join(resources, `hmux-remote/${target}/download.json`), JSON.stringify({
+    schemaVersion: 1,
+    version: "1.2.3",
+    files: {
+      hmux: { size: 1, sha256: files[`hmux-remote/${target}/bin/hmux`] },
+      "hmux-runtime": { size: 1, sha256: files[`hmux-remote/${target}/bin/hmux-runtime`] },
+      "dure-git-checkout-helper": { size: 1, sha256: files[`remote-git-checkout-helper/${target}/dure-git-checkout-helper`] },
+      ...change,
+    },
+  }));
+  for (const target of targets) {
+    list(target);
+    write(path.join(resources, `hmux-remote/${target}/install.json`), fs.readFileSync(path.join(output, `hmux-remote/${target}/install.json`)));
+  }
+  expect(() => checkLinuxSshPrograms(output, resources)).not.toThrow();
+  list(targets[1], { hmux: { size: 1, sha256: "0".repeat(64) } });
+  expect(() => checkLinuxSshPrograms(output, resources)).toThrow(`the app lists another hmux-remote/${targets[1]}/bin/hmux`);
+});
+
 test("the macOS build refuses a supply that fails its receipt before staging anything", () => {
   const { parent, root } = repository();
   const output = path.join(parent, "supply");

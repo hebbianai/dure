@@ -332,10 +332,16 @@ async fn the_last_phone_goes_though_the_file_stays() {
 
     let revoked = device(&service, REVOKE, &phone["deviceId"]).await;
     assert_eq!(revoked["revoked"], true);
-    std::fs::remove_dir(&stuck).unwrap();
-    std::fs::write(&stuck, "gate.invalid").unwrap();
+    let boxes = service.kept_boxes().await.unwrap();
+    {
+        // The writer may still be trying. Between these two steps it would find
+        // no file, and take that for its own work.
+        let _disk = boxes.hold_disk();
+        std::fs::remove_dir(&stuck).unwrap();
+        std::fs::write(&stuck, "gate.invalid").unwrap();
+    }
     operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
-    service.kept_boxes().await.unwrap().flush();
+    boxes.flush();
     assert!(!stuck.exists(), "a later request deletes it");
     service.shutdown().await;
 

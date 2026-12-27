@@ -14,7 +14,13 @@ import {
 	agentTargetBackendProfileId,
 } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import { cancelPendingLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
+import {
+	applyWaitingChangeNow,
+	removeFromWaitingChange,
+	type WaitingChangeTarget,
+} from "@/lib/agents/agentRuntimeAtRestActions";
+import { pendingLaunchSelectionChange } from "@/lib/agents/agentRuntimeLaunchSelectionChange";
+import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { t } from "@/lib/i18n";
@@ -24,11 +30,11 @@ import {
 	workClaimUnsupported,
 	type WorkClaimV1,
 } from "@/lib/ipc/dureWorkClaims";
+import { useBackendStart, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import {
 	type AboutComputerChoice,
 	type AboutLaunchFacts,
-	aboutKeptChange,
 	type InspectedAgentLaunchSelection,
 	inspectAgentLaunchSelection,
 	resolveAboutActionTarget,
@@ -74,10 +80,14 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 
 	const { sessionId, worktreePath } = agent;
 	const [claim, setClaim] = useState<WorkClaimV1 | undefined>(undefined);
+	const [claimFailed, setClaimFailed] = useState(false);
+	const [reads, setReads] = useState(0);
+	useReadAtBackendStart(profile, claimFailed, () => setReads((read) => read + 1));
 
 	useEffect(() => {
 		let cancelled = false;
 		setClaim(undefined);
+		setClaimFailed(false);
 		if (!profile) return;
 		const target = {
 			sessionId,
@@ -98,11 +108,12 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 			.catch((error) => {
 				if (cancelled || workClaimUnsupported(error)) return;
 				setClaim(undefined);
+				setClaimFailed(true);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [profile, sessionId, worktreePath]);
+	}, [profile, sessionId, worktreePath, reads]);
 
 	const issueNumber = parseClaimIssueNumber(claim?.issue);
 
@@ -137,16 +148,21 @@ export type AboutLaunchSelectResult =
 /** Model and Effort rows for About, driven by the launch selection change the
  * pane's pills share and the owning backend's provider catalog — works whether
  * or not the agent has an open pane in Spaces. A working agent's change is
- * kept until it rests: `kept` is that change, and `onCancelKept` drops it. */
+ * kept until it rests: `kept` is that change, `onCancelKept` drops it and
+ * `onApplyKept` applies it at once, as the pane's two acts for it do. */
 export function useWorkSideAboutLaunch(
 	agent: Agent,
 	selectedBackendProfileId?: string,
 ): {
 	readonly facts: AboutLaunchFacts;
+	readonly currentModel: string | null;
 	readonly computerChoices?: readonly AboutComputerChoice[];
 	readonly duplicateTarget: boolean;
-	readonly kept?: ReturnType<typeof aboutKeptChange>;
+	readonly kept?: ReturnType<typeof pendingLaunchSelectionChange>;
+	readonly onApplyKept: () => void;
 	readonly onCancelKept: () => void;
+	/** An act on the kept change runs, or the change is being applied. */
+	readonly keptBusy: boolean;
 	readonly error?: string;
 	readonly errorTitle?: string;
 	readonly onOpenCatalog: () => void;
@@ -238,8 +254,15 @@ export function useWorkSideAboutLaunch(
 		errorTitle?: string;
 	}>({});
 
+	const [inspectFailed, setInspectFailed] = useState(false);
+	const [inspections, setInspections] = useState(0);
+	useReadAtBackendStart(resolvedProfileId, inspectFailed, () => setInspections((read) => read + 1));
+	const start = useBackendStart(resolvedProfileId);
+	// A backend that is up and fails this read leaves Auto and the choice.
+	const unread = start === "starting" || start === "failed";
 	useEffect(() => {
 		setInspected(undefined);
+		setInspectFailed(false);
 		setFailure({});
 		if (!resolvedProfileId) return;
 		let cancelled = false;
@@ -249,11 +272,12 @@ export function useWorkSideAboutLaunch(
 			})
 			.catch(() => {
 				// Best-effort read; stored selection or Auto still applies.
+				if (!cancelled) setInspectFailed(true);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [agent.id, agent.sessionId, resolvedProfileId]);
+	}, [agent.id, agent.sessionId, resolvedProfileId, inspections]);
 
 	const catalogSource = useMemo(
 		() =>
@@ -266,18 +290,18 @@ export function useWorkSideAboutLaunch(
 
 	const selection = storedSelection ?? inspected?.launchSelection;
 	// The store's entry, whatever copy of the agent this surface was given.
-	const pendingChange = useMemo(
+	const storedAgent = useMemo(
 		() =>
 			agents.find(
 				(each) =>
 					each.id === resolvedAgent.id &&
 					each.sessionId === resolvedAgent.sessionId,
-			)?.pendingCredentialSwitch,
+			),
 		[agents, resolvedAgent.id, resolvedAgent.sessionId],
 	);
 	const kept = useMemo(
-		() => aboutKeptChange({ pendingCredentialSwitch: pendingChange }),
-		[pendingChange],
+		() => pendingLaunchSelectionChange(storedAgent, selection),
+		[storedAgent, selection],
 	);
 	const facts = useMemo(
 		() =>
@@ -290,6 +314,7 @@ export function useWorkSideAboutLaunch(
 				catalogError: catalog.error,
 				editable,
 				busy: switching,
+				unread,
 			}),
 		[
 			agent.provider,
@@ -300,6 +325,7 @@ export function useWorkSideAboutLaunch(
 			catalog.error,
 			editable,
 			switching,
+			unread,
 		],
 	);
 
@@ -374,12 +400,42 @@ export function useWorkSideAboutLaunch(
 		void checkForAppUpdatesInSettings();
 	}, []);
 
-	const onCancelKept = useCallback(() => {
-		if (kept) cancelPendingLaunchSelectionChange(agent.id, kept.requestId);
-	}, [agent.id, kept]);
+	const actOnKept = useCallback(
+		(act: (target: WaitingChangeTarget) => Promise<unknown>) => {
+			// One act at a time, and none while the change is being applied:
+			// a second click asks for nothing.
+			if (!kept || switching) return;
+			setSwitching(true);
+			setFailure({});
+			void Promise.resolve()
+				.then(() =>
+					act({
+						agentId: agent.id,
+						...(resolvedProfileId !== undefined && {
+							backendProfileId: resolvedProfileId,
+						}),
+					}),
+				)
+				.catch((error) => {
+					const failure = agentRuntimeLaunchFailure(error);
+					setFailure({ error: failure.message, errorTitle: failure.detail });
+				})
+				.finally(() => setSwitching(false));
+		},
+		[agent.id, kept, resolvedProfileId, switching],
+	);
+	const onCancelKept = useCallback(
+		() => actOnKept((target) => removeFromWaitingChange(target, "settings")),
+		[actOnKept],
+	);
+	const onApplyKept = useCallback(
+		() => actOnKept((target) => applyWaitingChangeNow(target)),
+		[actOnKept],
+	);
 
 	return {
 		facts,
+		currentModel: selection?.model ?? null,
 		computerChoices:
 			launchTarget.kind === "choose_computer"
 				? launchTarget.choices
@@ -387,7 +443,9 @@ export function useWorkSideAboutLaunch(
 		duplicateTarget:
 			profileId !== undefined && launchTarget.kind === "duplicate_target",
 		...(kept ? { kept } : {}),
+		onApplyKept,
 		onCancelKept,
+		keptBusy: switching,
 		error: failure.error,
 		errorTitle: failure.errorTitle,
 		onOpenCatalog,

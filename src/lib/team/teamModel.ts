@@ -447,15 +447,30 @@ export interface TeamParty {
 	name?: string;
 	/** False once the agent was removed from its backend. */
 	here?: boolean;
+	/** What an agent runs on, and the name its backend has for the project it
+	 * works in, also of a removed one. Older backends say neither. */
+	provider?: Provider;
+	project?: string;
+}
+
+export interface RecentFailedStart {
+	startFailedAtMs: number;
+	stage: "runtime_launch" | "structured_launch" | "worktree" | "interrupted" | "folder_not_trusted" | "other";
+	reason?: string;
 }
 
 /** A conversation as a list shows it, by its newest message. */
 export interface TeamRecentConversation {
+	/** Ephemeral, only on a recent direct message. Null when its receipt was unreadable. */
+	failedStart?: RecentFailedStart | null;
 	conversation: ConversationId;
 	kind: TeamConversation["kind"];
 	with: readonly TeamParty[];
 	/** The person took back their queued messages in this conversation. */
 	messagesWithdrawn?: true;
+	/** Its agent has all the person wrote since its last answer, besides what
+	 * they took back. Older backends don't say. */
+	messagesReceived?: true;
 	newest: {
 		seq: number;
 		atMs: number;
@@ -647,6 +662,10 @@ export interface TeamChannelsActions {
 		draft: TeamDraft,
 		threadRoot?: number,
 	): Promise<TeamOutcome>;
+	/** Sends one's own message `seq`, which `agent` never got or may not
+	 * have, again to that agent alone as a message of its own, files
+	 * included. Asked twice, it goes once. */
+	sendAgain?(conversation: ConversationKey, seq: number, agent: PrincipalId): Promise<TeamOutcome>;
 	edit(conversation: ConversationKey, seq: number, body: string): Promise<TeamOutcome>;
 	remove(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	react(

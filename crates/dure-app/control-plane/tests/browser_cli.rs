@@ -92,6 +92,15 @@ use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
+/// `tokio::spawn`, boxed: Tokio's task is compiled once for all of these tests
+/// instead of once for each block they spawn.
+fn spawn<T: Send + 'static>(
+    task: impl Future<Output = T> + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let task: std::pin::Pin<Box<dyn Future<Output = T> + Send>> = Box::pin(task);
+    tokio::spawn(task)
+}
+
 fn owner_file(path: &Path, data: &[u8]) {
     fs::write(path, data).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();

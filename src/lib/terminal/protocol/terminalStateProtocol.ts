@@ -57,7 +57,7 @@ export interface TerminalViewportFrameBinaryDecoder {
 export function encodeTerminalStateRecord(
 	recordId: bigint,
 	record: TerminalStateRecord,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
 	validateUint32(record.schemaMinor, "schema minor is not a uint32");
 	if (record.schemaMinor > TERMINAL_STATE_PROTOCOL_MINOR) {
 		fail("invalid_envelope", "schema minor is unsupported");

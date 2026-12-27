@@ -90,6 +90,7 @@ pub(crate) fn pair<G>(
 /// A computer that is paired and whose session list could not be read yet.
 fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubProbe {
     HubProbe {
+        now_unix_ms: None,
         id: offer.fingerprint.clone(),
         box_label: offer.box_label.clone(),
         device_label: device_label.to_string(),

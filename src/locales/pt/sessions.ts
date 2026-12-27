@@ -68,7 +68,6 @@ export const sessions: Record<string, string> = {
 	"sessions.hubAccountSwitch.sessionMissing": "Esta sessão já não está neste computador.",
 	"sessions.hubAccountSwitch.unsupported": "Esta sessão não pode mudar de conta.",
 	"sessions.hubAccountSwitch.accountMissing": "Essa conta já não está registada neste computador.",
-	"sessions.hubAccountSwitch.alreadyCurrent": "Esta sessão já usa essa conta.",
 	"sessions.hubAccountSwitch.busy": "A sessão está ocupada e não foi possível agendar a mudança. Tente novamente quando o turno terminar.",
 	"sessions.hubAccountSwitch.stillSwitching": "A mudança de conta ainda está em curso neste computador. Verifique a sessão antes de tentar novamente.",
 	"sessions.hubAccountSwitch.needsComputer": "Esta troca altera primeiro como as conversas da conta são listadas, e isso precisa ser visto no computador. Troque a conta do agente lá uma vez; depois também funciona por aqui.",

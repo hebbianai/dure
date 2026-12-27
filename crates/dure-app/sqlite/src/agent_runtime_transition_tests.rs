@@ -1510,3 +1510,29 @@ async fn keeping_the_login_rolls_back_with_the_receipt_and_refuses_after_stop() 
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn native_usage_reads_the_binding_and_current_name_without_an_agent_probe() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_store(&database_path(&root)).await;
+    let provider = ProviderIdV1::new("claude").unwrap();
+    let history = store.usage_bindings(&provider, 10).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].conversation, "conversation-1");
+    assert_eq!(history[0].account, "account-work");
+    store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET given_name = 'Reviewer' WHERE agent_id = 'agent-1'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.login_agent_names(&provider).await.unwrap(),
+        [("account-work".into(), "agent-1".into(), "Reviewer".into())]
+    );
+    let history = store.usage_bindings(&provider, 10).await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].name, "Reviewer");
+}

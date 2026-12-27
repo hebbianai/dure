@@ -1,5 +1,3 @@
-#![cfg(feature = "terminal-state-stream")]
-
 use hmux_host::local_protocol::SessionFence;
 use hmux_host::terminal_replay::{
     TerminalCheckpoint, TerminalReplay, TerminalReplayError, TerminalReplayLimits, ViewProjection,

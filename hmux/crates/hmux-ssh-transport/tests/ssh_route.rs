@@ -12,10 +12,12 @@ mod fixture_executable;
 
 use fixture_executable::write_fixture_executable;
 use hmux_ssh_transport::{
-    HostKeyPolicy, OpenSsh, OtherHostKey, RejectedKey, SavedAlias, SavedHost, SshAuthentication,
-    SshEndpoint, SshExecConfig, SshRoute, StillWanted, Untrusted, execute_bounded_over_ssh,
-    host_key_algorithms, read_server_host_key,
+    HostKeyPolicy, OpenSsh, OtherHostKey, RejectedKey, SavedAlias, SavedHost, ServerConnection,
+    SshAuthentication, SshEndpoint, SshExecConfig, SshRoute, StillWanted, Untrusted,
+    execute_bounded_over_ssh, host_key_algorithms, read_server_host_key,
 };
+use std::io::Write as _;
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::thread;
@@ -247,10 +249,60 @@ fn a_routed_server_shows_its_key_and_a_waiting_command_its_words() {
     let started = Instant::now();
     let error = read("waiting", Duration::from_secs(2)).unwrap_err();
     assert!(
-        error.to_string().contains("open the sign-in page"),
-        "{error}"
+        error.error.to_string().contains("open the sign-in page"),
+        "{error:?}"
     );
+    // What a command reaches, nothing proves.
+    assert_eq!(error.connection, ServerConnection::MayHaveStood);
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// Only a server that no TCP connection reached is told apart, whatever became
+/// of one that stood: closed at once, closed after a banner, or left silent.
+#[test]
+fn a_key_that_was_not_read_says_whether_a_connection_stood() {
+    let lab = Lab::start();
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let mut ports = vec![(closed, ServerConnection::NeverStood)];
+    for (says, stays) in [("", false), ("SSH-2.0-OpenSSH_9.6\r\n", false), ("", true)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        ports.push((port, ServerConnection::MayHaveStood));
+        thread::spawn(move || {
+            let mut kept = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                stream.write_all(says.as_bytes()).unwrap();
+                kept.extend(stays.then_some(stream));
+            }
+        });
+    }
+    let mut config = String::new();
+    for (port, _) in &ports {
+        for (way, proxy) in [("direct", "none"), ("jumped", "jump")] {
+            config += &format!(
+                "Host {way}-{port}\n HostName 127.0.0.1\n Port {port}\n ProxyJump {proxy}\n"
+            );
+        }
+    }
+    let old = std::fs::read_to_string(lab.path("config")).unwrap();
+    std::fs::write(lab.path("config"), format!("{config}{old}")).unwrap();
+
+    for (port, expected) in ports {
+        for way in ["direct", "jumped"] {
+            let openssh = OpenSsh::new("ssh", lab.path("config"));
+            let alias = format!("{way}-{port}");
+            let (mut destination, _) = openssh.resolve(&alias, COMMAND_TIMEOUT).unwrap();
+            assert_eq!(destination.proxy().is_some(), way == "jumped");
+            let limit = Duration::from_secs(5);
+            let unread = read_server_host_key(&mut destination, &host_key_algorithms(&[]), limit)
+                .unwrap_err();
+            assert_eq!(unread.connection, expected, "{alias}: {unread:?}");
+        }
+    }
 }
 
 #[test]

@@ -5,6 +5,7 @@
  * (`app.ts`); wider, it is the sidebar beside it.
  */
 
+import type { WorkListChoices } from "@/lib/work/workSections";
 import type { CensusFailure, CensusRow } from "./census";
 import { quietNotice } from "./hubQuiet";
 import type { UnreadHubs } from "./hubs";
@@ -21,6 +22,7 @@ import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateVie
 import type { HomeAskAnswers } from "./homeAsk";
 import type { FolderCard } from "./homeFolderQuestion";
 import type { KeyAskCard } from "./homeKeyAsk";
+import type { AgentChatLastFailure } from "./agentChat";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
 import type { ApprovalAnswer } from "./chat";
@@ -79,6 +81,8 @@ export interface CensusModel {
   readonly approvalAnswers?: Readonly<Record<string, ApprovalAnswer>>;
   /** Pending requests read for waiting chat-owned agents, by `HomeRow.row.key`. */
   readonly chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>;
+  /** What chat-owned agents in error stopped on, by `HomeRow.row.key`. */
+  readonly chatFailures?: Readonly<Record<string, AgentChatLastFailure | null>>;
   /** This phone's answers to chat-owned agent requests, by `needsYouKey`. */
   readonly chatAnswers?: Readonly<Record<string, ChatRequestAnswer>>;
   /** Home's answers to server keys, each under its card (`keyAskKey`). */
@@ -87,6 +91,8 @@ export interface CensusModel {
   readonly folderAnswers?: HomeAskAnswers;
   /** What each computer's agents said to the person (`personalInbox.ts`). */
   readonly said?: readonly RecentSource[];
+  readonly notSent?: ReadonlySet<string>;
+  readonly choices?: WorkListChoices;
   /** A conversation the person just started with New (`homeListing.started`):
    * it leads the Work list's unpinned rows until another New is sent. */
   readonly firstTalk?: string;
@@ -99,6 +105,8 @@ export interface CensusModel {
 }
 
 export interface CensusActions extends PhoneUpdateActions {
+  readonly openFailedStart?: (key: string) => void;
+  readonly finishAt?: (deadline: number | undefined) => void;
   /** Opens the conversation with an agent that said something. */
   readonly openTalk?: (talk: RecentListRow) => void;
   readonly open: (source: UnifiedSource) => void;
@@ -190,9 +198,10 @@ function pullStrip(model: CensusModel, actions: CensusActions): HTMLElement {
 
 export function renderHomeScreen(model: CensusModel, actions: CensusActions, now = Date.now()): HTMLElement {
   const screen = element("section", "home work");
-  const projected = projectWork(model, { first: model.firstTalk });
+  const projected = projectWork(model, { first: model.firstTalk, now });
   const { list } = projected;
   const search = model.search;
+  actions.finishAt?.(search ? undefined : list.nextFinish);
   const searching = {
     search: (next: WorkSearch | undefined) => actions.search?.(next),
     typed: (next: WorkSearch) => actions.typed?.(next),
@@ -231,12 +240,11 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
     keys: { cards: projected.keys, answers: model.keyAnswers ?? {} },
     folders: { cards: projected.folders, answers: model.folderAnswers ?? {} },
   };
-  placeWaits(
-    workItems(list).flatMap((item) =>
-      item.card && waitShown(item.card, rowsModel.approvalAnswers, rowsModel.chatAnswers) ? [item.card] : [],
-    ),
-    computerAsks,
-  );
+  const waiting = (of: "card" | "asksLead") =>
+    workItems(list).flatMap(({ [of]: card }) =>
+      card && waitShown(card, rowsModel.approvalAnswers, rowsModel.chatAnswers) ? [card] : [],
+    );
+  placeWaits(waiting("card"), computerAsks, waiting("asksLead"));
   const asks = renderComputerAsks(computerAsks, actions);
   if (asks.length) {
     const held = element("ul", "work-rows");

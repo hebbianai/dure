@@ -492,6 +492,7 @@ async fn a_refresh_checks_the_provider_it_names_and_no_other() {
         .unwrap();
     antigravity.sync(BTreeMap::from([(key, work)])).1.unwrap();
     let all = AccountUsage {
+        calls: Arc::default(),
         claude: Some(claude),
         codex: Some(Arc::clone(&codex)),
         antigravity: Some(Arc::clone(&antigravity)),

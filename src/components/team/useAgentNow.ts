@@ -1,16 +1,57 @@
 // What the agent of a conversation is doing now (#2967), read where the app
 // holds it: the one place the line under its last message reads the store.
+import { agentRecoveryText } from "@/components/agents/AgentRow";
+import { useAgentRecovery } from "@/components/agents/useAgentRowFacts";
 import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
 import { restingText } from "@/lib/agents/restingWords";
+import { useBackendStart } from "@/lib/platform/previousBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
+import type { TurnFailureRecovery } from "@/lib/agents/chat/turnFailureReason";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
-import { type AgentNow, agentNow, workedFor } from "@/lib/work/agentNow";
+import { t } from "@/lib/i18n";
+import { type AgentNow, agentNow, type AgentStop, reportedError, workedFor } from "@/lib/work/agentNow";
+import { useShallow } from "zustand/react/shallow";
 import { useStore } from "@/store";
+
+/** Whether an ended session of one of this app's agents may only rest. This
+ * computer's backend ends the sessions of agents it puts to rest (#3928), and
+ * until it is up it can't say which those are (#4418). */
+function useExitUnsaid(id: string | undefined): boolean {
+	const unsaid = useAgentAttention((facts) => id !== undefined && facts.recoveryUnknown[id] === true);
+	return useAgentBackendStart(id) !== null && unsaid;
+}
+
+function useAgentBackendStart(id: string | undefined) {
+	return useBackendStart(
+		useStore((store) => {
+			const agent = id === undefined ? undefined : agentIndexOf(store.agents).get(id);
+			return agent && agentBackendProfileId(agent);
+		}),
+	);
+}
+
+/** The state a list marks one of this app's agents with: none while its
+ * backend, still to come up, hasn't said it (#4418). */
+export function useAgentMarkedState(id: string | undefined): AgentDisplayState | undefined {
+	const state = useAgentShownState(id);
+	const start = useAgentBackendStart(id);
+	const unsaid = useExitUnsaid(id);
+	const unread = unsaid || start === "starting" || start === "failed";
+	return unread && state === "unknown" ? undefined : state;
+}
+
+/** The state of one of this app's agents, as its row shows it. */
+export function useAgentShownState(id: string | undefined): AgentDisplayState | undefined {
+	const state = useAgentAttention((facts) => (id === undefined ? undefined : facts.displayStates[id]));
+	const unsaid = useExitUnsaid(id);
+	return unsaid && state === "exited" ? "unknown" : state;
+}
 
 /** What one of this app's agents is doing now, read as its own mark reads
  * it, with its runtime; `null` for an agent the app doesn't run. */
@@ -22,7 +63,7 @@ export function useAppAgentNow(
 		id === undefined ? undefined : agentIndexOf(state.agents).get(id)?.sessionId,
 	);
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
-	const resolved = useAgentAttention((state) => (id === undefined ? undefined : state.displayStates[id]));
+	const resolved = useAgentShownState(id);
 	const runtime = useStore((state) =>
 		sessionId === undefined ? undefined : state.sessionAgentRuntimeState[sessionId],
 	);
@@ -37,7 +78,13 @@ export function useAppAgentNow(
 					state.sessionAgentRuntimeObservers[sessionId],
 				),
 	);
-	const restingSinceMs = useAgentAttention((state) => (id === undefined ? undefined : state.restingSince[id]));
+	const error = useStore(
+		useShallow((state) => {
+			const agent = id === undefined ? undefined : agentIndexOf(state.agents).get(id);
+			return agent && reportedError(agent, state);
+		}),
+	);
+	const { restingSinceMs, ...recovery } = useAgentRecovery(id ?? "");
 	if (sessionId === undefined) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
@@ -45,7 +92,29 @@ export function useAppAgentNow(
 		askedAtMs,
 		activityAtMs,
 		restingSinceMs,
+		error,
+		recovery,
 	});
+}
+
+/** Why an agent stopped, for its row and the line under its conversation
+ * alike (#4550), when, where the words name no time of their own, and what
+ * its person can do about it. */
+export function stopWords(
+	{ sinceMs, limitResetsAtMs, promptWaits }: AgentStop,
+	nowMs = Date.now(),
+): { text: string; atMs?: number; recoveries: readonly TurnFailureRecovery[] } {
+	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits"), recoveries: [] };
+	const limit =
+		limitResetsAtMs !== undefined && limitResetsAtMs > nowMs
+			? agentRecoveryText({ limitResetsAtMs }, nowMs)
+			: undefined;
+	if (limit) return { text: limit, recoveries: [] };
+	return {
+		text: t("agents.chat.lifecycle.turn_failed"),
+		...(sinceMs === undefined ? {} : { atMs: sinceMs }),
+		recoveries: ["go_on"],
+	};
 }
 
 /** An agent this app runs is read as `useAppAgentNow` reads it; one it

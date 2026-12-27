@@ -7,6 +7,8 @@ use crate::local_protocol::{
     AgentQuestion, AgentQuestionDialogDrawing, AgentQuestionOption, AgentQuestionRequest,
 };
 
+mod answers;
+
 const NAME: &str = "answer: Which database? (PostgreSQL · SQLite)";
 
 fn asked() -> Vec<AgentQuestion> {
@@ -48,7 +50,7 @@ fn ask_question_drawn_as(
             terminal_only: false,
         }),
         drawing: drawing.map(Box::new),
-        dialog_name: None,
+        ..Default::default()
     });
     replay
         .apply_agent_state_report(event(sequence, asks))

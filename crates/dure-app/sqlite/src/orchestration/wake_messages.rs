@@ -16,6 +16,17 @@ pub struct WokenInteractionV1 {
     pub recorded_at_ms: i64,
 }
 
+/// A Work mention by the owner, as attributed by the backend. Its text
+/// still has to be resolved in the personal store before delivery.
+pub fn owner_work_message(message: &InteractionRecord) -> bool {
+    let common = message.common();
+    common.id.as_str().starts_with("message.team-mention.")
+        && matches!(
+            common.sender.as_ref().and_then(|sender| sender.origin.as_ref()),
+            Some(agent_orchestration::domain::SenderOrigin::Channel(origin)) if origin.by_owner
+        )
+}
+
 impl crate::SqliteDomainStore {
     /// Whether a Session read the Message with this ID in its inbox. One that
     /// was never sent, or still waits there, was not read.
@@ -44,6 +55,9 @@ struct WokenRow {
     woken: Option<WokenInteractionV1>,
 }
 
+// `CROSS JOIN` keeps SQLite at the deliveries first. Left to choose, it walked
+// the history's Events and read every delivery again for each one, tens of
+// seconds in a long history (#4218).
 macro_rules! woken_rows {
     ($from:literal, $filter:literal) => {
         concat!(
@@ -52,7 +66,7 @@ macro_rules! woken_rows {
                 event.event_json, interaction.record_json
              FROM ",
             $from,
-            " JOIN workflow_interaction_events AS event
+            " CROSS JOIN workflow_interaction_events AS event
                 ON event.authority_key = delivery.authority_key
                AND event.cursor = delivery.event_cursor
               LEFT JOIN workflow_interactions AS interaction
@@ -66,6 +80,29 @@ macro_rules! woken_rows {
         )
     };
 }
+
+/// Unread channel messages of one participant up to a cursor. The state is
+/// named twice: the index of unacknowledged deliveries needs its own words.
+const PENDING_CHANNEL: &str = woken_rows!(
+    "workflow_interaction_deliveries AS delivery
+        INDEXED BY workflow_interaction_deliveries_unacknowledged",
+    "delivery.authority_key = ?1 AND delivery.participant = ?2
+       AND delivery.event_cursor <= ?3
+       AND delivery.delivery_state <> 'acknowledged' AND delivery.delivery_state = 'queued'
+       AND json_extract(interaction.record_json, '$.common.sender.origin.kind') = 'channel'
+     ORDER BY delivery.event_cursor LIMIT 8"
+);
+
+/// The later deliveries one digest wake was recorded for.
+const WRITTEN_TOGETHER: &str = woken_rows!(
+    "workflow_interaction_deliveries AS delivery",
+    "delivery.authority_key = ?1
+       AND delivery.participant = ?2
+       AND delivery.event_cursor > ?3
+       AND json_extract(delivery.delivery_json, '$.receipt.wake.effectRef') = ?4
+       AND json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs') = ?5
+     ORDER BY delivery.event_cursor"
+);
 
 impl crate::SqliteDomainStore {
     /// One indexed read for the delivery pass, including Messages left by a
@@ -158,18 +195,12 @@ impl crate::SqliteDomainStore {
             return Ok(Vec::new());
         };
         let found = rows(
-            sqlx::query(woken_rows!(
-                "workflow_interaction_deliveries AS delivery",
-                "delivery.authority_key = ?1 AND delivery.participant = ?2
-             AND delivery.event_cursor <= ?3 AND delivery.delivery_state = 'queued'
-             AND json_extract(interaction.record_json, '$.common.sender.origin.kind') = 'channel'
-             ORDER BY delivery.event_cursor LIMIT 8"
-            ))
-            .bind(&named.authority_key)
-            .bind(named.receipt.participant.as_str())
-            .bind(i64::try_from(through).map_err(|_| corrupt_wake())?)
-            .fetch_all(&self.pool)
-            .await,
+            sqlx::query(PENDING_CHANNEL)
+                .bind(&named.authority_key)
+                .bind(named.receipt.participant.as_str())
+                .bind(i64::try_from(through).map_err(|_| corrupt_wake())?)
+                .fetch_all(&self.pool)
+                .await,
         )?;
         Ok(found
             .into_iter()
@@ -194,22 +225,14 @@ pub(crate) async fn read(
         return Ok(named.woken.into_iter().collect());
     };
     let covered = rows(
-        sqlx::query(woken_rows!(
-            "workflow_interaction_deliveries AS delivery",
-            "delivery.authority_key = ?1
-               AND delivery.participant = ?2
-               AND delivery.event_cursor > ?3
-               AND json_extract(delivery.delivery_json, '$.receipt.wake.effectRef') = ?4
-               AND json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs') = ?5
-             ORDER BY delivery.event_cursor"
-        ))
-        .bind(&named.authority_key)
-        .bind(named.receipt.participant.as_str())
-        .bind(i64::try_from(named.receipt.event_cursor.get()).map_err(|_| corrupt_wake())?)
-        .bind(wake.effect_ref.as_ref().map(|effect| effect.as_str()))
-        .bind(wake.updated_at_ms)
-        .fetch_all(pool)
-        .await,
+        sqlx::query(WRITTEN_TOGETHER)
+            .bind(&named.authority_key)
+            .bind(named.receipt.participant.as_str())
+            .bind(i64::try_from(named.receipt.event_cursor.get()).map_err(|_| corrupt_wake())?)
+            .bind(wake.effect_ref.as_ref().map(|effect| effect.as_str()))
+            .bind(wake.updated_at_ms)
+            .fetch_all(pool)
+            .await,
     )?;
     let written_together = covered.into_iter().filter(|other| {
         other.receipt.endpoint == named.receipt.endpoint
@@ -285,4 +308,48 @@ fn corrupt_wake() -> DomainStoreErrorV1 {
         "corrupt_orchestration_wake",
         "a delivery row is unreadable".to_owned(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::AssertSqlSafe;
+
+    use super::*;
+
+    /// Both reads of a participant's deliveries start at the deliveries and
+    /// find each Event and interaction by its key, however long the history.
+    #[tokio::test]
+    async fn a_wake_reads_its_deliveries_before_their_events() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::SqliteDomainStore::open(root.path().join("store.sqlite3"))
+            .await
+            .unwrap();
+        for (query, deliveries) in [
+            (
+                PENDING_CHANNEL,
+                "SEARCH delivery USING INDEX workflow_interaction_deliveries_unacknowledged \
+                 (authority_key=? AND participant=?)",
+            ),
+            (
+                WRITTEN_TOGETHER,
+                "SEARCH delivery USING PRIMARY KEY (authority_key=?)",
+            ),
+        ] {
+            let plan = sqlx::query(AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))
+                .fetch_all(&store.pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("detail"))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                plan[..2],
+                [
+                    deliveries,
+                    "SEARCH event USING PRIMARY KEY (authority_key=? AND cursor=?)"
+                ],
+                "{plan:?}"
+            );
+        }
+    }
 }

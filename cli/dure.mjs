@@ -40,6 +40,7 @@ import { runIntegrationLaunchCommand } from "./lib/orchestration-launch-integrat
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
   cliPackageVersion,
+  cliScriptIdentity,
   createDiagnosticReport,
   evaluateDiagnosticCheck,
   formatDiagnosticReport,
@@ -54,7 +55,7 @@ import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { sessionPairOptions } from "./lib/session-pair.mjs";
 import { shortId } from "./lib/short-id.mjs";
 import { wholeProjectId } from "./lib/project-selector.mjs";
-import { inspectHubRuns } from "./lib/hub-run-records.mjs";
+import { inspectLocalHub } from "./lib/local-hub-inspection.mjs";
 import {
   inspectRuntimeIdentity,
   readProcessTable,
@@ -109,11 +110,13 @@ import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
 import { CommandExit, runEntryPoint } from "./lib/process-exit.mjs";
+import { captureInterruption } from "./lib/process-interrupt.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./lib/managed-input-binding.mjs";
 import { CHECKPOINT_HOOK_COMMAND as DURE_HOOK_COMMAND, HOOK_PROVIDERS } from "./lib/checkpoint-hook.mjs";
 import {
   installSkill,
   inspectSkills,
+  refreshSkills,
   providerTargets,
   removeSkill,
 } from "./lib/skill-install.mjs";
@@ -635,29 +638,17 @@ function managedReadCompatibilityMessage(inspection) {
   );
 }
 
-function currentCliIdentity() {
-  return inspectCliIdentity({
-    scriptPath: CLI_SCRIPT_PATH,
-    invocationPath: process.argv[1],
-    invokedAs: invokedCommand || CLI_COMMAND,
-  });
-}
+const cliInvocation = {
+  scriptPath: CLI_SCRIPT_PATH,
+  invocationPath: process.argv[1],
+  invokedAs: invokedCommand || CLI_COMMAND,
+};
 
 function cmdVersion(opts) {
-  const identity = currentCliIdentity();
+  const identity = cliScriptIdentity(cliInvocation);
   process.stdout.write(
     (opts.json ? JSON.stringify(versionReport(identity)) : formatVersion(identity)) + "\n",
   );
-}
-
-/** Reads the local hub's run records; never starts or contacts the hub. */
-async function inspectLocalHub() {
-  try {
-    const { localBackendRoot } = await import("./lib/local-backend.mjs");
-    return inspectHubRuns({ backendRoot: localBackendRoot() });
-  } catch {
-    return { state: "unavailable" };
-  }
 }
 
 async function cmdDiagnostics(opts) {
@@ -672,10 +663,10 @@ async function cmdDiagnostics(opts) {
       fail(error instanceof Error ? error.message : String(error));
     }
   }
-  const identity = currentCliIdentity();
+  const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
   const hmuxInspection = inspectHmuxCompatibility();
-  const hub = await inspectLocalHub();
+  const { hub, refusals } = await inspectLocalHub();
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
     appProcessId: ["running", "listener_failed"].includes(app.state) ? app.processId : null,
@@ -690,6 +681,7 @@ async function cmdDiagnostics(opts) {
     runtimeIdentity,
     selectedChannel: APP_CHANNEL,
     hub,
+    refusals,
     hmux: {
       command: hmuxInspection.command,
       version: hmuxInspection.version ?? null,
@@ -869,21 +861,6 @@ async function capture(reg, target, lines, signal, opts = {}) {
     inspectCompatibility: inspectHmuxCompatibilityBounded,
     compatibilityMessage: managedReadCompatibilityMessage,
   });
-}
-
-function captureInterruption() {
-  const controller = new AbortController();
-  let interrupted = false;
-  const onInterrupt = () => {
-    interrupted = true;
-    controller.abort();
-  };
-  process.once("SIGINT", onInterrupt);
-  return {
-    dispose: () => process.removeListener("SIGINT", onInterrupt),
-    interrupted: () => interrupted,
-    signal: controller.signal,
-  };
 }
 
 function delay(milliseconds, signal) {
@@ -1735,7 +1712,10 @@ async function cmdAgentSpawn(sub, opts) {
     backend, deadlineMs, previewWait,
     verbose: opts.verbose === true,
   });
-  writeAgentSpawnReport(report, opts, {
+  const { withReceiptStartWait } = await import("./lib/start-wait.mjs");
+  const answer = action !== "apply" ? report : await withReceiptStartWait(report, { backend, hmuxCommand: hmuxCommand(),
+    ...(deadlineMs === undefined ? {} : { within: startedAt + deadlineMs - Date.now() }) });
+  writeAgentSpawnReport(answer, opts, {
     agentSpawnQueryExitCode,
     formatAgentSpawnQuery,
   });
@@ -1874,8 +1854,6 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
 }
 
 async function cmdRun(opts, { legacySpawn = false } = {}) {
-  if (opts.listEnvironments && !opts.cloud) fail("--list-environments requires --cloud.", 2);
-  if (opts.environmentId !== undefined && !opts.cloud) fail("--env requires --cloud.", 2);
   const positionalPrompt = opts.rest.join(" ");
   const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
   const requestedProviderId = legacySpawn
@@ -1890,11 +1868,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
   }
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
-  if (opts.cloud) {
-    const { cloudRunProblem } = await import("./lib/agent-start-query.mjs");
-    const problem = cloudRunProblem(providerId, opts);
-    if (problem) fail(problem, 2);
-  }
+  const { cloudRunProblem, cloudTask } = await import("./lib/agent-start-query.mjs");
+  const problem = cloudRunProblem(providerId, opts);
+  if (problem) fail(problem, 2);
   const leadRun =
     opts.lead === true || opts.mergePolicy !== undefined
       ? await import("./lib/lead-run-prompt.mjs")
@@ -1954,10 +1930,11 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   // --lead: the prompt is the goal; the Run carries the bundled
   // lead brief in front of it. Composed here, after validation, so an empty
   // goal is refused by the usage check above like any missing prompt.
+  const task = cloudTask(prompt, opts.push);
   const runPrompt =
     opts.lead === true
-      ? leadRun.leadRunPrompt(prompt, { mergePolicy: opts.mergePolicy })
-      : prompt || undefined;
+      ? leadRun.leadRunPrompt(task, { mergePolicy: opts.mergePolicy })
+      : task || undefined;
   const { failedRunPresentation, hasPresentableAgentRuntime, presentAgentRunRuntime, registerAgentRunInBackground, resolveRunSpaceTarget, runCommandExitCode, runReceiptSummary } = await import("./lib/run-presentation.mjs");
   const { isCallerAgent } = await import("./lib/caller-agent.mjs");
   const clientRegistry = loadClientProjection();
@@ -2083,19 +2060,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   } catch (error) {
     presentation = failedRunPresentation(error, { report, target: presentationTarget });
   }
-  // The summary leads the receipt so agentId/sessionId/panelId/state are the
-  // first keys an agent reads; every existing key keeps its name and place.
-  const output = {
-    summary: runReceiptSummary(report, presentation),
-    ...report,
-    presentation,
-    ...(registration ? { registration } : {}),
-  };
-  process.stdout.write(
-    opts.json
-      ? `${JSON.stringify(output)}\n`
-      : `${formatAgentRun(report, { presentation, registration })}\n`,
-  );
+  const { runAnswer } = await import("./lib/run-answer.mjs");
+  process.stdout.write(await runAnswer(report, {
+    presentation, registration, json: opts.json, backend, hmuxCommand: hmuxCommand(),
+  }));
   process.exitCode = runCommandExitCode(runExitCode, presentation);
 }
 
@@ -2825,47 +2793,22 @@ async function terminalLaunchIntegrationDependency() {
 }
 
 async function cmdEnvironmentDoctor(opts) {
-  // Every shipped skill (cli/skills/<name>) on every present provider, via
-  // the same inspectSkills() cmdSkills' `status` uses. dure-orchestration is
-  // deliberately excluded: inspectSkills reports it in `external`, but this
-  // report already carries it under the orchestration-integration dependency
-  // above, with richer per-provider evidence — reporting it twice here would
-  // give one fact two owners that can disagree.
-  const skillsInspection = inspectSkills({ home: homedir() });
-  const skillDetails = skillsInspection.skills.map((skill) => ({
-    provider: skill.provider,
-    name: skill.name,
-    state: skill.state,
-    target: skill.target,
-    // Task 5's settings-page parser (src/lib/agents/agentEnvironment.ts)
-    // compares these verbatim — `--global --provider <p>` in that exact
-    // order — and silently drops the whole dependency if a single detail's
-    // command does not match. Never reorder or reword these.
-    fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
-    updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
-  }));
-  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }] = await Promise.all([
+  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }, { skillsDependency }] = await Promise.all([
     import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
     import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/environment-doctor-lines.mjs"),
+    import("./lib/skills-dependency.mjs"),
   ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
     schemaVersion: 1,
     cli: { path: process.argv[1] ?? null },
     dependencies: [
-      orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
+      await orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
       await terminalLaunchIntegrationDependency(),
       claudeChatRuntime.claudeChatRuntimeDependency(
         await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
       ),
-      {
-        id: "dure-skills",
-        label: "Dure skills",
-        ok: skillDetails.every((detail) => detail.state === "current"),
-        fixCommand: "dure skills install --global",
-        updateCommand: "dure skills update --all --global",
-        details: skillDetails,
-      },
+      skillsDependency({ home: homedir() }),
       await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
       lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
     ],
@@ -3023,10 +2966,10 @@ function formatSkillsStatusLines(inspection) {
 }
 
 function cmdSkills(opts) {
-  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "remove"]);
+  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "refresh", "remove"]);
   if (!sub) return;
   const usage = `Usage: ${commandUsage(SKILLS_COMMANDS, sub)}`;
-  if (opts.rest.length > (["list", "path", "status"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
+  if (opts.rest.length > (["list", "path", "status", "refresh"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
@@ -3051,10 +2994,9 @@ function cmdSkills(opts) {
       skillUsageError(`Bundled guide '${name}' is unreadable. Update this Dure CLI installation.`);
       return;
     }
-    const { packageVersion, buildId } = currentCliIdentity();
-    process.stdout.write(opts.json
-      ? `${JSON.stringify({ schemaVersion: 1, name, cli: { packageVersion, buildId }, markdown })}\n`
-      : markdown);
+    if (!opts.json) return process.stdout.write(markdown);
+    const { packageVersion, buildId } = cliScriptIdentity(cliInvocation);
+    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, name, cli: { packageVersion, buildId }, markdown })}\n`);
     return;
   }
   if (sub === "list") {
@@ -3162,8 +3104,12 @@ function cmdSkills(opts) {
       }
       for (const name of names) {
         try {
-          const { target } = installSkill({ name, provider, createProviderHome: resolved.explicit });
-          process.stdout.write(`\x1b[32m✓\x1b[0m Installed '${name}' for ${provider}: ${target}\n`);
+          const { target, keptFrom } = installSkill({ name, provider, createProviderHome: resolved.explicit });
+          process.stdout.write(
+            keptFrom
+              ? `  ${provider}: kept '${name}' from the newer Dure ${keptFrom}\n`
+              : `\x1b[32m✓\x1b[0m Installed '${name}' for ${provider}: ${target}\n`,
+          );
         } catch (error) {
           failed = true;
           process.stderr.write(`  ${provider}: install '${name}' failed — ${skillErrorMessage(error)}\n`);
@@ -3243,6 +3189,18 @@ function cmdSkills(opts) {
       }
     }
     if (failed) process.exitCode = 1;
+    return;
+  }
+  if (sub === "refresh") {
+    if (!opts.global || opts.all || opts.provider) return skillUsageError(usage);
+    for (const { name, provider, state, reason } of refreshSkills()) {
+      if (state === "failed") {
+        process.exitCode = 1;
+        process.stderr.write(`${name} (${provider}): refresh failed — ${reason}\n`);
+      } else {
+        process.stdout.write(`\x1b[32m✓\x1b[0m ${name} (${provider}): refreshed\n`);
+      }
+    }
     return;
   }
   if (sub === "remove") {
@@ -3483,8 +3441,8 @@ ${CLIENT_COMMANDS_HELP}
 ${formatGroupRows(PROJECTS_COMMANDS)}
   dure recovery <get|put|status|observe> [--backend ID] [--json]
                                       Discover registered accounts or configure automatic account recovery
-  dure accounts <add|list|register> [provider] [--name NAME] [--dir NAME] [--backend ID] [--json]
-                                      Sign a provider in on a backend's host, list its logins with sign-in and usage, or register one
+  dure accounts <add|login|list|usage|register|forget|remove> [provider] [options]
+                                      Sign Codex in locally, manage backend logins or show calls and tokens per agent
 ${formatGroupRows(PROVIDER_DEFAULTS_COMMANDS)}
   dure providers capabilities [--json]
                                       Read-only bundled provider declarations; no runtime probe
@@ -3533,6 +3491,10 @@ app.webviewDiagnostics; --json includes all retained rows. Older apps report una
 The hub section reads the local hub's run records without contacting it: current
 uptime, why it was launched, and how the previous hub ended (shutdown, signal,
 error, panic, or ended without an exit record).
+The refusals section counts the starts, account moves and restarts of the last 30
+days that a check stopped here, by first reason, and whether the next try got
+through. It reads this computer's own records, sends nothing and names what the
+records don't hold.
 Without --check, diagnostic findings do not change the exit status.`;
 
 /** 유지보수 커맨드 — 레지스트리 불필요(앱이 안 돌았어도 동작해야 한다). */
@@ -3786,7 +3748,15 @@ async function main() {
       return;
     }
     const { resolveRunPresentationTarget } = await import("./lib/run-presentation.mjs");
-    const interruption = opts.whenIdle ? captureInterruption() : undefined; // ends a --when-idle wait between tries
+    // A switch the backend keeps for the session's rest is taken back as the
+    // command ends: --when-idle, and the switch after a conversation's restart.
+    const waitsForSwitch = opts.whenIdle ||
+      (opts.conversation !== undefined && opts.account !== undefined && opts.confirmRestart);
+    const interruption = waitsForSwitch ? captureInterruption({ takesBack: true }) : undefined;
+    // Said to a person at their terminal: taking the switch back lasts as long as its backend takes to answer.
+    interruption?.signal.addEventListener("abort", () => {
+      if (interruption.by() === "SIGINT" && !opts.json) process.stderr.write("Stopping: a switch that waits is taken back first.\n");
+    }, { once: true });
     const report = await collectRunsCommand({ opts,
       resolveBackend: (options) => backendProfileQueryContext(opts, options), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),

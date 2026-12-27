@@ -5,8 +5,7 @@
 //! snapshot, every process.
 
 use crate::agents::classify_agent;
-use crate::client::PEER_RECOVERY_INTERVAL;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::os::listing;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use crate::os::process_session_id;
@@ -45,7 +44,7 @@ const COMPLETE_SNAPSHOT_WAIT_TIMEOUT: Duration = Duration::from_millis(1_500);
 pub(crate) const MAX_COMPLETE_SNAPSHOT_AGE: Duration = Duration::from_millis(500);
 /// How long observers keep the last good table while censuses are failing.
 /// Past this the sampler reports unavailable, and clients may observe locally.
-const MAX_OBSERVATION_STALENESS: Duration = PEER_RECOVERY_INTERVAL;
+pub(crate) const MAX_OBSERVATION_STALENESS: Duration = Duration::from_secs(30);
 
 pub(crate) fn complete_snapshot_max_age_ms(max_age: Duration) -> io::Result<u32> {
     let max_age_ms = max_age.as_millis();
@@ -75,12 +74,12 @@ pub(crate) struct LiveProcessSource;
 
 impl ProcessSource for LiveProcessSource {
     fn sample(&self) -> io::Result<ProcessTable> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             let (listed, truncated) = listing::list(MAX_PROCESS_RECORDS)?;
             Ok(ProcessTable::from_listing(listed, truncated))
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "processes cannot be listed on this platform",
@@ -541,10 +540,10 @@ impl Unread {
     /// reused before or during the read starts later, so one check after it
     /// tells.
     fn read_command_line(&self, pid: u32) -> Option<String> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         return listing::command_line(pid)
             .filter(|_| self.start_time.is_some() && process_start_time(pid) == self.start_time);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             let _ = pid;
             None
@@ -552,9 +551,9 @@ impl Unread {
     }
 
     fn shown_without_command_line(&self) -> String {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         return listing::shown_without_command_line(&self.name, self.zombie);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         self.name.clone()
     }
 }
@@ -567,7 +566,7 @@ pub(crate) struct TerminalProcessGroups {
 
 impl ProcessTable {
     /// A table of `listed` processes, none of whose command lines is read yet.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn from_listing(listed: Vec<listing::Listed>, truncated: bool) -> Self {
         let mut table = Self {
             records_truncated: truncated,
@@ -891,9 +890,8 @@ struct AgentCandidate {
 mod tests {
     use super::*;
     use crate::test_sources::*;
-    use crate::wire::{
-        IO_TIMEOUT, RESPONSE_HEADER_BYTES, SamplerResponse, decode_response, encode_response,
-    };
+    #[cfg(unix)]
+    use crate::wire::{RESPONSE_HEADER_BYTES, SamplerResponse, decode_response, encode_response};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
@@ -997,6 +995,7 @@ mod tests {
         assert_eq!(table.tree_members(300), vec![300]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn oversized_unrelated_command_does_not_hide_valid_attach_records() {
         let oversized = "한".repeat(MAX_COMMAND_BYTES);
@@ -1316,7 +1315,7 @@ mod tests {
             .complete_process_snapshot_containing(42, Duration::from_millis(1))
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(started.elapsed() < IO_TIMEOUT);
+        assert!(started.elapsed() < Duration::from_secs(2));
 
         release_refresh_tx.send(()).unwrap();
         assert_eq!(refresh.join().unwrap().unwrap().revision, 2);
@@ -1425,8 +1424,10 @@ mod tests {
     }
 
     /// The processes a test started, each stopped by the pid it recorded.
+    #[cfg(unix)]
     struct Started(Vec<u32>);
 
+    #[cfg(unix)]
     impl Started {
         fn stop(&mut self) {
             for pid in self.0.drain(..) {
@@ -1438,6 +1439,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Started {
         fn drop(&mut self) {
             self.stop();
@@ -1532,7 +1534,7 @@ echo $!"#,
         );
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[test]
     fn a_snapshot_reads_every_command_line_and_a_tree_only_its_own() {
         let state = SharedSamplerState::new(Duration::from_secs(30), Arc::new(LiveProcessSource));

@@ -1,4 +1,4 @@
-use super::{CommandError, Journal, digest, failure, github, now_ms};
+use super::{CommandError, Journal, destination, digest, failure, github, now_ms};
 use crate::provider_turn_boundary::TurnBoundary;
 use dure_app::*;
 use dure_source_control::forge::Forge;
@@ -67,11 +67,10 @@ impl Monitor {
         forge: Forge,
         binding: &AgentInteractionBindingV1,
     ) -> Self {
-        let suffix = digest(binding.interaction_session_id.as_str());
         Self {
             journal: Arc::new(journal),
             cwd,
-            branch: format!("claude/dure-{}", &suffix[..20]),
+            branch: destination::result_branch(binding),
             forge,
             gate: Arc::default(),
             interval: Duration::from_secs(15),
@@ -109,12 +108,32 @@ impl Monitor {
         Ok(watch)
     }
 
+    async fn turn(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+    ) -> Result<AgentTimelineActiveTurnV1, CommandError> {
+        let turn = self.journal.existing_rows().await?.active_turn;
+        turn.filter(|turn| turn.turn_id == intent.turn_id)
+            .ok_or_else(|| failure("cloud_claude_session"))
+    }
+
+    /// Says what Dure added to a message that Claude didn't confirm.
+    pub(super) async fn asked(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        added: AgentCloudPushRequestV1,
+    ) -> Result<(), CommandError> {
+        let turn = self.turn(intent).await?;
+        self.journal.commit(vec![push_request(&turn, added)?]).await
+    }
+
     pub(super) async fn sent(
         &mut self,
         intent: &AgentStartTurnIntentV1,
         id: &str,
         watch: Watch,
         delivery: &str,
+        added: Option<AgentCloudPushRequestV1>,
     ) -> Result<(), CommandError> {
         let mut changes = Vec::new();
         if delivery == "sent" {
@@ -123,13 +142,7 @@ impl Monitor {
                 established_at_ms: now_ms()?,
             });
         }
-        let turn = self
-            .journal
-            .existing_rows()
-            .await?
-            .active_turn
-            .filter(|turn| turn.turn_id == intent.turn_id)
-            .ok_or_else(|| failure("cloud_claude_session"))?;
+        let turn = self.turn(intent).await?;
         changes.push(append(
             &turn,
             &format!("delivery-{}", intent.client_message_id),
@@ -139,6 +152,9 @@ impl Monitor {
                 value: json!({"delivery":delivery,"watch":watch}),
             },
         )?);
+        if let Some(added) = added {
+            changes.push(push_request(&turn, added)?);
+        }
         self.journal.commit(changes).await?;
         self.follow(turn, watch);
         Ok(())
@@ -150,7 +166,9 @@ impl Monitor {
         }
         let (journal, forge, cwd, branch, gate) = (
             self.journal.clone(),
-            self.forge.clone(),
+            // Only the watch is a read nobody waits on. A start and a message ask
+            // at normal priority: macOS can hold a background gh past the budget.
+            self.forge.clone().in_background(),
             self.cwd.clone(),
             self.branch.clone(),
             self.gate.clone(),
@@ -179,11 +197,15 @@ impl Monitor {
                     delay = interval;
                     continue;
                 }
+                let brought = destination::bring_result(&cwd, &branch, &result.sha).await;
+                // The agent pushed again since GitHub was read: read it again.
+                if brought.state == AgentCloudResultStateV1::Different {
+                    delay = interval;
+                    continue;
+                }
+                let link = result.link(&watch.repository, &branch);
                 let _sending = gate.lock().await;
-                if record(&journal, &turn, &result.link(&watch.repository, &branch))
-                    .await
-                    .is_ok()
-                {
+                if record(&journal, &turn, &link, brought).await.is_ok() {
                     return;
                 }
             }
@@ -195,6 +217,7 @@ async fn record(
     journal: &Journal,
     turn: &AgentTimelineActiveTurnV1,
     link: &str,
+    brought: AgentCloudResultV1,
 ) -> Result<(), CommandError> {
     if !journal.runs_turn(&turn.client_message_id).await? {
         return Ok(());
@@ -209,9 +232,17 @@ async fn record(
                     markdown: format!("<{link}>"),
                 },
             )?,
+            append(turn, "branch", brought.into_body())?,
             append(turn, "result", TurnBoundary::Completed.body())?,
         ])
         .await
+}
+
+fn push_request(
+    turn: &AgentTimelineActiveTurnV1,
+    added: AgentCloudPushRequestV1,
+) -> Result<AgentTimelineMutationV1, CommandError> {
+    append(turn, "push-request", added.into_body())
 }
 
 fn append(

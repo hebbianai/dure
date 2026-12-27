@@ -23,6 +23,7 @@
  */
 
 import "./agentChatView.css";
+import { turnErrorDetail, type TurnFailureDetail } from "@/lib/agents/chat/turnFailureReason";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
   AGENT_CHAT_ACTIVE_POLL_MS,
@@ -47,12 +48,14 @@ import {
   timelineFailure,
   toolRunCall,
   turnFailures,
+  unconfirmedKey,
+  unconfirmedMessage,
+  unconfirmedMessages,
 } from "./agentChat";
-import { requestFiles } from "./agentChatFiles";
+import { openedDiffs } from "./agentChatFiles";
 import {
-  canAllowPermission,
+  addPermissionAnswers,
   hasOptionDescriptions,
-  permissionAnswer,
   permissionRules,
   permissionTitle,
   questionOptionButton,
@@ -64,7 +67,7 @@ import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import { attachedFiles } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import { messageRow, queuedLook } from "./chatMessageRow";
+import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
 import { skippedHooksRow } from "./chatSkippedHooksRow";
 import { summaryRow } from "./chatSummaryRow";
@@ -131,6 +134,16 @@ const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_phone: "agentChat.fallback.updatePhone",
 };
 
+function detailText(detail: TurnFailureDetail): string {
+  return typeof detail === "string" ? detail : t(detail.key, detail.vars);
+}
+
+/** The line of a delivery that could not be confirmed, from what the backend wrote. */
+function unconfirmedText(written: string): string {
+  const key = unconfirmedKey(written);
+  return key ? t(key) : written;
+}
+
 /** What each recovery a failed turn offers is called. */
 const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
   retry: "chat.retry",
@@ -149,7 +162,8 @@ function failureRow(
   const block = element("div", "agent-chat__failure");
   block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
   if (failure.detail) {
-    block.append(withMessageLang(element("p", "agent-chat__failure-detail", failure.detail), failure.detail));
+    const detail = detailText(failure.detail);
+    block.append(withMessageLang(element("p", "agent-chat__failure-detail", detail), detail));
   }
   if (failure.recoveries.length > 0 || onRemove) {
     const actions = element("div", "agent-chat__failure-actions");
@@ -170,11 +184,14 @@ function failureRow(
   return block;
 }
 
-/** How one item draws. `failure`: the turn it ends failed, and the computer said why. */
+/** How one item draws. `failure`: the turn it ends failed, and the computer
+ * said why. `unconfirmed`: it is a message nobody knows reached the agent, and
+ * what the computer wrote about that. */
 interface ItemRowContext {
   readonly copyText: CopyText;
   readonly opened: Set<string>;
   readonly failure?: AgentChatTurnFailure;
+  readonly unconfirmed?: string;
   readonly recover: (recovery: AgentChatRecovery) => void;
   readonly onRemove?: () => void;
 }
@@ -188,8 +205,8 @@ function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLEl
 }
 
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
-  const { copyText, opened, failure, recover, onRemove } = context;
-  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure]), draw });
+  const { copyText, opened, failure, unconfirmed, recover, onRemove } = context;
+  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, unconfirmed]), draw });
   switch (item.kind) {
     case "message": {
       if (item.text.trim() === "") return undefined;
@@ -208,6 +225,9 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
           : item.role === "user"
             ? personRow(item.text, item.truncated === true, copyText)
             : messageRow(item.role, item.text, item.truncated === true, copyText);
+        if (unconfirmed !== undefined) {
+          return withMeta(message, element("span", "chat__meta-text", unconfirmedText(unconfirmed)));
+        }
         // The agent has it but has not taken it up: it keeps its place.
         return item.held ? queuedLook(message, t("agentChat.held")) : message;
       });
@@ -217,7 +237,12 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
         failure ? failureRow(failure, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
       );
     case "error":
-      return row(() => element("p", "agent-chat__error-row", item.message));
+      return row(() =>
+        // Here only while its message is not (`shownItems`).
+        unconfirmedMessage(item) !== undefined
+          ? element("p", "agent-chat__status-row", unconfirmedText(item.message))
+          : element("p", "agent-chat__error-row", detailText(turnErrorDetail(item))),
+      );
     case "conversation_summary":
       return row(() => summaryRow(item, copyText, opened, String(item.sequence)));
     case "skipped_hooks": {
@@ -271,6 +296,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const drafts = new Map<string, { selections: ReadonlySet<number>[]; others: string[] }>();
   /** The connectors whose page was opened from here, by request. */
   const opened = new Set<string>();
+  const diffs = openedDiffs();
 
   const older = element("button", "agent-chat__older", t("agentChat.older"));
   older.type = "button";
@@ -325,6 +351,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
     const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
+    const unconfirmed = unconfirmedMessages(timeline?.items ?? []);
     frame.keepPlace(() =>
       frame.showRows(
         gatherToolRuns(shownItems(timeline?.items ?? []), toolRunCall).flatMap((item) => {
@@ -338,6 +365,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             copyText: options.copyText,
             opened: openedRows,
             failure: failed && quiet ? { ...failed, recoveries: [] } : failed,
+            unconfirmed: item.kind === "message" ? unconfirmed.get(item.client_message_id ?? "") : undefined,
             recover: (recovery) => {
               if (sequence !== undefined) recover(sequence, recovery);
             },
@@ -443,11 +471,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   const permissionCard = (pending: AgentChatPending & { kind: "permission" }) => {
     const card = element("div", "agent-chat__card");
-    const files = requestFiles(pending);
+    const { groups, changes } = diffs.forRequest(pending.request_id, pending);
     const rules = permissionRules(pending);
     const refusedNotice = options.refusals.of(pending.request_id);
-    const allowOffered = canAllowPermission(rules, refusedNotice !== undefined);
-    card.append(element("p", "agent-chat__card-title", permissionTitle(rules, files.length > 0)), ...files);
+    card.append(element("p", "agent-chat__card-title", permissionTitle(rules, groups.length > 0)), ...groups);
     if (rules.summary) card.append(element("pre", "chat__approval-summary", rules.summary));
     if (!rules.allowable) card.append(element("p", "agent-chat__card-hint", t("agentChat.permission.hint")));
     if (refusedNotice) {
@@ -456,16 +483,11 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       card.append(problem);
     }
     const actions = element("div", "agent-chat__card-actions");
-    const choose = (allow: boolean, className: string, label: string) => {
-      const button = element("button", `pair-button ${className}`, label);
-      button.type = "button";
-      presses.wire(button, pending.request_id, () => answering !== undefined, () => {
-        void answer(pending, permissionAnswer(rules, allow));
-      });
-      actions.append(button);
-    };
-    choose(false, "pair-button--outline", t("agentChat.permission.deny"));
-    if (allowOffered && rules.allowLabel) choose(true, "pair-button--solid", t(rules.allowLabel));
+    addPermissionAnswers(actions, {
+      card, key: pending.request_id, rules, changes, refused: refusedNotice !== undefined, presses, surface: "chat",
+      sending: () => answering !== undefined,
+      answer: (value) => void answer(pending, value),
+    });
     card.append(actions);
     return card;
   };
@@ -581,7 +603,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const drawn = JSON.stringify([pending, answering, [...opened], pending.map((request) => options.refusals.of(request.request_id))]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
-    presses.place(pending.map((request) => request.request_id));
+    const ids = pending.map((request) => request.request_id);
+    presses.place(ids);
+    diffs.keep(ids);
     const cardFor = (request: AgentChatPending) => {
       if (request.kind === "permission") return permissionCard(request);
       if (request.kind === "question") return questionCard(request);
@@ -610,7 +634,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const paintComposer = () => {
     fitInput();
     send.disabled = !canSend(input.value);
-    stop.hidden = !timeline?.turn || fallback !== undefined;
+    stop.hidden = !timeline?.turn || timeline.turn.cannot_stop === true || fallback !== undefined;
     stop.disabled = interrupting;
     composerNote.hidden = notice === undefined;
     composerNote.textContent = notice ? noticeText(notice) : "";

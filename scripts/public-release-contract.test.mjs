@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,6 +19,7 @@ import {
   verifyUpdaterSignature,
 } from "./lib/public-release-contract.mjs";
 import { RELEASE_CARGO_WORKSPACES } from "./lib/release-candidate.mjs";
+import { debWithHostTools } from "./fixtures/host-tools-deb.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -185,7 +187,7 @@ test("reconstructs only the five manifest fields and existing local lock version
   ).toThrow();
 });
 
-function signedFiles() {
+function signedFiles(archive = Buffer.from("test archive, not a native bundle")) {
   const root = fs.mkdtempSync(
     path.join(os.tmpdir(), "dure-release-signature-"),
   );
@@ -198,7 +200,6 @@ function signedFiles() {
   const key = Buffer.from(
     `untrusted comment: test key\n${Buffer.concat([Buffer.from("Ed"), keyId, rawKey]).toString("base64")}\n`,
   ).toString("base64");
-  const archive = Buffer.from("test archive, not a native bundle");
   const signature = sign(
     null,
     createHash("blake2b512").update(archive).digest(),
@@ -250,11 +251,19 @@ const BACKEND_PAYLOADS = [
 ];
 const LINUX_FILES = [...LINUX_PACKAGES, ...BACKEND_PAYLOADS];
 
-function signedLinuxPackages(fixture, names = LINUX_FILES) {
+const ENV = { ...process.env, COPYFILE_DISABLE: "1" };
+
+function debWith(lists) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-deb-"));
+  roots.push(work);
+  return debWithHostTools(work, lists);
+}
+
+function signedLinuxPackages(fixture, names = LINUX_FILES, lists = fixture.linuxLists ?? {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-linux-"));
   roots.push(root);
   for (const name of names) {
-    const bytes = Buffer.from(`test ${name}, not a native package`);
+    const bytes = name.endsWith(".deb") ? debWith(lists) : Buffer.from(`test ${name}, not a native package`);
     fs.writeFileSync(path.join(root, name), bytes);
     fs.writeFileSync(path.join(root, `${name}.sig`), fixture.signFile(bytes, name));
   }
@@ -532,6 +541,100 @@ test("assembles every signed Linux package and backend payload and one determini
     .toEqual(fs.readFileSync(path.join(first, "latest.json")));
   // The macOS-only set is still accepted and reports no Linux packages.
   expect(inspectReleaseFiles(fixture.root, "v0.2.29", fixture.key).linux).toBe(false);
+});
+
+/** A signed release whose app lists its SSH Host programs, with their archives (#4117). */
+function signedFilesWithHostTools() {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-host-tools-"));
+  roots.push(work);
+  const lists = path.join(work, "Dure.app/Contents/Resources/resources/hmux-remote");
+  const names = releaseAssetNames("v0.2.29", { hostTools: true }).filter((name) => name.includes("host-tools"));
+  const linuxLists = {};
+  fs.mkdirSync(path.join(work, "host-tools"));
+  for (const name of names) {
+    const triple = /_0\.2\.29_(.+)\.tar\.gz$/.exec(name)[1];
+    const files = {};
+    for (const program of ["hmux", "hmux-runtime", "dure-git-checkout-helper"]) {
+      const bytes = `${triple} ${program}`;
+      fs.writeFileSync(path.join(work, "host-tools", program), bytes);
+      files[program] = { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    }
+    if (triple.includes("-linux-")) linuxLists[triple] = { version: "0.2.29", files };
+    execFileSync("tar", ["-czf", path.join(work, name), "-C", work, "host-tools"], { env: ENV });
+    fs.mkdirSync(path.join(lists, triple), { recursive: true });
+    fs.writeFileSync(path.join(lists, triple, "download.json"), JSON.stringify({ schemaVersion: 1, version: "0.2.29", files }));
+  }
+  execFileSync("tar", ["-czf", path.join(work, "app.tar.gz"), "-C", work, "Dure.app"], { env: ENV });
+  const fixture = signedFiles(fs.readFileSync(path.join(work, "app.tar.gz")));
+  for (const name of names) fs.copyFileSync(path.join(work, name), path.join(fixture.root, name));
+  return { ...fixture, names, linuxLists };
+}
+
+test("a release holds the SSH Host programs its app lists, and stops without them", () => {
+  const fixture = signedFilesWithHostTools();
+  expect(fixture.names).toHaveLength(3);
+  const inspect = (directory) => inspectReleaseFiles(directory, "v0.2.29", fixture.key);
+  expect(inspect(fixture.root).linux).toBe(false);
+  const complete = assembled(fixture);
+  expect(inspect(complete).assets.map((asset) => asset.name)).toEqual(releaseAssetNames("v0.2.29", { linux: true, hostTools: true }));
+
+  const [first, second] = fixture.names.map((name) => path.join(complete, name));
+  fs.copyFileSync(second, first);
+  expect(() => inspect(complete)).toThrow("host_tools_digest_mismatch");
+  fs.rmSync(first);
+  expect(() => inspect(complete)).toThrow("release_asset_set_required");
+  // All of them gone: the set is one an earlier release had, the app is not.
+  for (const name of fixture.names) fs.rmSync(path.join(complete, name), { force: true });
+  expect(() => inspect(complete)).toThrow("host_tools_archives_mismatch");
+});
+
+test("a release whose app and packages carry the programs passes with the files it always had", () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-carried-"));
+  roots.push(work);
+  const carry = (resources, triples) => {
+    for (const triple of triples) {
+      fs.mkdirSync(path.join(work, resources, "hmux-remote", triple, "bin"), { recursive: true });
+      fs.writeFileSync(path.join(work, resources, "hmux-remote", triple, "install.json"), "{}");
+      fs.writeFileSync(path.join(work, resources, "hmux-remote", triple, "bin/hmux"), triple);
+    }
+  };
+  const linuxHosts = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"];
+  carry("Dure.app/Contents/Resources/resources", ["aarch64-apple-darwin", ...linuxHosts]);
+  execFileSync("tar", ["-czf", path.join(work, "app.tar.gz"), "-C", work, "Dure.app"], { env: ENV });
+  const fixture = signedFiles(fs.readFileSync(path.join(work, "app.tar.gz")));
+  const mac = ["Dure.app.tar.gz", "Dure.app.tar.gz.sig", "Dure_0.2.29_aarch64.dmg", "latest.json"];
+  const names = (directory) => inspectReleaseFiles(directory, "v0.2.29", fixture.key).assets.map((asset) => asset.name);
+  expect(names(fixture.root)).toEqual(mac);
+
+  carry("usr/lib/Dure/resources", linuxHosts);
+  const packages = signedLinuxPackages(fixture);
+  const deb = debWithHostTools(work, {});
+  for (const name of LINUX_PACKAGES.filter((file) => file.endsWith(".deb"))) {
+    fs.writeFileSync(path.join(packages, name), deb);
+    fs.writeFileSync(path.join(packages, `${name}.sig`), fixture.signFile(deb, name));
+  }
+  expect(names(assembled(fixture, packages)))
+    .toEqual([...mac, ...LINUX_FILES.flatMap((name) => [name, `${name}.sig`])].sort());
+});
+
+test("the Linux packages list the programs of the same archives", () => {
+  const fixture = signedFilesWithHostTools();
+  const inspect = (lists) =>
+    inspectReleaseFiles(assembled(fixture, signedLinuxPackages(fixture, LINUX_FILES, lists)), "v0.2.29", fixture.key);
+  expect(inspect(fixture.linuxLists).linux).toBe(true);
+  // Built again from another supply, half of the lists, or an earlier app's package.
+  const [triple, list] = Object.entries(fixture.linuxLists)[0];
+  const hmux = { ...list.files.hmux, sha256: "0".repeat(64) };
+  const other = { ...fixture.linuxLists, [triple]: { ...list, files: { ...list.files, hmux } } };
+  const earlier = { ...fixture.linuxLists, [triple]: { ...list, version: "0.2.28" } };
+  for (const lists of [other, earlier, { [triple]: list }, {}]) {
+    expect(() => inspect(lists)).toThrow("host_tools_linux_package_mismatch: Dure_0.2.29_arm64.deb");
+  }
+  // The Mac app carries its programs, so the release has no archives.
+  const carried = signedFiles();
+  const linux = signedLinuxPackages(carried, LINUX_FILES, fixture.linuxLists);
+  expect(() => inspectReleaseFiles(assembled(carried, linux), "v0.2.29", carried.key))
+    .toThrow("host_tools_linux_package_mismatch");
 });
 
 test("still verifies a release from before the backend payloads, and refuses half of them", () => {

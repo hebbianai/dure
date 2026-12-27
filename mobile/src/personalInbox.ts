@@ -9,9 +9,10 @@
  * was. "Forget" clears it with the rest (`phoneForget.ts`).
  */
 
+import { record } from "@/lib/team/client/wireReaders";
 import { readHostAnswer } from "@/lib/team/client/contract";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
-import type { RecentSource } from "@/lib/team/recentConversations";
+import { firstMessageTime, type RecentSource } from "@/lib/team/recentConversations";
 import type { HubSessions } from "./allSessions";
 import { createHubWatch, type HubWatch, rewatchDelay } from "./hubWatch";
 import { type personalCommands, readPersonal } from "./personalCommands";
@@ -97,6 +98,20 @@ export interface PersonalInbox {
 	dispose(): void;
 }
 
+/** The failure belongs to the live answer only, never to the saved list. */
+function keptAnswer(answer: unknown): unknown {
+	const doc = record(answer);
+	const page = record(doc?.with);
+	if (!page || !Array.isArray(page.items)) return answer;
+	const items = page.items.map((item: unknown) => {
+		const row = record(item);
+		if (!row || !("failedStart" in row)) return item;
+		const { failedStart: _start, ...rest } = row;
+		return rest;
+	});
+	return { ...doc, with: { ...page, items } };
+}
+
 function readRows(answer: unknown): readonly TeamRecentConversation[] | undefined {
 	const read = readHostAnswer(answer, () => "agent");
 	return "answer" in read && read.answer === "recent" ? read.items : undefined;
@@ -173,18 +188,31 @@ export function createPersonalInbox(options: {
 		const settle = (answer: unknown, none: boolean) => {
 			if (!current()) return;
 			entry.reading = false;
-			if (none) return setAside(id, entry);
-			const rows = readRows(answer);
-			// One set aside shows again once it answers, and not as out of reach.
-			if (!rows && entry.none !== undefined) return void entry.landed?.();
+			const rows = none ? undefined : readRows(answer);
 			const aside = entry.none !== undefined;
+			if (none || (aside && !rows)) {
+				// Keep a read requested after open, but discard notices from the old watch.
+				const refresh = entry.again && entry.landed;
+				entry.again = false;
+				if (none) setAside(id, entry);
+				if (refresh) read(id, entry);
+				else entry.landed?.();
+				return;
+			}
 			entry.none = undefined;
 			if (aside) hold(id, entry);
 			entry.failures = rows ? 0 : entry.failures + 1;
 			entry.away = !rows;
 			if (rows) {
-				entry.kept = { readAtMs: now(), answer };
-				entry.rows = rows;
+				const readAtMs = now();
+				entry.kept = { readAtMs, answer: keptAnswer(answer) };
+				entry.rows = rows.map((row) => {
+					if (row.failedStart === null) {
+						const prior = entry.rows.find((before) => before.conversation === row.conversation);
+						row = { ...row, failedStart: prior?.failedStart };
+					}
+					return firstMessageTime(entry.rows, row, readAtMs);
+				});
 				keep();
 			}
 			options.changed(id);
@@ -213,10 +241,8 @@ export function createPersonalInbox(options: {
 		entry.none = now();
 		entry.failures = 0;
 		entry.away = false;
-		entry.again = false;
 		hold(id, entry);
 		options.changed(id);
-		entry.landed?.();
 	}
 
 	function enter(id: string, label: string): Entry {

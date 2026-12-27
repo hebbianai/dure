@@ -17,6 +17,34 @@ beforeEach(() => {
 });
 
 describe("a server's workspace", () => {
+	it("offers the read-only lookup only while this backend advertises it", async () => {
+		says({ ...OPEN, features: [...KEEPS, "conversations.direct_with.v1"] });
+		expect(await backendWorkspace("build")).toMatchObject({ directWith: true });
+		expect(await backendWorkspace("local")).toMatchObject({ directWith: true });
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("build")).not.toHaveProperty("directWith");
+	});
+
+	it("waits out a shared status that predates the first open and reads again", async () => {
+		let finish!: (value: unknown) => void;
+		mocks.invoke.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+		says({ ...OPEN, features: KEEPS });
+		const before = backendWorkspace("build");
+		const after = backendWorkspace("build", "afterOpen");
+		expect(mocks.invoke).toHaveBeenCalledOnce();
+		finish({ schemaVersion: 1, personal: { on: false, features: KEEPS } });
+		expect(await before).toEqual({ says: "empty" });
+		expect(await after).toMatchObject({ says: "open" });
+		expect(mocks.invoke).toHaveBeenCalledTimes(2);
+	});
+
+	it("shares an in-flight status per backend even when refused", async () => {
+		mocks.invoke.mockRejectedValue({ code: "team_hosting_failed", because: "server_storage" });
+		const statuses = await Promise.all([backendWorkspace("build"), backendWorkspace("build")]);
+		expect(mocks.invoke).toHaveBeenCalledOnce();
+		expect(statuses).toEqual([{ says: "unreachable" }, { says: "unreachable" }]);
+	});
+
 	it("keeps the actual destination on a failed take-back", async () => {
 		mocks.invoke.mockRejectedValueOnce({ code: "team_unreachable" });
 		const result = await createSecretActions(secretCalls, "sendFirst").takeBack(conversationKey("o", "c"), 1);
@@ -66,6 +94,14 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", answers: true });
 		says({ ...OPEN, features: KEEPS });
 		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("answers");
+	});
+
+	it("says whether what was said there can be searched, on this computer and on a server (#3270)", async () => {
+		says({ ...OPEN, features: [...KEEPS, "search.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ says: "open", search: true });
+		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", search: true });
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("search");
 	});
 
 	it("says whether the person can keep an answer as decided, on this computer only (#2846)", async () => {

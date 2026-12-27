@@ -4,12 +4,13 @@ import { backendRequestFailure, isBackendRequestError } from "./backend-request-
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { CommandExit } from "./process-exit.mjs";
-import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, nativeRehostLines } from "./agent-runtime-command.mjs";
 import { collectManagedRehostNamed, managedRecoveryExitCode } from "./managed-rehost-named.mjs";
 import { collectManagedRehostPreview } from "./managed-rehost-preview.mjs";
 import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } from "./run-presentation.mjs";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { collectRunAccountSwitch, formatAccountSwitchWaiting, formatRunAccountSwitch } from "./run-account-switch.mjs";
+import { switchAccountArgs } from "./run-account-target.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
 import { createPreviewWait, previewTimeoutText } from "./agent-spawn-preview.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -29,19 +30,23 @@ import { formatKeepAwake, KEEP_AWAKE_SWITCHES, requestKeepAwake } from "./keep-a
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 import { AGENT_LIFECYCLE_MODES, formatAgentLifecycle, formatRunLifecycleLine, requestAgentLifecycle } from "./agent-lifecycle.mjs";
 import { cloudResumeRefusal, collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
+import { formatTurnModel, readTurnModels } from "./agent-turn-model.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
+import { isPermissionOverride } from "./permission-override.mjs";
+import { startWaitLines, watchStart } from "./start-wait.mjs";
 
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
   dure runs show <agent> [--backend ID] [--json]
   dure runs rename <agent> NAME [--backend ID] [--json]
   dure runs open <agent> --space ID|NAME [--backend ID] [--json]
-  dure runs resume <agent> [--confirm-restart] [--backend ID] [--json]
+  dure runs resume <agent> [--permission-override require_approvals|auto_edit|bypass_approvals]
+                   [--confirm-restart] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID [--agent AGENT_ID] [--account ACCOUNT_ID|default]
                    [--confirm-restart [--share-conversations]] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID --new-agent [--project PROJECT | --path PATH]
@@ -49,7 +54,7 @@ export const RUNS_HELP = `Usage:
                    [--idempotency-key KEY] [--confirm-restart] [--backend ID] [--json]
   dure runs move <agent> --project PROJECT [--backend ID] [--json]
   dure runs move <agent-id> --project PROJECT --move-plan PLAN --confirm-restart [--backend ID] [--json]
-  dure runs switch-account <agent> --account ACCOUNT|default
+  dure runs switch-account <agent> --account ACCOUNT|default [--anyway]
                            [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]]]
                            [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
@@ -76,11 +81,16 @@ agent's. The app shows the same name, and one given there is the backend's too.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
-(opened, merged; pullRequests in --json) and name any repository it cannot ask.
+(opened, closed, reopened or merged) and show checks while the pull request is open.
+The pullRequests field in --json keeps the last known checks even after a close or merge.
+List names any repository the backend cannot ask.
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 It says when the agent was last started and what started it, where its backend records
 that (runtime.projectionContext.lastStart in --json).
+For Claude and Codex it names the model and effort the agent's latest turn ran on, as
+the provider recorded them, and warns when that is not the model the agent is set to
+(turnModel in --json: latestTurn, selected, and differs for the warning).
 For a Run that did not launch, show names the launch state, the stage and the error,
 and says when it waits for the person to trust its folder (launch in --json). It
 prints the open, switch-account and resume commands only for an Agent whose runtime
@@ -114,9 +124,15 @@ A Chat Agent uses the same backend recover as the app: it relaunches a provider
 that ended and leaves a running one as it is, so repeating it is safe. An Agent
 whose runtime change, such as an account switch, did not start its provider
 (repair_required) restarts as it was before that change through the app's repair.
-All preserve the conversation without an open app. On an SSH backend, wake,
-restart, repair and Chat recover run from here; a native rehost runs on the backend's host. An
-Agent removed with dure remove cannot restart in place; resume
+With --permission-override, resume restarts an Agent that runs or was stopped in
+that permission mode, as the app's permission choice does, and keeps its
+conversation, account, model and effort. While it works the backend refuses and
+stops nothing. An Agent that runs in that mode already is left alone; one in
+the cloud keeps its mode. The person chooses the mode.
+All preserve the conversation without an open app, and a Claude or Codex terminal
+Agent goes on with the model and effort of its latest recorded turn. On an SSH
+backend, wake, restart, repair and Chat recover run from here; a native rehost
+runs on the backend's host. An Agent removed with dure remove cannot restart in place; resume
 names its conversation for resume --conversation, which continues it in a new Agent.
 Resuming an Agent retains its original project and working folder, and refuses
 --project, --path and --cwd. Use runs move for an idle or stopped Claude or Codex
@@ -136,6 +152,10 @@ operation Hmux is still applying. A resume is finished, with ok true and exit 0,
 only after the native rehost and its binding publication both complete. If Hmux
 is still applying it, resume returns ok false, state running and exit 75 with its
 finish/status/publish commands; do not act on the Agent until it is finished.
+A resume that started Claude also watches that it gets past its start, usually a few
+seconds and at most 45. If Claude waits for a person there, the resume still succeeded
+and is not repeated: text says what it waits on and how to show it to them, and
+startWait.on in --json is login, code_mode, approval or terminal (something else).
 Finish waits on that exact operation and publishes it once; it never starts
 another, so repeat it until it exits 0. While Hmux holds a restart for the
 Agent's source, resume previews and continues that operation instead.
@@ -180,6 +200,11 @@ Apply command: it is also the retry after an uncertain response.
 Switch-account previews by default; --confirm-restart executes the same backend
 transition as the UI account selector. It preserves the exact conversation and
 Chat/Terminal mode for Claude, Codex and Antigravity, on local and SSH backends, without an app.
+A full window counts until it resets. The command names the limit and its reset
+before switching. Add --anyway to proceed.
+Claude's general limits alone never block a switch because extra usage may cover them.
+The check skips switches scheduled for later with --when-idle.
+A stopped agent switches immediately and is checked even with --when-idle.
 Antigravity finds a conversation by its account's folder, so the first switch that
 keeps one makes an account share its conversations with the others. The preview
 names what changes and where the old folders stay; applying it also needs
@@ -207,23 +232,33 @@ switches accounts, carries recoveryListed false and says that recovery keeps
 the Agent there at its limit unless recovery was turned on for it (recovery on).
 ACCOUNT is a registered account's name or ID; dure recovery get PROVIDER on
 the same --backend lists both with usage. --account default selects provider defaults.
-An unregistered account must first be prepared on that backend through Dure's
-account settings. Busy work is retained, never interrupted or silently resent.
+First register the account on that backend. In the desktop app, use
+Settings → Agents → AI provider accounts. Busy work is retained, never interrupted or silently resent.
 A busy refusal names its reason (a running turn, background work, a pending
 approval or unsent input) and changes nothing; retry the same command when idle.
 A session the backend could not stop safely is kept as it was, and the refusal
 (agent_runtime_source_retained) names why when the backend can say; that
 changes nothing either.
 For Claude it also lists the background work still running in the session.
---when-idle waits instead: it tries again until the backend admits it or answers
-otherwise, for up to --timeout SECONDS (default 86400).
-Nothing changes while it waits. The backend decides when the session is idle, as
-for any switch, so it waits only for work the session reports. Stderr names what
-it waits on, and again when the reason or the amount of work it names changes
-(JSON lines with --json). Each later try first reads the runtime and stops, sending
-nothing, if another change replaced it. Ctrl-C stops waiting (exit 130) and running
-out of time exits 124; neither stops or switches anything. It is refused inside
-the Agent it would switch, which cannot become idle while the command waits.
+--when-idle waits instead: the Agent's backend keeps the switch and makes it as
+soon as the session is idle, for up to --timeout SECONDS (default 86400), and the
+command waits for that. Nothing changes while it waits, and the app shows the
+switch as waiting. The backend decides when the session is idle, as for any switch,
+so it waits only for work the session reports. Stderr names what it waits on (JSON
+lines with --json), and again when that differs ten minutes later. A change made meanwhile that keeps the switch, such as a model
+picked in the app, leaves the command waiting; one that takes the switch out ends
+it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time
+exits 124; both take the switch back, so neither stops or switches anything, then
+or later. Where it can't be taken back the command says that it still waits. Only
+a command that is killed outright leaves the switch waiting unsaid: until its
+--timeout, or for as long as a change that replaced its own waits. It is refused
+inside the Agent it would switch, which cannot become idle while the command waits,
+and by a backend too old to keep a switch. An Agent that runs on the account already
+is asked once, without waiting. So is one that another switch already holds: if
+the answer ends that switch the command waits after all, and if not it says how to
+cancel it.
+A preview says what already waits for the Agent. Naming the account the Agent runs
+on while a switch waits takes that switch back.
 After response loss, retry only with the exact runtime switch command it returns.
 Automatic account recovery is separate: see dure recovery --help; it is opt-in.
 
@@ -274,13 +309,16 @@ export function parseRunsOptions(args) {
     options: { backend: { type: "string" }, cursor: { type: "string" }, space: { type: "string" }, account: { type: "string" },
       project: { type: "string", short: "p" }, path: { type: "string" }, cwd: { type: "string" },
       conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
-      agent: { type: "string" }, "new-agent": { type: "boolean" },
+      agent: { type: "string" }, "new-agent": { type: "boolean" }, "permission-override": { type: "string" },
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
       "run-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
-      "share-conversations": { type: "boolean" },
+      "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
+  if (values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) {
+    throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
+  }
   let stay;
   if (values["expected-operation-id"] !== undefined || values["expected-revision"] !== undefined) {
     const operationId = values["expected-operation-id"];
@@ -306,7 +344,7 @@ export function parseRunsOptions(args) {
   }
   return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
     noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], shareConversations: values["share-conversations"],
-    confirmRestart: values["confirm-restart"], backendSpecified: values.backend !== undefined };
+    confirmRestart: values["confirm-restart"], permissionOverride: values["permission-override"], backendSpecified: values.backend !== undefined };
 }
 
 const PARENT_OPTIONS = new Set(["parent", "no-parent", "run-parent", "backend", "json"]);
@@ -323,8 +361,9 @@ const NO_RUNTIME_CODES = Object.freeze({
 function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
     ...(["notify", "recovery", "keep-awake", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
-    ...(action === "switch-account" ? ["--account", opts.account] : []),
+    ...(action === "switch-account" ? switchAccountArgs(opts.account, opts.anyway) : []),
     ...(action === "open" ? ["--space", opts.space] : []),
+    ...(opts.permissionOverride === undefined ? [] : ["--permission-override", opts.permissionOverride]),
     ...(action === "move" ? ["--project", opts.project] : []),
     "--backend", backendId];
 }
@@ -356,7 +395,7 @@ function withTypedRunsError(subreport) {
 export async function collectRunsCommand({
   opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
   requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
-  presentRuntime = presentAgentRuntime, register, loadRegistry = () => ({ state: "absent", agents: [] }), callerBackend,
+  presentRuntime = presentAgentRuntime, watch = watchStart, register, loadRegistry = () => ({ state: "absent", agents: [] }), callerBackend,
   currentDirectory = process.cwd, signal, environment = process.env, now, pause,
   errorOutput = (text) => process.stderr.write(`${text}\n`),
 }) {
@@ -366,8 +405,13 @@ export async function collectRunsCommand({
   const chosenBackend = opts.backendSpecified ? { backendProfileId: opts.backend } : {};
   const asked = { selector, ...chosenBackend };
   const failure = (error, details = {}) => ({ ...base, ok: false, ...details, error: typedRunsError(error) });
+  // A resume that started its Agent also says what that start waits on.
+  const withStartWait = async (report, { agentId, providerId }, backend) => {
+    const startWait = report.ok ? await watch({ agentId, providerId, backend, requestBackend, hmuxCommand: command, now, pause }) : null;
+    return startWait ? { ...report, startWait } : report;
+  };
   if (opts.conversation !== undefined) {
-    return collectConversationResume({ opts, base, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
+    return collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
       requestBackend, register, currentDirectory, loadRegistry, environment, native: { command, run, settle }, wait: { now, pause, signal } });
   }
   if (action === "parent") {
@@ -398,6 +442,7 @@ export async function collectRunsCommand({
       (opts.cursor !== undefined && (action !== "list" || !isDureDomainIdV1(opts.cursor))) ||
       (action === "open" ? !opts.space : opts.space !== undefined) ||
       (opts.confirmRestart && !["resume", "switch-account", "move"].includes(action)) ||
+      (opts.permissionOverride !== undefined && (action !== "resume" || !isPermissionOverride(opts.permissionOverride))) ||
       (opts.whenIdle && (action !== "switch-account" || !opts.confirmRestart)) ||
       (opts.shareConversations && (!["resume", "switch-account"].includes(action) || !opts.confirmRestart || !opts.account)) ||
       (opts.timeout !== undefined && (!opts.whenIdle || !validWaitSeconds(opts.timeout))) ||
@@ -483,13 +528,16 @@ export async function collectRunsCommand({
       return { ...base, ok: projectMove.ok, ...owner(), projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     if (action === "resume") {
-      const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result);
+      const { permissionOverride } = opts;
+      const refused = await cloudResumeRefusal({ run: resolved.run, backend, requestBackend }, resolved.runtime?.result,
+        { changesPermission: permissionOverride !== undefined });
       if (refused) return failure(refused, owner());
       const recover = opts.confirmRestart ? collectManagedRehostNamed : collectManagedRehostPreview;
       const recovery = withTypedRunsError(await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },
         agentId: selected.agentId, runtime: resolved.runtime, resolveBackend: async () => backend, requestBackend,
-        command, run, settle }));
-      return { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
+        command, run, settle, permissionOverride }));
+      const report = { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
+      return opts.confirmRestart && recovery.state !== "unchanged" ? withStartWait(report, selected, backend) : report;
     }
     const app = action === "open" ? (typeof descriptor === "function" ? descriptor() : descriptor) : undefined;
     if (action === "open" && !selected.operationId && !appPresentsAgentRuntime(app)) {
@@ -511,7 +559,7 @@ export async function collectRunsCommand({
     }
     if (action === "switch-account") {
       const accountSwitch = withTypedRunsError(await collectRunAccountSwitch({ run: selected, observation: runtime.result,
-        stay: opts.stay,
+        stay: opts.stay, anyway: opts.anyway,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
@@ -526,8 +574,10 @@ export async function collectRunsCommand({
       const parent = resolved.run?.parentAgent && withSelector(registry, { agentId: resolved.run.parentAgent.agentId });
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, resolveAppBackend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
+      const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...launch, ...manager, ...(refused && { resumeRefusal: refused }), runtime: runtime.result };
+        ...launch, ...manager, ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
+        ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
     const report = await readRunReceipt({ run: selected, backend, requestBackend });
@@ -548,14 +598,14 @@ export async function collectRunsCommand({
 /** What the Apply of a preview that found no Agent carries as --agent. */
 const NO_AGENT = "none";
 
-async function collectConversationResume({ opts, base, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
+async function collectConversationResume({ opts, base, withStartWait, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
   requestBackend, register, currentDirectory, loadRegistry, environment, native, wait }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !SELECTOR.test(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
-      opts.whenIdle || opts.timeout !== undefined ||
+      opts.whenIdle || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
       // Only the Agent that has the conversation moves between accounts.
       (opts.shareConversations && (opts.newAgent || !opts.confirmRestart || opts.account === undefined)) ||
       (opts.agent !== undefined && (opts.newAgent || !isDureDomainIdV1(opts.agent) ||
@@ -577,8 +627,9 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     const asked = { conversationId: opts.conversation, providerId: opts.provider };
     const report = (raw) => {
       const conversationResume = withTypedRunsError(raw);
-      return { ...base, ok: conversationResume.ok, conversationResume,
+      const made = { ...base, ok: conversationResume.ok, conversationResume,
         ...(!conversationResume.ok ? { error: conversationResume.error } : {}) };
+      return conversationResume.execution === "completed" ? withStartWait(made, conversationResume, backend) : made;
     };
     // Every refusal that names Agents prints the command that continues exactly
     // that one, and that leaves it alone if it still runs.
@@ -689,6 +740,11 @@ const listedName = ({ givenName, selector, name }) => givenName === undefined ? 
   : `${givenName} (${selector && selector !== givenName ? selector : name})`;
 
 export function formatRunsCommand(report, nowMs = Date.now()) {
+  const { backendProfileId } = report.conversationResume ?? report;
+  return [runsReportText(report, nowMs), ...startWaitLines(report.startWait, backendProfileId)].join("\n");
+}
+
+function runsReportText(report, nowMs) {
   const timeout = previewTimeoutText(report.error);
   if (timeout) return timeout;
   if (report.conversationResume) return report.conversationResume.keepsAgent
@@ -738,13 +794,15 @@ function formatRun(report, reference, nowMs) {
   // Open, switch-account and resume act on the recorded runtime and are refused
   // without one. Its provider may still run, when only recording it failed.
   const hasRuntime = runtime.state !== "unmanaged";
+  const applying = runtime.pendingNativeRehost?.state === "applying";
   return withAgentId([
     ...(hasRuntime ? [
-      `${reference.name}: ${runtimeStateLabel(runtime)} runtime selection`,
+      `${reference.name}: ${applying ? "applying" : runtimeStateLabel(runtime)} runtime selection`,
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
-    ...formatRunLaunch(report),
+    ...formatRunLaunch(report, reference),
     ...formatLastStart(runtime, nowMs),
+    ...formatTurnModel(report.turnModel, nowMs),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
     ...(run ? [
       `Operation: ${run.operationId}`,
@@ -757,9 +815,10 @@ function formatRun(report, reference, nowMs) {
     ...formatAgentManager(report, show),
     ...(hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
+      ...nativeRehostLines(runtime.pendingNativeRehost, report.continuation),
       ...(report.resumeRefusal ? [report.resumeRefusal.message] : [
         `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
-        `Recover: ${runCommandLine(reference, "resume")}`,
+        ...(applying ? [] : [`Recover: ${runCommandLine(reference, "resume")}`]),
       ]),
     ] : []),
   ], reference);

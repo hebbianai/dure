@@ -17,9 +17,15 @@ const REMOTE_CLOUD: &str = "agent_spawn.cloud_antigravity.v1";
 /// The questions about folders (#3460). A server is asked for them only once it
 /// can take the person's answer, so one that can't isn't missing them.
 const FOLDER_QUESTIONS: &str = "agent_spawn.folder_questions.v1";
+/// Which projects a server's providers trust (#4448). One that can't say is only
+/// not asked about those added before.
+const PROJECT_TRUST: &str = "folder_trust.projects.v1";
 /// Tells before a project move is offered that none can work. Without it the
 /// move is offered and its preview says so (#3893).
 const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
+/// Which agent holds a conversation chosen from a history (#4193). Without it
+/// the choice goes by the app's own records, as before.
+const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -376,7 +382,12 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .filter(|capability| {
             !matches!(
                 *capability,
-                ONLY_HERE | CLOUD | FOLDER_QUESTIONS | MOVE_AVAILABILITY
+                ONLY_HERE
+                    | CLOUD
+                    | FOLDER_QUESTIONS
+                    | PROJECT_TRUST
+                    | MOVE_AVAILABILITY
+                    | CONVERSATION_HOLDER
             ) && enabled_in_build(capability)
         })
 }
@@ -393,7 +404,12 @@ const AGENT_TARGETS: &str = "schedule.agent_target_v1";
 /// the read's, which only a backend with typed queued notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
     // The activity feed's records say what a prompt waiting on a person
-    // waits on (#3475); the app's parser reads that `wait`.
+    // waits on (#3475) and when an open request began (#4149); the app's
+    // parser reads `wait` and `attentionSinceUnixMs`.
+    (
+        "agent_conversation.activity.v1",
+        "agent_conversation.activity.since.v1",
+    ),
     (
         "agent_conversation.activity.v1",
         "agent_conversation.activity.wait.v1",
@@ -703,7 +719,9 @@ mod tests {
             super::CLOUD_ENVIRONMENTS,
             super::REMOTE_CLOUD,
             super::FOLDER_QUESTIONS,
+            super::PROJECT_TRUST,
             super::MOVE_AVAILABILITY,
+            super::CONVERSATION_HOLDER,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",
@@ -928,6 +946,11 @@ mod tests {
         body["executionProfile"]["kind"] = json!("credential_reference");
         body["worktree"] = json!({"kind":"cloud"});
         assert_eq!(dure_backend_client::launch_account_capability(&body), v2);
+        body["accountChoice"] = json!("automatic");
+        assert_eq!(
+            dure_backend_client::launch_account_capability(&body),
+            "agent_spawn.account_choice.v3"
+        );
         let body = json!({"prepareOnly":true});
         let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
         assert!(operation

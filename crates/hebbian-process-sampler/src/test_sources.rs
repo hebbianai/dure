@@ -5,8 +5,8 @@ use crate::census::{ProcessSource, ProcessTable};
 use std::io;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
-use std::time::Duration;
+#[cfg(unix)]
+use std::{thread, time::Duration};
 
 pub(crate) struct CountingSource {
     pub(crate) samples: AtomicUsize,
@@ -48,11 +48,13 @@ impl ProcessSource for FailsAfterFirstSource {
     }
 }
 
+#[cfg(unix)]
 pub(crate) struct SlowSource {
     pub(crate) samples: AtomicUsize,
     pub(crate) delay: Duration,
 }
 
+#[cfg(unix)]
 impl ProcessSource for SlowSource {
     fn sample(&self) -> io::Result<ProcessTable> {
         self.samples.fetch_add(1, Ordering::SeqCst);

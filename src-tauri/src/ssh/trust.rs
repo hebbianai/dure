@@ -29,7 +29,7 @@ use super::refusal::{rejected, HostRefusal};
 use super::route::{saved_alias, saved_host, Local};
 use hmux_ssh_transport::{
     host_key_algorithms, key_type_of, read_server_host_key, HostKey, KnownHost, Located,
-    RejectedKey, SavedHost, ShownKey, SshEndpoint, Untrusted,
+    RejectedKey, SavedHost, ServerConnection, ShownKey, SshEndpoint, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -157,16 +157,19 @@ pub(crate) enum KeyCheck {
         advice: String,
     },
     /// Its key could not be read. `detail` is what the route printed, as it
-    /// printed it.
+    /// printed it. `unreached` is there only where no TCP connection to the
+    /// server stood ([`ServerConnection::NeverStood`]).
     Unchecked {
         advice: String,
         detail: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unreached: bool,
     },
 }
 
 impl KeyCheck {
     fn unchecked(advice: String, detail: Option<String>) -> Self {
-        Self::Unchecked { advice, detail }
+        Self::Unchecked { advice, detail, unreached: false }
     }
 
     /// What this answer says about the Host's name, to keep.
@@ -682,14 +685,15 @@ impl Local {
         let asked = host_key_algorithms(&known_types);
         let key = match read_key(&mut located, &asked, KEY_TIMEOUT) {
             Ok(key) => key,
-            Err(detail) => {
-                return unseen(KeyCheck::unchecked(
-                    format!(
+            Err((detail, connection)) => {
+                return unseen(KeyCheck::Unchecked {
+                    advice: format!(
                         "{} could not be reached, so its host key was not read.",
                         question.name()
                     ),
                     detail,
-                ))
+                    unreached: connection == ServerConnection::NeverStood,
+                })
             }
         };
         let check = if trusted.contains(&key) {
@@ -1101,17 +1105,16 @@ fn given_answer(
 }
 
 /// The key the server shows when it is asked for `algorithms`, within
-/// `limit`. A failure says nothing of a direct socket, so a refused port and a
-/// silent one read alike; through a route it carries what the route's proxy
-/// printed.
+/// `limit`. A failure says no more of a direct socket than whether a connection
+/// stood; through a route it carries what the route's proxy printed.
 fn read_key(
     located: &mut Located,
     algorithms: &[&str],
     limit: Duration,
-) -> Result<HostKey, Option<String>> {
+) -> Result<HostKey, (Option<String>, ServerConnection)> {
     let routed = located.destination.proxy().is_some();
     read_server_host_key(&mut located.destination, algorithms, limit)
-        .map_err(|error| routed.then(|| error.to_string()))
+        .map_err(|unread| (routed.then(|| unread.error.to_string()), unread.connection))
 }
 
 /// What a key that is not among the trusted ones for `name` means.

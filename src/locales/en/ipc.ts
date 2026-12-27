@@ -1,6 +1,6 @@
 export const ipcEnglishTranslations: Record<string, string> = {
 	"ipc.dureRun.providerNotFound":
-		"Provider executable not found on the execution host. Install the selected provider there or fix PATH, then retry this request.",
+		"This agent's CLI isn't installed where it would run, or isn't on PATH. Install it there, then try again.",
 	"ipc.dureRun.providerNotExecutable":
 		"The provider executable cannot run. Check its path and execute permissions on the execution host, then retry this request.",
 	"ipc.dureRun.providerLookupFailed":
@@ -26,7 +26,7 @@ export const ipcEnglishTranslations: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "Message delivery could not be confirmed. Check the conversation before sending again.",
 	"ipc.dureBackend.generationChanged": "The Dure backend generation has changed. Retry with the same request.",
 	"ipc.dureBackend.operationNotListed": "This version of Dure can't do this. Update Dure and try again.",
-	"ipc.dureBackend.stoppedOnTheWay": "Couldn't reach the backend through its jump hosts. Settings → Servers says why.",
+	"ipc.dureBackend.stoppedOnTheWay": "Couldn't reach the backend through its jump hosts. Settings → {page} says why.",
 	"ipc.dureBackend.projectRootWritableByOthers": "Other users can write to the project folder, so Dure will not run agents in it. Remove their write access with chmod go-w <project-folder>, then retry. Group write is accepted only when the folder's group is your private group.",
 	"ipc.dureBackend.projectRootUnsafe": "The project folder must be a directory you own, named by its real path without symbolic links, that other users cannot write to. Fix the folder or choose another, then retry.",
 	"ipc.dureCoordinator.bindingMismatch": "The coordinator binding response does not match the current pane.",

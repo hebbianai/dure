@@ -1,8 +1,7 @@
 mod attention_response;
-#[cfg(unix)]
-mod brief_resubmit;
 mod controller_input;
 mod draft_resolution;
+mod resubmit;
 
 use super::*;
 use hmux_host::local_protocol::{
@@ -16,6 +15,7 @@ use hmux_host::terminal_replay::{
 use hmux_runtime_contract::DraftGuardedInput;
 #[cfg(unix)]
 use std::io;
+use std::time::Instant;
 use terminal_state_protocol::{
     AgentPromptInputIntent, ExistingConversationPromptTarget, FreshAgentPromptTarget, InputIntent,
     ProcessObservedFreshAgentPromptTarget, agent_prompt_input_intent, input_intent,
@@ -2003,15 +2003,127 @@ fn keys_that_only_answer_a_dialog_leave_a_fresh_brief_its_attempt() {
     );
 }
 
-/// The Windows Host writes without applying the provider's output first, so
-/// the dialog it sees may already have closed: the same keys consume the
-/// brief's attempt, as any input did before.
+/// On a read that proves nothing the dialog may already have closed: the same
+/// keys consume the brief's attempt, as any input does.
 #[test]
 fn keys_decided_on_an_unsettled_read_consume_the_fresh_brief() {
     assert_eq!(
         fresh_brief_after_dialog_keys(&[b"\x1b[B", b"\r"], ProgramStatusRead::Unsettled, &[]),
         InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
     );
+}
+
+/// The person's keys as the Windows Host writes them, each `quiet` after the
+/// program's last output, then whether a fresh brief is written after the
+/// program rests. `status` is what the program last reported before them.
+fn fresh_brief_after_windows_keys(
+    status: &[u8],
+    keys: &[&[u8]],
+    quiet: Duration,
+) -> InputTransactionOutcome {
+    let mut session = ready_host(false);
+    let mut scanner = SubmitScanner::default();
+    session.ingest_output(&fence(), status).unwrap();
+    let last_output = Instant::now();
+    for key in keys {
+        let prepared = PreparedInput::new(
+            &mut session,
+            &fence(),
+            PtyInput::Bytes(key),
+            ControllerInputEffect::DraftCapable,
+            InputAdmission::Ordinary,
+        )
+        .unwrap();
+        let written = complete_synchronously(
+            prepared,
+            &mut session,
+            &fence(),
+            &mut scanner,
+            last_output + quiet,
+            |bytes| PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(())),
+        )
+        .unwrap();
+        assert_eq!(written.outcome, InputTransactionOutcome::Written);
+    }
+    session.ingest_output(&fence(), PROGRAM_IDLE).unwrap();
+    let brief = fresh_prompt(b"the brief");
+    apply_recorded(
+        &mut session,
+        &mut scanner,
+        PtyInput::Structured(&brief),
+        admission(&brief),
+        &mut Vec::new(),
+    )
+}
+
+/// Longer than a program must be quiet before a key counts as its dialog's.
+const QUIET: Duration = Duration::from_millis(300);
+const LOST: InputTransactionOutcome =
+    InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged);
+
+/// The Windows Host can not apply the provider's output before it writes. Once
+/// the program was quiet, its reported dialog is the one a key reached: a
+/// number, Enter, or an arrow and Enter answer it, and the brief keeps its
+/// attempt (#4363).
+#[test]
+fn a_windows_answer_to_a_quiet_programs_dialog_keeps_the_fresh_brief() {
+    for keys in [
+        &[b"1" as &[u8]] as &[&[u8]],
+        &[b"\r"],
+        &[b"\x1b[B", b"\r"],
+        &[b"1", b"\r"],
+    ] {
+        assert_eq!(
+            fresh_brief_after_windows_keys(PROGRAM_BLOCKED, keys, QUIET),
+            InputTransactionOutcome::Written,
+            "{keys:?}"
+        );
+    }
+}
+
+/// Without that proof the dialog may have closed, so every key consumes the
+/// brief's attempt as before: right after output, and while the program
+/// reports no dialog, however long it was quiet.
+#[test]
+fn a_windows_key_without_that_proof_consumes_the_fresh_brief() {
+    for keys in [&[b"1" as &[u8]] as &[&[u8]], &[b"\r"], &[b"\x1b[B", b"\r"]] {
+        assert_eq!(
+            fresh_brief_after_windows_keys(PROGRAM_BLOCKED, keys, Duration::ZERO),
+            LOST,
+            "right after output: {keys:?}"
+        );
+        for status in [PROGRAM_IDLE, b"a dialog the program does not report"] {
+            assert_eq!(
+                fresh_brief_after_windows_keys(status, keys, QUIET),
+                LOST,
+                "no dialog reported: {keys:?}"
+            );
+        }
+    }
+}
+
+/// A prompt of the person's own is never followed by the brief, however quiet
+/// the program was: text typed at the prompt, text and Enter in one write, and
+/// whatever follows a key that may have closed the dialog before the Host
+/// read so, a recalled prompt among it.
+#[test]
+fn a_windows_prompt_of_the_persons_own_consumes_the_fresh_brief() {
+    for keys in [
+        &[b"h" as &[u8], b"i", b"\r"] as &[&[u8]],
+        &[b"my own"],
+        &[b"1\r"],
+        &[b"1", b"h"],
+        &[b"\r", b"h"],
+        &[b"1", b"1"],
+        &[b"1", b"\x1b[A", b"\r"],
+        &[b"\r", b"\x1b[A", b"\r"],
+    ] {
+        assert_eq!(
+            fresh_brief_after_windows_keys(PROGRAM_BLOCKED, keys, QUIET),
+            LOST,
+            "{keys:?}"
+        );
+    }
 }
 
 /// A dialog answer the provider then reports a turn for started that turn
@@ -2079,4 +2191,150 @@ fn a_held_back_write_waits_only_for_what_remains_of_its_budget() {
         InputAdmission::Ordinary.remaining_host_wait(Duration::ZERO),
         None
     );
+}
+
+#[test]
+fn a_working_terminal_can_queue_three_messages_without_opening_the_persons_line() {
+    let mut host = host(true);
+    let mut scanner = SubmitScanner::default();
+    let fence = fence();
+    host.observe_provider_conversation_identity(
+        &fence,
+        ProviderConversationIdentityObservation::new(
+            "antigravity",
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ),
+    )
+    .unwrap();
+    host.observe_agent_runtime_state(
+        &fence,
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    )
+    .unwrap();
+    host.ingest_output(&fence, b"\x1b]7501;state=working:app=antigravity\x07")
+        .unwrap();
+    let mut writes = Vec::new();
+    let mut shortcut = draft_guarded_with_keys(b"", &["m"], false);
+    let Some(input_intent::Intent::DraftGuarded(guarded)) = shortcut.intent.as_mut() else {
+        unreachable!()
+    };
+    guarded.keys[0].code = "KeyM".into();
+    guarded.keys[0].modifiers = 2;
+    let guard = InputAdmission::from_validated_structured(
+        shortcut.intent.as_ref().unwrap(),
+        None,
+        false,
+        false,
+        "antigravity",
+        FencedInputGrants {
+            draft_guarded: DraftGuardedInput::Granted(
+                hmux_runtime_contract::DraftGuardExtensions {
+                    keys: true,
+                    over_draft: false,
+                },
+            ),
+            ..FencedInputGrants::default()
+        },
+    )
+    .unwrap();
+    let prompt = |body: &[u8], conversation: &str| {
+        let mut prompt = existing_prompt(body, conversation);
+        let Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
+            target: Some(agent_prompt_input_intent::Target::ExistingConversation(target)),
+            ..
+        })) = prompt.intent.as_mut()
+        else {
+            unreachable!()
+        };
+        target.expected_provider_id = "antigravity".into();
+        target.accepts_input_while_working = true;
+        prompt
+    };
+    let mut send = |host: &mut SessionHost, input: &InputIntent, admission| {
+        apply_recorded(
+            host,
+            &mut scanner,
+            PtyInput::Structured(input),
+            admission,
+            &mut writes,
+        )
+    };
+    let refused_key = InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft);
+    assert_eq!(send(&mut host, &shortcut, guard.clone()), refused_key);
+    let draw = |host: &mut SessionHost, text: &str| {
+        let rule = "─".repeat(80);
+        let frame = format!(
+            "\x1b[?25h\x1b[H\x1b[2J\x1b[21;1H{rule}\r\n> {text}\r\n{rule}\x1b[22;{}H",
+            text.len() + 3,
+        );
+        host.ingest_output(&fence, frame.as_bytes()).unwrap();
+    };
+    draw(&mut host, "");
+    let mut forwarded = Vec::new();
+    let mut queue = Vec::new();
+    for body in [b"one", b"two", b"end"] {
+        let message = prompt(body, "conversation-1");
+        assert_eq!(
+            send(&mut host, &message, admission(&message)),
+            InputTransactionOutcome::Written
+        );
+        // The provider can process a key before the preceding paste. It
+        // takes the message 15 ms after Enter and only forwards what is
+        // already in its queue when it handles the key.
+        let enter = Instant::now();
+        let mut taken = false;
+        draw(&mut host, "");
+        loop {
+            let elapsed = enter.elapsed();
+            if !taken && elapsed >= Duration::from_millis(15) {
+                queue.push(body);
+                taken = true;
+                draw(&mut host, "paste");
+            }
+            if elapsed >= Duration::from_millis(300) {
+                draw(&mut host, "");
+            }
+            let outcome = send(&mut host, &shortcut, guard.clone());
+            if outcome == InputTransactionOutcome::Written {
+                forwarded.append(&mut queue);
+                assert!(elapsed >= Duration::from_millis(300));
+                break;
+            }
+            assert_eq!(outcome, refused_key);
+            assert!(elapsed < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(send(&mut host, &shortcut, guard.clone()), refused_key);
+    }
+    assert_eq!(forwarded, [b"one", b"two", b"end"]);
+    let refused = InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged);
+    let wrong = prompt(b"wrong", "other");
+    assert_eq!(send(&mut host, &wrong, admission(&wrong)), refused);
+    let guarded = prompt(b"unsafe", "conversation-1");
+    host.ingest_output(
+        &fence,
+        b"\x1b]7501;state=blocked:kind=question:app=antigravity\x07",
+    )
+    .unwrap();
+    assert_eq!(send(&mut host, &guarded, admission(&guarded)), refused);
+    assert_eq!(send(&mut host, &shortcut, guard.clone()), refused_key);
+    host.ingest_output(&fence, b"\x1b]7501;state=working:app=antigravity\x07")
+        .unwrap();
+    host.record_controller_draft_edit(
+        &fence,
+        hmux_host::terminal_replay::ControllerDraftEdit::inserted("draft"),
+        ProgramStatusRead::Settled,
+    )
+    .unwrap();
+    assert!(matches!(
+        send(&mut host, &guarded, admission(&guarded)),
+        InputTransactionOutcome::NotWritten(_)
+    ));
+    assert_eq!(send(&mut host, &shortcut, guard), refused_key);
+    assert_eq!(writes.len(), 6);
+    for pair in writes.chunks_exact(2) {
+        assert!(pair[0].ends_with(b"\r"));
+        assert_eq!(pair[1], b"\x1bm");
+    }
 }

@@ -72,6 +72,8 @@ impl HibernateBodyV1 {
     }
 }
 
+const WAKE_ENDED_DOMAIN: &[u8] = b"dure-agent-runtime-hibernate-wake-ended-attempt/v1\0";
+
 /// Each way a hibernation can be asked for, with the domain of its attempt's
 /// identity. The way is part of the request's identity: the same attempt sent
 /// another way is a conflict, never a replay of what it did not ask for.
@@ -101,10 +103,7 @@ const HIBERNATION_WAYS: [(admission::TargetActivation, &[u8]); 5] = [
         },
         b"dure-agent-runtime-hibernate-wake-after-stop-background-attempt/v1\0",
     ),
-    (
-        admission::TargetActivation::WakeEnded,
-        b"dure-agent-runtime-hibernate-wake-ended-attempt/v1\0",
-    ),
+    (admission::TargetActivation::WakeEnded, WAKE_ENDED_DOMAIN),
 ];
 
 /// The idle observer supplies its original source, not a request to find a new
@@ -291,29 +290,6 @@ pub(crate) async fn hibernate_locked(
             return Err("agent_runtime_transition_conflict".into());
         }
     }
-    let target_execution_profile = match (&*authority, &source.execution_profile) {
-        (
-            AgentRuntimeBindingAuthorityV1::NativeCli { .. },
-            AgentExecutionProfileV1::CredentialReference {
-                reference_id,
-                credential_generation: None,
-            },
-        ) => {
-            // Legacy adoption knows the logical account, not the generation
-            // used by the running process. Pin only its future resume target;
-            // normal admission and launch still verify the registered directory.
-            let registered = state
-                .credential_profiles
-                .registered_reference(&source.provider_id, reference_id)
-                .await
-                .map_err(|error| error.code().to_string())?;
-            Some(AgentExecutionProfileV1::CredentialReference {
-                reference_id: reference_id.clone(),
-                credential_generation: Some(registered.profile().credential_generation.clone()),
-            })
-        }
-        _ => None,
-    };
     let transition_body = AgentRuntimeTransitionApplyBodyV1 {
         schema_version: body.schema_version,
         agent_id: body.agent_id.clone(),
@@ -324,7 +300,7 @@ pub(crate) async fn hibernate_locked(
         only_if_ended: false,
         share_conversations: false,
         target_interaction_profile: source.interaction_profile,
-        target_execution_profile,
+        target_execution_profile: None,
         target_launch_selection: None,
         target_provider_id: None,
     };
@@ -355,6 +331,49 @@ pub(crate) async fn hibernate_locked(
     inspect_projection_locked(state, body.agent_id)
         .await
         .map_err(Into::into)
+}
+
+/// Retry an ended conversation whose wake was rejected. The caller still
+/// holds the Agent lock. Replacement admission transfers the stopped source
+/// and leaves any change waiting for rest alone.
+pub(crate) async fn retry_ended_locked(
+    state: &ServiceState,
+    attempt_id: &str,
+    current: &AgentRuntimeTransitionRecordV1,
+) -> Result<(), crate::BackendDispatchError> {
+    // A lost answer to the original wake must not turn into a new attempt.
+    // Subsequent attempts are replayed by apply_locked itself.
+    let (_, key) = runtime_operation_identity(WAKE_ENDED_DOMAIN, &[attempt_id.as_bytes()])?;
+    if state
+        .store
+        .agent_runtime_transition_by_idempotency_key(&key)
+        .await
+        .map_err(store_error)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let source = &current.intent.source;
+    apply_locked(
+        state,
+        attempt_id,
+        AgentRuntimeTransitionApplyBodyV1 {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            agent_id: source.agent_id.clone(),
+            expected_source_revision: Some(source.revision),
+            expected_operation_id: Some(current.intent.operation_id.clone()),
+            expected_journal_revision: None,
+            source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: true,
+            share_conversations: false,
+            target_interaction_profile: source.interaction_profile,
+            target_execution_profile: None,
+            target_launch_selection: None,
+            target_provider_id: None,
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 /// What a hibernation answers for the outcome of its drive, the first time

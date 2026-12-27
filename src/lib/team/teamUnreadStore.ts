@@ -20,7 +20,7 @@ export function publishTeamUnread(store: TeamClientStore): () => void {
 		const now = Date.now();
 		const state = store.getState();
 		const counted = teamUnreadCount(state, now);
-		if (!sameTeamUnread(useTeamUnread.getState(), counted)) useTeamUnread.setState(counted);
+		if (!sameTeamUnread(useTeamUnread.getState(), counted)) useTeamUnread.setState(counted, true);
 		clearTimeout(muteEnds);
 		const next = nextCountChange(state, now);
 		muteEnds =
@@ -33,6 +33,6 @@ export function publishTeamUnread(store: TeamClientStore): () => void {
 	return () => {
 		stop();
 		clearTimeout(muteEnds);
-		useTeamUnread.setState(NONE);
+		useTeamUnread.setState(NONE, true);
 	};
 }

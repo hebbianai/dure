@@ -1,6 +1,9 @@
-// 사이드바 SCM → 소스 제어 창으로 상세 요청 전달 (localStorage 브로드캐스트).
-// 창은 별도 웹뷰라 직접 호출이 안 된다 — focusCtxBroadcast와 같은 storage
-// 이벤트 문법. 저장소 좌표(path·kind·host)를 실어 보내 수신 쪽에서 복원한다.
+// A row clicked in the sidebar's source control: the source control window
+// shows its detail. The window is another WebView, so the request goes through
+// localStorage: a window that is open hears the storage event, a window that
+// is being created reads it when it is ready, and whichever shows it takes it
+// out of storage. It carries the repository's coordinates (path, kind, host),
+// from which the window rebuilds the project.
 import type { Project } from "@/types";
 import type { RepositoryLocation } from "@/lib/scm/repositoryLocation";
 import { openSourceControlWindow } from "@/lib/workspace/window/windows";
@@ -12,13 +15,18 @@ export interface ScmDetailRequest {
   /** gitExec용 저장소 좌표 — 창 쪽에서 합성 Project로 복원한다.
    *  (사이드바의 focus 프로젝트는 합성 id라 id 전달은 의미가 없다.) */
   project: RepositoryLocation & { name: string };
-  /** 발행 시각(ms) — 창이 늦게 뜰 때의 초기 소비 신선도 판정용 */
+  /** When it was clicked (ms), which tells a window being created whether the
+   *  click is its own (`OPENING_MS`). */
   at: number;
 }
 
 const KEY = "agent-ide-scm-detail";
-/** 창 기동(웹뷰 로드 포함)을 기다려주는 초기 소비 허용 시간. */
-const FRESH_MS = 10_000;
+/** How long after a click the page of the window it opens may begin to load.
+ *  An opening is given 10 s (`SECONDARY_WINDOW_OPEN_TIMEOUT_MS`) and a window
+ *  given up on can still come after that; this is three times the 10 s. A
+ *  window that comes later starts without the click: the click's own window,
+ *  or one opened by other means after a click that no window took. */
+const OPENING_MS = 30_000;
 
 function publishScmDetail(request: Omit<ScmDetailRequest, "at">) {
   try {
@@ -48,19 +56,29 @@ function parse(raw: string | null): ScmDetailRequest | null {
   return null;
 }
 
-/** 창 기동 직후 1회 — 방금(FRESH_MS 안에) 발행된 요청만 소비한다. */
+/** Once, when the window is ready: the request of the click that opened this
+ *  window, or of one made while it was loading. The click is measured against
+ *  the moment this window's page began to load, so the time the page then
+ *  takes does not count, and a slow window still starts with what was clicked.
+ *  The request is taken out of storage, so a window opened afterwards starts
+ *  without it, and so does this one when its page loads again. */
 export function consumeFreshScmDetail(): ScmDetailRequest | null {
   const request = parse(localStorage.getItem(KEY));
-  if (!request || Date.now() - request.at > FRESH_MS) return null;
+  localStorage.removeItem(KEY);
+  if (!request || performance.timeOrigin - request.at > OPENING_MS) return null;
   return request;
 }
 
-/** 살아 있는 창의 실시간 수신. 해제 함수를 돌려준다. */
+/** What a window that is open hears of a click. Gives the function that stops
+ *  it. The request is taken out of storage here too; a newer click that is
+ *  already there stays for its own notice. */
 export function onScmDetail(callback: (request: ScmDetailRequest) => void): () => void {
   const listener = (event: StorageEvent) => {
     if (event.key !== KEY) return;
     const request = parse(event.newValue);
-    if (request) callback(request);
+    if (!request) return;
+    if (localStorage.getItem(KEY) === event.newValue) localStorage.removeItem(KEY);
+    callback(request);
   };
   window.addEventListener("storage", listener);
   return () => window.removeEventListener("storage", listener);

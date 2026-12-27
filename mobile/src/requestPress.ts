@@ -16,6 +16,10 @@ const PRESS_MS = 5_000;
 export interface RequestPresses {
 	/** The cards as they are drawn now. When they change, any may have moved. */
 	place(keys: readonly string[]): void;
+	/** Hold a newly revealed answer without holding the other answers again. */
+	hold(key: string): void;
+	/** Whether a replacement answer is still held. */
+	holding(key: string): boolean;
 	/** Makes `button` answer for the card `key`. It is off while the card is
 	 * held or `off` says so; call what this returns when that changes. */
 	wire(
@@ -31,27 +35,60 @@ export function createRequestPresses(): RequestPresses {
 	const now = () => performance.now();
 	let placed = "";
 	let placedAt = now();
+	/** Whether the cards take no press now. The buttons' look and the presses
+	 * read this one answer, so a button that looks ready takes its press. */
+	let held = true;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	/** The buttons drawn so far. The drawings they were in come and go. */
+	const drawn = new Set<WeakRef<HTMLButtonElement>>();
+	const refreshes = new WeakMap<HTMLButtonElement, () => void>();
 	/** The last press, on the card it began on, or null for one that was held. */
 	let press: { readonly on: string | null; readonly at: number } | undefined;
-	const heldFor = () => placedAt + NEW_CARD_HOLD_MS - now();
+	// An answer can replace a non-answer without changing the set of cards.
+	const answers = new Map<string, number>();
+	/** Settle all the buttons on one clock reading, also when the timer fires early. */
+	const settle = () => {
+		clearTimeout(timer);
+		const time = now();
+		held = time < placedAt + NEW_CARD_HOLD_MS;
+		let next = held ? placedAt + NEW_CARD_HOLD_MS : Infinity;
+		for (const [key, until] of answers) {
+			if (until <= time) answers.delete(key);
+			else next = Math.min(next, until);
+		}
+		for (const ref of drawn) {
+			const button = ref.deref();
+			if (button) refreshes.get(button)?.();
+		}
+		if (next < Infinity) timer = setTimeout(settle, Math.ceil(next - time));
+	};
 	return {
 		place(keys) {
+			for (const ref of drawn) if (!ref.deref()) drawn.delete(ref);
 			const cards = JSON.stringify(keys);
 			if (cards === placed) return;
 			placed = cards;
 			placedAt = now();
+			settle();
+		},
+		holding: (key) => answers.has(key),
+		hold(key) {
+			press = undefined;
+			answers.set(key, now() + NEW_CARD_HOLD_MS);
+			settle();
 		},
 		wire(button, key, off, answer) {
+			const waiting = () => held || answers.has(key);
 			const refresh = () => {
-				const held = heldFor();
-				button.disabled = off() || held > 0;
-				// Again when a timer fires a moment early, as the clock is coarse.
-				if (held > 0) setTimeout(refresh, Math.ceil(held));
+				button.disabled = off() || waiting();
 			};
 			const begin = () => {
-				press = { on: heldFor() > 0 ? null : key, at: now() };
+				press = { on: waiting() ? null : key, at: now() };
 			};
+			drawn.add(new WeakRef(button));
+			refreshes.set(button, refresh);
 			refresh();
+			if (held && timer === undefined) settle();
 			button.addEventListener("pointerdown", begin);
 			// It became a scroll.
 			button.addEventListener("pointercancel", () => {
@@ -68,7 +105,7 @@ export function createRequestPresses(): RequestPresses {
 				press = undefined;
 				// Assistive technology clicks without a pointer or a key.
 				const began = last ? last.on === key : event.detail === 0;
-				if (began && heldFor() <= 0 && !off()) answer();
+				if (began && !waiting() && !off()) answer();
 			});
 			return refresh;
 		},

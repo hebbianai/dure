@@ -417,6 +417,15 @@ describe("managed Run Agent projection", () => {
 		expect(Object.keys(unrecorded.agent)).not.toContain("startedAtMs");
 	});
 
+	it("moves an agent kept by its place into its project once the app has it (#3622)", () => {
+		const initial = state();
+		const place: Project = { id: request.agentId, name: "", path: project.path, kind: project.kind, isRepo: false };
+		const kept = projectManagedRunPresentationAgent(initial, request, place, binding());
+		expect(kept.agent.projectId).toBe(request.agentId);
+		const moved = projectManagedRunPresentationAgent(applyPatch(initial, kept.patch), request, project, binding());
+		expect(moved).toMatchObject({ outcome: "reused", agent: { id: request.agentId, projectId: project.id } });
+	});
+
 	it("creates one projection and reuses it without a second writer", () => {
 		const initial = state();
 		const created = projectManagedRunPresentationAgent(

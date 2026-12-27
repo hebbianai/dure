@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import ts from "typescript";
+import { forEachChild, isStringLiteralLike, parseSource, syntaxErrorOf, ts } from "./typescript-source.mjs";
 
 const MODULE_SUFFIXES = Object.freeze([".mjs", ".js", ".cjs"]);
 
@@ -23,7 +23,7 @@ function isImportMetaUrl(node) {
 }
 
 function literalSpecifier(node) {
-  return node !== undefined && ts.isStringLiteralLike(node) ? node.text : null;
+  return node !== undefined && isStringLiteralLike(node) ? node.text : null;
 }
 
 function specifierOf(node) {
@@ -56,26 +56,14 @@ function specifierOf(node) {
  * specifiers, comments and string contents are not specifiers.
  */
 export function moduleSpecifiers(relativePath, source) {
-  const parsed = ts.createSourceFile(
-    relativePath,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.JS,
-  );
-  if (parsed.parseDiagnostics.length > 0) {
-    throw new Error(
-      `module syntax invalid: ${relativePath}: ${ts.flattenDiagnosticMessageText(
-        parsed.parseDiagnostics[0].messageText,
-        " ",
-      )}`,
-    );
-  }
+  const syntaxError = syntaxErrorOf(relativePath, source);
+  if (syntaxError) throw new Error(`module syntax invalid: ${relativePath}: ${syntaxError}`);
+  const parsed = parseSource(relativePath, source, ts.ScriptKind.JS);
   const specifiers = new Set();
   const visit = (node) => {
     const specifier = specifierOf(node);
     if (specifier !== null) specifiers.add(specifier);
-    ts.forEachChild(node, visit);
+    forEachChild(node, visit);
   };
   visit(parsed);
   return [...specifiers];

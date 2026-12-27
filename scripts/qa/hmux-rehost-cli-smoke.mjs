@@ -62,7 +62,7 @@ async function prepare(receipt) {
   ], "hmux", { kind: "qa" });
   const artifacts = await cargoArtifacts([
     "test", "--locked", "--manifest-path", "hmux/Cargo.toml", "-p", "hmux-runtime",
-    "--features", "terminal-state-stream", "--test", "managed_smoke", "--no-run",
+    "--test", "managed_smoke", "--no-run",
   ], { kind: "qa" });
   const executable = (name) => {
     const result = artifacts.findLast((entry) => entry.target.name === name)?.executable;

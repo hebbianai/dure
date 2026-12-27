@@ -11,20 +11,33 @@ import {
 
 export type WindowSidebarScope = "main" | "auxiliary";
 
+/** A tab the Spaces deck shows under: every one but those with a main view
+ * of their own. */
+type DeckTab = Exclude<SidebarTab, "work" | "channels">;
+
+export function spacesTabOf(
+	tab: SidebarTab,
+	previous: DeckTab = "spaces",
+): DeckTab {
+	return tab === "work" || tab === "channels" ? previous : tab;
+}
+
 export interface WindowSidebarSnapshot {
 	open: boolean;
 	width: number;
 	tab: SidebarTab;
+	/** The tab to return to when revealing the Spaces deck. */
+	spacesTab: DeckTab;
 	pluginSelection: PluginSidebarSelection | null;
 }
 
 /** A main window with no saved presentation opens on Work, the overview of
- * every agent. A saved window keeps its tab: a snapshot without one, from a
- * build before Work, reads as Spaces (normalizeSidebarTab). */
+ * every agent. */
 export const MAIN_WINDOW_SIDEBAR_DEFAULT: WindowSidebarSnapshot = {
 	open: true,
 	width: 300,
 	tab: "work",
+	spacesTab: "spaces",
 	pluginSelection: null,
 };
 
@@ -32,6 +45,7 @@ export const AUXILIARY_WINDOW_SIDEBAR_DEFAULT: WindowSidebarSnapshot = {
 	open: false,
 	width: 300,
 	tab: "spaces",
+	spacesTab: "spaces",
 	pluginSelection: null,
 };
 
@@ -93,15 +107,23 @@ function parseStoredState(
 		const pluginSelection = legacy
 			? null
 			: parsePluginSelection(state.pluginSelection);
+		// Older snapshots remember only "plugin", not which plugin was chosen.
+		const restoreTab = <T extends SidebarTab>(tab: T) =>
+			tab === "plugin" && !pluginSelection ? "spaces" : tab;
 		const tab = normalizeSidebarTab(state[tabKey]);
+		// The first save that remembers the deck also marks the one-time opening
+		// of Work. Keep the previous tab behind Work, even across an immediate quit.
+		const remembered = legacy ? undefined : state.spacesTab;
+		const deck = spacesTabOf(normalizeSidebarTab(remembered));
+		const marked = typeof remembered === "string";
 		return {
 			open: typeof open === "boolean" ? open : fallback.open,
 			width:
 				typeof state[widthKey] === "number"
 					? normalizeWindowSidebarWidth(state[widthKey])
 					: fallback.width,
-			// Older snapshots remember only "plugin", not which plugin was chosen.
-			tab: tab === "plugin" && !pluginSelection ? "spaces" : tab,
+			tab: marked ? restoreTab(tab) : "work",
+			spacesTab: restoreTab(spacesTabOf(tab, deck)),
 			pluginSelection,
 		};
 	} catch {
@@ -136,6 +158,7 @@ export function serializeWindowSidebarState(
 			open: snapshot.open,
 			width: normalizeWindowSidebarWidth(snapshot.width),
 			tab: normalizeSidebarTab(snapshot.tab),
+			spacesTab: snapshot.spacesTab,
 			pluginSelection: snapshot.pluginSelection,
 		},
 		version: 2,

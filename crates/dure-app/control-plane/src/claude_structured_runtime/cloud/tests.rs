@@ -48,6 +48,21 @@ echo 'Resume with: claude --teleport session_other'
             .code,
         "agent_conversation_turn_unconfirmed"
     );
+    // A task's title can say what a refusal says.
+    let titled = fixture(
+        dir.path(),
+        "titled",
+        r#"
+echo "Created cloud session: Fix the 'Not logged in' error"
+sleep 0.3
+echo 'View: https://claude.ai/code/session_sample'
+echo 'Resume with: claude --teleport session_sample'
+"#,
+    );
+    assert_eq!(
+        cli::launch(Command::new(titled), "hello").await.unwrap(),
+        "session_sample"
+    );
     let send = fixture(
         dir.path(),
         "send",
@@ -205,16 +220,26 @@ fn intent(binding: &AgentInteractionBindingV1, id: &str) -> AgentStartTurnIntent
 async fn launch_queue_reattach_and_confirm_only_a_new_github_result() {
     let (dir, service, binding) = conversation_with_reference("claude", None).await;
     let cwd = dir.path().join("repo");
+    let root = cwd.clone();
     let head = repo(&cwd);
     snapshot(dir.path(), &head, "", None, false);
     let forge = Forge::at(fixture(
         dir.path(),
         "gh",
         r#"
+case "$*" in *repos/sample/repo*) echo private; exit;; esac
 case "$*" in *"owner=sample"*"repo=repo"*"head=refs/heads/claude/dure-"*) ;; *) exit 2;; esac
+if [ -r /proc/$$/stat ]; then cut -d ' ' -f 19 /proc/$$/stat; else ps -o nice= -p $$; fi >> ../nice
 cat ../snapshot
 "#,
     ));
+    let priorities = || -> Vec<i32> {
+        fs::read_to_string(dir.path().join("nice"))
+            .unwrap()
+            .lines()
+            .map(|line| line.trim().parse().unwrap())
+            .collect()
+    };
     let program = fixture(
         dir.path(),
         "claude",
@@ -257,8 +282,24 @@ fi
     let receipt = service.start_turn(&provider, &first, None).await.unwrap();
     assert_eq!(receipt.provider_receipt.unwrap()["delivery"], "sent");
     let launch = fs::read_to_string(dir.path().join("launch")).unwrap();
-    assert!(launch.contains(&branch) && launch.contains(&first.input));
+    let asked = format!(
+        "commit them and push the commit to the branch {branch} of sample/repo. Push to no other branch, never force a push, and open a pull request only if the user asks for one. {PUSH_ONCE}\n\n{}\n",
+        first.input
+    );
+    assert!(launch.ends_with(&asked), "{launch}");
     let page = newest_page(&service, &binding).await;
+    // The conversation says what Dure added.
+    let added = AgentCloudPushRequestV1 {
+        branch: branch.clone(),
+        repository: AgentCloudRepositoryV1::Private,
+        allowed: false,
+    }
+    .into_body();
+    let says = |page: &AgentTimelinePageV1| {
+        let rows = page.rows.iter();
+        rows.filter(|row| row.item.body == added).count()
+    };
+    assert_eq!(says(&page), 1);
     assert_eq!(
         page.binding.provider_conversation_ref.as_deref(),
         Some("cse_fixture")
@@ -312,6 +353,9 @@ fi
         fs::read_to_string(dir.path().join("followups")).unwrap(),
         steer.input
     );
+    // Someone waits on a start and on a message: both ask GitHub undelayed.
+    let waited_on = priorities();
+    assert!(waited_on.len() >= 2 && waited_on.iter().all(|nice| *nice < 19));
     let journal = Journal::new(service.clone(), &page.binding).await.unwrap();
     let mut monitor = Monitor::new(journal, cwd, forge, &page.binding);
     monitor.interval = Duration::from_millis(20);
@@ -322,8 +366,24 @@ fi
         turn_boundaries(&newest_page(&service, &binding).await),
         ["TurnStarted"]
     );
+    // GitHub over SSH, served by a repository beside the project.
+    let github = dir.path().join("github");
+    repo(&github);
+    git(&github, &["checkout", "-q", "-b", &branch]);
+    git(&github, &["commit", "--allow-empty", "-m", "cloud work"]);
+    let pushed = git(&github, &["rev-parse", "HEAD"]);
+    let ssh = fixture(
+        dir.path(),
+        "ssh",
+        &format!("exec git upload-pack '{}'", github.display()),
+    );
+    git(&root, &["config", "core.sshCommand", ssh.to_str().unwrap()]);
+    git(&root, &["config", "ssh.variant", "simple"]);
     snapshot(dir.path(), &head, &branch, Some(7), false);
-    let page = timeout(Duration::from_secs(8), async {
+    let file = dir.path().join("snapshot");
+    let observed = fs::read_to_string(&file).unwrap();
+    fs::write(&file, observed.replace(&"a".repeat(40), &pushed)).unwrap();
+    let page = timeout(Duration::from_secs(60), async {
         loop {
             let page = newest_page(&service, &binding).await;
             if page.active_turn.is_none() {
@@ -335,18 +395,38 @@ fi
     .await
     .unwrap();
     assert_eq!(turn_boundaries(&page), ["TurnStarted", "TurnCompleted"]);
+    let watched = priorities().split_off(waited_on.len());
+    assert!(!watched.is_empty() && watched.iter().all(|nice| *nice == 19));
     assert!(page.rows.iter().any(|row| matches!(
         &row.item.body,
         AgentTimelineItemBodyV1::Message {role: AgentTimelineMessageRoleV1::Assistant, markdown}
         if markdown == "<https://github.com/sample/repo/pull/7>"
     )));
+    assert_eq!(
+        page.rows
+            .iter()
+            .find_map(|row| AgentCloudResultV1::read(&row.item.body)),
+        Some(AgentCloudResultV1 {
+            branch: branch.clone(),
+            commit: pushed.clone(),
+            state: AgentCloudResultStateV1::Here,
+        })
+    );
+    assert_eq!(git(&root, &["rev-parse", &branch]), pushed);
+    // A branch that came back doesn't keep the next cloud agent from starting.
+    snapshot(dir.path(), &head, "", None, false);
+    let github = Forge::at(fixture(dir.path(), "gh-main", "cat ../snapshot"));
+    github::verify(&root, &github, "main").await.unwrap();
+    snapshot(dir.path(), &head, &branch, Some(7), false);
     let again = intent(&binding, "again");
     service
         .start_turn(provider.as_ref(), &again, None)
         .await
         .unwrap();
     sleep(Duration::from_millis(250)).await;
-    assert!(newest_page(&service, &binding).await.active_turn.is_some());
+    let page = newest_page(&service, &binding).await;
+    assert!(page.active_turn.is_some());
+    assert_eq!(says(&page), 1);
     assert_eq!(
         fs::read_to_string(dir.path().join("launch")).unwrap(),
         launch
@@ -365,6 +445,63 @@ fi
         fs::read_to_string(dir.path().join("followups")).unwrap(),
         format!("{}{}{}", steer.input, again.input, lost.input)
     );
+}
+
+/// Claude may have started all the same, so the conversation says what it was
+/// told. Others see this repository, so that is no push by default.
+#[tokio::test]
+async fn an_unconfirmed_start_still_says_what_dure_added() {
+    let (dir, service, binding) = conversation_with_reference("claude", None).await;
+    let cwd = dir.path().join("repo");
+    let head = repo(&cwd);
+    snapshot(dir.path(), &head, "", None, false);
+    let forge = Forge::at(fixture(
+        dir.path(),
+        "gh",
+        r#"case "$*" in *repos/sample/repo*) echo public;; *) cat ../snapshot;; esac"#,
+    ));
+    let program = fixture(
+        dir.path(),
+        "claude",
+        r#"
+if [ "$1" = --help ]; then echo '--cloud [description|session_id|url]'; exit; fi
+shift 3
+printf '%s\n' "$2" > ../launch
+"#,
+    );
+    let journal = Journal::new(service.clone(), &binding).await.unwrap();
+    journal.start_session().await.unwrap();
+    let monitor = Monitor::new(journal, cwd, forge, &binding);
+    let branch = monitor.branch.clone();
+    let first = intent(&binding, "first");
+    let provider = ClaudeCloud {
+        program,
+        profiles: Arc::new(ProviderCredentialProfileRegistry::new(
+            dir.path().into(),
+            Arc::new(
+                SqliteDomainStore::open(dir.path().join("domain.sqlite"))
+                    .await
+                    .unwrap(),
+            ),
+        )),
+        first_message: first.client_message_id.clone(),
+        monitor: Mutex::new(monitor),
+    };
+    let _ = service.start_turn(&provider, &first, None).await;
+    let launch = fs::read_to_string(dir.path().join("launch")).unwrap();
+    assert!(
+        launch.starts_with("Only publish what the user asks for."),
+        "{launch}"
+    );
+    let added = AgentCloudPushRequestV1 {
+        branch,
+        repository: AgentCloudRepositoryV1::Public,
+        allowed: false,
+    }
+    .into_body();
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(page.binding.provider_conversation_ref, None);
+    assert!(page.rows.iter().any(|row| row.item.body == added));
 }
 
 /// A cloud Agent's next turn on an account the person forgot still runs on

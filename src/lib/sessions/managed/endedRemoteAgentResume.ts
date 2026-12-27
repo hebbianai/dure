@@ -3,6 +3,7 @@ import {
 	followCommittedRuntime,
 	startStoppedAgentRuntime,
 } from "@/lib/agents/agentRuntimeStart";
+import { assertShowableWithoutProject } from "@/lib/agents/agentRuntimeTransitionTarget";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { dureBackendRefused } from "@/lib/ipc/dureBackend";
 import { wakeClosedManagedLineage } from "@/lib/sessions/managed/managedClosedLineageWake";
@@ -119,6 +120,9 @@ async function startThroughBackend(
 			(conversationId === null ||
 				now.providerConversationRef === conversationId)
 		) {
+			// One this window can't show is no Resume here: the pane would stay
+			// on the ended session without a word.
+			assertShowableWithoutProject(agentId, now, backendProfileId);
 			followCommittedRuntime(agentId, now, backendProfileId);
 			return true;
 		}

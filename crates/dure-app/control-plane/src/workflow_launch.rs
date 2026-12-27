@@ -30,6 +30,8 @@ use hmux_client::{
 #[cfg(test)]
 use hmux_client::{MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION, ManagedCreateRequest};
 
+use crate::first_prompt::FirstPrompt;
+
 const PROMPT_DELIVERY_TIMEOUT: Duration = Duration::from_secs(30);
 const PROMPT_ACTIVITY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Codex reports its first turn, or its sign-in screen, within seconds of
@@ -114,7 +116,16 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
     ) -> LaunchPromptObservationFuture<'_> {
         Box::pin(async { None })
     }
+
+    /// Follow the first prompt the Host of `session` holds until the Host has
+    /// typed it, let it go or stopped. A launcher without a Host projection
+    /// has none that says.
+    fn follow_first_prompt(&self, _session: WorkflowSessionGenerationV1) -> FirstPromptFuture<'_> {
+        Box::pin(async { FirstPrompt::NotSaid })
+    }
 }
+
+pub(crate) type FirstPromptFuture<'a> = Pin<Box<dyn Future<Output = FirstPrompt> + Send + 'a>>;
 
 pub(crate) type StartupGateReportFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
@@ -131,6 +142,9 @@ pub(crate) enum LaunchPromptObservation {
     /// The Host raised a first-run question the launch asked for, which holds
     /// the provider before it reads anything (`first_run_prompt`).
     FirstRunPrompt,
+    /// The Host raised the provider's silence since its start, which nothing
+    /// it reads explains (`start_held`).
+    StartHeld,
 }
 
 /// What the start of a provider's first turn proves about its launch prompt.
@@ -144,10 +158,10 @@ pub(crate) enum LaunchPromptWatch {
     /// login and ends that same turn at sign-in when the login is missing or
     /// expired.
     TurnStartUnrefusedFor(Duration),
-    /// The Host's own wait for a first-run question the launch named, which
-    /// it raises at most this long from now, over a brief it holds. A turn
-    /// start shows the provider got past any such question.
-    FirstRunPromptWithin(Duration),
+    /// The Host's own wait for what the provider's own state says stands in
+    /// the way of its start, which it raises at most this long from now, over
+    /// a brief it holds. A turn start shows the provider got past it.
+    StartWaitWithin(Duration),
 }
 
 pub(crate) type LaunchPromptObservationFuture<'a> =
@@ -324,11 +338,17 @@ impl CredentialAwareWorkflowSessionLauncher for HmuxWorkflowSessionLauncher {
                 let cwd = std::env::current_dir()
                     .map_err(|_| "startup_gate_report_cwd_unavailable".to_string())?;
                 // The fence pins the report to the generation this launch
-                // created, so a successor Host never inherits the gate.
-                let outcome = hmux_client::ManagedAgentStateReporter::new(runtime_executable, cwd)
-                    .with_discovery_root(discovery_root)
-                    .report_agent_state_for_fence(request, startup_gate_report(), fence)
-                    .map_err(|error| error.code().to_string())?;
+                // created, so a successor Host never inherits the gate. It is
+                // reported once, and only this launch's own receipt waits for
+                // it, so a late Host gets its time.
+                let outcome = hmux_client::ManagedAgentStateReporter::new(
+                    runtime_executable,
+                    cwd,
+                    hmux_client::ReportWait::Patient,
+                )
+                .with_discovery_root(discovery_root)
+                .report_agent_state_for_fence(request, startup_gate_report(), fence)
+                .map_err(|error| error.code().to_string())?;
                 match outcome {
                     hmux_client::AgentStateReportOutcome::Applied
                     | hmux_client::AgentStateReportOutcome::NoOp => Ok(()),
@@ -362,6 +382,125 @@ impl CredentialAwareWorkflowSessionLauncher for HmuxWorkflowSessionLauncher {
             .flatten()
         })
     }
+
+    fn follow_first_prompt(&self, session: WorkflowSessionGenerationV1) -> FirstPromptFuture<'_> {
+        Box::pin(follow_first_prompt(self.discovery_root.clone(), session))
+    }
+}
+
+/// How often a Host that can't be watched is tried again before its prompt's
+/// end counts as unknown, and how long apart.
+const FIRST_PROMPT_TRIES: usize = 5;
+const FIRST_PROMPT_RETRY: Duration = Duration::from_secs(2);
+
+/// One connection's part of the watch on a held first prompt.
+enum FirstPromptWatched {
+    Answered(FirstPrompt),
+    /// The session has exited: its Host answers no more.
+    HostStopped,
+    /// The connection ended, or never stood.
+    Lost,
+}
+
+/// Ends the watch when nobody waits for it any more.
+struct EndWatch(Option<hmux_client::ObserverInterrupt>);
+
+impl Drop for EndWatch {
+    fn drop(&mut self) {
+        if let Some(interrupt) = self.0.take() {
+            interrupt.interrupt();
+        }
+    }
+}
+
+/// Watches the Host's agent state, which carries what became of the prompt,
+/// also of an agent that has just exited, which the Host says before it stops.
+async fn follow_first_prompt(
+    discovery_root: PathBuf,
+    session: WorkflowSessionGenerationV1,
+) -> FirstPrompt {
+    for attempt in 0..FIRST_PROMPT_TRIES {
+        if attempt > 0 {
+            tokio::time::sleep(FIRST_PROMPT_RETRY).await;
+        }
+        let (root, session) = (discovery_root.clone(), session.clone());
+        let connected = tokio::task::spawn_blocking(move || {
+            let observer = connect_observer(&root, &session)?;
+            let interrupt = observer.interrupt_handle().ok()?;
+            Some((observer, interrupt, session))
+        })
+        .await;
+        let Ok(Some((observer, interrupt, session))) = connected else {
+            continue;
+        };
+        let _end = EndWatch(Some(interrupt));
+        // Not a runtime worker: a person may take hours to sign in, and the
+        // backend must be able to stop meanwhile.
+        let (answered, answer) = tokio::sync::oneshot::channel();
+        thread::spawn(move || {
+            let _ = answered.send(watch_first_prompt(observer, &session));
+        });
+        match answer.await {
+            Ok(FirstPromptWatched::Answered(answer)) => return answer,
+            Ok(FirstPromptWatched::HostStopped) => return FirstPrompt::Unknown,
+            Ok(FirstPromptWatched::Lost) | Err(_) => {}
+        }
+    }
+    FirstPrompt::Unknown
+}
+
+fn connect_observer(
+    discovery_root: &std::path::Path,
+    session: &WorkflowSessionGenerationV1,
+) -> Option<LocalSessionObserver> {
+    LocalSessionObserver::connect(
+        &LocalSessionCatalog::new(discovery_root),
+        &SessionSelector::new(&session.session_id, Some(session.workspace_id.clone())),
+        ObserverAttachOptions::default(),
+    )
+    .ok()
+}
+
+/// What `state` settles of a prompt held in `terminal_epoch`, or `None` while
+/// the Host still holds it.
+fn first_prompt_step(
+    state: &hmux_client::AgentRuntimeStateDescriptor,
+    terminal_epoch: &str,
+) -> Option<FirstPromptWatched> {
+    if state.terminal_epoch != terminal_epoch {
+        return Some(FirstPromptWatched::HostStopped);
+    }
+    let answer = FirstPrompt::of(state.fresh_prompt.as_ref());
+    (answer != FirstPrompt::Held).then_some(FirstPromptWatched::Answered(answer))
+}
+
+fn watch_first_prompt(
+    mut observer: LocalSessionObserver,
+    session: &WorkflowSessionGenerationV1,
+) -> FirstPromptWatched {
+    let attachment = observer.attachment();
+    let mut watched = if exact_observer_matches(attachment, session) {
+        attachment
+            .initial_snapshot
+            .agent_runtime_state
+            .as_deref()
+            .and_then(|state| first_prompt_step(state, &session.terminal_epoch))
+    } else {
+        Some(FirstPromptWatched::HostStopped)
+    };
+    while watched.is_none() {
+        watched = match observer.read_event() {
+            Ok(Some(ObserverEvent::AgentRuntimeState(state))) => {
+                first_prompt_step(&state, &session.terminal_epoch)
+            }
+            Ok(Some(ObserverEvent::Exit(_))) => Some(FirstPromptWatched::HostStopped),
+            // Agent state frames are whole states: nothing else matters here.
+            Ok(Some(_)) => None,
+            Ok(None) | Err(_) => Some(FirstPromptWatched::Lost),
+        };
+    }
+    let _ = observer.detach();
+    watched.unwrap_or(FirstPromptWatched::Lost)
 }
 
 /// Watch the exact session generation until its agent state settles what
@@ -378,7 +517,7 @@ fn observe_launch_prompt(
     let catalog = LocalSessionCatalog::new(discovery_root);
     let selector = SessionSelector::new(&session.session_id, Some(session.workspace_id.clone()));
     let mut deadline = std::time::Instant::now() + timeout;
-    if let LaunchPromptWatch::FirstRunPromptWithin(within) = watch {
+    if let LaunchPromptWatch::StartWaitWithin(within) = watch {
         deadline = deadline.min(std::time::Instant::now() + within);
     }
     let mut observer = LocalSessionObserver::connect(
@@ -503,6 +642,10 @@ fn launch_prompt_state(
     {
         LaunchPromptState::Settled(LaunchPromptObservation::FirstRunPrompt)
     } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
+        && state.input_reason == Some(hmux_client::AgentInputReason::StartHeld)
+    {
+        LaunchPromptState::Settled(LaunchPromptObservation::StartHeld)
+    } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
         // A wait the Host raises itself (a dialog in the terminal, prompts
         // unsent text holds) is no sign-in gate. A reason this build does not
         // know reads as a plain input wait.
@@ -535,7 +678,7 @@ fn launch_prompt_step(
 ) -> LaunchPromptStep {
     match (launch_prompt_state(state, terminal_epoch), watch) {
         (LaunchPromptState::Pending, _) => LaunchPromptStep::Pending,
-        (LaunchPromptState::TurnStarted, LaunchPromptWatch::FirstRunPromptWithin(_)) => {
+        (LaunchPromptState::TurnStarted, LaunchPromptWatch::StartWaitWithin(_)) => {
             LaunchPromptStep::Settled(None)
         }
         (LaunchPromptState::TurnStarted, LaunchPromptWatch::TurnStart) => {
@@ -588,6 +731,7 @@ mod launch_prompt_tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         }
     }
 
@@ -599,6 +743,39 @@ mod launch_prompt_tests {
             }
             LaunchPromptStep::Settled(observation) => Some(observation),
         }
+    }
+
+    #[test]
+    fn a_held_prompt_is_followed_until_its_own_start_says_what_became_of_it() {
+        use hmux_session_protocol::{FreshPromptLetGoReason, FreshPromptProjection};
+
+        let step = |said: Option<FreshPromptProjection>, terminal_epoch: &str| {
+            let mut state = state(Lifecycle::Running, Activity::Waiting, Attention::None, "0");
+            state.fresh_prompt = said;
+            first_prompt_step(&state, terminal_epoch)
+        };
+        let gone = FreshPromptProjection::let_go(FreshPromptLetGoReason::PersonPrompt);
+        assert!(step(Some(FreshPromptProjection::HELD), "terminal-1").is_none());
+        assert!(matches!(
+            step(Some(FreshPromptProjection::WRITTEN), "terminal-1"),
+            Some(FirstPromptWatched::Answered(FirstPrompt::Written))
+        ));
+        assert!(matches!(
+            step(Some(gone), "terminal-1"),
+            Some(FirstPromptWatched::Answered(FirstPrompt::LetGo(
+                FreshPromptLetGoReason::PersonPrompt
+            )))
+        ));
+        // An older Host never says, so there is nothing to follow.
+        assert!(matches!(
+            step(None, "terminal-1"),
+            Some(FirstPromptWatched::Answered(FirstPrompt::NotSaid))
+        ));
+        // The next start's word is not this one's.
+        assert!(matches!(
+            step(Some(gone), "terminal-0"),
+            Some(FirstPromptWatched::HostStopped)
+        ));
     }
 
     /// Codex's driver names its sign-in screen and not its question about
@@ -711,6 +888,15 @@ mod launch_prompt_tests {
             read(&first_run),
             Some(Some(LaunchPromptObservation::FirstRunPrompt))
         );
+        // So does a silence since the start that nothing explains.
+        let start_held = AgentRuntimeStateDescriptor {
+            input_reason: Some(hmux_client::AgentInputReason::StartHeld),
+            ..first_run
+        };
+        assert_eq!(
+            read(&start_held),
+            Some(Some(LaunchPromptObservation::StartHeld))
+        );
         // A reason a newer Host adds is a plain input wait.
         let unknown = AgentRuntimeStateDescriptor {
             input_reason: Some(hmux_client::AgentInputReason::Unknown),
@@ -784,7 +970,7 @@ mod launch_prompt_tests {
             launch_prompt_step(
                 state,
                 "terminal-1",
-                LaunchPromptWatch::FirstRunPromptWithin(Duration::from_secs(10)),
+                LaunchPromptWatch::StartWaitWithin(Duration::from_secs(10)),
             )
         };
         assert_eq!(
@@ -860,6 +1046,7 @@ mod permission_tests {
             prelaunch_command: prelaunch_command
                 .map(|command| dure_app::WorkflowSessionPrelaunchCommandV1::new(command).unwrap()),
             first_run_prompts: Vec::new(),
+            unattended: false,
         }
     }
 
@@ -1652,18 +1839,24 @@ fn deliver_agent_prompt(
         // does; the Host still refuses while a question, an approval, a
         // dialog or the person's unsent input is open.
         WorkflowPromptDeliveryIntentV1::AgentMessage {
+            work_message,
             provider_conversation_id,
             limit_resets_at_ms,
             held_messages,
         } => {
             let expected = expected_conversation(request, provider_conversation_id)?;
-            surface
+            let queue_key = dure_provider_hooks::program_status::queued_message_key(
+                request.session.provider_id.as_str(),
+            )
+            .filter(|_| *work_message);
+            let delivery = surface
                 .send_existing_agent_message_confirmed(
                     request.handoff.clone(),
                     &expected,
-                    dure_provider_adapter::native_provider_accepts_input_while_working(
-                        &request.session.provider_id,
-                    ),
+                    queue_key.is_some()
+                        || dure_provider_adapter::native_provider_accepts_input_while_working(
+                            &request.session.provider_id,
+                        ),
                     limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
                     held_messages.as_ref().map(hmux_held_messages).as_ref(),
                     PROMPT_DELIVERY_TIMEOUT,
@@ -1677,7 +1870,19 @@ fn deliver_agent_prompt(
                         refused,
                         PROMPT_DELIVERY_TIMEOUT,
                     )
-                })
+                });
+            if let (Some(key), Ok(_)) = (queue_key, &delivery) {
+                // Alt+M asks agy to take its queued messages at the next
+                // step. A refused or unconfirmed key cannot undo the text.
+                let _ = TerminalSurfaceAttachment::send_local_working_key(
+                    &catalog,
+                    &fence,
+                    &expected,
+                    key,
+                    PROMPT_DELIVERY_TIMEOUT,
+                );
+            }
+            delivery
         }
     };
     let result = delivery
@@ -2006,8 +2211,12 @@ mod prompt_delivery_integration_tests {
             terminal_epoch: descriptor.terminal_epoch.clone(),
         };
         let report = |activity, attention| {
-            let reporter = hmux_client::ManagedAgentStateReporter::new(&runtime, &cwd)
-                .with_discovery_root(&discovery_root);
+            let reporter = hmux_client::ManagedAgentStateReporter::new(
+                &runtime,
+                &cwd,
+                hmux_client::ReportWait::Patient,
+            )
+            .with_discovery_root(&discovery_root);
             let request =
                 hmux_client::ManagedAttachRequest::new(&session.session_id, &session.workspace_id)
                     .unwrap();
@@ -2136,6 +2345,142 @@ mod prompt_delivery_integration_tests {
         assert_eq!(unrefused, Some(LaunchPromptObservation::TakenUp));
     }
 
+    /// The backend's watch on a real Host that holds a first prompt: it hears
+    /// the prompt typed once the agent reports itself ready, and an agent that
+    /// ends first before the Host stops with it. A watch that starts after
+    /// that can't know.
+    #[tokio::test]
+    #[ignore = "requires DURE_QA_HMUX_RUNTIME"]
+    async fn a_held_first_prompt_is_followed_to_its_end_on_its_real_host() {
+        use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
+
+        let runtime = PathBuf::from(
+            std::env::var_os("DURE_QA_HMUX_RUNTIME")
+                .expect("DURE_QA_HMUX_RUNTIME must point to hmux-runtime"),
+        )
+        .canonicalize()
+        .unwrap();
+        for (name, reports_ready, expected) in [
+            ("written", true, FirstPrompt::Written),
+            ("exited", false, FirstPrompt::LetGo(AgentExited)),
+        ] {
+            let state = tempfile::tempdir().unwrap();
+            let discovery_root = state.path().join("discovery");
+            let cwd = state.path().canonicalize().unwrap();
+            let provider = state.path().join("claude");
+            // It ends once told to, or by itself after a minute.
+            write_fixture_executable(
+                &provider,
+                b"#!/bin/sh\ntries=0\nwhile [ ! -e \"$1\" ] && [ $tries -lt 600 ]; do sleep 0.1; \
+                  tries=$((tries + 1)); done\n",
+            );
+            let end = cwd.join("end");
+            let created = ManagedSessionCreator::new(&runtime)
+                .with_discovery_root(&discovery_root)
+                .create(
+                    ManagedCreateRequest::new(
+                        format!("dure-held-{name}-create"),
+                        format!("dure-held-{name}"),
+                        format!("dure-held-{name}-workspace"),
+                        "claude",
+                        PermissionMode::Default,
+                        &cwd,
+                        vec![
+                            provider.to_string_lossy().into_owned(),
+                            end.to_string_lossy().into_owned(),
+                        ],
+                        24,
+                        80,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            let descriptor = created.session().descriptor();
+            let session = WorkflowSessionGenerationV1 {
+                session_id: descriptor.session_id.clone(),
+                workspace_id: descriptor.workspace_id.clone(),
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                runner_principal: descriptor.runner_principal.clone(),
+                runner_instance: descriptor.runner_instance.clone(),
+                channel_epoch: descriptor.channel_epoch.clone(),
+                host_instance_id: descriptor.host_instance_id.clone(),
+                terminal_epoch: descriptor.terminal_epoch.clone(),
+            };
+            let held = HmuxWorkflowPromptDeliverer::new(
+                discovery_root.clone(),
+                Arc::new(crate::provider_extension::test_bundled_provider_registry(
+                    "claude",
+                    provider.to_str().unwrap(),
+                    false,
+                )),
+            )
+            .deliver(WorkflowPromptDeliveryRequestV1 {
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                delivery_idempotency_key: format!("dure-held-{name}-delivery"),
+                session: session.clone(),
+                intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
+                handoff: "the brief".into(),
+                start_wait: Some(Duration::from_secs(1)),
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(held.code, WORKFLOW_PROMPT_HELD_FOR_START);
+
+            let launcher =
+                HmuxWorkflowSessionLauncher::new(runtime.clone(), discovery_root.clone());
+            let following = tokio::spawn({
+                let session = session.clone();
+                async move { launcher.follow_first_prompt(session).await }
+            });
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!following.is_finished(), "{name}: the Host holds it still");
+            if reports_ready {
+                let reporter = hmux_client::ManagedAgentStateReporter::new(
+                    &runtime,
+                    &cwd,
+                    hmux_client::ReportWait::Patient,
+                )
+                .with_discovery_root(&discovery_root);
+                let request = hmux_client::ManagedAttachRequest::new(
+                    &session.session_id,
+                    &session.workspace_id,
+                )
+                .unwrap();
+                let fence = workflow_session_fence(&session).unwrap();
+                let report = hmux_client::AgentStateReport {
+                    activity: hmux_client::AgentRuntimeActivity::Waiting,
+                    attention: hmux_client::AgentRuntimeAttention::None,
+                    ..startup_gate_report()
+                };
+                tokio::task::spawn_blocking(move || {
+                    reporter.report_agent_state_for_fence(request, report, fence)
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            } else {
+                std::fs::write(&end, "").unwrap();
+            }
+            let answer = tokio::time::timeout(Duration::from_secs(20), following)
+                .await
+                .expect("the Host's word did not reach the backend")
+                .unwrap();
+            std::fs::write(&end, "").unwrap();
+            assert_eq!(answer, expected, "{name}");
+
+            // Its Host stops with its agent.
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while connect_observer(&discovery_root, &session).is_some() {
+                assert!(std::time::Instant::now() < deadline, "{name}: still up");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            let late = HmuxWorkflowSessionLauncher::new(runtime.clone(), discovery_root)
+                .follow_first_prompt(session)
+                .await;
+            assert_eq!(late, FirstPrompt::Unknown, "{name}");
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires DURE_QA_HMUX_RUNTIME"]
     async fn production_codex_prompt_bootstraps_without_a_provider_event() {
@@ -2250,5 +2595,39 @@ mod prompt_delivery_integration_tests {
             WorkflowPromptDeliveryOperationV1::AgentPrompt
         );
         assert_eq!(agent_prompt.terminal_epoch, descriptor.terminal_epoch);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod late_host_tests {
+    use super::*;
+    use crate::late_host::{Answer, Fixture};
+    use dure_app::ProviderIdV1;
+
+    /// A launch reports its gate once, so it waits past a Host's late hello
+    /// instead of leaving the person's question unseen (#3588).
+    #[tokio::test]
+    async fn a_launch_waits_for_a_host_that_answers_its_gate_report_late() {
+        let host = Fixture::new();
+        let served = host.host(vec![Answer::LeavesHello, Answer::AppliesReport]);
+        let fence = host.fence();
+        let session = WorkflowSessionGenerationV1 {
+            session_id: fence.session_id,
+            workspace_id: fence.workspace_id,
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            runner_principal: fence.runner_principal,
+            runner_instance: fence.runner_instance,
+            channel_epoch: fence.channel_epoch.to_string(),
+            host_instance_id: fence.host_instance_id,
+            terminal_epoch: fence.terminal_epoch,
+        };
+
+        HmuxWorkflowSessionLauncher::new(host.runtime(), host.path().join("discovery"))
+            .report_startup_gate(session, AgentSpawnStartupGateKindV1::WorkspaceTrust)
+            .await
+            .unwrap();
+
+        let served = served.join().unwrap();
+        assert_eq!((served[0].reports, served[1].reports), (0, 1));
     }
 }

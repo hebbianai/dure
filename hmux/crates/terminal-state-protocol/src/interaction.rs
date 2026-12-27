@@ -224,9 +224,13 @@ pub fn validate_input_intent(intent: &InputIntent) -> Result<(), ProtocolError> 
                 MAX_ATTENTION_ID_BYTES,
                 "attention response identity is empty or oversized",
             )?;
-            if value.keys.is_empty() || value.keys.len() > MAX_ATTENTION_RESPONSE_KEYS {
+            // What answers say is the Host's to check against its question,
+            // so it can name the mismatch; keys beside them, too.
+            if (value.keys.is_empty() && value.answers.is_empty())
+                || value.keys.len() > MAX_ATTENTION_RESPONSE_KEYS
+            {
                 return Err(ProtocolError::InvalidRecord(
-                    "attention response requires one to four keys",
+                    "attention response requires one to four keys or answers",
                 ));
             }
             value.keys.iter().try_for_each(validate_key)
@@ -328,6 +332,7 @@ pub fn validate_input_receipt(receipt: &InputReceipt) -> Result<(), ProtocolErro
             }
             Ok(())
         }
+        Some(input_receipt::Outcome::AnswersHandedOver(_)) => Ok(()),
         Some(input_receipt::Outcome::Refused(refused)) => validate_required_enum(
             InputRefusalReason::try_from(refused.reason).ok(),
             InputRefusalReason::Unspecified,

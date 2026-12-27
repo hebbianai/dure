@@ -7,7 +7,7 @@ import {
 	type ActionErrorPresentation,
 	presentActionError,
 } from "@/lib/agents/chat/actionErrorPresentation";
-import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
+import { agentChatErrorMessage, cloudInputRefusal } from "@/lib/agents/chat/agentChatConnectionError";
 import { sameAgentRuntimeFence } from "@/lib/agents/chat/agentConversationContract";
 import { EMPTY_CHAT_DRAFT } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
@@ -395,12 +395,13 @@ export function useChatComposerSend({
 					// Input the backend refused stays with the session until a
 					// draft has it.
 					const refused = dureBackendRefused(cause, RUNTIME_UNAVAILABLE);
-					if (refused && !taken) return false;
+					const cloud = cloudInputRefusal(cause, activeSession.page);
+					if ((refused || cloud) && !taken) return false;
 					sent = "failed";
 					// The notice of an exit says it was refused, beside its Resume.
 					if (shown && !(refused && providerExitRef.current))
 						setAttachmentError(
-							presentActionError(agentChatErrorMessage(cause)),
+							presentActionError(cloud ?? agentChatErrorMessage(cause)),
 						);
 					return taken;
 				};

@@ -14,8 +14,7 @@
 use super::devices::DeviceRegistry;
 use super::folder_questions::AnsweringPhone;
 use super::git_status::{GitStatusIntent, GitStatusRequest};
-use super::identity::DeviceToken;
-use super::listener::TlsConnection;
+use super::listener::{AuthenticatedHello, TlsConnection};
 use super::may_answer;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
@@ -40,10 +39,14 @@ use std::io::Write;
 pub(super) fn serve(
     mut tls: TlsConnection,
     registry: &DeviceRegistry,
-    device: &DeviceToken,
-    request: HubRequest,
+    hello: AuthenticatedHello<'_>,
     hub: &ServedHub<'_>,
 ) {
+    let AuthenticatedHello {
+        device,
+        request,
+        shows_chat_diffs,
+    } = hello;
     let may_answer = device.answers_allowed_at_ms.is_some();
     if !may_answer && let Some((framed, name)) = may_answer::refusal(&request) {
         write_frame(&mut tls, framed, name);
@@ -100,6 +103,9 @@ pub(super) fn serve(
             if let Some(questions) = hub.folder_questions {
                 questions.serve(&mut catalog);
             }
+            super::session_resume::offer(&mut catalog, hub.resumes, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             agent_read::offer(&mut catalog, hub.agent_reads.is_some(), |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
@@ -111,7 +117,10 @@ pub(super) fn serve(
             agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
-            catalog.personal = hub.has_messages().then_some(HubPersonal {
+            // The control plane always installs the screen link alongside the
+            // personal backend, even with no linked servers. Only the backend
+            // is needed to offer personal messages.
+            catalog.personal = hub.personal.map(|_| HubPersonal {
                 secret_v1: hub.secrets.is_some(),
                 secret_until_v1: hub.secrets.is_some(),
                 ..HubPersonal::SERVED
@@ -120,6 +129,8 @@ pub(super) fn serve(
                 .agent_spawn
                 .filter(|backend| backend.offered())
                 .map(|_| dure_hub_protocol::agent_spawn::AgentSpawnCapability::served());
+            // Date only this reply, after all reads, outside the source and kept layout.
+            catalog.now_unix_ms = Some(super::devices::now_ms());
             write_frame(&mut tls, catalog::encode(&catalog), "session_list");
         }
 
@@ -156,7 +167,11 @@ pub(super) fn serve(
                 );
             }
         }
-        HubRequest::Attach { writable, box_id } => attach::serve(tls, hub, writable, &box_id),
+        HubRequest::Attach {
+            writable,
+            box_id,
+            attach_outcome,
+        } => attach::serve(tls, hub, writable, &box_id, attach_outcome),
 
         // Push
         HubRequest::UpdatePushSubscriptionV1 { subscription } => write_frame(
@@ -324,6 +339,23 @@ pub(super) fn serve(
             )),
             "account_answer",
         ),
+        HubRequest::ResumeSessionV1 { target } => {
+            let answer = match hub.resumes {
+                Some(side)
+                    if hub.box_route(&target.box_id) == conversation::BoxRoute::Local
+                        && !target.action_id.trim().is_empty()
+                        && hub.permission.holds() =>
+                {
+                    side.resume(target, &device.device_id, &hub.permission)
+                }
+                _ => dure_hub_protocol::session_resume::ResumeOutcome::Refused,
+            };
+            write_frame(
+                &mut tls,
+                dure_hub_protocol::session_resume::encode(answer),
+                "resume_answer",
+            );
+        }
         HubRequest::SwitchSessionAccountV1 {
             session_id,
             action_id,
@@ -620,9 +652,13 @@ pub(super) fn serve(
         | HubRequest::AgentChatInterruptV1 { .. }
         | HubRequest::AgentChatAnswerV1 { .. }) => {
             let route = |box_id: &str| hub.box_route(box_id);
-            if let Some(framed) =
-                agent_chat::answer_request(hub.agent_chats, route, &request, &hub.permission)
-            {
+            if let Some(framed) = agent_chat::answer_request(
+                hub.agent_chats,
+                route,
+                &request,
+                &hub.permission,
+                shows_chat_diffs,
+            ) {
                 write_frame(&mut tls, framed, "chat_answer");
             }
         }
@@ -641,7 +677,7 @@ pub(super) fn serve(
         HubRequest::PersonalQueryV1 { box_id } => {
             if let Some(own) = hub.personal {
                 let query = personal_wire::read_query(&mut tls);
-                let keeper = hub.messages_of(own, &box_id);
+                let keeper = hub.messages_of(own, &box_id, None);
                 let answer = personal::answer_query(keeper.as_deref().map_err(|why| *why), query);
                 write_frame(&mut tls, personal_wire::encode_answer(&answer), "message");
             }
@@ -652,7 +688,7 @@ pub(super) fn serve(
                 let answer = if !may_answer && command.as_ref().is_ok_and(may_answer::answers) {
                     HubPersonalAnswer::failed(PersonalFailure::PhoneNotAllowed)
                 } else {
-                    let keeper = hub.messages_of(own, &box_id);
+                    let keeper = hub.messages_of(own, &box_id, command.as_ref().ok());
                     personal::answer_command(
                         keeper.as_deref().map_err(|why| *why),
                         command,
@@ -664,7 +700,7 @@ pub(super) fn serve(
         }
         HubRequest::PersonalWatchV1 { box_id } => {
             if let Some(own) = hub.personal {
-                let keeper = hub.messages_of(own, &box_id);
+                let keeper = hub.messages_of(own, &box_id, None);
                 personal::serve_watch(
                     &mut tls,
                     hub.connection,

@@ -47,6 +47,15 @@ impl PersonalPhones {
 }
 
 impl LocalSecrets for PersonalPhones {
+    #[cfg(test)]
+    fn budget(&self) -> Duration {
+        self.phones
+            .backend()
+            .ok()
+            .and_then(|state| state.phone_hub.secrets.test().phone_budget)
+            .unwrap_or(dure_phone_hub::secret::REQUEST_BUDGET)
+    }
+
     fn request(&self, phone: &SecretPhone<'_>, request: Request) -> Outcome {
         let (state, _permit) = self
             .phones

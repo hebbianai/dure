@@ -8,8 +8,9 @@
 //! report ending, and are published only beside a running agent. They change
 //! the agent's activity and attention, and when a reported end settles, only
 //! as the last four items below say; nothing else lets them. The one key
-//! they ever lead the Host to write is a brief's Enter the program never read
-//! (`brief_submit`, below). The Host reads them in eleven places:
+//! they ever lead the Host to write is an Enter for a sender: a brief's the
+//! program never read (`brief_submit`, below), or that of a message still on
+//! its line, where any status will do (`left_message`). The Host reads them in eleven places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -71,7 +72,7 @@ use super::osc_scanner::{OscFilter, OscScanEvent, OscScanner, OscTerminator};
 use super::provider_prompt::REPORT_DELAY;
 use super::{TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
-    AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
+    AgentProvider, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
 use open_review::OpenReviews;
@@ -307,6 +308,10 @@ impl ProgramStatus {
         self.records.mark_direct_launch();
     }
 
+    pub(super) fn managed_shell(&mut self, provider: AgentProvider) {
+        self.records.mark_managed_shell(provider);
+    }
+
     /// Process inspection found no agent in the terminal. The finding stays
     /// current until `current_until`.
     pub(super) fn seen_without_agent(&mut self, current_until: Instant) {
@@ -317,8 +322,8 @@ impl ProgramStatus {
     /// earlier command may have reported and returns whether any record was
     /// removed. A dialog the agent kept stays dated from its report; one that
     /// was removed is no longer open.
-    pub(super) fn agent_started(&mut self, now: Instant) -> bool {
-        let removed = self.records.keep_for_starting_agent(now);
+    pub(super) fn agent_started(&mut self, now: Instant, observed: Option<AgentProvider>) -> bool {
+        let removed = self.records.keep_for_starting_agent(now, observed);
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
         let _ = follow_blocked(&self.records, &mut self.open_dialog, now);
@@ -469,7 +474,7 @@ impl TerminalReplay {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
         }
-        self.program_reported_past_first_run_prompt();
+        self.program_reported_past_start();
         self.held_brief_start_moved(now);
         self.program_rest_ends_queue(now);
         // The fold that raises a prompt or ends its episode publishes the
@@ -791,7 +796,7 @@ mod tests {
         direct.direct_launch();
         direct.ingest(PROBE, opened);
         direct.ingest(BLOCKED, opened);
-        direct.agent_started(started);
+        direct.agent_started(started, None);
         assert_eq!(
             direct.blocked_since(),
             Some(opened),
@@ -805,7 +810,7 @@ mod tests {
         chained.ingest(PROBE, opened);
         chained.ingest(BLOCKED, opened);
         chained.ingest(PROBE, opened);
-        assert!(chained.agent_started(started));
+        assert!(chained.agent_started(started, None));
         assert_eq!(
             chained.blocked_since(),
             None,

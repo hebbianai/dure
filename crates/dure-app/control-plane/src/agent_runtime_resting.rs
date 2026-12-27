@@ -2,10 +2,16 @@
 //! with its conversation kept, until a message or a person wakes it. A
 //! Session's Host shows only that its provider exited, so a listing asks here
 //! which of those exits is a rest. Reading never wakes one.
-use dure_app::{AgentIdV1, AgentRuntimeBindingAuthorityV1, DomainStore as _, DomainStoreErrorV1};
+use dure_app::{
+    AgentIdV1, AgentRestAfterFailureV1, AgentRuntimeBindingAuthorityV1, DomainStore as _,
+    DomainStoreErrorV1,
+};
 use dure_app_sqlite::SqliteDomainStore;
+use dure_phone_hub::seats::SessionKey;
+use dure_phone_hub::watched_rows::Rest;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
@@ -20,6 +26,10 @@ struct RestingAgentV1 {
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     resting_since_ms: i64,
+    /// Present when its last turn failed, with the reason where one is known:
+    /// resting doesn't settle that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_turn_failed: Option<AgentRestAfterFailureV1>,
     /// A schedule started it (#566). Its work is over once it rests, so a
     /// list of agents leaves it out, as it does one that ended (#3595).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -74,17 +84,20 @@ async fn resting(store: &SqliteDomainStore) -> Result<Vec<Resting>, DomainStoreE
     Ok(resting)
 }
 
-/// The terminal Sessions whose Agent rests, as (Session ID, Hmux workspace ID,
-/// since when), for rows that name only the Session. Those of a schedule's
-/// Agents are left out.
+/// The terminal Sessions whose Agent rests, for rows that name only the
+/// Session. Those of a schedule's Agents are left out.
 pub(crate) async fn listed_sessions(
     store: &SqliteDomainStore,
-) -> Result<Vec<(String, String, i64)>, DomainStoreErrorV1> {
+) -> Result<HashMap<SessionKey, Rest>, DomainStoreErrorV1> {
     let resting = resting(store).await?;
     Ok(resting
         .into_iter()
         .filter(|agent| !agent.started_by_schedule)
         .filter_map(|agent| {
+            let rest = Rest {
+                since_ms: u64::try_from(agent.since_ms).ok()?,
+                after_failure: agent.observed.resting_failure().is_some(),
+            };
             let AgentRuntimeObservedV1::Transitioning { transition, .. } = agent.observed else {
                 return None;
             };
@@ -93,11 +106,11 @@ pub(crate) async fn listed_sessions(
             else {
                 return None;
             };
-            Some((
-                authority.binding.session_id,
-                authority.runtime_workspace_id,
-                agent.since_ms,
-            ))
+            let session = SessionKey {
+                session_id: authority.binding.session_id,
+                workspace_id: authority.runtime_workspace_id,
+            };
+            Some((session, rest))
         })
         .collect())
 }
@@ -115,6 +128,7 @@ pub(crate) async fn list(state: &ServiceState, body: &Value) -> Result<Value, St
         agents.push(RestingAgentV1 {
             name: name.map(|agent| agent.display_name),
             resting_since_ms: resting.since_ms,
+            last_turn_failed: resting.observed.resting_failure(),
             started_by_schedule: resting.started_by_schedule,
             session: rested_session(state, &resting.observed),
             agent_id: resting.agent_id,

@@ -33,6 +33,7 @@ export const appEnglishTranslations: Record<string, string> = {
 	"app.menuBar.waiting": "Dure: {count} waiting for you",
 	"app.menuBar.waitingLine": "{count} waiting for you",
 	"app.notifications.agentProcessExited": "The agent process has exited",
+	"app.notifications.terminalEnded": "This terminal ended",
 	"app.quickMessage.chooseAgent": "Choose an agent",
 	"app.quickMessage.findAgent": "Find an agent",
 	"app.quickMessage.newAgent": "New agent…",

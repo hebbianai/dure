@@ -29,18 +29,18 @@ import {
   releaseNeed,
 } from "./lib/hosted-macos-line.mjs";
 import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
-import { isReleaseTag } from "./lib/public-release-contract.mjs";
+import { isReleaseTag } from "./lib/release-version.mjs";
 
-export const PRIORITY_EVENTS = Object.freeze(["workflow_dispatch", "push", "merge_group"]);
+const PRIORITY_EVENTS = Object.freeze(["workflow_dispatch", "push", "merge_group"]);
 // Pushes to main share one concurrency group, main's merge queue builds only a
 // few entries at once, and even a batch of branch dispatches stays well below
 // this, so every unfinished main or release run is among the newest runs of its
 // event.
-export const RUNS_PER_EVENT = 50;
+const RUNS_PER_EVENT = 50;
 // Unfinished runs that have jobs. A main run still behind its concurrency group
 // ("pending") has none, and it usually needs no hosted macOS runner at all, since
 // the merge queue checked its commits before they landed.
-export const STARTED_RUN_STATUSES = new Set(["requested", "queued", "waiting", "in_progress"]);
+const STARTED_RUN_STATUSES = new Set(["requested", "queued", "waiting", "in_progress"]);
 const UNFINISHED_RUN_STATUSES = new Set(["pending", ...STARTED_RUN_STATUSES]);
 const RELEASE_WORKFLOW = ".github/workflows/release.yml";
 const PUBLIC_WORKFLOW = ".github/workflows/public-repository.yml";

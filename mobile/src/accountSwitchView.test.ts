@@ -31,6 +31,7 @@ function actions(overrides: Partial<AccountSheetActions> = {}): AccountSheetActi
     dismiss: vi.fn(),
     reload: vi.fn(),
     choose: vi.fn(),
+    cancelSwitch: vi.fn(),
     confirm: vi.fn(),
     cancelConfirm: vi.fn(),
     ...overrides,
@@ -210,6 +211,53 @@ describe("renderAccountSheet", () => {
     cancel?.click();
     expect(confirm).toHaveBeenCalledOnce();
     expect(cancelConfirm).toHaveBeenCalledOnce();
+  });
+
+  /** The account a switch waits for is pressed to change one's mind (#3902):
+   * its row says so, and one press takes the switch back with no question. */
+  it("says Cancel switch on the account a switch waits for, and takes the switch back with one press", () => {
+    const waiting: SessionAccountChoice[] = [ACCOUNTS[0], ACCOUNTS[1], { ...ACCOUNTS[2], pending: true }];
+    const choose = vi.fn();
+    const cancelSwitch = vi.fn();
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Laptop", stage: { kind: "ready", accounts: waiting } },
+      actions({ choose, cancelSwitch }),
+    );
+    document.body.append(host);
+
+    const row = host.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');
+    // It names its act: a bare Cancel in a sheet reads as closing the sheet.
+    expect(row?.querySelector(".account-sheet__cancel")?.textContent).toBe(t("account.cancelSwitch"));
+    expect(host.querySelectorAll(".account-sheet__cancel")).toHaveLength(1);
+    row?.click();
+    expect(cancelSwitch).toHaveBeenCalledWith(waiting[2]);
+    expect(choose).not.toHaveBeenCalled();
+
+    const going = renderAccountSheet(
+      { session: "claude-2", computer: "Laptop", stage: { kind: "ready", accounts: waiting, switching: waiting[2] } },
+      actions(),
+    );
+    expect(going.querySelector(".account-sheet__waiting")?.textContent).toBe(t("account.cancelling", { account: "Spare" }));
+  });
+
+  /** With no account in use listed there is nothing to stay on: the press is
+   * the switch it always was, and the row keeps its mark. */
+  it("keeps the waiting account an ordinary choice when no account in use is listed", () => {
+    const waiting: SessionAccountChoice[] = [ACCOUNTS[0], { ...ACCOUNTS[2], pending: true }];
+    const choose = vi.fn();
+    const cancelSwitch = vi.fn();
+    const host = renderAccountSheet(
+      { session: "claude-2", computer: "Laptop", stage: { kind: "ready", accounts: waiting } },
+      actions({ choose, cancelSwitch }),
+    );
+    document.body.append(host);
+
+    const row = host.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');
+    expect(row?.querySelector(".account-sheet__cancel")).toBeNull();
+    expect(row?.querySelector(".account-sheet__mark--pending")).not.toBeNull();
+    row?.click();
+    expect(choose).toHaveBeenCalledWith(waiting[1]);
+    expect(cancelSwitch).not.toHaveBeenCalled();
   });
 
   it("locks the list while a switch is on its way and says where it is going", () => {

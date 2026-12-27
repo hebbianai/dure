@@ -1,4 +1,4 @@
-import { type RefObject, useRef } from "react";
+import type { RefObject } from "react";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
@@ -17,7 +17,6 @@ export function AccountsDialog({
 	initialAddingProvider?: Provider;
 	returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
-	const handingOffToLogin = useRef(false);
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
 			<DialogContent
@@ -34,17 +33,12 @@ export function AccountsDialog({
 				onCloseAutoFocus={(event) => {
 					if (!returnFocusRef?.current) return;
 					event.preventDefault();
-					// Opening a login pane transfers focus there; only dismissal returns it.
-					if (!handingOffToLogin.current) returnFocusRef.current.focus();
+					returnFocusRef.current.focus();
 				}}
 				className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-3xl"
 			>
 				<DialogTitle className="sr-only">{t("agents.settings.title")}</DialogTitle>
 				<AccountsPage
-					onClose={() => {
-						handingOffToLogin.current = true;
-						onClose();
-					}}
 					recovery={recovery}
 					initialAddingProvider={initialAddingProvider}
 				/>

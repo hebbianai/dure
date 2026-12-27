@@ -5,10 +5,11 @@ import type {
 	AgentTimelineItemBodyV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationTypes";
-import type {
-	AgentTimelineFailureV1,
-	TurnFailureCause,
-	TurnFailureReason,
+import {
+	type AgentTimelineFailureV1,
+	turnErrorDetail,
+	type TurnFailureCause,
+	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
 
 /** dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1 */
@@ -32,12 +33,11 @@ export function isTurnFailureCauseRow(
 	clientMessageId: string | null,
 ): boolean {
 	const body = row.item.body;
-	return (
-		clientMessageId !== null &&
-		row.item.clientMessageId === clientMessageId &&
-		((body.type === "provider_evidence" && body.kind === TURN_FAILURE_CAUSE_EVIDENCE_KIND) ||
-			(body.type === "error" && body.code === PROVIDER_ERROR_CODE))
-	);
+	if (clientMessageId === null || row.item.clientMessageId !== clientMessageId) return false;
+	if (body.type === "provider_evidence") return body.kind === TURN_FAILURE_CAUSE_EVIDENCE_KIND;
+	// Keep a newer backend's cloud detail with the failure even if we
+	// don't have a translation for its code yet.
+	return body.type === "error" && (body.code === PROVIDER_ERROR_CODE || body.code.startsWith("cloud_"));
 }
 
 /** The provider's cause of the failed turn that sent `clientMessageId`, from
@@ -57,7 +57,7 @@ export function turnFailureCause(
 			requiredRuntimeVersion: null,
 		};
 		if (body.type === "error") {
-			cause = { ...cause, words: body.message };
+			cause = { ...cause, words: turnErrorDetail(body) };
 		} else if (body.type === "provider_evidence") {
 			const value = body.value as {
 				error?: unknown;

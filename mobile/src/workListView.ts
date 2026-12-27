@@ -9,6 +9,7 @@
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { isMonoRowDetail } from "@/lib/spaces/rowInfoLine";
 import { waitsForPerson } from "@/lib/team/recentConversations";
+import type { RowAgentAway } from "@/lib/work/rowAgentNow";
 import type { UnifiedRow } from "./allSessions";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconMessage from "./assets/icon-message-square.svg";
@@ -19,7 +20,7 @@ import iconX from "./assets/icon-x.svg";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { ApprovalAnswer } from "./chat";
 import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from "./dom";
-import type { NeedsYouCard } from "./homeProjection";
+import { stateWords, workingWords } from "./workingTurn";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
 import { bindPressHold } from "./pressHold";
@@ -30,14 +31,15 @@ import type { MenuAnchor } from "./sessionRowMenuPlacement";
 import { holdsConversation, type LastConversation } from "./lastConversation";
 import { drawParts, partsAround } from "./textParts";
 import {
+	FINISHED_GROUP,
 	searchWork,
 	type WorkItem,
 	type WorkItemGroup,
 	workItemComputer,
 	workItemName,
-	type WorkItemAway,
 	workItemAway,
 	workItemOpens,
+	workItemStop,
 	workItemWords,
 	workItemWorks,
 	type WorkList,
@@ -56,6 +58,7 @@ import {
 	waitsInline,
 	waitsOnApproval,
 } from "./workWaits";
+import { startPlace, startWords } from "./workFailedStart";
 import "./workList.css";
 
 export interface WorkRowsModel {
@@ -79,6 +82,7 @@ export interface WorkRowsModel {
 export type CurrentConversation = LastConversation;
 
 export interface WorkRowsActions extends WaitActions {
+	readonly openFailedStart?: (key: string) => void;
 	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]>) => void;
 	/** The person folded a group, or opened it again. */
 	readonly fold?: (key: string, folded: boolean) => void;
@@ -98,9 +102,9 @@ function lead(item: WorkItem, opening: boolean, namesState = false): HTMLElement
 		return mark;
 	}
 	mark.append(
-		view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
+		item.failedStart ? providerGlyph(item.failedStart.providerId) : view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
 	);
-	const state = view && !item.waits ? workRowState(view) : undefined;
+	const state = item.failedStart && item.failedStart.stage !== "folder_not_trusted" ? "error" : view && !item.waits ? workRowState(view) : undefined;
 	if (state && AGENT_STATUS_MARK[state].onGlyph) {
 		// Where the row's words name the state, the mark is not named again.
 		const badge = agentDot(state, { decorative: namesState });
@@ -158,12 +162,13 @@ const AWAY_WORDS = {
 	unreached: ["work.row.unreachable", "work.row.unreachableMessageWaits"],
 } as const;
 
-const awayWords = (away: WorkItemAway): string =>
+const awayWords = (away: RowAgentAway): string =>
 	away.messageWaits && away.restingSinceMs !== undefined
 		? t("work.row.restingMessageWaits")
 		: t(AWAY_WORDS[away.kind][away.messageWaits ? 1 : 0]);
 
 type Said =
+	| { readonly working: HTMLElement; readonly namesState: true }
 	| {
 			readonly text: string;
 			readonly message?: boolean;
@@ -175,9 +180,9 @@ type Said =
 
 /** The row's state already says which error it is: the usage limit that
  * stopped the agent, and when that resets (`rowStateWords`, #2170). */
-function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
+function limitSaid(item: WorkItem, now: number): boolean {
 	const resets = item.view?.agent?.limitResetsAtMs;
-	return card.status.kind === "error" && resets !== undefined && resets > now;
+	return item.view?.need?.reason === "error" && resets !== undefined && resets > now;
 }
 
 /** What the row says: that its conversation's agent works now, in its
@@ -188,15 +193,25 @@ function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
  * its computer says the agent does. A computer that says none of them gets
  * the row without words. In place of the newest words, as the desktop's row
  * says it (#3407): that its agent isn't running, exited unexpectedly or
- * can't be reached, where that changes what the person should expect. */
-function said(item: WorkItem, away: WorkItemAway | undefined, now: number): Said | undefined {
+ * can't be reached, where that changes what the person should expect; and
+ * that its turn failed (#4550). Where the row's state words say why it stopped
+ * or that it goes on by itself, they stand alone. */
+function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said | undefined {
+	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
-	if (item.talk && workItemWorks(item)) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
+	const stop = workItemStop(item, now);
+	if (stop === "stopped" && !limitSaid(item, now)) return { text: t("agents.chat.lifecycle.turn_failed"), namesState: true };
+	if (stop) return undefined;
+	if (item.view && workItemWorks(item)) {
+		if (item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
+			return { working: workingWords(item.view), namesState: true };
+		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
+	}
 	const newest = workItemWords(item);
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;
 	if (files > 0) return { text: t(files === 1 ? "home.talks.files.one" : "home.talks.files.other", { n: files }) };
-	if (item.card) return limitSaid(item, item.card, now) ? undefined : drawParts(waitParts(item.card));
+	if (item.card) return limitSaid(item, now) ? undefined : drawParts(waitParts(item.card));
 	if (item.view && workRowState(item.view) === "exited")
 		return { text: t(AGENT_STATUS_MARK.exited.labelKey), namesState: true };
 	const detail = item.view?.detail;
@@ -214,7 +229,10 @@ function words(what: Said | undefined, state: readonly HTMLElement[]): HTMLEleme
 		node.append(lead);
 	}
 	if (Array.isArray(what)) node.append(...what);
-	else if (what && "text" in what) {
+	else if (what && "working" in what) {
+		node.classList.add("work-row__words--working");
+		node.append(what.working);
+	} else if (what && "text" in what) {
 		node.append(what.text);
 		if (what.message) withMessageLang(node, what.text);
 		if (what.mono) node.classList.add("work-row__words--mono");
@@ -225,6 +243,7 @@ function words(what: Said | undefined, state: readonly HTMLElement[]): HTMLEleme
 /** The way a press on the row goes, or none: an exited agent's row shows its
  * session's details. */
 function press(item: WorkItem, actions: WorkRowsActions): (() => void) | undefined {
+	if (item.failedStart) return () => actions.openFailedStart?.(item.key);
 	const opens = workItemOpens(item);
 	if (opens && "talk" in opens) {
 		const openTalk = actions.openTalk;
@@ -264,6 +283,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const waits = item.waits;
 	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");
 	item$.dataset.work = item.key;
+	if (workItemStop(item, model.now)) item$.classList.add("work-row--stopped");
 	const current = holdsConversation(item, model.current);
 	if (current) item$.classList.add("work-row--current");
 	// It stands under its lead, the row before it.
@@ -283,6 +303,11 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const when = time(item, model.now);
 	if (when) head.append(when);
 	body.append(head);
+	if (item.failedStart) {
+		item$.classList.add("work-row--failed-start");
+		if (item.failedStart.stage === "folder_not_trusted") item$.classList.add("work-row--folder-declined");
+		body.append(element("span", "work-row__facts", startPlace(item.failedStart)));
+	}
 	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits) : { fields: [], namesState: false };
 	// Two rows of one name on two computers each say which, unless the time
 	// already names the server.
@@ -294,8 +319,8 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	];
 	// Keep the login outside the clamped preview. A long name may need
 	// another line, even on a row that has a message or an unread mark.
-	const status = label && view && !away && !item.card && !fields.length && !view.computerSilent
-		? t(AGENT_STATUS_MARK[workRowState(view)].labelKey)
+	const status = label && view && !(what && "working" in what) && !away && !item.card && !fields.length && !view.computerSilent
+		? stateWords(workRowState(view), view)
 		: undefined;
 	if (status) fields.push(element("span", "session-row__field", status));
 	if (label) {
@@ -314,7 +339,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	if (line || waits) {
 		const sub = element("span", "work-row__sub");
 		if (line) sub.append(line);
-		if (waits) sub.append(unreadMark(item));
+		if (waits && !item.failedStart) sub.append(unreadMark(item));
 		body.append(sub);
 	}
 	const namesState =
@@ -347,8 +372,9 @@ function renderWorkRows(
 /** A group's heading, which folds its rows, and the rows. Folded, the
  * heading says how many it holds. */
 function renderGroup(group: WorkItemGroup, model: WorkRowsModel, actions: WorkRowsActions): HTMLElement[] {
-	const rows = renderWorkRows(group.key, group.items, model, actions, group.under);
-	const label = group.pinned ? t("spaces.pane.pinned") : (group.name ?? t("work.row.other"));
+	const finished = group.key === FINISHED_GROUP;
+	const rows = renderWorkRows(group.key, finished ? [] : group.items, model, actions, group.under);
+	const label = finished ? t("work.list.finished.label") : group.pinned ? t("spaces.pane.pinned") : (group.name ?? t("work.row.other"));
 	const heading = element("button", "work-fold");
 	heading.type = "button";
 	heading.dataset.group = group.key;
@@ -358,14 +384,17 @@ function renderGroup(group: WorkItemGroup, model: WorkRowsModel, actions: WorkRo
 			glyph(iconChevronRight, 12, "work-fold__chevron"),
 			groupHeading(label, folded ? group.items.length : undefined),
 		);
+		if (!folded && !rows.childElementCount)
+			rows.append(...group.items.map((item) => renderRow(item, model, actions, group.under.has(item.key))));
 		rows.hidden = folded;
 	};
-	draw(model.folded?.has(group.key) === true);
+	// Keep departures from the default. Only Finished starts folded.
+	draw((model.folded?.has(group.key) === true) !== finished);
 	// In place: the rows around it stay where the person reads them.
 	heading.addEventListener("click", () => {
 		const folded = !rows.hidden;
 		draw(folded);
-		actions.fold?.(group.key, folded);
+		actions.fold?.(group.key, folded !== finished);
 	});
 	return [heading, rows];
 }
@@ -374,7 +403,7 @@ function renderGroup(group: WorkItemGroup, model: WorkRowsModel, actions: WorkRo
  * heading. One project and nothing pinned is a plain list. */
 export function renderWorkList(model: WorkRowsModel, actions: WorkRowsActions): HTMLElement[] {
 	const { top, groups } = model.list;
-	const headed = groups.length > 1 || groups.some((group) => group.pinned);
+	const headed = groups.length > 1 || groups.some((group) => group.pinned || group.key === FINISHED_GROUP);
 	if (!headed) {
 		const [only] = groups;
 		const items = [...top, ...(only?.items ?? [])];

@@ -1,13 +1,14 @@
 /**
  * Stopping and removing an agent from the phone (`RemoveAgentV1`).
  *
- * Offered only for rows where a reachable computer advertised
- * `presentation.removable === true`, so older computers are never asked.
+ * A reachable computer offers this for a removable session or a failed
+ * start. Only the latter carries the time of the failure.
  * The confirmation comes first, then the owner check every approval passes
  * (`approvalAnswers.ts`). The workspace, files and history stay.
  */
 
 import type { HubAgentRemoveRefusal } from "@/lib/hub/agentRemoveWire";
+import type { WorkListChoices } from "@/lib/work/workSections";
 import type { HubSessions } from "./allSessions";
 import type { AgentRemoveOutcome } from "./agentRemoveWire";
 import { sendAgentRemoval } from "./approvalAnswers";
@@ -17,12 +18,14 @@ import { renderConfirmDialog } from "./confirmDialog";
 import { t } from "./i18n";
 import type { RowMenuItem } from "./sessionRowMenu";
 
-export interface RemovableAgent {
+export type RemovableAgent = {
   readonly hubId: string;
   readonly agentId: string;
-  readonly sessionId: string;
   readonly title: string;
-}
+} & (
+  | { readonly sessionId: string; readonly startFailedAtMs?: never }
+  | { readonly sessionId?: never; readonly startFailedAtMs: number; readonly hideOnRemove?: WorkListChoices["hidden"] }
+);
 
 export type RemoveConfirmState = RemovableAgent & { readonly busy?: boolean };
 
@@ -73,7 +76,8 @@ export function renderRemoveAgentConfirm(
   return renderConfirmDialog(
     {
       title: t("agentRemove.confirm.title", { name: target.title }),
-      description: t("agentRemove.confirm.description"),
+      // A start that failed has no agent to stop.
+      description: t(target.startFailedAtMs === undefined ? "agentRemove.confirm.description" : "agentRemove.confirm.failedStart"),
       confirmLabel: t("agentRemove.confirm.verb"),
       busy: target.busy === true,
     },
@@ -95,7 +99,8 @@ export function createAgentRemover(port: {
   readonly report: (message: string) => void;
   /** The owner check or the computer's answer is in. */
   readonly finish: (removed: boolean) => void;
-  readonly refresh: () => Promise<void>;
+  readonly hideRemoved: (mark: WorkListChoices["hidden"]) => void;
+  readonly refresh: (failedStartHub?: string) => Promise<void>;
   readonly onRefusal: (message: string) => void;
 }): AgentRemover {
   /** The last press whose outcome is unknown, so pressing Remove on that agent
@@ -103,9 +108,12 @@ export function createAgentRemover(port: {
   let open: { readonly agent: string; readonly actionId: string } | undefined;
 
   return {
-    async remove({ hubId, agentId }) {
-      const agent = JSON.stringify([hubId, agentId]);
-      const actionId = open?.agent === agent ? open.actionId : port.newActionId();
+    async remove(target) {
+      const { hubId, agentId, startFailedAtMs } = target;
+      const agent = JSON.stringify([hubId, agentId, startFailedAtMs]);
+      // A late confirmation for a failed start must never stop a live session.
+      const prefix = startFailedAtMs === undefined ? "" : `start:${startFailedAtMs}:`;
+      const actionId = open?.agent === agent ? open.actionId : prefix + port.newActionId();
       open = { agent, actionId };
       let answer: AgentRemoveOutcome | undefined;
       let refusal: string | undefined;
@@ -117,14 +125,16 @@ export function createAgentRemover(port: {
           return port.finish(false);
         }
         if (answer.code !== "screen_silent") open = undefined;
-        if (answer.removed) port.report(t("agentRemove.done"));
-        else refusal = agentRemoveRefusalText(answer.code);
+        if (answer.removed) {
+          if (target.startFailedAtMs !== undefined && target.hideOnRemove) port.hideRemoved(target.hideOnRemove);
+          port.report(t("agentRemove.done"));
+        } else refusal = (startFailedAtMs !== undefined && failedStartRefusal(answer.code)) || agentRemoveRefusalText(answer.code);
       } catch (error) {
         refusal = port.describeError(error);
       }
       port.finish(answer?.removed === true);
       try {
-        await port.refresh();
+        await port.refresh(startFailedAtMs === undefined ? undefined : hubId);
       } finally {
         // A read clears the banner, so the refusal is shown after it.
         if (refusal !== undefined) port.onRefusal(refusal);
@@ -143,6 +153,15 @@ const REFUSALS: { readonly [Code in HubAgentRemoveRefusal]: string } = {
   remove_failed: "agentRemove.refused.failed",
   unknown: "agentRemove.refused.unknown",
 };
+
+/** What a failed start's own refusals say: its agent may be running, since a
+ * later try or a launch left it a session, or it failed anew since the person
+ * looked. */
+function failedStartRefusal(code: HubAgentRemoveRefusal | null): string | undefined {
+  if (code === "source_retained") return t("agentRemove.refused.started");
+  if (code === "not_removable") return t("agentRemove.refused.startChanged");
+  return undefined;
+}
 
 /** Why the computer did not remove the agent, in this phone's words. */
 export function agentRemoveRefusalText(code: HubAgentRemoveRefusal | null): string {

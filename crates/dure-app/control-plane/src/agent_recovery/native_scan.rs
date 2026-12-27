@@ -46,6 +46,9 @@ pub(crate) struct NativeFailures {
     /// The Agents of this pass whose provider reports its quotas per group
     /// of models.
     quota_groups: BTreeSet<AgentIdV1>,
+    /// The other Agents of this pass recovery may move, whose dialog may be
+    /// their provider's limit (#2662).
+    dialogs: BTreeSet<AgentIdV1>,
     limits: LimitEpisodes,
     watches: Arc<TargetWatches>,
 }
@@ -63,6 +66,7 @@ impl NativeFailures {
             watched: BTreeSet::new(),
             unchanged_watched: BTreeSet::new(),
             quota_groups: BTreeSet::new(),
+            dialogs: BTreeSet::new(),
             limits,
             watches,
         }
@@ -72,15 +76,25 @@ impl NativeFailures {
 impl HostReader for NativeFailures {
     fn wants(
         &mut self,
-        _state: &ServiceState,
+        state: &ServiceState,
         agent: &NativeTerminalAgentV1,
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
         if !agent.recovery_candidate && !agent.reads_quota_groups {
             return false;
         }
+        if let Some(waiting) = state.rehost_watches.waiting(&agent.agent_id, authority) {
+            if waiting {
+                return false;
+            }
+            // The same failure still needs its first attempt.
+            self.sent
+                .retain(|(agent_id, ..)| agent_id != &agent.agent_id);
+        }
         if agent.reads_quota_groups {
             self.quota_groups.insert(agent.agent_id.clone());
+        } else if agent.recovery_candidate {
+            self.dialogs.insert(agent.agent_id.clone());
         }
         // An unfinished attempt is the owner's until it settles, and is only
         // probed while the owner waits for its Host to change.
@@ -104,19 +118,26 @@ impl HostReader for NativeFailures {
             }
             return;
         }
+        // An episode only a usage reading, or the provider's own records,
+        // make a limit: agy's error with no reason, or another provider's
+        // dialog, which the owner reads once, and again on a newer reading.
         let untyped = if self.quota_groups.contains(&reading.agent_id) {
-            let untyped = reading.runtime.settled_untyped_error();
-            self.limits.saw(
-                &reading.agent_id,
-                untyped.map(|attention_id| (reading.terminal_epoch(), attention_id)),
-            );
-            untyped
+            reading.runtime.settled_untyped_error().map(str::to_owned)
+        } else if self.dialogs.contains(&reading.agent_id) {
+            self.dialog_or_after(reading)
         } else {
             None
         };
-        let Some(attention_id) =
-            recoverable_failure(&reading.runtime).or_else(|| untyped.map(str::to_owned))
-        else {
+        if self.quota_groups.contains(&reading.agent_id) || self.dialogs.contains(&reading.agent_id)
+        {
+            self.limits.saw(
+                &reading.agent_id,
+                untyped
+                    .as_deref()
+                    .map(|attention_id| (reading.terminal_epoch(), attention_id)),
+            );
+        }
+        let Some(attention_id) = recoverable_failure(&reading.runtime).or(untyped) else {
             return;
         };
         let episode = (
@@ -135,6 +156,10 @@ impl HostReader for NativeFailures {
         let unchanged = std::mem::take(&mut self.unchanged_watched);
         self.watched.clear();
         self.quota_groups.clear();
+        if complete {
+            self.limits.retain_dialog_turns(&self.dialogs);
+        }
+        self.dialogs.clear();
         for agent_id in self.watches.finish(&unchanged, complete) {
             let _ = self.wake.send(agent_id);
         }
@@ -146,6 +171,33 @@ impl HostReader for NativeFailures {
             self.limits.retain_open(&failing);
             self.sent = failing;
         }
+    }
+}
+
+impl NativeFailures {
+    /// The dialog the Agent's Host waits on, or the one it waited on over the
+    /// turn it reads as working once that dialog was closed: the episode
+    /// stays the dialog's. Any other turn is no such episode.
+    fn dialog_or_after(&self, reading: &HostReading) -> Option<String> {
+        let epoch = reading.terminal_epoch();
+        if let Some(attention_id) = reading.runtime.terminal_dialog() {
+            match reading.runtime.dialog_turn() {
+                Some(turn) => self
+                    .limits
+                    .saw_dialog(&reading.agent_id, epoch, turn, attention_id),
+                None => self.limits.dialog_turn_ended(&reading.agent_id),
+            }
+            return Some(attention_id.to_owned());
+        }
+        let after = reading
+            .runtime
+            .working_turn()
+            .and_then(|turn| self.limits.dialog_of(&reading.agent_id, epoch, turn));
+        if after.is_none() && reading.runtime.attention_id().is_none() {
+            // That turn ended, or another terminal runs.
+            self.limits.dialog_turn_ended(&reading.agent_id);
+        }
+        after
     }
 }
 

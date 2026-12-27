@@ -218,6 +218,16 @@ describe("deriveNeedsPerson", () => {
 	});
 });
 
+describe("an agent that rests after a failed turn (#3928)", () => {
+	it("still needs its person, since when it did before the rest, until it is woken", () => {
+		const facts = { waitingSince: { a: 5 }, failures: {}, restingAfterFailure: { a: true } } as const;
+		const need = (state: "exited" | "working") =>
+			deriveNeedsPerson([{ id: "a" }], { ...facts, displayStates: { a: state } }).get("a");
+		expect(need("exited")).toEqual({ reason: "error", sinceMs: 5 });
+		expect(need("working")).toBeUndefined();
+	});
+});
+
 describe("the window's needs-person map", () => {
 	function seed(sessionPatch: Parameters<typeof hmuxSessionMetadataFixture>[0]) {
 		useStore.setState({

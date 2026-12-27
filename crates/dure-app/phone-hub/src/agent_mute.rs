@@ -131,6 +131,7 @@ mod tests {
             // The last one runs on another backend and is listed here too.
             chat_sessions: vec![chat("muted", true), chat("loud", false)],
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             layout: None,
             push_registration: None,
             sessions: vec![
@@ -142,6 +143,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,

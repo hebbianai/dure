@@ -4,7 +4,7 @@
  * place of its row's words, and the server keys and folders that wait above the
  * rows.
  *
- * Which agents wait is decided in `homeProjection.needsYou`. An approval is
+ * Which agents wait is decided in `homeProjection.openRequests`. An approval is
  * answered through the same request the chat card sends, past the same
  * approval sheet, so its row is a second place to press the button, not a
  * second way to answer. Allow and Deny stand only where the computer carried
@@ -13,14 +13,15 @@
  */
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
-import { requestFiles } from "./agentChatFiles";
+import { openedDiffs } from "./agentChatFiles";
 import {
-	canAllowPermission,
+	addPermissionAnswers,
+	canRetry,
 	type ChatRequestAnswer,
 	hasOptionDescriptions,
-	permissionAnswer,
 	permissionTitle,
 	questionOptionButton,
 	singleChoiceAnswer,
@@ -62,6 +63,8 @@ export interface WaitActions {
 	readonly answerQuestion?: (card: NeedsYouCard, option: string) => void;
 	/** Answer a chat-owned agent's permission or single-choice question in place (#2471). */
 	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => void;
+	/** Send the message of a chat-owned agent's failed turn once more (#4290). */
+	readonly retryTurn?: (card: NeedsYouCard) => void;
 	/** Accept or decline a server key. Without it the card only shows it. */
 	readonly answerKey?: (card: KeyAskCard, accept: boolean) => void;
 	/** Trust a folder or end the start that waits for it. As for a key. */
@@ -84,6 +87,7 @@ export interface ComputerAsks {
 /** The presses on the list's answers. The list is drawn anew with the rest of
  * home, so they outlive its elements. */
 const presses = createRequestPresses();
+const diffs = openedDiffs();
 
 /** The request or wait a row stands for. A Host counts its attention ids from
  * the start of each terminal, so one alone names no request. */
@@ -100,8 +104,9 @@ export function rowRequestKey(
 	]);
 }
 
-export function needsYouKey({ view: { row }, approval, question, chatRequest }: NeedsYouCard): string {
-	return rowRequestKey(row, (approval ?? question)?.attentionId ?? chatRequest?.pending.request_id);
+export function needsYouKey({ view: { row }, approval, question, chatRequest, failure }: NeedsYouCard): string {
+	const failed = failure ? `failure:${failure.sequence}` : undefined;
+	return rowRequestKey(row, (approval ?? question)?.attentionId ?? chatRequest?.pending.request_id ?? failed);
 }
 
 /**
@@ -121,7 +126,8 @@ export function waitShown(
 		const answer = chatAnswers[key];
 		return !(answer?.requestId === card.chatRequest.pending.request_id && answer.state === "sent");
 	}
-	return true;
+	// Its message went again: the next turn is on its way.
+	return !(card.failure && chatAnswers[key]?.state === "sent");
 }
 
 /** Whether the row opens on its approval: the agent waits on one. */
@@ -137,12 +143,20 @@ export function waitsInline(card: NeedsYouCard): boolean {
 }
 
 /** Tells the presses which answers stand this draw, the computers' asks first, so a new
- * answer under the finger holds still a moment (`requestPress.ts`). */
-export function placeWaits(cards: readonly NeedsYouCard[], { keys, folders }: ComputerAsks): void {
+ * answer under the finger holds still a moment (`requestPress.ts`). What waits on a
+ * lead has its card in Talk alone: its opened changes stay, but it is new on
+ * this list once it waits on the person. */
+export function placeWaits(
+	cards: readonly NeedsYouCard[],
+	{ keys, folders }: ComputerAsks,
+	leadsCards: readonly NeedsYouCard[] = [],
+): void {
+	const requests = cards.map(needsYouKey);
+	diffs.keep([...requests, ...leadsCards.map(needsYouKey)]);
 	presses.place([
 		...waiting(keys, keyAskKey).map(keyAskKey),
 		...waiting(folders, folderCardKey).map(folderCardKey),
-		...cards.map(needsYouKey),
+		...requests,
 	]);
 }
 
@@ -188,6 +202,59 @@ function terminalWaitText(card: NeedsYouCard): string | undefined {
 export function waitParts(card: NeedsYouCard): readonly TextPart[] {
 	const said = terminalWaitText(card);
 	return said === undefined ? needsPersonParts(card.status, card.server) : [{ text: said }];
+}
+
+/** What stopped an agent in error, in its own chat's sentences: Dure's own
+ * second sentence too, such as a cloud's, and never a provider's raw words,
+ * which that chat shows. A terminal agent's computer sends no reason. */
+function failureSentences({ failure, view }: NeedsYouCard): readonly string[] {
+	if (failure) {
+		const { copy, detail } = failure;
+		return [t(copy), ...(detail && typeof detail !== "string" ? [t(detail.key, detail.vars)] : [])];
+	}
+	const chat = view.row.source.kind === "hub" && view.row.source.session.agent_chat === true;
+	return [t(chat ? "home.needsYou.error" : presentTurnFailure("provider_error").copy)];
+}
+
+/**
+ * The failed turn of an agent, above the box of its conversation: why, and
+ * the one way on. Its message is sent again where its chat offers that;
+ * anything else is done where the agent opens.
+ */
+export function renderFailureRow(
+	card: NeedsYouCard,
+	actions: WaitActions,
+	chatAnswers: Readonly<Record<string, ChatRequestAnswer>> = {},
+): HTMLElement {
+	const key = needsYouKey(card);
+	const answer = chatAnswers[key];
+	const item = element("li", "needs-you__card talk-ask talk-ask--failed");
+	item.dataset.request = key;
+	const openCard = () => actions.open(card.view.row.source);
+	wireCardOpen(item, openCard);
+	const [reason, ...more] = failureSentences(card);
+	const why = element("div", "talk-ask__why");
+	why.setAttribute("role", "status");
+	why.append(element("p", "needs-you__ask", reason), ...more.map((text) => element("p", "talk-ask__more", text)));
+	item.append(why);
+	if (answer?.problem) {
+		const problem = element("p", "needs-you__problem", t(answer.problem.key, answer.problem.values));
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+	const { retryTurn } = actions;
+	const again = retryTurn && card.failure?.recoveries.some(({ kind }) => kind === "retry") &&
+		(answer?.state === "sending" || canRetry(answer));
+	const button = element(
+		"button",
+		"needs-you__action needs-you__action--primary talk-ask__way",
+		again ? t("chat.retry") : (actions.openLabel ?? t("home.needsYou.open")),
+	);
+	button.type = "button";
+	if (again) presses.wire(button, key, () => answer?.state === "sending", () => retryTurn(card));
+	else button.addEventListener("click", openCard);
+	item.append(button);
+	return item;
 }
 
 /** An exited agent has no session to attach to: its row shows the session's
@@ -317,7 +384,6 @@ function renderChatPermissionRow(
 					terminalEpoch: row.source.session.terminal_epoch,
 				}).of(pending.request_id)
 			: undefined;
-	const allowOffered = canAllowPermission(rules, refusal !== undefined);
 	const item = element("li", "needs-you__card work-approval");
 	item.dataset.needsYou = row.sessionId;
 	item.dataset.request = key;
@@ -325,8 +391,10 @@ function renderChatPermissionRow(
 	wireCardOpen(item, openCard);
 	item.append(head);
 
-	const files = requestFiles(pending);
-	item.append(element("p", "needs-you__ask", permissionTitle(rules, files.length > 0)), ...files);
+	const { groups, changes, revision } = diffs.forRequest(key, pending);
+	// Talk keeps identical markup. Even a change below the fold needs fresh handlers.
+	if (groups.length) item.dataset.diffRevision = String(revision);
+	item.append(element("p", "needs-you__ask", permissionTitle(rules, groups.length > 0)), ...groups);
 	if (rules.summary) {
 		item.append(withMessageLang(element("pre", "needs-you__summary", rules.summary), rules.summary));
 	}
@@ -352,21 +420,11 @@ function renderChatPermissionRow(
 	open.addEventListener("click", openCard);
 	buttons.append(open);
 	if (answerChat) {
-		const choose = (allow: boolean, className: string, label: string) => {
-			const button = element("button", className, label);
-			button.type = "button";
-			presses.wire(
-				button,
-				key,
-				() => answer?.state === "sending",
-				() => answerChat(card, pending.request_id, permissionAnswer(rules, allow)),
-			);
-			buttons.append(button);
-		};
-		choose(false, "needs-you__action", t("agentChat.permission.deny"));
-		if (allowOffered && rules.allowLabel) {
-			choose(true, "needs-you__action needs-you__action--primary", t(rules.allowLabel));
-		}
+		addPermissionAnswers(buttons, {
+			card: item, key, rules, changes, refused: refusal !== undefined, presses, surface: "list",
+			sending: () => answer?.state === "sending",
+			answer: (value) => answerChat(card, pending.request_id, value),
+		});
 	}
 	item.append(buttons);
 	return item;

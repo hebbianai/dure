@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { answered, newFailed, newOffer, newResult } from "../qa/newAgentFixture";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { answered, newFailed, newOffer, newResult, newUncertain } from "../qa/newAgentFixture";
 import { createNewAgentView, type NewAgentPorts } from "./newAgentView";
-import { keepNew, NEW_DRAFT_KEY, readNew } from "./newAgent";
+import { keepNew, NEW_DRAFT_KEY, type NewResult, readNew } from "./newAgent";
 import { t } from "./i18n";
 
 const settle = async () => {
@@ -60,6 +60,23 @@ function choose(root: HTMLElement, label: string): void {
 	].find((node) => node.textContent?.startsWith(label));
 	expect(row, label).toBeDefined();
 	row?.click();
+}
+
+/** The agent asks something in its own terminal before it takes the message. */
+const asksInTerminal = "agent_spawn_prompt_unanswered";
+function keepStart(result?: NewResult): void {
+	const note = "Look at the cache";
+	const place = { kind: "no_project" as const };
+	keepNew(localStorage, {
+		version: 1,
+		draft: { hubId: "computer", note, place },
+		attempt: {
+			hubId: "computer",
+			input: { schemaVersion: 1, idempotencyKey: "key", note, place },
+			uncertain: true,
+			result,
+		},
+	});
 }
 
 describe("phone New", () => {
@@ -598,6 +615,144 @@ describe("phone New", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+	describe("a start whose agent first asks something in its terminal", () => {
+		const free = ({ input, ports }: ReturnType<typeof setup>) => {
+			expect(localStorage.getItem(NEW_DRAFT_KEY)).toBeNull();
+			expect(input().value).toBe("");
+			expect(input().readOnly).toBe(false);
+			expect(ports.opened).toHaveBeenCalledOnce();
+		};
+		const sent = async (overrides: Partial<NewAgentPorts>) => {
+			const shown = setup(overrides);
+			await settle();
+			shown.write("Look at the cache");
+			vi.useFakeTimers();
+			shown.send().click();
+			await settle();
+			return shown;
+		};
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it("opens the conversation that holds the message, and is empty again", async () => {
+			const asks = newUncertain(asksInTerminal);
+			const shown = await sent({ start: vi.fn(async () => answered(asks)) });
+			expect(shown.ports.opened).toHaveBeenCalledWith("computer", asks);
+			free(shown);
+			expect(shown.ports.start).toHaveBeenCalledOnce();
+		});
+		it.each([
+			["without an answer", undefined],
+			["with the answer an earlier version kept", newUncertain(asksInTerminal)],
+		])("lets go of a start kept %s", async (_name, result) => {
+			keepStart(result);
+			const asks = newUncertain(asksInTerminal);
+			const shown = setup({ status: vi.fn(async () => answered(asks)) });
+			await settle();
+			expect(shown.ports.opened).toHaveBeenCalledWith("computer", asks);
+			free(shown);
+			expect(shown.ports.start).not.toHaveBeenCalled();
+		});
+		it("lets go when a refused start turns out to have one", async () => {
+			const asks = newUncertain(asksInTerminal);
+			const shown = await sent({
+				start: vi.fn(async () => ({
+					hub_agent_spawn_version: 1 as const,
+					error: {
+						code: "agent_spawn_first_note_settlement_failed",
+						message: "Start needs recovery",
+						disposition: "terminal" as const,
+					},
+				})),
+				status: vi.fn(async () => answered(asks)),
+			});
+			choose(shown.root, t("new.changeSettings"));
+			await settle();
+			expect(shown.root.textContent).not.toContain("Start needs recovery");
+			expect(shown.ports.opened).toHaveBeenCalledWith("computer", asks);
+			free(shown);
+			expect(shown.ports.start).toHaveBeenCalledOnce();
+		});
+		it.each([
+			["its reason", () => newUncertain(asksInTerminal)],
+			["that the agent took it", () => newResult],
+		])("waits while the message is being given, then goes on by itself with %s", async (_name, outcome) => {
+			const giving = newUncertain(null);
+			const shown = await sent({
+				start: vi.fn(async () => answered(giving)),
+				status: vi.fn(async () => answered(giving)),
+			});
+			await vi.advanceTimersByTimeAsync(4_000);
+			expect(shown.ports.status).toHaveBeenCalledTimes(2);
+			expect(shown.root.textContent).toContain(t("new.pending"));
+			expect(shown.input().readOnly).toBe(true);
+			expect(shown.input().value).toBe("Look at the cache");
+			expect(shown.ports.opened).not.toHaveBeenCalled();
+			vi.mocked(shown.ports.status).mockResolvedValue(answered(outcome()));
+			await vi.advanceTimersByTimeAsync(2_000);
+			await settle();
+			free(shown);
+			expect(shown.ports.start).toHaveBeenCalledOnce();
+		});
+		it("does not wait for good on a delivery that never records an outcome", async () => {
+			const giving = newUncertain(null);
+			const shown = await sent({
+				start: vi.fn(async () => answered(giving)),
+				status: vi.fn(async () => answered(giving)),
+			});
+			await vi.advanceTimersByTimeAsync(9 * 60_000);
+			expect(shown.ports.opened).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(61_000);
+			await settle();
+			free(shown);
+			expect(shown.ports.start).toHaveBeenCalledOnce();
+		});
+		it("keeps the words when the delivery ends with nothing sent", async () => {
+			const giving = newUncertain(null);
+			const shown = await sent({
+				start: vi.fn(async () => answered(giving)),
+				status: vi.fn(async () => answered(giving)),
+			});
+			const unsent = { ...newFailed("prompt_delivery", "some_code"), conversation: newResult.conversation };
+			vi.mocked(shown.ports.status).mockResolvedValue(answered(unsent));
+			await vi.advanceTimersByTimeAsync(2_000);
+			await settle();
+			expect(shown.root.textContent).toContain(t("new.runBlocked"));
+			expect(shown.input().value).toBe("Look at the cache");
+			expect(readNew(localStorage)?.attempt?.result).toEqual(unsent);
+			const read = vi.mocked(shown.ports.status).mock.calls.length;
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(shown.ports.status).toHaveBeenCalledTimes(read);
+			expect(shown.ports.opened).not.toHaveBeenCalled();
+			expect(shown.ports.start).toHaveBeenCalledOnce();
+		});
+		it("keeps the words when no conversation holds the message", async () => {
+			const unheld = newUncertain(asksInTerminal, { conversation: null });
+			const shown = await sent({
+				start: vi.fn(async () => answered(unheld)),
+				status: vi.fn(async () => answered(unheld)),
+			});
+			expect(shown.root.textContent).toContain(t("new.runBlocked"));
+			choose(shown.root, t("new.checkAgain"));
+			await settle();
+			expect(shown.root.textContent).toContain(t("new.runBlocked"));
+			expect(shown.input().value).toBe("Look at the cache");
+			expect(shown.input().readOnly).toBe(true);
+			expect(readNew(localStorage)?.draft.note).toBe("Look at the cache");
+			expect(shown.ports.opened).not.toHaveBeenCalled();
+			expect(shown.ports.start).toHaveBeenCalledOnce();
+		});
+		it("is free for the next agent once a start that waited for its folder got there", async () => {
+			keepStart(newFailed("runtime_launch", "agent_spawn_waiting_for_folder_trust"));
+			const shown = setup({ status: vi.fn(async () => answered(newUncertain(asksInTerminal))) });
+			await settle();
+			expect(readNew(localStorage)?.attempt).toBeUndefined();
+			expect(shown.input().value).toBe("");
+			expect(shown.input().readOnly).toBe(false);
+			expect(shown.ports.start).not.toHaveBeenCalled();
+		});
 	});
 	it("sends nothing if the attempt cannot be saved", async () => {
 		const { write, send, ports, root } = setup({

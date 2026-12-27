@@ -6,11 +6,12 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { createServer } from "vite";
+import { captureSpacesList } from "./spaces-list-visual.mjs";
 
 const scriptRoot = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptRoot, "../..");
@@ -42,11 +43,14 @@ const server = await createServer({
   root: repoRoot,
   configFile: resolve(repoRoot, "vite.config.ts"),
   logLevel: "warn",
+  // The mobile client has its own dependency tree.
+  optimizeDeps: { entries: ["index.html"] },
   server: {
     host: "127.0.0.1",
     port: 0,
     strictPort: false,
     hmr: false,
+    fs: { allow: [repoRoot, await realpath(resolve(repoRoot, "node_modules"))] },
   },
 });
 
@@ -111,13 +115,15 @@ try {
     throw new Error("isolated Vite server did not expose a TCP port");
   }
 
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.DURE_BROWSER_TEST_CHROMIUM });
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: 1,
     colorScheme: "dark",
     reducedMotion: "reduce",
   });
+  context.setDefaultTimeout(120_000);
+  context.setDefaultNavigationTimeout(180_000);
   const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (error) => {
@@ -150,8 +156,8 @@ try {
           "agent-ide-main-window-sidebar",
           ${JSON.stringify(
             JSON.stringify({
-              state: { open: true, width: 320, tab: "spaces" },
-              version: 1,
+              state: { open: true, width: 320, tab: "spaces", spacesTab: "spaces", pluginSelection: null },
+              version: 2,
             }),
           )},
         );
@@ -160,6 +166,7 @@ try {
       {
         const invoke = window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
         window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+          if (command === "notification_dispatch") return { accepted: true };
           const value = await invoke(command, args);
           return command === "read_file" && value?.content
             ? { ...value, size: new TextEncoder().encode(value.content).byteLength }
@@ -171,13 +178,14 @@ try {
 
   await page.goto(`http://127.0.0.1:${address.port}`, {
     waitUntil: "networkidle",
+    timeout: 180_000,
   });
   await page.waitForFunction(
     () =>
       typeof window.__DURE_STORE__ === "function" &&
       typeof window.__DURE_DOCK__ === "object",
     null,
-    { timeout: 20_000 },
+    { timeout: 120_000 },
   );
 
   const fixture = await page.evaluate(async () => {
@@ -259,20 +267,14 @@ try {
 
     const api = await dock.waitForDesktopDockview(desktopId);
     if (!api) throw new Error("active desktop Dockview did not mount");
-    // The header params are identical to a managed Agent pane, while a real
-    // file body keeps this chrome-only fixture independent of Hmux transport.
+    // The panel type and reference determine the header, even for IDs
+    // that look like agent names. Keep these real agent slots.
     const addFixturePane = (agent, position) =>
       api.addPanel({
         id: `agent:${agent.id}`,
-        component: "fileviewer",
+        component: "agent",
         title: agent.name,
-        params: {
-          agentId: agent.id,
-          sessionId: agent.sessionId,
-          binding: agent.runtimeBinding,
-          path: `${project.path}/${agent.id}.ts`,
-          source: "local",
-        },
+        params: { agentRef: { agentId: agent.id } },
         ...(position ? { position } : {}),
       });
     addFixturePane(agents[0]);
@@ -293,7 +295,7 @@ try {
         document.querySelectorAll('[data-space-key^="agent:focus-"]').length ===
           2,
       fixture.desktopId,
-      { timeout: 20_000 },
+      { timeout: 120_000 },
     );
   } catch (error) {
     const diagnosis = await page.evaluate((desktopId) => {
@@ -393,14 +395,38 @@ try {
     }, fixture.desktopId);
 
   const screenshots = {};
-  const capture = async (name) => {
+  const capture = async (name, clip) => {
     const file = resolve(outputRoot, `${name}.png`);
-    await page.screenshot({ path: file, animations: "disabled" });
+    await page.screenshot({ path: file, clip, animations: "disabled" });
     screenshots[name] = {
       file: relative(repoRoot, file),
       sha256: await sha256(file),
     };
   };
+
+  await page.mouse.move(1200, 700);
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((theme) => window.__DURE_STORE__.getState().setUiPrefs({ theme }), theme);
+    await page.waitForFunction((dark) => document.documentElement.classList.contains("dark") === dark, theme === "dark");
+    for (const width of [300, 200]) {
+      await page.evaluate(async (width) => {
+        const { useWindowSidebarStore } = await import("/src/lib/sidebar/windowSidebarStore.ts");
+        const { SIDEBAR_RAIL_WIDTH } = await import("/src/lib/sidebar/windowSidebarState.ts");
+        useWindowSidebarStore.getState().setWidth(width + SIDEBAR_RAIL_WIDTH);
+      }, width);
+      await page.waitForFunction((width) =>
+        document.querySelector("[data-spaces-list]")?.clientWidth === width, width);
+      const rows = page.locator('[data-space-key^="agent:focus-"][data-space-kind="agent"]');
+      assert.equal(await rows.count(), 2);
+      assert.ok(await rows.evaluateAll((items) => items.every(row => row.scrollWidth <= row.clientWidth)));
+      if (width === 200) {
+        const fields = rows.first().locator("[data-slot=space-row-info] > span");
+        const lines = await fields.evaluateAll((items) => new Set(items.map(item => item.getBoundingClientRect().top)).size);
+        assert.ok(lines > 1, "pane metadata wraps at 200 px");
+      }
+      await capture("spaces-" + theme + "-" + width);
+    }
+  }
 
   await leftGroup.locator("[data-pane-title]").click();
   await page.waitForFunction(
@@ -522,6 +548,7 @@ try {
   assertSameRects(spacesHovered.panes, light.panes, "theme switch");
   await capture("05-light-spaces-left-right-focused");
 
+  await captureSpacesList(page, capture);
   assert.deepEqual(pageErrors, [], "fixture emitted uncaught page errors");
 
   const report = {

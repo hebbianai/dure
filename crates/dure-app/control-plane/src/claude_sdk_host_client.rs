@@ -29,6 +29,9 @@ pub struct ClaudeDch1Error {
 enum ClaudeDch1FailureBoundary {
     LocalOrTransport,
     RemoteResponse,
+    /// The request was written and no response that can be read came: the
+    /// host may have taken it.
+    Unanswered,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +84,21 @@ impl ClaudeDch1Error {
 
     pub fn is_remote_response(&self) -> bool {
         self.boundary == ClaudeDch1FailureBoundary::RemoteResponse
+    }
+
+    /// The request was written and no response that can be read came: the
+    /// host may have taken it.
+    pub fn is_unanswered(&self) -> bool {
+        self.boundary == ClaudeDch1FailureBoundary::Unanswered
+    }
+
+    /// This failure as that of a request that was written. Only the host's
+    /// own response says that it took nothing.
+    fn after_write(mut self) -> Self {
+        if self.boundary == ClaudeDch1FailureBoundary::LocalOrTransport {
+            self.boundary = ClaudeDch1FailureBoundary::Unanswered;
+        }
+        self
     }
 
     /// The host refused an idle-only effect and changed nothing.
@@ -362,7 +380,8 @@ impl ClaudeDch1Client {
         drop(writer);
         receiver
             .await
-            .map_err(|_| ClaudeDch1Error::new("transport_closed"))?
+            .unwrap_or_else(|_| Err(ClaudeDch1Error::new("transport_closed")))
+            .map_err(ClaudeDch1Error::after_write)
     }
 }
 
@@ -679,6 +698,44 @@ mod tests {
             reattached.borrow().as_ref().unwrap().reason(),
             "read_failed"
         );
+    }
+
+    /// Only a request that was written and got no response may have reached
+    /// the host (#4301).
+    #[tokio::test]
+    async fn a_request_the_host_never_answered_says_so() {
+        let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let (client, _events, _terminal) =
+            ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
+        let server = tokio::spawn(async move {
+            let (mut requests, mut replies) = server_stream.into_split();
+            read_frame(&mut requests).await.unwrap();
+            let refusal = encode_frame(serde_json::json!({
+                "error": { "reason": "turn_not_running" },
+                "hostGeneration": "host-generation-1",
+                "kind": "response",
+                "ok": false,
+                "requestSequence": 1,
+                "serverSequence": 1
+            }));
+            replies.write_all(&refusal.unwrap()).await.unwrap();
+            // The second request is read, and the host ends.
+            read_frame(&mut requests).await.unwrap();
+        });
+
+        let steer = || client.request("steer_turn", serde_json::json!({}));
+        let refused = steer().await.unwrap_err();
+        assert_eq!(refused.reason(), "remote_turn_not_running");
+        assert!(!refused.is_unanswered());
+
+        let unanswered = steer().await.unwrap_err();
+        server.await.unwrap();
+        assert!(unanswered.is_unanswered(), "{unanswered:?}");
+        assert!(!unanswered.is_remote_response());
+
+        let not_sent = steer().await.unwrap_err();
+        assert_eq!(not_sent.reason(), "transport_closed");
+        assert!(!not_sent.is_unanswered());
     }
 
     #[test]

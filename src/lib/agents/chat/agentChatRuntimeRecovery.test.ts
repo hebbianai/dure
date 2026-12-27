@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type AgentChatSessionPort,
 	currentProviderExit,
@@ -272,6 +272,28 @@ describe("a wait of the queued prompt that stands as the exit (#3475)", () => {
 		expect(
 			resumeChoosesAccountAgain({ page: RUNNING, runtimeWait: RESUME }),
 		).toBe(false);
+	});
+
+	it("names a missing folder before Resume and after an older host refuses it", () => {
+		const gone = wait("person", "agent_runtime_workspace_unavailable");
+		const exit = exitOf(gone);
+		const code = "agent_conversation_request_invalid";
+		for (const answer of [undefined, {
+			exitItemId: gone.attentionId,
+			state: "failed" as const,
+			refusal: { code, message: code },
+		}]) {
+			const notice = presentProviderExit(exit, answer);
+			expect(notice.cause?.message).toBe(t("agents.chat.restoreFolder"));
+			expect(notice.outcome).toBeUndefined();
+		}
+		const newer = presentProviderExit(exit, {
+			exitItemId: gone.attentionId,
+			state: "failed",
+			refusal: { code: "agent_conversation_conflict", message: "Session changed" },
+		});
+		expect(newer.cause?.message).not.toBe(t("agents.chat.restoreFolder"));
+		expect(newer.outcome?.message).toContain("Session changed");
 	});
 
 	it("stands for a person's fix, which a Resume then starts again", () => {
@@ -818,6 +840,24 @@ describe("resumeExitedProvider", () => {
 					message: "agent_conversation_conflict",
 				},
 			});
+		});
+
+		it("explains a missing folder on Resume without sending or starting another session", async () => {
+			const code = "agent_conversation_request_invalid";
+			const error = new DureBackendRequestError(
+				code, code, { kind: "operation", disposition: "terminal" },
+				{ reasonCode: "agent_runtime_workspace_unavailable" },
+			);
+			const { port, current } = resumeSession(() => Promise.reject(error));
+			await expect(resumeExitedProvider(port)).rejects.toBe(error);
+			const exit = currentProviderExit(current());
+			assert.isDefined(exit);
+			const notice = presentProviderExit(exit, current().providerResume);
+			expect(notice.cause?.message).toBe(t("agents.chat.restoreFolder"));
+			expect(notice.outcome).toBeUndefined();
+			expect(port.send).not.toHaveBeenCalled();
+			expect(port.client.recover).toHaveBeenCalledOnce();
+			expect(runtime.startStopped).not.toHaveBeenCalled();
 		});
 
 		it("records a start that failed in its own words and rethrows it", async () => {

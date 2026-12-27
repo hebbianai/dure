@@ -137,7 +137,7 @@ describe("push-gate-scope", () => {
     // the phone links hmux-client.
     expect(
       classifyChangedPaths(["crates/dure-app/control-plane/src/fixture_executable.rs"]),
-    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "mobile-rust", "process", "sampler"]);
+    ).toEqual(["app-core", "desktop", "frontend", "hmux-core", "hmux-mobile-compat", "mobile-rust", "process", "sampler"]);
     // `hmux mobile-gateway` and the runtime's state-report broker read with
     // these, so Hmux is a consumer too.
     for (const path of [
@@ -273,7 +273,12 @@ describe("push-gate-scope", () => {
   });
 
   it("gates files that a Rust job's tests read from another folder", () => {
-    expect(classifyChangedPaths(["src-tauri/resources/managed-claude-hook.py"])).toEqual(["desktop", "hmux-core"]);
+    expect(classifyChangedPaths(["src-tauri/resources/managed-claude-hook.py"])).toEqual([
+      "app-core",
+      "desktop",
+      "hmux-core",
+    ]);
+    expect(classifyChangedPaths(["src-tauri/src/managed_hook_rendering.rs"])).toEqual(["app-core", "desktop"]);
     expect(classifyChangedPaths(["scripts/qa/fixtures/claude-background-work.json"])).toEqual([
       "app-core",
       "qa-tooling",
@@ -460,11 +465,24 @@ describe("push-gate-scope", () => {
 
   it("keeps private Hmux test modules on the Hmux core gate", () => {
     for (const path of [
-      "hmux/crates/hmux-client/src/recovery_journal/tests.rs",
+      "hmux/crates/hmux-host/src/session_host/tests.rs",
       "hmux/crates/hmux-runtime-contract/src/wire/tests/compatibility.rs",
     ]) {
       expect(classifyChangedPaths([path]), path).toEqual(["hmux-core"]);
     }
+    // The phone's lint compiles hmux-client with its tests, so one that uses
+    // what only a computer's build has breaks it (#3381, #3449). No other
+    // consumer compiles them.
+    for (const path of [
+      "hmux/crates/hmux-client/src/recovery_journal/tests.rs",
+      "hmux/crates/hmux-client/src/recovery_journal/managed_create_ledger/tests/older_runtimes.rs",
+    ]) {
+      expect(classifyChangedPaths([path]), path).toEqual(["hmux-core", "hmux-mobile-compat"]);
+    }
+    // These run on Windows too, beside the desktop's compile check.
+    expect(
+      classifyChangedPaths(["hmux/crates/hmux-local-platform/src/private_storage/tests.rs"]),
+    ).toEqual(["desktop", "hmux-core"]);
 
     expect(
       classifyChangedPaths([
@@ -510,15 +528,20 @@ describe("push-gate-scope", () => {
     for (const [path, owners] of [
       ["crates/dure-app/team/src/lib.rs", ["app-core"]],
       ["crates/dure-app/presence/src/lib.rs", ["app-core", "desktop"]],
+      ["crates/dure-app/dictation/src/whisper.rs", ["app-core", "desktop"]],
       ["crates/hebbian-process-sampler/src/lib.rs", ["desktop"]],
       ["crates/hebbian-bounded-process/src/lib.rs", []],
       ["crates/dure-hub-protocol/src/lib.rs", ["app-core"]],
       ["mobile/push-service/service.mjs", ["app-core"]],
       ["src-tauri/src/lib.rs", ["desktop"]],
       ["src-tauri/src/dure_backend_transport/operations.json", ["app-core", "desktop"]],
-      ["src-tauri/resources/managed-claude-hook.py", ["desktop", "hmux-core"]],
+      ["src-tauri/src/managed_hook_rendering.rs", ["app-core", "desktop"]],
+      ["src-tauri/resources/managed-claude-hook.py", ["app-core", "desktop", "hmux-core"]],
       ["scripts/qa/fixtures/claude-background-work.json", ["app-core"]],
       ["hmux/crates/hmux-client/src/lib.rs", ["hmux-core"]],
+      ["scripts/app-core-tests.mjs", ["app-core"]],
+      ["scripts/lib/cargo-tests.mjs", ["app-core"]],
+      ["scripts/app-core-tests.test.mjs", []],
       ["cli/dure.mjs", ["app-core"]],
       ["cli/lib/control-plane-build-identity.json", ["app-core"]],
       ["cli/lib/backend-capability-limit.json", ["app-core"]],

@@ -88,6 +88,32 @@ export interface ReferenceAwarePersistStorage<S extends Record<string, unknown>>
 	): Promise<R>;
 }
 
+/**
+ * Reads a store again from storage, after saving what this window changed and
+ * has not saved yet (merged with what is stored), so that the read does not
+ * drop it. A change made while that was being saved is saved too. A save that
+ * fails ends it without a read; a round that saved nothing lets the read go
+ * ahead all the same. `rehydrate` starts in the same step as the last look for
+ * a change, so none can come in between.
+ */
+export async function rehydrateFromDurableStorage(
+	storage: {
+		reconcile(name: string): Promise<void>;
+		pendingProjectionId?(): number | null;
+	},
+	name: string,
+	rehydrate: () => unknown,
+): Promise<void> {
+	let previousPendingId: number | null = null;
+	for (;;) {
+		await storage.reconcile(name);
+		const pendingId = storage.pendingProjectionId?.() ?? null;
+		if (pendingId === null || pendingId === previousPendingId) break;
+		previousPendingId = pendingId;
+	}
+	await rehydrate();
+}
+
 interface ReferenceAwareLocalStorageOptions<S extends Record<string, unknown>> {
 	readonly coordinator?: DurableWriteCoordinator;
 	readonly storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;

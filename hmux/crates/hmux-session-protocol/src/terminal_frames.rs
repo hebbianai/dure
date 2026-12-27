@@ -60,7 +60,8 @@ pub enum AgentRuntimeAttention {
 /// A prompt the provider is stopped at that only a person can answer, and
 /// until then it runs no turn: at its start, before any conversation, or
 /// when its sign-in expires in the middle of one. The provider adapter reads
-/// it from the provider's own state; it is never inferred from terminal
+/// it from the provider's own state, or the Host raises it over a silent start
+/// whose account was never signed in; it is never inferred from terminal
 /// output.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +112,12 @@ pub enum AgentInputReason {
     /// starts. Its program's status at rest or at work ends it (on Windows,
     /// also its first report). The person answers it in the terminal.
     FirstRunPrompt,
+    /// The provider reports its own start, started, and has said nothing
+    /// since: something in its terminal stands in the way that neither it nor
+    /// the Host can name. Its first report or its program's status at rest or
+    /// at work ends it. The person looks in the terminal. A start that waits
+    /// for a sign-in says so with `startup_gate` instead.
+    StartHeld,
     /// A reason this build does not know yet: read it as a plain input wait.
     #[serde(other)]
     Unknown,
@@ -123,6 +130,103 @@ impl AgentInputReason {
             Self::TerminalDialog => "terminal_dialog",
             Self::HeldPrompts => "held_prompts",
             Self::FirstRunPrompt => "first_run_prompt",
+            Self::StartHeld => "start_held",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// What became of the brief a fresh agent's sender left with the Host
+/// (`hold_until_admitted`). Every subscriber decodes it without negotiation,
+/// so a state or reason a newer Host adds reads as `Unknown`, "not known",
+/// instead of failing the whole frame.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FreshPromptProjection {
+    pub state: FreshPromptState,
+    /// Why the brief was let go. Only beside `let_go`; read it through
+    /// `let_go_reason`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<FreshPromptLetGoReason>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreshPromptState {
+    /// The Host still holds the brief for the agent's start.
+    Held,
+    /// The brief reached the agent's terminal, whole or in part, so it is
+    /// never sent again. A write that broke off after its first byte reads
+    /// so too: a second one would repeat what the program already took.
+    Written,
+    /// The Host let the brief go, and nothing of it reached the terminal.
+    LetGo,
+    /// A state this build does not know yet.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreshPromptLetGoReason {
+    /// A prompt of someone else's went first: something was typed in the
+    /// terminal before the brief could be.
+    PersonPrompt,
+    /// The agent, or its Host, ended before it could take the brief.
+    AgentExited,
+    /// The terminal took nothing of the brief, twice.
+    WriteFailed,
+    /// A reason this build does not know yet.
+    #[serde(other)]
+    Unknown,
+}
+
+impl FreshPromptProjection {
+    pub const HELD: Self = Self {
+        state: FreshPromptState::Held,
+        reason: None,
+    };
+    pub const WRITTEN: Self = Self {
+        state: FreshPromptState::Written,
+        reason: None,
+    };
+
+    #[must_use]
+    pub const fn let_go(reason: FreshPromptLetGoReason) -> Self {
+        Self {
+            state: FreshPromptState::LetGo,
+            reason: Some(reason),
+        }
+    }
+
+    /// Why the brief was let go, when the Host says so in words this build
+    /// knows. `None` is "not known", never a reason to say it was not given.
+    #[must_use]
+    pub fn let_go_reason(&self) -> Option<FreshPromptLetGoReason> {
+        self.reason.filter(|reason| {
+            self.state == FreshPromptState::LetGo && *reason != FreshPromptLetGoReason::Unknown
+        })
+    }
+}
+
+impl FreshPromptState {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::Written => "written",
+            Self::LetGo => "let_go",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl FreshPromptLetGoReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PersonPrompt => "person_prompt",
+            Self::AgentExited => "agent_exited",
+            Self::WriteFailed => "write_failed",
             Self::Unknown => "unknown",
         }
     }
@@ -667,6 +771,13 @@ pub struct AgentRuntimeStateProjection {
     /// and older Hosts never send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_reason: Option<AgentInputReason>,
+    /// What became of the brief the sender left with the Host for this
+    /// terminal epoch's agent, once the Host was asked to hold one. It stays
+    /// after the provider exited, for as long as the Host answers, and says
+    /// nothing about another epoch's agent. Additive, so older decoders
+    /// ignore it; without it the Host is older, or was never asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_prompt: Option<FreshPromptProjection>,
 }
 
 /// How many messages the person's input holds back, from whom, and since when.
@@ -885,8 +996,9 @@ impl AgentRuntimeStateProjection {
                 .is_some_and(AgentTurnFailure::is_provider_limit)
     }
 
-    /// The provider is stopped at a gate its adapter reported, such as an
-    /// expired sign-in: nothing runs until a person answers it, and agent
+    /// The provider is stopped at a gate, such as an expired sign-in its
+    /// adapter reported, or a missing one the Host raised over a start that
+    /// said nothing: nothing runs until a person answers it, and agent
     /// prompts stay refused. Like a settled failure it is never idle; it only
     /// admits a fenced managed stop, which ends nothing that was running.
     #[must_use]
@@ -896,7 +1008,10 @@ impl AgentRuntimeStateProjection {
             && self.attention == AgentRuntimeAttention::InputRequired
             && self.startup_gate.is_some()
             && !self.background_work
-            && self.source == AgentRuntimeStateSource::ProviderEvent
+            && matches!(
+                self.source,
+                AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::ProcessLifecycle
+            )
     }
 }
 
@@ -925,6 +1040,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("turn_failure", &self.turn_failure)
             .field("startup_gate", &self.startup_gate)
             .field("input_reason", &self.input_reason)
+            .field("fresh_prompt", &self.fresh_prompt)
             .finish()
     }
 }

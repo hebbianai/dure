@@ -1,5 +1,5 @@
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
-import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
+import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
@@ -19,7 +19,9 @@ type WorkflowTransportFactory = typeof createDureWorkflowTransport;
 type CheckpointBindingCommit = typeof commitManagedAgentCheckpointBinding;
 
 /** Adopts one exact legacy-Hmux checkpoint or surfaces why the backend cannot
- * own it. The existing Terminal remains usable when this action fails. */
+ * own it. Without a project in this window, the binding itself names the
+ * backend and the Host it must be on (#4225). The existing Terminal remains
+ * usable when this action fails. */
 export async function adoptCurrentManagedAgentCheckpoint(
 	agentId: string,
 	routeAuthority: DureBackendRouteAuthorityV1,
@@ -33,7 +35,6 @@ export async function adoptCurrentManagedAgentCheckpoint(
 	const binding = agent?.runtimeBinding;
 	if (
 		!agent ||
-		!project ||
 		agent.interactionProfile !== undefined ||
 		binding?.runtime !== "hmux_managed_v1" ||
 		!binding.stopFence
@@ -44,25 +45,27 @@ export async function adoptCurrentManagedAgentCheckpoint(
 			{ kind: "operation", disposition: "terminal" },
 		);
 	}
-	const route = agentRuntimeTransitionRoute(agent, project);
-	if (!route || route.backendProfileId !== routeAuthority.profileId) {
+	const backendProfileId = agentRuntimeTransitionBackendProfileId(agent, project);
+	if (!backendProfileId || backendProfileId !== routeAuthority.profileId) {
 		throw new Error("client_agent_runtime_transition_conflict");
 	}
 	if (binding.source === "local") {
-		if (project.kind !== "local" || routeAuthority.target.source !== "local") {
+		if (
+			(project && project.kind !== "local") ||
+			routeAuthority.target.source !== "local"
+		) {
 			throw new Error("client_backend_host_mismatch");
 		}
 	} else {
 		if (
-			project.kind !== "ssh" ||
-			!project.sshHostId ||
-			binding.hostId !== project.sshHostId
+			project &&
+			(project.kind !== "ssh" || binding.hostId !== project.sshHostId)
 		) {
 			throw new Error("client_backend_host_mismatch");
 		}
 		resolveExactDureBackendSshHost(
 			routeAuthority,
-			project.sshHostId,
+			binding.hostId,
 			state.sshHosts,
 			(code) => {
 				throw new Error(code);

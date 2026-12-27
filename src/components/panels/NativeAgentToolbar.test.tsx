@@ -86,7 +86,7 @@ function completeRuntime(surface: AgentToolbarSurface): NativeAgentToolbarRuntim
 		},
 		view: {
 			setView: vi.fn(async () => {}),
-			requestChat: vi.fn(async () => {}),
+			requestChat: vi.fn(async () => "completed" as const),
 			applyChatNow: vi.fn(async () => {}),
 			cancelChat: vi.fn(async () => {}),
 		},
@@ -95,7 +95,7 @@ function completeRuntime(surface: AgentToolbarSurface): NativeAgentToolbarRuntim
 		history: {
 			actionLease: {
 				busy: false,
-				run: async (action: () => Promise<void>) => {
+				run: async (_target: unknown, action: () => Promise<void>) => {
 					await action();
 					return true;
 				},

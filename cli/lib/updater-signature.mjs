@@ -42,12 +42,18 @@ function trustedCommentFields(comment) {
   return Object.freeze(fields);
 }
 
+/** `verifyUpdaterDigestSignature` of the bytes in `file`. */
+export function verifyUpdaterSignature(file, encodedKey, encodedSignature) {
+  return verifyUpdaterDigestSignature(hashFile(file, "blake2b512"), encodedKey, encodedSignature);
+}
+
 /**
- * Verify Tauri's base64-wrapped, prehashed minisign signature of `file` and
- * its trusted comment. Returns the trusted comment's fields, such as the
+ * Verify Tauri's base64-wrapped, prehashed minisign signature of the bytes
+ * whose BLAKE2b-512 is `blake2b512` (hex), which is what it signs, and its
+ * trusted comment. Returns the trusted comment's fields, such as the
  * signed `file` name, which only the key holder could have chosen.
  */
-export function verifyUpdaterSignature(file, encodedKey, encodedSignature) {
+export function verifyUpdaterDigestSignature(blake2b512, encodedKey, encodedSignature) {
   const keyLines = Buffer.from(encodedKey, "base64")
     .toString("utf8")
     .trim()
@@ -84,7 +90,7 @@ export function verifyUpdaterSignature(file, encodedKey, encodedSignature) {
   if (
     !verify(
       null,
-      Buffer.from(hashFile(file, "blake2b512"), "hex"),
+      Buffer.from(blake2b512, "hex"),
       publicKey,
       signed,
     ) ||

@@ -9,8 +9,9 @@ import type { AgentChatPending } from "./agentChatPendingWire";
 /**
  * The conversation's latest turn failed at this status row and nothing has
  * started since. `user_input`: the person's message that opened it, whole,
- * which the phone may send again. Absent unless the turn holds only that
- * message: the agent had not begun.
+ * which the phone may send again. Absent unless the turn, as shown here,
+ * holds only that message: the agent had not begun. Absent too while
+ * anything waits in the queue.
  */
 export interface AgentChatLatestFailure {
   sequence: number;
@@ -25,8 +26,11 @@ export interface AgentChatTimeline {
   history_complete: boolean;
   /** The newest timeline position. */
   latest: number;
-  /** The running turn. `held`: the agent has not taken up its own message yet. */
-  turn?: { turn_id: string; held?: boolean } | null;
+  /**
+   * The running turn. `held`: the agent has not taken up its own message yet.
+   * `cannot_stop`: its provider refuses every Stop. Missing from older computers.
+   */
+  turn?: { turn_id: string; held?: boolean; cannot_stop?: boolean } | null;
   /** Missing from older computers. */
   latest_failure?: AgentChatLatestFailure | null;
   /** What the agent is writing in the running turn. */

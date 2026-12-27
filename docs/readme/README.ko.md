@@ -13,7 +13,7 @@ Claude Code, Codex, Gemini CLI 등 모든 에이전트와 모든 계정을 한�
 에이전트가 에이전트를 관리하고, 당신은 리드와 이야기합니다.<br>
 폰에서든 데스크톱에서든, 이 컴퓨터와 서버의 에이전트에게.
 
-**[macOS용 다운로드](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [웹사이트](https://www.dureai.dev/) &nbsp;·&nbsp; [문서](https://docs.dureai.dev/ko/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[macOS용 다운로드](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [웹사이트](https://www.dureai.dev/) &nbsp;·&nbsp; [문서](https://docs.dureai.dev/ko/introduction) &nbsp;·&nbsp; [에이전트 안내 문서](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux 베타 · iPhone 앱 · 평소 쓰던 코딩 에이전트 CLI와 계정 그대로</sub>
 
@@ -38,9 +38,9 @@ Claude Code, Codex, Gemini CLI 등 모든 에이전트와 모든 계정을 한�
 
 Claude Code, Codex, Gemini CLI 등이 한 목록에서 나란히 실행되고, 모두 당신의 로그인으로 동작합니다. Claude Code와 Codex는 가진 계정을 전부 추가해 에이전트마다 고르고, 계정별로 한도가 얼마나 남았는지 볼 수 있습니다. 한 계정이 한도에 닿으면 에이전트를 다른 계정으로 옮기세요. 같은 대화가 그대로 이어집니다. Dure가 대신 옮겨 주게 할 수도 있습니다(베타).
 
-`CLAUDE_CONFIG_DIR`나 `CODEX_HOME` 환경 변수로 클로드 다계정·Codex 여러 계정을 수동으로 나눠 쓰고 있다면, Dure에서 계정별 5시간·주간 한도 확인, 팀·기업 조직 격리, 같은 대화 유지 계정 전환과 자동 계정 복구(베타)까지 한 화면에서 관리할 수 있습니다.
+`CLAUDE_CONFIG_DIR`나 `CODEX_HOME` 환경 변수로 클로드 다계정·Codex 여러 계정을 수동으로 나눠 쓰고 있다면, Dure에서 계정별 5시간·주간 한도 확인, 팀·기업 조직 격리, 같은 대화 유지 계정 전환과 자동 계정 복구 · Beta까지 **설정 → 에이전트 → AI 제공업체 계정**에서 관리할 수 있습니다.
 
-[코딩 에이전트와 계정 →](https://docs.dureai.dev/ko/providers) · [자동 계정 복구](https://docs.dureai.dev/ko/providers#사용량과-한도-확인) · [클로드 다계정 가이드](https://www.dureai.dev/ko/guides/claude-code-multiple-accounts/) · [Codex 여러 계정 가이드](https://www.dureai.dev/ko/guides/codex-multiple-accounts/)
+[코딩 에이전트와 계정 →](https://docs.dureai.dev/ko/providers) · [자동 계정 복구 · Beta](https://docs.dureai.dev/ko/providers#사용량과-한도-확인) · [클로드 다계정 가이드](https://www.dureai.dev/ko/guides/claude-code-multiple-accounts/) · [Codex 여러 계정 가이드](https://www.dureai.dev/ko/guides/codex-multiple-accounts/)
 
 ### 사람에게 메시지를 보내듯 일 맡기기
 
@@ -89,7 +89,7 @@ Dure를 종료하거나 업데이트해도, 창이 닫혀도 에이전트는 계
 
 Dure는 무료이고 Apache-2.0 오픈소스입니다. 이미 설치한 코딩 에이전트 CLI를 당신의 구독으로 실행합니다. 만들어야 할 Dure 계정은 없습니다. 모델 사용 권한과 사용량, 요금은 당신과 제공자 사이의 일입니다.
 
-[소스와 라이선스](#오픈소스-공개-범위) · [개인정보와 텔레메트리](https://docs.dureai.dev/ko/privacy-and-telemetry)
+[소스와 라이선스](#오픈소스-공개-범위) · [개인정보와 사용 데이터](https://docs.dureai.dev/ko/privacy-and-telemetry)
 
 ### 터미널은 클릭 한 번 거리에
 
@@ -110,6 +110,14 @@ Dure는 무료이고 Apache-2.0 오픈소스입니다. 이미 설치한 코딩 �
 설치된 코딩 에이전트 CLI와 기존 프로바이더 계정을 그대로 사용하세요. 모델 이용권, 구독, 사용 요금은 각 프로바이더에서 관리합니다.
 
 Claude Code, Codex, OpenCode, Pi, Antigravity는 설치된 런타임이 지원할 때 구조화된 채팅 통합을 제공합니다. 터미널, 대화 기록, 이어하기, 계정 기능은 프로바이더마다 다릅니다. [프로바이더별 기능 확인 →](https://docs.dureai.dev/ko/providers)
+
+## 쓰던 에이전트에게 물어보세요
+
+지금 쓰는 Claude Code, Codex, Gemini CLI에 붙여넣어 보세요. 짧은 [안내 문서](https://www.dureai.dev/start.md)를 읽고 내 작업 방식에 맞는지 먼저 알려 줍니다.
+
+```text
+https://www.dureai.dev/start.md 를 읽고 Dure가 무엇인지, 내 작업 방식에 도움이 될지 한국어로 알려줘. 설치하거나 설정을 바꾸기 전에는 꼭 먼저 물어봐.
+```
 
 ## 설치와 플랫폼별 지원 현황
 

@@ -168,3 +168,50 @@ fn structured_events_serialize_codes_ids_and_errnos_without_free_text() {
     assert_eq!(written[1]["event"], "shares_its_callers_scope");
     assert_eq!(written[1]["errno"], libc::EPERM);
 }
+
+#[test]
+fn a_start_is_one_line_of_fixed_names_and_numbers() {
+    let (_root, mut lines) = lines();
+    let at = SystemTime::UNIX_EPOCH + Duration::from_millis(1_797_621_946_190);
+    let ms = Duration::from_millis;
+    let steps = || {
+        event::StepTimes(vec![
+            (event::StartStep::HashPrograms, ms(124)),
+            (
+                event::StartStep::MigrateStore,
+                Duration::from_micros(2_100_900),
+            ),
+        ])
+    };
+    let slowest = Some(event::StartStep::MigrateStore);
+    let (from, to) = (Some(Count(97)), Some(Count(103)));
+    let rest = ms(6);
+    lines.take(
+        event::backend_start_slow(ms(2_231), slowest, steps(), rest, from, to),
+        at,
+        Instant::now(),
+    );
+    lines.take(
+        event::backend_start_unfinished(slowest, ms(2_231), slowest, steps(), rest, None, to),
+        at,
+        Instant::now(),
+    );
+    let mut slow = serde_json::json!({
+        "at": "2026-12-18T19:25:46.190Z",
+        "version": control_plane_build_identity::release_version(),
+        "generation": GENERATION,
+        "event": "backend_start_slow",
+        "total": 2_231,
+        "slowest": "migrate_store",
+        "steps": { "hash_programs": 124, "migrate_store": 2_100 },
+        "unnamed": 6,
+        "schema_from": 97,
+        "schema_to": 103,
+    });
+    let written = written(&lines);
+    assert_eq!(written[0], slow);
+    slow["event"] = "backend_start_unfinished".into();
+    slow["step"] = "migrate_store".into();
+    slow["schema_from"] = Value::Null;
+    assert_eq!(written[1..], [slow]);
+}

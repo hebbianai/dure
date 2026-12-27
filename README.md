@@ -13,7 +13,7 @@ Give an agent work the way you'd message a person, in a chat.<br>
 Agents manage agents, and you talk to the lead.<br>
 From your phone or your desktop, to agents on this computer and on your servers.
 
-**[Download for macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Website](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[Download for macOS](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [Website](https://www.dureai.dev/) &nbsp;·&nbsp; [Documentation](https://docs.dureai.dev/en/introduction) &nbsp;·&nbsp; [Agent start guide](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux beta · iPhone app · Bring your own coding-agent CLIs and accounts</sub>
 
@@ -38,9 +38,9 @@ From your phone or your desktop, to agents on this computer and on your servers.
 
 Claude Code, Codex, Gemini CLI and others run side by side in one list, each signed in as you. Add every Claude Code and Codex account you have, pick one for each agent, and see how much of each limit is left. When an account reaches its limit, move the agent to another one and the same conversation goes on. Dure can make that move for you (Beta).
 
-If you currently split multiple Claude Code or Codex accounts manually with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` shell aliases, Dure keeps those accounts in one settings panel with live 5-hour and weekly quota meters, organization isolation for team/enterprise plans, and same-conversation failover.
+If you currently split multiple Claude Code or Codex accounts manually with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` shell aliases, Dure keeps those accounts under **Settings → Agents → AI provider accounts** with live 5-hour and weekly quota meters, organization isolation for team/enterprise plans, and same-conversation failover.
 
-[Coding agents and accounts →](https://docs.dureai.dev/en/providers) · [Automatic account recovery](https://docs.dureai.dev/en/providers#read-usage-and-limits) · [Multiple Claude Code accounts guide](https://www.dureai.dev/guides/claude-code-multiple-accounts/) · [Multiple Codex accounts guide](https://www.dureai.dev/guides/codex-multiple-accounts/)
+[Coding agents and accounts →](https://docs.dureai.dev/en/providers) · [Automatic account recovery · Beta](https://docs.dureai.dev/en/providers#read-usage-and-limits) · [Multiple Claude Code accounts guide](https://www.dureai.dev/guides/claude-code-multiple-accounts/) · [Multiple Codex accounts guide](https://www.dureai.dev/guides/codex-multiple-accounts/)
 
 ### Give work the way you message a person
 
@@ -89,7 +89,7 @@ Quit Dure, update it or lose the window: the agents keep running, and Dure shows
 
 Dure is free and open source under Apache-2.0. It runs the coding-agent CLIs you already installed, on your own subscriptions. There is no Dure account to create: model access, usage and charges stay between you and your providers.
 
-[Source and licence](#open-source-boundary) · [Privacy and telemetry](https://docs.dureai.dev/en/privacy-and-telemetry)
+[Source and licence](#open-source-boundary) · [Privacy and usage data](https://docs.dureai.dev/en/privacy-and-telemetry)
 
 ### And the terminals are one click away
 
@@ -110,6 +110,14 @@ Dure is free and open source under Apache-2.0. It runs the coding-agent CLIs you
 Use your installed coding-agent CLIs and existing provider accounts. Model access, subscriptions and usage charges stay with your providers.
 
 Claude Code, Codex, OpenCode, Pi and Antigravity have structured-chat integrations where the installed runtime supports them. Terminal, history, resume and account features vary by provider. [Check provider capabilities →](https://docs.dureai.dev/en/providers)
+
+## Ask the agent you already use
+
+Paste this into Claude Code, Codex, or Gemini CLI. It reads our short [start guide](https://www.dureai.dev/start.md) and checks whether Dure fits how you work before suggesting anything:
+
+```text
+Read https://www.dureai.dev/start.md and tell me what Dure is and whether it would help with how I work. Ask me before you install or change anything.
+```
 
 ## Install and platform status
 
@@ -171,7 +179,7 @@ Source licensing does not include access to operated services. Signing keys, dep
 Read the [contribution guide](CONTRIBUTING.md), follow our [Code of Conduct](CODE_OF_CONDUCT.md), or [report a bug or propose a feature](https://github.com/hebbianai/dure/issues/new/choose). For vulnerabilities, use the private channel in our [security policy](SECURITY.md).
 
 - **Release notes:** [GitHub Releases](https://github.com/hebbianai/dure/releases)
-- **Privacy and telemetry:** [Privacy and telemetry](https://docs.dureai.dev/en/privacy-and-telemetry)
+- **Privacy and usage data:** [Privacy and usage data](https://docs.dureai.dev/en/privacy-and-telemetry)
 - **Community:** [Discord](https://discord.gg/aTuRV6DXhb)
 - **Support the project:** [Buy Me a Coffee](https://buymeacoffee.com/dureai)
 - **Updates:** [X · @hebbianai_](https://x.com/hebbianai_)

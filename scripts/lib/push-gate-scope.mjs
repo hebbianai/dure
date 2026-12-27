@@ -89,8 +89,15 @@ const APP_CORE_TEST_FIXTURES_IN_QA = new Set([
 ]);
 const APP_CORE_TEST_SOURCES_IN_DESKTOP = new Set([
   "src-tauri/src/dure_backend_transport/operations.json",
+  "src-tauri/src/managed_hook_rendering.rs",
 ]);
-// The desktop ships this hook, and the Hmux runtime's tests run it.
+// CI builds and runs the app core's tests through these.
+const APP_CORE_TEST_RUNNER_PATHS = new Set([
+  "scripts/app-core-tests.mjs",
+  "scripts/lib/cargo-tests.mjs",
+]);
+// The desktop ships this hook, and the tests of the Hmux runtime and of the
+// app core run it.
 const MANAGED_CLAUDE_HOOK_PATH = "src-tauri/resources/managed-claude-hook.py";
 const QA_TOOLING_PATHS = new Set([
   "src/lib/qa/qaHarnessGlobals.ts",
@@ -285,6 +292,12 @@ const DURE_APP_HMUX_PREFIXES = [
 // The desktop and the phone link the same ones.
 const HMUX_DESKTOP_AND_MOBILE_PREFIXES = DURE_APP_HMUX_PREFIXES;
 
+// The crate `pnpm hmux:mobile` lints with `--all-targets`.
+const HMUX_MOBILE_LINTED_CRATE_PREFIX = "hmux/crates/hmux-client/";
+// Its tests run on Windows beside the desktop's compile check
+// (`pnpm private:windows`), with the changes the desktop's scope selects.
+const HMUX_WINDOWS_TESTED_CRATE_PREFIX = "hmux/crates/hmux-local-platform/";
+
 // The phone's pairing tests start the real `hmux pair start`, built from this
 // workspace, and hold the bytes it exchanges to the phone's own.
 const HMUX_PAIRING_HOST_PREFIX = "hmux/crates/hmux-cli/src/pairing/";
@@ -450,6 +463,7 @@ function scopesForKnownPath(path) {
       ? ["app-core", "hmux-core", "script-tests"]
       : ["app-core", "script-tests"];
   }
+  if (APP_CORE_TEST_RUNNER_PATHS.has(path)) return ["app-core", "script-tests"];
   if (
     path.startsWith(SCRIPT_TEST_PREFIX) &&
     SCRIPT_MODULE_SUFFIXES.some((suffix) => path.endsWith(suffix))
@@ -485,8 +499,8 @@ function scopesForKnownPath(path) {
       scopes.push("hmux-core");
     }
     // The process crates' tests compile it in, and the phone links hmux-client,
-    // which names the file.
-    if (path === FIXTURE_EXECUTABLE_PATH) scopes.push("hmux-core", "mobile-rust", "process", "sampler");
+    // which names the file and compiles it in the phone's own lint.
+    if (path === FIXTURE_EXECUTABLE_PATH) scopes.push("hmux-core", "hmux-mobile-compat", "mobile-rust", "process", "sampler");
     return scopes;
   }
   // The sampler lists processes itself since #2235 and links it no more.
@@ -561,7 +575,7 @@ function scopesForKnownPath(path) {
   }
 
   if (APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path)) return ["app-core", "desktop"];
-  if (path === MANAGED_CLAUDE_HOOK_PATH) return ["desktop", "hmux-core"];
+  if (path === MANAGED_CLAUDE_HOOK_PATH) return ["app-core", "desktop", "hmux-core"];
   if (path.startsWith("src-tauri/")) return ["desktop"];
 
   if (path.startsWith("mobile/src-tauri/")) return ["mobile-rust"];
@@ -575,6 +589,11 @@ function scopesForKnownPath(path) {
   if (path.startsWith("hmux/")) {
     const scopes = ["hmux-core"];
     if (isHmuxTestOnlyPath(path)) {
+      // The phone's lint (`pnpm hmux:mobile`) compiles this one crate with its
+      // tests, without the features of a computer: a test there that uses what
+      // only a computer's build has breaks it (#3381, #3449).
+      if (path.startsWith(HMUX_MOBILE_LINTED_CRATE_PREFIX)) scopes.push("hmux-mobile-compat");
+      if (path.startsWith(HMUX_WINDOWS_TESTED_CRATE_PREFIX)) scopes.push("desktop");
       return scopes;
     }
     if (DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {
@@ -654,12 +673,22 @@ const SUITE_OWNS = Object.freeze({
     // The phone hub is the other end of this protocol.
     path.startsWith("crates/dure-hub-protocol/") ||
     path.startsWith(PUSH_SERVICE_PREFIX) ||
+    APP_CORE_TEST_RUNNER_PATHS.has(path) ||
     APP_CORE_TEST_FIXTURES_IN_QA.has(path) ||
-    APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path),
-  // Nothing else builds the crate for Touch ID or tests the process sampler on macOS.
+    APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path) ||
+    path === MANAGED_CLAUDE_HOOK_PATH,
+  // Nothing else builds the crate for Touch ID, links dictation's engine and
+  // microphone, or tests the process sampler on macOS.
   desktop: (path) =>
     path === FIXTURE_EXECUTABLE_PATH ||
-    ["src-tauri/", "plugins/", "crates/dure-app/presence/", "crates/hebbian-process-sampler/"].some((prefix) =>
+    [
+      "src-tauri/",
+      "plugins/",
+      "crates/dure-app/presence/",
+      "crates/dure-app/code-signature/",
+      "crates/dure-app/dictation/",
+      "crates/hebbian-process-sampler/",
+    ].some((prefix) =>
       path.startsWith(prefix),
     ),
   "hmux-core": (path) =>

@@ -284,12 +284,7 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         if journal.sequence().await == 0 {
             journal.start_session().await.map_err(|_| unavailable())?;
         }
-        let mut monitor = Monitor::new(
-            journal,
-            context.cwd,
-            Forge::on_path().in_background(),
-            &binding,
-        );
+        let mut monitor = Monitor::new(journal, context.cwd, Forge::on_path(), &binding);
         monitor.restore().await.map_err(|_| unavailable())?;
         let commands = ClaudeCloud {
             profiles: self.credential_profiles.clone(),
@@ -332,6 +327,14 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         ))
     }
 }
+
+/// Dure sees nothing of a hosted session but its push, and takes that for the
+/// end of the turn.
+const PUSH_ONCE: &str =
+    "When you push, do it once, after the work for every message you have by then is done.";
+
+/// Claude's hosted sessions take no Stop.
+pub(crate) const STOPS: bool = false;
 
 struct ClaudeCloud {
     profiles: Arc<ProviderCredentialProfileRegistry<SqliteDomainStore>>,
@@ -391,16 +394,27 @@ impl ClaudeCloud {
         let mut command = self.command(binding).await?;
         command.current_dir(&monitor.cwd);
         cli::check(&self.program).await?;
+        let mut added = None;
         let (id, watch, delivery) = match binding.provider_conversation_ref.as_deref() {
             None if self.first_message == intent.client_message_id => {
                 let repository =
                     github::verify(&monitor.cwd, &monitor.forge, &monitor.branch).await?;
-                let watch = Watch::start(repository);
-                let prompt = format!(
-                    "If the task calls for pushing changes, use branch {} in {}. Only publish what the task requests.\n\n{}",
-                    monitor.branch, watch.repository, intent.input
-                );
-                let id = cli::launch(command, &prompt).await?;
+                let watch = Watch::start(repository.clone());
+                let repository =
+                    destination::repository::named(&monitor.cwd, &monitor.forge, repository).await;
+                // The person's lasting yes was given for Codex Cloud alone.
+                let asked =
+                    destination::push_request::push_request(&monitor.branch, &repository, false);
+                let prompt = format!("{} {PUSH_ONCE}\n\n{}", asked.text, intent.input);
+                let id = match cli::launch(command, &prompt).await {
+                    Err(error) if error.code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE => {
+                        // Claude may have it all the same, with what Dure added.
+                        let _ = monitor.asked(intent, asked.added).await;
+                        return Err(error);
+                    }
+                    id => id?,
+                };
+                added = Some(asked.added);
                 (id, watch, "sent")
             }
             Some(id) if cli::valid_session(id) => {
@@ -411,7 +425,7 @@ impl ClaudeCloud {
             _ => return Err(failure("cloud_claude_session")),
         };
         monitor
-            .sent(intent, &id, watch, delivery)
+            .sent(intent, &id, watch, delivery, added)
             .await
             .map_err(|_| unconfirmed())?;
         Ok(
@@ -452,7 +466,7 @@ impl AgentProviderCommands for ClaudeCloud {
         })
     }
     fn stops(&self) -> bool {
-        false
+        STOPS
     }
     fn interrupt_turn<'a>(
         &'a self,

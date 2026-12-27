@@ -12,6 +12,7 @@ import { FilePath } from "@/components/common/FilePath";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
 import { TelemetryNotice } from "@/components/common/TelemetryNotice";
+import { useDocumentVisible } from "@/components/common/useDocumentVisible";
 import {
   LowDiskSpaceNotice,
   useLowDiskOffer,
@@ -19,12 +20,14 @@ import {
 import { PhoneAnswersCorner } from "@/components/settings/PhoneAnswersCard";
 import { usePhonesToAllow } from "@/components/settings/usePhonesToAllow";
 import { useOnboardingPending } from "@/components/panels/useOnboardingPanelState";
+import { EarlierProjectsCorner } from "@/components/ssh/EarlierProjectsCard";
 import {
   SshKeyAskCorner,
   useWaitingSshKeyAsks,
 } from "@/components/ssh/SshKeyAskCorner";
 import { SshKeyAskPhones } from "@/components/ssh/SshKeyAskPhones";
 import { SshRefusalStepsDialog } from "@/components/ssh/SshRefusalStepsDialog";
+import { useEarlierProjects } from "@/components/ssh/useEarlierProjects";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useFolderQuestions } from "@/lib/agents/folderQuestions";
@@ -40,6 +43,7 @@ import {
 import { type SecretEnd, useSecretEnd, whenShown } from "@/lib/team/direct/secretEnds";
 import { clearOfComposers } from "@/lib/ui/composerClearance";
 import { useModalOpen } from "@/lib/ui/modalPresence";
+import { useAppUpdateReminder } from "@/lib/updates/useAppUpdateReminder";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
 import { cn } from "@/lib/utils";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -62,9 +66,9 @@ function ToastText({ text, path }: ToastItem) {
  * centre, not the window's — with the sidebar open a window-centred toast
  * sat half a sidebar to the left; owner call 2026-09-13); a secondary window
  * has no sidebar and lets Toaster fix it to the window. With `paneId` it is
- * a pane's own column: every pane mounts one at its bottom edge, and a
- * report made in that pane lands there (owner call 2026-09-13), above the
- * pane's composer where it has one. */
+ * a pane's own column: a pane that is seen, and wide enough to show a report
+ * whole, mounts one at its bottom edge, and a report made in that pane lands
+ * there (owner call 2026-09-13), above the pane's composer where it has one. */
 export function BriefToasts({
   className,
   paneId,
@@ -93,7 +97,7 @@ export function BriefToasts({
     <div
       ref={clearOfComposers}
       className={cn(
-        "pointer-events-none z-[110] flex flex-col items-center gap-2 px-2",
+        "@container/notices pointer-events-none z-[110] flex flex-col items-center gap-2 px-2",
         className,
       )}
     >
@@ -190,8 +194,11 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const agentWaits = keyAsk || folderQuestions.length > 0;
   // Then a phone that may not answer for the person yet.
   const phonesToAllow = usePhonesToAllow(mainWindow);
-  const interruption = useSecretEnd(mainWindow && !modalOpen && !agentWaits && !phonesToAllow.phones.length);
-  const personAsked = agentWaits || phonesToAllow.phones.length > 0 || !!interruption;
+  // Then the projects on a server from before Dure recorded trust there (#4448).
+  const earlierProjects = useEarlierProjects(mainWindow);
+  const trustAsked = phonesToAllow.phones.length > 0 || earlierProjects.waiting.length > 0;
+  const interruption = useSecretEnd(mainWindow && !modalOpen && !agentWaits && !trustAsked);
+  const personAsked = agentWaits || trustAsked || !!interruption;
   const updateCard = updates.open && !modalOpen && !personAsked;
   // The first-run guide has the corner before the telemetry question does.
   const onboarding = useOnboardingPending();
@@ -203,6 +210,11 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // question; an update outranks both.
   const lowDiskOffer = useLowDiskOffer();
   const lowDisk = mainWindow && lowDiskOffer !== null;
+  // Disk pressure and older agents can affect work in progress. The optional
+  // telemetry question can wait until the person puts the reminder away.
+  const visible = useDocumentVisible();
+  const held = !visible || modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk;
+  const reminder = useAppUpdateReminder(mainWindow, updates, held);
   return (
     <>
       <RestartPreparationNotice />
@@ -248,6 +260,14 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         />
       ) : null}
       {mainWindow ? (
+        <EarlierProjectsCorner
+          waiting={earlierProjects.waiting}
+          hidden={modalOpen || agentWaits || phonesToAllow.phones.length > 0}
+          onAnswered={earlierProjects.answered}
+          onFailed={earlierProjects.read}
+        />
+      ) : null}
+      {mainWindow ? (
         <LowDiskSpaceNotice
           hidden={
             modalOpen ||
@@ -256,21 +276,29 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
           }
         />
       ) : null}
-      {mainWindow ? (
-        // The same corner and the same hold-while-modal rule as the update
-        // card; an update outranks the question, which waits its turn. Kept
-        // mounted so the window asks the native side once, not per toggle.
-        <TelemetryNotice
-          hidden={
-            modalOpen ||
-            updateCard ||
-            onboarding ||
-            agentUpdate ||
-            personAsked ||
-            lowDisk
-          }
-        />
-      ) : null}
+      {mainWindow && (
+        <div aria-live={reminder?.silent ? "off" : "polite"} aria-relevant="additions">
+          {reminder && (
+            <CornerNotice className="w-fit max-w-[min(24rem,calc(100vw-2.5rem))]">
+              <Alert
+                ref={reminder.observe}
+                surface="toast"
+                tone="neutral"
+                className="gap-2"
+                dismiss={{ label: t("common.close"), onClick: reminder.dismiss }}
+                action={
+                  <Button size="xs" variant="ghost" className="text-meta font-normal" onClick={reminder.install}>
+                    {reminder.label}
+                  </Button>
+                }
+              >
+                {reminder.before}<span className="font-medium">{reminder.version}</span>{reminder.after}
+              </Alert>
+            </CornerNotice>
+          )}
+        </div>
+      )}
+      {mainWindow && <TelemetryNotice hidden={held || !!reminder} />}
       {brief ? <BriefToasts className="fixed inset-x-0 bottom-4" /> : null}
     </>
   );

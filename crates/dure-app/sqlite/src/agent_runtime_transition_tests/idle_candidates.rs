@@ -6,7 +6,7 @@ async fn idle_candidates_are_read_only_bounded_native_selection_pages() {
     let store = initialized_store(&database_path(&root)).await;
     assert!(
         store
-            .agent_runtime_native_candidates(None)
+            .agent_runtime_idle_candidates(None)
             .await
             .unwrap()
             .is_empty()
@@ -33,25 +33,26 @@ async fn idle_candidates_are_read_only_bounded_native_selection_pages() {
             .await
             .unwrap();
     }
-    let first = store.agent_runtime_native_candidates(None).await.unwrap();
+    let first = store.agent_runtime_idle_candidates(None).await.unwrap();
     assert_eq!(first.len(), 64);
     assert_eq!(first[0].as_str(), "idle-agent-000");
     assert_eq!(first[63].as_str(), "idle-agent-063");
     let second = store
-        .agent_runtime_native_candidates(first.last())
+        .agent_runtime_idle_candidates(first.last())
         .await
         .unwrap();
-    assert_eq!(second.len(), 1);
+    // The last one is a Chat.
+    assert_eq!(second.len(), 2);
     assert_eq!(second[0].as_str(), "idle-agent-064");
     assert!(
         store
-            .agent_runtime_native_candidates(second.last())
+            .agent_runtime_idle_candidates(second.last())
             .await
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        store.agent_runtime_native_candidates(None).await.unwrap(),
+        store.agent_runtime_idle_candidates(None).await.unwrap(),
         first
     );
     assert!(

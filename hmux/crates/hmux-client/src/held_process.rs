@@ -474,6 +474,7 @@ mod platform {
         };
         use crate::held_process::SocketsAt;
         use crate::held_process::tests::{holding, shows};
+        use crate::state_wait::STATE_WAIT;
         use std::os::fd::AsRawFd;
         use std::path::Path;
         use std::process::Command;
@@ -637,7 +638,7 @@ mod platform {
                     .trim_start()
                     .starts_with('Z')
             };
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + STATE_WAIT;
             while !ended() {
                 assert!(Instant::now() < deadline, "the process did not end");
                 std::thread::sleep(Duration::from_millis(10));
@@ -1004,6 +1005,7 @@ mod platform {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+    use crate::state_wait::STATE_WAIT;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Child, Command, Stdio};
 
@@ -1021,7 +1023,7 @@ mod tests {
     /// A child still has this test's other sockets until its program
     /// starts, so it is read until it shows only its own.
     pub(super) fn shows(child: &Child, path: &Path, expected: SocketsAt) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + STATE_WAIT;
         loop {
             let sockets = sockets_at(child.id(), path).ok();
             if sockets == Some(expected) {
@@ -1053,10 +1055,8 @@ mod tests {
         let held = HeldLocalProcess::hold(child.id()).unwrap();
         // exec may still be under way in a child that was just started.
         let program = LocalFileIdentity::at(Path::new("/bin/sleep")).unwrap();
-        for _ in 0..200 {
-            if held.executable().ok() == Some(program) {
-                break;
-            }
+        let deadline = std::time::Instant::now() + STATE_WAIT;
+        while held.executable().ok() != Some(program) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let user = unsafe { libc::geteuid() };

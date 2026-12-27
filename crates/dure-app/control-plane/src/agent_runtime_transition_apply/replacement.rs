@@ -82,7 +82,7 @@ pub(super) async fn admit_replacement(
     current: &AgentRuntimeTransitionRecordV1,
     operation_id: OperationIdV1,
     idempotency_key: String,
-    ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
+    at_rest: &super::at_rest::AtRest,
 ) -> Result<AdmissionOutcome, super::super::BackendDispatchError> {
     if body
         .expected_source_revision
@@ -114,9 +114,13 @@ pub(super) async fn admit_replacement(
         target_provider,
     )
     .await?;
-    account_conversations::admit_stopped(state, &successor_intent, body.share_conversations)
-        .await?;
-    supersede(state, current, successor_intent, None, ends_at_rest).await
+    account_conversations::admit_stopped(
+        state,
+        &successor_intent,
+        at_rest.shares_conversations(body),
+    )
+    .await?;
+    supersede(state, current, successor_intent, None, at_rest.mark()).await
 }
 
 pub(super) async fn supersede(
@@ -188,8 +192,14 @@ async fn corrected_successor_intent(
         ));
     }
     let source = &current.intent.source;
-    let target_execution_profile =
-        target_execution_profile.unwrap_or_else(|| source.execution_profile.clone());
+    let target_execution_profile = match target_execution_profile {
+        Some(requested) => requested,
+        None => state
+            .credential_profiles
+            .with_generation(&source.provider_id, &source.execution_profile)
+            .await
+            .map_err(|error| super::super::BackendDispatchError::from(error.code().to_string()))?,
+    };
     target_execution_profile.validate().map_err(|_| {
         super::super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid")
     })?;

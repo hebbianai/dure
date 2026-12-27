@@ -1,8 +1,9 @@
+import type { AgentNow } from "@/lib/work/agentNow";
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
-import type { AgentHostWait } from "@/lib/agents/inputReason";
+import { type AgentHostWait, waitsInTerminal } from "@/lib/agents/inputReason";
 import {
 	HUB_AGENT_SETTING_KINDS,
 	type HubAgentSettingKind,
@@ -23,6 +24,13 @@ export interface SessionAccountSummary {
 	readonly pending?: { readonly label?: string };
 }
 
+/** A live working turn. No start when Work cannot date it. */
+export interface WorkingTurn {
+	readonly workingSinceMs?: number;
+	readonly progressUnconfirmed?: true;
+	readonly programReport?: string;
+}
+
 /** Desktop-owned row presentation carried by the live catalog, never the
  * phone's durable placement cache. Missing observations stay missing. */
 export interface SessionPresentation
@@ -30,7 +38,8 @@ export interface SessionPresentation
 			SpacesFacetSource,
 			"desktopId" | "desktopName" | "branch" | "displayState"
 		>,
-		CatalogDisplayState {
+		CatalogDisplayState,
+		WorkingTurn {
 	readonly pinned?: boolean;
 	readonly pinOrder?: number;
 	readonly detail?: string;
@@ -90,6 +99,16 @@ export interface SessionPresentation
 	 * `displayState` still says what its session does. Absent for one that
 	 * ended or runs and from older desktops. */
 	readonly restingSinceMs?: number;
+	/** The newest direct message, in Unix milliseconds, whose turn Work confirmed.
+	 * Without a conversation, since when the agent was quiet (`quietSince`):
+	 * the earlier of its `activityAt` and `restingSinceMs`.
+	 * Work must be open after 24 hours to confirm it, and a desktop restart clears all confirmations. */
+	readonly settledAtMs?: number;
+	/** The Agent's open approval or question is still its lead's to answer
+	 * (`leadAnswersUntil`, #4149): the person isn't needed yet. Its
+	 * `displayState` still says the request. Absent otherwise and from older
+	 * desktops. */
+	readonly waitsForLead?: true;
 	/** Why recovery keeps that waiting Agent on its own account instead of
 	 * moving it, beside `continuesAtMs`. A word on the wire: a phone reads
 	 * one a newer desktop adds as a plain wait (`isRecoveryHold`). */
@@ -110,8 +129,8 @@ export interface SessionPresentation
 	readonly switchingAccount?: true;
 	/** The agent waits on a dialog its program shows in its terminal, which
 	 * its provider never asked about (the Host's `input_required` with the
-	 * reason `terminal_dialog` or `first_run_prompt`). It is answered in that terminal, not with a
-	 * reply. Absent otherwise and from older desktops. */
+	 * reason `terminal_dialog`, `first_run_prompt` or `start_held`). It is
+	 * answered in that terminal, not with a reply. Absent otherwise and from older desktops. */
 	readonly terminalDialog?: true;
 	/** How many messages unsent text at the agent's prompt holds, while the
 	 * Host waits on the person for that (`input_required` with the reason
@@ -138,6 +157,7 @@ export type SessionAgentRelation = Pick<
 
 /** What the desktop knows of a row beyond its Spaces facets. */
 type PresentationRow = SpacesFacetSource & {
+	readonly now?: AgentNow;
 	readonly detail?: string;
 	readonly detailSource?: SpaceRowDetail["source"];
 	readonly pinned?: boolean;
@@ -149,6 +169,8 @@ type PresentationRow = SpacesFacetSource & {
 	readonly continuesAtMs?: number;
 	readonly limitResetsAtMs?: number;
 	readonly restingSinceMs?: number;
+	readonly settledAtMs?: number;
+	readonly waitsForLead?: boolean;
 	readonly heldReason?: RecoveryHold;
 	readonly heldAccount?: string;
 	/** Undefined while the Agent's backend has not listed its pins. */
@@ -180,6 +202,11 @@ export function sessionPresentation(
 		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
 		...catalogDisplayState(row.displayState),
+		...(row.displayState === "working" && row.now?.kind === "responding" && {
+			...(row.now.sinceMs !== undefined && { workingSinceMs: row.now.sinceMs }),
+			...(row.now.unconfirmed && { progressUnconfirmed: row.now.unconfirmed }),
+			...(row.now.reported && { programReport: row.now.reported }),
+		}),
 		projectId: row.projectId,
 		projectName: row.projectName,
 		cwd: row.cwd,
@@ -208,14 +235,15 @@ export function sessionPresentation(
 			: {}),
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
 		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
+		...(row.settledAtMs === undefined ? {} : { settledAtMs: row.settledAtMs }),
 		...(row.restingSinceMs === undefined ? {} : { restingSinceMs: row.restingSinceMs }),
+		...(row.waitsForLead ? { waitsForLead: true as const } : {}),
 		...(row.heldReason ? { heldReason: row.heldReason } : {}),
 		...(row.heldReason && row.heldAccount ? { heldAccount: row.heldAccount } : {}),
 		...(row.recoveryPinned ? { recoveryPinned: true as const } : {}),
 		...(row.switchingAccount ? { switchingAccount: true as const } : {}),
 		// The question is a dialog in that terminal as well.
-		...(row.hostWait?.reason === "terminal_dialog" ||
-		row.hostWait?.reason === "first_run_prompt"
+		...(waitsInTerminal(row.hostWait)
 			? { terminalDialog: true as const }
 			: {}),
 		...(row.hostWait?.reason === "held_prompts"

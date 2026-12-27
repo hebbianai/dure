@@ -407,6 +407,23 @@ mutateOrchestrationIntegrations(${JSON.stringify({ ...person.options, action: "u
     expect(codexServers(person.codex("config.toml"))).toEqual({ mine: { command: "mine" } });
   }, 20_000);
 
+  it("leaves an account's servers to a Claude that is saving them there, and finishes later", () => {
+    const person = installed();
+    const file = person.claude(".claude.json");
+    const before = fs.readFileSync(file);
+    fs.mkdirSync(`${file}.lock`);
+    expect(() => person.uninstall({ sharedStateLockTimeoutMs: 200 })).toThrow(
+      /^Dure's entries are still in \S*\.claude\.json \(Claude's settings file is busy[^)]*\)\. Run the command again to finish$/,
+    );
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(fs.readFileSync(person.claude("settings.json"), "utf8")).not.toContain("orchestration-lifecycle");
+    expect(fs.existsSync(`${file}.lock`)).toBe(true);
+    fs.rmdirSync(`${file}.lock`);
+    person.uninstall();
+    expect(readJson(file).mcpServers).toEqual({ mine: { command: "mine" } });
+    expect(fs.existsSync(`${file}.lock`)).toBe(false);
+  });
+
   it("puts everything back when the payload can't be set aside", () => {
     const person = installed();
     const before = tree(person.root);

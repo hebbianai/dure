@@ -14,6 +14,62 @@ use crate::SqliteDomainStore;
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 use crate::schema::{begin_immediate, finish_transaction};
 use crate::session_checkout::commit_or_rollback;
+use crate::stored_projection::already_holds;
+
+/// Only the fields Work needs before a runtime exists. Removal and retry
+/// always read the full, validated journal under the agent lock.
+#[derive(Debug, serde::Deserialize)]
+pub struct RecentAgentStart {
+    pub backend_id: String,
+    pub state: AgentSpawnJournalStateV1,
+    pub updated_at_ms: i64,
+    pub stage: Option<dure_app::AgentSpawnStageV1>,
+    pub code: Option<String>,
+    pub launched: bool,
+}
+
+/// Start at the unique planned event. Even a missing or malformed receipt
+/// can then be distinguished from an agent which has no Run.
+pub(crate) const RECENT_AGENT_START: &str = r#"
+    SELECT CASE WHEN json_valid(r.receipt_json) AND r.plan_token = e.plan_token
+        AND r.planned_agent_id = e.agent_id
+        AND r.state = json_extract(r.receipt_json, '$.state')
+        AND (r.state != 'failed' OR json_type(r.receipt_json, '$.terminalCode') = 'text')
+        AND r.updated_at_ms = json_extract(r.receipt_json, '$.updatedAtMs')
+        AND r.last_sequence = json_extract(r.receipt_json, '$.lastSequence')
+        AND r.operation_id = json_extract(r.receipt_json, '$.operationId')
+    THEN json_object(
+        'backend_id', json_extract(r.receipt_json, '$.plan.authority.backendId'),
+        'state', r.state, 'updated_at_ms', r.updated_at_ms,
+        'stage', json_extract(r.receipt_json, '$.recovery.stage'),
+        'code', coalesce(json_extract(r.receipt_json, '$.terminalCode'),
+                         json_extract(r.receipt_json, '$.recovery.error_code')),
+        'launched', json(CASE WHEN EXISTS (
+            SELECT 1 FROM json_each(r.receipt_json, '$.completed') AS step
+            WHERE json_extract(step.value, '$.stage') IN ('runtime_launch','structured_launch')
+        ) THEN 'true' ELSE 'false' END)
+    ) END
+    FROM agent_spawn_events e LEFT JOIN agent_spawn_receipts r ON r.operation_id = e.operation_id
+    WHERE e.agent_id = ?1"#;
+
+impl SqliteDomainStore {
+    pub async fn recent_agent_start(
+        &self,
+        agent: &AgentIdV1,
+    ) -> Result<Option<RecentAgentStart>, DomainStoreErrorV1> {
+        let row: Option<Option<String>> = sqlx::query_scalar(RECENT_AGENT_START)
+            .bind(agent.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_recent_agent_start", error))?;
+        row.map(|value| {
+            value
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .ok_or_else(|| storage("corrupt_agent_spawn_receipt", "unreadable start in Work"))
+        })
+        .transpose()
+    }
+}
 
 /// The launch features a Run's plan resolved from the provider launch
 /// defaults, as its permission mode is, on the Run's own planned event: they
@@ -22,6 +78,43 @@ use crate::session_checkout::commit_or_rollback;
 /// launches with them however often it is retried.
 pub(crate) const ADD_LAUNCH_FEATURES: &str =
     "ALTER TABLE agent_spawn_events ADD COLUMN launch_features_json TEXT";
+
+/// The Agent and the name each Run was planned with, as columns an index can
+/// hold: a lookup by either would otherwise read every Run's JSON. Virtual, so
+/// the JSON stays the only copy. A row whose JSON is not valid has none.
+pub(crate) const ADD_PLANNED_AGENT_ID: &str = r#"
+ALTER TABLE agent_spawn_receipts ADD COLUMN planned_agent_id TEXT
+GENERATED ALWAYS AS (
+    CASE WHEN json_valid(receipt_json)
+        THEN json_extract(receipt_json, '$.plan.agentId')
+    END
+) VIRTUAL
+"#;
+pub(crate) const ADD_PLANNED_AGENT_NAME: &str = r#"
+ALTER TABLE agent_spawn_receipts ADD COLUMN planned_agent_name TEXT
+GENERATED ALWAYS AS (
+    CASE WHEN json_valid(receipt_json)
+        THEN json_extract(receipt_json, '$.plan.request.agentName')
+    END
+) VIRTUAL
+"#;
+pub(crate) const CREATE_PLANNED_AGENT_ID_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    agent_spawn_receipts_planned_agent_id ON agent_spawn_receipts(planned_agent_id)";
+pub(crate) const CREATE_PLANNED_AGENT_NAME_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    agent_spawn_receipts_planned_agent_name ON agent_spawn_receipts(planned_agent_name)";
+
+/// The Runs whose operation ID (`?2`), Agent ID (a JSON array, `?3`) or name
+/// (`?2` or `?4`) a selector equals, each found through its index.
+pub(crate) const SELECTED_RECEIPTS: &str = r#"SELECT operation_id FROM agent_spawn_receipts
+    WHERE (?1 IS NULL OR operation_id > ?1) AND operation_id IN (
+        SELECT ?2
+        UNION SELECT operation_id FROM agent_spawn_receipts
+            INDEXED BY agent_spawn_receipts_planned_agent_id
+            WHERE planned_agent_id IN (SELECT value FROM json_each(?3))
+        UNION SELECT operation_id FROM agent_spawn_receipts
+            INDEXED BY agent_spawn_receipts_planned_agent_name
+            WHERE planned_agent_name IN (?2, ?4))
+    ORDER BY operation_id LIMIT 65"#;
 
 /// Plans a Run. Like every journal append, it waits out a write lock held past
 /// the busy timeout on the store's retry schedule; only the start is retried,
@@ -157,61 +250,25 @@ pub(crate) async fn list_receipts(
     after: Option<&OperationIdV1>,
     listing: AgentSpawnListing<'_>,
 ) -> Result<Vec<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
-    let (selector, parent, parent_agent) = match listing {
-        AgentSpawnListing::All => (None, None, None),
-        AgentSpawnListing::Selected(selector) => (Some(selector), None, None),
-        AgentSpawnListing::ChildrenOfSession(parent) => (None, Some(parent), None),
-        AgentSpawnListing::ChildrenOfAgent(agent_id) => (None, None, Some(agent_id.as_str())),
-    };
     let mut connection = pool
         .acquire()
         .await
         .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
     begin_read(&mut connection, "list_agent_spawn_receipts").await?;
     let result = async {
-        let called = match selector {
-            Some(selector) => {
-                crate::agent_names::agents_called_on(&mut connection, selector).await?
-            }
-            None => Vec::new(),
-        };
-        let ids: Vec<String> = sqlx::query_scalar(
-            r#"SELECT operation_id FROM agent_spawn_receipts
-               WHERE (?1 IS NULL OR operation_id > ?1)
-                 AND (?2 IS NULL OR operation_id = ?2 OR json_extract(receipt_json, '$.plan.agentId') = ?2
-                      OR json_extract(receipt_json, '$.plan.request.agentName') IN (?2, ?6)
-                      OR json_extract(receipt_json, '$.plan.agentId') IN (SELECT value FROM json_each(?7)))
-                 AND (?3 IS NULL OR (json_extract(receipt_json, '$.plan.request.parent.sessionId') = ?3
-                      AND json_extract(receipt_json, '$.plan.request.parent.workspaceId') = ?4))
-                 AND (?5 IS NULL OR json_extract(receipt_json, '$.plan.request.parentAgent.agentId') = ?5
-                      OR (json_extract(receipt_json, '$.plan.request.parentAgent.agentId') IS NULL
-                          AND json_extract(receipt_json, '$.plan.request.parent.sessionId') IS NOT NULL
-                          AND ?5 = (SELECT CASE COUNT(*) WHEN 1 THEN MIN(history.agent_id) END
-                                    FROM agent_runtime_session_history AS history
-                                    WHERE history.session_id = json_extract(receipt_json, '$.plan.request.parent.sessionId')
-                                      AND history.runtime_workspace_id = json_extract(receipt_json, '$.plan.request.parent.workspaceId')
-                                      AND history.agent_id <> json_extract(receipt_json, '$.plan.agentId'))))
-               ORDER BY operation_id LIMIT 65"#,
-        )
-        .bind(after.map(OperationIdV1::as_str))
-        .bind(selector)
-        .bind(parent.map(|parent| parent.session_id.as_str()))
-        .bind(parent.map(|parent| parent.workspace_id.as_str()))
-        .bind(parent_agent)
-        .bind(selector.map(str::to_lowercase))
-        .bind(serde_json::json!(called).to_string())
-        .fetch_all(&mut *connection).await
-        .map_err(|error| map_sqlx("list_agent_spawn_receipts", error))?;
+        let ids = crate::agent_spawn_lookup::page_on(&mut connection, after, listing).await?;
         let mut receipts = Vec::with_capacity(ids.len());
         for id in ids {
             let id = OperationIdV1::new(id)
                 .map_err(|error| corrupt_identifier("agent_spawn_receipts.operation_id", error))?;
-            let receipt = validated_receipt_by_operation(&mut connection, &id).await?
+            let receipt = validated_receipt_by_operation(&mut connection, &id)
+                .await?
                 .ok_or_else(|| storage("missing_agent_spawn_receipt", "catalog receipt missing"))?;
             receipts.push(receipt);
         }
         Ok(receipts)
-    }.await;
+    }
+    .await;
     finish_transaction(&mut connection, "list_agent_spawn_receipts", result).await
 }
 
@@ -343,25 +400,28 @@ pub(crate) async fn receipt_by_agent_id(
         .await
         .map_err(|error| map_sqlx("read_agent_spawn_receipt", error))?;
     begin_read(&mut connection, "read_agent_spawn_receipt").await?;
-    let result = async {
-        let Some(operation_id) = planned_operation_by_agent_id(&mut connection, agent_id).await?
-        else {
-            return Ok(None);
-        };
-        let receipt = validated_receipt_by_operation(&mut connection, &operation_id).await?;
-        if receipt
-            .as_ref()
-            .is_some_and(|receipt| &receipt.plan.agent_id != agent_id)
-        {
-            return Err(storage(
-                "corrupt_agent_spawn_event",
-                "agent index resolved a plan for another agent",
-            ));
-        }
-        Ok(receipt)
-    }
-    .await;
+    let result = receipt_by_agent_id_on(&mut connection, agent_id).await;
     finish_transaction(&mut connection, "read_agent_spawn_receipt", result).await
+}
+
+pub(crate) async fn receipt_by_agent_id_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+) -> Result<Option<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
+    let Some(operation_id) = planned_operation_by_agent_id(connection, agent_id).await? else {
+        return Ok(None);
+    };
+    let receipt = validated_receipt_by_operation(connection, &operation_id).await?;
+    if receipt
+        .as_ref()
+        .is_some_and(|receipt| &receipt.plan.agent_id != agent_id)
+    {
+        return Err(storage(
+            "corrupt_agent_spawn_event",
+            "agent index resolved a plan for another agent",
+        ));
+    }
+    Ok(receipt)
 }
 
 pub(crate) async fn rebuild_receipts(pool: &SqlitePool) -> Result<usize, DomainStoreErrorV1> {
@@ -421,12 +481,26 @@ pub(crate) async fn rebuild_receipts(pool: &SqlitePool) -> Result<usize, DomainS
             receipts.push(receipt);
         }
 
+        let rows = receipts
+            .iter()
+            .map(stored_receipt)
+            .collect::<Result<Vec<_>, _>>()?;
+        if already_holds(
+            &mut connection,
+            STORED_RECEIPTS,
+            &rows,
+            "rebuild_agent_spawn_receipts",
+        )
+        .await?
+        {
+            return Ok(rows.len());
+        }
         sqlx::query("DELETE FROM agent_spawn_receipts")
             .execute(&mut *connection)
             .await
             .map_err(|error| map_sqlx("rebuild_agent_spawn_receipts", error))?;
-        for receipt in &receipts {
-            persist_receipt(&mut connection, receipt).await?;
+        for row in &rows {
+            write_receipt(&mut connection, row).await?;
         }
         Ok(receipts.len())
     }
@@ -558,12 +632,51 @@ fn planned_agent_id(event: &AgentSpawnJournalEventV1) -> Option<&AgentIdV1> {
     }
 }
 
+/// A receipt's columns, in the order [`STORED_RECEIPTS`] reads them.
+type StoredReceipt = (String, String, String, String, i64, String, i64, i64);
+
+/// Every receipt, in the order the events are folded in.
+const STORED_RECEIPTS: &str = r#"
+    SELECT
+        operation_id,
+        idempotency_key,
+        plan_token,
+        state,
+        last_sequence,
+        receipt_json,
+        created_at_ms,
+        updated_at_ms
+    FROM agent_spawn_receipts
+    ORDER BY operation_id
+"#;
+
+fn stored_receipt(
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<StoredReceipt, DomainStoreErrorV1> {
+    Ok((
+        receipt.operation_id.as_str().into(),
+        receipt.plan.request.idempotency_key.clone(),
+        receipt.plan.plan_token.as_str().into(),
+        state_name(&receipt.state).into(),
+        i64::from(receipt.last_sequence),
+        serde_json::to_string(receipt)
+            .map_err(|error| serialization("agent_spawn_receipt", error))?,
+        receipt.created_at_ms,
+        receipt.updated_at_ms,
+    ))
+}
+
 async fn persist_receipt(
     connection: &mut SqliteConnection,
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<(), DomainStoreErrorV1> {
-    let receipt_json = serde_json::to_string(receipt)
-        .map_err(|error| serialization("agent_spawn_receipt", error))?;
+    write_receipt(connection, &stored_receipt(receipt)?).await
+}
+
+async fn write_receipt(
+    connection: &mut SqliteConnection,
+    row: &StoredReceipt,
+) -> Result<(), DomainStoreErrorV1> {
     sqlx::query(
         r#"
         INSERT INTO agent_spawn_receipts (
@@ -586,14 +699,14 @@ async fn persist_receipt(
             updated_at_ms = excluded.updated_at_ms
         "#,
     )
-    .bind(receipt.operation_id.as_str())
-    .bind(&receipt.plan.request.idempotency_key)
-    .bind(receipt.plan.plan_token.as_str())
-    .bind(state_name(&receipt.state))
-    .bind(i64::from(receipt.last_sequence))
-    .bind(receipt_json)
-    .bind(receipt.created_at_ms)
-    .bind(receipt.updated_at_ms)
+    .bind(&row.0)
+    .bind(&row.1)
+    .bind(&row.2)
+    .bind(&row.3)
+    .bind(row.4)
+    .bind(&row.5)
+    .bind(row.6)
+    .bind(row.7)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("persist_agent_spawn_receipt", error))?;
@@ -963,7 +1076,48 @@ fn fold(
     })
 }
 
+/// The immutable part of a Run plan needed to identify a start's author.
+/// Skip the runtime, provider defaults and stages when reading many Runs.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunParentage {
+    pub operation_id: OperationIdV1,
+    pub agent_id: AgentIdV1,
+    pub authority: dure_app::AgentSpawnAuthorityV1,
+    pub request: dure_app::AgentSpawnPreviewRequestV1,
+}
+
 impl SqliteDomainStore {
+    /// A missing receipt or one that disagrees with the planned event
+    /// cannot establish who wrote a note. Drive the read from receipts,
+    /// probing only the first event instead of scanning the event journal.
+    pub async fn parented_runs(&self) -> Result<Vec<RunParentage>, DomainStoreErrorV1> {
+        let plans: Vec<String> = sqlx::query_scalar(
+            r#"SELECT json_extract(r.receipt_json, '$.plan')
+               FROM agent_spawn_receipts r
+               WHERE json_valid(r.receipt_json)
+                 AND (json_extract(r.receipt_json, '$.plan.request.parentAgent') IS NOT NULL
+                   OR json_extract(r.receipt_json, '$.plan.request.parentClient') IS NOT NULL)
+                 AND r.operation_id = json_extract(r.receipt_json, '$.plan.operationId')
+                 AND r.idempotency_key = json_extract(r.receipt_json, '$.plan.request.idempotencyKey')
+                 AND EXISTS (
+                     SELECT 1 FROM agent_spawn_events e
+                     WHERE e.operation_id = r.operation_id AND e.sequence = 1
+                       AND e.plan_token = r.plan_token AND e.idempotency_key = r.idempotency_key
+                       AND e.agent_id = json_extract(r.receipt_json, '$.plan.agentId')
+                       AND json_valid(e.body_json)
+                       AND json_extract(e.body_json, '$.plan') = json_extract(r.receipt_json, '$.plan')
+                 )"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_parented_runs", error))?;
+        Ok(plans
+            .iter()
+            .filter_map(|plan| serde_json::from_str(plan).ok())
+            .collect())
+    }
+
     /// When the manager feed opens, scan each Run receipt once for child
     /// IDs. No index covers this filter. An open runtime can outlive any Run
     /// outcome. Before launch, offer a failure for one day, or a held folder

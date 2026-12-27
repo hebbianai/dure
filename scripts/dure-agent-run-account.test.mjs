@@ -228,6 +228,11 @@ describe("Run account while the app is closed", () => {
         "Choose an account with --account (dure accounts list codex --backend vm shows them), or use the provider's own login with --account default." });
     expect(requestBackend).not.toHaveBeenCalled();
   });
+  it.each(["run", "recovery"])("%s help explains the lead’s account preference", (command) => {
+    const help = execFileSync(process.execPath, [fileURLToPath(new URL("../cli/dure.mjs", import.meta.url)),
+      command, "--help"], { encoding: "utf8" });
+    expect(help.replace(/\s+/gu, " ")).toContain("prefers an account the lead isn’t using");
+  });
   it("is described by dure run --help", () => {
     const help=execFileSync(process.execPath,[fileURLToPath(new URL("../cli/dure.mjs",import.meta.url)),"run","--help"],{encoding:"utf8"});
     expect(help.replace(/\s+/gu," ")).toContain("While the app is closed it uses the account the app last selected, or the provider's default login");
@@ -268,28 +273,44 @@ describe("a new Run on a registered login at its limit", () => {
 
   const weekly = { window: "weekly", scope: "Fable", resetsAtMs: new Date(2030, 0, 1, 9).getTime() };
 
-  async function launch({ limit = weekly, appSelected = true, noRecovery = false, chosen = profile, notice = "limit", alternative, older = false, source = profile, v2 = false } = {}) {
-    const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", ...(older ? [] : [feature]), ...(v2 ? ["agent_spawn.account_choice.v2"] : [])];
+  async function launch({
+    limit = weekly, appSelected = true, noRecovery = false, chosen = profile, notice = "limit",
+    alternative, older = false, source = profile, v2 = false, shared = false, lead = shared, providerId = "codex", v3 = false, reasonFields = {},
+  } = {}) {
+    const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", ...(older ? [] : [feature]), ...(v2 ? ["agent_spawn.account_choice.v2"] : []), ...(v3 ? ["agent_spawn.account_choice.v3"] : [])];
+    if (shared) capabilities.push("agent_spawn.host_check.v1");
+    const parent = lead ? { agentId: "lead" } : undefined;
+    let hostChecks = 0;
     const calls = [];
     const warn = vi.fn();
     const requestBackend = async (_, { operation, body, requiredCapabilities }) => {
+      if (operation === "agent_spawn.host_check") {
+        hostChecks++;
+        return { result: { schemaVersion: 1, operationId: body.operationId, warnings: [{ code: "parent_account" }] } };
+      }
       if (operation === "agent_recovery.pin.put") {
         return { result: { schemaVersion: 1, agentId: body.agentId, pinned: true, pinnedAtMs: 10 } };
       }
       calls.push({ body, requiredCapabilities });
       const receipt = body.prepareOnly ? canonicalNativeReceipt() : succeededNativeReceipt();
       receipt.plan.request.agentNameSupplied = true;
+      receipt.plan.request.providerId = providerId;
+      if (!body.prepareOnly) {
+        receipt.completed[1].inputs.provider_id = providerId;
+        receipt.completed[1].evidence.session.providerId = providerId;
+      }
+      if (parent) receipt.plan.request.parentAgent = parent;
       receipt.plan.request.executionProfile = body.prepareOnly ? chosen : body.executionProfile;
       return {
         backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 }, capabilities, observedAtMs: Date.now() },
         result: { schemaVersion: 1, receipt, place: { kind: "project", path: "/repo" }, conversation: null,
-          ...(body.prepareOnly && notice ? { accountNotice: { reason: notice, ...(notice === "limit" ? { limit } : {}), ...(alternative ? { alternative } : {}) } } : {}) },
+          ...(body.prepareOnly && notice ? { accountNotice: { reason: notice, ...(notice === "limit" ? { limit } : {}), ...reasonFields, ...(alternative ? { alternative } : {}) } } : {}) },
       };
     };
-    const { report } = await collectAgentRun({ ...request(), newAgent: true, appSelected, noRecovery, warn, requestBackend,
+    const { report } = await collectAgentRun({ ...request({ providerId }), parent, newAgent: true, appSelected, noRecovery, warn, requestBackend,
       executionProfile: source, prompt: "never serialize this prompt",
       backend: { profile: { id: "remote", transport: { kind: "ssh" }, expected: { capabilities } } } });
-    return { report, calls, warn };
+    return { report, calls, warn, hostChecks };
   }
 
   it("requires the cloud writer and v2 together even with a registered login", () => {
@@ -358,6 +379,57 @@ describe("a new Run on a registered login at its limit", () => {
     expect(report.receipt.state).toBe("succeeded");
     expect(calls[1].body.executionProfile).toEqual(profile);
     expect(warn).toHaveBeenCalledWith("work is at its 5-hour limit until Tue 09:00. Keeping work, as you chose it. Account home has room. Use --account home.\n");
+  });
+
+  it("explains sharing the lead’s account only when Dure chose the fallback", async () => {
+    const { report, warn } = await launch({ chosen: home, shared: true });
+    expect(warn).toHaveBeenCalledWith("work is at its weekly limit for Fable until Tue 09:00. " +
+      "Using home, the lead’s account, because no other eligible account was known to have room.\n");
+    expect(report.hostWarnings).toHaveLength(1);
+    expect(report.hostWarnings[0].message).toBe(warn.mock.calls[0][0].trim());
+    for (const options of [{ appSelected: false }, { notice: null }, { notice: "planned", chosen: home }]) {
+      const kept = await launch({ ...options, shared: true });
+      expect(kept.warn.mock.calls.flat().join("")).not.toContain("lead");
+    }
+  });
+
+  it("names a Claude lead's account only for a new account change with a local lead", async () => {
+    const run = async (options) => {
+      const result = await launch({ shared: true, providerId: "claude", ...options });
+      expect(result.report.receipt?.state, JSON.stringify(result.report)).toBe("succeeded");
+      return result;
+    };
+    for (const options of [{}, { appSelected: false }, { chosen: home, notice: "planned" }, { chosen: home, lead: false }]) {
+      const { hostChecks, warn } = await run(options);
+      // An agent's Claude is checked for Code Mode; a person's isn't.
+      expect(hostChecks).toBe(options.lead === false ? 0 : 1);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0][0]).not.toContain("lead");
+    }
+    const { hostChecks, warn } = await run({ chosen: home });
+    expect(hostChecks).toBe(1);
+    expect(warn.mock.calls[0][0]).toContain("the lead’s account");
+  });
+
+  it("asks a v3 backend for the account to use first and says why it took it", async () => {
+    const first = { v3: true, chosen: home, notice: "first" };
+    const week = await launch({ ...first, reasonFields: { leftPercent: 43, resetsAtMs: weekly.resetsAtMs } });
+    expect(week.report.receipt?.state, JSON.stringify(week.report)).toBe("succeeded");
+    expect(week.calls[0].body.accountChoice).toBe("automatic");
+    expect(week.calls[0].requiredCapabilities).toContain("agent_spawn.account_choice.v3");
+    expect(week.calls[0].requiredCapabilities).not.toContain(feature);
+    expect(week.calls[1].body.executionProfile).toEqual(home);
+    expect(week.warn).toHaveBeenCalledWith("Using home for this Run: 43% left, its week ends Tue 09:00.\n");
+    const undated = await launch({ ...first, reasonFields: { leftPercent: 43 } });
+    expect(undated.warn).toHaveBeenCalledWith("Using home for this Run: 43% left.\n");
+    const picked = await launch({ v3: true, appSelected: false, notice: null });
+    expect(picked.calls[0].body.accountChoice).toBe("fixed");
+    expect(picked.calls[0].requiredCapabilities).toContain(feature);
+    for (const reasonFields of [{}, { leftPercent: 101 }, { leftPercent: 43, limit: weekly }]) {
+      const invalid = await launch({ ...first, reasonFields });
+      expect(invalid.report.error.code).toBe("backend_agent_spawn_payload_invalid");
+      expect(invalid.calls).toHaveLength(1);
+    }
   });
 
   it("tells a retry which login the plan already recorded", async () => {

@@ -14,6 +14,7 @@ import { asRecord } from "@/lib/payloadGuards";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 import { cloudProvider } from "@/lib/work/cloudPlace";
+import { CUT_OFF_MS, keptNote } from "@/lib/work/startOutcome";
 import type { Provider } from "@/types";
 
 export interface FailedStart {
@@ -27,6 +28,8 @@ export interface FailedStart {
 	readonly onlyRemove?: true;
 	/** The person didn't trust its folder, which ended its Run (#3460). */
 	readonly folderDeclined?: true;
+	/** When that was; it tells the start from a later one of the same agent. */
+	readonly startFailedAtMs?: number;
 	/** The step that failed. A start that was cut off names none. */
 	readonly step?: StartStepFailure;
 	/** Only a login named by the original Run. An absent profile is unknown. */
@@ -46,10 +49,6 @@ type StartReading =
 	| { readonly is: "waits"; readonly name: string; readonly updatedAtMs: number }
 	| { readonly is: "starting" }
 	| { readonly is: "other" };
-
-/** A start that recorded nothing for this long was cut off. Its first use of
- * a provider can download that provider's program, which takes minutes. */
-const CUT_OFF_MS = 10 * 60_000;
 
 /** How a Run ends that was removed, or whose folder the person didn't trust.
  * Removing it again finishes what an interrupted removal left. */
@@ -117,9 +116,7 @@ function readingOf(
 		// Past its launch, its agent has a runtime.
 		if (completed.some((each) => /^(runtime|structured)_launch$/.test(String(asRecord(each)?.stage)))) return { is: "other" };
 	} else if (lifecycle.state !== "failed" || !ENDED.has(lifecycle.terminalCode)) return { is: "other" };
-	const kept = asRecord(result.conversation);
-	const note =
-		typeof kept?.conversation === "string" && position(kept.seq) ? { conversation: kept.conversation, seq: kept.seq } : undefined;
+	const note = keptNote(result);
 	const wordsLost = typeof request.promptDigest === "string" && !note;
 	const provider = step && !step.cloud && START_LOGIN_CODES.has(step.errorCode)
 		? PROVIDER_IDS.find((id) => id === step.providerId)
@@ -134,7 +131,7 @@ function readingOf(
 			name: request.agentName,
 			operationId: receipt.operationId,
 			...(lifecycle.state === "failed" || wordsLost ? { onlyRemove: true } : {}),
-			...(declined ? { folderDeclined: true } : {}),
+			...(declined ? { folderDeclined: true, startFailedAtMs: updatedAtMs } : {}),
 			...(step ? { step } : {}),
 			...(provider && login ? {
 				login: { provider, ...(login.kind === "credential_reference" ? { referenceId: login.reference_id } : {}) },

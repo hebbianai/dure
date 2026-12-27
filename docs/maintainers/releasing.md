@@ -174,15 +174,39 @@ the variable, or set it to `on`, to use the profile again. Any other value
 stops the build. An installed app that still starts updates to the unentitled
 build as usual. An app that can't start has to be replaced from the DMG by hand.
 
+### Dictation helper
+
+macOS counts every program in Dure's terminals as Dure, so the app itself never
+holds the microphone. "Dure Dictation" does, a small app in
+`Contents/Resources/resources/dictation`. `scripts/stage-dictation-helper.mjs`
+builds it before the app is bundled and signs it with
+`APPLE_SIGNING_IDENTITY`, the hardened runtime and one entitlement, the
+microphone. It serves only a running app that the system says is
+`io.hebbian.ade`, signed with this team's Developer ID.
+
+`validate-release-assets.mjs` refuses a release when the helper is missing, was
+built for a checkout's unsigned app, or claims anything but the microphone, and
+when any other program in the bundle claims the microphone, the main executable
+included. Changing the app's identifier or team means changing the rule in
+[`caller.rs`](../../crates/dure-app/dictation/src/helper/caller.rs) too. The
+person's permission belongs to the helper's identifier and team, so an update
+keeps it.
+
 ## Reconcile versions after each release
 
 A release never changes `main`. The version job commits the seven version
 inventory files (`package.json`, `cli/package.json`, `src-tauri/tauri.conf.json`,
 `src-tauri/Cargo.toml`, `hmux/Cargo.toml` and the `Cargo.lock` files of
 `src-tauri` and `hmux`) only to `release/vX.Y.Z` and its tag. Once a version
-tag exists, reconcile `main` through it before the next dispatch, whether that
-release was published, left as a draft or stopped after tagging. Otherwise the
-next run selects the same version and preflight refuses it as already reserved.
+tag exists, reconcile `main` through it, whether that release was published, left
+as a draft or stopped after tagging.
+
+The next release doesn't wait for that. Its version follows the newest tag that a
+verified release run reserved, whatever source that run built, so a draft built
+from a branch takes a version for good (`scripts/lib/release-version-floor.mjs`).
+The tag's commit names its run in a `Release-Run:` line. When that run doesn't
+check out, or GitHub can't be read, the version comes from `main`'s files, and
+preflight refuses one that is already reserved.
 
 Of Dure's own crates only the programs take the release version: the app
 (`dure`), `hmux-cli` and `hmux-runtime`. The libraries keep version 0.1.0, so a
@@ -363,6 +387,10 @@ approval or a missing certificate stops the run before `release/vX.Y.Z` and
 failed jobs or start a new dispatch. The build job uses the same environment
 after the tag exists, so every run asks for `macos-release` approval twice.
 
+On macOS the package takes `tauri.macos-package.conf.json` too: `hmux` and
+`hmux-runtime` in `Contents/MacOS` are links to the one copy in the CLI
+payload, not a second copy.
+
 The build job runs `tauri build --bundles app`, which compiles, signs and
 notarizes the app and writes the signed updater archive, and then packages the
 DMG itself with `bundle-release-dmg.mjs` from that unchanged app, because the
@@ -420,6 +448,15 @@ draft's exact four files with the successful workflow artifact, check the
 single-parent version commit, verify the updater archive
 against the exact-tag public key, and check beta/version/immutable URLs.
 It is integrity evidence, **not native acceptance**.
+
+`verify` and `publish` also refuse, before any download, a draft that people must
+not get:
+- `release_source_outside_main`: its source isn't in `main`'s history. A draft
+  built from a branch proves a build and is never published. `metadata-only` and
+  `stable` refuse one too, so no feed offers it if somebody made it public by hand.
+- `release_source_lacks_published`: its source doesn't contain the source of the
+  newest published release, so it would take away what people already have.
+
 Each download (workflow artifacts, release assets and the anonymous files)
 gets up to three attempts with backoff when the failure is a transport error
 such as a timeout, reset or HTTP 5xx. A retry starts from an empty destination,
@@ -593,7 +630,7 @@ How the packages are made:
    `linux-release-packages.mjs finish` adds it to both packages at
    `usr/lib/Dure/resources/dure-cli`. It also writes that payload alone as
    the backend payload `Dure_backend_X.Y.Z_linux_<arch>.tar.gz`, which
-   `dure backend install` and `dure backend update` send to a Linux host in
+   `dure backend install` and `dure backend update` install on a Linux host in
    place of the whole Debian package (about 90 MiB instead of 170). The smoke
    requires the app to install
    that CLI and start its backend, run a command and `dure ls` in a terminal

@@ -34,20 +34,17 @@ import {
 	targetSignedOutFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
+import type { PendingAccountSwitch } from "@/lib/agents/agentRuntimeAtRest";
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { useManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { cn } from "@/lib/utils";
-import {
-	type AccountProfile,
-	type DeferredCredentialSwitchIntentV1,
-	PROVIDERS,
-	type Provider,
-} from "@/types";
+import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 interface AgentCredentialSwitcherProps {
 	agentId?: string;
+	model?: string | null;
 	provider: Provider;
 	accounts: readonly AccountChoice[];
 	currentAccount?: AccountChoice;
@@ -59,7 +56,7 @@ interface AgentCredentialSwitcherProps {
 	/** Signing accounts in on the remote backend (`hostName`). */
 	signIn?: BackendSignInActions;
 	followsGlobal: boolean;
-	pending?: DeferredCredentialSwitchIntentV1;
+	pending?: PendingAccountSwitch;
 	failure?: string;
 	/** The account a switch the backend already admitted waits to start on,
 	 * marked in the list while `failure` says that switch is under way
@@ -106,6 +103,7 @@ interface AgentCredentialSwitcherProps {
 
 export function AgentCredentialSwitcher({
 	agentId,
+	model,
 	provider,
 	accounts,
 	currentAccount,
@@ -218,6 +216,7 @@ export function AgentCredentialSwitcher({
 			open={open}
 			onOpenChange={setOpen}
 			provider={provider}
+			model={model ?? null}
 			accounts={accounts}
 			currentAccountId={selectedAccountId}
 			pendingAccountId={

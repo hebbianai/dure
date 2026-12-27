@@ -99,6 +99,11 @@ pub const MAX_AGENT_CHAT_ACTION_ID_BYTES: usize = 64;
 /// The files a permission request lists at most.
 pub const MAX_AGENT_CHAT_FILES: usize = 20;
 
+/// UTF-8 bytes across a request. Even doubled by JSON escaping, 20 such
+/// requests with 20 three-path files each leave over 512 KiB of the 4 MiB
+/// timeline for other fields (see the frame test below).
+pub const MAX_AGENT_CHAT_DIFF_BYTES: usize = 24 * 1024;
+
 /// Room kept free for the fields around the items when they are fitted.
 const FRAME_SLACK_BYTES: usize = 1024;
 
@@ -457,6 +462,11 @@ pub struct AgentChatTurn {
     /// and an older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// The agent's provider has no Stop and refuses each, so the phone offers
+    /// none (#4082). Absent where it has one and from older desktops, and an
+    /// older phone ignores it: both show Stop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cannot_stop: bool,
 }
 
 /// The conversation's latest turn failed, and nothing has started since. A
@@ -469,9 +479,9 @@ pub struct AgentChatLatestFailure {
     /// The person's message that opened the failed turn, whole, which the
     /// phone may send again (`dure_app::AgentTimelineFailureV1::user_input`).
     /// Absent when the turn had none, when the page does not show that the
-    /// turn holds nothing else, such as work the agent had begun
-    /// (`dure_app::failed_turn_holds_only_its_message`), or when it is too
-    /// long to cross whole.
+    /// turn, as the phone shows it, holds nothing else, such as work the
+    /// agent had begun (`dure_app::failed_turn_only_message`), while anything
+    /// waits in the queue, or when it is too long to cross whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_input: Option<String>,
 }
@@ -521,6 +531,9 @@ pub enum AgentChatFileChange {
 pub struct AgentChatFile {
     pub path: String,
     pub change: AgentChatFileChange,
+    /// The file's complete change. Only for a phone that shows Chat diffs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
     /// Where the file is moved to, with links followed when they lead outside
     /// the workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -574,7 +587,8 @@ pub enum AgentChatPendingKind {
         /// when the request is `whole` or `whole_with_files`.
         #[serde(default, skip_serializing_if = "is_zero")]
         more_files: u32,
-        /// `whole`, but for files outside the workspace, each of them in
+        /// `whole`, once the card shows all diffs (#2596), or on an older
+        /// card, the files outside the workspace, each of them in
         /// `files`. A phone offers Allow with it only when its card shows
         /// them, and says so ([`AllowShown::files`]). Never with `whole`, so a
         /// phone that predates it offers no Allow, and only for an Allow that
@@ -1111,6 +1125,7 @@ mod tests {
             turn: Some(AgentChatTurn {
                 turn_id: "turn-1".to_string(),
                 held: false,
+                cannot_stop: false,
             }),
             latest_failure: None,
             live_text: None,
@@ -1252,6 +1267,37 @@ mod tests {
         let logged = format!("{:?}", timeline(Vec::new()).pending);
         assert!(!logged.contains("npm test"), "{logged}");
         assert!(logged.contains("summary_len: Some(8)"), "{logged}");
+    }
+
+    #[test]
+    fn chat_diffs_cross_only_in_the_card_and_leave_room_for_the_timeline() {
+        let path = "\\".repeat(1024);
+        let mut files = vec![
+            serde_json::json!({
+                "path": path, "change":"update", "target":path, "moved_to":path, "outside_workspace":true
+            });
+            MAX_AGENT_CHAT_FILES
+        ];
+        files[0]["diff"] = serde_json::json!(format!(
+            "+private{}",
+            "\\".repeat(MAX_AGENT_CHAT_DIFF_BYTES - 8)
+        ));
+        let wire = serde_json::json!({
+            "request_id":"r", "kind":"permission", "files":files, "summary":"\\".repeat(2048)
+        });
+        let pending: AgentChatPending = serde_json::from_value(wire.clone()).unwrap();
+        assert!(!format!("{pending:?}").contains("private"));
+        assert_eq!(
+            serde_json::to_value(&pending).unwrap()["files"][0]["diff"]
+                .as_str()
+                .unwrap()
+                .len(),
+            MAX_AGENT_CHAT_DIFF_BYTES
+        );
+        let mut page = timeline(Vec::new());
+        page.pending = vec![pending; 20];
+        let frame = encode_timeline(&HubAgentChatTimelineResult::timeline(page)).unwrap();
+        assert!(frame.len() < MAX_AGENT_CHAT_TIMELINE_BYTES - 512 * 1024);
     }
 
     /// The wire names of the files a request changes. A diagnostic line names
@@ -1756,6 +1802,7 @@ mod tests {
             turn: Some(AgentChatTurn {
                 turn_id: "turn-1".to_string(),
                 held: true,
+                cannot_stop: false,
             }),
             ..timeline(Vec::new())
         })
@@ -1768,6 +1815,29 @@ mod tests {
         }))
         .expect("an unknown field is ignored");
         assert_eq!(later.sequence(), Some(4));
+    }
+
+    /// A turn that can't be stopped crosses only as such, so an older
+    /// desktop's turn reads as one that can (#4082).
+    #[test]
+    fn a_turn_that_cannot_be_stopped_is_optional_both_ways() {
+        let older = serde_json::json!({"turn_id": "turn-1"});
+        let read: AgentChatTurn = serde_json::from_value(older.clone()).expect("reads");
+        assert!(!read.cannot_stop);
+        assert_eq!(serde_json::to_value(&read).expect("to value"), older);
+        let newer = AgentChatTurn {
+            cannot_stop: true,
+            ..read
+        };
+        let wire = serde_json::to_value(&newer).expect("to value");
+        assert_eq!(
+            wire,
+            serde_json::json!({"turn_id": "turn-1", "cannot_stop": true})
+        );
+        assert_eq!(
+            serde_json::from_value::<AgentChatTurn>(wire).expect("reads"),
+            newer
+        );
     }
 
     /// A failed turn reaches the phone with its reason, its provider's cause

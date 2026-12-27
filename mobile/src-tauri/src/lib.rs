@@ -2792,6 +2792,7 @@ fn describe(
     catalog: &dure_hub_protocol::catalog::HubCatalog,
 ) -> HubProbe {
     HubProbe {
+        now_unix_ms: catalog.now_unix_ms,
         id: id.to_string(),
         box_label: box_label.to_string(),
         device_id: ack.device_id,
@@ -2838,6 +2839,7 @@ fn describe(
                 prompt_images: entry.prompt_images,
                 paste_images: entry.paste_images,
                 last_conversation: entry.last_conversation,
+                resume_session: entry.resume_session,
                 mark_read: entry.mark_read,
                 runs_on: None,
                 box_id: entry.box_id.clone(),
@@ -2895,7 +2897,19 @@ fn describe(
             .map(hub_key_asks::HubProbeKeyAsk::from)
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
-        folder_questions: catalog.folder_questions.clone(),
+        // The screen draws both alike: each on a server says so itself, and one
+        // that doesn't would read as the computer's own folder.
+        folder_questions: catalog
+            .folder_questions
+            .iter()
+            .chain(
+                catalog
+                    .server_folder_questions
+                    .iter()
+                    .filter(|asked| asked.server.is_some()),
+            )
+            .cloned()
+            .collect(),
         folder_answer: catalog.folder_answer,
         agent_spawn: catalog.agent_spawn.clone(),
         personal: catalog.personal.is_some_and(|served| served.readable()),
@@ -2951,6 +2965,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         prompt_images: false,
         paste_images: false,
         last_conversation: false,
+        resume_session: false,
         mark_read: entry.mark_read,
         runs_on: entry.runs_on.clone(),
         box_id: entry.box_id.clone(),
@@ -2982,6 +2997,8 @@ pub struct HubRow {
 /// 폰 화면이 그리는 것.
 #[derive(Debug, Serialize)]
 pub struct HubProbe {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now_unix_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_spawn: Option<dure_hub_protocol::agent_spawn::AgentSpawnCapability>,
     /// 이 결과가 어느 저장된 컴퓨터의 것인지. [`HubRow::id`] 와 같은 값이고,
@@ -3179,6 +3196,7 @@ pub struct HubProbeSession {
     /// row opens on that chat. False from an older computer, for a remote
     /// box's session and for a chat-owned agent.
     pub last_conversation: bool,
+    pub resume_session: bool,
     /// The computer raises the read mark of the row's agent
     /// (`HubCatalogEntry::mark_read`, `HubChatSession::mark_read`,
     /// `MarkAgentReadV1`, #2056). False from an older computer and for a
@@ -3389,12 +3407,20 @@ async fn attach_hub_session(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        let (transport, interrupt) =
-            hub_client::open_transport(relay, &entry.fingerprint, &entry.token, writable, &box_id)
-                .map_err(|error| CommandError {
-                    code: error.code().to_string(),
-                    message: error.to_string(),
-                })?;
+        let live = app.state::<LiveAttach>();
+        let opened = hub_client::open_transport(
+            relay,
+            &entry.fingerprint,
+            &entry.token,
+            writable,
+            &box_id,
+            |interrupt| live.wait_for_outcome(request, interrupt),
+        );
+        live.outcome_read(request);
+        let (transport, interrupt) = opened.map_err(|error| CommandError {
+            code: error.code().to_string(),
+            message: error.to_string(),
+        })?;
         relay::open_relayed_terminal_surface(transport, interrupt, &attaching, access)
             .map_err(CommandError::from)
     })
@@ -3537,6 +3563,7 @@ pub fn run() {
             session_paste::hub_stage_session_file,
             session_paste::ssh_stage_session_file,
             hub_conversation::hub_conversation_transcript,
+            hub_conversation::hub_resume_session,
             hub_conversation::hub_agent_prompt,
             hub_conversation::hub_agent_background_work,
             hub_conversation::hub_conversation_image,
@@ -3637,6 +3664,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             layout: None,
@@ -3655,11 +3683,13 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
@@ -3687,6 +3717,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             layout: None,
@@ -3695,12 +3726,14 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
         };
         let newer = |newest_phone_feature| {
             let ack = HubHelloAck {
+                attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION,
                 device_id: "device-1".into(),
                 device_label: "phone".into(),
@@ -3752,6 +3785,7 @@ mod tests {
             (None, None, None),
         ] {
             let ack = dure_hub_protocol::hello::HubHelloAck {
+                attach_outcome: false,
                 hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
                 device_id: "device-1".into(),
                 device_label: "phone".into(),
@@ -3779,9 +3813,14 @@ mod tests {
             "../../../crates/dure-hub-protocol/testdata/folder-question-v1.json"
         ))
         .unwrap();
-        let catalog: dure_hub_protocol::catalog::HubCatalog =
+        let mut catalog: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog"].clone()).unwrap();
+        // One on no server is nobody's: it isn't shown as this computer's folder.
+        let mut nameless = catalog.server_folder_questions[0].clone();
+        nameless.server = None;
+        catalog.server_folder_questions.push(nameless);
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
@@ -3790,9 +3829,12 @@ mod tests {
         let value =
             serde_json::to_value(describe("hub-1", "Laptop", false, ack, &catalog)).unwrap();
         assert_eq!(value["folder_answer"], true);
+        let asked = |field: &str| vector["catalog"][field].as_array().unwrap().clone();
         assert_eq!(
             value["folder_questions"],
-            vector["catalog"]["folder_questions"]
+            serde_json::Value::from(
+                [asked("folder_questions"), asked("server_folder_questions")].concat()
+            )
         );
     }
 
@@ -3807,6 +3849,7 @@ mod tests {
         let catalog: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog"].clone()).unwrap();
         let ack = || dure_hub_protocol::hello::HubHelloAck {
+            attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
@@ -3823,6 +3866,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -3855,6 +3899,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: vec![HubCatalogEntry {
                 session_id: "session-1".into(),
                 session_name: Some("codex-14".into()),
@@ -3881,6 +3926,7 @@ mod tests {
                 paste_images: true,
                 mark_read: false,
                 last_conversation: true,
+                resume_session: true,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),
@@ -3902,11 +3948,13 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
@@ -3927,6 +3975,8 @@ mod tests {
         assert!(!chat.paste_images);
         assert!(session.last_conversation);
         assert!(!chat.last_conversation);
+        assert!(session.resume_session);
+        assert!(!chat.resume_session);
         let value = serde_json::to_value(session).expect("serializes");
         assert_eq!(value["presentation"]["agentId"], "agent-worker");
         assert_eq!(value["presentation"]["managerAgentId"], "agent-lead");
@@ -3956,6 +4006,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             layout: None,
@@ -3974,6 +4025,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -3982,12 +4034,39 @@ mod tests {
 
     fn probe_of(catalog: &dure_hub_protocol::HubCatalog) -> HubProbe {
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
             newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
         describe("hub-1", "Laptop", false, ack, catalog)
+    }
+
+    #[test]
+    fn catalog_answer_clock_reaches_the_phone_only_when_sent() {
+        let catalog = catalog_with_a_chat_agent();
+        let older = serde_json::to_value(probe_of(&catalog)).unwrap();
+        assert!(older.get("now_unix_ms").is_none());
+        let mut wire = serde_json::to_value(catalog).unwrap();
+        wire["now_unix_ms"] = serde_json::json!(1_750_000_000_000_u64);
+        let newer = serde_json::from_value(wire).unwrap();
+        let mut shown = serde_json::to_value(probe_of(&newer)).unwrap();
+        assert_eq!(shown["now_unix_ms"].take(), 1_750_000_000_000_u64);
+        shown.as_object_mut().unwrap().remove("now_unix_ms");
+        assert_eq!(shown, older);
+    }
+
+    #[test]
+    fn working_turn_reaches_the_phone_for_chat_agents() {
+        let mut catalog = catalog_with_a_chat_agent();
+        let wire = serde_json::json!({
+            "displayState": "working", "workingSinceMs": 42,
+            "progressUnconfirmed": true, "programReport": "Running tests"
+        });
+        catalog.chat_sessions[0].presentation = Some(serde_json::from_value(wire.clone()).unwrap());
+        let shown = serde_json::to_value(probe_of(&catalog)).unwrap();
+        assert_eq!(shown["sessions"][0]["presentation"], wire);
     }
 
     /// Which account a computer reached its boxes as, and where its chat

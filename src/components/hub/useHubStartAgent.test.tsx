@@ -2,7 +2,7 @@
 
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Project, Space, SshHostConfig } from "@/types";
+import type { Agent, Project, Space, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	isMainWindow: vi.fn(() => true),
@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
 	defaults: vi.fn(),
 	runSaga: vi.fn(),
 	receipt: vi.fn(),
+	findSaga: vi.fn(),
+	repoState: vi.fn(),
 	report: vi.fn(),
 	getDockview: vi.fn(() => ({}) as unknown),
 	handlers: [] as Array<(event: { payload: unknown }) => void>,
@@ -29,9 +31,17 @@ vi.mock("@/lib/settings/providerLaunchDefaults", () => ({
 	ensureProviderLaunchDefaultsProjection: mocks.defaults,
 }));
 vi.mock("@/lib/ipc/spawn", () => ({
-	spawnJournal: { createSaga: mocks.createSaga, receipt: mocks.receipt },
+	spawnJournal: {
+		createSaga: mocks.createSaga,
+		receipt: mocks.receipt,
+		findByIdempotencyKey: mocks.findSaga,
+	},
 }));
-vi.mock("@/lib/sessions/launch/spawnSaga", () => ({
+vi.mock("@/lib/agents/repoBranchLoad", () => ({
+	loadRepoBranchState: mocks.repoState,
+}));
+vi.mock("@/lib/sessions/launch/spawnSaga", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/sessions/launch/spawnSaga")>()),
 	runSpawnSagaFromCli: mocks.runSaga,
 	artifactIdFromReceipt: () => "agent-1",
 }));
@@ -43,6 +53,7 @@ vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
 import { useHubStartAgent } from "@/components/hub/useHubStartAgent";
 import { buildLaunchOffer } from "@/lib/hub/launchOffer";
 import { answerBy } from "@/lib/hub/roundTripDispatch";
+import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useStore } from "@/store";
@@ -63,6 +74,8 @@ beforeEach(() => {
 	mocks.isMainWindow.mockReturnValue(true);
 	mocks.listen.mockResolvedValue(() => {});
 	mocks.createSaga.mockResolvedValue({ receiptId: "sp_1" });
+	mocks.findSaga.mockResolvedValue(null);
+	mocks.repoState.mockResolvedValue({ branches: [], worktrees: [] });
 	mocks.defaults.mockResolvedValue(undefined);
 	mocks.runSaga.mockResolvedValue(undefined);
 	mocks.receipt.mockResolvedValue({ state: "succeeded", steps: [] });
@@ -552,6 +565,148 @@ describe("useHubStartAgent", () => {
 			"worktree is locked",
 		);
 	});
+});
+
+describe("a phone start without a typed branch", () => {
+	const main = { path: "/repo", branch: "main", isMain: true };
+
+	beforeEach(() => {
+		useStore.setState({
+			projects: [
+				{ id: "p1", name: "repo", path: "/repo", kind: "local", isRepo: true },
+			] as Project[],
+		});
+	});
+
+	async function startFromPhone(over: Record<string, unknown> = {}) {
+		renderHook(() => useHubStartAgent());
+		mocks.handlers[0]?.({ payload: { ...press, ...over } });
+		await waitFor(() => expect(mocks.report).toHaveBeenCalled());
+		return mocks.createSaga.mock.calls[0]?.[0];
+	}
+
+	it("gives the saga the agent's name and the shared planner's plan", async () => {
+		const request = await startFromPhone();
+		expect(request).toMatchObject({ name: "claude-1", useWorktree: true });
+		expect(request.worktreePlan).toEqual({
+			branch: "agent/claude-1",
+			worktreePath: "/repo/.worktrees/claude-1",
+			action: "create-new-branch",
+		});
+	});
+
+	it("skips the names the project's agents already have", async () => {
+		useStore.setState({
+			agents: [
+				{ id: "a1", name: "claude-1", projectId: "p1" },
+				{ id: "a2", name: "claude-2", projectId: "elsewhere" },
+			] as Agent[],
+		});
+		const request = await startFromPhone();
+		expect(request.name).toBe("claude-2");
+		expect(request.worktreePlan.worktreePath).toBe("/repo/.worktrees/claude-2");
+	});
+
+	it("checks out a branch of that name that is in no worktree", async () => {
+		mocks.repoState.mockResolvedValue({
+			branches: [{ name: "agent/claude-1" }],
+			worktrees: [main],
+		});
+		const request = await startFromPhone();
+		expect(request.worktreePlan).toEqual({
+			branch: "agent/claude-1",
+			worktreePath: "/repo/.worktrees/claude-1",
+			action: "checkout-existing-branch",
+		});
+	});
+
+	it.each([
+		{ holds: "agent/claude-1", action: "checkout-existing-branch" },
+		{ holds: "renamed", action: "create-new-branch" },
+	])(
+		"leaves a taken folder that holds $holds to the saga's collision refusal",
+		async ({ holds, action }) => {
+			const path = "/repo/.worktrees/claude-1";
+			mocks.repoState.mockResolvedValue({
+				branches: [{ name: holds, checkedOutAt: path }],
+				worktrees: [main, { path, branch: holds, isMain: false }],
+			});
+			const request = await startFromPhone();
+			expect(request.worktreePlan).toEqual({
+				branch: "agent/claude-1",
+				worktreePath: path,
+				action,
+			});
+		},
+	);
+
+	it.each([
+		{ path: "/other", isMain: false, key: "scm.worktree.pathAlreadyLinked" },
+		{
+			path: "/repo",
+			isMain: true,
+			key: "scm.worktree.branchInPrimaryCheckout",
+		},
+	] as const)(
+		"refuses with the planner's sentence when the branch is checked out at $path",
+		async ({ path, isMain, key }) => {
+			const branch = "agent/claude-1";
+			mocks.repoState.mockResolvedValue({
+				branches: [{ name: branch, checkedOutAt: path }],
+				worktrees: isMain
+					? [{ path, branch, isMain }]
+					: [main, { path, branch, isMain }],
+			});
+			await startFromPhone();
+			expect(mocks.createSaga).not.toHaveBeenCalled();
+			expect(mocks.report.mock.calls[0]?.[1]).toEqual({
+				started: false,
+				code: "failed",
+				detail: t("sessions.hubStartAgent.failed", {
+					error: t(key, { path, branch }),
+				}),
+			});
+		},
+	);
+
+	it("plans no worktree for an SSH project", async () => {
+		useStore.setState({
+			projects: [
+				{
+					id: "p1",
+					name: "repo",
+					path: "/srv/repo",
+					kind: "ssh",
+					sshHostId: "aws",
+					isRepo: true,
+				},
+			] as Project[],
+			sshHosts: [
+				{ id: "aws", name: "AWS", host: "aws.test", port: 22, user: "qa", auth: "auto" },
+			] as SshHostConfig[],
+		});
+		const request = await startFromPhone({ use_worktree: false });
+		expect(request).toMatchObject({ project: "p1", useWorktree: false });
+		expect(request).not.toHaveProperty("worktreePlan");
+		expect(request).not.toHaveProperty("name");
+		expect(mocks.repoState).not.toHaveBeenCalled();
+	});
+
+	/** By the retry the first run's own worktree may hold the planned folder. */
+	it.each([undefined, "feature"])(
+		"rejoins the first run on a retry instead of planning again (branch %s)",
+		async (branch) => {
+			mocks.findSaga.mockResolvedValue({ receiptId: "sp_first" });
+			await startFromPhone({ branch });
+			expect(mocks.findSaga).toHaveBeenCalledWith("hub-start:act-1");
+			expect(mocks.repoState).not.toHaveBeenCalled();
+			expect(mocks.createSaga).not.toHaveBeenCalled();
+			expect(mocks.runSaga).toHaveBeenCalledExactlyOnceWith({
+				receiptId: "sp_first",
+			});
+			expect(mocks.report.mock.calls[0]?.[1]).toMatchObject({ started: true });
+		},
+	);
 });
 
 it("refuses a stale Pro launch request after switching to Basic", async () => {

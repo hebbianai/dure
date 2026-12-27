@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog};
+use crate::start_attendance::Attendance;
 use crate::team::Decided;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 
@@ -454,6 +455,7 @@ pub(crate) async fn start(
         apply,
         crate::folder_questions::UntrustedFolder::AskFromStart,
         dure_app::AgentStartCauseV1::Request,
+        Attendance::Recorded,
     )
     .await?;
     let mut result = applied;
@@ -469,9 +471,11 @@ pub(crate) async fn start(
 /// A local parent agent can also mean a person chose "Reports to". The phone
 /// has its own entry point and desktop sends only Folder or NoProject. Keep
 /// a local agent's `dure run` with NoProject on the person's side too, so
-/// an ambiguous start never loses the person's first message and reply.
+/// an ambiguous start never loses the person's first message and reply. Its
+/// key tells once the note is read again, in [`order_parent`].
 ///
 /// The plan doesn't store the original place, so use this request's on replay.
+/// For previously stored notes without that request, see [`order_parent`].
 fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place: &Place) -> bool {
     if receipt.plan.request.parent_client.is_some() {
         return true;
@@ -484,15 +488,52 @@ fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place:
         )
 }
 
+/// Before #4086 even orders had a personal note. A person's New is known by
+/// its key: the desktop's is a UUID, the phone's press-*. Both can set
+/// parentAgent, even with a bound session. Any other key is `dure run`'s,
+/// generated or given with --idempotency-key. One given in New's form can't
+/// be told apart and stays the person's. For new starts and replays with
+/// the original place, see [`started_by_agent`].
+pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&AgentIdV1> {
+    let request = &run.request;
+    if !start_identity(
+        &run.agent_id,
+        &run.authority.backend_id,
+        &request.idempotency_key,
+    ) {
+        return None;
+    }
+    if let Some(parent) = &request.parent_client {
+        return Some(&parent.agent_id);
+    }
+    if made_by_new(&request.idempotency_key) {
+        return None;
+    }
+    Some(&request.parent_agent.as_ref()?.agent_id)
+}
+
+/// Whether New on the desktop (`crypto.randomUUID`) or on the phone
+/// (`actionId`) made this key.
+pub(crate) fn made_by_new(key: &str) -> bool {
+    let uuid = key.len() == 36
+        && key.bytes().enumerate().all(|(at, b)| match at {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    uuid || key.starts_with("press-")
+}
+
+fn start_identity(agent: &AgentIdV1, backend: &str, key: &str) -> bool {
+    agent.as_str() == format!("agent-{}", nonce(backend, key))
+}
+
 pub(crate) fn is_start(receipt: &AgentSpawnJournalReceiptV1) -> bool {
-    receipt.plan.agent_id.as_str()
-        == format!(
-            "agent-{}",
-            nonce(
-                &receipt.plan.authority.backend_id,
-                &receipt.plan.request.idempotency_key
-            )
-        )
+    let plan = &receipt.plan;
+    start_identity(
+        &plan.agent_id,
+        &plan.authority.backend_id,
+        &plan.request.idempotency_key,
+    )
 }
 
 /// Only keep_start_note assigns the note's client ID to its delivery.

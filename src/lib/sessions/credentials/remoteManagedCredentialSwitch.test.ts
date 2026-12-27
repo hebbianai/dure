@@ -20,6 +20,12 @@ const mocks = vi.hoisted(() => ({
 	commitNativeSuccessor: vi.fn(),
 	commitCheckpointBinding: vi.fn(),
 	paneHealth: vi.fn(),
+	wake: vi.fn((_paneId: string) => false),
+	attachmentStatus: vi.fn(),
+}));
+
+vi.mock("@/lib/workspace/desktop/wakePaneSpace", () => ({
+	wakePaneSpace: mocks.wake,
 }));
 
 vi.mock("@/lib/terminal/hmuxPaneHealthStore", () => ({
@@ -42,6 +48,7 @@ vi.mock("@/lib/hmux/remote/remoteHmuxBroker", () => ({
 }));
 
 vi.mock("@/lib/ipc", () => ({
+	hmux: { paneAttachmentStatus: mocks.attachmentStatus },
 	remoteHmuxKnownHostTrust: mocks.knownHostTrust,
 	remoteHmuxManagedRehost: mocks.rehost,
 	remoteHmuxManagedRehostReconcile: mocks.reconcile,
@@ -574,6 +581,51 @@ describe("remote managed credential switch", () => {
 		).rejects.toThrow();
 		expect(mocks.preflight).not.toHaveBeenCalled();
 		expect(mocks.rehost).not.toHaveBeenCalled();
+	});
+
+	it("has a fresh source in a resting Space attach before it reads its output", async () => {
+		mountAgentPane();
+		const source = agent();
+		source.conversationId = undefined;
+		source.conversationIdentity = undefined;
+		useStore.setState({
+			agents: [source],
+			sessionAgentRuntimeState: {
+				"session-source": {
+					...useStore.getState().sessionAgentRuntimeState["session-source"],
+					turnCompletedCount: "0",
+				},
+			},
+		});
+		mocks.resolveBackendRoute.mockResolvedValue(undefined);
+		mocks.rehost.mockResolvedValue({
+			...replacementReceipt(),
+			conversationId: null,
+		});
+		// A window that opened on Work has shown nothing of it yet.
+		const shown = mocks.paneHealth();
+		mocks.paneHealth.mockReturnValue(undefined);
+		mocks.wake.mockReturnValue(true);
+		mocks.attachmentStatus.mockImplementation(
+			async (ownerId: string, sessionId: string, workspaceId: string) => {
+				mocks.paneHealth.mockReturnValue(shown);
+				return { ownerId, sessionId, workspaceId, state: "attached" };
+			},
+		);
+		try {
+			await requestRemoteManagedCredentialSwitch(
+				"agent-1",
+				"credential-target",
+			);
+		} finally {
+			mocks.wake.mockReturnValue(false);
+		}
+		expect(mocks.wake).toHaveBeenCalledWith("agent:agent-1");
+		expect(mocks.rehost).toHaveBeenCalledWith(
+			expect.objectContaining({
+				freshSourceGuard: { runtimeRevision: "10", outputSequence: "87" },
+			}),
+		);
 	});
 
 	it("refuses a fresh source that starts a turn during credential preparation", async () => {

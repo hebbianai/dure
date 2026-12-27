@@ -7,6 +7,7 @@ import {
 	shownWorkRow,
 	type NamedWorkRow,
 	workConversationList,
+	alikeAgentDetails,
 	workRowDetails,
 } from "@/lib/work/conversationList";
 
@@ -44,6 +45,43 @@ const direct = (
 };
 
 const keys = (list: ReturnType<typeof workConversationList>) => list.rows.map((row) => row.key);
+
+/** The person didn't trust the folder of its start, which ended at `at`. */
+const declinedStarts = (at: number) => new Map([["local\na", { folderDeclined: true, startFailedAtMs: at } as const]]);
+
+describe("a start whose folder the person declined (#4391)", () => {
+	const waiting = new Map([["local\na", { sinceMs: 10 }]]);
+	const [quiet, other] = [direct("a", 50), direct("b", 90)];
+
+	it("doesn't wait for the person, whichever client names it, and stands by its newest words", () => {
+		const phone = { ...quiet, failedStart: { stage: "folder_not_trusted", startFailedAtMs: 10 } } as const;
+		const lists = [
+			workConversationList([], [phone, other], undefined, waiting),
+			workConversationList([], [quiet, other], undefined, waiting, declinedStarts(10)),
+		];
+		for (const list of lists) {
+			expect(keys(list)).toEqual(["local\nb", "local\na"]);
+			expect(list.rows[1]).toMatchObject({ waits: false, direct: { failedStart: phone.failedStart } });
+			expect(list.rows[1].startWaits).toBeUndefined();
+		}
+	});
+
+	it("leaves words of it that the person didn't read, and every other failed start, waiting", () => {
+		const unread = workConversationList([], [{ ...quiet, unread: 1 }], undefined, waiting, declinedStarts(10));
+		expect(unread.rows[0].waits).toBe(true);
+		const failed = { ...quiet, failedStart: { stage: "runtime_launch", startFailedAtMs: 10 } } as const;
+		for (const each of [quiet, failed]) {
+			const list = workConversationList([], [each, other], undefined, waiting, new Map([["local\na", {}]]));
+			expect(keys(list)).toEqual(["local\na", "local\nb"]);
+			expect(list.rows[0]).toMatchObject({ waits: true, startWaits: true });
+		}
+	});
+
+	it("is nothing of an agent that is listed after all", () => {
+		const list = workConversationList([agent("a")], [quiet], undefined, undefined, declinedStarts(10));
+		expect(list.rows[0].direct).toBe(quiet);
+	});
+});
 
 describe("workConversationList", () => {
     it("opens the just-started conversation first without mixing identical ids on another backend", () => {
@@ -364,6 +402,42 @@ describe("shownWorkRow", () => {
 			key: "local\nlead",
 			waiting: false,
 		});
+	});
+});
+
+describe("alikeAgentDetails", () => {
+	const fixer = (key: string, facts: object = {}) => ({ key, reads: "Fixer\nshop", ...facts });
+
+	it("says nothing of an agent that reads like no other", () => {
+		expect(alikeAgentDetails([fixer("a", { branch: "main" }), { key: "b", reads: "Docs", branch: "main" }])).toEqual(new Map());
+	});
+
+	it("tells those that read alike apart by branch, else by folder", () => {
+		expect(alikeAgentDetails([fixer("a", { branch: "agent/a" }), fixer("b", { branch: "agent/b" })])).toEqual(
+			new Map([["a", { where: "agent/a" }], ["b", { where: "agent/b" }]]),
+		);
+		expect(
+			alikeAgentDetails([
+				fixer("a", { branch: "main", worktreePath: "/dev/shop" }),
+				fixer("b", { branch: "main", worktreePath: "/dev/shop-2" }),
+			]),
+		).toEqual(new Map([["a", { where: "shop" }], ["b", { where: "shop-2" }]]));
+	});
+
+	it("says when each started where any two share branch and folder, and nothing of one it doesn't know", () => {
+		const same = { branch: "main", worktreePath: "/dev/shop" };
+		expect(
+			alikeAgentDetails([
+				fixer("a", { ...same, startedAt: 1 }),
+				fixer("b", { ...same, startedAt: 2 }),
+				fixer("c", { branch: "agent/c", worktreePath: "/dev/c", startedAt: 3 }),
+				fixer("unlisted"),
+			]),
+		).toEqual(new Map([["a", { startedAt: 1 }], ["b", { startedAt: 2 }], ["c", { startedAt: 3 }]]));
+		// Made before starts were kept: the branch tells at least one apart.
+		expect(alikeAgentDetails([fixer("a", same), fixer("b", same), fixer("c", { branch: "agent/c" })])).toEqual(
+			new Map([["a", { where: "main" }], ["b", { where: "main" }], ["c", { where: "agent/c" }]]),
+		);
 	});
 });
 

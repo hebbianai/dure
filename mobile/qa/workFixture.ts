@@ -6,6 +6,7 @@
  */
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { RecentSource } from "@/lib/team/recentConversations";
+import { turnClock } from "../src/computerClock";
 import type { CensusModel } from "../src/censusView";
 import type { HubProbeSession } from "../src/ipc";
 
@@ -18,11 +19,18 @@ interface Agent {
 	readonly hub: "laptop" | "studio";
 	readonly minutes: number;
 	readonly state: string;
+	readonly workingMinutes?: number;
+	readonly unconfirmed?: boolean;
+	readonly settled?: "terminal" | "chat" | "cloud";
 	readonly project: string;
 	readonly pinned?: boolean;
 	readonly manager?: string;
 	/** Its usage limit stopped it, and resets in this many minutes. */
 	readonly resetsIn?: number;
+	/** Its computer continues it by itself in this many minutes. */
+	readonly continuesIn?: number;
+	/** Its computer moves it to another account. */
+	readonly switching?: boolean;
 	readonly ended?: boolean;
 	/** Its computer stopped it while it was idle, this many minutes ago. */
 	readonly restedFor?: number;
@@ -249,6 +257,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 		terminal_epoch: "t",
 		capabilities: [],
 		ready: !agent.ended,
+		...(agent.settled && agent.settled !== "terminal" ? { agent_chat: true } : {}),
 		box_id: "this-laptop",
 		box_label: COMPUTERS[agent.hub],
 		...(agent.approval?.answer ? { approval_answer: true } : {}),
@@ -270,9 +279,14 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			projectId: agent.project,
 			projectName: agent.project,
 			activityAt: now - agent.minutes * MINUTE,
+			...(agent.settled ? { settledAtMs: now - agent.minutes * MINUTE } : {}),
 			displayState: agent.state,
+			...(agent.workingMinutes ? { workingSinceMs: now - agent.workingMinutes * MINUTE } : {}),
+			...(agent.unconfirmed ? { progressUnconfirmed: true } : {}),
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
 			...(agent.resetsIn ? { limitResetsAtMs: now + agent.resetsIn * MINUTE } : {}),
+			...(agent.continuesIn ? { continuesAtMs: now + agent.continuesIn * MINUTE } : {}),
+			...(agent.switching ? { switchingAccount: true } : {}),
 			...(agent.restedFor ? { restingSinceMs: now - agent.restedFor * MINUTE } : {}),
 			...(agent.detail ? { detail: agent.detail, detailSource: "location" } : {}),
 			...(question
@@ -324,12 +338,29 @@ function conversation(agent: Agent, ko: boolean, now: number): TeamRecentConvers
 	};
 }
 
+/** The three pinned rows, with and without a start, then a quiet agent. */
+export const WORKING: Readonly<Record<string, Partial<Agent>>> = {
+	"billing-lead": { workingMinutes: 12 },
+	"atlas-lead": { state: "working", said: { en: "Checking dates.", ko: "날짜를 확인하고 있어요." } },
+	"docs-lead": { state: "working", workingMinutes: 65, unconfirmed: true },
+};
+
 /** Agents a usage limit stopped (#2170): one that said something, one that
  * said nothing, and one whose limit has reset since. */
 export const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
 	"login-fix": { state: "error", resetsIn: 95 },
 	"token-tests": { state: "error", resetsIn: 95 },
 	"search-index": { state: "error", resetsIn: -5 },
+};
+
+/** Agents that stopped (#4550): on a fault, on one with unread words, at a
+ * limit under a long name, one its computer continues, and one it moves. */
+export const STOPPED: Readonly<Record<string, Partial<Agent>>> = {
+	"login-fix": { state: "error" },
+	"release-notes": { state: "error" },
+	"docs-lead": { state: "error", resetsIn: 95, name: "release-review-and-publishing-assistant" },
+	"help-ko": { state: "waiting", continuesIn: 70 },
+	"certificate-check": { state: "connecting", switching: true },
 };
 
 /** Agents that rest (#3928): one that said something, one that said nothing
@@ -382,6 +413,7 @@ export function workFixture(ko: boolean, now = Date.now(), patch: Readonly<Recor
 	const hubs = (["laptop", "studio"] as const).map((hub) => ({
 		hubId: hub,
 		hubLabel: COMPUTERS[hub],
+		turnClock: turnClock(now),
 		reachable: true,
 		personal: true as const,
 		sessions: agents.filter((agent) => agent.hub === hub).map((agent) => session(agent, now, ko)),

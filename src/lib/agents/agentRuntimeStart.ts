@@ -1,11 +1,12 @@
 import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import { isRestartableClosedObservation } from "@/lib/agents/agentRuntimeActionObservation";
 import {
-	isRestartableClosedObservation,
 	refreshAgentRuntimeRepair,
 	resumeAgentRuntimeRepair,
 	transitionAgentRuntime,
 } from "@/lib/agents/agentRuntimeTransitionAction";
+import { assertShowableWithoutProject } from "@/lib/agents/agentRuntimeTransitionTarget";
 import {
 	createDureAgentRuntimeClient,
 	type DureAgentRuntimeProjectionInspectResultV1,
@@ -39,6 +40,7 @@ export async function startStoppedAgentRuntime(
 	}
 	try {
 		if (observed.state === "dormant") {
+			assertShowableWithoutProject(agentId, observed, backendProfileId);
 			const woken =
 				await wakeManagedRuntime<DureAgentRuntimeProjectionInspectResultV1>(
 					observed,

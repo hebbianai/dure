@@ -6,6 +6,7 @@ import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
 	type AgentDisplayState,
 	presentedAgentDisplayState,
+	shownAgentState,
 } from "@/lib/agents/agentStateModel";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import { pathBasename } from "@/lib/files/paths";
@@ -56,6 +57,8 @@ export interface UnopenedAgentRowsInput extends AgentReadFacts {
 	readonly displayStates: Readonly<Record<string, AgentDisplayState>>;
 	/** Those whose request is still their lead's to answer read as at work. */
 	readonly waitsForLead: Readonly<Record<string, true>>;
+	/** Those that rest after a failed turn read as failed. */
+	readonly restingAfterFailure: Readonly<Record<string, true>>;
 	readonly episodes: Readonly<Record<string, number>>;
 	/** Already normalized by normalizeSpacesQuery. */
 	readonly normalizedQuery: string;
@@ -92,9 +95,12 @@ export function unopenedAgentRows(input: UnopenedAgentRowsInput): {
 				conversation,
 				state: input.waitsForLead[agent.id]
 					? "waiting"
-					: presentedAgentDisplayState(
-							input.displayStates[agent.id],
-							input.activity[agent.id],
+					: shownAgentState(
+							presentedAgentDisplayState(
+								input.displayStates[agent.id],
+								input.activity[agent.id],
+							),
+							input.restingAfterFailure[agent.id],
 						),
 				unread: isAgentUnread(input, agent.id),
 				projectName,

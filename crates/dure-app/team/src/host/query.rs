@@ -20,7 +20,7 @@ use crate::conversation::{ConversationKind, Message, Range};
 use crate::decision::{Decision, MAX_DECISIONS, check_project};
 use crate::file::Attachment;
 use crate::frame::Cursor;
-use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
+use crate::id::{Action, AgentRef, AttachmentId, PrincipalId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, Attested, Context, DenyReason, PageRequest, authorized_objects};
 use crate::resource::ResourceRef;
@@ -77,6 +77,9 @@ pub enum Query {
         after: Option<RecentCursor>,
         limit: usize,
     },
+    /// The person's own saved DM with an agent on their authenticated home.
+    /// The same recent page is empty for absent and unreadable conversations.
+    DirectWith { agent_id: AgentRef },
     /// A conversation's top-level messages.
     Timeline {
         conversation: ResourceId,
@@ -105,10 +108,12 @@ pub enum Query {
         attachment: AttachmentId,
     },
     /// The messages the caller may read whose text matches, newest first:
-    /// in one conversation, or in all they read. `before` is the `next` of
-    /// the page before.
+    /// in one conversation, or in all they read, of `kinds` alone when it
+    /// names any. `before` is the `next` of the page before.
     Search {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kinds: Vec<ConversationKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         conversation: Option<ResourceId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -356,6 +361,9 @@ pub(super) fn answer_framed(
             after.as_ref(),
             *limit,
         ))),
+        Query::DirectWith { agent_id } => {
+            Ok(Answer::Recent(host.direct_with(&actor, caller, agent_id)))
+        }
         Query::Timeline {
             conversation,
             range,
@@ -398,12 +406,14 @@ pub(super) fn answer_framed(
         } => fetch(host, &actor, caller, conversation, *seq, attachment).map(Answer::Attachment),
         Query::Search {
             text,
+            kinds,
             conversation,
             before,
             limit,
         } => {
             let wanted = Wanted {
                 text,
+                kinds,
                 conversation: conversation.as_ref(),
                 before: before.as_ref(),
                 limit: *limit,
@@ -461,7 +471,7 @@ pub(super) fn answer_framed(
     }
 }
 
-fn read(
+pub(super) fn read(
     host: &Host<'_>,
     actor: &Actor,
     caller: &Caller,

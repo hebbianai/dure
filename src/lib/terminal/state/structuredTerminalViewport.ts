@@ -103,6 +103,19 @@ export function reduceStructuredTerminalViewportRecord(
 	});
 }
 
+/** The last screen of a session that ended. Nothing reads what is typed there
+ * any more, so it shows no cursor. */
+export function endedTerminalViewport(
+	replica: TerminalViewportFrameReplica<InstalledTerminalViewportFrame>,
+): TerminalViewportFrameReplica<InstalledTerminalViewportFrame> {
+	const { frame: installed } = replica;
+	if (!installed?.frame.cursor) return replica;
+	return {
+		...replica,
+		frame: { ...installed, frame: { ...installed.frame, cursor: undefined } },
+	};
+}
+
 export function terminalViewportInputFence(
 	replica: TerminalViewportFrameReplica<InstalledTerminalViewportFrame>,
 ): TerminalInputFence | null {

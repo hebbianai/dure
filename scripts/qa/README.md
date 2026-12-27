@@ -123,10 +123,11 @@ Every smoke through the app runner builds it.
 | | `pnpm test:hmux-retired-routing` | Apple silicon | Rust |
 | | `pnpm test:hmux-recovery-admission`, `pnpm test:hmux-managed-successor-adoption`, `pnpm test:hmux-agent-removal`, `pnpm test:hmux-managed-rehost-sync`, `pnpm test:app-e2e` | Apple silicon, app runner | nothing more: a fake or stub provider is included |
 | Providers | `pnpm test:gemini-hooks`, `pnpm test:qwen-hooks`, `pnpm test:openclaude-hooks`, `pnpm test:antigravity-hooks`, `pnpm test:opencode-plugin`, `pnpm test:hmux-claude-hook-identity` | macOS or Linux | Node; python3 for the last |
-| | `pnpm test:hmux-claude-approval-dialogs` | Apple silicon or Linux x86_64 | python3, Rust and `claude` on `PATH`; it answers a local stand-in for the Messages API, so no sign-in |
+| | `pnpm test:hmux-claude-approval-dialogs` | Apple silicon or Linux x86_64 | python3, Rust and `claude` on `PATH`; it answers a local stand-in for the Messages API, so no sign-in. It also checks that Claude takes answers to its questions from a hook, in default and bypass mode; naming only those cases (`one-choice`, …) needs no Rust |
 | | `pnpm test:codex-permission-settings` | macOS or Linux | `codex` on `PATH`; it starts the real app-server in a disposable home with a stand-in model, so no sign-in |
 | | `pnpm test:codex-turn-settings` | macOS or Linux | `codex` on `PATH`; it asks the real app-server, in a disposable home with a stand-in model, whether a Chat takes a model and effort from its next turn and confirms them |
 | | `pnpm test:hmux-claude-project-move`: a Claude Terminal conversation moves to another project, and only when Claude runs neither it nor a copy of it in its background | Linux; macOS untested | `claude` 2.1.285 or later on `PATH`, and Hmux and backend programs you built, in `DURE_QA_HMUX_BIN`, `DURE_QA_HMUX_RUNTIME` and `DURE_QA_CONTROL_PLANE_BIN`; stand-in login and model, so no sign-in |
+| | `pnpm test:hmux-claude-unattended-start`: with Code Mode on, a Claude agent that another agent or a schedule starts asks nobody about it, and one that a person starts asks until the account said yes | Linux; macOS untested | as `pnpm test:hmux-claude-project-move`, with `claude` 2.1.358 or later |
 | | `pnpm test:hmux-managed-claude-hook` | Apple silicon, app runner | `claude` on `PATH`, or `DURE_QA_CLAUDE_BIN` |
 | | `pnpm test:hmux-opencode`, `pnpm test:hmux-pi`: every test named `live_opencode…` or `live_pi…`, with the provider's own program and a stand-in model, so no sign-in | macOS or Linux | Rust, a Hmux runtime you built in `DURE_QA_HMUX_RUNTIME`, and network for the provider's pinned release, or that release in `DURE_QA_OPENCODE_BIN` or `DURE_QA_PI_BIN`. It builds the backend, but not what `DURE_QA_CONTROL_PLANE_BIN` or `DURE_QA_CONTROL_PLANE_TEST_BINARY` names |
 | | `pnpm test:hmux-gemini`, `pnpm test:hmux-qwen`, `pnpm test:hmux-openclaude`, `pnpm test:hmux-opencode-activity`, `pnpm test:hmux-kilo-activity` | macOS; Linux untested | the provider CLI at a version the script accepts, in `DURE_QA_<PROVIDER>_BIN`, and Hmux programs you built, in `DURE_QA_HMUX_RUNTIME` and, where the script reads it, `DURE_QA_HMUX_BIN` |
@@ -166,8 +167,9 @@ the doctor and `pnpm app:windows:verify` with a prepared supply; the Hmux test
 guardian does not run there. The
 [Windows desktop workflow](../../.github/workflows/windows-desktop.yml) and the
 Linux package workflow build the app on hosted runners and start it, and you
-can start them on your fork. The Windows one also opens a local terminal and
-runs a command in it (`windows-desktop-terminal-smoke.mjs`).
+can start them on your fork. The Windows one also uses a terminal, installs
+the app again over it and uninstalls it with terminals open
+(`windows-desktop-smoke.mjs`, on a hosted machine only).
 
 In the pull request, list each smoke you ran with its host, commit and final
 lines of output, and the workflow runs you started. Name the smokes the change

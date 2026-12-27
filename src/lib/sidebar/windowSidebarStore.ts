@@ -14,6 +14,7 @@ import {
 	initialWindowSidebarState,
 	normalizeWindowSidebarWidth,
 	serializeWindowSidebarState,
+	spacesTabOf,
 	type WindowSidebarSnapshot,
 	windowSidebarScope,
 } from "@/lib/sidebar/windowSidebarState";
@@ -22,9 +23,6 @@ const MAIN_WINDOW_SIDEBAR_STORAGE_KEY = "agent-ide-main-window-sidebar";
 const LEGACY_SHARED_STORE_KEY = "agent-ide";
 
 export interface WindowSidebarStore extends WindowSidebarSnapshot {
-	/** The tab the Spaces view was last shown with, which revealing Spaces
-	 * from Work returns to. Presentation of this window only; not saved. */
-	spacesTab: DeckTab;
 	selectPluginView: (selection: PluginSidebarSelection | null) => void;
 	openPluginView: (selection: PluginSidebarSelection) => void;
 	toggle: () => void;
@@ -37,14 +35,6 @@ export interface WindowSidebarStore extends WindowSidebarSnapshot {
 	setWidth: (width: number) => void;
 }
 
-/** A tab the Spaces deck shows under: every one but those with a main view
- * of their own. */
-type DeckTab = Exclude<SidebarTab, "work" | "channels">;
-
-function spacesTabOf(tab: SidebarTab, previous: DeckTab): DeckTab {
-	return tab === "work" || tab === "channels" ? previous : tab;
-}
-
 type SaveWindowSidebarState = (snapshot: WindowSidebarSnapshot) => void;
 
 export function createWindowSidebarStore(
@@ -54,7 +44,6 @@ export function createWindowSidebarStore(
 ) {
 	const store = create<WindowSidebarStore>()((set) => ({
 		...initial,
-		spacesTab: spacesTabOf(initial.tab, "spaces"),
 		selectPluginView: (pluginSelection) =>
 			set((current) => {
 				// A retired plugin view falls back to Spaces wherever it was the
@@ -99,6 +88,7 @@ export function createWindowSidebarStore(
 				current.open === previous.open &&
 				current.width === previous.width &&
 				current.tab === previous.tab &&
+				current.spacesTab === previous.spacesTab &&
 				current.pluginSelection?.containerKey ===
 					previous.pluginSelection?.containerKey &&
 				current.pluginSelection?.viewId === previous.pluginSelection?.viewId
@@ -109,6 +99,7 @@ export function createWindowSidebarStore(
 				open: current.open,
 				width: current.width,
 				tab: current.tab,
+				spacesTab: current.spacesTab,
 				pluginSelection: current.pluginSelection,
 			});
 		});
@@ -117,7 +108,7 @@ export function createWindowSidebarStore(
 }
 
 const scope = windowSidebarScope();
-const storage = browserLocalStorage();
+const storage = scope === "main" ? browserLocalStorage() : undefined;
 const dedicatedMainState = readPresentationItem(
 	storage,
 	MAIN_WINDOW_SIDEBAR_STORAGE_KEY,
@@ -130,7 +121,7 @@ const initial = initialWindowSidebarState(
 
 export const useWindowSidebarStore = createWindowSidebarStore(
 	initial,
-	scope === "main" && storage
+	storage
 		? (snapshot) =>
 				writePresentationItem(
 					storage,
@@ -138,7 +129,9 @@ export const useWindowSidebarStore = createWindowSidebarStore(
 					serializeWindowSidebarState(snapshot),
 				)
 		: undefined,
-	scope === "main" && storage !== undefined && dedicatedMainState === null,
+	// Commit the initial selection and its return tab together before any
+	// startup request or user action can select another view.
+	dedicatedMainState !== serializeWindowSidebarState(initial),
 );
 
 /** What this window's main area shows now, for readers outside React. */

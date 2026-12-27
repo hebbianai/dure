@@ -64,6 +64,12 @@ it("reports an observation deadline without accepting another run", async () => 
   await expect(waitForQaLogReceipt("storage", "ours", { logPath, timeoutMs: 1 })).rejects.toThrow("No storage receipt for ours");
 });
 
+it("looks once when its time is over before it begins", async () => {
+  const logPath = logFixture();
+  writeFileSync(logPath, line("storage", "ours"));
+  expect(await waitForQaLogReceipt("storage", "ours", { logPath, timeoutMs: 0 })).toEqual({ proof: "ours", result: "passed" });
+});
+
 it("stops waiting at the probe's failure receipt, and only for its own run", async () => {
   const logPath = logFixture();
   const failed = (proof) => `[time] ${JSON.stringify(["probe-failed", { proof, error: "no column" }])}\n`;

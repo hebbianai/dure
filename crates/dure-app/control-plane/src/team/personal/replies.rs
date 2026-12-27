@@ -1,28 +1,42 @@
 //! A completed turn answers its person's stretch once. The guard and the
 //! post share the store's transaction with ordinary agent messages.
 
+use dure_team::ask::Question;
 use dure_team::conversation::{Message, Range, dm_parties};
 use dure_team::home::outgoing;
-use dure_team::host::{Among, Command, Reply, Served, serve_command};
-use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
+use dure_team::host::{Among, Command, HostFacts, Reply, Served, serve_command};
+use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
 
 use super::{Decided, Opened, PersonalError, Who};
+
+/// Only a notice issued by personal_direct after the next turn started
+/// may be ignored. Other posts retain the usual conversation cutoff.
+fn covers(message: &Message, next_start: Option<i64>) -> bool {
+    let notice = message
+        .client_id
+        .as_str()
+        .strip_prefix("n-")
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    !notice || next_start.is_none_or(|at| message.created_at_ms <= at)
+}
 
 /// An automatic reply answers only through the last input its turn took
 /// in. An ordinary agent post answers the messages preceding the post.
 pub(crate) fn answered_through(message: &Message) -> u64 {
-    let automatic = message
-        .client_id
+    automatic_reply_to(&message.client_id)
+        .unwrap_or_else(|| message.seq.saturating_sub(1))
+        .min(message.seq.saturating_sub(1))
+}
+
+pub(super) fn automatic_reply_to(client: &ClientId) -> Option<u64> {
+    client
         .as_str()
         .strip_prefix("reply-")
         .and_then(|id| id.split_once('-'))
         .filter(|(digest, _)| {
             digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
         })
-        .and_then(|(_, seq)| seq.parse::<u64>().ok());
-    automatic
-        .unwrap_or_else(|| message.seq.saturating_sub(1))
-        .min(message.seq.saturating_sub(1))
+        .and_then(|(_, seq)| seq.parse::<u64>().ok())
 }
 
 pub(crate) struct ReplyStatus {
@@ -32,6 +46,12 @@ pub(crate) struct ReplyStatus {
 }
 
 impl Opened {
+    #[cfg(test)]
+    pub(crate) fn with_reply_time(mut self, now_ms: i64) -> Self {
+        self.clock = std::sync::Arc::new(move || now_ms);
+        self
+    }
+
     /// A personal direct conversation's agent and its latest answer cutoff.
     pub(crate) async fn reply_status(
         &self,
@@ -56,14 +76,69 @@ impl Opened {
         };
         let last = self
             .store
-            .last_message_by(conversation, principal)
+            .last_message_by(conversation.clone(), principal.clone())
             .await
             .map_err(PersonalError::Store)?;
+        let mut answered = last.as_ref().map_or(0, answered_through);
+        // An older answer appended after a notice must not move the
+        // conversation's high water mark backwards.
+        if let Some(last) = last
+            && answered + 1 < last.seq
+        {
+            answered = self
+                .look(move |facts| {
+                    facts
+                        .messages(&conversation, Among::All, Range::Before(last.seq), 200)
+                        .iter()
+                        .rev()
+                        .take_while(|m| m.seq > answered)
+                        .filter(|m| m.author == principal)
+                        .map(answered_through)
+                        .fold(answered, u64::max)
+                })
+                .await?;
+        }
         Ok(Some(ReplyStatus {
             agent,
             read,
-            answered: last.as_ref().map_or(0, answered_through),
+            answered,
         }))
+    }
+
+    /// A turn can end after an overnight wait for login or quota.
+    /// Bound the age of its answer, leaving the input eligible.
+    pub(crate) fn reply_cutoff(&self) -> i64 {
+        (self.clock)().saturating_sub(6 * 60 * 60 * 1000)
+    }
+
+    /// A bounded recovery read, including inputs behind a later notice.
+    /// Discovery looks behind recent notices. Both this read and the
+    /// transaction check the next turn's start before posting.
+    pub(crate) async fn reply_window(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+        next_start: Option<i64>,
+    ) -> Result<Vec<Message>, PersonalError> {
+        let person = self.person.clone();
+        self.look(move |facts| {
+            let Some(principal) = facts.agent_principal(&home, &agent) else {
+                return Vec::new();
+            };
+            let Some(conversation) = facts.dm_between(&dm_parties(&person, &principal)) else {
+                return Vec::new();
+            };
+            let mut page = facts.messages(&conversation, Among::All, Range::Latest, 200);
+            let answered = page
+                .iter()
+                .filter(|m| m.author == principal && covers(m, next_start))
+                .map(answered_through)
+                .max()
+                .unwrap_or(0);
+            page.retain(|m| m.author == person && m.seq > answered && m.deleted_at_ms.is_none());
+            page
+        })
+        .await
     }
 
     /// Recent personal inputs for correlating exact provider input IDs with
@@ -116,27 +191,30 @@ impl Opened {
         .await
     }
 
+    /// Whether [`Self::answer_turn`] would keep an answer now: read before
+    /// its files are, so that one already answered reads none again.
+    pub(crate) async fn turn_waits(&self, turn: EndedTurn) -> Result<bool, PersonalError> {
+        let person = self.person.clone();
+        self.look(move |facts| turn.waits(facts, &person)).await
+    }
+
     /// Keeps the answer only while the received message is unanswered by any
     /// agent post covering through `received_seq`. Re-reading a completed
     /// turn, including after a restart, changes nothing and raises no second
     /// alert.
     pub(crate) async fn answer_turn(
         &self,
-        home: &HomeId,
-        agent: AgentRef,
-        received: (ResourceId, u64),
-        text: String,
-        client_id: ClientId,
+        turn: EndedTurn,
+        said: TurnSaid,
     ) -> Result<Decided<Option<u64>>, PersonalError> {
-        let (conversation, received_seq) = received;
         let post = Command::Post {
-            conversation: conversation.clone(),
+            conversation: turn.conversation.clone(),
             thread: None,
-            body: text,
+            body: said.text,
             mentions: Vec::new(),
-            attachments: Vec::new(),
-            client_id: client_id.clone(),
-            ask: None,
+            attachments: said.attachments,
+            client_id: turn.client_id.clone(),
+            ask: said.ask.map(Box::new),
             answers: None,
             signed: None,
         };
@@ -145,61 +223,18 @@ impl Opened {
             Err(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
         };
         let person = self.person.clone();
-        let agent_home = home.clone();
-        let author = agent.clone();
+        let home = turn.home.clone();
+        let who = Who::Agent(turn.agent.clone());
         self.serve_as(
-            home,
-            &Who::Agent(agent),
+            &home,
+            &who,
             move |host, caller, ids| {
-                let unchanged = || Served {
-                    answer: Ok(None),
-                    changes: Vec::new(),
-                    effects: Vec::new(),
-                };
-                let Some(principal) = host.facts.agent_principal(&agent_home, &author) else {
-                    return unchanged();
-                };
-                if host
-                    .facts
-                    .dm_between(&dm_parties(&person, &principal))
-                    .as_ref()
-                    != Some(&conversation)
-                    || host
-                        .facts
-                        .message_by_client(&principal, &client_id)
-                        .is_some()
-                {
-                    return unchanged();
-                }
-                let Some(received) = host.facts.message(&conversation, received_seq) else {
-                    return unchanged();
-                };
-                if received.author != person || received.deleted_at_ms.is_some() {
-                    return unchanged();
-                }
-                let mut range = Range::Latest;
-                let mut reached_start = false;
-                for _ in 0..16 {
-                    let page = host.facts.messages(&conversation, Among::All, range, 200);
-                    for message in page.iter().rev() {
-                        if message.author == principal && answered_through(message) >= received_seq
-                        {
-                            return unchanged();
-                        }
-                        if message.seq <= received_seq {
-                            reached_start = true;
-                            break;
-                        }
-                    }
-                    if reached_start || page.len() < 200 {
-                        reached_start = true;
-                        break;
-                    }
-                    range = Range::Before(page[0].seq);
-                }
-                // An incomplete bounded read cannot prove that no reply exists.
-                if !reached_start {
-                    return unchanged();
+                if !turn.waits(host.facts, &person) {
+                    return Served {
+                        answer: Ok(None),
+                        changes: Vec::new(),
+                        effects: Vec::new(),
+                    };
                 }
                 let served = serve_command(host, ids, caller, &post);
                 Served {
@@ -214,5 +249,70 @@ impl Opened {
             Vec::new(),
         )
         .await
+    }
+}
+
+/// What a completed turn answers its person with.
+#[derive(Clone, Default)]
+pub(crate) struct TurnSaid {
+    pub(crate) text: String,
+    pub(crate) ask: Option<Question>,
+    /// The files it carries, uploaded already.
+    pub(crate) attachments: Vec<AttachmentId>,
+}
+
+/// A completed turn, and the person's message it took in last.
+#[derive(Clone)]
+pub(crate) struct EndedTurn {
+    pub(crate) home: HomeId,
+    pub(crate) agent: AgentRef,
+    pub(crate) conversation: ResourceId,
+    pub(crate) received_seq: u64,
+    /// The ID its answer is kept under, the same whenever it is read.
+    pub(crate) client_id: ClientId,
+    pub(crate) next_start: Option<i64>,
+}
+
+impl EndedTurn {
+    /// Whether the message it received still waits for its answer.
+    fn waits(&self, facts: &dyn HostFacts, person: &PrincipalId) -> bool {
+        let Some(principal) = facts.agent_principal(&self.home, &self.agent) else {
+            return false;
+        };
+        let direct = facts.dm_between(&dm_parties(person, &principal));
+        if direct.as_ref() != Some(&self.conversation)
+            || facts
+                .message_by_client(&principal, &self.client_id)
+                .is_some()
+        {
+            return false;
+        }
+        let Some(received) = facts.message(&self.conversation, self.received_seq) else {
+            return false;
+        };
+        if received.author != *person || received.deleted_at_ms.is_some() {
+            return false;
+        }
+        let mut range = Range::Latest;
+        for _ in 0..16 {
+            let page = facts.messages(&self.conversation, Among::All, range, 200);
+            for message in page.iter().rev() {
+                if message.author == principal
+                    && covers(message, self.next_start)
+                    && answered_through(message) >= self.received_seq
+                {
+                    return false;
+                }
+                if message.seq <= self.received_seq {
+                    return true;
+                }
+            }
+            if page.len() < 200 {
+                return true;
+            }
+            range = Range::Before(page[0].seq);
+        }
+        // An incomplete bounded read cannot prove that no reply exists.
+        false
     }
 }

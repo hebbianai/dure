@@ -136,6 +136,9 @@ pub(crate) struct HostLaunchPacket {
     /// The launch's first-run prompts (`ManagedCreateRequest::first_run_prompts`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) first_run_prompts: Vec<String>,
+    /// Nobody is at the start to answer (`ManagedCreateRequest::unattended`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unattended: bool,
 }
 
 #[cfg(debug_assertions)]
@@ -438,22 +441,18 @@ fn spawn_target_transport_is_ready(
         .with_optional_capabilities(&[SESSION_RETIREMENT_ADMIN_CAPABILITY])
         .with_handshake_completion_timeout(READY_HANDSHAKE_TIMEOUT)
         .with_handshake_deadline(deadline);
-    #[cfg(feature = "terminal-state-stream")]
     let options = options
         .with_terminal_viewport_projection()
         .with_terminal_viewport_wheel()
         .with_terminal_viewport_multipart();
     // Readiness is the retirement capability, not a viewport. A Host that
     // cannot seed its viewport is still ready.
-    #[cfg(feature = "terminal-state-stream")]
     let connected = match session.connect_with_options(options.clone()) {
         Err(error) if error.is_terminal_viewport_seed_refusal() => {
             session.connect_with_options(options.without_terminal_viewport_projection())
         }
         result => result,
     };
-    #[cfg(not(feature = "terminal-state-stream"))]
-    let connected = session.connect_with_options(options);
     let Ok(connection) = connected else {
         return false;
     };

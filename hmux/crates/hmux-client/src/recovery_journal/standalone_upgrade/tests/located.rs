@@ -1,5 +1,6 @@
 use super::*;
 use crate::LocalSessionCatalog;
+use crate::state_wait::STATE_WAIT;
 
 #[test]
 fn target_history_never_commits_the_source_operation_before_its_original_journal() {
@@ -106,7 +107,7 @@ fn busy_target_history_never_blocks_while_holding_the_source_journal() {
         let result = operation.complete(completion.clone());
         sender.send((operation, completion, result)).unwrap();
     });
-    let immediate = receiver.recv_timeout(std::time::Duration::from_secs(3));
+    let immediate = receiver.recv_timeout(STATE_WAIT);
     let was_immediate = immediate.is_ok();
     // Always release the exact fixture lock and join, including behavioral RED.
     drop(target_admission);

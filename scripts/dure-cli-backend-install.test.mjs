@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import {
   createReadStream,
@@ -7,9 +7,14 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -17,6 +22,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   HOST_FACTS_SCRIPT,
   HOST_LINGERING_SCRIPT,
+  hostDownloadCommand,
   hostInstallCommand,
   hostReadinessScript,
   hostRollbackScript,
@@ -36,6 +42,7 @@ import {
 import { BACKEND_PROFILES_KIND, loadBackendProfiles } from "../cli/lib/backend-profiles.mjs";
 import { backendSetupProgress, backendSetupProgressText } from "../cli/lib/backend-setup-command.mjs";
 import { exchangeSshStdio } from "../cli/lib/backend-ssh-stdio.mjs";
+import { exchangeSshBackendRequest } from "../cli/lib/backend-transport.mjs";
 import {
   debDataArchive,
   debInstalledSizeFromHead,
@@ -59,6 +66,7 @@ import {
   RELEASE_REPOSITORY as PUBLISHED_REPOSITORY,
   verifyUpdaterSignature as verifyPublishedSignature,
 } from "./lib/public-release-contract.mjs";
+import { homeWithOldInstall, hostHome, packageData, packageServer } from "./lib/backend-install-home.mjs";
 import { LINUX_UPDATER_PACKAGES } from "./lib/release-feed.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
@@ -484,13 +492,21 @@ function readinessOutput({
 
 const success = (stdout) => ({ kind: "success", stdout: Buffer.from(stdout) });
 
+/** What a host prints that can't download the package itself. */
+const cannotDownload = (reason = "it has no curl") => ({
+  kind: "nonzero",
+  code: 76,
+  stdout: Buffer.from(`${STEP} lock\n${STEP} download\n${reason}\n`),
+});
+
 /**
- * A Linux host behind the SSH exchange. It answers the read-only facts, takes
- * the streamed archive and reports each install step, rolls back on request,
+ * A Linux host behind the SSH exchange. It answers the read-only facts, can't
+ * download the package itself unless `download` does, takes the streamed archive and reports each install step, rolls back on request,
  * serves the backend a pin reads, and reports what is not ready yet.
  */
 function linuxHost({
   facts = factsOutput(),
+  download = () => cannotDownload(),
   install = () => success(installOutput()),
   readiness = () => success(readinessOutput()),
   lingering = () => success("Linger=yes\n"),
@@ -501,6 +517,8 @@ function linuxHost({
   release = VERSION,
 } = {}) {
   const calls = [];
+  // What it was asked to download, and by which run.
+  const downloads = [];
   const streamed = [];
   const knownHosts = [];
   const tokens = [];
@@ -511,6 +529,15 @@ function linuxHost({
     const command = argv.at(-1);
     const file = argv.find((arg) => arg.startsWith("UserKnownHostsFile="))?.slice(19);
     knownHosts.push(file === undefined ? null : readFileSync(file, "utf8"));
+    const [, run, entry, older, url, size] =
+      /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32}) (\S+) '(allow-downgrade)?' '(\S+)' '(\d+)'$/s.exec(command) ?? [];
+    if (run !== undefined) {
+      const asked = { root: entry, allowDowngrade: older !== undefined, url, size: Number(size) };
+      expect(command).toBe(hostDownloadCommand(run, asked));
+      downloads.push(asked);
+      tokens.push(run);
+      return download({ command, input, options, token: run });
+    }
     // The install names its run, the payload's tar entry, then whether it may
     // downgrade; the rollback and the check that follow must name the same run.
     const [, token, root, downgrade] =
@@ -567,7 +594,7 @@ function linuxHost({
       }),
     );
   };
-  return { calls, streamed, knownHosts, roots, downgrades, deadlines, sshExchange };
+  return { calls, downloads, streamed, knownHosts, roots, downgrades, deadlines, sshExchange };
 }
 
 describe("dure backend install", () => {
@@ -578,7 +605,7 @@ describe("dure backend install", () => {
 
   function machine(
     host,
-    { fetchImpl, signer, publicKey, allowDowngrade, lookupHost = async () => TRUSTED, release } = {},
+    { fetchImpl, signer, publicKey, allowDowngrade, lookupHost = async () => TRUSTED, release, digest } = {},
   ) {
     const root = scratch("dure-backend-install-");
     writeFileSync(
@@ -595,10 +622,12 @@ describe("dure backend install", () => {
     const server = releaseServer({
       ...published,
       signature: (signer ?? signFor)(published.bytes, published.name),
+      digest,
     });
     const environment = { DURE_HOME: root };
     const temporaryRoot = scratch("dure-backend-install-download-");
     const requests = [];
+    const progress = [];
     const given = {
       environment,
       loadCatalog: async () => loadBackendProfiles({ environment }),
@@ -613,9 +642,11 @@ describe("dure backend install", () => {
       },
       publicKey: publicKey ?? key,
       temporaryRoot,
+      onProgress: (event) => progress.push(event),
     };
     return {
       requests,
+      progress,
       temporaryRoot,
       profiles: () => loadBackendProfiles({ environment }).profiles.map((profile) => profile.id),
       // The app SSH Host each profile is the backend of, or null before any.
@@ -1101,6 +1132,492 @@ describe("dure backend install", () => {
     expect(error.code).toBe("backend_install_ssh_failed");
     expect(host.calls).toEqual(["facts", "install"]);
   });
+
+  describe("a package the host downloads itself (#3290)", () => {
+    const URL_OF_PAYLOAD = `https://github.com/hebbianai/dure/releases/download/v${VERSION}/${PAYLOAD}`;
+    const cacheOf = (home) => join(home, ".cache");
+    /** What the CLI asked for by itself, by file name. */
+    const askedHere = (requests) => requests.map((url) => url.split("/").at(-1));
+    const NOTHING_BUT_THE_RECORD = [`v${VERSION}`, `${PAYLOAD}.sig`];
+
+    /** What a host prints once it has `bytes`, up to where it waits for the answer. */
+    const reportOf = (bytes, given = {}) => {
+      const said = {
+        size: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        blake2b512: createHash("blake2b512").update(bytes).digest("hex"),
+        head: bytes.subarray(0, 2).toString("hex"),
+        trailer: bytes.subarray(-4).toString("hex"),
+        ...given,
+      };
+      return `${STEP} lock\n${STEP} download\n${Object.entries(said).map(([key, value]) => `${key}=${value}\n`).join("")}${STEP} approve\n`;
+    };
+
+    /** A host that says it has the package, then does as it is answered;
+     * `answers` keeps what it heard. */
+    function downloadingHost(report, options) {
+      const answers = [];
+      const host = linuxHost({
+        ...options,
+        download: async ({ input, options: { onStdout }, token }) => {
+          onStdout(Buffer.from(report));
+          const chunks = [];
+          for await (const chunk of input) chunks.push(chunk);
+          const answer = Buffer.concat(chunks).toString("utf8");
+          answers.push(answer === `${token}\n` ? "yes" : answer);
+          return answer === `${token}\n`
+            ? success(`${report}${installOutput()}`)
+            : { kind: "nonzero", code: 1, stdout: Buffer.from(report) };
+        },
+      });
+      return { ...host, answers };
+    }
+
+    it("installs it once its size, digest and signature match, without it crossing this computer", async () => {
+      const host = downloadingHost(reportOf(bytes));
+      const { run, requests, progress, profiles } = machine(host);
+
+      const report = await run();
+
+      expect(host.answers).toEqual(["yes"]);
+      expect(host.downloads).toEqual([{ root: BACKEND_PAYLOAD_ROOT, allowDowngrade: false, url: URL_OF_PAYLOAD, size: bytes.length }]);
+      expect(askedHere(requests)).toEqual(NOTHING_BUT_THE_RECORD);
+      expect(host.streamed).toEqual([]);
+      expect(host.calls).toEqual(["facts", "descriptor", "ping", "backend.scope", "backend.release", "readiness"]);
+      expect(progress.slice(0, 2)).toEqual([
+        { stage: "download", name: PAYLOAD, bytes: bytes.length, onHost: true },
+        { stage: "install", name: PAYLOAD, bytes: bytes.length, downloadMs: expect.any(Number) },
+      ]);
+      expect(report.release).toEqual({
+        version: VERSION, package: PAYLOAD, sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+      expect(profiles()).toEqual(["other", "vm-1"]);
+    });
+
+    it.each([
+      ["another size", { size: bytes.length + 1 }, "release_asset_mismatch"],
+      ["another SHA-256", { sha256: "0".repeat(64) }, "release_asset_mismatch"],
+      ["no SHA-256", { sha256: "" }, "release_asset_mismatch"],
+      ["another BLAKE2b-512", { blake2b512: "0".repeat(128) }, "release_signature_invalid"],
+      ["no BLAKE2b-512", { blake2b512: "" }, "release_signature_invalid"],
+    ])("stops, and never sends its own copy, when the host reports %s", async (_name, wrong, code) => {
+      const host = downloadingHost(reportOf(bytes, wrong));
+      const { run, requests, profiles } = machine(host);
+
+      const error = await refusal(run());
+
+      expect(error.code).toBe(code);
+      expect(error.message).toContain("nothing was installed");
+      expect(host.answers).toEqual([""]);
+      expect(askedHere(requests)).toEqual(NOTHING_BUT_THE_RECORD);
+      expect(host.streamed).toEqual([]);
+      expect(host.calls).toEqual(["facts"]);
+      expect(profiles()).toEqual(["other"]);
+    });
+
+    it("takes the room it needs from the host's own copy, and asks for lingering, before it says yes", async () => {
+      const full = downloadingHost(reportOf(bytes), { facts: factsOutput({ freeKiB: String(2 * PAYLOAD_KIB + 64 * 1024 - 1) }) });
+      const refusing = downloadingHost(reportOf(bytes), {
+        facts: factsOutput({ login: ENDS_AT_LOGOUT }),
+        lingering: () => success("Linger=no\n"),
+      });
+
+      expect((await refusal(machine(full).run())).code).toBe("backend_install_disk_insufficient");
+      expect(full.answers).toEqual([""]);
+      expect((await refusal(machine(refusing).run())).code).toBe("backend_install_lingering_refused");
+      expect(refusing.answers).toEqual([""]);
+      expect(refusing.calls).toEqual(["facts", "lingering"]);
+    });
+
+    it("downloads nothing there when even the package has no room", async () => {
+      const host = downloadingHost(reportOf(bytes), { facts: factsOutput({ freeKiB: "1000" }) });
+
+      expect((await refusal(machine(host).run())).code).toBe("backend_install_disk_insufficient");
+
+      expect(host.downloads).toEqual([]);
+    });
+
+    it("sends the package from here when the host can't download it, and says what the host said", async () => {
+      const host = linuxHost({ download: () => cannotDownload("curl: (6) Could not resolve host\u001b[2J") });
+      const { run, progress } = machine(host);
+
+      await run();
+
+      expect(host.streamed).toEqual([bytes]);
+      expect(progress.slice(0, 3)).toEqual([
+        { stage: "download", name: PAYLOAD, bytes: bytes.length, onHost: true },
+        { stage: "download", name: PAYLOAD, bytes: bytes.length, hostSaid: "curl: (6) Could not resolve host [2J" },
+        { stage: "install", name: PAYLOAD, bytes: bytes.length, downloadMs: expect.any(Number) },
+      ]);
+    });
+
+    it.each([
+      ["a connection that failed", { kind: "timeout", stdout: Buffer.from(`${STEP} lock\n${STEP} download\n`) }, "backend_install_ssh_failed"],
+      ["another computer's install", { kind: "nonzero", code: 75, stdout: Buffer.from(`${STEP} lock\n`) }, "backend_install_host_busy"],
+      ["a script that ended otherwise", { kind: "nonzero", code: 1, stdout: Buffer.from(`${STEP} lock\n${STEP} download\n`) }, "backend_install_host_failed"],
+      ["an answer that skipped the question", success(installOutput()), "backend_install_host_failed"],
+    ])("does not take %s for a host that can't download", async (_name, exchange, code) => {
+      const host = linuxHost({ download: () => exchange });
+      const { run } = machine(host);
+
+      expect((await refusal(run())).code).toBe(code);
+
+      expect(host.streamed).toEqual([]);
+      expect(host.calls).toEqual(["facts"]);
+    });
+
+    it("rolls back an activation that failed after the yes, by the run it named", async () => {
+      const failing = linuxHost({
+        download: async ({ input, options: { onStdout } }) => {
+          onStdout(Buffer.from(reportOf(bytes)));
+          for await (const _ of input);
+          return { kind: "nonzero", code: 1, stdout: Buffer.from(`${reportOf(bytes)}${STEP} install\n${STEP} activate\nfailed\n`) };
+        },
+      });
+
+      const error = await refusal(machine(failing).run());
+
+      expect(error.message).toContain("activate step: failed The host's previous Dure commands were restored.");
+      expect(failing.calls).toEqual(["facts", "rollback"]);
+    });
+
+    // The script itself and this computer's curl, against a server here in
+    // GitHub's place.
+    describe.skipIf(process.platform !== "linux")("under a real shell", () => {
+      const REDIRECTED = "https://release-assets.githubusercontent.com/package?signed=a%2Fb&more=1";
+      const closing = [];
+      afterEach(async () => {
+        for (const close of closing.splice(0)) await close();
+      });
+
+      /** This computer's shells that a Linux host can have as its /bin/sh. */
+      const SHELLS = ["dash", "bash", "busybox"].flatMap((name) => {
+        const path = ["/usr/bin", "/bin"].map((folder) => join(folder, name)).find((file) => existsSync(file));
+        return path === undefined ? [] : [[name, path]];
+      });
+      /** `command` as a host runs it whose /bin/sh is `shell`, which goes by
+       * the name it is started with. */
+      const under = (shell, command) => {
+        if (shell === "/bin/sh") return command;
+        const named = join(scratch("dure-backend-install-shell-"), "sh");
+        symlinkSync(shell, named);
+        return command.replace(/^\/bin\/sh/, named);
+      };
+
+      /** The processes of the script that runs in `home`, each with the files
+       * it has open, from the environment they inherit. */
+      const processesOf = (home) => readdirSync("/proc").filter((name) => /^\d+$/.test(name)).flatMap((pid) => {
+        try {
+          if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`HOME=${home}`)) return [];
+          const open = readdirSync(`/proc/${pid}/fd`).map((fd) => readlinkSync(`/proc/${pid}/fd/${fd}`));
+          return [{ command: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0"), open }];
+        } catch {
+          return []; // It ended meanwhile.
+        }
+      });
+
+      /** A home that has an older Dure, on a host whose curl reaches a server
+       * that `serve(response, request)` answers for the package, after GitHub's
+       * redirect. `environment` replaces the login's, `shell` its /bin/sh, and
+       * `login` runs before the command. */
+      async function realHost({ serve, redirect = REDIRECTED, environment, shell = "/bin/sh", login = "" } = {}) {
+        const root = scratch("dure-backend-install-download-");
+        const home = hostHome(root);
+        const payload = packageData(root);
+        const installRoot = homeWithOldInstall(home);
+        const served = [];
+        const stagingModes = [];
+        const server = await packageServer(root, home, (request, response) => {
+          served.push(`https://${request.headers.host}${request.url}`);
+          if (served.at(-1) === URL_OF_PAYLOAD) {
+            response.writeHead(302, { Location: redirect }).end();
+            return;
+          }
+          for (const name of readdirSync(cacheOf(home)).filter((name) => /\.[A-Za-z0-9]{6}$/.test(name))) {
+            stagingModes.push(statSync(join(cacheOf(home), name)).mode & 0o777);
+          }
+          (serve ?? (() => response.end(payload)))(response, payload);
+        });
+        closing.push(server.close);
+        const ended = [];
+        const host = linuxHost({
+          download: async ({ command, input, options }) => {
+            const exchange = await exchangeSshBackendRequest(["/bin/sh", "-c", `${login}${under(shell, command)}`], input, {
+              ...options,
+              spawnProcess: (file, args, given) =>
+                spawn(file, args, { ...given, env: environment?.(home, server.environment) ?? server.environment }),
+            });
+            ended.push(exchange);
+            return exchange;
+          },
+        });
+        return {
+          ...host, home, environment: server.environment, payload, served, stagingModes, ended,
+          release: { bytes: payload, name: PAYLOAD },
+          /** The older Dure is still the one there, and nothing is left of the run. */
+          untouched: () => {
+            expect(readlinkSync(join(installRoot, "current"))).toBe("versions/old");
+            expect(readdirSync(join(installRoot, "versions"))).toEqual(["old"]);
+            expect(readdirSync(cacheOf(home))).toEqual(["dure-backend-install.lock"]);
+          },
+        };
+      }
+
+      it("installs the file it downloaded once, from a folder only its user can read", async () => {
+        const host = await realHost();
+        const { run, requests } = machine(host, { release: host.release });
+
+        const report = await run();
+
+        expect(report.cli.buildId).toBe("new");
+        expect(host.served).toEqual([URL_OF_PAYLOAD, REDIRECTED]);
+        expect(host.stagingModes).toEqual([0o700]);
+        expect(askedHere(requests)).toEqual(NOTHING_BUT_THE_RECORD);
+        expect(host.streamed).toEqual([]);
+        expect(readlinkSync(join(host.home, ".local/share/hebbian-ide-cli/current"))).toBe("versions/new");
+        expect(readdirSync(cacheOf(host.home)).sort()).toEqual(["dure-backend-install-rollback", "dure-backend-install.lock"]);
+      });
+
+      const oneWrongByte = (response, payload) => {
+        const wrong = Buffer.from(payload);
+        wrong[wrong.length >> 1] ^= 1;
+        response.end(wrong);
+      };
+      it.each([
+        ["one wrong byte", oneWrongByte, {}, "release_asset_mismatch"],
+        ["a byte too few", (response, payload) => response.end(payload.subarray(1)), {}, "release_asset_mismatch"],
+        ["a byte too many", (response, payload) => response.end(Buffer.concat([payload, Buffer.from("x")])), {}, "release_asset_mismatch"],
+        ["bytes without end", (response) => {
+          const more = () => { while (response.writable && response.write(Buffer.alloc(64 * 1024))); };
+          response.on("drain", more);
+          more();
+        }, {}, "release_asset_mismatch"],
+        ["a signature by another key", undefined, { signer: releaseKey().signFor }, "release_signature_invalid"],
+        ["a signature for another file", undefined, "another file", "release_signature_invalid"],
+      ])("stops at %s and leaves the backend there untouched", async (_name, serve, options, code) => {
+        const host = await realHost({ serve });
+        const { key, signFor } = releaseKey();
+        const { run, requests, profiles } = machine(host, {
+          release: host.release,
+          ...(options === "another file"
+            ? { publicKey: key, signer: (signed) => signFor(signed, `Dure_backend_${VERSION}_linux_aarch64.tar.gz`) }
+            : options),
+        });
+
+        const error = await refusal(run());
+
+        expect(error.code).toBe(code);
+        expect(error.message).toContain("nothing was installed");
+        // It downloaded, was not told to go on, and nothing was sent instead.
+        expect(host.ended[0].stdout.toString("utf8")).toMatch(/step approve\n$/);
+        expect(host.served).toHaveLength(2);
+        expect(askedHere(requests)).toEqual(NOTHING_BUT_THE_RECORD);
+        expect(host.streamed).toEqual([]);
+        expect(host.calls).toEqual(["facts"]);
+        expect(profiles()).toEqual(["other"]);
+        host.untouched();
+      });
+
+      /** Runs the install on a host that can't download, which sends the
+       * package from here, and gives back what the host said. */
+      async function sentFromHere(host) {
+        const { run, progress } = machine(host, { release: host.release });
+        await run();
+        expect(host.streamed).toEqual([host.payload]);
+        expect(host.ended[0]).toMatchObject({ kind: "nonzero", code: 76 });
+        host.untouched();
+        return progress.find((event) => event.hostSaid !== undefined).hostSaid;
+      }
+
+      it("follows no redirect to plain HTTP, and sends the package from here", async () => {
+        let reached = 0;
+        const plain = createServer((_request, response) => { reached += 1; response.end("plain"); });
+        await new Promise((resolve) => plain.listen(0, "127.0.0.1", resolve));
+        closing.push(() => new Promise((resolve) => plain.close(resolve)));
+        const host = await realHost({ redirect: `http://127.0.0.1:${plain.address().port}/package` });
+
+        expect(await sentFromHere(host)).toMatch(/^curl: \(1\) .*http/i);
+
+        expect(reached).toBe(0);
+        expect(host.served).toEqual([URL_OF_PAYLOAD]);
+      });
+
+      it("sends the package from here when the host has no network", async () => {
+        const host = await realHost();
+        const curl = join(host.home, "bin", "curl");
+        writeFileSync(curl, readFileSync(curl, "utf8").replaceAll(/127\.0\.0\.1:\d+/g, "127.0.0.1:1"));
+
+        expect(await sentFromHere(host)).toMatch(/^curl: \(7\) /);
+
+        expect(host.served).toEqual([]);
+      });
+
+      it("sends the package from here when the address refuses it, or the transfer breaks off", async () => {
+        const refused = await realHost({ serve: (response) => response.writeHead(403).end("no") });
+        const broken = await realHost({
+          serve: (response, payload) => {
+            response.writeHead(200, { "Content-Length": payload.length });
+            response.write(payload.subarray(0, 100), () => response.destroy());
+          },
+        });
+
+        expect(await sentFromHere(refused)).toContain("403");
+        expect(await sentFromHere(broken)).toMatch(/^curl: \(\d+\) /);
+      });
+
+      it("sends the package from here when the download runs out of time", async () => {
+        const host = await realHost({ serve: () => {} });
+        // The limits the script gives curl, in no time.
+        const curl = join(host.home, "bin", "curl");
+        writeFileSync(curl, `${readFileSync(curl, "utf8").trimEnd()} --max-time 1\n`);
+
+        expect(await sentFromHere(host)).toMatch(/^curl: \(28\) /);
+      });
+
+      it.each(["curl", "sha256sum", "b2sum", "od"])("sends the package from here when the host has no %s", async (missing) => {
+        const host = await realHost({
+          environment: (home, given) => {
+            const only = join(home, "..", "programs");
+            mkdirSync(only);
+            const programs = "sh cat cp flock mkdir mktemp rm head tail tr wc od sha256sum b2sum tar gzip curl".split(" ");
+            for (const program of programs.filter((name) => name !== missing)) {
+              const found = ["/usr/bin", "/bin"].map((folder) => join(folder, program)).find((path) => existsSync(path));
+              symlinkSync(found ?? program, join(only, program));
+            }
+            return { ...given, PATH: only };
+          },
+        });
+
+        expect(await sentFromHere(host)).toBe(`it has no ${missing}`);
+
+        expect(host.served).toEqual([]);
+      });
+
+      it("keeps nothing when the connection ends while it downloads", async () => {
+        let arrived;
+        const waiting = new Promise((resolve) => { arrived = resolve; });
+        const host = await realHost({ serve: (response, payload) => arrived(() => response.end(payload)) });
+        const command = hostDownloadCommand("0".repeat(32), { root: BACKEND_PAYLOAD_ROOT, url: URL_OF_PAYLOAD, size: host.payload.length });
+        const shell = spawn("/bin/sh", ["-c", command], { env: host.environment, stdio: ["pipe", "pipe", "ignore"] });
+        const closed = new Promise((resolve) => shell.once("exit", resolve));
+        const finish = await waiting;
+
+        // As sshd leaves the command when the connection is gone.
+        shell.stdin.destroy();
+        shell.stdout.destroy();
+        finish();
+
+        expect(await closed).not.toBe(0);
+        host.untouched();
+      });
+
+      it.each(SHELLS)("stops the download when the client is gone, and lets it try again at once, under %s", async (_name, shell) => {
+        let arrived;
+        const waiting = new Promise((resolve) => { arrived = resolve; });
+        const slow = [];
+        const host = await realHost({
+          shell,
+          // A little at a time and never all of it, the first time only.
+          serve: (response, payload) => {
+            if (slow.length > 0) return void response.end(payload);
+            response.writeHead(200, { "Content-Length": payload.length });
+            let sent = 0;
+            slow.push(setInterval(() => {
+              response.write(payload.subarray(sent, sent + 1));
+              sent += 1;
+              if (sent === 3) arrived();
+            }, 50));
+            return undefined;
+          },
+        });
+        closing.push(() => clearInterval(slow[0]));
+        const command = hostDownloadCommand("0".repeat(32), { root: BACKEND_PAYLOAD_ROOT, url: URL_OF_PAYLOAD, size: host.payload.length });
+        const script = spawn("/bin/sh", ["-c", under(shell, command)], { env: host.environment, stdio: ["pipe", "pipe", "ignore"] });
+        const closed = new Promise((resolve) => script.once("exit", resolve));
+        await waiting;
+
+        const running = processesOf(host.home);
+        expect(running.some(({ command: [program] }) => /curl$/.test(program))).toBe(true);
+        // Only the script itself holds the lock, nothing it started.
+        const lock = realpathSync(join(cacheOf(host.home), "dure-backend-install.lock"));
+        expect(running.filter(({ open }) => open.includes(lock))).toHaveLength(1);
+
+        // As sshd leaves the command when the connection is gone.
+        const left = performance.now();
+        script.stdin.destroy();
+        script.stdout.destroy();
+
+        while (processesOf(host.home).length > 0 && performance.now() - left < 4_000) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        expect(performance.now() - left).toBeLessThan(4_000);
+        expect(processesOf(host.home)).toEqual([]);
+        expect(await closed).not.toBe(0);
+        host.untouched();
+        expect(spawnSync("flock", ["-n", lock, "true"]).status).toBe(0);
+
+        expect((await machine(host, { release: host.release }).run()).cli.buildId).toBe("new");
+        expect(host.streamed).toEqual([]);
+      });
+
+      it.each(SHELLS)("leaves nothing running that could take the client's answer, under %s", async (_name, shell) => {
+        const host = await realHost();
+        const command = under(shell, hostDownloadCommand("0".repeat(32), { root: BACKEND_PAYLOAD_ROOT, url: URL_OF_PAYLOAD, size: host.payload.length }));
+        const script = spawn("/bin/sh", ["-c", command], { env: host.environment, stdio: ["pipe", "pipe", "ignore"] });
+        const closed = new Promise((resolve) => script.once("exit", resolve));
+        let said = "";
+        for await (const chunk of script.stdout.iterator({ destroyOnReturn: false })) {
+          said += chunk;
+          if (said.endsWith("step approve\n")) break;
+        }
+
+        // The script's own shell alone: whatever it forked goes by its name too.
+        const [named] = command.split(" ", 1);
+        expect(processesOf(host.home).filter(({ command: [program] }) => program === named)).toHaveLength(1);
+
+        script.stdin.end("no\n");
+        expect(await closed).not.toBe(0);
+        host.untouched();
+      });
+
+      /** Runs the install on a host whose download fails for its own reason,
+       * which no copy from here would help, and gives back what it says. */
+      async function failsThere(host) {
+        const { run, requests, profiles } = machine(host, { release: host.release });
+        const error = await refusal(run());
+        expect(error.code).toBe("backend_install_host_failed");
+        expect(askedHere(requests)).toEqual(NOTHING_BUT_THE_RECORD);
+        expect(host.streamed).toEqual([]);
+        expect(host.calls).toEqual(["facts"]);
+        expect(profiles()).toEqual(["other"]);
+        host.untouched();
+        return error.message;
+      }
+
+      it.each(SHELLS)("fails, and sends nothing, when the host can't keep the file, under %s", async (_name, shell) => {
+        const host = await realHost({
+          shell,
+          // No file grows past a few blocks, and the write says so.
+          login: 'trap "" XFSZ; ulimit -f 8; ',
+          serve: (response) => response.end(Buffer.alloc(64 * 1024)),
+        });
+        host.release = { ...host.release, bytes: Buffer.alloc(64 * 1024) };
+
+        expect(await failsThere(host)).toMatch(/download step: .*it could not keep the package/s);
+      });
+
+      // A busybox can prefer its own sha256sum, which doesn't fail; it has no b2sum.
+      it.each([["sha256sum", "sh", "/bin/sh"], ...SHELLS.map((shell) => ["b2sum", ...shell])])(
+        "fails, and sends nothing, when the host's %s fails, under %s",
+        async (program, _name, shell) => {
+          const host = await realHost({ shell });
+          writeFileSync(join(host.home, "bin", program), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+          expect(await failsThere(host)).toContain(`download step: its ${program} failed`);
+        },
+      );
+    });
+  });
 });
 
 describe("progress with --json", () => {
@@ -1130,6 +1647,16 @@ describe("progress lines (#3099)", () => {
       .toBe(`Downloading and verifying ${PAYLOAD} (101.7 MB)…`);
     // A package whose size the release did not give is named alone.
     expect(backendSetupProgressText({ stage: "download", name: PAYLOAD })).toBe(`Downloading and verifying ${PAYLOAD}…`);
+  });
+
+  it("says when the host downloads it, and why it is downloaded here instead (#3290)", () => {
+    const named = { stage: "download", name: PAYLOAD, bytes: 101_693_709 };
+    expect(backendSetupProgressText({ ...named, onHost: true })).toBe(`Downloading ${PAYLOAD} (101.7 MB) on the host…`);
+    expect(backendSetupProgressText({ ...named, hostSaid: "it has no curl" })).toBe(
+      `The host can't download it itself (it has no curl). Downloading and verifying ${PAYLOAD} (101.7 MB) here…`,
+    );
+    expect(backendSetupProgress({ ...named, onHost: true })).toMatchObject({ ...named, onHost: true });
+    expect(backendSetupProgress({ ...named, hostSaid: "it has no curl" })).toMatchObject({ ...named, hostSaid: "it has no curl" });
   });
 
   it.each([
@@ -1457,11 +1984,29 @@ describe("dure backend update", () => {
 
     await run();
 
-    expect(progress.slice(0, 2)).toEqual([
-      { stage: "download", name: PAYLOAD, bytes: bytes.length },
+    expect(progress.slice(0, 3)).toEqual([
+      { stage: "download", name: PAYLOAD, bytes: bytes.length, onHost: true },
+      { stage: "download", name: PAYLOAD, bytes: bytes.length, hostSaid: "it has no curl" },
       { stage: "install", name: PAYLOAD, bytes: bytes.length, downloadMs: expect.any(Number) },
     ]);
-    expect(Number.isSafeInteger(progress[1].downloadMs) && progress[1].downloadMs >= 0).toBe(true);
+    expect(Number.isSafeInteger(progress[2].downloadMs) && progress[2].downloadMs >= 0).toBe(true);
+  });
+
+  it("leaves the backend and its profile as they are when the host downloaded another package (#3290)", async () => {
+    const wrong = `${STEP} lock\n${STEP} download\nsize=${bytes.length}\nsha256=${"0".repeat(64)}\n${STEP} approve\n`;
+    const host = linuxHost({
+      download: async ({ input, options: { onStdout } }) => {
+        onStdout(Buffer.from(wrong));
+        for await (const _ of input);
+        return { kind: "nonzero", code: 1, stdout: Buffer.from(wrong) };
+      },
+    });
+    const { run, profile } = updater(host);
+
+    expect((await refusal(run())).code).toBe("release_asset_mismatch");
+
+    expect(host.calls).toEqual(["facts"]);
+    expect(profile().expected.generation).toBe(OLD_GENERATION);
   });
 
   it("connects with only the profile's own known_hosts file, installs, and pins the new backend", async () => {
@@ -1475,7 +2020,7 @@ describe("dure backend update", () => {
     expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "backend.scope", "backend.release", "readiness"]);
     expect(host.streamed).toEqual([bytes]);
     // Every connection checked the host key against that file's copy alone.
-    expect(host.knownHosts).toEqual(host.calls.map(() => PINNED_KEY));
+    expect(host.knownHosts).toEqual([...host.downloads, ...host.calls].map(() => PINNED_KEY));
     expect(readFileSync(knownHostsPath, "utf8")).toBe(PINNED_KEY);
     expect(report).toMatchObject({
       kind: "dure.backend.update",

@@ -27,6 +27,9 @@ const CLOUD_AGENT_WRITER = "0423eb880e9795323eeb5c1b6d328b854c123f60";
 const ATTACHED_FILE_LINE_WRITER = "723ae430d91fdbb34e0ea04ef8579d2954a7a4d8";
 // #3700: Chat's Claude Code 2.1.353 asks before read-only commands with shell syntax.
 const CHAT_SHELL_SYNTAX_APPROVALS = "7bf815aacc78be2577aeca5456e2bf69b0b75faa";
+// #4288: an agent takes up to 120 messages an hour from a remote backend, and
+// those that wait for the pace are never dropped.
+const REMOTE_MESSAGES_120_AN_HOUR = "245c4dc2a2a1d49b7db2e46d651b081aac2355f3";
 
 const COMPATIBILITY_NOTES = Object.freeze([
   {
@@ -52,6 +55,10 @@ const COMPATIBILITY_NOTES = Object.freeze([
   {
     appliesTo: (source) => source.contains(CHAT_SHELL_SYNTAX_APPROVALS),
     text: "Claude Chat now asks for approval before some read-only shell commands that use shell syntax, such as `echo $HOME`; this comes from the Claude runtime.",
+  },
+  {
+    appliesTo: (source) => source.contains(REMOTE_MESSAGES_120_AN_HOUR),
+    text: "Each of your agents now takes up to 120 messages an hour from a remote backend instead of 30, and messages past that wait instead of being lost.",
   },
 ]);
 

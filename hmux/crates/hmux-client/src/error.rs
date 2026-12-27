@@ -42,6 +42,10 @@ pub enum RetryDirective {
 /// both key off it, so the wire code and its retry posture cannot drift apart.
 pub(crate) const TRANSPORT_CLOSED_CODE: &str = "hmux_transport_closed";
 
+/// The Host did not mint a managed attach grant before the deadline. The
+/// runtime's attach broker hands it to its caller, which may ask again.
+pub(crate) const GRANT_TIMEOUT_CODE: &str = "hmux_managed_authorization_grant_timeout";
+
 /// Reason carried by [`ClientError::StreamDesynchronized`] when a frame read or
 /// write exceeded its completion deadline part-way through, rather than the
 /// peer closing the transport.
@@ -393,24 +397,32 @@ impl ClientError {
     }
 
     /// True when a request ended without proving that the Host is gone:
-    /// - any connect, write, first-byte, mid-frame or receipt deadline;
+    /// - any deadline [`Self::missed_deadline`] names;
     /// - a Host refusing the connection at its pending or active capacity cap.
     #[must_use]
     pub fn host_did_not_answer(&self) -> bool {
+        match self {
+            Self::HostRefused {
+                code: HostErrorCode::ResourceLimit,
+                ..
+            } => true,
+            Self::RelayedFailure { code, .. } => code == "hmux_resource_limit",
+            error => error.missed_deadline(),
+        }
+    }
+
+    /// True when a connect, write, first-byte, mid-frame or receipt deadline
+    /// ran out. A Host that refused did answer.
+    pub(crate) fn missed_deadline(&self) -> bool {
         match self {
             Self::Io { source, .. } => source.kind() == io::ErrorKind::TimedOut,
             Self::Transport { code, .. } => matches!(
                 *code,
                 "hmux_attach_deadline_exceeded"
-                    | "hmux_managed_authorization_grant_timeout"
+                    | GRANT_TIMEOUT_CODE
                     | "hmux_agent_state_report_receipt_timeout"
             ),
-            Self::WriteNotStarted { .. }
-            | Self::HostRefused {
-                code: HostErrorCode::ResourceLimit,
-                ..
-            } => true,
-            Self::RelayedFailure { code, .. } => code == "hmux_resource_limit",
+            Self::WriteNotStarted { .. } => true,
             error => error.is_completion_timeout(),
         }
     }

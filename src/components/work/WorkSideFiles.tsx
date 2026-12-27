@@ -27,7 +27,7 @@ import {
 } from "@/lib/team/attachmentKind";
 import { textHead } from "@/lib/team/attachmentTextHeads";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type { ConversationKey, TeamAttachment } from "@/lib/team/teamModel";
+import type { ConversationKey, TeamAttachment, TeamChannelsActions } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { formatBytes } from "@/lib/usage/systemResources";
@@ -56,11 +56,14 @@ function fileDetail(attachment: Pick<TeamAttachment, "name" | "bytes">): string 
  * that brought it. */
 export function WorkSideFiles({
 	conversation,
+	starting = false,
 	previewFile = null,
 	onOpenFilePreview,
 	onClearFilePreview,
 }: {
 	conversation?: ConversationKey;
+	/** Its backend still starts: messages not here yet are being read. */
+	starting?: boolean;
 	previewFile?: WorkSidePreviewTarget | null;
 	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
 	onClearFilePreview?: () => void;
@@ -68,8 +71,13 @@ export function WorkSideFiles({
 	const source = useOptionalTeamChannels();
 	const dayStart = useLocalDayTick();
 
+	const activePreview =
+		conversation && previewFile?.conversation === conversation
+			? previewFile
+			: null;
+	// The list is out of view while a file is open.
 	const messages =
-		conversation && source
+		!activePreview && conversation && source
 			? source.snapshot.messages.get(conversation)
 			: undefined;
 	const directory = source?.snapshot.directory;
@@ -83,15 +91,10 @@ export function WorkSideFiles({
 		[messages, directory, viewer],
 	);
 
-	// Clear preview if the user switches to a different conversation.
-	const activePreview =
-		conversation && previewFile?.conversation === conversation
-			? previewFile
-			: null;
-
 	if (activePreview && source) {
 		return (
 			<FilePreviewPane
+				actions={source.actions}
 				target={activePreview}
 				onBack={() => onClearFilePreview?.()}
 				onGoToMessage={() =>
@@ -109,7 +112,7 @@ export function WorkSideFiles({
 				data-slot="work-side-files"
 				className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground"
 			>
-				{t("work.side.files.empty")}
+				{t(starting && !messages ? "work.conversation.reading" : "work.side.files.empty")}
 			</div>
 		);
 	}
@@ -267,32 +270,29 @@ type PreviewContentState =
 	| { kind: "external" }
 	| { kind: "error" };
 
+// The snapshot changes as agents work. Only a new reader or file should
+// restart a read and replace the viewer the person has zoomed or scrolled.
 function FilePreviewPane({
+	actions,
 	target,
 	onBack,
 	onGoToMessage,
 }: {
+	actions: TeamChannelsActions;
 	target: WorkSidePreviewTarget;
 	onBack: () => void;
 	onGoToMessage: () => void;
 }) {
-	const source = useOptionalTeamChannels();
 	const { attachment, conversation, seq } = target;
 	const isImage = showsInline(attachment);
 	const isText = !isImage && textPreviewOf(attachment) !== undefined;
 	const viewed = useMemo(
-		() =>
-			isText && source
-				? viewedText(source.actions, conversation, seq, attachment)
-				: null,
-		[isText, source, conversation, seq, attachment],
+		() => isText ? viewedText(actions, conversation, seq, attachment) : null,
+		[isText, actions, conversation, seq, attachment],
 	);
 	const head = useMemo(
-		() =>
-			isText && source
-				? textHead(source.actions, conversation, seq, attachment)
-				: null,
-		[isText, source, conversation, seq, attachment],
+		() => isText ? textHead(actions, conversation, seq, attachment) : null,
+		[isText, actions, conversation, seq, attachment],
 	);
 	const [content, setContent] = useState<PreviewContentState>(() => {
 		if (head?.done) return { kind: "text", text: head.done };
@@ -307,14 +307,10 @@ function FilePreviewPane({
 			setContent({ kind: "external" });
 			return;
 		}
-		if (!source) {
-			setContent({ kind: "error" });
-			return;
-		}
 		let cancelled = false;
 		if (isImage) {
 			setContent({ kind: "loading" });
-			void source.actions
+			void actions
 				.readAttachment(conversation, attachment, seq)
 				.then(({ dataB64 }) => {
 					if (cancelled) return;
@@ -357,14 +353,14 @@ function FilePreviewPane({
 		return () => {
 			cancelled = true;
 		};
-	}, [source, conversation, attachment, seq, isImage, isText, head]);
+	}, [actions, conversation, attachment, seq, isImage, isText, head]);
 
 	const openExternally = async () => {
-		if (!source || opening) return;
+		if (opening) return;
 		setOpening(true);
 		setOpenFailed(false);
 		try {
-			await source.actions.openAttachment(conversation, attachment, seq);
+			await actions.openAttachment(conversation, attachment, seq);
 		} catch {
 			setOpenFailed(true);
 		} finally {

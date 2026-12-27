@@ -1,3 +1,4 @@
+import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { type ComponentProps, useEffect, useState } from "react";
@@ -5,6 +6,7 @@ import { Alert } from "@/components/ui/alert";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { t } from "@/lib/i18n";
 import type { Agent } from "@/types";
+import { agentWaitingChange } from "@/lib/agents/agentRuntimeAtRest";
 import {
   localNativeAgentViewPort,
   useChatHandoverInFlight,
@@ -35,12 +37,13 @@ import {
   supportsAccounts,
   supportsStructuredChat,
 } from "@/lib/agents/providers";
+import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
 import { isRemoteCredentialUnavailable } from "@/lib/agents/remoteAccountOverlay";
 import {
-  applyDeferredCredentialSwitchNow,
-  cancelDeferredCredentialSwitch,
-} from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
+  applyWaitingChangeNow,
+  removeFromWaitingChange,
+} from "@/lib/agents/agentRuntimeAtRestActions";
 import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import {
   managedAgentAwaitsFirstStart,
@@ -80,6 +83,7 @@ import { NativeAgentToolbar } from "@/components/panels/NativeAgentToolbar";
 import { useHoldLaunchPicks } from "@/components/panels/useHoldLaunchPicks";
 import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
 import { useAgentSessionLaunchSelectionPublication } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
+import { usePaneRehost } from "@/components/workspace/useAgentSessionWindowRehost";
 import { AgentPluginClaimStatus } from "@/components/plugins/AgentPluginClaimStatus";
 import { DelegateTaskControl } from "@/components/agents/DelegateTaskControl";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
@@ -151,7 +155,6 @@ export function NativeAgentPanel({
     sessionId: agent.sessionId,
     conversationId: recoveryConversationId,
   });
-  useDetachedTerminalPane(paneId, isHmux ? paneContext : undefined);
   // TerminalView does the same for the pane while it presents the terminal.
   useHmuxPaneHealthLifetime(
     statusCard ? hmuxPaneHealthId(paneDesktopId, paneId) : undefined,
@@ -177,16 +180,20 @@ export function NativeAgentPanel({
   const resuming = ownedResuming ?? false;
   useHoldLaunchPicks(agent, resuming);
   const chatHandoverInFlight = useChatHandoverInFlight(agentId);
+  const restart = useNativeRehostApplying(agent);
   const runtimeTransitioning =
     resuming || launchSelection.switching || chatHandoverInFlight;
+  const inputDisabled = runtimeTransitioning || activity === "exited";
+  useDetachedTerminalPane(paneId, paneContext, isHmux ? binding : undefined, inputDisabled);
+  // A reserved restart can still have a live, interactive source Host.
+  const recoveryBusy = restart || runtimeTransitioning;
   useNamedPaneAction(
     props.api.id,
     "switch_runtime:chat",
     backendManaged &&
       supportsStructuredChat(agent.provider) &&
       !runtimeTransitioning &&
-      !agent.pendingCredentialSwitch &&
-      !agent.pendingChatHandover,
+      !agentWaitingChange(agent),
     () =>
       runAgentRuntimePaneAction((sourceStopPolicy, expectedSourceRevision) =>
         switchToStructuredChat(
@@ -212,6 +219,7 @@ export function NativeAgentPanel({
     busy: runtimeTransitioning,
   });
   useAgentSessionLaunchSelectionPublication(paneId, launchControls);
+  const rehost = usePaneRehost(agent, paneId);
   const recoveryRequest = useManagedRecoveryRequest(paneId, binding);
   const [conversationFailure, setConversationFailure] =
     useRuntimeOwnedValue<string>(runtimeOwnerKey);
@@ -228,7 +236,7 @@ export function NativeAgentPanel({
     terminalEnv: agent?.terminalEnv,
     desktopId: paneDesktopId ?? undefined,
     recoveryAvailable: staleManagedRecoveryVisible,
-    disabled: runtimeTransitioning,
+    disabled: recoveryBusy,
     onTransitioningChange: setResuming,
     onError: reportConversationError,
   });
@@ -342,7 +350,6 @@ export function NativeAgentPanel({
     runExitedConversationTransition(async () => target);
 
   // --- 계정 스위처 ---
-  const effectiveAccountId = agentCredentialReferenceId(agent) ?? null;
   // A provider that exited at its sign-in screen recovers the way a chat turn
   // with a sign-in failure does: sign the pane's account in again, or choose
   // another account for this pane.
@@ -360,6 +367,7 @@ export function NativeAgentPanel({
                     title: t("agents.chat.recovery.signIn"),
                     command: providerLoginCmd(agent.provider, currentAccount),
                     closeOnSuccess: true,
+                    onExit: ({ exitCode }) => exitCode === 0 && noteProviderSignedIn(agent.provider, currentAccount),
                   }),
               }),
           switchAccount: () => setAccountMenuOpen(true),
@@ -379,7 +387,7 @@ export function NativeAgentPanel({
   // starts a new Host directly; presentation state never admits or rejects it.
   const attachRecovery: TerminalAttachRecovery = {
     ownerKey: JSON.stringify([runtimeOwnerKey, recoveryConversationId]),
-    transitioning: runtimeTransitioning,
+    transitioning: recoveryBusy,
     intent: recoveryConversationId ? "resume" : "start_fresh",
     remote: binding?.source === "ssh",
     worktree: managedAgentWorktreeRecovery(agent, project),
@@ -467,16 +475,7 @@ export function NativeAgentPanel({
   const conversationViewDisabled =
     structuredAttachRecoveryVisible || staleManagedRecoveryVisible;
   const responseViewDisabled = runtimeTransitioning || conversationViewDisabled;
-  const viewPort = localNativeAgentViewPort(
-    agent.id,
-    (sourceStopPolicy, expectedSourceRevision) =>
-      switchToStructuredChat(
-        agent.id,
-        effectiveAccountId,
-        sourceStopPolicy,
-        expectedSourceRevision,
-      ),
-  );
+  const viewPort = localNativeAgentViewPort({ agentId: agent.id });
 
   /** Credential 변경은 확인된 conversation id를 명시적으로 유지한다.
    * managed Host만 실행 중인 provider 프로세스를 교체할 수 있다 —
@@ -535,7 +534,7 @@ export function NativeAgentPanel({
     authoritativeExit: terminalFallback.authoritativeExit,
     attachRecovery,
     onOpenShell: terminalFallback.onOpenShell,
-    resuming: runtimeTransitioning,
+    resuming: recoveryBusy,
     structuredAttachRecoveryVisible,
     signInRequired: exitedAtSignIn,
     recoveryRequest,
@@ -567,8 +566,11 @@ export function NativeAgentPanel({
               ),
             account: {
               switch: switchAccount,
-              applyPending: () => applyDeferredCredentialSwitchNow(agent.id),
-              cancelPending: async () => cancelDeferredCredentialSwitch(agent.id),
+              // The switch that waits, whoever keeps it: applied with
+              // whatever else waits, and taken out alone (#3902).
+              applyPending: () => applyWaitingChangeNow({ agentId: agent.id }),
+              cancelPending: () =>
+                removeFromWaitingChange({ agentId: agent.id }, "account"),
               menu: { open: accountMenuOpen, onOpenChange: setAccountMenuOpen },
               remote: {
                 hostName: remoteAgentHost?.name,
@@ -620,7 +622,7 @@ export function NativeAgentPanel({
               agent={agent}
               disabled={responseViewDisabled}
               shown={paneVisible}
-              paneId={paneId}
+              rehost={rehost}
               launchSelection={launchControls}
               setView={viewPort.setView}
             >
@@ -634,7 +636,7 @@ export function NativeAgentPanel({
                 }}
                 kind={terminalKind}
                 binding={binding}
-                inputDisabled={runtimeTransitioning || activity === "exited"}
+                inputDisabled={inputDisabled}
                 onFirstPaint={() => workspacePerformance.markPaneReady(paneId)}
                 runtimeWorkingDirectory={agent.worktreePath}
                 paneApi={props.api}

@@ -25,6 +25,11 @@ vi.mock("@/lib/ipc", async (original) => ({
 	listConversations: mocks.list,
 }));
 vi.mock("@/lib/sessions/managed/managedConversationLaunch", () => ({
+	ManagedConversationAlreadyActiveError: class extends Error {
+		constructor(readonly agentId: string) {
+			super();
+		}
+	},
 	recoverExitedManagedConversationPane: mocks.resume,
 }));
 vi.mock("@/lib/sessions/managed/managedAgentFreshStart", () => ({

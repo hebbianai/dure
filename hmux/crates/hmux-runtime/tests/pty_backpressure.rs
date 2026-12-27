@@ -274,7 +274,6 @@ fn non_reading_provider() {
     }
 }
 
-#[cfg(feature = "terminal-state-stream")]
 #[test]
 fn terminal_reply_backpressure_preserves_output_and_observer_liveness() {
     let fixture = Fixture::create("reply_provider");

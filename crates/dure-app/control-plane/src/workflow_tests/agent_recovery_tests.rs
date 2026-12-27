@@ -1,3 +1,5 @@
+mod parent_account;
+
 use super::*;
 use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandFuture, AgentProviderCommands,
@@ -794,7 +796,11 @@ async fn queued_work_still_starts_an_ended_chat_on_the_recovered_account() {
     };
     state
         .agent_conversations
-        .queue_input(&message, None, Some(dure_app::AgentInputOriginV1::Person))
+        .queue_input(
+            &message,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
         .await
         .unwrap();
     for _ in 0..3 {
@@ -1246,7 +1252,11 @@ async fn a_message_the_person_sent_before_the_switch_runs_instead_of_its_notice(
     };
     state
         .agent_conversations
-        .queue_input(&message, None, Some(dure_app::AgentInputOriginV1::Person))
+        .queue_input(
+            &message,
+            dure_app::AgentQueuedInputRouteV1::Backend(None),
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
         .await
         .unwrap();
     let receipt = switch_to_first_account(&state, &agent_id, "a-person-switches").await;
@@ -2619,14 +2629,15 @@ async fn recovery_skips_signed_out_full_and_same_logins_the_app_observed() {
 
 /// An account whose own Fable window is used up refuses a Fable agent even
 /// while its weekly window over every model has headroom; an agent on
-/// another model still gets it, as the account with the most headroom.
+/// another model gets it first, though the other account is fresher: the rest
+/// of its week is lost sooner, and work that needs Fable can't use it.
 #[tokio::test]
 async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
     let now = now_ms().unwrap() / 1000;
     let pool = |state: &mut ServiceState, home: &Path| {
-        let window = |kind: &str, model: Option<&str>, used: f64| {
+        let window = |kind: &str, model: Option<&str>, used: f64, hours: i64| {
             json!({"id": "window", "kind": kind, "model": model, "usedPercent": used,
-                "resetsAt": now + 6000})
+                "resetsAt": now + hours * 3600})
         };
         let path = home.join("claude-usage-snapshots.json");
         fs::write(
@@ -2634,13 +2645,13 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
             json!({"schemaVersion": 1, "snapshots": [
                 {"credentialId": "fable-full", "capturedAt": now - 10, "attemptedAt": now - 10,
                     "error": null, "windows": [
-                    window("weekly", None, 30.0),
-                    window("modelWeekly", Some("Fable"), 100.0),
+                    window("weekly", None, 57.0, 22),
+                    window("modelWeekly", Some("Fable"), 100.0, 22),
                 ]},
                 {"credentialId": "working", "capturedAt": now - 10, "attemptedAt": now - 10,
                     "error": null, "windows": [
-                    window("weekly", None, 50.0),
-                    window("modelWeekly", Some("Fable"), 20.0),
+                    window("weekly", None, 5.0, 160),
+                    window("modelWeekly", Some("Fable"), 0.0, 160),
                 ]},
             ]})
             .to_string(),
@@ -3167,6 +3178,12 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
         waits["result"],
         json!({ "schemaVersion": 1, "waits": [wait], "limitNotices": false, "signedOutSwitches": [], "held": [], "pinned": [], "kept": [], "limitsReached": [] })
     );
+    // It stays awake for that (#3928), and rests once nothing continues it.
+    use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;
+    assert_eq!(
+        refuse_what_recovery_continues(&state, &agent_id).await,
+        Err("runtime_idle_recovery_continues".to_owned())
+    );
     // A stopped wait leaves the list, and its Agent's read omits it.
     state
         .store
@@ -3192,6 +3209,10 @@ async fn a_limited_turn_waits_for_its_reported_reset_without_sending() {
     )
     .await;
     assert!(read["result"].get("wait").is_none(), "{read}");
+    assert_eq!(
+        refuse_what_recovery_continues(&state, &agent_id).await,
+        Ok(())
+    );
     // A process that lost authority does not know what the native scanner
     // moves. It refuses for a retry instead of listing nothing, so a client
     // keeps the lists it last read rather than calling a person.
@@ -3289,6 +3310,100 @@ async fn the_continuation_worker_resends_once_on_the_same_account_after_the_rese
     assert_eq!(inputs[0].runtime, source.runtime, "no account switch");
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+}
+
+/// A follow-up was still on its way to the provider when a limit stopped its
+/// turn, so the recovery prepared then holds it as the turn's message. That
+/// provider refuses it and the person takes it back from the queue. The
+/// failure is the same one: the recovery goes on, and at the reset the agent
+/// is given the message that opened the turn (#4399).
+#[tokio::test]
+async fn a_recovery_goes_on_after_the_follow_up_its_failure_named_was_refused() {
+    let now = now_ms().unwrap();
+    let reset_at_ms = now - 5 * 60 * 1000;
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset_at_ms)).await;
+    let source = state
+        .store
+        .agent_interaction_for_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let message = |id: &str, input: &str| AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: source.interaction_session_id.clone(),
+        runtime: source.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new(format!("{id}-turn")).unwrap(),
+        client_message_id: dure_app::AgentClientMessageIdV1::new(id).unwrap(),
+        input: input.into(),
+        requested_at_ms: now,
+    };
+    // The person's next turn, and a follow-up that joins it from the queue.
+    let opener = message("opener", "Publish the draft");
+    state
+        .store
+        .record_agent_turn_intent(&opener, None)
+        .await
+        .unwrap();
+    let follow_up = message("follow-up", "Also post it to the team");
+    state
+        .store
+        .enqueue_agent_turn(&follow_up, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    state
+        .store
+        .prepare_queued_agent_steer(&source.interaction_session_id, &source.runtime, now)
+        .await
+        .unwrap()
+        .unwrap();
+    refuse_at_limit(&state, &opener, 2, now - 9 * 60 * 1000, reset_at_ms).await;
+    let held = state
+        .store
+        .prepare_agent_recovery(&agent_id, now, None)
+        .await
+        .unwrap()
+        .and_then(AgentRecoveryAttemptV1::into_conversation)
+        .unwrap();
+    assert_eq!(held.input, follow_up.input);
+
+    state
+        .store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: follow_up.interaction_session_id.clone(),
+            runtime: follow_up.runtime.clone(),
+            client_message_id: follow_up.client_message_id.clone(),
+            state: dure_app::AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({ "errorCode": "steer_refused" })),
+            updated_at_ms: now,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .cancel_queued_agent_turn(
+            &dure_app::AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: follow_up.interaction_session_id.clone(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new(
+                    dure_app::refused_steer_queue_id(follow_up.client_message_id.as_str()),
+                )
+                .unwrap(),
+                notice_revision: None,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+
+    crate::agent_conversation::continuation::advance(&state, &agent_id, None)
+        .await
+        .unwrap();
+    let inputs = runtime.commands.inputs.lock().unwrap().clone();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert_eq!(inputs[0].input, opener.input);
+    assert_eq!(inputs[0].runtime, source.runtime, "no account switch");
 }
 
 /// A Chat waiting for its limit's reset that takes a pick of its model and
@@ -4025,6 +4140,116 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
     );
 }
 
+/// Nobody picked the account: the week that would be lost first is used
+/// first, though the selected account has room. A picked account stays, and
+/// so does the selected one for a client that can't say why it changed.
+#[tokio::test]
+async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first() {
+    let now = now_ms().unwrap() / 1000;
+    let accounts = ["work", "home", "unread"];
+    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |state, home| {
+        logins_signed_in(state, home);
+        // The short window is the fuller one, and the line is about the week.
+        let reading = |id: &str, weekly: f64, hours: i64| {
+            json!({"credentialId":id, "capturedAt":now-60, "attemptedAt":now-60, "error":null,
+                "rateLimits":[{"limitId":"codex", "usedPercent":60.0, "resetsAt":now+600,
+                    "usedPercentWeekly":weekly, "weeklyResetsAt":now+hours*3600}]})
+        };
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion":1, "snapshots":[
+                reading("work", 5.0, 160), reading("home", 57.0, 22)
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    let login = |id: &str| {
+        let account = policy
+            .accounts
+            .iter()
+            .find(|account| account.profile.reference_id == id);
+        json!(account.unwrap().execution_profile())
+    };
+    let preview = async |key: &str, id: &str, choice: &str| {
+        let version = if choice == "automatic" { "v3" } else { "v1" };
+        let mut wire = orchestration_backend_request(&state, "start", "", Value::Null);
+        wire.operation = crate::agent_start::OPERATION.into();
+        wire.expected.required_capabilities = vec![
+            crate::agent_start::CAPABILITY.into(),
+            format!("agent_spawn.account_choice.{version}"),
+        ];
+        wire.body = json!({"schemaVersion":1, "idempotencyKey":key, "note":"Describe the changes",
+            "providerId":"codex", "place":{"kind":"project", "projectId":"child-result-project"},
+            "worktree":{"kind":"project_root"}, "prepareOnly":true,
+            "executionProfile":login(id), "accountChoice":choice});
+        let result = dispatch(&state, &wire).await.unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"].clone(),
+        )
+    };
+    for choice in ["fixed", "app_selected"] {
+        assert_eq!(
+            preview(choice, "work", choice).await,
+            (login("work"), Value::Null)
+        );
+    }
+    assert_eq!(
+        preview("unpicked", "work", "automatic").await,
+        (
+            login("home"),
+            json!({"reason":"first", "leftPercent":43, "resetsAtMs":(now+22*3600)*1000})
+        )
+    );
+    assert_eq!(
+        preview("unpicked", "work", "automatic").await,
+        (login("home"), json!({"reason":"planned"}))
+    );
+    // The selected account can be the first one itself, and one that nobody
+    // read lately can't be weighed: both stay.
+    for id in ["home", "unread"] {
+        assert_eq!(
+            preview(&format!("stays-{id}"), id, "automatic").await,
+            (login(id), Value::Null)
+        );
+    }
+    // An account taken off the list is never used, nor left by itself.
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider,
+                expected_revision: policy.revision,
+                idempotency_key: "only-work".into(),
+                enabled: true,
+                accounts: policy.accounts[..1].to_vec(),
+                continue_after_reset: false,
+                groups: vec![],
+            },
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    for id in ["work", "home"] {
+        assert_eq!(
+            preview(&format!("listed-{id}"), id, "automatic").await,
+            (login(id), Value::Null)
+        );
+    }
+}
+
 #[tokio::test]
 async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     let now = now_ms().unwrap() / 1000;
@@ -4123,7 +4348,9 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
     assert_eq!(offers[0]["limit"]["count"], 2);
     assert_eq!(offers[0]["target"], "Shared account home");
     let body = json!({"schemaVersion":1,"limitMove":offers[0]["id"]});
-    let original_deadline = now_ms().unwrap() + 15_000;
+    // Just under the minute a new offer lasts, so a slow machine still applies
+    // this one in time.
+    let original_deadline = now_ms().unwrap() + 59_000;
     moves.expire_first_at(original_deadline);
     let _busy = state.agent_operations.acquire(&busy).await;
     let reply = request_over_test_connection(
@@ -4551,4 +4778,167 @@ async fn keeping_the_login_replays_without_stopping_or_launching() {
     );
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn agent_usage_follows_a_committed_login_change_and_keeps_unknown_calls_separate() {
+    let (root, state, _, agent) = recovery_pool_fixture(&["work"], &[], |state, home| {
+        state.account_usage = crate::account_usage::AccountUsage::new(home, Some(home.to_owned()));
+        false
+    })
+    .await;
+    let before = now_ms().unwrap() - 1000;
+    crate::agent_recovery::advance(&state, &agent)
+        .await
+        .unwrap();
+    assert_eq!(selected_reference(&state, &agent).await, "work");
+    let after = now_ms().unwrap();
+    let logs = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join(".codex/sessions");
+    fs::create_dir_all(&logs).unwrap();
+    for (session, times) in [
+        ("conversation-retained", vec![before, after]),
+        ("outside", vec![after]),
+    ] {
+        let meta = json!({"type":"session_meta","payload":{"id":session}});
+        let mut log = format!("{meta}\n");
+        for (i, time) in times.into_iter().enumerate() {
+            let stamp = chrono::DateTime::from_timestamp_millis(time)
+                .unwrap()
+                .to_rfc3339();
+            let line = json!({"timestamp":stamp,"type":"event_msg","payload":{"type":"token_count",
+                "info":{"total_token_usage":{"input_tokens":10*(i+1),"cached_input_tokens":4*(i+1),"output_tokens":i+1}}}});
+            log.push_str(&format!("{line}\n"));
+        }
+        fs::write(logs.join(format!("{session}.jsonl")), log).unwrap();
+    }
+    let usage = |body| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "account_usage.by_agent",
+            "account_usage.by_agent.v1",
+            body,
+        )
+    };
+    let answer = usage(json!({"schemaVersion":1,"hours":24})).await;
+    assert_eq!(answer["result"]["resumable"], false);
+    let rows = answer["result"]["rows"].as_array().expect("usage rows");
+    assert_eq!(rows.len(), 3);
+    for (account, at) in [("default", before), ("work", after)] {
+        let row = rows
+            .iter()
+            .find(|r| r["agentId"] == agent.as_str() && r["accountId"] == account)
+            .unwrap();
+        assert_eq!(row["agentName"], "Account recovery");
+        assert_eq!(row["calls"], 1);
+        assert_eq!(row["input"], 6);
+        assert_eq!(row["cached"], 4);
+        assert_eq!(row["output"], 1);
+        assert_eq!(row["firstAtMs"], at);
+        assert_eq!(row["lastAtMs"], at);
+        assert_eq!(row["uncertain"], false);
+    }
+    assert!(
+        rows.iter()
+            .any(|r| r["agentId"].is_null() && r["accountId"].is_null() && r["uncertain"] == true)
+    );
+    assert!(!answer.to_string().contains("conversation-retained"));
+    assert!(!answer.to_string().contains(root.path().to_str().unwrap()));
+    let filtered =
+        usage(json!({"schemaVersion":1,"hours":1,"providerId":"codex","accountId":"work"})).await;
+    assert_eq!(filtered["result"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["result"]["unknownAccountCalls"], 1);
+    let absent = usage(json!({"schemaVersion":1,"hours":1,"accountId":"missing"})).await;
+    assert_eq!(absent["error"]["code"], "provider_account_not_found");
+    let list = request_over_test_connection(
+        Arc::clone(&state),
+        "provider_recovery.get",
+        "account_recovery.v1",
+        json!({"schemaVersion":1,"providerId":"codex","observeLogins":true}),
+    )
+    .await;
+    assert_eq!(
+        list["result"]["agents"]["work"],
+        json!([{"agentId":agent.as_str(),"name":"Account recovery"}])
+    );
+}
+
+#[tokio::test]
+async fn agent_usage_waits_for_a_concurrent_scan_and_prefers_the_bound_claude_copy() {
+    let (_root, state, _, agent) = recovery_pool_fixture_on(
+        "claude",
+        None,
+        &["work"],
+        &[],
+        |state, home| {
+            state.account_usage =
+                crate::account_usage::AccountUsage::new(home, Some(home.to_owned()));
+            false
+        },
+        None,
+    )
+    .await;
+    let logs = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join(".claude/projects");
+    fs::create_dir_all(&logs).unwrap();
+    let at = now_ms().unwrap() - 3000;
+    let stamp = chrono::DateTime::from_timestamp_millis(at)
+        .unwrap()
+        .to_rfc3339();
+    let write = |session: &str, name: &str, modified: i64| {
+        let record = json!({"type":"assistant","timestamp":stamp,"sessionId":session,
+            "message":{"id":"copied","usage":{"input_tokens":21,"output_tokens":8}}});
+        let file = fs::File::create(logs.join(name)).unwrap();
+        use std::io::Write;
+        writeln!(&file, "{record}").unwrap();
+        file.set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(modified as u64),
+        )
+        .unwrap();
+    };
+    write("conversation-retained", "b.jsonl", at + 100);
+    write("copy", "a.jsonl", at + 200);
+    let read = || {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "account_usage.by_agent",
+            "account_usage.by_agent.v1",
+            json!({"schemaVersion":1,"hours":1,"providerId":"claude"}),
+        )
+    };
+    let check = |reply: &serde_json::Value| {
+        let rows = reply["result"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["agentId"], agent.as_str());
+        assert_eq!(rows[0]["calls"], 1);
+        assert_eq!(rows[0]["uncertain"], false);
+        assert_eq!(reply["result"]["complete"], true);
+    };
+    // The shared fixture admits just one backend request. Admit both so
+    // they compete for the scan cache as they can on a running backend.
+    state.request_slots.add_permits(1);
+    let (a, b) = tokio::join!(read(), read());
+    check(&a);
+    check(&b);
+    // The bound session must also win when its file's mtime is newer.
+    write("conversation-retained", "b.jsonl", at + 300);
+    check(&read().await);
+
+    // If another scan outlives this request, its empty reply must tell the
+    // CLI that waiting for the cached progress is worthwhile.
+    let held = state.account_usage.hold_call_cache().await;
+    let busy = read().await;
+    assert_eq!(busy["result"]["complete"], false);
+    assert_eq!(busy["result"]["resumable"], true);
+    assert_eq!(busy["result"]["rows"], json!([]));
+    drop(held);
+    check(&read().await);
 }

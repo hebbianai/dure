@@ -98,11 +98,15 @@ after that, so don't send it again.
 ACTIVITY shows code_mode_question, and runtime.agentRuntimeState.startupGate says
 code_mode, when Claude asks a new agent whether to turn on Code Mode, at each start
 until the account says yes. Only a person answers it, in the agent's terminal. An
-agent that goes on after a move, a resume or an update is not asked: where the
-account has not said yes, it goes on without Code Mode.
+agent that another agent (also dure run --parent), a schedule or a workflow starts is
+not asked, nor is one that goes on after a move, a resume or an update: where the
+account has not said yes, it works without Code Mode.
 runtime.agentRuntimeState.inputReason says why the Host itself reports
-input_required when the provider did not ask: terminal_dialog, first_run_prompt or
-held_prompts.`,
+input_required when the provider did not ask: terminal_dialog, first_run_prompt,
+held_prompts or start_held. start_held is an agent that has reported nothing for 30
+seconds after its start: something in its terminal keeps it from starting, and it reads
+nothing until a person sees to it. Where the account is not signed in, ACTIVITY shows
+signed_out instead.`,
     },
     {
       about: ["list", "show"],
@@ -112,7 +116,7 @@ backend that runs it reads it: working during a turn, otherwise waiting or the
 attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
 timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
 reasonCode, limitResetsAtMs, turnCompletedSequence, accountReference,
-backgroundWork}); it is null on every other row and from backends that predate
+backgroundWork, queuedInputs}); it is null on every other row and from backends that predate
 it. name is the
 Agent's name as that backend records it, null from backends that predate it.
 After a turn, ACTIVITY shows waiting+background, activity working and
@@ -141,7 +145,12 @@ never sends it. With openedByEnter: true, what a person's Enter opened there,
 such as a /status panel, holds them instead, until it is closed. After 5
 minutes or 5 messages the row needs input, with inputReason held_prompts for
 text and terminal_dialog for what is open. HELD shows - and heldPrompts is null
-when none are held, and for Hosts that predate the fact.`,
+when none are held, and for Hosts that predate the fact.
+
+On a Chat row, HELD says how many messages wait in the conversation's queue until a
+turn can take them, and for how long the oldest has: chatRuntime.queuedInputs
+({count, sinceMs}). It counts Dure's own notices too. It is absent when none waits
+and from backends that predate it. Do not send them again.`,
     },
     {
       about: ["list", "show"],
@@ -154,6 +163,17 @@ waits; CONTINUES shows unknown and recoveryWaits is null when that backend
 cannot say. For a Chat agent stopped at a limit that recovery does not continue,
 CONTINUES says no and when that limit resets (chatRuntime.limitResetsAtMs): the
 reset alone starts nothing, so send the agent a message after it.`,
+    },
+    {
+      about: ["list", "show"],
+      text: `MODEL and turnModels ([{agentId, selected: {model, effort}, latestTurn: {model,
+effort, atMs}, differs}]) say which model and effort the latest turn of each of a live
+row's Claude and Codex Agents ran on, as its provider recorded them. selected is what
+the Agent is set to; its model is null for the account's default. When a turn asked
+since then ran on another model, differs is true and MODEL adds (set to MODEL). latestTurn is
+null until a turn is found. MODEL shows - and turnModels is [] when there is nothing to
+say; MODEL shows unknown and turnModels is null when the backend that owns the row
+cannot say.`,
     },
     {
       about: ["list", "show"],

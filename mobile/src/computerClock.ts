@@ -24,3 +24,41 @@ export function computerClock(phone: Clock, computerNowMs: number | undefined): 
   const offsetMs = computerNowMs - phone();
   return () => phone() + offsetMs;
 }
+
+/** A running turn may only be dated by its computer. The clock belongs to
+ * that computer's live listing. Its methods carry no serializable state. */
+export function turnClock(sample: number | undefined, phone = Date.now) {
+  const listeners = new Set<() => void>();
+  let running: Clock | undefined;
+  let held: number | undefined;
+  const notify = () => { for (const tick of listeners) tick(); };
+  function answer(ms: number | undefined) {
+    // An answer that was longer on its way reads a little early. The running
+    // clock already knows better, and a minute never goes back for it.
+    const early = running && ms !== undefined ? running() - ms : 0;
+    if (early > 0 && early < 10_000) return;
+    running = ms !== undefined && Number.isSafeInteger(ms) && ms > 0 && ms <= 8_640_000_000_000_000
+      ? computerClock(phone, ms)
+      : undefined;
+    held = undefined;
+    notify();
+  }
+  answer(sample);
+  return {
+    now: () => running ? running() : held,
+    running: () => running !== undefined,
+    answer,
+    pause() {
+      if (!running) return;
+      held = running();
+      running = undefined;
+      notify();
+    },
+    follow(tick: () => void) {
+      listeners.add(tick);
+      return () => listeners.delete(tick);
+    },
+  };
+}
+
+export type TurnClock = ReturnType<typeof turnClock>;

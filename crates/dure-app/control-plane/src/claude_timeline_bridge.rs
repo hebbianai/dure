@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationService, AgentProviderCommandErrorV1,
-    AgentProviderCommandFuture, AgentProviderCommands,
+    AgentProviderCommandFuture, AgentProviderCommands, steer_unanswered,
 };
 use crate::claude_sdk_host_client::{
     ClaudeDch1Client, ClaudeDch1EventFrame, ClaudeDch1ProviderEvent, ClaudeDch1QueryIdentity,
@@ -69,12 +69,16 @@ impl ClaudeQueryMoves {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaudeTimelineBridgeError {
     reason: String,
+    /// The host was sent the request and gave no response: it may have
+    /// taken it.
+    unanswered: bool,
 }
 
 impl ClaudeTimelineBridgeError {
     fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
+            unanswered: false,
         }
     }
 
@@ -103,7 +107,10 @@ impl ClaudeDch1Transport for ClaudeDch1Client {
         Box::pin(async move {
             self.request(action, payload)
                 .await
-                .map_err(|error| ClaudeTimelineBridgeError::new(error.reason()))
+                .map_err(|error| ClaudeTimelineBridgeError {
+                    reason: error.reason().into(),
+                    unanswered: error.is_unanswered(),
+                })
         })
     }
 }
@@ -860,7 +867,7 @@ where
                     }),
                 )
                 .await
-                .map_err(provider_error)
+                .map_err(steer_error)
         })
     }
 
@@ -1770,6 +1777,16 @@ fn digest(value: &impl serde::Serialize) -> Result<String, ClaudeTimelineBridgeE
 
 fn provider_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandErrorV1 {
     AgentProviderCommandErrorV1::new("claude_dch1", error.to_string())
+}
+
+/// A steer the host never answered may have reached Claude
+/// ([`steer_unanswered`]).
+fn steer_error(error: ClaudeTimelineBridgeError) -> AgentProviderCommandErrorV1 {
+    if error.unanswered {
+        steer_unanswered("Claude")
+    } else {
+        provider_error(error)
+    }
 }
 
 fn conversation_error(error: AgentConversationErrorV1) -> ClaudeTimelineBridgeError {

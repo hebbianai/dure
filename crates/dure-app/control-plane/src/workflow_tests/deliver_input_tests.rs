@@ -17,6 +17,9 @@ use tokio::sync::Semaphore;
 #[path = "agent_inbox_steer_tests.rs"]
 mod agent_inbox_steer;
 
+#[path = "agent_conversation_input_wait.rs"]
+mod agent_conversation_input_wait;
+
 #[path = "work_delivery_recovery_tests.rs"]
 mod work_delivery_recovery;
 
@@ -39,6 +42,9 @@ struct Provider {
     refusal: StdMutex<Option<&'static str>>,
     /// It takes the words, but the caller loses the acknowledgement.
     lost_acknowledgement: AtomicBool,
+    /// It takes the words, and the steer that carried them gets no answer,
+    /// as the bridge of a local provider names it.
+    unanswered: AtomicBool,
     /// It confirms an input it took only once it may.
     confirms: StdMutex<Option<Arc<Semaphore>>>,
     /// Runs when a steer first asks whether it can take one.
@@ -62,6 +68,11 @@ impl Provider {
                     "agent_conversation_turn_unconfirmed",
                     "the acknowledgement was lost after delivery",
                 ))
+            });
+        }
+        if self.unanswered.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(crate::agent_conversation::steer_unanswered("The provider"))
             });
         }
         let confirms = self.confirms.lock().unwrap().clone();
@@ -319,6 +330,62 @@ fn went(delivery: &str, id: &str) -> (String, String) {
     (delivery.to_owned(), id.to_owned())
 }
 
+/// Reserve the waiting input as a cloud start. A definite refusal leaves
+/// the queue receipt available for withdrawal. Otherwise the backend has
+/// stopped waiting and cancellation itself makes the attempt uncertain.
+pub(super) async fn reserve_for_withdrawal(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    refused: bool,
+) -> dure_app::AgentCompleteTurnEffectV1 {
+    let attempt = state
+        .store
+        .prepare_queued_agent_turn_with_admission(
+            &binding.interaction_session_id,
+            &binding.runtime,
+            now_ms().unwrap(),
+            true,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let answer = dure_app::AgentCompleteTurnEffectV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        client_message_id: attempt.intent.client_message_id,
+        state: dure_app::AgentTurnEffectStateV1::Failed,
+        provider_receipt: Some(json!({"errorCode": "provider_refused"})),
+        updated_at_ms: now_ms().unwrap(),
+    };
+    if refused {
+        state
+            .store
+            .complete_agent_turn_effect(&answer)
+            .await
+            .unwrap();
+    }
+    answer
+}
+
+/// Neither late answer can replace a completed uncertain effect.
+pub(super) async fn late_answers(
+    state: &ServiceState,
+    mut answer: dure_app::AgentCompleteTurnEffectV1,
+) {
+    for accepted in [false, true] {
+        if accepted {
+            answer.state = dure_app::AgentTurnEffectStateV1::Accepted;
+            answer.provider_receipt = Some(json!({"accepted": true}));
+        }
+        assert!(matches!(
+            state.store.complete_agent_turn_effect(&answer).await,
+            Err(dure_app::DomainStoreErrorV1::IdempotencyConflict { .. })
+        ));
+    }
+}
+
 #[tokio::test]
 async fn an_input_starts_a_turn_while_none_runs_and_once_however_often_it_is_sent() {
     let chat = Chat::idle().await;
@@ -512,6 +579,43 @@ async fn a_withdrawn_input_sent_again_stays_withdrawn() {
     assert_eq!(chat.delivered_twice("m-1").await, went("withdrawn", "m-1"));
     assert!(chat.provider.heard().is_empty());
     assert!(chat.queue().await.is_empty());
+}
+
+#[tokio::test]
+async fn withdrawal_delivery_uses_the_existing_receipts_for_an_older_client() {
+    use crate::agent_conversation_api::{CANCEL_QUEUED_TURN_OPERATION, ReadForm};
+    let chat = Chat::idle().await;
+    let intent = chat.intent("m-1", TEXT);
+    chat.state
+        .store
+        .enqueue_agent_turn(&intent, None)
+        .await
+        .unwrap();
+    reserve_for_withdrawal(&chat.state, &chat.conversation.binding, false).await;
+    let api = &chat.state.agent_conversations;
+    let body = json!({"schemaVersion": 1, "interactionSessionId": intent.interaction_session_id,
+        "clientMessageId": intent.client_message_id});
+    let canceled = api
+        .dispatch_as(CANCEL_QUEUED_TURN_OPERATION, &body, ReadForm::V7, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let receipt: dure_app::AgentQueuedTurnRecordV1 =
+        serde_json::from_value(canceled["receipt"].clone()).unwrap();
+    assert_eq!(receipt.state, dure_app::AgentQueuedTurnStateV1::Canceled);
+    let answer = api
+        .dispatch_as(DELIVER, &chat.body("m-1", TEXT), ReadForm::V7, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer["schemaVersion"], 1);
+    assert_eq!(answer["delivery"], "unconfirmed");
+    assert!(
+        matches!(serde_json::from_value(answer["input"].clone()).unwrap(),
+        dure_app::AgentInputReceiptV1::Turn { receipt }
+            if receipt.state == dure_app::AgentTurnEffectStateV1::Uncertain)
+    );
+    assert!(chat.provider.heard().is_empty());
 }
 
 /// The provider took the input and has not confirmed it: the same input sent

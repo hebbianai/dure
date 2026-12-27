@@ -129,7 +129,8 @@ impl Chat {
                 turn_id: turn(),
                 client_message_id: message(),
                 payload: json!({}),
-                created_at_ms: at,
+                // As every provider but Codex leaves it.
+                created_at_ms: 0,
             },
         };
         let mutations = did
@@ -328,6 +329,10 @@ async fn a_chat_workers_request_waits_a_minute_for_its_lead() {
     assert_eq!(watched.pass().await, []);
     watched.later(Duration::from_secs(19));
     assert_eq!(watched.pass().await, []);
+    // The phone's row says so too.
+    let waits =
+        crate::phone_hub::lead_wait::wait_for_leads(&watched.hosts.state, Duration::from_secs(10));
+    assert_eq!(waits.await, ["worker".to_owned()].into());
     assert!(!owner.was_sent(&worker.event_id("attention:permission-1")));
     watched.later(Duration::from_secs(1));
     assert_eq!(
@@ -837,7 +842,7 @@ impl dure_phone_hub::host::ChatAgents for ChatList {
                     backend_profile_id: "local".into(),
                     provider_id: OTHER.into(),
                     name: None,
-                    resting_since_ms: None,
+                    rest: None,
                 })
                 .collect(),
             unread: None,

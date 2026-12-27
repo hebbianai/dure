@@ -1,4 +1,5 @@
 import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
+import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { computeTextDigest } from "@/lib/agents/promptIdentity";
 import {
 	isRemoteCredentialUnavailable,
@@ -10,7 +11,6 @@ import {
 	sameHmuxManagedGeneration,
 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import { resolveRemoteHmuxStandaloneController } from "@/lib/hmux/remote/remoteHmuxControllerResolution";
-import { t } from "@/lib/i18n";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { MANAGED_BOOTSTRAP_GEOMETRY } from "@/lib/sessions/managed/managedAgentRuntime";
 import {
@@ -173,6 +173,29 @@ export function remoteAgentStartsFreshHere(agent: Agent): boolean {
 	);
 }
 
+/** What the history of an ended SSH Agent can do, by who brings its session
+ * back (`resumeEndedRemoteAgent`, `recoverExitedManagedConversationPane`): a
+ * backend that placed it only goes on with the conversation it has, and one
+ * with a conversation starts no new one. Undefined for any other Agent. */
+export function endedRemoteAgentChoices(
+	agent: Agent,
+): { own: boolean; others: boolean; fresh: boolean } | undefined {
+	const binding = agent.runtimeBinding;
+	if (binding?.runtime !== "hmux_managed_v1" || binding.source !== "ssh") {
+		return undefined;
+	}
+	const placed = binding.backendProfileId !== undefined;
+	const others = appKeepsRemoteSession(agent);
+	return {
+		own: placed || others,
+		others,
+		fresh:
+			managedAgentAwaitsFirstStart(agent) ||
+			remoteAgentStartsFreshHere(agent) ||
+			(placed && !managedConversationId(agent)),
+	};
+}
+
 /** Runs a start while its pane shows it, and leaves a failure's cause there. */
 async function startShownInPane(
 	desktopId: string,
@@ -309,7 +332,7 @@ async function openRemoteSignInForAgent(
 		hostId: host.id,
 		hostName: host.name,
 		commandLine,
-		title: t("common.loginWithName", { name: account.name }),
+		title: signInTitle(account.provider, account.name, host.name),
 	});
 }
 

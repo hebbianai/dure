@@ -325,6 +325,12 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
         : typeof login?.signedIn === "boolean" ? login.signedIn : null,
       usage: usageSummary(login?.usage),
       organization: organizationSummary(login?.organization),
+      ...(result.agents && { agents: ids.flatMap((id) => {
+        const agents = result.agents[id];
+        if (!Array.isArray(agents)) return [];
+        return agents.filter((agent) => isDureDomainIdV1(agent?.agentId)).map(({ agentId, name }) =>
+          ({ agentId, name: typeof name === "string" && name.trim() && !/\p{Cc}/u.test(name) ? name : agentId }));
+      }) }),
       agentRan: agentRan ? agentRan.has(credentialGeneration) : null,
       recoveryListed: listed ? ids.every((id) => listed(id, credentialGeneration)) : null,
     };
@@ -335,9 +341,10 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
  * and, as summarized above, its `accounts` (null when the result is not a
  * profile list). `observed` says whether the backend served its observation
  * of the logins; `observation` is the request field that asks for it, empty
- * for a caller that only needs what the backend recorded. */
+ * for a caller that only needs what the backend recorded. Set
+ * `includeProfileNames` to false to skip looking up local directories. */
 export async function readRegisteredAccounts({ providerId, backend, requestBackend,
-  observation = everyLogin(backend.profile),
+  observation = everyLogin(backend.profile), includeProfileNames = true,
   environment = process.env, homeDirectory = homedir() }) {
   const { result } = await requestBackend(backend.profile, {
     operation: "provider_recovery.get", requiredCapabilities: ["account_recovery.v1"],
@@ -346,7 +353,7 @@ export async function readRegisteredAccounts({ providerId, backend, requestBacke
   return { providerId, result, policy: result?.policy ?? null, observed: observedLogins(result) !== null,
     // A backend that predates the boundary neither reports organizations nor keeps to them.
     boundary: backend.profile.expected?.capabilities?.includes(RECOVERY_BOUNDARY_CAPABILITY) === true,
-    accounts: summarizeRegisteredAccounts({ providerId, result, local: onThisComputer(backend.profile),
+    accounts: summarizeRegisteredAccounts({ providerId, result, local: includeProfileNames && onThisComputer(backend.profile),
       environment, homeDirectory }) };
 }
 
@@ -474,9 +481,10 @@ function signInLines({ providerId, accounts, environment, homeDirectory }) {
   const signedOut = accounts.filter(({ signedIn, profileName }) => signedIn === false && profileName);
   if (!signedOut.length || !provider?.configEnv || !provider.loginCmd) return [];
   const accountsRoot = join(appRootDirectory(environment, homeDirectory), "accounts");
+  const login = provider.localLoginCmd ?? provider.loginCmd;
   return ["A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
     ...signedOut.map(({ profileName }) => `  ${provider.configEnv}=` +
-      `${shellPath(join(accountsRoot, profileName), homeDirectory)} ${provider.loginCmd}`)];
+      `${shellPath(join(accountsRoot, profileName), homeDirectory)} ${login}`)];
 }
 
 function policyState(policy) {
@@ -496,6 +504,8 @@ export function accountRows({ accounts, boundary }, nowMs) {
       `${boundary ? `${formatOrganization(account.organization)} · ` : ""}${formatUsage(account.usage, nowMs)}`);
     const notes = [
       ...(account.aliasReferenceIds.length ? [`same login, also registered as ${account.aliasReferenceIds.join(", ")}`] : []),
+      ...(account.agents?.length ? [`Agents: ${account.agents.slice(0, 3).map((agent) => agent.name).join(", ")}` +
+        (account.agents.length > 3 ? ` and ${account.agents.length - 3} more` : "")] : []),
       ...(account.agentRan === false ? [NO_AGENT_RAN] : []),
     ];
     lines.push(...notes.map((note) => `${" ".repeat(idWidth + 4)}${note}`));

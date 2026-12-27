@@ -7,7 +7,8 @@ import {
 import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import { profileHostLink } from "./backend-profiles.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
-import { folderTrustGuidance, openInApp, startupGateGuidance, stoppedAtStartupGate } from "./run-startup-gate.mjs";
+import { folderTrustGuidance, openInApp, startupGateGuidance, stoppedAtStartupGate, watchedStartupGate } from "./run-startup-gate.mjs";
+import { cloudStepGuidance } from "./cloud-steps.mjs";
 import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
 export {
@@ -285,7 +286,8 @@ export function hasPresentableAgentRuntime(report) {
  * Hmux session, so it is `null` for a structured-protocol Run, which has
  * no PTY session — `interactionProfile` says which case this is.
  * `startupGate` names the first-run gate an unfinished Run is stopped at,
- * so a `prompt_delivery_uncertain` head says why the prompt is undelivered.
+ * so a `prompt_delivery_uncertain` head says why the prompt is undelivered, or
+ * the one its agent's start was seen to wait on (`startWait`).
  */
 export function runReceiptSummary(report, presentation = null) {
   const receipt = report?.receipt ?? null;
@@ -324,15 +326,16 @@ export function runReceiptSummary(report, presentation = null) {
     ...(plan?.request?.worktree?.kind === "cloud" && plan.request.providerId === "antigravity" && receipt?.state === "succeeded"
       ? { cloud: { provider: "antigravity", delivery: "sent", read: `dure read ${plan.agentId} --json` } }
       : {}),
-    startupGate: stoppedAtStartupGate(receipt),
+    startupGate: stoppedAtStartupGate(receipt) ?? watchedStartupGate(report?.startWait),
     error: runReceiptError(report, token, presentation),
   };
 }
 
 /** What to do about a Run that stopped short, where the CLI knows: a Codex
- * login it can't use, or a first-run question only a person answers. */
+ * login it can't use, a cloud's missing step, or a first-run question only a
+ * person answers. */
 export const runReceiptGuidance = (report, presentation = null) =>
-  runLoginGuidance(report) ?? folderTrustGuidance(report) ?? startupGateGuidance(report, presentation);
+  runLoginGuidance(report) ?? cloudStepGuidance(report) ?? folderTrustGuidance(report) ?? startupGateGuidance(report, presentation);
 
 /** Why a Run stopped short, from the receipt's recovery or terminal code:
  *  the stage that failed, its machine code, the bounded detail line, and what
@@ -776,7 +779,8 @@ export const RUN_PANE_FAILED_EXIT_CODE = 3;
 
 /**
  * The `dure run` exit status once the Run has a presentable runtime. The
- * Run's own outcome comes first (0 succeeded, 1 its receipt did not). A pane
+ * Run's own outcome comes first (0 succeeded, 1 its receipt did not, 4 it waits
+ * at its start). A pane
  * that failed to open after a succeeded Run exits 3, never 2: exit 2 means
  * nothing started, and a caller that retries on it must not start a second
  * agent beside the one already working.

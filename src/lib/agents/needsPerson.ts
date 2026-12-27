@@ -11,7 +11,7 @@
 // while that wait lasts. Nothing here is
 // persisted, answered or acknowledged. The module imports no store, i18n or
 // React, so the phone's build can share it.
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { type AgentDisplayState, shownAgentState } from "@/lib/agents/agentStateModel";
 
 /** The needs of an agent that has not started. The app lists no agent for it,
  * so only Work adds them (`workNeedsPerson`): its start failed (#3532), or
@@ -202,6 +202,8 @@ export interface NeedsPersonFacts {
 	readonly recoveryWaits?: Readonly<Record<string, number | undefined>>;
 	/** The agents whose open request is still their lead's to answer. */
 	readonly waitsForLead?: Readonly<Record<string, true | undefined>>;
+	/** The agents that rest after a failed turn. */
+	readonly restingAfterFailure?: Readonly<Record<string, true | undefined>>;
 }
 
 /** The needs-person map over the registered agents. Agents with no fact are
@@ -213,7 +215,7 @@ export function deriveNeedsPerson(
 	const map = new Map<string, NeedsPerson>();
 	for (const { id } of agents) {
 		const need = needsPersonOf({
-			displayState: facts.displayStates[id],
+			displayState: shownAgentState(facts.displayStates[id] ?? "unknown", facts.restingAfterFailure?.[id]),
 			failure: facts.failures[id],
 			waitingSinceMs: facts.waitingSince[id],
 			continuesAtMs: facts.recoveryWaits?.[id],

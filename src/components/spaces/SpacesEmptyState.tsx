@@ -7,19 +7,11 @@ import { openOnboardingPanel } from "@/lib/onboarding/onboardingEntry";
 import type { SpacesEmptyStateKind } from "@/lib/spaces/spacesEmptyState";
 
 export function SpacesEmptyState({
-	query,
 	kind,
-	onClearQuery,
-	filtersActive = false,
-	onResetFilters,
 	onAddFolder,
 	desktopId,
 }: {
-	query: string;
 	kind: SpacesEmptyStateKind;
-	onClearQuery: () => void;
-	filtersActive?: boolean;
-	onResetFilters?: () => void;
 	onAddFolder: () => void;
 	/** The desktop whose existing New view the guide action opens. */
 	desktopId?: string;
@@ -58,28 +50,6 @@ export function SpacesEmptyState({
 					? t("spaces.empty.noMatches")
 					: t("spaces.empty.noSessions")}
 			</p>
-			{kind === "no_match" && (
-				<>
-					{query && (
-						<button
-							type="button"
-							className="text-xs text-sidebar-foreground underline-offset-2 hover:underline"
-							onClick={onClearQuery}
-						>
-							{t("common.clearSearch")}
-						</button>
-					)}
-					{filtersActive && onResetFilters && (
-						<button
-							type="button"
-							className="text-xs text-sidebar-foreground underline-offset-2 hover:underline"
-							onClick={onResetFilters}
-						>
-							{t("spaces.pane.resetFilters")}
-						</button>
-					)}
-				</>
-			)}
 			{kind === "no_sessions" && (
 				<p className="text-xs text-muted-foreground opacity-70">
 					{t("spaces.empty.useAddButton")}

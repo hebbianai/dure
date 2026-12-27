@@ -293,6 +293,18 @@ fn execute_advance(mut current_request: ManagedCreateRequest) -> ManagedCreateAd
                     successor,
                     error,
                 }) => {
+                    // A later successor can hold the conversation of one that
+                    // is over. Continue from it: the next step decides there,
+                    // and still refuses an unrelated writer.
+                    if stop_request.is_none()
+                        && let Some(passed) =
+                            ended_successor(discovery_root, &current_request, &successor)
+                    {
+                        current_request = passed;
+                        current_edge_created_by_call = false;
+                        hop += 1;
+                        continue;
+                    }
                     if let Err(error) = prepare_successor(&current_request, successor) {
                         return admission_failure(error, true);
                     }
@@ -495,13 +507,55 @@ fn pause_after_successor_persist_for_test() {}
 /// A successor created for another launch policy that never runs again is
 /// passed through: the advance continues from it under the current policy. It
 /// was abandoned before completion or retired, or its provider is gone, which
-/// is settled here first. A successor that may still run, including one prepared
-/// but not launched yet, keeps the policy it was created with.
+/// is settled here first. One only prepared never ran, for example in a folder
+/// that is missing. It is abandoned under the ledger's lock, so a launch of it
+/// that still goes on cannot release its provider any more. A successor that
+/// may still run keeps the policy it was created with.
 fn terminal_successor(
     discovery_root: &std::path::Path,
     current_request: &ManagedCreateRequest,
     successor: &ManagedCreateSuccessorIdentity,
 ) -> Option<ManagedCreateRequest> {
+    let (target, identity) = successor_target(current_request, successor)?;
+    use managed_create_ledger::ManagedCreateReconcileLedgerState as State;
+    let over = match managed_create_ledger::reconcile_identity(discovery_root, &identity).ok()? {
+        State::NotFound | State::Pending => false,
+        State::Completed(receipt) => ended_generation_stop(discovery_root, &identity, receipt)
+            .is_some_and(|stop| super::stop_managed_provider(&stop).is_ok()),
+        // Prepared, launched, or already settling: reconciliation finishes
+        // only one that never ran or is proven gone.
+        unfinished => {
+            drop(unfinished);
+            matches!(
+                super::managed_create_reconcile::reconcile(discovery_root, &identity),
+                ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
+                    | ManagedCreateReconcileBrokerResponse::Retired
+            )
+        }
+    };
+    over.then_some(target)
+}
+
+/// The request at a successor that the ledger already records as over. Unlike
+/// `terminal_successor`, this settles nothing.
+fn ended_successor(
+    discovery_root: &std::path::Path,
+    current_request: &ManagedCreateRequest,
+    successor: &ManagedCreateSuccessorIdentity,
+) -> Option<ManagedCreateRequest> {
+    use managed_create_ledger::ManagedCreateReconcileLedgerState as State;
+    let (target, identity) = successor_target(current_request, successor)?;
+    matches!(
+        managed_create_ledger::reconcile_identity(discovery_root, &identity),
+        Ok(State::AbandonedBeforeCompletion | State::Retired)
+    )
+    .then_some(target)
+}
+
+fn successor_target(
+    current_request: &ManagedCreateRequest,
+    successor: &ManagedCreateSuccessorIdentity,
+) -> Option<(ManagedCreateRequest, ManagedCreateReconcileRequest)> {
     let target = current_request
         .retarget_identity(successor.idempotency_key(), successor.session_id())
         .ok()?;
@@ -511,26 +565,7 @@ fn terminal_successor(
         target.workspace_id(),
     )
     .ok()?;
-    use managed_create_ledger::ManagedCreateReconcileLedgerState as State;
-    let over = match managed_create_ledger::reconcile_identity(discovery_root, &identity).ok()? {
-        State::NotFound
-        | State::Pending
-        | State::PreSpawnAbsenceUnverified(_)
-        | State::PreSpawnAbsenceCheckpointed(_) => false,
-        State::Completed(receipt) => ended_generation_stop(discovery_root, &identity, receipt)
-            .is_some_and(|stop| super::stop_managed_provider(&stop).is_ok()),
-        // Launched, or already settling: reconciliation finishes only one that
-        // is proven gone.
-        launched => {
-            drop(launched);
-            matches!(
-                super::managed_create_reconcile::reconcile(discovery_root, &identity),
-                ManagedCreateReconcileBrokerResponse::AbandonedBeforeCompletion
-                    | ManagedCreateReconcileBrokerResponse::Retired
-            )
-        }
-    };
-    over.then_some(target)
+    Some((target, identity))
 }
 
 /// The stop that retires a completed generation whose provider is gone. Its
@@ -772,7 +807,7 @@ mod tests {
             "workspace-source",
             "fixture",
             PermissionMode::Default,
-            "/tmp",
+            std::env::temp_dir(),
             vec![command.to_string()],
             24,
             80,

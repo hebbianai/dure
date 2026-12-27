@@ -1,8 +1,10 @@
 import { homedir } from "node:os";
 import { hostSignInLines } from "./accounts-by-hand.mjs";
+import { loginCodex } from "./accounts-login.mjs";
 import { forgetAccount, forgetGuidance } from "./accounts-forget.mjs";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
 import { addAccount, requestRegistration, signInGuidance, terminalCodeReader } from "./accounts-sign-in.mjs";
+import { showUsage, usageGuidance } from "./accounts-usage.mjs";
 import { processInterrupt } from "./process-interrupt.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -15,14 +17,23 @@ const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
 const ACCOUNT_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].configEnv);
 
-export const ACCOUNTS_HELP = `dure accounts — sign in, list, register, forget and remove provider logins on a backend host
+export const ACCOUNTS_HELP = `dure accounts — manage provider logins and show their usage on a backend host
 
+  dure accounts login codex [--device-auth]
   dure accounts add PROVIDER [--name NAME] [--backend ID] [--json]
   dure accounts add PROVIDER --sign-in SIGN_IN --code CODE [--backend ID] [--json]
   dure accounts list [PROVIDER] [--backend ID] [--json]
+  dure accounts usage [PROVIDER] [--account ID] [--hours N] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
   dure accounts forget PROVIDER --account ID [--backend ID] [--json]
   dure accounts remove PROVIDER --account ID [--backend ID] [--json]
+
+login runs Codex interactively on this computer, in CODEX_HOME or ~/.codex.
+It opens a browser, or uses a device code with --device-auth or on a headless
+host. When cli_auth_credentials_store is "file" or unset, Dure replaces the
+file only after success. With "auto", "keyring", any other store or a linked
+auth.json, Codex signs in directly and canceling may lose the previous login.
+No backend is contacted and no account is registered.
 
 add signs ${wordList(SIGN_IN_PROVIDERS, "or")} in on the backend's host, also over --backend from
 another computer. The backend makes the folder PROVIDER-NAME under that host's
@@ -51,6 +62,21 @@ Without PROVIDER it lists every provider that has accounts: ${ACCOUNT_PROVIDERS.
 list --json returns providers, each {providerId, policy, loginsObserved,
 registeredAccounts}, with registeredAccounts as in dure recovery get --json;
 loginsObserved is false when the backend predates sign-in and usage checks.
+
+When available, agents lists each current agent as {agentId, name}.
+
+usage counts calls and tokens in Claude and Codex logs on this backend for
+the last 24 hours, or --hours 1 to 720. It groups agents by login, busiest
+first by total tokens. Input excludes cached reads. --json also includes
+cache writes when reported, exact counts and the first and last call times.
+Calls from a conversation left with /clear and calls by a removed agent
+show as "Unknown agent". With --account, calls with an unknown login are
+left out and counted separately in unknownAccountCalls. Use --account
+default for the provider's own login. The CLI continues an unfinished scan
+for up to about 30 seconds. In --json, resumable means another request
+can continue the scan. If it cannot resume, try a shorter span with
+--hours N. The longest span that fits depends on how much was logged.
+Deleted logs and work on other computers are not counted.
 
 register adds a login already signed in on the backend host, for a backend
 that predates add or a provider add does not sign in. Sign in there first,
@@ -88,7 +114,7 @@ account ID; dure accounts list shows that ID.
 
 Dure never copies credentials between machines.
 The desktop app on the backend's own computer lists a registered login once
-its account settings, new-agent dialog or an agent's account menu opens.`;
+you open Settings → Agents → AI provider accounts, the new-agent dialog or an agent's account menu.`;
 
 function registerGuidance({ remoteCode }, { providerId, directory }, profile) {
   const backendId = profile?.id;
@@ -185,6 +211,17 @@ const ACTIONS = {
     options: ["--backend"], providerRequired: false, fields: () => ({}), run: listAccounts,
     failure: (_, backendId) => `Could not list accounts${backendId ? ` on backend ${backendId}` : ""}`,
   },
+  usage: {
+    options: ["--account", "--hours", "--backend"], providerRequired: false, run: showUsage,
+    fields: (providerId, options) => {
+      const hours = options["--hours"] ?? "24";
+      if ((providerId && !["claude", "codex"].includes(providerId)) ||
+          !/^[1-9]\d{0,2}$/u.test(hours) || Number(hours) > 720) throw new Error(ACCOUNTS_HELP);
+      return { hours: Number(hours), ...(options["--account"] !== undefined && accountField(providerId, options)) };
+    },
+    failure: () => "Could not read usage by agent",
+    guidance: usageGuidance,
+  },
   register: {
     options: ["--dir", "--backend"], providerRequired: true, run: registerAccount,
     fields: (providerId, options) => {
@@ -213,6 +250,12 @@ export function parseAccountsCommand(args) {
   if (!action || HELP_ARGUMENTS.has(action) || rest.some((value) => HELP_ARGUMENTS.has(value))) {
     return { action: "help" };
   }
+  if (action === "login") {
+    if (rest[0] !== "codex" || !(rest.length === 1 || (rest.length === 2 && rest[1] === "--device-auth"))) {
+      throw new Error(ACCOUNTS_HELP);
+    }
+    return { action, deviceAuth: rest.length === 2 };
+  }
   if (!Object.hasOwn(ACTIONS, action)) throw new Error(ACCOUNTS_HELP);
   const { options: allowed, providerRequired, fields } = ACTIONS[action];
   const providerId = rest[0]?.startsWith("--") ? undefined : rest.shift();
@@ -235,8 +278,7 @@ export function parseAccountsCommand(args) {
   return { action, providerId, ...fields(providerId, options), backend: options["--backend"], json };
 }
 
-/** Signs in, lists or registers provider logins on one backend. The sign-in
- * itself is the provider's own, run by the backend on its host. */
+/** Only login runs here. All other actions belong to the selected backend. */
 export async function runAccountsCommand(args, {
   resolveBackend,
   requestBackend = performBackendProfileRequest,
@@ -253,6 +295,9 @@ export async function runAccountsCommand(args, {
   if (command.action === "help") {
     output(ACCOUNTS_HELP);
     return true;
+  }
+  if (command.action === "login") {
+    return loginCodex(command, { environment, homeDirectory, errorOutput, onInterrupt, sleep });
   }
   const action = ACTIONS[command.action];
   let backend;
@@ -272,7 +317,7 @@ export async function runAccountsCommand(args, {
     backend = await resolveBackend({ backend: command.backend,
       backendSpecified: command.backend !== undefined });
     if (backend.error) throw backend.error;
-    return await action.run(command, { backend, requestBackend, output, refuse, environment,
+    return await action.run(command, { backend, requestBackend, output, errorOutput, refuse, environment,
       homeDirectory, now, codeReader, onInterrupt, sleep });
   } catch (error) {
     return refuse(backendRequestFailure(error, backend?.profile));

@@ -244,7 +244,7 @@ fn known_direction_debt() -> BTreeSet<LocalEdge> {
         edge("hmux-client", "hmux-host"),
         edge("hmux-client", "hmux-runtime-contract"),
         parent_edge("hmux-runtime", "hebbian-process-sampler"),
-        optional_edge("hmux-runtime", "terminal-state-protocol"),
+        edge("hmux-runtime", "terminal-state-protocol"),
         edge("hmux-ssh-transport", "hmux-runtime-contract"),
     ]
     .into_iter()

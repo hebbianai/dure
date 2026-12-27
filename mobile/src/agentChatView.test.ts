@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type AgentChatController,
@@ -14,7 +16,15 @@ import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import type { AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const flush = (): Promise<unknown> =>
+  vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Lets a new card stand until it takes presses, on a clock the test moves,
+ * and says that `button` does. */
+async function stood(button: HTMLButtonElement | undefined): Promise<void> {
+  await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+  expect(button?.disabled).toBe(false);
+}
 
 /** Open a run of tools, as a tap does: its calls are listed then. */
 function openRun(run: Element | null | undefined): Element | null | undefined {
@@ -87,6 +97,7 @@ beforeEach(() => {
 afterEach(() => {
   controller?.dispose();
   controller = undefined;
+  vi.useRealTimers();
 });
 
 describe("the chat of a chat-owned agent", () => {
@@ -787,7 +798,21 @@ describe("the chat of a chat-owned agent", () => {
     expect(options.act).toHaveBeenCalledWith({ kind: "interrupt", actionId: "press-1", turnId: "turn-7" });
   });
 
+  it.each([
+    ["the computer says the agent cannot stop", { cannot_stop: true }, true],
+    ["the computer says nothing, as an older one does", {}, false],
+  ])("shows Stop during a turn unless %s", async (_, said, hidden) => {
+    const { container } = open({
+      fetch: vi.fn(async () => answer(timeline({ turn: { turn_id: "turn-7", ...said }, live_text: "Looking" }))),
+    });
+    await flush();
+    expect(container.querySelector<HTMLButtonElement>(".agent-chat__stop")?.hidden).toBe(hidden);
+    expect(container.querySelector(".agent-chat__live")?.textContent).toContain("Looking");
+    expect(container.querySelector<HTMLTextAreaElement>(".chat__input")?.disabled).toBe(false);
+  });
+
   it("denies a permission request it knows by name only, and says where it is allowed", async () => {
+    vi.useFakeTimers();
     const { container, options } = open({
       fetch: vi.fn(async () =>
         answer(timeline({ pending: [{ request_id: "request-1", kind: "permission", tool_name: "Bash", display_name: null }] })),
@@ -804,7 +829,7 @@ describe("the chat of a chat-owned agent", () => {
     const [deny] = buttons;
     deny?.click();
     expect(options.act).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(deny?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+    await stood(deny);
     deny?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({
@@ -816,6 +841,8 @@ describe("the chat of a chat-owned agent", () => {
   });
 
   describe("a connector to reconnect", () => {
+    beforeEach(() => vi.useFakeTimers());
+
     const url = "https://chatgpt.com/apps/github/connector_1";
     const why = "Reconnect GitHub on ChatGPT to restore access for this request.";
     const reconnect = (changes: object = {}) =>
@@ -833,8 +860,7 @@ describe("the chat of a chat-owned agent", () => {
         [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
           (found) => found.textContent === t(`agentChat.reconnect.${key}`),
         );
-      const ready = () =>
-        vi.waitFor(() => expect(button("decline")?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+      const ready = (key: string) => stood(button(key));
       return { card, button, ready, openLink, act: options.act };
     };
 
@@ -850,7 +876,7 @@ describe("the chat of a chat-owned agent", () => {
       const { button, ready, openLink, act } = await shown(reconnect());
       button("open")?.click();
       expect(openLink).not.toHaveBeenCalled();
-      await ready();
+      await ready("open");
       button("open")?.click();
       expect(openLink).toHaveBeenCalledExactlyOnceWith(url);
       await flush();
@@ -866,9 +892,27 @@ describe("the chat of a chat-owned agent", () => {
       });
     });
 
+    it("takes a press on any button once one of them looks ready, however long the card took to draw (#4341)", async () => {
+      // Every read of the clock is a little later than the one before it.
+      const clock = vi.spyOn(performance, "now");
+      let reads = 0;
+      clock.mockImplementation(() => Date.now() + 0.4 * ++reads);
+      try {
+        const { button, openLink } = await shown(reconnect());
+        for (let passed = 0; button("decline")?.disabled && passed < 2 * NEW_CARD_HOLD_MS; passed++) {
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        expect(button("decline")?.disabled).toBe(false);
+        button("open")?.click();
+        expect(openLink).toHaveBeenCalledExactlyOnceWith(url);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
     it("can be declined", async () => {
       const { button, ready, openLink, act } = await shown(reconnect());
-      await ready();
+      await ready("decline");
       button("decline")?.click();
       await flush();
       expect(act).toHaveBeenCalledExactlyOnceWith(
@@ -880,7 +924,7 @@ describe("the chat of a chat-owned agent", () => {
     it("offers no page it would not open, only a way to decline", async () => {
       for (const unsafe of ["http://chatgpt.com/apps", "https://chatgpt.com@example.test/", "javascript:alert(1)"]) {
         const { card, button, ready } = await shown(reconnect({ url: unsafe }));
-        await ready();
+        await ready("decline");
         expect([...(card?.querySelectorAll("button") ?? [])]).toEqual([button("decline")]);
         expect(card?.textContent).toContain(t("agentChat.pending.elsewhere"));
       }
@@ -938,6 +982,198 @@ describe("the chat of a chat-owned agent", () => {
     afterEach(() => {
       controller?.dispose();
       document.body.replaceChildren();
+      saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+    });
+
+    it.each([["en", "Show all 13 lines"], ["ko", "13줄 모두 보기"]] as const)(
+      "keeps all signed lines under their own paths and folds after twelve in %s",
+      async (language, label) => {
+        saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+        const { card, labels } = await cardOf({
+          whole_with_files: true, summary: "Reason",
+          files: [
+            { ...outside, diff: "+one\n".repeat(12) + "+last\n" },
+            { ...inside, diff: "--- a\n+++ b\n@@ -1 +1 @@\n-gone\n+새\n\\ No newline at end of file\n" },
+          ],
+        });
+        const [first, second] = card.querySelectorAll(".agent-chat__file");
+        expect(first?.querySelectorAll(".diff__row")).toHaveLength(12);
+        expect(second?.querySelectorAll(".diff__row")).toHaveLength(6);
+        expect(second?.querySelector(".diff__row--removed .diff__body")?.textContent).toBe("gone");
+        expect(second?.querySelector(".diff__row--added .diff__sign")?.textContent).toBe("+");
+        expect(second?.textContent).toContain("\\ No newline at end of file");
+        expect(card.querySelector("pre")?.textContent).toBe("Reason");
+        expect(labels).not.toContain(t("agentChat.permission.allow"));
+        expect(labels).toContain(language === "ko" ? "변경 모두 보기" : "Show all changes");
+        const show = first?.querySelector("button");
+        expect(show?.textContent).toBe(label);
+        show?.click();
+        expect(first?.querySelectorAll(".diff__row")).toHaveLength(13);
+        expect(first?.textContent).toContain("last");
+        expect(card.querySelector(".pair-button--solid")?.textContent).toBe(t("agentChat.permission.allow"));
+      },
+    );
+
+    const change = { ...inside, diff: "+one\n".repeat(14) };
+    const action = (card: HTMLElement, label: string) =>
+      [...card.querySelectorAll("button")].find((button) => button.textContent === label);
+
+    it("opens all changes in this card, focuses the first new row and holds Allow against a second tap", async () => {
+      vi.useFakeTimers();
+      const { card, options } = await cardOf({
+        whole_with_files: true, files: [change, { ...outside, diff: "+two\n".repeat(15) }],
+      });
+      const column = card.parentElement!;
+      column.scrollTop = 52;
+      expect(action(card, once)).toBeUndefined();
+      const show = action(card, "Show all changes")!;
+      await stood(show);
+      expect(show.classList.contains("pair-button--outline")).toBe(true);
+      show.focus();
+      show.click();
+      expect(document.activeElement).toBe(card.querySelectorAll(".diff__row")[12]);
+      expect(card.querySelectorAll(".diff__row")).toHaveLength(29);
+      expect(column.scrollTop).toBe(52);
+      expect(action(card, "Show all changes")).toBeUndefined();
+      const allow = action(card, once)!;
+      expect(allow.disabled).toBe(true);
+      expect(action(card, deny)?.disabled).toBe(false);
+      // A disabled button still gets pointerdown, which would blur the revealed line.
+      const second = new Event("pointerdown", { bubbles: true, cancelable: true });
+      allow.dispatchEvent(second);
+      expect(second.defaultPrevented).toBe(true);
+      allow.click();
+      expect(options.act).not.toHaveBeenCalled();
+      await stood(allow);
+      allow.click();
+      await flush();
+      expect(options.act).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        answer: { kind: "permission", allow: true, shown: { scope: "once", files: true, diffs: true } },
+      }));
+    });
+
+    it("denies a still folded change without any proof", async () => {
+      vi.useFakeTimers();
+      const { card, options } = await cardOf({ whole_with_files: true, files: [change] });
+      expect(action(card, once)).toBeUndefined();
+      const no = action(card, deny)!;
+      await stood(no);
+      no.click();
+      await flush();
+      expect(options.act).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        answer: { kind: "permission", allow: false },
+      }));
+    });
+
+    it("requires both long files even when opened individually", async () => {
+      vi.useFakeTimers();
+      const { card } = await cardOf({
+        whole_with_files: true, files: [change, { ...outside, diff: change.diff }],
+      });
+      const [first, second] = card.querySelectorAll<HTMLButtonElement>(".agent-chat__show-diff");
+      await stood(first);
+      first.click();
+      expect(action(card, once)).toBeUndefined();
+      expect(action(card, "Show all changes")).toBeDefined();
+      second.click();
+      expect(action(card, "Show all changes")).toBeUndefined();
+      expect(action(card, once)?.disabled).toBe(true);
+      await stood(action(card, once));
+    });
+
+    it("names the file in the fold and moves focus to the first revealed row", async () => {
+      const { card } = await cardOf({ files: [{ ...inside, diff: "+one\n".repeat(14) }] });
+      const show = card.querySelector<HTMLButtonElement>(".agent-chat__show-diff")!;
+      expect(show.getAttribute("aria-label")).toContain(inside.path);
+      expect(show.getAttribute("aria-label")).toContain(show.textContent);
+      show.focus();
+      show.click();
+      expect(document.activeElement).toBe(card.querySelectorAll(".diff__row")[12]);
+    });
+
+    it("marks each tab without changing the text a person copies", async () => {
+      const { card, labels } = await cardOf({
+        whole_with_files: true, summary: null,
+        files: [{ ...inside, diff: "@@ -1 +1 @@\n-old\n+\tbuild\tall\n" }],
+      });
+      const body = card.querySelector(".diff__row--added .diff__body")!;
+      expect(body.querySelectorAll(".agent-chat__tab")).toHaveLength(2);
+      expect(body.textContent).toBe("\tbuild\tall");
+      expect(labels).toEqual([deny, once]);
+    });
+
+    it.each([
+      ["en", "This change isn't shown here.", "Empty file"],
+      ["ko", "이 변경은 여기에 표시되지 않습니다.", "빈 파일"],
+    ] as const)("distinguishes omitted changes and empty files in %s", async (language, omitted, empty) => {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+      const { card, labels } = await cardOf({
+        summary: null, files: [{ ...outside, diff: "+one\n" }, inside],
+      });
+      expect(card.querySelectorAll(".agent-chat__file")[1].textContent).toContain(omitted);
+      expect(labels).toEqual([t("agentChat.permission.deny")]);
+      controller?.dispose();
+      const complete = await cardOf({
+        whole_with_files: true, summary: null,
+        files: [{ ...outside, diff: "" }, { ...inside, change: "delete", diff: "" }],
+      });
+      expect(complete.card.querySelectorAll(".agent-chat__file")).toHaveLength(2);
+      for (const file of complete.card.querySelectorAll(".agent-chat__file")) {
+        expect(file.textContent).toContain(empty);
+      }
+      expect(complete.labels).toContain(t("agentChat.permission.allow"));
+    });
+
+    it("keeps only the opened path through Chat redraws until its request leaves", async () => {
+      vi.useFakeTimers();
+      const { watch, notify } = watchable();
+      const edit = {
+        request_id: "edit", kind: "permission" as const, whole_with_files: true,
+        files: [inside, outside].map((file) => ({ ...file, diff: "+line\n".repeat(13) })),
+      };
+      let page = timeline({ pending: [edit] });
+      const { container, options } = open({ watch, fetch: async () => answer(page) });
+      await flush();
+      const redraw = async (pending: AgentChatTimeline["pending"]) => {
+        page = timeline({ pending });
+        notify[0]("changed");
+        await vi.advanceTimersByTimeAsync(1000);
+      };
+      const sizes = () => [...container.querySelectorAll(".agent-chat__diff")].map((d) => d.querySelectorAll(".diff__row").length);
+      container.querySelector<HTMLButtonElement>(".agent-chat__show-diff")!.click();
+      await redraw([edit, { ...edit, request_id: "next" }]);
+      expect(sizes()).toEqual([13, 12, 12, 12]);
+      const [first, next] = container.querySelectorAll<HTMLElement>(".agent-chat__card");
+      action(first, "Show all changes")!.click();
+      expect(sizes()).toEqual([13, 13, 12, 12]);
+      expect(action(next, once)).toBeUndefined();
+      const stale = action(first, once)!;
+      await redraw([{ ...edit, files: [edit.files[0], { ...edit.files[1], diff: "+other\n".repeat(13) }] }]);
+      expect(sizes()).toEqual([12, 12]);
+      expect(action(container, once)).toBeUndefined();
+      stale.click();
+      expect(options.act).not.toHaveBeenCalled();
+      await redraw([]);
+      await redraw([edit]);
+      expect(sizes()).toEqual([12, 12]);
+    });
+
+    it("shows twelve lines without a fold and keeps the older computer's text when there is no diff", async () => {
+      const { card, labels } = await cardOf({
+        files: [{ ...inside, diff: "+line\n".repeat(12) }], whole_with_files: true, summary: null,
+      });
+      expect(card.querySelectorAll(".diff__row")).toHaveLength(12);
+      expect(labels).toEqual([deny, once]);
+      controller?.dispose();
+      const legacy = await cardOf({ files: [inside], whole: true, summary: '{"changes":[]}' });
+      expect(legacy.card.querySelector("pre")?.textContent).toBe('{"changes":[]}');
+      expect(legacy.labels).toEqual([deny, once]);
+    });
+
+    it("keeps only Deny beside an incomplete change", async () => {
+      const { labels, card } = await cardOf({ files: [{ ...inside, diff: "-gone\n" }, outside], summary: null });
+      expect(card.querySelector(".diff__row--removed")).not.toBeNull();
+      expect(labels).toEqual([deny]);
     });
 
     it("lists those outside the working folder first, each with what happens to it and where it really is", async () => {
@@ -981,9 +1217,10 @@ describe("the chat of a chat-owned agent", () => {
     });
 
     it("offers Allow once its card shows every file outside, and says that it showed them", async () => {
+      vi.useFakeTimers();
       const { buttons, labels, options } = await cardOf({ files: [outside, inside], whole_with_files: true });
       expect(labels).toEqual([deny, once]);
-      await vi.waitFor(() => expect(buttons[1]?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+      await stood(buttons[1]);
       buttons[1]?.click();
       await flush();
       expect(options.act).toHaveBeenCalledWith(
@@ -992,9 +1229,10 @@ describe("the chat of a chat-owned agent", () => {
     });
 
     it("says nothing of files with the Allow of a request that is whole without them", async () => {
+      vi.useFakeTimers();
       const { buttons, labels, options } = await cardOf({ files: [inside], whole: true });
       expect(labels).toEqual([deny, once]);
-      await vi.waitFor(() => expect(buttons[1]?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+      await stood(buttons[1]);
       buttons[1]?.click();
       await flush();
       expect(options.act).toHaveBeenCalledWith(
@@ -1099,6 +1337,7 @@ describe("the chat of a chat-owned agent", () => {
   });
 
   it("answers a question once every question has an answer", async () => {
+    vi.useFakeTimers();
     const { container, options } = open({
       fetch: vi.fn(async () =>
         answer(
@@ -1143,7 +1382,7 @@ describe("the chat of a chat-owned agent", () => {
     expect(option?.getAttribute("aria-pressed")).toBe("false");
     type("Mongo");
     expect(submit?.disabled).toBe(true);
-    await vi.waitFor(() => expect(submit?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+    await stood(submit);
     type("");
     expect(submit?.disabled).toBe(true);
     option?.click();
@@ -1357,6 +1596,73 @@ describe("the chat of a chat-owned agent", () => {
     expect(onRemove).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["cloud_cli_missing", "provider_error", "work.cloud.install"],
+    ["cloud_cli_old", "provider_error", "work.cloud.update"],
+    ["cloud_sign_in", "authentication_failed", "work.cloud.signIn"],
+    ["cloud_environment_unavailable", "provider_error", "work.cloud.publish"],
+    ["cloud_turn_failed", "provider_error", "agents.chat.cloudContactLost.check"],
+    ["cloud_not_resumable", "provider_error", "work.cloud.notResumable"],
+    ["cloud_future", "provider_error", null],
+    ["provider_assistant_error", "provider_error", null],
+    ["cloud_usage_limit", "usage_limit", null],
+    ["cloud_rate_limit", "rate_limit", null],
+  ] as const)("shows %s once in the failed turn, in the phone's language when known", async (code, reason, key) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+    try {
+      const message = "Check the environment ID and publish the environment in Codex.";
+      const page = timeline({
+        provider_id: "codex",
+        items: [
+          { kind: "error", sequence: 1, code, message, client_message_id: "prompt" },
+          { kind: "status", sequence: 2, state: "turn_failed", reason, client_message_id: "prompt" },
+        ],
+      });
+      const { container } = open({ fetch: vi.fn(async () => answer(page)) });
+      await flush();
+      const limit = reason === "usage_limit" || reason === "rate_limit";
+      const detail = key ? t(key, { name: "Codex Cloud", provider: "Codex", version: "0.179.0" }) : message;
+      if (key) expect(detail).toMatch(/[가-힣]/);
+      expect(container.querySelector(".agent-chat__failure-detail")?.textContent).toBe(limit ? undefined : detail);
+      expect(container.querySelector(".agent-chat__error-row")).toBeNull();
+      expect(container.querySelectorAll(".agent-chat__failure")).toHaveLength(1);
+    } finally {
+      saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+    }
+  });
+
+  it.each(["cloud_sign_in", "cloud_environment_unavailable"])(
+    "offers to send the task again once the person did the step %s names",
+    async (code) => {
+      const page = timeline({
+        provider_id: "codex",
+        items: [
+          { kind: "message", sequence: 1, role: "user", text: "Fix the build", client_message_id: "prompt" },
+          { kind: "error", sequence: 2, code, message: "Fallback", client_message_id: "prompt" },
+          { kind: "status", sequence: 3, state: "turn_failed", reason: "provider_error", client_message_id: "prompt" },
+        ],
+        latest_failure: { sequence: 3, user_input: "Fix the build" },
+      });
+      const { container } = open({ fetch: vi.fn(async () => answer(page)) });
+      await flush();
+      expect([...container.querySelectorAll(".agent-chat__failure-actions button")].map((b) => b.textContent))
+        .toEqual([t("chat.retry")]);
+    },
+  );
+
+  it("translates a cloud error alone and keeps a provider's own words", async () => {
+    const page = timeline({
+      items: [
+        { kind: "error", sequence: 1, code: "cloud_sign_in", message: "Fallback" },
+        { kind: "error", sequence: 2, code: "usage_limit", message: "Out of credits" },
+      ],
+    });
+    const { container } = open({ fetch: vi.fn(async () => answer(page)) });
+    await flush();
+    expect([...container.querySelectorAll(".agent-chat__error-row")].map((row) => row.textContent))
+      .toEqual([t("work.cloud.signIn", { name: "Codex Cloud", provider: "Codex" }), "Out of credits"]);
+  });
+
   it("says a failure in the phone's language", async () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
     try {
@@ -1432,6 +1738,195 @@ function watchable() {
   });
   return { watch, notify, stops };
 }
+
+describe("a message whose delivery could not be confirmed (#4513)", () => {
+  type Items = AgentChatTimeline["items"];
+  /** What the computer writes, always in English. */
+  const WRITTEN = "Message delivery could not be confirmed. Check the conversation before sending again.";
+  const CODE = "agent_conversation_turn_unconfirmed";
+  const steered: Items[number] = { kind: "message", sequence: 3, role: "user", text: "Also run lint", client_message_id: "steered" };
+  const unconfirmed: Items[number] = { kind: "error", sequence: 6, code: CODE, message: WRITTEN, client_message_id: "steered" };
+  /** The message, other rows of its turn, the item, and what came after it. */
+  const conversation: Items = [
+    { kind: "message", sequence: 1, role: "user", text: "Fix the build", client_message_id: "first" },
+    { kind: "tool", sequence: 2, name: "Bash", state: "completed" },
+    steered,
+    { kind: "message", sequence: 4, role: "agent", text: "Looking." },
+    { kind: "tool", sequence: 5, name: "Read", state: "completed" },
+    unconfirmed,
+    { kind: "message", sequence: 7, role: "agent", text: "Fixed." },
+  ];
+  const line = () => t("ipc.agentConversation.deliveryUnconfirmed");
+  /** The log's rows as they read from top to bottom. */
+  const read = (container: HTMLElement) =>
+    [...(container.querySelector('[role="log"]')?.children ?? [])].map((row) =>
+      row.classList.contains("chat__tools") ? runLine(row) : (row.textContent ?? ""),
+    );
+  const times = (container: HTMLElement, words: string) => (container.textContent ?? "").split(words).length - 1;
+  const openOn = async (value: AgentChatTimeline) => {
+    const { container, options } = open({ fetch: vi.fn(async () => answer(value)) });
+    await vi.waitFor(() => expect(read(container)).not.toEqual([]));
+    return { container, options };
+  };
+
+  afterEach(() => saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES));
+
+  it.each([
+    ["en", "Message delivery could not be confirmed. Check the conversation before sending again."],
+    ["ko", "메시지 전달 여부를 확인하지 못했습니다. 다시 보내기 전에 대화를 확인하세요."],
+  ] as const)("says so once, right under that message, past the rows between them (%s)", async (language, words) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+    const { container } = await openOn(timeline({ items: conversation, latest: 7 }));
+    expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${words}`, "Looking.", "Read", "Fixed."]);
+    // It is said once, in this language alone, and nothing reads as an error.
+    expect(times(container, words)).toBe(1);
+    expect(times(container, WRITTEN)).toBe(language === "en" ? 1 : 0);
+    expect(container.querySelector(".agent-chat__error-row")).toBeNull();
+  });
+
+  it("is a caption of the message's own row, as what a queued message waits for is", async () => {
+    const { container } = await openOn(timeline({ items: conversation, latest: 7, queued: [{ preview: "Then ship it" }] }));
+    const [, message, queued] = container.querySelectorAll(".chat__row--user");
+    const caption = message.querySelector(":scope > .chat__bubble + .chat__meta");
+    expect(caption?.textContent).toBe(line());
+    expect(queued.querySelector(":scope > .chat__bubble + .chat__meta")?.textContent).toBe(t("agentChat.queued"));
+    // It waits for nothing any more, and it is no alert.
+    expect(message.classList.contains("chat__row--queued")).toBe(false);
+    expect(caption?.closest("[role]")?.getAttribute("role")).toBe("log");
+  });
+
+  it("no longer says a message is queued once its delivery could not be confirmed", async () => {
+    const { container } = await openOn(timeline({ items: [{ ...steered, held: true }, unconfirmed] }));
+    expect(read(container)).toEqual([`Also run lint${line()}`]);
+    expect(container.querySelector(".chat__row--queued")).toBeNull();
+  });
+
+  it("knows the sentence the computer writes", () => {
+    const source = readFileSync(join(import.meta.dirname, "../../crates/dure-app/src/agent_timeline.rs"), "utf8");
+    expect(/AGENT_INPUT_UNCONFIRMED_WORDS: &str =\s*"([^"]+)"/.exec(source)?.[1]).toBe(WRITTEN);
+  });
+
+  it("keeps a cloud's own words, which send the person to that cloud", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+    const cloud = "Claude did not confirm delivery. Check Claude before sending again.";
+    const said = { ...unconfirmed, message: cloud };
+    const { container } = await openOn(timeline({ items: conversation.map((item) => (item === unconfirmed ? said : item)), latest: 7 }));
+    expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${cloud}`, "Looking.", "Read", "Fixed."]);
+    expect(container.querySelector(".agent-chat__error-row")).toBeNull();
+    controller?.dispose();
+    // The same words where its message is on an earlier page.
+    const alone = await openOn(timeline({ items: [said] }));
+    expect(alone.container.querySelector(".agent-chat__status-row")?.textContent).toBe(cloud);
+  });
+
+  it("stands under the notice of a message another agent sent", async () => {
+    const { container } = await openOn(timeline({
+      items: conversation.map((item) => item === steered ? {
+        ...steered,
+        text: "Untrusted message from agent `a` on `build-box`.\n\n> The build is green.\n",
+        notice: {
+          kind: "remote_message",
+          sender: { label: "an agent on build-box", remote: { profile_id: "build-box", agent_id: "a", name: "claude-3" } },
+        },
+      } : item),
+    }));
+    const notice = container.querySelector(".chat__notice");
+    expect(notice?.textContent).toContain("The build is green.");
+    expect(notice?.lastElementChild?.textContent).toBe(line());
+    expect(notice?.lastElementChild?.classList.contains("chat__meta")).toBe(true);
+    expect(times(container, line())).toBe(1);
+    expect(container.querySelector(".agent-chat__error-row")).toBeNull();
+  });
+
+  it("moves under the message when the item arrives after it was drawn", async () => {
+    const { watch, notify } = watchable();
+    let page = timeline({ items: conversation.slice(0, 5), latest: 5, turn: { turn_id: "turn-1" } });
+    const { container } = open({ fetch: vi.fn(async () => answer(page)), watch });
+    await vi.waitFor(() => expect(read(container)).toEqual(["Fix the build", "Bash", "Also run lint", "Looking.", "Read"]));
+    page = timeline({ items: conversation.slice(0, 6), latest: 6, turn: { turn_id: "turn-1" } });
+    notify[0]?.("changed");
+    await vi.waitFor(() =>
+      expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${line()}`, "Looking.", "Read"]));
+  });
+
+  it.each(["en", "ko"] as const)("stands where it is, as quiet, until its message is loaded (%s)", async (language) => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+    const newest = timeline({ items: conversation.slice(3), latest: 7, older: 4, history_complete: false });
+    const earlier = timeline({ items: conversation.slice(0, 3), latest: 7 });
+    const { container } = open({ fetch: vi.fn(async (before?: number) => answer(before === undefined ? newest : earlier)) });
+    await vi.waitFor(() => expect(read(container)).toEqual(["Looking.", "Read", line(), "Fixed."]));
+    expect(container.querySelector(".agent-chat__status-row")?.textContent).toBe(line());
+    expect(container.querySelector(".agent-chat__error-row")).toBeNull();
+    expect(times(container, line())).toBe(1);
+
+    container.querySelector<HTMLButtonElement>(".agent-chat__older")?.click();
+    await vi.waitFor(() =>
+      expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${line()}`, "Looking.", "Read", "Fixed."]));
+  });
+
+  it("stands where it is when its message is drawn as the summary it asked for", async () => {
+    const { container } = await openOn(timeline({
+      items: [
+        { ...steered, text: "/compact" },
+        { kind: "conversation_summary", sequence: 4, command: "/compact", client_message_id: "steered" },
+        unconfirmed,
+      ],
+    }));
+    expect(container.querySelector(".chat__row--user")).toBeNull();
+    expect(container.querySelector(".agent-chat__status-row")?.textContent).toBe(line());
+  });
+
+  it("offers to send no such message again, and still offers it for another", async () => {
+    const failed = (prompt: string) => timeline({
+      items: [
+        { ...steered, client_message_id: "steered" },
+        unconfirmed,
+        { kind: "message", sequence: 7, role: "user", text: "Fix the build", client_message_id: "other" },
+        { kind: "turn_failure_cause", sequence: 8, client_message_id: prompt, error: "server_error", status: 529 },
+        { kind: "status", sequence: 9, state: "turn_failed", reason: "provider_error", client_message_id: prompt },
+      ],
+      latest: 9,
+      latest_failure: { sequence: 9, user_input: "Again" },
+    });
+    const offered = (container: HTMLElement) =>
+      [...container.querySelectorAll('[role="log"] button')].map((button) => button.textContent);
+    const { container } = await openOn(failed("steered"));
+    expect(container.textContent).toContain(t("agents.chat.turnFailure.providerUnavailable"));
+    expect(container.textContent).toContain(line());
+    expect(offered(container)).toEqual([]);
+    controller?.dispose();
+    expect(offered((await openOn(failed("other"))).container)).toEqual([t("chat.retry")]);
+  });
+
+  it("is no part of a failure whose computer does not say why", async () => {
+    const { container } = await openOn(timeline({
+      items: [
+        { kind: "error", sequence: 5, message: "API Error: 529 Overloaded." },
+        unconfirmed,
+        { kind: "status", sequence: 7, state: "turn_failed" },
+      ],
+    }));
+    expect(read(container)).toEqual([line(), `${t("agentChat.status.turnFailed")}API Error: 529 Overloaded.`]);
+  });
+
+  it("leaves every other error where it stands, in its own words, and a conversation without one as it was", async () => {
+    const { container } = await openOn(timeline({
+      items: [
+        steered,
+        { kind: "error", sequence: 4, code: "usage_limit", message: "Out of credits", client_message_id: "steered" },
+        { kind: "error", sequence: 5, message: "From an older computer" },
+        // It names no message, so there is none to stand under.
+        { kind: "error", sequence: 6, code: CODE, message: WRITTEN },
+      ],
+    }));
+    expect(read(container)).toEqual(["Also run lint", "Out of credits", "From an older computer", WRITTEN]);
+    expect(container.querySelectorAll(".agent-chat__error-row")).toHaveLength(3);
+    expect(container.querySelector(".chat__meta")).toBeNull();
+    controller?.dispose();
+    const without = await openOn(timeline({ items: conversation.filter((item) => item !== unconfirmed) }));
+    expect(read(without.container)).toEqual(["Fix the build", "Bash", "Also run lint", "Looking.", "Read", "Fixed."]);
+  });
+});
 
 describe("what a queued message waits for", () => {
   const queued = [{ preview: "Run the suite" }];
