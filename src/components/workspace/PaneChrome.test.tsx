@@ -1400,7 +1400,7 @@ describe("PaneChrome", () => {
     expect(screen.queryByText(/web-dev/)).toBeNull();
     const hint = await hoverHint(badge);
     expect(hint).toContain("web-dev");
-    expect(hint).toContain("host 0.1.1+abcdef123456");
+    expect(hint).toContain("0.1.1+abcdef123456");
     expect(hint).toContain("standalone");
   });
 

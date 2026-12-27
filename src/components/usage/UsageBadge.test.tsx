@@ -492,7 +492,7 @@ describe("UsageBadge", () => {
 		await screen.findByLabelText(CLAUDE_METER);
 		expect(meterRing(CLAUDE_METER).dataset.level).toBe("unknown");
 		expect(screen.queryByText("150")).toBeNull();
-		expect(screen.queryByText(/%/)).toBeNull();
+		expect(screen.queryByText(/\d\s*%/)).toBeNull();
 	});
 
 	it("60% 미만 실측치는 ring에 반영하되 상단 숫자는 숨긴다", async () => {
@@ -563,10 +563,11 @@ describe("UsageBadge", () => {
 		collectorInstallMock.mockResolvedValue("installed");
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
-		const install = await screen.findByText("실측 % 수집기 설치");
+		const popover = within(await screen.findByRole("dialog"));
+		const install = await popover.findByText("실측 % 수집기 설치");
 		fireEvent.click(install);
 		await waitFor(() => expect(collectorInstallMock).toHaveBeenCalledTimes(1));
-		expect(await screen.findByText(/수집기 설치됨/)).toBeTruthy();
+		expect(await popover.findByText(/수집기 설치됨/)).toBeTruthy();
 	});
 
 	it("직접 설정한 statusLine(foreign)이면 설치 버튼 대신 안내만 보여준다", async () => {
@@ -574,8 +575,9 @@ describe("UsageBadge", () => {
 		collectorStatusMock.mockResolvedValue("foreign");
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
-		expect(await screen.findByText(/직접 설정한 statusLine/)).toBeTruthy();
-		expect(screen.queryByText("실측 % 수집기 설치")).toBeNull();
+		const popover = within(await screen.findByRole("dialog"));
+		expect(await popover.findByText(/직접 설정한 statusLine/)).toBeTruthy();
+		expect(popover.queryByText("실측 % 수집기 설치")).toBeNull();
 	});
 
 	it("usage_recent 실패 시 배지를 그리지 않는다 (에러 침묵)", async () => {
@@ -673,8 +675,8 @@ describe("UsageBadge", () => {
 		render(<UsageBadge />);
 		await screen.findByLabelText(ANTIGRAVITY_METER);
 		expect(rings()).toEqual([CLAUDE_METER, CODEX_METER, ANTIGRAVITY_METER]);
-		// Its fullest quota, and each one once it is opened.
-		expect(meterRing(ANTIGRAVITY_METER).dataset.pct).toBe("64");
+		// The group with the most room, and each quota once it is opened.
+		expect(meterRing(ANTIGRAVITY_METER).dataset.pct).toBe("35");
 		fireEvent.click(screen.getByLabelText(ANTIGRAVITY_METER));
 		await waitFor(() =>
 			expect(
@@ -1498,7 +1500,7 @@ describe("UsageBadge", () => {
 		await screen.findByLabelText(CLAUDE_METER);
 		expect(meterRing(CLAUDE_METER).dataset.level).toBe("unknown");
 		expect(screen.queryByText("150")).toBeNull();
-		expect(screen.queryByText(/%/)).toBeNull();
+		expect(screen.queryByText(/\d\s*%/)).toBeNull();
 	});
 
 	it("활성 Codex 계정을 바꾸면 저널로 귀속된 그 계정 세션만 센다", async () => {

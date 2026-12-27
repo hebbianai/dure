@@ -295,6 +295,9 @@ describe("the Claude usage view: limits and metrics", () => {
 				pct: 97,
 				reached: false,
 				reset: t("usage.reset.standalone", { reset: "1 day 2 hr" }),
+				resetsIn: "in 1 day",
+				group: "Fable 5.1",
+				period: t("usage.window.weekly"),
 			},
 		]);
 	});
@@ -329,6 +332,9 @@ describe("the Claude usage view: limits and metrics", () => {
 				pct: null,
 				reached: false,
 				reset: t("usage.reset.passedStandalone", { time: at(NOW - 3600) }),
+				resetsIn: null,
+				group: null,
+				period: null,
 			},
 			{
 				id: "claude-reset-modelWeekly:Fable 5.1",
@@ -338,6 +344,9 @@ describe("the Claude usage view: limits and metrics", () => {
 				pct: null,
 				reached: false,
 				reset: t("usage.reset.passedStandalone", { time: at(NOW - 3600) }),
+				resetsIn: null,
+				group: null,
+				period: null,
 			},
 		]);
 		// A newer reading of the general windows describes them instead.
@@ -544,6 +553,9 @@ describe("the Codex usage view: limits", () => {
 				pct: 12,
 				reached: false,
 				reset: t("usage.reset.standalone", { reset: "1 hr" }),
+				resetsIn: "in 1 hr",
+				group: null,
+				period: null,
 			},
 			{
 				id: "codex-weekly",
@@ -553,6 +565,9 @@ describe("the Codex usage view: limits", () => {
 				pct: 34,
 				reached: false,
 				reset: t("usage.reset.standalone", { reset: "1 day" }),
+				resetsIn: "in 1 day",
+				group: null,
+				period: null,
 			},
 			// A model's budget stays one row: its weekly window.
 			{
@@ -563,6 +578,9 @@ describe("the Codex usage view: limits", () => {
 				pct: 81,
 				reached: false,
 				reset: t("usage.reset.standalone", { reset: "2 days" }),
+				resetsIn: "in 2 days",
+				group: "GPT-5.3-Codex-Spark",
+				period: t("usage.window.weekly"),
 			},
 		]);
 	});
@@ -667,9 +685,10 @@ describe("the Antigravity usage view", () => {
 			language: "en",
 		});
 
-	it("draws the fullest quota and lists each group's five hours and week", () => {
+	it("draws the group with the most room and lists each group's five hours and week", () => {
 		const view = antigravity();
-		expect(view.pct).toBe(100);
+		// Gemini's week, although the other group is used up.
+		expect(view.pct).toBe(72);
 		expect(
 			view.limits.map(({ label, value, reset, reached }) => [
 				label,

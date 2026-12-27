@@ -352,7 +352,7 @@ describe("sessionAccountChoices", () => {
 		});
 	});
 
-	it("sends an Antigravity account's tightest quota alone, as the desktop menu shows it", () => {
+	it("sends the quota of an Antigravity account's group with the most room alone, as the desktop menu shows it", () => {
 		const quota = (group: string, window: string, usedPercent: number) => ({
 			group,
 			window,
@@ -389,7 +389,7 @@ describe("sessionAccountChoices", () => {
 		expect(choice).toMatchObject({ accountId: "acct-agy" });
 		expect(choice).not.toHaveProperty("usage");
 		expect(choice.separateLimits).toEqual([
-			{ name: "Claude and GPT models", usedPercent: 64, window: "five_hour", resetsIn: "1h" },
+			{ name: "Gemini Models", usedPercent: 23, window: "five_hour", resetsIn: "1h" },
 		]);
 	});
 

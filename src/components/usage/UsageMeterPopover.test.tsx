@@ -60,10 +60,9 @@ describe("UsageMeterPopover", () => {
 		const described = document.getElementById(
 			ring.getAttribute("aria-describedby") ?? "",
 		);
-		expect([...(described?.children ?? [])].map((e) => e.textContent)).toEqual([
-			"5-hour limit, 46% used. ",
-			"Weekly, 12% used. ",
-		]);
+		expect(described?.textContent).toBe(
+			"5-hour limit, 46% used. Weekly, 12% used",
+		);
 
 		await hoverHint(ring);
 		const bubble = document.querySelector("[data-slot='tooltip-content']");

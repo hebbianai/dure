@@ -156,6 +156,9 @@ export function codexMeter(u: ProviderUsage, nowSec: number): CodexMeter {
 export interface NamedLimitMeter extends CodexMeter {
   limitId: string;
   limitName: string | null;
+  /** The group of models the limit covers, when the provider counts groups
+   *  apart: the other groups run on when this one is used up. */
+  group?: string;
   weeklyPct: number | null;
   weeklyResetLabel: string | null;
 }

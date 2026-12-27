@@ -123,9 +123,7 @@ export function UsageMeterPopover({
 					>
 						<UsageMeter provider={provider} pct={pct} />
 						<span id={descriptionId} className="sr-only">
-							{hover.spoken.map((sentence) => (
-								<span key={sentence}>{sentence}. </span>
-							))}
+							{hover.spoken.join(". ")}
 						</span>
 					</button>
 				</Popover.Trigger>

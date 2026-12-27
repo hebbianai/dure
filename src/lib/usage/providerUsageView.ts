@@ -9,6 +9,7 @@ import {
 	loginResetWindows,
 	loginSeparateMeters,
 	providerAccountMeter,
+	separateLimitSummary,
 	withCodexCheck,
 } from "@/lib/usage/accountUsageMeter";
 import { usageProviderName } from "@/lib/usage/accountUsageProfiles";
@@ -81,7 +82,9 @@ export interface UsageMetricRow {
 }
 
 export interface ProviderUsageView {
-	/** The fullest limit, for the badge ring; null without a reading. */
+	/** The share the badge ring draws: the fullest limit, or for quotas per
+	 * group of models the group with the most room (separateLimitSummary);
+	 * null without a reading. */
 	pct: number | null;
 	limits: UsageLimitRow[];
 	metrics: UsageMetricRow[];
@@ -534,9 +537,13 @@ function antigravityUsageView({
 	nowSec,
 	account,
 }: UsageViewInput): ProviderUsageView {
-	const quotas =
-		providerAccountMeter("antigravity", u5, account?.id, account?.dir, nowSec)
-			?.separate ?? [];
+	const meter = providerAccountMeter(
+		"antigravity",
+		u5,
+		account?.id,
+		account?.dir,
+		nowSec,
+	);
 	const check = accountUsageCheck(
 		accountLoginUsage(u5.antigravityLogins, account?.id),
 	);
@@ -547,8 +554,8 @@ function antigravityUsageView({
 				provider: usageProviderName("antigravity"),
 			});
 	return {
-		pct: highestPct(quotas),
-		limits: separateLimitRows(quotas, t("usage.limit.another")),
+		pct: (meter && separateLimitSummary(meter)?.pct) ?? null,
+		limits: separateLimitRows(meter?.separate ?? [], t("usage.limit.another")),
 		metrics: [{ label: t("usage.agents.working"), value: String(working) }],
 		notices: [source],
 		offerCollectorInstall: false,

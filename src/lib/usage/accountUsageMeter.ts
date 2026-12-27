@@ -294,28 +294,49 @@ export function registeredLoginMeter(
 				groups.indexOf(a.group) - groups.indexOf(b.group) ||
 				Number(a.window === "weekly") - Number(b.window === "weekly"),
 		)
-		.map((window) =>
-			limitMeter(
+		.map((window) => ({
+			...limitMeter(
 				window,
 				`${window.group}/${window.window}`,
 				window.group,
 				window.window as "5h" | "weekly",
 				nowSec,
 			),
-		);
+			group: window.group,
+		}));
 	return withSwitchLimit({ ...meter, separate: [...meter.separate, ...quotas] }, usage, model, nowSec);
 }
 
-/** What sums up an account with no limit over every model, such as
- * Antigravity's, whose quotas each cover a group of models: its fullest
- * quota. Null for an account with such a limit, or with no quota read. */
-export function tightestSeparateLimit(
+const fuller = (a: NamedLimitMeter, b: NamedLimitMeter) =>
+	(b.pct ?? -1) > (a.pct ?? -1) ? b : a;
+
+/** What sums up an account with no limit over every model: its fullest
+ * limit. Quotas that each cover a group of models, such as Antigravity's,
+ * count by the group with the most room, at that group's fullest window: the
+ * account runs on while one group has room. Null for an account with a
+ * general reading, or with no limit read. */
+export function separateLimitSummary(
 	meter: AccountUsageMeter,
 ): NamedLimitMeter | null {
-	if (meter.pct != null || meter.separate.length === 0) return null;
-	return meter.separate.reduce((tightest, limit) =>
-		(limit.pct ?? -1) > (tightest.pct ?? -1) ? limit : tightest,
-	);
+	if (meter.pct != null) return null;
+	const groups = new Map<string, NamedLimitMeter>();
+	const binding: NamedLimitMeter[] = [];
+	for (const limit of meter.separate) {
+		if (limit.group === undefined) {
+			binding.push(limit);
+			continue;
+		}
+		const fullest = groups.get(limit.group);
+		groups.set(limit.group, fullest ? fuller(fullest, limit) : limit);
+	}
+	if (groups.size > 0) {
+		binding.push(
+			[...groups.values()].reduce((roomiest, group) =>
+				(group.pct ?? -1) < (roomiest.pct ?? -1) ? group : roomiest,
+			),
+		);
+	}
+	return binding.length > 0 ? binding.reduce(fuller) : null;
 }
 
 type ProviderAccountMeterResolver = (

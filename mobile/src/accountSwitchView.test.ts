@@ -125,7 +125,7 @@ describe("renderAccountSheet", () => {
   });
 
   /** An account with no limit over every model, such as an Antigravity one,
-   * reads by its tightest quota alone, under the phone's own words for it. */
+   * reads by the one quota its computer sends, under the phone's own words for it. */
   it("describes an account without a general limit by its separate limit alone", () => {
     const quota: SessionAccountChoice = {
       account_id: "acct-agy",
