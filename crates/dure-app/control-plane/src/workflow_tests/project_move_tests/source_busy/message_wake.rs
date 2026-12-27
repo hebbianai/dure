@@ -329,6 +329,23 @@ async fn a_kept_message_wakes_a_resting_agent_and_is_given_to_it() {
 #[tokio::test]
 async fn a_kept_message_wakes_an_antigravity_agent_and_no_cursor_agent() {
     let rested_agy = rested("antigravity").await;
+    let refused = rested_agy
+        .keep("kept-1", "the child's result")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "agent_inbox_unavailable");
+    rested_agy.assert_sleeps_on().await;
+
+    // The sender keeps the same message until the recipient can wake.
+    let account = rested_agy._roots.0.path().join("accounts/antigravity-move");
+    let [_, login] = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_directories(&account);
+    let cache = login.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("onboarding.json"),
+        r#"{"onboardingComplete":true}"#,
+    )
+    .unwrap();
     rested_agy
         .keep("kept-1", "the child's result")
         .await
@@ -478,6 +495,7 @@ async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
     let rest = dure_phone_hub::watched_rows::Rest {
         since_ms: 21,
         after_failure: false,
+        at_limit: false,
     };
     assert_eq!(rows().await, [(session, rest)].into());
     // With no screen, the hub finds whose Session it is.
@@ -564,4 +582,39 @@ async fn an_agent_that_cannot_be_read_is_left_out_of_the_resting_ones() {
     let body = json!({"schemaVersion": 1});
     let listed = crate::agent_runtime_resting::list(&rested.state, &body).await;
     assert_eq!(listed.unwrap()["agents"], json!([]));
+}
+
+#[tokio::test]
+async fn pull_request_wakes_a_resting_terminal_with_or_without_an_inbox() {
+    use crate::workflow_tests::terminal_inbox_tests::failed_checks;
+    for has_inbox in [true, false] {
+        let resting = rested_with("codex", has_inbox).await;
+        let state = &resting.state;
+        let agent = &resting.agent;
+        state.store.follow_checks(agent, true).await.unwrap();
+        failed_checks(state, agent, "run").await;
+        fill_window(&resting, now_ms().unwrap() + 3_600_000);
+        let failures = &state.pull_requests.observations().failures;
+        let status = async || {
+            state
+                .store
+                .check_delivery("https://github.com/example/app/pull/12", &"a".repeat(40))
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        failures.pass(state).await.unwrap();
+        let before = status().await;
+        resting.assert_sleeps_on().await;
+        fill_window(&resting, now_ms().unwrap() - 60_000);
+        failures.pass(state).await.unwrap();
+        failures.pass(state).await.unwrap();
+        assert_eq!(resting.launcher.requests().len(), 1);
+        assert_eq!(
+            resting.holds("Checks failed on").await,
+            usize::from(has_inbox)
+        );
+        assert_eq!(status().await, "told");
+        assert_eq!(before, "waiting_agent");
+    }
 }

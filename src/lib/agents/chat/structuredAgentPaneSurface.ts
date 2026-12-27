@@ -27,6 +27,7 @@ import {
 	nonNegativeInteger,
 	asRecord as record,
 } from "@/lib/payloadGuards";
+import type { ModelGroups } from "@/lib/usage/registeredLoginUsage";
 import type { Provider } from "@/types";
 import { preparationCheck } from "../../../../cli/lib/contracts/agent-login-failures.mjs";
 
@@ -65,6 +66,13 @@ interface StructuredAgentPaneRecoveryV1 {
 		readonly provider: Provider;
 		readonly moving: boolean;
 	} | null;
+	/** A model with room on the same login, by name, that the failed turn can
+	 * go on with (#4621); `failed` is what the last press came to. */
+	readonly goOnWithModel?: {
+		readonly name: string;
+		readonly moving: boolean;
+		readonly failed?: string;
+	};
 	/** Why the person's press didn't move the agent, in words, and where to.
 	 * Not `failed` while the move may still go ahead: under way, or not learnt
 	 * in time (#2662). */
@@ -75,11 +83,12 @@ interface StructuredAgentPaneRecoveryV1 {
 	} | null;
 }
 
-/** Why recovery keeps a conversation on its own account, and that
- * account's name. */
+/** Why recovery keeps a conversation on its own account, that account's name,
+ * and an optional one-line detail naming refused targets or group accounts. */
 export interface StructuredAgentPaneRecoveryHeld {
 	readonly reason: RecoveryHold;
 	readonly account: string;
+	readonly detail?: string;
 }
 
 /** One side of a move: the account's name and its organization's, null
@@ -176,6 +185,7 @@ export type StructuredAgentPaneCommand =
 	| { readonly kind: "dismiss_conversation_failure" }
 	| { readonly kind: "recovery_switch_account" }
 	| { readonly kind: "recovery_move_provider" }
+	| { readonly kind: "recovery_go_on_with_model" }
 	| { readonly kind: "sign_in" }
 	/** The Agent's login was signed in again on its backend, in the dialog of
 	 * the surface that says so. */
@@ -232,13 +242,24 @@ function identifier(value: unknown): value is string {
 	return boundedText(value, ID_LIMIT) && value.length > 0;
 }
 
+function modelGroups(value: unknown): value is ModelGroups {
+	const groups = record(value);
+	return (
+		groups !== null &&
+		groups !== undefined &&
+		hasOnlyKeys(groups, ["names", "withRoom"]) &&
+		[groups.names, groups.withRoom].every((names) => Array.isArray(names) && names.every(identifier))
+	);
+}
+
 function failureLimit(value: unknown): value is FailureLimit {
 	const limit = record(value);
 	return (
 		limit !== null &&
 		limit !== undefined &&
-		hasOnlyKeys(limit, ["model", "resetsAtMs"]) &&
+		hasOnlyKeys(limit, ["model", "groups", "resetsAtMs"]) &&
 		(limit.model === undefined || identifier(limit.model)) &&
+		(limit.groups === undefined || modelGroups(limit.groups)) &&
 		(limit.resetsAtMs === undefined || nonNegativeInteger(limit.resetsAtMs))
 	);
 }
@@ -264,6 +285,7 @@ function parseRecovery(
 			"held",
 			"moves",
 			"goOnWith",
+			"goOnWithModel",
 			"moveFailure",
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
@@ -271,6 +293,7 @@ function parseRecovery(
 		!nullableText(candidate.signInDirectory, ID_LIMIT) ||
 		typeof candidate.answered !== "boolean" ||
 		(candidate.limit !== undefined && !failureLimit(candidate.limit)) ||
+		(candidate.goOnWithModel !== undefined && !goOnWithModel(candidate.goOnWithModel)) ||
 		!(
 			candidate.continuesAtMs === null ||
 			nonNegativeInteger(candidate.continuesAtMs)
@@ -300,8 +323,22 @@ function parseRecovery(
 		held,
 		moves,
 		goOnWith,
+		...(candidate.goOnWithModel !== undefined && {
+			goOnWithModel: candidate.goOnWithModel as StructuredAgentPaneRecoveryV1["goOnWithModel"],
+		}),
 		moveFailure,
 	};
+}
+
+function goOnWithModel(value: unknown): boolean {
+	const offer = record(value);
+	return (
+		!!offer &&
+		hasOnlyKeys(offer, ["name", "moving", "failed"]) &&
+		identifier(offer.name) &&
+		typeof offer.moving === "boolean" &&
+		(offer.failed === undefined || boundedText(offer.failed))
+	);
 }
 
 function provider(value: unknown): value is Provider {
@@ -391,12 +428,23 @@ function parseHeld(
 ): StructuredAgentPaneRecoveryV1["held"] | undefined {
 	if (value === null) return null;
 	const held = record(value);
-	return held &&
-		hasOnlyKeys(held, ["reason", "account"]) &&
-		isRecoveryHold(held.reason) &&
-		identifier(held.account)
-		? { reason: held.reason, account: held.account }
-		: undefined;
+	if (
+		!held ||
+		!hasOnlyKeys(held, ["reason", "account", "detail"]) ||
+		!isRecoveryHold(held.reason) ||
+		!identifier(held.account)
+	)
+		return;
+	if (
+		held.detail !== undefined &&
+		!(typeof held.detail === "string" && held.detail.length > 0 && held.detail.length <= TEXT_LIMIT)
+	)
+		return;
+	return {
+		reason: held.reason,
+		account: held.account,
+		...(typeof held.detail === "string" ? { detail: held.detail } : {}),
+	};
 }
 
 function oneOf<T extends string>(
@@ -518,6 +566,7 @@ const PLAIN_COMMANDS = new Set([
 	"dismiss_conversation_failure",
 	"recovery_switch_account",
 	"recovery_move_provider",
+	"recovery_go_on_with_model",
 	"sign_in",
 	"signed_in",
 	"resume_runtime_repair",

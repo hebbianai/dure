@@ -12,6 +12,7 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { providerDefaultRemoteLoginCmd } from "@/lib/agents/providers";
 import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
@@ -42,6 +43,7 @@ import { workspacePerformance } from "@/lib/workspace/performance/workspacePerfo
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { codexLogin } from "@/test/loginUsageFixture";
 import type { Project, SshHostConfig } from "@/types";
@@ -56,7 +58,7 @@ const mocks = vi.hoisted(() => ({
 	project: undefined as Project | undefined,
 	accounts: [] as Array<{
 		id: string;
-		provider: "codex" | "claude";
+		provider: "codex" | "claude" | "antigravity";
 		name: string;
 		dir: string;
 	}>,
@@ -67,10 +69,12 @@ const mocks = vi.hoisted(() => ({
 	usageRecent: vi.fn(),
 	autoSwitch: true,
 	launchFreshConversation: vi.fn(async () => ({})),
+	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 	openAgentSessionWindow: vi.fn(async () => {}),
 	followApprovedPlan: vi.fn(),
 	resumeRuntimeRepair: vi.fn(async () => {}),
 	openCommand: vi.fn(),
+	noteProviderSignedIn: vi.fn(),
 	openProviderSignIn: vi.fn(() => true),
 	openTerminal: vi.fn(async () => {}),
 	runSignIn: vi.fn(),
@@ -140,6 +144,18 @@ vi.mock("@/lib/ipc", () => ({
 	listConversations: mocks.listConversations,
 	sshListConversations: mocks.sshListConversations,
 	usageRecent: mocks.usageRecent,
+}));
+vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: mocks.tell }));
+vi.mock("@/lib/ipc/providerCatalog", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/providerCatalog")>()),
+	readProviderCatalog: async () => ({
+		models: ["Claude Opus 5.5", "Gemini 4 Neon"].map((displayName) => ({
+			value: displayName.toLowerCase().split(" ").join("-"),
+			displayName,
+			supportsEffort: true,
+			supportedEffortLevels: ["high"],
+		})),
+	}),
 }));
 vi.mock("@/lib/sessions/managed/managedConversationLaunch", () => ({
 	launchManagedConversationTargetInSibling: mocks.launchFreshConversation,
@@ -216,6 +232,7 @@ vi.mock(import("@/lib/agents/backendSignIn"), async (importOriginal) => ({
 }));
 vi.mock("@/lib/agents/providerSignIn", () => ({
 	openProviderSignIn: mocks.openProviderSignIn,
+	noteProviderSignedIn: mocks.noteProviderSignedIn,
 }));
 vi.mock("@/components/agents/AgentCredentialSwitcher", () => ({
 	AgentCredentialSwitcher: (props: Record<string, unknown>) => {
@@ -826,6 +843,14 @@ describe("StructuredAgentPanel mount", () => {
 			await expect(run({ kind: "resume_runtime_repair" })).rejects.toMatchObject({
 				code: "client_chat_pane_action_unavailable",
 			});
+
+			// Only a sign-in that worked is noted for its login.
+			await act(async () => void (await run({ kind: "sign_in" })));
+			const { onExit } = mocks.openCommand.mock.lastCall![1];
+			onExit({ exitCode: 1 });
+			expect(mocks.noteProviderSignedIn).not.toHaveBeenCalled();
+			onExit({ exitCode: 0 });
+			expect(mocks.noteProviderSignedIn).toHaveBeenCalledOnce();
 		} finally {
 			act(() => useStore.setState({ agentRuntimeRepair: {} }));
 		}
@@ -912,6 +937,76 @@ describe("StructuredAgentPanel mount", () => {
 		await expect(run({ kind: "new_conversation" })).rejects.toThrow(
 			"no sibling",
 		);
+	});
+
+	it("goes on with a model that has room from the agent's own Chat, as Work's card does (#4621)", async () => {
+		const at = Date.now();
+		const window = (group: string, usedPercent: number) => ({
+			group,
+			window: "5h",
+			usedPercent,
+			resetsAtMs: at + 3_600_000,
+			capturedAtMs: at,
+		});
+		mocks.accounts = [
+			{ id: "acc-agy", provider: "antigravity", name: "Team", dir: "/accounts/antigravity-team" },
+		];
+		useStore.setState({ accounts: mocks.accounts as never });
+		mocks.usageRecent.mockResolvedValue({
+			antigravityLogins: [
+				{
+					credentialId: "acc-agy",
+					usage: {
+						capturedAtMs: at,
+						source: "check",
+						fiveHour: null,
+						weekly: null,
+						modelWeekly: [],
+						quotaGroups: [],
+						groupWindows: [window("Claude and GPT models", 100), window("Gemini Models", 2)],
+					},
+				},
+			],
+		});
+		mocks.chatHook.mockReturnValue({
+			...mocks.chatHook(),
+			page: {
+				...chatComposerSessionFixture("antigravity").page,
+				latestFailure: { itemId: "failed-agy", createdAtMs: at, reason: "usage_limit", userInput: "Review" },
+			},
+		});
+		mocks.tell.mockReset().mockResolvedValue({ taken: true });
+		const switchSelection = vi.fn<AgentRuntimeLaunchSelectionView["switchSelection"]>(
+			async () => ({ outcome: "applied" }),
+		);
+		const grouped = { ...agent, provider: "antigravity" as const, credentialId: "acc-agy" };
+		const pane = (switching: boolean) => (
+			<StructuredAgentPanel
+				agent={grouped}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={{ ...launchSelection, model: "claude-opus-5.5", switching, switchSelection }}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>
+		);
+		const { rerender } = render(pane(false));
+		const offered = () => mocks.published?.surface.presentation.recovery?.goOnWithModel;
+		await waitFor(() => expect(offered()).toEqual({ name: "Gemini 4 Neon", moving: false }));
+		// While the agent's runtime changes the press waits, and a second does nothing.
+		rerender(pane(true));
+		expect(offered()).toEqual({ name: "Gemini 4 Neon", moving: true });
+		await expect(
+			mocks.published!.surface.run({ kind: "recovery_go_on_with_model" }),
+		).rejects.toMatchObject({ code: "client_chat_pane_action_unavailable" });
+		rerender(pane(false));
+		const recovery = mocks.chatProps?.recovery as { goOnWithModel?: { run(): void } };
+		await act(async () => recovery.goOnWithModel?.run());
+		expect(switchSelection).toHaveBeenCalledOnce();
+		expect(mocks.tell).toHaveBeenCalledOnce();
+		// It was told: Work's card and this Chat offer no second press.
+		expect(offered()).toBeUndefined();
 	});
 
 	it("gives the composer's /clear the history menu's fresh sibling launch", async () => {
@@ -2188,6 +2283,28 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 			/>,
 		);
 		await waitFor(() => expect(mocks.chatProps?.recovery).toMatchObject({ limit: { model: "Sol" } }));
+	});
+
+	it("says the backend's reset of the failure on screen, here and in its large window (#4740)", async () => {
+		const id = "agent-backend-reset";
+		const resetsAtMs = Date.now() + 90 * 3_600_000;
+		const listed = (attentionId: string) =>
+			act(() =>
+				useAgentAttention.setState({
+					chatLimits: { [id]: { agentId: id, terminalEpoch: "interaction-1:timeline-1", attentionId, resetsAtMs } },
+				}),
+			);
+		const limit = () => (mocks.chatProps?.recovery as { limit?: { resetsAtMs?: number } } | undefined)?.limit;
+		renderPinned(switchCredentialMock(), id);
+		await act(async () => {});
+		listed("an-older-failure");
+		expect(limit()?.resetsAtMs).toBeUndefined();
+		listed(failedTurnPage.latestFailure.itemId);
+		expect(limit()).toMatchObject({ resetsAtMs });
+		expect(mocks.published?.surface.presentation.recovery?.limit).toMatchObject({ resetsAtMs });
+		// It stays while the backend can't be asked.
+		act(() => useAgentAttention.setState({ chatLimits: {} }));
+		expect(limit()).toMatchObject({ resetsAtMs });
 	});
 
     it.each(["prepared", "accepted", "uncertain"] as const)("reads a shared %s delivery as answered, offering nothing more", async (outcome) => {

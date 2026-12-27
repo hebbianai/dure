@@ -115,9 +115,11 @@ if (scene.startsWith("chosen")) {
   const { choices, change } = useWorkNewStore.getState();
   change(withCheckout(choices!, checkout));
 }
-if (scene.startsWith("places") || scene.startsWith("branches")) {
-  // Opens the run menu, then the list of places or of branches in it.
-  const label = t(scene.startsWith("places") ? "work.new.worksIn" : "work.new.startsFrom");
+if (scene.startsWith("if-possible") || scene.startsWith("computers"))
+  useWorkNewStore.getState().change({ cloudIfPossible: true });
+if (scene.startsWith("places") || scene.startsWith("branches") || scene.startsWith("computers")) {
+  // Opens the run menu, then the list of places, branches or computers in it.
+  const label = t(scene.startsWith("places") ? "work.new.worksIn" : scene.startsWith("branches") ? "work.new.startsFrom" : "work.new.computer");
   const enter = (element: Element) => element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   const step = () => {
     if (document.querySelectorAll('[role="menu"]').length > 1) return;

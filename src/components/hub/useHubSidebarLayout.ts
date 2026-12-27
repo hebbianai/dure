@@ -57,8 +57,10 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionHistory";
 import { useSpaces } from "@/components/spaces/useSpaces";
+import { useModelOffers } from "@/lib/hub/modelOffers";
 import { sessionAccountSummary } from "@/lib/hub/sessionAccount";
 import {
+	publishedWait,
 	type SessionAgentRelation,
 	sessionPresentation,
 } from "@/lib/hub/sessionPresentation";
@@ -68,7 +70,11 @@ import {
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { presentedAgentDisplayState, shownAgentState } from "@/lib/agents/agentStateModel";
+import {
+	isFailedDisplayState,
+	presentedAgentDisplayState,
+	shownAgentState,
+} from "@/lib/agents/agentStateModel";
 import { buildSidebarLayout, chatOwnedAgent, serverBoxes } from "@/lib/hub/sidebarLayout";
 import { pathBasename } from "@/lib/files/paths";
 import {
@@ -142,8 +148,13 @@ export function useHubSidebarLayoutForSpaces(
 	// Each Agent's backend wait to continue it after its usage limit resets:
 	// the phone's needs-person authority reads it beside the display state.
 	const recoveryWaits = useAgentAttention((state) => state.recoveryWaits);
+	const recoveryFaults = useAgentAttention((state) => state.recoveryFaults);
 	// Each Agent's reached model-group usage limit while recovery is off.
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
+	// The limit that stopped each Chat agent, said only while it stands on it.
+	const chatLimits = useAgentAttention((state) => state.chatLimits);
+	// The model each of those can go on with (#4621).
+	const modelOffers = useModelOffers();
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
 	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
@@ -267,8 +278,20 @@ export function useHubSidebarLayoutForSpaces(
 	 * desktop's rows read it: the backend's own wait, not the row's words. */
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => ({
-			continuesAtMs: recoveryWaits[agent.id],
-			limitResetsAtMs: recoveryLimits[agent.id]?.resetsAtMs,
+			...publishedWait(
+				recoveryWaits[agent.id],
+				recoveryFaults[agent.id],
+				runtimeStates[agent.sessionId]?.attention === "error",
+				Date.now(),
+			),
+			limitResetsAtMs:
+				recoveryLimits[agent.id]?.resetsAtMs ??
+				(isFailedDisplayState(stateOf(agent).displayState)
+					? chatLimits[agent.id]?.resetsAtMs
+					: undefined),
+			goOnWithModel: isFailedDisplayState(stateOf(agent).displayState)
+				? modelOffers[agent.id]?.offer
+				: undefined,
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],
@@ -276,7 +299,7 @@ export function useHubSidebarLayoutForSpaces(
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, runtimeStates, recoveryLimits, chatLimits, modelOffers, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */
@@ -390,7 +413,7 @@ export function useHubSidebarLayoutForSpaces(
 					...(agent ? pinOf(agent) : { pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)) }),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					question: agent && pendingQuestion(runtimeStates[agent.sessionId]),
-					titleGiven: agent && agentNameGiven(agent, agents, continued),
+					titleGiven: space.titleGiven || (agent && agentNameGiven(agent, agents, continued)),
 					...(agent && recoveryOf(agent)),
 					...(agent && readOf(agent)),
 					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),

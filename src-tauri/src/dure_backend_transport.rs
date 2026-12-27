@@ -193,9 +193,7 @@ impl<'a> SupportedOperation<'a> {
             selected,
             declared_form(self.capability, &selected.profile.expected.capabilities),
         )?;
-        // Account choice extends the start operation. The backend checks both.
-        if self.name == "agent_spawn.start" && body.get("accountChoice").is_some() {
-            let choice = launch_account_capability(body);
+        if let Some(choice) = launch_choice_capability(self.name, body) {
             required_capabilities(selected, choice)?;
             required.push(choice);
         }
@@ -744,7 +742,7 @@ impl DureBackendTransportState {
         }))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     async fn close(&self) {
         let connections = self
             .connections
@@ -757,7 +755,7 @@ impl DureBackendTransportState {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     async fn has_cached_connection(&self, profile_id: &str) -> bool {
         let connection = self
             .connections
@@ -988,7 +986,7 @@ pub async fn dure_backend_route_assert(
     state.assert_route(&app_root()?, &route).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     mod concurrency;
     mod ssh_profiles;
@@ -1130,7 +1128,8 @@ mod tests {
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
         assert_eq!(summary["takesFolderAnswers"], false);
-        assert_eq!(summary.as_object().unwrap().len(), 7);
+        assert_eq!(summary["offersProviderChoice"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 8);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one

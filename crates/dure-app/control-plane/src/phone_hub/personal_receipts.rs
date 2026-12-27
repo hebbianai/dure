@@ -2,13 +2,14 @@
 //! Nothing here records another delivery or read state.
 use dure_app::{
     AgentIdV1, AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
-    AgentTimelineToolStateV1, AgentTurnEffectStateV1,
+    AgentTimelineToolStateV1, AgentTurnEffectStateV1, waiting_prompts,
 };
 use dure_team::host::{MessagePage, MessageReceipt, MessageStatus};
 
 use crate::agent_conversation_outcome::{OUTCOME_TAIL_ROWS, read_tail};
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::Opened;
+use crate::timeline_turns::RowTurns;
 use crate::{BackendDispatchError, ServiceState};
 
 use super::personal_delivery::read_chat_input;
@@ -121,10 +122,16 @@ async fn chat_input_progressed(
     {
         return Ok(false);
     }
-    Ok(chat.rows.iter().any(|row| {
+    // Accepted, but Claude still holds it and does something else first.
+    let intent = &effect.intent;
+    if waiting_prompts(&chat.rows, chat.active_turn.as_ref()).contains(&intent.client_message_id) {
+        return Ok(false);
+    }
+    let turns = RowTurns::of_page(chat, Some((&intent.turn_id, &intent.client_message_id)));
+    Ok(chat.rows.iter().zip(&turns).any(|(row, turn)| {
         row.cursor.epoch == effect.timeline_cursor.epoch
             && row.cursor.sequence > effect.timeline_cursor.sequence
-            && row.item.turn_id.as_ref() == Some(&effect.intent.turn_id)
+            && turn.as_ref() == Some(&intent.turn_id)
             && is_provider_turn_progress(&row.item.body)
     }))
 }

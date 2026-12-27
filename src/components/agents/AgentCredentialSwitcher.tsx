@@ -393,12 +393,20 @@ export function AgentCredentialSwitcher({
 					</DropdownMenuItem>
 					{PROVIDERS[provider].credentialFiles.length > 0 && (
 						<DropdownMenuItem
+							className="items-start"
 							disabled={mutationDisabled}
 							onSelect={() => hostActions.copy(hostActions.account)}
 						>
-							<Upload />
-							<span className="text-xs">
-								{t("agents.account.copyLocalToHost")}
+							<span className="flex h-[1lh] shrink-0 items-center text-xs">
+								<Upload />
+							</span>
+							<span className="flex min-w-0 flex-col whitespace-normal">
+								<span className="text-xs">
+									{t("agents.account.copyLocalToHost")}
+								</span>
+								<span className="text-meta text-muted-foreground">
+									{t("agents.serverSignIn.shared")}
+								</span>
 							</span>
 						</DropdownMenuItem>
 					)}

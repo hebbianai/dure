@@ -16,10 +16,14 @@
  * them waits. This file decides and draws nothing on screen.
  */
 
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	isFailedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import {
 	readerMessageUnanswered,
+	readerMessageUnconfirmed,
 	readerMessageWaits,
 	type RecentListRow,
 	type RecentSource,
@@ -51,6 +55,7 @@ import { accountId, type HeldAccounts } from "./hostAccounts";
 import { agentPlace, isServer } from "./personalPlaces";
 import {
 	type HomeRow,
+	goesOnAfterFault,
 	homeRowDisplayState,
 	homeRows,
 	markedAgentId,
@@ -279,10 +284,12 @@ function workList(
 		}
 		const talk = direct && talks.get(direct.key);
 		// A lifecycle alone can look idle. A request for a lead and a
-		// recovering error also wear a waiting mark on the phone.
+		// recovering error also wear a waiting mark on the phone. A cloud turn
+		// can outlive its agent's client.
 		const at = view?.settledAtMs ?? view?.stoppedAtMs;
 		let stopped = false;
-		if (view && (view.asksLead || view.switchingAccount || view.heldPrompts || view.terminalDialog)) {
+		if (view && (view.asksLead || view.switchingAccount || view.heldPrompts || view.terminalDialog ||
+			view.cloudTurnUnconfirmed === true)) {
 			settled.set(row.key, false);
 		} else if (agent?.session === "live" && view && (!talk || (talk.source.reachable && talk.key !== first)) &&
 			moment(at) && at > 0 && at === quietSince(row) && !view.need &&
@@ -401,7 +408,9 @@ export function workItemAway(item: WorkItem): RowAgentAway | undefined {
 	const view = item.view;
 	const session = view ? sessionOf(view) : "unreached";
 	const restingSinceMs = view?.agent?.restingSinceMs;
-	const messageWaits = readerMessageWaits(talk.row);
+	// A message of which nobody knows whether it arrived waits for nothing:
+	// its row says that instead (#4301).
+	const messageWaits = readerMessageWaits(talk.row) && !readerMessageUnconfirmed(talk.row);
 	// One that rests says so before its words (`rowStateWords`, #3928); while
 	// the person's message waits for it, the row says both at once.
 	if (session === "live" && !(restingSinceMs !== undefined && messageWaits)) return undefined;
@@ -428,21 +437,21 @@ export function workItemAway(item: WorkItem): RowAgentAway | undefined {
  * #4550). `continues`: the row's state words say when, or that it switches
  * account (`rowStateWords`). Only a computer that answers says either, and
  * an ended agent's row says that instead (`workItemAway`). */
-export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "continues" | undefined {
+export function workItemStop(item: WorkItem, nowMs: number): "limit" | "stopped" | "continues" | undefined {
 	const { talk, view } = item;
 	if (!talk || !view?.row.source.reachable || workRowState(view) === "exited") return undefined;
-	// A computer's open app sends an agent it continues as waiting, and its
-	// hub alone sends the error.
-	const continues = view.displayState === "error" || view.displayState === "waiting" ? view.continuesAtMs : undefined;
+	// A computer's open app sends an agent it continues after a usage limit as
+	// waiting, and its hub alone sends the error.
+	const continues = isFailedDisplayState(view.displayState) || view.displayState === "waiting" ? view.continuesAtMs : undefined;
 	const now: AgentNow | undefined =
 		view.need?.reason === "error"
-			? { kind: "waits", display: "error" }
+			? { kind: "waits", display: view.displayState === "limit" ? "limit" : "error" }
 			: view.need !== undefined
 				? undefined
 				: view.switchingAccount
 					? { kind: "responding", display: "connecting", switchingAccount: true }
-					: continues !== undefined && continues > nowMs
-						? { kind: "continues", atMs: continues }
+					: goesOnAfterFault(view, nowMs) || (continues !== undefined && continues > nowMs)
+						? { kind: "continues", atMs: continues ?? nowMs }
 						: undefined;
 	const said = rowAgentNow(now, {
 		words: true,
@@ -452,7 +461,9 @@ export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "contin
 		asks: (talk.row.asking ?? 0) > 0,
 		unreachable: false,
 	});
-	return said && (said.kind === "stopped" ? "stopped" : "continues");
+	if (!said) return undefined;
+	if (said.kind === "stopped") return said.atLimit ? "limit" : "stopped";
+	return "continues";
 }
 
 /** The paired computer whose list or conversations hold the row. */

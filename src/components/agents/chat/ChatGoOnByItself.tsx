@@ -1,13 +1,14 @@
 import { createContext, useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
-import { allowGoingOn } from "@/lib/agents/goOnByItself";
+import { inRecoveryGroup } from "@/lib/agents/accountRecoveryContract";
 import { useBackendLoginNames } from "@/lib/agents/backendLoginRegistry";
 import type {
 	AgentAccountMoveNoticeV1,
 	AgentInteractionBindingV1,
 } from "@/lib/agents/chat/agentConversationTypes";
 import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
+import { allowGoingOn } from "@/lib/agents/goOnByItself";
 import { t } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 
@@ -38,6 +39,7 @@ export function ChatGoOnByItself({
 	const from = notice.fromProvider;
 	const offered =
 		login !== undefined &&
+		from !== undefined &&
 		generation !== null &&
 		stoppedAtLimit(notice.stoppedBy) &&
 		login.binding.providerId === notice.provider;
@@ -47,6 +49,12 @@ export function ChatGoOnByItself({
 	)?.goOnWith;
 	const on = allowed?.some(
 		(account) => account.profile.providerId === notice.provider,
+	);
+	// A group of its own provider keeps the login's agents there (#4643), so
+	// allowing it would do nothing.
+	const to = useBackendLoginNames(
+		offered && on === false ? login.backendProfileId : undefined,
+		notice.provider,
 	);
 	// Settings can turn it off again while this line shows.
 	if (on && press === "allowed") {
@@ -60,7 +68,9 @@ export function ChatGoOnByItself({
 		!offered ||
 		!from ||
 		profile?.kind !== "credential_reference" ||
-		on !== false
+		on !== false ||
+		!to ||
+		inRecoveryGroup(to.policy?.groups, to.profiles, profile.reference_id)
 	)
 		return null;
 	return (

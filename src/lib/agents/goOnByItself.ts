@@ -18,16 +18,22 @@ export async function allowGoingOn(
 	const now = await client.get(from);
 	const { policy } = now;
 	const goOnWith = now.goOnWith ?? [];
-	const known = knownBackendLogins(backendProfileId, from);
-	const publish = (next: typeof now) => {
-		if (known) publishRecoverySettings(from, known, next);
+	// Onto what the window holds by then: a menu may read the logins meanwhile.
+	const publish = (next: Pick<typeof now, "policy" | "goOnWith">) => {
+		const known = knownBackendLogins(backendProfileId, from);
+		if (known) publishRecoverySettings(from, known, { ...known, ...next });
 	};
 	// Another window may have allowed it since.
-	if (goOnWith.some((account) => account.profile.providerId === login.providerId)) {
-		publish(now);
+	if (
+		goOnWith.some((account) => account.profile.providerId === login.providerId)
+	) {
+		publish({ policy, goOnWith });
 		return;
 	}
-	const names = knownBackendLogins(backendProfileId, login.providerId as Provider)?.names;
+	const names = knownBackendLogins(
+		backendProfileId,
+		login.providerId as Provider,
+	)?.names;
 	const next = [
 		...goOnWith,
 		{
@@ -48,5 +54,5 @@ export async function allowGoingOn(
 		},
 		now.routeAuthority,
 	);
-	publish({ ...now, policy: saved, goOnWith: next });
+	publish({ policy: saved, goOnWith: next });
 }

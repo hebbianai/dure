@@ -8,8 +8,9 @@ import type { Agent } from "@/types";
 
 /** The login `agent` runs on, as its sign-in is noted; undefined for an account
  * this app no longer lists. */
-export function useWorkAgentLogin(agent: Agent) {
+export function useWorkAgentLogin(agent: Agent | undefined) {
 	const accounts = useStore((state) => state.accounts);
+	if (!agent) return undefined;
 	const { provider, runtimeBinding } = agent;
 	const referenceId = agentCredentialReferenceId(agent);
 	if (runtimeBinding?.source === "ssh") return { provider, dir: undefined, server: { id: runtimeBinding.hostId, referenceId } };

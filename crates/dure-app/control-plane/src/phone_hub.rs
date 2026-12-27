@@ -63,6 +63,7 @@ mod answer_block;
 pub(crate) mod answer_files;
 mod chat_watch;
 mod chats;
+pub(crate) mod fault_choices;
 mod held_pushes;
 mod home;
 mod inbox_wakes;
@@ -853,6 +854,14 @@ impl PhoneHubService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The chat agents whose last turn in a cloud the hub's feed told as
+    /// unconfirmed ([`WatchedRows::unconfirmed`]).
+    fn unconfirmed_cloud_turns(&self) -> Vec<String> {
+        self.alerting()
+            .map(|alerting| alerting.rows.unconfirmed())
+            .unwrap_or_default()
     }
 
     /// The name the person knows one of this backend's Agents by (#3088),
@@ -1708,6 +1717,8 @@ impl PhoneHubService {
         let resumes = Arc::clone(&own_chats);
         // And holds their mutes.
         let mutes = Arc::clone(&own_chats);
+        // And takes a phone's choice for those that go on after a fault.
+        let faults = Arc::clone(&own_chats);
         // And removes its own agents when asked from a paired phone.
         let removals = Arc::clone(&own_chats);
         // And keeps what they say to the person.
@@ -1752,6 +1763,7 @@ impl PhoneHubService {
         .marking_reads(reads)
         .resuming_sessions(resumes)
         .holding_mutes(mutes)
+        .settling_faults(faults)
         .removing_agents(removals)
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())

@@ -30,6 +30,7 @@ describe("sessionRestingSince", () => {
     expect(sessionRestingSince({ lifecycle: "exited", presentation })).toBe(7);
     expect(sessionRestingSince({ lifecycle: "ready", presentation: { ...presentation, displayState: "exited" } })).toBe(7);
     expect(sessionRestingSince({ lifecycle: "ready", presentation: { ...presentation, displayState: "error" } })).toBe(7);
+    expect(sessionRestingSince({ lifecycle: "ready", presentation: { ...presentation, displayState: "error", atLimit: true } })).toBe(7);
     expect(sessionRestingSince({ lifecycle: "ready", presentation })).toBeUndefined();
     expect(sessionRestingSince({ lifecycle: "exited", failure: { code: "unexpected_exit" }, presentation })).toBeUndefined();
     expect(sessionRestingSince({ lifecycle: "exited" })).toBeUndefined();

@@ -10,7 +10,8 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
-import { ChatCloudStepOwner } from "@/components/agents/chat/ChatTurnFooter";
+import { ChatCloudStepCheck, ChatCloudStepOwner } from "@/components/agents/chat/ChatTurnFooter";
+import { useCloudStepCheck } from "@/components/agents/chat/useCloudStepCheck";
 import { ChatCloudQuestionContext } from "@/components/agents/chat/ChatCloudBranch";
 import {
 	type ChatTurnFailureRecovery,
@@ -27,11 +28,11 @@ import {
 	type ProviderHistoryPagesState,
 	useProviderHistoryPages,
 } from "@/components/agents/chat/useOlderProviderHistory";
+import { useToldToGoOn } from "@/components/agents/chat/useGoOn";
 import { useCloudQuestion } from "@/components/agents/chat/useCloudQuestion";
 import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import { Button } from "@/components/ui/button";
-import { useToldToGoOn } from "@/components/work/WorkStoppedAgent";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import type {
 	AgentChatLiveText,
@@ -201,6 +202,11 @@ export function AgentChatTranscript({
 		() => binding && { backendProfileId, binding },
 		[backendProfileId, binding],
 	);
+	const canResend = canResendFailedTurn(
+		session,
+		composerClosed || session.liveText.read().length > 0,
+	);
+	const cloudStepCheck = useCloudStepCheck(session, canResend ? resend : undefined);
 	const isLocalBackend = session.draftIdentity.backendProfileId === "local";
 	const updatingData = usePreviousBackendStore(
 		({ shown }) => isLocalBackend && shown.updatingData,
@@ -292,14 +298,7 @@ export function AgentChatTranscript({
 			<ChatTurnFailureSurfaceProvider
 				recovery={recovery}
 				offersModelPicker={offersModelPicker}
-				resend={
-					canResendFailedTurn(
-						session,
-						composerClosed || session.liveText.read().length > 0,
-					)
-						? resend
-						: undefined
-				}
+				resend={canResend ? resend : undefined}
 				goOn={goOn}
 				boxed={boxesFailedTurn}
 				sendAgainFor={
@@ -310,6 +309,7 @@ export function AgentChatTranscript({
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
 						<ChatCloudStepOwner.Provider value={conversationRef ? null : cloudStepOwner}>
+						<ChatCloudStepCheck.Provider value={conversationRef ? undefined : cloudStepCheck}>
 						<ChatCloudQuestionContext.Provider value={cloudQuestion}>
 						<ChatLoginContext.Provider value={chatLogin}>
 							<LiveTranscript
@@ -332,6 +332,7 @@ export function AgentChatTranscript({
 							/>
 						</ChatLoginContext.Provider>
 						</ChatCloudQuestionContext.Provider>
+						</ChatCloudStepCheck.Provider>
 						</ChatCloudStepOwner.Provider>
 					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>

@@ -184,7 +184,8 @@ async fn read(
     latest: Arc<Latest>,
     rows: Option<RowsSink>,
 ) {
-    let opened = ActivityFeed::open_with(&store, runtimes, notifications, COALESCE).await;
+    let opened =
+        ActivityFeed::open_with_cloud_turns(&store, runtimes, notifications, COALESCE).await;
     let Ok((mut feed, snapshot)) = opened else {
         return;
     };
@@ -307,6 +308,8 @@ pub(super) fn chat_activity(activity: &AgentActivityV1) -> ChatActivity {
         attention_since_ms: activity.attention_since_ms,
         compacting_since_ms: activity.compacting_since_ms,
         turn_completed_sequence: activity.turn_completed_sequence.clone(),
+        cloud_turn_unconfirmed: activity.cloud_turn_unconfirmed,
+        at_limit: activity.at_limit,
     }
 }
 

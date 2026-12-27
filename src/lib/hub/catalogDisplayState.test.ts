@@ -14,6 +14,13 @@ describe("catalog display state", () => {
 		expect(wire.displayState).toBe("input");
 	});
 
+	it("sends a usage-limit stop as error with atLimit for older phones, and reads it back", () => {
+		const wire = catalogDisplayState("limit");
+		expect(wire).toEqual({ displayState: "error", atLimit: true });
+		expect(presentedDisplayState(wire)).toBe("limit");
+		expect(wire.displayState).toBe("error");
+	});
+
 	it("passes every other state through unchanged", () => {
 		const states: (AgentDisplayState | undefined)[] = [
 			undefined,
@@ -33,9 +40,18 @@ describe("catalog display state", () => {
 		}
 	});
 
-	it("ignores a stray flag beside any other state", () => {
+	it("ignores a stray or odd flag beside any state", () => {
 		expect(presentedDisplayState({ displayState: "working", signedOut: true })).toBe(
 			"working",
 		);
+		expect(presentedDisplayState({ displayState: "working", atLimit: true })).toBe(
+			"working",
+		);
+		expect(
+			presentedDisplayState({
+				displayState: "error",
+				atLimit: "yes" as unknown as true,
+			}),
+		).toBe("error");
 	});
 });

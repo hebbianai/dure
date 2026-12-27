@@ -69,6 +69,16 @@ export interface ChatTurnFailureRecovery {
 		readonly moving: boolean;
 		readonly run: () => void;
 	};
+	/** Goes on with a model that has room on the same login, named by the
+	 * button (#4621). `failed` is why the last press didn't change it. */
+	readonly goOnWithModel?: {
+		readonly name: string;
+		readonly moving: boolean;
+		/** Something else replaces the agent's runtime now. */
+		readonly blocked?: true;
+		readonly failed?: string;
+		readonly run: () => void;
+	};
 	/** Why the person's press didn't move the agent, said on this line. One
 	 * not `failed` may still go ahead, so its reason stands alone. */
 	readonly moveFailure?: {
@@ -273,6 +283,7 @@ export function useChatModelPicker(): ChatModelPicker {
 const HELD_CHAT_TEXT: Readonly<Record<RecoveryHold, string>> = {
 	pinned: "agents.chat.recovery.heldPinned",
 	unlisted: "agents.chat.recovery.heldUnlisted",
+	outside_group: "agents.chat.recovery.heldOutsideGroup",
 	other_organization: "agents.chat.recovery.heldOtherOrganization",
 };
 
@@ -323,9 +334,12 @@ function accountActions(
  * row. Nothing when there is none of these. */
 export function ChatTurnFailureActions({
 	failure,
+	onStep,
 	children,
 }: {
 	failure?: Pick<TurnFailurePresentation, "recoveries">;
+	/** The person goes to do the step that a cloud start waits for. */
+	onStep?: () => void;
 	children?: ReactNode;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
@@ -402,18 +416,47 @@ export function ChatTurnFailureActions({
 				},
 			]
 		: [];
+	const withModel = recovery?.goOnWithModel;
+	const goOnWithModelActions = withModel
+		? [
+				{
+					kind: "go_on_with_model",
+					label: t(
+						withModel.moving
+							? "agents.chat.recovery.goOnWithModelMoving"
+							: "agents.chat.recovery.goOnWithModel",
+						{ model: withModel.name },
+					),
+					run: withModel.run,
+					disabled: withModel.moving || withModel.blocked === true,
+					note: withModel.failed,
+				},
+			]
+		: [];
 	const ways = (failure?.recoveries ?? []).filter((kind) => available[kind]);
 	const others = ways.filter((kind) => kind !== "go_on");
-	const otherWay = others.length > 0 || goOnWith !== undefined || recovery?.continuesAtMs !== undefined;
+	const otherWay = others.length > 0 || goOnWith !== undefined || withModel !== undefined || recovery?.continuesAtMs !== undefined;
 	const failureActions = (otherWay ? others : ways).flatMap((kind) => {
 		const action = available[kind];
-		if (!action) return [];
+		// The model with room is named already.
+		if (!action || (kind === "choose_model" && withModel)) return [];
 		const menu =
 			kind === "switch_account" &&
 			recovery?.switchAccount?.again &&
 			recovery.chooseAccount;
+		const step = kind === "set_up_environment" || kind === "sign_in";
 		return [
-			{ kind, ...action },
+			{
+				kind,
+				...action,
+				...(onStep &&
+					step && {
+						run: () => {
+							onStep();
+							action.run();
+						},
+					}),
+			},
 			...(menu
 				? [
 						{
@@ -428,15 +471,17 @@ export function ChatTurnFailureActions({
 	const actions = recovery?.answered
 		? []
 		: offeredAgain
-			? [...failureActions, ...goOnWithActions]
+			? [...goOnWithModelActions, ...failureActions, ...goOnWithActions]
 			: // With no account of its own left with room, the move is the
 				// step that works now.
-				[...goOnWithActions, ...failureActions];
+				[...goOnWithModelActions, ...goOnWithActions, ...failureActions];
 	const held = recovery?.held;
 	const notes = [
 		held &&
 			recovery?.continuesAtMs !== undefined &&
-			t(HELD_CHAT_TEXT[held.reason], { account: held.account }),
+			(held.detail
+				? `${t(HELD_CHAT_TEXT[held.reason], { account: held.account })} ${held.detail}`
+				: t(HELD_CHAT_TEXT[held.reason], { account: held.account })),
 		recovery?.continuesAtMs !== undefined &&
 			t("agents.chat.recovery.continuesAt", {
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),

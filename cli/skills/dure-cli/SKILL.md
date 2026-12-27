@@ -102,6 +102,10 @@ under its lead. Pass `--space` to open one. Closing a pane never stops its agent
 `--cloud` defaults to Codex Cloud and starts from what's pushed to GitHub. Choose the account
 that owns the environment and pass its complete published ID with `--env ID`,
 or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
+With `--cloud-if-possible` in its place, Dure uses the cloud when it can run the task and this
+computer otherwise, and says which and why in one line. It checks what it can: everything pushed,
+the cloud ready, an account with room. It doesn't judge the task: leave the option out when the
+work needs this computer's apps, devices, services, logins or system.
 When the project's GitHub repository is private, Dure asks a Codex or Claude cloud agent
 to push its changes to a branch that Dure names, `codex/dure-…` or `claude/dure-…`,
 unless the task says not to publish. Otherwise, also when Dure can't tell, it asks for a
@@ -260,8 +264,10 @@ The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account an agent runs on (`provider_default` for the provider's default
 login), or `unknown`.
-Automatic account recovery moves an agent only within its account's organization,
-between personal plans, or within a recovery group (`dure recovery --help`). Add
+Automatic account recovery treats a recovery group as a closed boundary first:
+an account named in any group shares agents only with accounts it stands in a
+group with (`dure recovery --help`). Accounts in no group move only within
+their own organization or between personal plans. Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
 stays there. `dure runs recovery NAME on|off` changes either later. While
@@ -384,11 +390,16 @@ over and ends the wait.
 An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
 `--json`, `chatRuntime.turnFailure` for a chat agent; Claude reports its 5-hour,
-weekly and per-model limits as `rate_limit`). For a chat agent that recovery does
-not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
-2d 3h`, `chatRuntime.limitResetsAtMs`), when its provider or this machine's usage
-readings say. Do not send it work before the limit resets, unless it moved to
-another account since: that message starts a turn that stops the same way. On
+weekly and per-model limits as `rate_limit`). For a chat agent, or a
+Claude or Antigravity terminal, that recovery does not continue, `CONTINUES` also says when
+that limit resets (`no, limit resets in 2d 3h`, `limitStop.resetsAtMs`), when its
+provider or this machine's usage readings say. Do not send it work before the
+limit resets, unless it moved to another account or model since: that message
+starts a turn that stops the same way. Where the limit is one group of models',
+as with Antigravity, `CONTINUES` names the group (`no, Gemini Models limit resets
+in 2h 10m`, `limitStop.models`). The login's other models still run: `dure runtime
+switch AGENT_ID chat|terminal --model MODEL` keeps the conversation and goes on
+with one of them, then `dure send` it a message. On
 current Hosts a `--track` message waits
 instead while this machine's usage readings show the limit has not reset; its
 wake is held until then and delivered within minutes after the reset, which

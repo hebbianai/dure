@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use dure_app::{
     AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentTimelineEpochV1,
-    AgentTimelineStore,
+    AgentTimelinePageV1, AgentTimelineStore, AgentTurnFailureCauseV1, AgentTurnFailureReasonV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_backend_client::local_stream::LocalStream;
@@ -34,9 +34,10 @@ use crate::agent_conversation_api::{
     AgentConversationRuntimeRegistry, serve_subscription, write_subscription_event,
 };
 use crate::agent_conversation_outcome::{
-    ChatRuntime, ConversationAttention, ConversationOutcome, chat_runtime, latest_turn_completed,
-    read_tail,
+    CLOUD_TURN_ROWS, ChatRuntime, ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS,
+    chat_runtime, cloud_turn_unconfirmed, latest_turn_completed, read_tail,
 };
+use crate::chat_limits::stopped_at_limit;
 use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntimeRegistry};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
@@ -49,9 +50,15 @@ const COMPACTION_CAPABILITY: &str = "agent_conversation.activity.compaction.v1";
 /// The wait form whose records also say when the open request began, or the
 /// turn failed (`attentionSinceUnixMs`, #4149), asked for the same way.
 pub const SINCE_CAPABILITY: &str = "agent_conversation.activity.since.v1";
+/// The compaction form whose records also say why the turn failed
+/// (`turnFailure`, #4550), asked for the same way.
+pub const FAILURE_CAPABILITY: &str = "agent_conversation.activity.failure.v1";
 /// The longest code a `wait` carries; a longer one is no code the clients
 /// word.
 const WAIT_CODE_BYTES: usize = 128;
+/// How many of a conversation's newest rows say what it is doing: a cloud
+/// turn's loss is two, committed together.
+const ACTIVITY_ROWS: usize = 2;
 const TOPIC: &str = "agent_conversation.activity";
 const SNAPSHOT_PAGE: usize = 256;
 /// Bounds the snapshot frame. An Agent past it still appears with its next
@@ -75,6 +82,59 @@ pub(crate) enum ActivityLifecycle {
     Starting,
     Running,
     Exited,
+}
+
+/// Why a turn failed: Dure's reason, and what the provider reported of it
+/// where its conversation holds that.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TurnFailure {
+    pub(crate) reason: AgentTurnFailureReasonV1,
+    pub(crate) cause: Option<AgentTurnFailureCauseV1>,
+}
+
+impl TurnFailure {
+    /// The conversation's latest failure, with its cause where `page` still
+    /// holds both: the cause's rows stand before it, under the same prompt.
+    fn read(page: &AgentTimelinePageV1) -> Option<Self> {
+        let failure = page.latest_failure.as_ref()?;
+        let prompt = page
+            .rows
+            .iter()
+            .find(|row| row.item.item_id == failure.item_id)
+            .and_then(|row| row.item.client_message_id.as_ref());
+        let cause = prompt.and_then(|prompt| {
+            page.rows
+                .iter()
+                .filter(|row| row.item.client_message_id.as_ref() == Some(prompt))
+                .find_map(|row| AgentTurnFailureCauseV1::read(&row.item.body))
+        });
+        Some(Self {
+            reason: failure.reason,
+            cause,
+        })
+    }
+
+    /// Only plain tokens and a status: never the provider's words.
+    fn record(&self) -> Value {
+        let mut record = json!({ "reason": self.reason.as_token() });
+        let Some(cause) = &self.cause else {
+            return record;
+        };
+        if let Some(error) = cause.error.as_deref().filter(|error| wait_code(error)) {
+            record["error"] = json!(error);
+        }
+        if let Some(status) = cause.status {
+            record["status"] = json!(status);
+        }
+        if let Some(version) = cause
+            .required_runtime_version
+            .as_deref()
+            .filter(|version| version_token(version))
+        {
+            record["requiredRuntimeVersion"] = json!(version);
+        }
+        record
+    }
 }
 
 /// One chat Agent's state, in the shape of a Host's runtime state.
@@ -101,6 +161,10 @@ pub(crate) struct AgentActivityV1 {
     /// at zero and never order by this observation.
     #[serde(skip)]
     pub(crate) compacting_since_ms: Option<u64>,
+    /// Why the turn `attention_id` names failed. The feed sends it only in
+    /// its failure form.
+    #[serde(skip)]
+    pub(crate) turn_failure: Option<TurnFailure>,
     pub(crate) timeline_epoch: AgentTimelineEpochV1,
     /// The row of the newest finished turn, as a decimal; `0` before the
     /// first. It grows exactly when a turn finishes.
@@ -130,6 +194,17 @@ pub(crate) struct AgentActivityV1 {
     /// changes nothing else announces nothing.
     #[serde(skip)]
     pub(crate) wait_kind: Option<&'static str>,
+    /// Whether Dure doesn't know how the Agent's last turn in a cloud ended
+    /// (`cloud_turn_unconfirmed`, #4607), where the reader asked for it
+    /// ([`ActivityFeed::open_with_cloud_turns`]), also once the Agent ended.
+    /// Only the phone hub's feed does: the app reads the same from the
+    /// conversation itself.
+    #[serde(skip)]
+    pub(crate) cloud_turn_unconfirmed: bool,
+    /// Whether a usage or rate limit stopped the Agent's last turn (#4724).
+    /// Read for the phone hub's feed alone; never sent over the socket.
+    #[serde(skip)]
+    pub(crate) at_limit: bool,
 }
 
 impl AgentActivityV1 {
@@ -194,6 +269,9 @@ pub(crate) struct ActivityFeed {
     /// The conversations that could not be read as they changed.
     unread: BTreeSet<AgentInteractionSessionIdV1>,
     coalesce: Duration,
+    /// Whether it reads the Agents' cloud turns
+    /// ([`AgentActivityV1::cloud_turn_unconfirmed`]).
+    cloud_turns: bool,
 }
 
 impl ActivityFeed {
@@ -215,6 +293,27 @@ impl ActivityFeed {
         notifications: broadcast::Receiver<AgentConversationNotificationV1>,
         coalesce: Duration,
     ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
+        Self::opened(store, runtimes, notifications, coalesce, false).await
+    }
+
+    /// [`Self::open_with`], also reading whether each Agent's last turn in a
+    /// cloud is unconfirmed.
+    pub(crate) async fn open_with_cloud_turns(
+        store: &SqliteDomainStore,
+        runtimes: Arc<AgentConversationRuntimeRegistry>,
+        notifications: broadcast::Receiver<AgentConversationNotificationV1>,
+        coalesce: Duration,
+    ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
+        Self::opened(store, runtimes, notifications, coalesce, true).await
+    }
+
+    async fn opened(
+        store: &SqliteDomainStore,
+        runtimes: Arc<AgentConversationRuntimeRegistry>,
+        notifications: broadcast::Receiver<AgentConversationNotificationV1>,
+        coalesce: Duration,
+        cloud_turns: bool,
+    ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
         let mut feed = Self {
             notifications,
             runtimes,
@@ -223,6 +322,7 @@ impl ActivityFeed {
             complete: false,
             unread: BTreeSet::new(),
             coalesce,
+            cloud_turns,
         };
         let snapshot = feed.snapshot(store).await?;
         Ok((feed, snapshot))
@@ -259,7 +359,7 @@ impl ActivityFeed {
                 );
                 // An Agent that cannot be read now is left out, as if
                 // unobserved, and read again soon.
-                match observe(store, &self.runtimes, &binding.agent_id).await {
+                match self.observe(store, &binding.agent_id).await {
                     Ok(Some(activity)) => {
                         self.sent.insert(binding.agent_id.clone(), activity);
                     }
@@ -349,7 +449,7 @@ impl ActivityFeed {
                         continue;
                     }
                 };
-                match observe(store, &self.runtimes, &agent_id).await {
+                match self.observe(store, &agent_id).await {
                     Ok(Some(activity)) => {
                         if self.sent.get(&agent_id) != Some(&activity) {
                             self.sent.insert(agent_id, activity.clone());
@@ -370,6 +470,14 @@ impl ActivityFeed {
                 return Ok(ActivityEvent::Changes { changes, removed });
             }
         }
+    }
+
+    async fn observe(
+        &self,
+        store: &SqliteDomainStore,
+        agent_id: &AgentIdV1,
+    ) -> Result<Option<AgentActivityV1>, String> {
+        observe_with(store, &self.runtimes, agent_id, self.cloud_turns).await
     }
 
     async fn agent_of(
@@ -425,7 +533,23 @@ pub(crate) async fn observe(
     runtimes: &AgentConversationRuntimeRegistry,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentActivityV1>, String> {
-    let (lifecycle, binding) = match chat_runtime(store, agent_id).await? {
+    observe_with(store, runtimes, agent_id, false).await
+}
+
+/// [`observe`], reading with `cloud_turns` whether the last turn of an Agent
+/// in a cloud is unconfirmed too.
+async fn observe_with(
+    store: &SqliteDomainStore,
+    runtimes: &AgentConversationRuntimeRegistry,
+    agent_id: &AgentIdV1,
+    cloud_turns: bool,
+) -> Result<Option<AgentActivityV1>, String> {
+    let runtime = chat_runtime(store, agent_id).await?;
+    if !matches!(runtime, Some(ChatRuntime::Running(_))) {
+        let rests = runtime.as_ref().is_some_and(ChatRuntime::rests_at_limit);
+        runtimes.note_limit_stop(agent_id, rests);
+    }
+    let (lifecycle, binding) = match runtime {
         Some(ChatRuntime::Running(binding)) => (ActivityLifecycle::Running, binding),
         Some(ChatRuntime::Changing(binding)) => (ActivityLifecycle::Starting, binding),
         Some(
@@ -435,7 +559,7 @@ pub(crate) async fn observe(
         ) => (ActivityLifecycle::Exited, binding),
         None => return Ok(None),
     };
-    activity(store, runtimes, lifecycle, binding)
+    activity(store, runtimes, lifecycle, binding, cloud_turns)
         .await
         .map(Some)
 }
@@ -464,19 +588,51 @@ async fn activity(
     runtimes: &AgentConversationRuntimeRegistry,
     lifecycle: ActivityLifecycle,
     binding: AgentInteractionBindingV1,
+    cloud_turns: bool,
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
+    // The one reading a conversation in a cloud needs more rows for. A start
+    // that can't be read now is no word that it runs here: as with any other
+    // read, what was told before stands, and it is read again soon.
+    let in_cloud = cloud_turns
+        && store
+            .agent_runs_in_cloud(&binding.agent_id)
+            .await
+            .map_err(unavailable)?;
+    let mut unconfirmed = false;
+    let mut at_limit = false;
     let mut attention_since_ms = None;
+    let mut turn_failure = None;
     let (working, attention, attention_id, wait) = if lifecycle == ActivityLifecycle::Running {
-        // A cloud turn's loss is two rows, committed together.
-        let page = read_tail(store, &binding, 2)
+        let limit = if in_cloud {
+            CLOUD_TURN_ROWS
+        } else {
+            ACTIVITY_ROWS
+        };
+        let mut page = read_tail(store, &binding, limit)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
+        let limited = stopped_at_limit(&page);
+        runtimes.note_limit_stop(&binding.agent_id, limited);
+        if in_cloud {
+            unconfirmed = cloud_turn_unconfirmed(&page, true);
+            let older = page.rows.len().saturating_sub(ACTIVITY_ROWS);
+            page.rows.drain(..older);
+        }
         let outcome = ConversationOutcome::read(&page, runtimes);
+        at_limit = limited
+            && outcome.activity.attention == ConversationAttention::Error
+            && outcome.activity.person_wait.is_none();
         let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
             (ConversationAttention::Error, None) => {
+                // Its cause may stand behind a queued message or a restart.
+                turn_failure = read_tail(store, &binding, OUTCOME_TAIL_ROWS)
+                    .await
+                    .map_err(unavailable)?
+                    .as_ref()
+                    .and_then(TurnFailure::read);
                 attention_since_ms = page
                     .latest_failure
                     .as_ref()
@@ -501,6 +657,11 @@ async fn activity(
             outcome.activity.person_wait,
         )
     } else {
+        if in_cloud {
+            unconfirmed = ended_cloud_turn_unconfirmed(store, &binding)
+                .await
+                .map_err(unavailable)?;
+        }
         (false, ConversationAttention::None, None, None)
     };
     let reason_check = wait.as_ref().and_then(|wait| wait.check);
@@ -533,13 +694,34 @@ async fn activity(
         attention_id,
         compacting_since_ms,
         attention_since_ms,
+        turn_failure,
         timeline_epoch: binding.timeline_epoch,
         turn_completed_sequence: completed.to_string(),
         background_work: None,
         reason_code: wait.map(|wait| wait.reason_code),
         reason_check,
         wait_kind,
+        cloud_turn_unconfirmed: unconfirmed,
+        at_limit,
     })
+}
+
+/// Whether the last cloud turn of an Agent that no runtime runs is
+/// unconfirmed. Read from the conversation as it is bound now, as the desktop
+/// reads it: what ended the Agent may have moved it to another runtime.
+pub(crate) async fn ended_cloud_turn_unconfirmed(
+    store: &SqliteDomainStore,
+    binding: &AgentInteractionBindingV1,
+) -> Result<bool, dure_app::DomainStoreErrorV1> {
+    let Some(bound) = store
+        .agent_interaction(&binding.interaction_session_id)
+        .await?
+    else {
+        return Ok(false);
+    };
+    Ok(read_tail(store, &bound, CLOUD_TURN_ROWS)
+        .await?
+        .is_some_and(|page| cloud_turn_unconfirmed(&page, true)))
 }
 
 #[derive(Deserialize)]
@@ -556,12 +738,15 @@ enum Form {
     Wait,
     Since,
     Compaction,
+    Failure,
 }
 
 impl Form {
     fn asked(required: &[String]) -> Self {
         let asks = |form| required.iter().any(|capability| capability == form);
-        if asks(COMPACTION_CAPABILITY) {
+        if asks(FAILURE_CAPABILITY) {
+            Self::Failure
+        } else if asks(COMPACTION_CAPABILITY) {
             Self::Compaction
         } else if asks(SINCE_CAPABILITY) {
             Self::Since
@@ -656,9 +841,15 @@ fn records(agents: &[AgentActivityV1], form: Form) -> Value {
 /// failed, if one did. A record without it waits on nobody, so a reader
 /// drops the wait it had. A code that isn't a plain token is left out, and
 /// the kind still says the prompt waits. The since form also says when the
-/// open request began (#4149), or the turn failed (#4550).
+/// open request began (#4149), or the turn failed (#4550); the failure form
+/// says why it did.
 fn record(agent: &AgentActivityV1, form: Form) -> Value {
     let mut record = json!(agent);
+    if form >= Form::Failure
+        && let Some(failure) = &agent.turn_failure
+    {
+        record["turnFailure"] = failure.record();
+    }
     if form >= Form::Compaction
         && let Some(since) = agent.compacting_since_ms
     {
@@ -684,6 +875,13 @@ fn record(agent: &AgentActivityV1, form: Form) -> Value {
     record
 }
 
+fn version_token(version: &str) -> bool {
+    (1..=64).contains(&version.len())
+        && version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".+-".contains(&byte))
+}
+
 fn wait_code(code: &str) -> bool {
     (1..=WAIT_CODE_BYTES).contains(&code.len())
         && code
@@ -706,12 +904,15 @@ mod tests {
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1),
             compacting_since_ms: None,
+            turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
             background_work: None,
             reason_code: None,
             reason_check: None,
             wait_kind: None,
+            cloud_turn_unconfirmed: false,
+            at_limit: false,
         };
         assert_eq!(
             event_body(
@@ -764,12 +965,15 @@ mod tests {
             attention_id: Some("login:managed_provider_credential_stale:message-1".into()),
             attention_since_ms: None,
             compacting_since_ms: None,
+            turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
             reason_code: Some("managed_provider_credential_stale".into()),
             reason_check: None,
             wait_kind: Some("login"),
+            cloud_turn_unconfirmed: false,
+            at_limit: false,
         };
         let body = event_body(
             "request-1",
@@ -812,12 +1016,15 @@ mod tests {
             attention_id: Some(format!("wait:{code}:message-1")),
             attention_since_ms: None,
             compacting_since_ms: None,
+            turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
             reason_code: Some(code.into()),
             reason_check: check,
             wait_kind,
+            cloud_turn_unconfirmed: false,
+            at_limit: false,
         };
         let sent = |agent: AgentActivityV1| {
             event_body(
@@ -915,12 +1122,16 @@ mod tests {
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1_700_000_000_000),
             compacting_since_ms: None,
+            turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
             background_work: None,
             reason_code: Some("managed_provider_stop_failed".into()),
             reason_check: None,
             wait_kind: Some("resume"),
+            // The app reads this from the conversation: no form sends it.
+            cloud_turn_unconfirmed: true,
+            at_limit: true,
         };
         let form = |capabilities: &[&str]| {
             Form::asked(&capabilities.iter().map(|&it| it.into()).collect::<Vec<_>>())
@@ -931,6 +1142,7 @@ mod tests {
         );
         assert_eq!(asked["attentionSinceUnixMs"], json!(1_700_000_000_000_u64));
         assert_eq!(asked["wait"]["kind"], "resume");
+        assert!(!asked.to_string().contains("nconfirmed"), "{asked}");
         for less in [form(&[WAIT_CAPABILITY]), form(&[])] {
             let told = record(&asking, less);
             assert!(told.get("attentionSinceUnixMs").is_none(), "{told}");
@@ -971,6 +1183,31 @@ mod tests {
         };
         let told = record(&settled, Form::Since);
         assert!(told.get("attentionSinceUnixMs").is_none(), "{told}");
+        // Only plain tokens of a failure's cause leave the backend (#4550).
+        let failed = AgentActivityV1 {
+            turn_failure: Some(TurnFailure {
+                reason: AgentTurnFailureReasonV1::ProviderError,
+                cause: Some(AgentTurnFailureCauseV1 {
+                    error: Some("See /private/path".into()),
+                    status: Some(400),
+                    required_runtime_version: Some("2.1.400".into()),
+                }),
+            }),
+            ..settled
+        };
+        assert_eq!(
+            record(&failed, form(&[FAILURE_CAPABILITY]))["turnFailure"],
+            json!({
+                "reason": "provider_error",
+                "status": 400,
+                "requiredRuntimeVersion": "2.1.400",
+            })
+        );
+        assert!(
+            record(&failed, Form::Compaction)
+                .get("turnFailure")
+                .is_none()
+        );
     }
 
     #[test]

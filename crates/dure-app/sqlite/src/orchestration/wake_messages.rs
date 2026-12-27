@@ -104,7 +104,81 @@ const WRITTEN_TOGETHER: &str = woken_rows!(
      ORDER BY delivery.event_cursor"
 );
 
+const REQUEST_VERSIONS: &str =
+    "SELECT record_json FROM workflow_interactions WHERE interaction_id GLOB ?1";
+
+const CHILD_REQUESTS: &str = woken_rows!(
+    "workflow_interaction_deliveries AS delivery
+        INDEXED BY workflow_interaction_deliveries_unacknowledged",
+    "delivery.delivery_state <> 'acknowledged' AND delivery.delivery_state = 'queued'
+       AND json_extract(event.event_json, '$.kind.interactionId') GLOB 'message.child-result.*'
+       AND json_valid(interaction.record_json)
+       AND json_extract(interaction.record_json, '$.common.sender.replaceKey') GLOB 'dure.child-request.*'"
+);
+
 impl crate::SqliteDomainStore {
+    /// Once per pass, from queued deliveries through their Events. A broken
+    /// row cannot tell us to settle it or prevent reading a sibling.
+    pub async fn unread_child_requests(
+        &self,
+    ) -> Result<Vec<(InteractionRecord, DeliveryReceipt)>, DomainStoreErrorV1> {
+        let rows = sqlx::query_as::<_, (String, String, String, String)>(CHILD_REQUESTS)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_child_requests", error))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(_, receipt, _, record)| {
+                Some((
+                    decode_domain(record, "child request").ok()?,
+                    decode_domain(receipt, "child request delivery").ok()?,
+                ))
+            })
+            .collect())
+    }
+
+    /// Only versions of this exact marker share its fixed-length digest.
+    /// A settled version contributes its revision to the next Message's ID.
+    pub async fn settled_request_revision(&self, id: &str) -> Result<u128, DomainStoreErrorV1> {
+        let versions = sqlx::query_scalar(REQUEST_VERSIONS)
+            .bind(format!("{id}*"))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("settled_request_revision", error))?;
+        let mut revision = 0;
+        for row in versions {
+            let message: InteractionRecord = decode_domain(row, "child request")?;
+            if message.is_settled_message() {
+                revision += u128::from(message.common().revision.get());
+            }
+        }
+        Ok(revision)
+    }
+
+    pub async fn revise_child_request(
+        &self,
+        request: &InteractionRecord,
+        delivery: &DeliveryReceipt,
+        title: String,
+        markdown: String,
+        settled_at: Option<i64>,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        self.interaction_store()
+            .transact(
+                &request.common().target.authority,
+                Scope::Delivery(&delivery.receipt_id),
+                |state| {
+                    let changed = match settled_at {
+                        Some(now) => state.settle_unread_message(request, title, markdown, now)?,
+                        None => state.reopen_unread_message(request, title, markdown)?,
+                    };
+                    Ok((changed, changed))
+                },
+            )
+            .await
+            .map_err(|error| map_orchestration_store("revise_child_request", error))
+    }
+
     /// Pending channel messages a digest will cover, without observing or
     /// acknowledging them. The caller verifies authors in the personal store.
     /// The row cap bounds the preview; the ordinary inbox read keeps the rest.
@@ -184,7 +258,8 @@ async fn named_delivery(
     let past = format!("{first}~");
     let mut named = rows(
         sqlx::query(woken_rows!(
-            "(SELECT DISTINCT authority_key FROM workflow_interaction_authorities) AS authority
+            "(WITH RECURSIVE keys(k) AS (SELECT min(authority_key) FROM workflow_interaction_authorities UNION ALL
+                SELECT (SELECT min(authority_key) FROM workflow_interaction_authorities WHERE authority_key>k) FROM keys WHERE k IS NOT NULL) SELECT k AS authority_key FROM keys) AS authority
              JOIN workflow_interaction_deliveries AS delivery
                ON delivery.authority_key = authority.authority_key",
             "delivery.receipt_id >= ?1 AND delivery.receipt_id < ?2 LIMIT 2"
@@ -237,6 +312,42 @@ mod tests {
     use sqlx::AssertSqlSafe;
 
     use super::*;
+
+    #[tokio::test]
+    async fn child_requests_start_at_queued_deliveries() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::SqliteDomainStore::open(root.path().join("store.sqlite3"))
+            .await
+            .unwrap();
+        let marker = sqlx::query(AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {REQUEST_VERSIONS}"
+        )))
+        .bind("message.child-result.1234*")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            marker.get::<String, _>("detail"),
+            "SEARCH workflow_interactions USING INDEX workflow_interactions_interaction_id (interaction_id>? AND interaction_id<?)"
+        );
+        let plan = sqlx::query(AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {CHILD_REQUESTS}"
+        )))
+        .fetch_all(&store.pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<String, _>("detail"))
+        .collect::<Vec<_>>();
+        assert_eq!(
+            plan,
+            [
+                "SCAN delivery USING INDEX workflow_interaction_deliveries_unacknowledged",
+                "SEARCH event USING PRIMARY KEY (authority_key=? AND cursor=?)",
+                "SEARCH interaction USING PRIMARY KEY (authority_key=? AND interaction_id=?) LEFT-JOIN",
+            ]
+        );
+    }
 
     /// Both reads of a participant's deliveries start at the deliveries and
     /// find each Event and interaction by its key, however long the history.

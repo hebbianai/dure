@@ -28,6 +28,8 @@ mod marker;
 #[path = "provider_credential_profile_servers.rs"]
 pub(crate) mod servers;
 
+pub(crate) const FIRST_SETUP_OPEN: &str = "antigravity_first_setup_open";
+
 use crate::backend_log;
 use crate::backend_log::event::{self, AccountProvider, SystemCode};
 use crate::listed_sign_ins::{ListedSignIn, ListedSignIns};
@@ -123,6 +125,11 @@ impl PreparedProviderCredentialLaunchV1 {
 }
 
 pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
+    /// Only a confirmed missing program rules out an otherwise unknown login.
+    fn program_missing(&self, _provider: &ProviderIdV1) -> bool {
+        false
+    }
+
     /// How many process sessions run the provider on the account `folder`.
     fn sessions_on(
         &self,
@@ -323,6 +330,16 @@ impl NativeProviderCredentialProfileLaunchPreparer {
 }
 
 impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfileLaunchPreparer {
+    fn program_missing(&self, provider: &ProviderIdV1) -> bool {
+        use crate::provider_executable::{
+            provider_executable_missing, resolve_provider_executable,
+        };
+        dure_provider_adapter::native_provider_preflight_plan(provider).is_some_and(|plan| {
+            resolve_provider_executable(&plan.executable)
+                .is_err_and(|error| provider_executable_missing(&error))
+        })
+    }
+
     fn platform_home(&self) -> Option<&Path> {
         self.platform_home.as_deref()
     }
@@ -1434,6 +1451,47 @@ where
         Ok(final_registration.profile)
     }
 
+    /// Read the same login agy would open, without preparing or changing it.
+    pub(crate) async fn first_setup_open(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> bool {
+        let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+        if provider.as_str() != agy.provider() {
+            return false;
+        }
+        let Ok(registration) = self
+            .inspect_registration(provider, profile, AccountLookup::Bound)
+            .await
+        else {
+            return false;
+        };
+        let home = match &registration {
+            Some(registered) => registered.directory.canonical_path.as_path(),
+            // The inherited launcher variable can redirect the default login.
+            None if std::env::var_os(agy.state_variable()).is_some_and(|dir| !dir.is_empty()) => {
+                return false;
+            }
+            None => match self.launch_preparer.platform_home() {
+                Some(home) => home,
+                None => return false,
+            },
+        };
+        let [folder, login] = agy.login_directories(home);
+        tokio::task::spawn_blocking(move || {
+            // SAFETY: geteuid only reads the process's effective user ID.
+            #[cfg(unix)]
+            let owner = Some(unsafe { libc::geteuid() });
+            // Windows files carry no user number to compare.
+            #[cfg(windows)]
+            let owner = None;
+            dure_provider_hooks::start::first_setup_open("antigravity", [&folder, &login], owner)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     /// A Run can check for conflicts before it acquires a workspace. This
     /// does not grant launch authority: preparation resolves the account again.
     pub(crate) async fn check_launch_links(
@@ -1999,19 +2057,36 @@ where
     /// alone: the login registered for it now may be another one.
     pub(crate) async fn observe_recovery_pool(
         &self,
-        (source_provider, source): (&ProviderIdV1, &AgentExecutionProfileV1),
+        (source_policy, source): (&ProviderRecoveryPolicyV1, &AgentExecutionProfileV1),
         model: Option<&str>,
         matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
-    ) -> RecoveryPoolObservationV1 {
+        terminal: bool,
+    ) -> Result<RecoveryPoolObservationV1, &'static str> {
         let provider_id = &policy.provider_id;
         let registered = self.store.provider_credential_profiles(provider_id).await;
         let read_registered = registered.is_ok();
         let registered = registered.unwrap_or_default();
         // An Agent that goes on with another provider comes from none of the
         // policy's own logins.
+        let source_provider = &source_policy.provider_id;
         let same_provider = source_provider == provider_id;
+        let source_registered = if same_provider {
+            Vec::new()
+        } else {
+            self.store
+                .provider_credential_profiles(source_provider)
+                .await
+                .map_err(|_| "agent_recovery_store_failed")?
+        };
+        let mut pool = RecoveryPoolObservationV1::default();
+        // Without the registered accounts, aliases of grouped logins cannot be
+        // recognized; fail the look rather than poisoning the attempt or
+        // risking a cross-group move.
+        if !read_registered && !policy.groups.is_empty() {
+            return Err("agent_recovery_store_failed");
+        }
         // A source that names its account ID alone may run another login than
         // the one registered for it now: nothing known of that one decides.
         let source_login = match source.unclaimed_reference_id() {
@@ -2025,9 +2100,8 @@ where
                 .await
                 .unwrap_or_default(),
         };
-        let mut pool = RecoveryPoolObservationV1::default();
         if matching.is_some() && !source_login.allows_alternative(source) {
-            return pool;
+            return Ok(pool);
         }
         for account in &policy.accounts {
             // A forgotten account takes no Agent, though the policy may still
@@ -2041,19 +2115,34 @@ where
                 continue;
             }
             let target = account.execution_profile();
+            if terminal && self.first_setup_open(provider_id, &target).await {
+                pool.set_aside.unusable.push(account.profile.clone());
+                continue;
+            }
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
-            if !policy.may_move(
-                ProviderRecoveryLoginV1 {
-                    login: source,
-                    organization: source_login.organization.as_ref(),
-                },
-                ProviderRecoveryLoginV1 {
-                    login: &target,
-                    organization: login.as_ref().and_then(|login| login.organization.as_ref()),
-                },
-            ) {
+            let from = ProviderRecoveryLoginV1 {
+                login: source,
+                organization: source_login.organization.as_ref(),
+            };
+            let to = ProviderRecoveryLoginV1 {
+                login: &target,
+                organization: login.as_ref().and_then(|login| login.organization.as_ref()),
+            };
+            let may_move = if same_provider {
+                policy.may_move_with(&registered, from, to)
+            } else {
+                dure_app::cross_provider_move_boundary(
+                    Some(source_policy),
+                    &source_registered,
+                    from,
+                    Some(policy),
+                    &registered,
+                    to,
+                ) == dure_app::RecoveryMoveBoundaryV1::Allowed
+            };
+            if !may_move {
                 pool.set_aside
                     .other_organization
                     .push(account.profile.clone());
@@ -2095,7 +2184,7 @@ where
                 pool.set_aside.unusable.push(account.profile.clone());
             }
         }
-        pool
+        Ok(pool)
     }
 
     /// When one login's limit resets, as its provider last reported the
@@ -2149,6 +2238,44 @@ where
         provider_id: &ProviderIdV1,
     ) -> Option<crate::provider_login_observation::UsageCheckStampV1> {
         self.launch_preparer.usage_check_stamp(provider_id)
+    }
+
+    pub(crate) fn program_missing(&self, provider: &ProviderIdV1) -> bool {
+        self.launch_preparer.program_missing(provider)
+    }
+
+    /// A suggestion must not create a generation marker or repair a
+    /// registration. Launch resolution repeats the identity check in full.
+    pub(crate) async fn inspect_launch_profile(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialProfileErrorV1> {
+        let seen = self
+            .inspect_registration(provider, profile, AccountLookup::Registered)
+            .await
+            .map_err(|failure| failure.error)?;
+        Ok(seen.map(|entry| ResolvedProviderCredentialProfileV1 {
+            profile: entry.registration.profile,
+            directory: entry.directory.canonical_path,
+            directory_device: entry.directory.device,
+            directory_inode: entry.directory.inode,
+        }))
+    }
+
+    /// Check the launch environment without preparing or copying any profile.
+    pub(crate) async fn launch_sign_in(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        now: i64,
+    ) -> Result<Option<bool>, ProviderCredentialProfileErrorV1> {
+        let resolved = self.inspect_launch_profile(provider, profile).await?;
+        let environment = native_provider_state_environment(provider, resolved.as_ref())?;
+        Ok(self
+            .launch_preparer
+            .login_signed_in(provider, &environment, now)
+            .await)
     }
 
     /// The host's latest record of the login one execution profile runs.

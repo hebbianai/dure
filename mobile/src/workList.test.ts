@@ -17,6 +17,7 @@ import {
 	searchWork,
 	type WorkItem,
 	type WorkList,
+	workItemAway,
 	workItemName,
 	workItemOpens,
 	workItems,
@@ -872,6 +873,7 @@ describe("Finished on the phone", () => {
 				direct: {
 					...talk(id, test.minutes ?? 1440, "Done", { ...test, mine: test.person }),
 					...(test.received && { messagesReceived: true as const }),
+					...(test.unconfirmed && { messagesUnconfirmed: true as const }),
 					key: id, source: { profile: "alpha" }, notSent: test.notSent,
 				},
 			}),
@@ -1058,6 +1060,7 @@ describe("Finished on the phone", () => {
 				agent("ended", "exited", { patch: gone }),
 				agent("received", "exited", { patch: gone }),
 				agent("unheard", "exited", { patch: gone }),
+				agent("lost", "exited", { patch: gone }),
 				agent("unread", "exited", { patch: gone }),
 				agent("moving", "exited", { patch: { ...gone, presentation: { switchingAccount: true } } }),
 				agent("running", "waiting"),
@@ -1066,6 +1069,8 @@ describe("Finished on the phone", () => {
 				talk("ended", 5, "Done"),
 				{ ...talk("received", 6, "Rebase it", { mine: true }), messagesReceived: true },
 				talk("unheard", 7, "Rebase it", { mine: true }),
+				// Nobody knows whether it had the person's message (#4301): it waits.
+				{ ...talk("lost", 4, "Rebase it", { mine: true }), messagesUnconfirmed: true },
 				talk("unread", 8, "Done", { unread: 1 }),
 				talk("moving", 9, "Done"),
 				talk("running", 10, "Done"),
@@ -1073,8 +1078,8 @@ describe("Finished on the phone", () => {
 			],
 		);
 		expect(finished(list)).toEqual(["Agent ended", "Talk removed", "Agent received"]);
-		expect(names(list.top)).toEqual(["Agent unread"]);
-		expect(names(workItems(list))).toHaveLength(7);
+		expect(names(list.top)).toEqual(["Agent lost", "Agent unread"]);
+		expect(names(workItems(list))).toHaveLength(8);
 	});
 
 	it("keeps a lead that ended in its place while its worker still runs", () => {
@@ -1087,6 +1092,74 @@ describe("Finished on the phone", () => {
 		);
 		expect(finished(team("working"))).toEqual([]);
 		expect(finished(team("exited"))).toEqual(["Agent lead", "Agent worker"]);
+	});
+
+	it("keeps an agent that ended with an unconfirmed cloud turn, and its lead, until the turn is settled (#4607)", () => {
+		const team = (told: Record<string, unknown>) => {
+			const gone = { ready: false, lifecycle: "exited" };
+			return project(
+				[
+					agent("lead", "exited", { patch: gone }),
+					// A chat row is always openable: only its state says that it ended.
+					agent("worker", "exited", { manager: "lead", patch: { agent_chat: true, presentation: told } }),
+					agent("other", "exited", { patch: gone }),
+				],
+				[talk("lead", 5, "Done"), talk("worker", 6, "On it"), talk("other", 7, "Done")],
+			);
+		};
+		const unconfirmed = team({ cloudTurnUnconfirmed: true });
+		expect(finished(unconfirmed)).toEqual(["Agent other"]);
+		expect(grouped(unconfirmed)[0]).toEqual(["Atlas", "Agent lead", "Agent worker"]);
+		// The answer came, or the computer is older: nothing is said of it.
+		const settled = team({});
+		expect(finished(settled)).toEqual(["Agent lead", "Agent worker", "Agent other"]);
+		for (const odd of [undefined, null, false, "true", 1, {}, []])
+			expect(finished(team({ cloudTurnUnconfirmed: odd }))).toEqual(finished(settled));
+	});
+
+	it("lists a stopped cloud agent as its computer sends it: not running, in place with its lead, no mark (#4607)", () => {
+		// `phone_list.rs` pins what the hub says of the row; with the app
+		// closed it names no project of its own.
+		const sent = (presentation: Record<string, unknown>) =>
+			agent("worker", "exited", { manager: "lead", patch: { agent_chat: true, chat_watch: true, mark_read: true, presentation } });
+		const list = project(
+			[
+				agent("lead", "exited", { patch: { ready: false, lifecycle: "exited" } }),
+				sent({ cloudTurnUnconfirmed: true, removable: true }),
+			],
+			[talk("lead", 5, "Done"), talk("worker", 6, "On it")],
+		);
+		const row = workItems(list).find((each) => each.view?.agentId === "agent-worker")!;
+		expect(finished(list)).toEqual([]);
+		expect(grouped(list)[0]).toEqual(["Atlas", "Agent lead", "Agent worker"]);
+		expect(row.waits).toBe(false);
+		expect(row.card).toBeUndefined();
+		expect(row.view?.need).toBeUndefined();
+		expect(list.waiting).toBe(0);
+		expect(workRowState(row.view!)).toBe("exited");
+		expect(workItemAway(row)?.kind).toBe("notRunning");
+		expect(workItemOpens(row)).toBeDefined();
+		// The next list comes without it, and its lead folds.
+		const gone = project([agent("lead", "exited", { patch: { ready: false, lifecycle: "exited" } })], [talk("lead", 5, "Done")]);
+		expect(finished(gone)).toEqual(["Agent lead"]);
+	});
+
+	it("leaves pinned, asking and unread rows with an unconfirmed cloud turn where they were", () => {
+		const places = (told: Record<string, unknown>) => {
+			const patch = { ready: false, lifecycle: "exited", presentation: told };
+			const list = project(
+				[
+					agent("pinned", "exited", { pinned: true, patch }),
+					agent("asking", "exited", { patch }),
+					agent("unread", "exited", { patch }),
+					agent("resting", "exited", { patch: { ...patch, presentation: { ...told, restingSinceMs: now } } }),
+				],
+				[talk("pinned", 5, "Done"), talk("asking", 6, "Which?", { asking: 1 }), talk("unread", 7, "Done", { unread: 1 }), talk("resting", 8, "Done")],
+			);
+			return { top: names(list.top), groups: grouped(list) };
+		};
+		expect(places({ cloudTurnUnconfirmed: true })).toEqual(places({}));
+		expect(places({}).top).toEqual(["Agent asking", "Agent unread"]);
 	});
 
 	it("never takes a count, an old computer's missing state or a cached inbox for confirmation", () => {

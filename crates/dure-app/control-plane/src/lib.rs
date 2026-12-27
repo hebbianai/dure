@@ -14,6 +14,7 @@ pub mod acp_connection_driver;
 mod acp_timeline_bridge;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
+mod agent_compaction;
 pub mod agent_conversation;
 mod agent_conversation_activity;
 pub mod agent_conversation_api;
@@ -80,6 +81,7 @@ mod backend_runtime_root;
 mod backend_scope;
 mod bounded_log;
 mod browser_service;
+mod chat_limits;
 mod child_result_delivery;
 mod child_result_notices;
 mod child_result_policy;
@@ -95,6 +97,7 @@ mod codex_connection_driver_protocol;
 mod codex_structured_connection;
 mod codex_timeline_bridge;
 mod dispatch_deadlines;
+mod exact_path;
 mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
@@ -154,6 +157,10 @@ mod pi_session_client;
 mod pi_timeline_bridge;
 mod previous_backend;
 mod primary_checkout;
+#[cfg(unix)]
+mod private_driver_socket;
+#[cfg(windows)]
+#[path = "private_driver_socket_windows.rs"]
 mod private_driver_socket;
 mod private_record;
 mod project_catalog;
@@ -204,6 +211,7 @@ mod structured_provider_runtime;
 mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;
+mod timeline_turns;
 mod work_claim;
 mod workspace_git;
 
@@ -893,6 +901,7 @@ struct ServiceState {
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
+    provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
     agent_directory_root: PathBuf,
@@ -923,6 +932,7 @@ struct ServiceState {
     native_limits: agent_recovery::LimitEpisodes,
     /// What each Agent's latest turn ran on, for the listings.
     turn_models: agent_turn_model::TurnModels,
+    compactions: agent_compaction::Compactions,
     limit_moves: phone_hub::LimitMoves,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     rehost_watches: managed_rehost_recovery::RehostWatches,
@@ -947,6 +957,64 @@ struct ServiceState {
 }
 
 impl ServiceState {
+    async fn first_setup_blocks(
+        &self,
+        source: &dure_app::AgentRuntimeSelectionV1,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        mode: dure_app::AgentInteractionProfileV1,
+        wake: bool,
+    ) -> bool {
+        let profiles = &self.credential_profiles;
+        mode == dure_app::AgentInteractionProfileV1::NativeCli
+            && (wake
+                || source.interaction_profile != mode
+                || &source.provider_id != provider
+                || source.execution_profile.reference_id() != profile.reference_id())
+            && profiles.first_setup_open(provider, profile).await
+    }
+
+    async fn first_setup_on_resume(
+        &self,
+        intent: &dure_app::AgentRuntimeTransitionIntentV1,
+        wake: bool,
+    ) -> Result<Option<BackendDispatchError>, DomainStoreErrorV1> {
+        let source = &intent.source;
+        let provider = intent.target_provider_id();
+        let profile = &intent.target_execution_profile;
+        let mode = intent.target_interaction_profile;
+        if mode == dure_app::AgentInteractionProfileV1::NativeCli
+            && provider.as_str() == "antigravity"
+            && !self.store.agent_runs_in_cloud(&source.agent_id).await?
+            && self
+                .first_setup_blocks(source, provider, profile, mode, wake)
+                .await
+        {
+            return Ok(Some(self.first_setup_refusal(profile, true).await));
+        }
+        Ok(None)
+    }
+
+    async fn first_setup_refusal(
+        &self,
+        profile: &AgentExecutionProfileV1,
+        unchanged: bool,
+    ) -> BackendDispatchError {
+        let provider = ProviderIdV1::new("antigravity").expect("valid provider");
+        let account = profile.reference_id();
+        let name = agent_recovery::account_name(&self.store, &provider, profile)
+            .await
+            .unwrap_or_default();
+        let login = name.as_deref().unwrap_or("this account");
+        let (prefix, choice) = match unchanged {
+            true => ("Nothing changed. ", ""),
+            false => ("", ", or start this one as a Chat"),
+        };
+        BackendDispatchError::terminal(provider_credential_profile::FIRST_SETUP_OPEN)
+            .with_message(&format!("{prefix}Antigravity's first setup is still open for {login}. Start an agent on it without a task and answer its questions in its terminal{choice}. Then try again."))
+            .with_details(json!({ "accountId": account, "accountName": name, "unchanged": unchanged }))
+    }
+
     /// A provider refused to plan a launch. When the refused check is the
     /// managed integration, also name the unmet requirement and the document
     /// (relative to the Dure home) so the caller can fix the host.
@@ -1104,7 +1172,7 @@ enum BackendFailureDispositionV1 {
     Terminal,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct BackendDispatchError {
     code: String,
     message: String,
@@ -1121,6 +1189,13 @@ impl BackendDispatchError {
             details: None,
             disposition: BackendFailureDispositionV1::RetrySame,
         }
+    }
+
+    fn deadline_exceeded() -> Self {
+        Self::retry_same(
+            "backend_request_deadline_exceeded",
+            "backend request deadline exceeded",
+        )
     }
 
     fn terminal(code: &str) -> Self {
@@ -1384,18 +1459,21 @@ fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
 /// Opens or creates the owner-only regular file at `path` with `options`,
 /// never through a link.
 fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, ControlPlaneError> {
+    #[cfg(unix)]
     let file = options
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
         .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
+    #[cfg(windows)]
+    let file = made_or_opened(options, path)?;
+    let entry = Entry::of(&file)?;
+    if !entry.metadata().is_file() {
         return Err(ControlPlaneError::Invalid(
             "backend file must be a regular file",
         ));
     }
-    if !owner_only(&metadata) {
+    if !entry.owner_only() {
         return Err(ControlPlaneError::Invalid(
             "backend file must be owner-only",
         ));
@@ -1403,11 +1481,31 @@ fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, Co
     Ok(file)
 }
 
+/// Opens the file at `path` with `options`, never through a link, and makes it
+/// first, private, when nothing is there.
+fn made_or_opened(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    use dure_private_files::{create_private_file, open_without_following};
+    match create_private_file(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Entry::kept_at(path)?;
+        }
+        Err(error) => return Err(error),
+    }
+    open_without_following(path, options)
+}
+
 /// Opens or creates the store file at `path`, in the backend's private folder,
 /// and leaves it owner-only. The app's helper made it with the umask's mode
 /// where it started an agent before this backend was installed (#4085). A link,
 /// another kind of file and one of another account are refused as they are.
 fn owner_store_file(path: &Path) -> Result<File, ControlPlaneError> {
+    let unopened = |error: io::Error| {
+        ControlPlaneError::Message(format!(
+            "backend/application-state.sqlite3 can't be opened: {error}"
+        ))
+    };
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -1420,24 +1518,29 @@ fn owner_store_file(path: &Path) -> Result<File, ControlPlaneError> {
             Some(libc::ELOOP) => ControlPlaneError::Invalid(
                 "backend/application-state.sqlite3 is a link, not the backend's own file",
             ),
-            _ => ControlPlaneError::Message(format!(
-                "backend/application-state.sqlite3 can't be opened: {error}"
-            )),
+            _ => unopened(error),
         })?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
+    #[cfg(windows)]
+    let file = made_or_opened(OpenOptions::new().read(true).write(true), path).map_err(unopened)?;
+    let entry = Entry::of(&file)?;
+    if !entry.metadata().is_file() {
         return Err(ControlPlaneError::Invalid(
             "backend/application-state.sqlite3 is not a regular file",
         ));
     }
-    // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
-    if metadata.uid() != unsafe { libc::geteuid() } {
+    if !entry.is_this_accounts() {
         return Err(ControlPlaneError::Invalid(
             "backend/application-state.sqlite3 belongs to another account",
         ));
     }
-    if !owner_only(&metadata) {
+    if !entry.owner_only() {
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        // Nothing before this backend made one on Windows.
+        #[cfg(windows)]
+        return Err(ControlPlaneError::Invalid(
+            "others may open backend/application-state.sqlite3",
+        ));
     }
     Ok(file)
 }
@@ -2180,7 +2283,12 @@ async fn query_hmux_with_lifecycle(
         .stdout
         .take()
         .ok_or(HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-    let output = timeout(HMUX_QUERY_TIMEOUT, async {
+    let budget = HMUX_QUERY_TIMEOUT;
+    #[cfg(test)]
+    let budget = workflow_tests::hmux_query::QUERY_TIMEOUT
+        .try_with(|limit| *limit)
+        .unwrap_or(budget);
+    let output = timeout(budget, async {
         let mut bytes = Vec::new();
         let mut bounded = (&mut stdout).take(MAX_HMUX_OUTPUT_BYTES as u64 + 1);
         bounded
@@ -2535,11 +2643,16 @@ fn provider_launch_defaults_error(error: DomainStoreErrorV1) -> BackendDispatchE
     }
 }
 
-fn agent_spawn_preview_failure(
+async fn agent_spawn_preview_failure(
     state: &ServiceState,
     body: &Value,
     code: String,
 ) -> BackendDispatchError {
+    if code == provider_credential_profile::FIRST_SETUP_OPEN {
+        let profile = serde_json::from_value(body["executionProfile"].clone())
+            .unwrap_or(AgentExecutionProfileV1::ProviderDefault);
+        return state.first_setup_refusal(&profile, false).await;
+    }
     if let Some(detail) = crate::managed_structured_runtime::cloud::diagnostic(&code) {
         return BackendDispatchError::terminal(&code).with_message(detail);
     }
@@ -2786,6 +2899,20 @@ async fn apply_agent_spawn_once(
         // account before that stage, without interfering with later replays.
         if receipt.completed.is_empty() {
             let request = &receipt.plan.request;
+            if request.prompt_digest.is_some()
+                && matches!(
+                    receipt.plan.launch,
+                    AgentSpawnLaunchPlanV1::NativeCli { .. }
+                )
+                && state
+                    .credential_profiles
+                    .first_setup_open(&request.provider_id, &request.execution_profile)
+                    .await
+            {
+                return Err(state
+                    .first_setup_refusal(&request.execution_profile, false)
+                    .await);
+            }
             state
                 .credential_profiles
                 .check_launch_links(&request.provider_id, &request.execution_profile)
@@ -2809,6 +2936,9 @@ async fn apply_agent_spawn_once(
     }
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
+        if applied.plan.request.provider_id.as_str() == "claude" {
+            state.compactions.runtime_changed(&applied.plan.agent_id);
+        }
         // A child started before the update can still have a held note.
         if has_note {
             agent_start::finish_note(state, &applied).await?;
@@ -4499,6 +4629,7 @@ async fn dispatch_authorized(
         | "provider_recovery.observe_usage"
         | "agent_recovery.read"
         | "agent_recovery.waits"
+        | provider_recovery_api::FAULT_SETTLE_OPERATION
         | provider_recovery_api::PIN_GET_OPERATION
         | provider_recovery_api::PIN_PUT_OPERATION => {
             boxed_operation(|| {
@@ -4677,6 +4808,12 @@ async fn dispatch_authorized(
         agent_start::CLOUD_ENVIRONMENTS => {
             boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
         }
+        agent_start::CHOOSE_PLACE => {
+            boxed_operation(|| agent_start::choose_place(state, &request.body)).await
+        }
+        agent_spawn_preview::suggest::OPERATION => {
+            boxed_operation(|| agent_spawn_preview::suggest::read(state, request)).await
+        }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
                 return Err(
@@ -4699,9 +4836,10 @@ async fn dispatch_authorized(
             }
         }
         "agent_spawn.preview" => {
-            boxed_operation(|| preview_agent_spawn(state, &authority, &request.body))
-                .await
-                .map_err(|code| agent_spawn_preview_failure(state, &request.body, code))
+            match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
+                Ok(value) => Ok(value),
+                Err(code) => Err(agent_spawn_preview_failure(state, &request.body, code).await),
+            }
         }
         "agent_spawn.apply" => {
             let body: agent_spawn_apply::AgentSpawnApplyBody =
@@ -4729,7 +4867,17 @@ async fn dispatch_authorized(
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_list_request_invalid".to_string())?;
             boxed_operation(|| {
-                agent_spawn_api::list(&state.store, state.pull_requests.observations(), body)
+                let follows = request
+                    .expected
+                    .required_capabilities
+                    .iter()
+                    .any(|name| name == pull_requests::follow::CAPABILITY);
+                agent_spawn_api::list(
+                    &state.store,
+                    state.pull_requests.observations(),
+                    follows,
+                    body,
+                )
             })
             .await
             .map_err(Into::into)
@@ -4851,7 +4999,10 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_compaction::OPERATION
         | agent_turn_model::OPERATION
+        | pull_requests::follow::GET
+        | pull_requests::follow::SET
         | agent_keep_awake::GET_OPERATION
         | agent_keep_awake::SET_OPERATION
         | "agent_runtime.idle.configure"
@@ -5229,16 +5380,10 @@ fn execution_result(
         RequestExecutionOutcome::Completed(result) => result,
         RequestExecutionOutcome::ResponseDeadlineExceeded => {
             log_request_deadline_exceeded(operation, elapsed);
-            Err(BackendDispatchError::retry_same(
-                "backend_request_deadline_exceeded",
-                "backend request deadline exceeded",
-            ))
+            Err(BackendDispatchError::deadline_exceeded())
         }
         // Nobody reads the answer to a client that has gone.
-        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::retry_same(
-            "backend_request_deadline_exceeded",
-            "backend request deadline exceeded",
-        )),
+        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::deadline_exceeded()),
         RequestExecutionOutcome::WorkerFailed => Err(BackendDispatchError::retry_same(
             "backend_request_worker_failed",
             "backend request worker failed",

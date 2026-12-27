@@ -189,7 +189,7 @@ pub(crate) async fn move_if_quiet(
     // it stays until the wakeup has fired; its records say when that was.
     // Its cron jobs come back with it.
     let as_of = u64::try_from(now).unwrap_or_default();
-    if dropped_wakeup(state, &selection, conversation, as_of)
+    if dropped_wakeup(state, &selection, None, conversation, as_of)
         .await
         .is_some()
     {

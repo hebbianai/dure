@@ -51,6 +51,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "project-contract.mjs",
   "project-root-refusal.mjs",
   "space-selection.mjs",
+  "ssh-host-selection.mjs",
   "client-registry.mjs",
   "agent-registry-file.mjs",
   "fd-verified-read.mjs",

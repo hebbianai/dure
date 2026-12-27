@@ -21,6 +21,7 @@ import { publishConversationMetadata } from "@/lib/agents/chat/conversationPrese
 import { t } from "@/lib/i18n";
 import { spaceRowDetail } from "@/lib/spaces/spaceRowDetail";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
+import { usePaneTitleOverrides } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 
@@ -469,5 +470,19 @@ describe("useSpaces remote hmux panes", () => {
 		const local = byKey.get("term:local");
 		expect(local?.hostId).toBeUndefined();
 		expect(local?.hostLabel).toBe(t("common.local"));
+	});
+
+	it("applies user-set pane title overrides and marks titleGiven so the phone receives them (#2690)", () => {
+		seedStore();
+		usePaneTitleOverrides.setState({ overrides: {} });
+		const hook = renderHook(() => useSpaces());
+		const rowOf = (key: string) => hook.result.current.find((row) => row.key === key);
+		expect(rowOf("term:one")?.titleGiven).toBeUndefined();
+		act(() => usePaneTitleOverrides.getState().setOverride("term:one", "Deploy logs", "a"));
+		expect(rowOf("term:one")?.title).toBe("Deploy logs");
+		expect(rowOf("term:one")?.titleGiven).toBe(true);
+		act(() => usePaneTitleOverrides.getState().clearOverride("term:one"));
+		expect(rowOf("term:one")?.title).not.toBe("Deploy logs");
+		expect(rowOf("term:one")?.titleGiven).toBeUndefined();
 	});
 });

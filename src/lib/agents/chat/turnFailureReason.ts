@@ -1,4 +1,5 @@
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
+import type { ModelGroups } from "@/lib/usage/registeredLoginUsage";
 
 /** The shared turn-failure vocabulary (dure_app::AgentTurnFailureReasonV1),
  * carried by every provider bridge as the `turn_failed` lifecycle detail.
@@ -91,7 +92,10 @@ export interface TurnFailurePresentation {
 	readonly asks?: string;
 }
 
-type FailureCopy = Omit<TurnFailurePresentation, "detail">;
+type FailureCopy = Omit<TurnFailurePresentation, "detail"> & {
+	/** The sentence in a list row's few words (an i18n key). */
+	readonly row: string;
+};
 
 /** What a cloud needs of the person first, by the sentence that says so
  * (`cloudTurnFailure`). */
@@ -112,28 +116,34 @@ const CLOUD_STEPS: Readonly<Record<string, Pick<TurnFailurePresentation, "asks" 
 const REASON_COPY: Readonly<Record<TurnFailureReason, FailureCopy>> = {
 	usage_limit: {
 		copy: "agents.chat.turnFailure.usageLimit",
+		row: "work.conversations.failed.usageLimit",
 		atLimit: true,
 		recoveries: ["switch_account"],
 	},
 	rate_limit: {
 		copy: "agents.chat.turnFailure.rateLimit",
+		row: "work.conversations.failed.rateLimit",
 		atLimit: true,
 		recoveries: ["switch_account"],
 	},
 	authentication_failed: {
 		copy: "agents.chat.turnFailure.authenticationFailed",
+		row: "work.conversations.failed.signIn",
 		recoveries: ["sign_in", "switch_account"],
 	},
 	context_window_exceeded: {
 		copy: "agents.chat.turnFailure.contextWindowExceeded",
+		row: "work.conversations.failed.tooLong",
 		recoveries: [],
 	},
 	provider_error: {
 		copy: "agents.chat.turnFailure.providerError",
+		row: "agents.chat.lifecycle.turn_failed",
 		recoveries: [],
 	},
 	runtime_replaced: {
 		copy: "agents.chat.turnFailure.runtimeReplaced",
+		row: "work.conversations.failed.replaced",
 		recoveries: [],
 	},
 };
@@ -179,23 +189,27 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	{
 		matches: ({ requiredRuntimeVersion }) => requiredRuntimeVersion !== null,
 		copy: "agents.chat.turnFailure.runtimeOutdated",
+		row: "work.conversations.failed.update",
 		recoveries: ["choose_model", "check_updates"],
 	},
 	{
 		matches: ({ error, status }) =>
 			error === "model_not_found" || status === 404,
 		copy: "agents.chat.turnFailure.modelUnavailable",
+		row: "work.conversations.failed.noModel",
 		recoveries: ["choose_model"],
 	},
 	{
 		matches: ({ error, status }) =>
 			error === "invalid_request" || status === 400,
 		copy: "agents.chat.turnFailure.requestRejected",
+		row: "work.conversations.failed.refused",
 		recoveries: ["choose_model"],
 	},
 	{
 		matches: ({ error, status }) => error === "server_error" && status === null,
 		copy: "agents.chat.turnFailure.connectionLost",
+		row: "work.conversations.failed.connection",
 		recoveries: ["retry"],
 	},
 	{
@@ -204,6 +218,7 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 			error === "overloaded" ||
 			(status ?? 0) >= 500,
 		copy: "agents.chat.turnFailure.providerUnavailable",
+		row: "work.conversations.failed.unavailable",
 		recoveries: ["retry"],
 	},
 ];
@@ -214,6 +229,7 @@ const MODEL_QUOTA_CAUSE = "model_quota_exhausted";
 const THIS_MODEL_LIMIT: FailureCopy = {
 	...REASON_COPY.usage_limit,
 	copy: "agents.chat.turnFailure.thisModelLimit",
+	row: "work.conversations.failed.modelLimit",
 };
 
 /** Whether the provider reported the limit as the one of the model that ran. */
@@ -239,17 +255,26 @@ function causeDetail(
 	return words ? `HTTP ${status} · ${words}` : `HTTP ${status}`;
 }
 
-export function presentTurnFailure(
-	reason: TurnFailureReason,
-	cause?: TurnFailureCause,
-): TurnFailurePresentation {
+function failureCopy(reason: TurnFailureReason, cause?: TurnFailureCause): FailureCopy {
 	const refined =
 		reason === "provider_error" && cause
 			? PROVIDER_ERROR_CAUSES.find((rule) => rule.matches(cause))
 			: limitedThisModelOnly({ reason, cause })
 				? THIS_MODEL_LIMIT
 				: undefined;
-	const { copy, atLimit, recoveries } = refined ?? REASON_COPY[reason];
+	return refined ?? REASON_COPY[reason];
+}
+
+/** Why a turn failed in a list row's few words (an i18n key). */
+export function turnFailureRowCopy(reason: TurnFailureReason, cause?: TurnFailureCause): string {
+	return failureCopy(reason, cause).row;
+}
+
+export function presentTurnFailure(
+	reason: TurnFailureReason,
+	cause?: TurnFailureCause,
+): TurnFailurePresentation {
+	const { copy, atLimit, recoveries } = failureCopy(reason, cause);
 	const words = cause?.words;
 	return {
 		copy,
@@ -265,8 +290,16 @@ export function presentTurnFailure(
  * resets. */
 export interface FailureLimit {
 	readonly model?: string;
+	/** `model` names a group of models, one of these (#4621). */
+	readonly groups?: ModelGroups;
 	readonly resetsAtMs?: number;
 }
+
+/** When a limit resets, as the desktop's card and the phone's say it. */
+export const limitResets = (resetsAtMs: number, language: string, nowMs: number) => ({
+	key: "agents.chat.turnFailure.resets",
+	vars: { time: dayAndClockIn(language, resetsAtMs, nowMs) },
+});
 
 /** A turn that `limit` stopped, as its sentence, when it resets in the
  * reader's language, and its ways on. */
@@ -276,22 +309,22 @@ export function stoppedByLimit(
 	language: string,
 	nowMs: number = Date.now(),
 ): TurnFailurePresentation {
-	const { model, resetsAtMs } = limit;
+	const { model, groups, resetsAtMs } = limit;
 	return {
 		...failure,
 		...(model === undefined
 			? // The provider spoke of the model that ran: a reset says no more (#1925).
 				failure.copy !== THIS_MODEL_LIMIT.copy && { copy: REASON_COPY.usage_limit.copy }
 			: {
-					copy: "agents.chat.turnFailure.modelLimit",
+					copy: groups ? "agents.chat.turnFailure.groupLimit" : "agents.chat.turnFailure.modelLimit",
 					vars: { model },
-					recoveries: [...failure.recoveries, "choose_model"],
+					// With every other group used up too, no other model goes on.
+					...((!groups || groups.withRoom.some((group) => group !== model)) && {
+						recoveries: [...failure.recoveries, "choose_model" as const],
+					}),
 				}),
 		...(resetsAtMs !== undefined && {
-			detail: {
-				key: "agents.chat.turnFailure.resets",
-				vars: { time: dayAndClockIn(language, resetsAtMs, nowMs) },
-			},
+			detail: limitResets(resetsAtMs, language, nowMs),
 			...(failure.detail && { said: failure.detail }),
 		}),
 	};

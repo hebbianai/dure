@@ -791,6 +791,30 @@ describe("PaneChrome", () => {
     expect(container.querySelector('[data-agent-tone="live"]')).toBeNull();
   });
 
+  it("shows the attention dot (not red) when stopped at a usage limit, keeping red for real failures (#4724)", () => {
+    const agent = makeAgent({ id: "limit-pane", provider: "claude" });
+    useStore.setState({ agents: [agent], agentActivity: { [agent.id]: "waiting" } });
+    useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } });
+
+    const { container, rerender } = renderAgentPane(agent);
+    const dot = () => container.querySelector(".agent-status-dot");
+    expect(dot()?.getAttribute("data-agent-tone")).toBe("attention");
+    expect(dot()?.getAttribute("aria-label")).toBe(t("agents.status.limitReached"));
+
+    act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
+    rerender(
+      <PaneChrome
+        {...paneProps(`agent:${agent.id}`, {
+          agentRef: { agentId: agent.id },
+          agentId: agent.id,
+          sessionId: agent.sessionId,
+        })}
+      />,
+    );
+    expect(dot()?.getAttribute("data-agent-tone")).toBe("danger");
+    expect(dot()?.getAttribute("aria-label")).toBe(t("agents.status.error"));
+  });
+
   it("shows a working mark for manual compaction without changing the waiting state", () => {
     const agent = makeAgent({ id: "manual" });
     useStore.setState({ agents: [agent], agentActivity: { [agent.id]: "waiting" } });
@@ -1419,7 +1443,8 @@ describe("PaneChrome", () => {
     const hint = await hoverHint(badge);
     expect(hint).toContain("web-dev");
     expect(hint).toContain("0.1.1+abcdef123456");
-    expect(hint).toContain("standalone");
+    expect(hint).toContain("세션 종류: 독립형");
+    expect(hint).toMatch(/^이 pane은 세션에 연결되어 있지 않습니다\./);
   });
 
   it("keeps the hard-state badge nameless even without metadata", () => {
@@ -2724,7 +2749,9 @@ describe("PaneChrome", () => {
     });
     // Hard pane failures keep the compact label; session details stay in title.
     const stuck = screen.getByText("연결 오류");
-    expect(await hoverHint(stuck)).toContain("codex-1");
+    const hint = await hoverHint(stuck);
+    expect(hint).toContain("codex-1");
+    expect(hint).toContain("이유: structured terminal reconnect exhausted");
   });
 
   it("presents the credential replacement gap as connecting instead of an error", () => {

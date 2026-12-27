@@ -306,8 +306,9 @@ main's last 30 first-parent commits that passes this, so neither a head that
 isn't checked yet nor one whose check failed holds it, and no merge waits for a
 release. Main's head at dispatch, the workflow commit, runs the release tooling
 (`isReleaseTooling` in `scripts/lib/release-gate.mjs`: workflows, scripts but
-tests, Cargo's configuration, the toolchain and package pins); while none of
-those files differs from the source's, the source's check covers it, and
+tests, fixtures and the architecture-fitness baseline, Cargo's configuration,
+the toolchain and package pins); while none of those files differs from the
+source's, the source's check covers it, and
 otherwise it needs the same check itself (`release_beta_workflow_ci_required`).
 Publication relies on that source job, which it
 requires to have succeeded, and doesn't read main's runs again. A Beta's tag
@@ -647,7 +648,14 @@ How the packages are made:
    action checks each archive's digest, and signing refuses anything but this
    version's four packages and two backend payloads as regular nonempty files
    (a source from before the payloads builds the four packages alone).
-   It signs them with the existing
+   When the tag’s CLI launcher recognizes `install.json.sig`, the signer
+   checks each standalone backend against the SHA-256 digest in its
+   `versions/<build>/install.json` before signing that manifest. It adds
+   `install.json.sig` beside the manifest with the same owner and timestamp,
+   then signs the completed archive. The installer keeps the signature and
+   restores it on a reinstall of the same build. Older tags keep the original
+   archive. This step leaves the desktop packages and backend handover unchanged.
+   The manifest and packages use the existing
    `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
    through the pinned Tauri CLI, checks every signature against the tag's
    updater public key and keeps the twelve files as `release-linux-assets-vX.Y.Z`

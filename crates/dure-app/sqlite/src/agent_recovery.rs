@@ -3,14 +3,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
+    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1,
+    AgentExecutionProfileV1, AgentFailureObservationV1, AgentIdV1, AgentInteractionProfileV1,
+    AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
     AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
-    AgentRecoveryHoldV1, AgentRecoveryPinV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
-    AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeSelectionV1, AgentSignedOutSwitchV1,
-    AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
-    DomainStoreFuture, ProviderAccountRoomV1, ProviderIdV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1,
+    AgentRecoveryHeldWaitV1, AgentRecoveryHoldV1, AgentRecoveryPinV1, AgentRecoveryRecordV1,
+    AgentRecoverySetAsideV1, AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeSelectionV1,
+    AgentSignedOutSwitchV1, AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1,
+    DomainStoreErrorV1, DomainStoreFuture, ProviderAccountNameV1, ProviderAccountRoomV1,
+    ProviderIdV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyV1,
+    WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
@@ -287,7 +289,8 @@ async fn applied_on(
     Ok(false)
 }
 
-/// The reset the failed turn's provider reported, unless an earlier wait in
+/// The reset the failed turn's provider reported, or else `quota_reset`, the
+/// one a usage reading gave a Chat's turn, unless an earlier wait in
 /// the same terminal, or in the chain of recovery turns that sent it, already
 /// ended in another limit. Only a limit resets: a signed-out login stays
 /// signed out until a person signs it in.
@@ -295,13 +298,15 @@ async fn unwaited_reset_on(
     connection: &mut SqliteConnection,
     attempt: &AgentRecoveryAttemptV1,
     last_turn_finished_at_ms: Option<i64>,
+    quota_reset: Option<i64>,
 ) -> Result<Option<i64>, DomainStoreErrorV1> {
     if attempt.cause() != Some(dure_app::AccountRecoveryCauseV1::Limit) {
         return Ok(None);
     }
     match attempt {
         AgentRecoveryAttemptV1::Conversation(record) => {
-            match reported_reset_on(connection, &record.source, &record.failure).await? {
+            let reported = reported_reset_on(connection, &record.source, &record.failure).await?;
+            match reported.or(quota_reset) {
                 Some(reset)
                     if !chain_waited_on(connection, &record.source, &record.failure).await? =>
                 {
@@ -339,15 +344,21 @@ async fn settle_without_target_on(
     policy: Option<&ProviderRecoveryPolicyV1>,
     failure_code: Option<&str>,
     last_turn_finished_at_ms: Option<i64>,
+    quota_reset: Option<i64>,
 ) -> Result<(), DomainStoreErrorV1> {
     let waits = policy
         .is_some_and(|policy| policy.permits(attempt.failure_created_at_ms(), None, true))
         && !applied_on(connection, attempt).await?;
     let resume = if waits {
         let digest = Sha256::digest(attempt.attempt_id().as_bytes());
-        unwaited_reset_on(connection, attempt, last_turn_finished_at_ms)
+        unwaited_reset_on(connection, attempt, last_turn_finished_at_ms, quota_reset)
             .await?
             .and_then(|reset| resume_after(reset, attempt.failure_created_at_ms(), &digest))
+            // A reset that a usage reading gave is in the attempt alone.
+            .or(match attempt {
+                AgentRecoveryAttemptV1::Conversation(record) => record.resume_at_ms,
+                AgentRecoveryAttemptV1::Native(_) => None,
+            })
     } else {
         None
     };
@@ -370,7 +381,7 @@ async fn prepare_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
-    native: Option<AgentNativeFailureObservationV1<'_>>,
+    observed: Option<AgentFailureObservationV1<'_>>,
 ) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
     // Resume the saved intent even if runtime replacement is incomplete. The
     // runtime journal, rather than a new failure observation, owns that effect.
@@ -386,14 +397,18 @@ async fn prepare_on(
     }
     // A native terminal's failure is the Host's, not a timeline row: any
     // conversation attempt the Agent kept from an earlier Chat is history.
-    match native {
-        Some(native) => prepare_native_on(connection, agent_id, observed_at_ms, native).await,
-        None => Ok(
-            prepare_conversation_on(connection, agent_id, observed_at_ms)
-                .await?
-                .map(|record| AgentRecoveryAttemptV1::Conversation(Box::new(record))),
-        ),
-    }
+    let quota_reset = match observed {
+        Some(AgentFailureObservationV1::Native(native)) => {
+            return prepare_native_on(connection, agent_id, observed_at_ms, native).await;
+        }
+        Some(AgentFailureObservationV1::QuotaReset(resets_at_ms)) => Some(resets_at_ms),
+        None => None,
+    };
+    Ok(
+        prepare_conversation_on(connection, agent_id, observed_at_ms, quota_reset)
+            .await?
+            .map(|record| AgentRecoveryAttemptV1::Conversation(Box::new(record))),
+    )
 }
 
 /// Each provider's active policy, its registered accounts and those its pool
@@ -438,12 +453,23 @@ impl RecoveryPools {
         connection: &mut SqliteConnection,
         selection: &AgentRuntimeSelectionV1,
     ) -> Result<RegisteredLogin, DomainStoreErrorV1> {
-        let accounts = match self.registered.entry(selection.provider_id.clone()) {
+        Ok(self
+            .registered_on(connection, &selection.provider_id)
+            .await?
+            .login(&selection.execution_profile))
+    }
+
+    async fn registered_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<&RegisteredAccounts, DomainStoreErrorV1> {
+        Ok(match self.registered.entry(provider_id.clone()) {
             Entry::Occupied(read) => read.into_mut(),
-            Entry::Vacant(unread) => unread
-                .insert(RegisteredAccounts::read_on(connection, &selection.provider_id).await?),
-        };
-        Ok(accounts.login(&selection.execution_profile))
+            Entry::Vacant(unread) => {
+                unread.insert(RegisteredAccounts::read_on(connection, provider_id).await?)
+            }
+        })
     }
 
     async fn open_accounts_on(
@@ -718,6 +744,7 @@ async fn prepare_native_on(
             Some(&policy),
             None,
             last_turn_finished_at_ms,
+            None,
         )
         .await?;
     }
@@ -826,6 +853,7 @@ async fn prepare_conversation_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
+    quota_reset: Option<i64>,
 ) -> Result<Option<AgentRecoveryRecordV1>, DomainStoreErrorV1> {
     let Some(source) = binding_for_agent_on(connection, agent_id).await? else {
         return Ok(None);
@@ -940,7 +968,15 @@ async fn prepare_conversation_on(
         *record.target_mut() = target;
     }
     if record.target().is_none() {
-        settle_without_target_on(connection, &mut record, Some(&policy), None, None).await?;
+        settle_without_target_on(
+            connection,
+            &mut record,
+            Some(&policy),
+            None,
+            None,
+            quota_reset,
+        )
+        .await?;
     }
     save_on(connection, &record).await?;
     Ok(record.into_conversation())
@@ -1204,7 +1240,12 @@ async fn reselect_on(
     ] {
         for profile in incoming {
             profile.validate()?;
+            // A target that failed counts even once its provider is no longer
+            // allowed: the next account's operation is named by the count.
             let offered = profile.provider_id == provider_id
+                || target
+                    .as_ref()
+                    .is_some_and(|target| target.profile == *profile)
                 || policy.as_ref().is_some_and(|policy| {
                     policy
                         .go_on_with
@@ -1251,6 +1292,7 @@ async fn reselect_on(
             policy.as_ref(),
             failure_code,
             last_turn_finished_at_ms,
+            None,
         )
         .await?;
     }
@@ -1369,6 +1411,10 @@ async fn signed_out_switches_on(
         if !scope.has_conversation {
             continue;
         }
+        let registered = pools
+            .registered_on(connection, &scope.policy.provider_id)
+            .await?
+            .profiles(&scope.policy.provider_id);
         let (targets, _) = first_targets_on(
             connection,
             &mut pools,
@@ -1377,6 +1423,7 @@ async fn signed_out_switches_on(
             scope.pin.as_ref(),
         )
         .await?;
+        let targets = targets.retain_group_allowed(&scope.policy, &registered, &scope.login);
         if !targets.is_empty() {
             let agent_id = scope.selection.agent_id;
             switches.insert(
@@ -1436,6 +1483,217 @@ async fn signed_out_switches_on(
         }
     }
     Ok(switches.into_values().collect())
+}
+
+/// Per-provider cache for resolving wait hold reasons and account names with
+/// at most one read per provider across any number of waiting Agents.
+#[derive(Default)]
+struct WaitHoldCache {
+    policies: HashMap<ProviderIdV1, Option<ProviderRecoveryPolicyV1>>,
+    accounts: HashMap<ProviderIdV1, RegisteredAccounts>,
+    names: HashMap<ProviderIdV1, Vec<ProviderAccountNameV1>>,
+    #[cfg(test)]
+    policy_reads: usize,
+    #[cfg(test)]
+    account_reads: usize,
+    #[cfg(test)]
+    name_reads: usize,
+}
+
+impl WaitHoldCache {
+    async fn policy_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<Option<&ProviderRecoveryPolicyV1>, DomainStoreErrorV1> {
+        if !self.policies.contains_key(provider_id) {
+            #[cfg(test)]
+            {
+                self.policy_reads += 1;
+            }
+            let policy = crate::provider_recovery::read_on(connection, provider_id).await?;
+            self.policies.insert(provider_id.clone(), policy);
+        }
+        Ok(self.policies.get(provider_id).and_then(Option::as_ref))
+    }
+
+    async fn accounts_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<&RegisteredAccounts, DomainStoreErrorV1> {
+        if !self.accounts.contains_key(provider_id) {
+            #[cfg(test)]
+            {
+                self.account_reads += 1;
+            }
+            let accounts = RegisteredAccounts::read_on(connection, provider_id).await?;
+            self.accounts.insert(provider_id.clone(), accounts);
+        }
+        Ok(self.accounts.get(provider_id).expect("inserted above"))
+    }
+
+    async fn names_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<&[ProviderAccountNameV1], DomainStoreErrorV1> {
+        if !self.names.contains_key(provider_id) {
+            #[cfg(test)]
+            {
+                self.name_reads += 1;
+            }
+            let names = crate::provider_account_names::read_on(connection, provider_id).await?;
+            self.names.insert(provider_id.clone(), names);
+        }
+        Ok(self.names.get(provider_id).expect("inserted above"))
+    }
+}
+
+/// Derives the hold reason for `attempt` using per-provider cached policy and
+/// registered accounts. Shared by single-attempt and bulk wait-hold reads.
+async fn held_on_cache(
+    connection: &mut SqliteConnection,
+    cache: &mut WaitHoldCache,
+    attempt: &AgentRecoveryAttemptV1,
+    pin: Option<&AgentRecoveryPinV1>,
+) -> Result<Option<AgentRecoveryHoldV1>, DomainStoreErrorV1> {
+    let held = attempt.held();
+    // A stopped attempt keeps the reason it stopped for, except that group
+    // boundary holds are derived from the policy's groups with no extra stored
+    // field.
+    if held == Some(AgentRecoveryHoldV1::Unlisted) && attempt.stopped().is_none() {
+        let provider_id = attempt.provider_id();
+        let policy = cache.policy_on(connection, provider_id).await?.cloned();
+        let login = cache
+            .accounts_on(connection, provider_id)
+            .await?
+            .login(attempt.source_execution_profile());
+        return Ok(AgentRecoveryHoldV1::kept(
+            pin,
+            policy.as_ref(),
+            login.profile(),
+        ));
+    }
+    if matches!(held, Some(AgentRecoveryHoldV1::OtherOrganization) | None)
+        && attempt.target().is_none()
+    {
+        let provider_id = attempt.provider_id();
+        let policy = cache
+            .policy_on(connection, provider_id)
+            .await?
+            .filter(|policy| policy.enabled && !policy.groups.is_empty())
+            .cloned();
+        if let Some(policy) = policy {
+            let accounts = cache.accounts_on(connection, provider_id).await?;
+            let registered = accounts.profiles(provider_id);
+            let login = accounts.login(attempt.source_execution_profile());
+            let refused_by_group = attempt.other_organization_targets().iter().any(|t| {
+                !policy.group_allows(&registered, login.profile(), &t.execution_profile())
+            });
+            if refused_by_group {
+                return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
+            }
+            // Every other account in the Agent's own group is off the recovery
+            // list, even when no outside account was listed.
+            if held.is_none() && policy.in_group(login.profile(), &registered) {
+                let mates = policy.group_mates(login.profile(), &registered);
+                if !mates.is_empty()
+                    && mates
+                        .iter()
+                        .all(|mate| !policy.is_account_listed(mate, &registered))
+                {
+                    return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
+                }
+            }
+        }
+    }
+    Ok(held)
+}
+
+async fn wait_holds_on(
+    connection: &mut SqliteConnection,
+    cache: &mut WaitHoldCache,
+) -> Result<Vec<AgentRecoveryHeldWaitV1>, DomainStoreErrorV1> {
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "SELECT recoveries.record_json, pins.pinned, pins.pinned_at_ms, selections.selection_json \
+        FROM agent_recoveries AS recoveries \
+        LEFT JOIN agent_recovery_pins AS pins ON pins.agent_id = recoveries.agent_id \
+        LEFT JOIN agent_runtime_selections AS selections ON selections.agent_id = recoveries.agent_id \
+        WHERE {UNFINISHED} AND json_type(recoveries.record_json, '$.resumeAtMs') = 'integer' \
+        ORDER BY recoveries.agent_id, recoveries.attempt_id"
+    )))
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
+    let mut holds = Vec::new();
+    for row in rows {
+        let source: String = row.get("record_json");
+        let attempt = decode(&source)?;
+        if attempt.resume_at_ms().is_none() || attempt.repairs_passing_fault() {
+            continue;
+        }
+        let pin = row
+            .get::<Option<bool>, _>("pinned")
+            .map(|_| crate::agent_recovery_pin::choice(&row));
+        let Some(reason) = held_on_cache(connection, cache, &attempt, pin.as_ref()).await? else {
+            continue;
+        };
+        let selection_json: Option<String> = row.get("selection_json");
+        let account = if let Some(selection) = selection_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<AgentRuntimeSelectionV1>(json).ok())
+        {
+            let login = &selection.execution_profile;
+            let policy = cache
+                .policy_on(connection, &selection.provider_id)
+                .await?
+                .cloned();
+            let names = match login {
+                AgentExecutionProfileV1::CredentialReference {
+                    credential_generation: Some(_),
+                    ..
+                } => cache.names_on(connection, &selection.provider_id).await?,
+                _ => &[],
+            };
+            dure_app::resolve_account_name(names, policy.as_ref(), login).or_else(|| match login {
+                AgentExecutionProfileV1::ProviderDefault => None,
+                AgentExecutionProfileV1::CredentialReference { reference_id, .. } => {
+                    Some(reference_id.clone())
+                }
+            })
+        } else {
+            None
+        };
+        holds.push(AgentRecoveryHeldWaitV1 {
+            agent_id: attempt.agent_id().clone(),
+            attempt_id: attempt.attempt_id().to_owned(),
+            reason,
+            account,
+        });
+    }
+    Ok(holds)
+}
+
+#[cfg(test)]
+impl SqliteDomainStore {
+    pub(crate) async fn wait_holds_with_read_counts(
+        &self,
+    ) -> Result<(Vec<AgentRecoveryHeldWaitV1>, usize, usize, usize), DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
+        let mut cache = WaitHoldCache::default();
+        let holds = wait_holds_on(&mut connection, &mut cache).await?;
+        Ok((
+            holds,
+            cache.policy_reads,
+            cache.account_reads,
+            cache.name_reads,
+        ))
+    }
 }
 
 impl AgentRecoveryStore for SqliteDomainStore {
@@ -1524,18 +1782,15 @@ impl AgentRecoveryStore for SqliteDomainStore {
             let Some(attempt) = read_on(&mut connection, attempt_id).await? else {
                 return Ok(None);
             };
-            // A stopped attempt keeps the reason it stopped for.
-            if attempt.stopped().is_some() || attempt.held() != Some(AgentRecoveryHoldV1::Unlisted)
+            let pin = if attempt.held() == Some(AgentRecoveryHoldV1::Unlisted)
+                && attempt.stopped().is_none()
             {
-                return Ok(attempt.held());
-            }
-            kept_on(
-                &mut connection,
-                attempt.agent_id(),
-                attempt.provider_id(),
-                attempt.source_execution_profile(),
-            )
-            .await
+                crate::agent_recovery_pin::read_on(&mut connection, attempt.agent_id()).await?
+            } else {
+                None
+            };
+            let mut cache = WaitHoldCache::default();
+            held_on_cache(&mut connection, &mut cache, &attempt, pin.as_ref()).await
         })
     }
 
@@ -1587,7 +1842,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
         &'a self,
         agent_id: &'a AgentIdV1,
         observed_at_ms: i64,
-        native: Option<AgentNativeFailureObservationV1<'a>>,
+        observed: Option<AgentFailureObservationV1<'a>>,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryAttemptV1>> {
         Box::pin(async move {
             let mut transaction = self
@@ -1595,7 +1850,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| map_sqlx("prepare_agent_recovery", error))?;
-            let result = prepare_on(&mut transaction, agent_id, observed_at_ms, native).await?;
+            let result = prepare_on(&mut transaction, agent_id, observed_at_ms, observed).await?;
             transaction
                 .commit()
                 .await
@@ -1650,18 +1905,110 @@ impl AgentRecoveryStore for SqliteDomainStore {
             let mut waits = Vec::with_capacity(rows.len());
             for source in &rows {
                 let attempt = decode(source)?;
-                if let Some(resume_at_ms) = attempt
-                    .resume_at_ms()
-                    .filter(|_| !attempt.repairs_passing_fault())
-                {
+                if let Some(resume_at_ms) = attempt.resume_at_ms() {
                     waits.push(dure_app::AgentRecoveryWaitV1 {
                         agent_id: attempt.agent_id().clone(),
                         attempt_id: attempt.attempt_id().to_owned(),
                         resume_at_ms,
+                        repairs_passing_fault: attempt.repairs_passing_fault(),
                     });
                 }
             }
             Ok(waits)
+        })
+    }
+
+    fn agent_recovery_wait_holds(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryHeldWaitV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
+            let mut cache = WaitHoldCache::default();
+            wait_holds_on(&mut connection, &mut cache).await
+        })
+    }
+
+    fn settle_passing_fault<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+        attempt_id: &'a str,
+        go_on: bool,
+        now_ms: i64,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(async move {
+            let mut transaction = self
+                .pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(|error| map_sqlx("settle_passing_fault", error))?;
+            let Some(mut attempt) = read_on(&mut transaction, attempt_id).await? else {
+                return Ok(false);
+            };
+            let repairs = attempt.repairs_passing_fault() && attempt.agent_id() == agent_id;
+            match &mut attempt {
+                AgentRecoveryAttemptV1::Native(record)
+                    if repairs
+                        && record.stopped.is_none()
+                        && record.continuation == AgentNativeRecoveryContinuationV1::NotStarted =>
+                {
+                    if go_on {
+                        record.resume_at_ms = record.resume_at_ms.map(|at| at.min(now_ms));
+                    } else {
+                        record.stopped = Some(AgentRecoveryStopV1::Failed {
+                            code: dure_app::AGENT_RECOVERY_LEFT_STOPPED_V1.into(),
+                        });
+                    }
+                }
+                _ => return Ok(false),
+            }
+            save_on(&mut transaction, &attempt).await?;
+            transaction
+                .commit()
+                .await
+                .map_err(|error| map_sqlx("settle_passing_fault", error))?;
+            Ok(true)
+        })
+    }
+
+    fn settled_passing_faults(&self) -> DomainStoreFuture<'_, Vec<AgentNativeRecoveryRecordV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_settled_passing_faults", error))?;
+            // No attempt is ever deleted, so only one whose terminal its Agent
+            // still has can be on a screen, also while a close stops it.
+            let terminals: BTreeMap<String, String> = sqlx::query_as(AssertSqlSafe(format!(
+                "SELECT sb.agent_id, authority.terminal_epoch FROM {AUTHORITY_TABLES} \
+                 WHERE NOT EXISTS (SELECT 1 FROM agent_runtime_selections AS selections \
+                 JOIN agent_runtime_closes AS closes ON {EFFECTIVE_CLOSE} \
+                 WHERE selections.agent_id = sb.agent_id AND closes.state = 'stopped')"
+            )))
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_open_agent_terminals", error))?
+            .into_iter()
+            .collect();
+            let mut settled = Vec::new();
+            for (agent_id, unfinished, source) in latest_native_attempts_on(&mut connection).await?
+            {
+                let Some(terminal_epoch) = terminals.get(&agent_id) else {
+                    continue;
+                };
+                let attempt = decode(&source)?;
+                if unfinished || !attempt.repairs_passing_fault() {
+                    continue;
+                }
+                if let AgentRecoveryAttemptV1::Native(record) = attempt
+                    && record.native_failure.terminal_epoch == *terminal_epoch
+                {
+                    settled.push(*record);
+                }
+            }
+            Ok(settled)
         })
     }
 
@@ -2108,6 +2455,21 @@ impl SqliteDomainStore {
         Ok(reported_reset_on(&mut connection, conversation, failure)
             .await?
             .filter(|reset| credible_reset(*reset, failure.created_at_ms)))
+    }
+
+    /// Whether the conversation's failed turn is one that recovery sent after
+    /// it had waited for a reset, so it waits for no other.
+    pub async fn waited_for_a_reset(
+        &self,
+        conversation: &dure_app::AgentInteractionBindingV1,
+        failure: &dure_app::AgentTimelineFailureV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_recovery_chain", error))?;
+        chain_waited_on(&mut connection, conversation, failure).await
     }
 
     /// Candidate enumeration for native account recovery, in pages: open

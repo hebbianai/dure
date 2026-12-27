@@ -444,16 +444,15 @@ async fn a_forgotten_policy_account_is_never_a_recovery_target() {
     let observe = async || {
         registry
             .observe_recovery_pool(
-                (
-                    &policy.provider_id,
-                    &AgentExecutionProfileV1::ProviderDefault,
-                ),
+                (&policy, &AgentExecutionProfileV1::ProviderDefault),
                 None,
                 None,
                 &policy,
                 NOW_MS,
+                true,
             )
             .await
+            .unwrap()
     };
     assert!(observe().await.set_aside.unusable.is_empty());
 
@@ -463,6 +462,97 @@ async fn a_forgotten_policy_account_is_never_a_recovery_target() {
     assert_eq!(pool.set_aside.unusable, vec![work.clone()]);
     assert!(!pool.set_aside.other_organization.contains(&work));
     assert!(pool.usage.iter().all(|usage| usage.profile != work));
+}
+
+/// When the recovery policy names groups and registered accounts cannot be
+/// read, `observe_recovery_pool` cannot recognize aliases of grouped logins
+/// and must fail the look rather than poisoning the attempt (#4643).
+#[tokio::test]
+async fn unreadable_registered_accounts_fail_the_look_when_groups_exist() {
+    let home = Home::with(&["claude-a", "claude-b", "claude-c"]).await;
+    let registry = home.registry();
+    let acc_a = register(&registry, "acc-a", "claude-a").await;
+    let acc_b = register(&registry, "acc-b", "claude-b").await;
+    let acc_c = register(&registry, "acc-c", "claude-c").await;
+    let policy = ProviderRecoveryPolicyV1 {
+        schema_version: 1,
+        provider_id: claude(),
+        revision: 1,
+        enabled: true,
+        accounts: [&acc_a, &acc_b, &acc_c]
+            .into_iter()
+            .map(|profile| ProviderRecoveryAccountV1 {
+                profile: profile.clone(),
+                name: profile.reference_id.clone(),
+            })
+            .collect(),
+        continue_after_reset: false,
+        groups: vec![dure_app::ProviderRecoveryGroupV1 {
+            name: "Org X".into(),
+            accounts: vec!["acc-a".into(), "acc-b".into()],
+        }],
+        activated_at_ms: Some(1),
+        updated_at_ms: 1,
+        go_on_with: Vec::new(),
+    };
+
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(home.store.database_path());
+    let mut conn = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE provider_credential_profiles")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::Connection::close(conn).await.unwrap();
+
+    let source_a = AgentExecutionProfileV1::CredentialReference {
+        reference_id: acc_a.reference_id.clone(),
+        credential_generation: Some(acc_a.credential_generation.clone()),
+    };
+    assert_eq!(
+        registry
+            .observe_recovery_pool((&policy, &source_a), None, None, &policy, NOW_MS, true)
+            .await
+            .unwrap_err(),
+        "agent_recovery_store_failed"
+    );
+    assert_eq!(
+        registry
+            .observe_recovery_pool(
+                (&policy, &AgentExecutionProfileV1::ProviderDefault),
+                None,
+                None,
+                &policy,
+                NOW_MS,
+                true,
+            )
+            .await
+            .unwrap_err(),
+        "agent_recovery_store_failed"
+    );
+
+    let ungrouped_policy = ProviderRecoveryPolicyV1 {
+        groups: Vec::new(),
+        ..policy
+    };
+    assert!(
+        registry
+            .observe_recovery_pool(
+                (&ungrouped_policy, &source_a),
+                None,
+                None,
+                &ungrouped_policy,
+                NOW_MS,
+                true,
+            )
+            .await
+            .is_ok()
+    );
 }
 
 /// The lead's condition (3) on #3202: forgetting an account and adding the

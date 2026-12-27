@@ -13,6 +13,8 @@ import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLau
 import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions";
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
+import { useGoOn } from "@/components/agents/chat/useGoOn";
+import { useGoOnWithModel } from "@/components/agents/chat/useGoOnWithModel";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
 import { useAgentRecoveryRead } from "@/components/agents/chat/useAgentRecoveryRead";
 import {
@@ -60,6 +62,10 @@ import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRu
 import { useBackendStarting } from "@/lib/platform/previousBackend";
 import { managedLiveConversationHistoryAvailable } from "@/lib/agents/agentConversationHistory";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import {
+	formatRecoveryHeldDetail,
+	type RecoveryGroupAccountNeed,
+} from "@/lib/agents/accountRecoveryContract";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { localAgentProjectMovePort } from "@/lib/agents/agentProjectMovePort";
@@ -75,6 +81,7 @@ import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
 import { latestTurnFailure, withChosenLogin } from "@/lib/agents/chat/turnFailureCause";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { providerMoveTarget } from "@/lib/agents/providerMove";
+import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import {
 	supportsAccounts,
@@ -217,10 +224,11 @@ export function StructuredAgentPanel({
 	// conversation, or its status card does: the window follows the pills the
 	// pane publishes, and its picks run here (#2718). Work's box makes its own
 	// from the same launch selection (#4171).
+	const catalogSource = agentProviderCatalogSource(agent, project, accounts);
 	const launchControls = useChatLaunchSelectionOwner(session, {
 		agentId: agent.id,
 		launch: launchSelection,
-		catalogSource: agentProviderCatalogSource(agent, project, accounts),
+		catalogSource,
 		busy: chatInputLocked,
 	});
 	useAgentSessionLaunchSelectionPublication(
@@ -436,20 +444,58 @@ export function StructuredAgentPanel({
 		recoveryReadRevision(pageRecovery),
 	);
 	const accountName = useAgentAccountName(agent);
+	const heldDetailText = formatRecoveryHeldDetail(recoveryRead?.heldDetail, {
+		refusedReason: (target, source) =>
+			t("agents.recovery.notInGroupWith", { target, source }),
+		groupAccountsPrefix: (list) =>
+			t("agents.recovery.groupAccounts", { accounts: list }),
+		needs: {
+			not_listed: t("agents.recovery.groupNeedNotListed"),
+			signed_out: t("agents.recovery.groupNeedSignedOut"),
+			full: t("agents.recovery.groupNeedFull"),
+			same_login: t("agents.recovery.groupNeedSameLogin"),
+			available: t("agents.recovery.groupNeedAvailable"),
+		} satisfies Record<RecoveryGroupAccountNeed, string>,
+	});
+	const boundedHeldDetail = boundedPaneText(heldDetailText) ?? undefined;
 	const held = recoveryRead?.held
 		? {
 				reason: recoveryRead.held,
 				account: accountName ?? t("common.default"),
+				...(boundedHeldDetail ? { detail: boundedHeldDetail } : {}),
 			}
 		: undefined;
 	const launchModel = presentedModel(launchControls.launchSelection?.presentation);
 	const failedTurn = withChosenLogin(turnFailure, agent.provider, accountChoices.choiceOf);
 	const limit = useFailureLimit({
+		agentId: agent.id,
 		provider: agent.provider,
 		currentCredentialId: currentAccount?.id,
 		model: launchModel,
 		pool: accountPool,
 		failure: failedTurn,
+	});
+	// Automatic account suggestions stay inside the recovery group boundary:
+	// an account named in a group shares agents only with its group mates,
+	// and never across providers (#4643).
+	const handoffPool = accountPool.filter(
+		(account) =>
+			account.id === currentAccount?.id ||
+			accountChoices.recoveryGroupAllows(currentAccount?.id, account.id),
+	);
+	const moveTargetPool =
+		moveTarget && !accountChoices.inRecoveryGroup(currentAccount?.id)
+			? moveChoices.choices.filter(
+					(account) => !moveChoices.inRecoveryGroup(account.id),
+				)
+			: [];
+	const goOnWithModel = useGoOnWithModel({
+		provider: agent.provider,
+		limit,
+		launch: launchSelection,
+		catalogSource,
+		busy: launchSelection.switching,
+		goOn: useGoOn(agent, turnFailure?.itemId),
 	});
 	const {
 		view: handoffView,
@@ -463,20 +509,22 @@ export function StructuredAgentPanel({
 		provider: agent.provider,
 		recovery: pageRecovery,
 		held,
+		heldDetailText,
 		accountMovesLocked,
 		currentCredentialId: currentAccount?.id,
 		model: launchModel ?? limit?.model,
-		pool: accountPool,
+		pool: handoffPool,
 		failure: failedTurn,
 		performAccountSwitch,
-		...(moveTarget && {
-			moveTo: {
-				provider: moveTarget,
-				pool: moveChoices.choices,
-				perform: (credentialId: string) =>
-					performAccountSwitch(credentialId, moveTarget),
-			},
-		}),
+		...(moveTarget &&
+			moveTargetPool.length > 0 && {
+				moveTo: {
+					provider: moveTarget,
+					pool: moveTargetPool,
+					perform: (credentialId: string) =>
+						performAccountSwitch(credentialId, moveTarget),
+				},
+			}),
 	});
 	const handoffDecision =
 		handoffView.kind === "decided" ||
@@ -600,6 +648,15 @@ export function StructuredAgentPanel({
 									moving: providerMove.moving === true,
 								}
 							: null,
+						...(goOnWithModel && {
+							goOnWithModel: {
+								name: goOnWithModel.name,
+								moving: goOnWithModel.moving,
+								...(goOnWithModel.failed !== undefined && {
+									failed: goOnWithModel.failed,
+								}),
+							},
+						}),
 						moveFailure: providerMoveFailure
 							? {
 									provider: providerMoveFailure.provider,
@@ -658,6 +715,11 @@ export function StructuredAgentPanel({
 						throw new StructuredAgentPaneRefusal();
 					await requestProviderMove();
 					return;
+				case "recovery_go_on_with_model":
+					if (!goOnWithModel || accountMovesLocked)
+						throw new StructuredAgentPaneRefusal();
+					goOnWithModel.run();
+					return;
 				case "resume_runtime_repair":
 					if (
 						!runtimeRepair?.presentation.steps.includes("resume") ||
@@ -676,6 +738,10 @@ export function StructuredAgentPanel({
 							title,
 							command: signIn.command,
 							closeOnSuccess: true,
+							onExit: ({ exitCode }) => {
+								if (exitCode === 0)
+									noteProviderSignedIn(agent.provider, accountChoices.localAccount(credentialReferenceId));
+							},
 						});
 					} else {
 						await openTerminal(panelProps.containerApi, {

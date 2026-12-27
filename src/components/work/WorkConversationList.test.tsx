@@ -416,7 +416,7 @@ describe("a Work row whose agent works (#2651)", () => {
 
 	it("says why its agent stopped, or when it continues, until it works again (#4550)", () => {
 		const now = Date.now();
-		runsHere(["failed", "limited", "continues", "moves", "asks"], 3 * MINUTE);
+		runsHere(["failed", "limited", "continues", "moves", "asks", "lost"], 3 * MINUTE);
 		useStore.setState(({ sessionAgentRuntimeState: sessions }) => ({
 			sessionAgentRuntimeState: Object.fromEntries(
 				Object.entries(sessions).map(([id, runtime]) => [id, { ...runtime, attention: "error", attentionSinceUnixMs: now }]),
@@ -428,9 +428,14 @@ describe("a Work row whose agent works (#2651)", () => {
 			agentRow("continues", 0, "waiting"),
 			agentRow("moves", 0, "connecting"),
 			agentRow("asks", 0, "error"),
+			agentRow("lost", 0, "error"),
 		];
 		listed.rows = listed.rows.map((each) =>
-			each.key === "asks" ? { ...each, direct: { ...each.direct, asking: 1 } as DirectConversation } : each,
+			each.key === "asks"
+				? { ...each, direct: { ...each.direct, asking: 1 } as DirectConversation }
+				: each.key === "lost"
+					? { ...each, waits: true, direct: { ...each.direct, messagesUnconfirmed: true } as DirectConversation }
+					: each,
 		);
 		useAgentAttention.setState({
 			recoveryLimits: {
@@ -453,8 +458,53 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect(words("continues")).toBe(t("agents.row.continuesAt", { time: resets }));
 		expect(words("moves")).toBe(t("agents.row.switchingAccount"));
 		expect(words("asks")).toBe("asks says");
+		// Nobody knows whether it has the person's message (#4301): the row
+		// says that, and a screen reader still hears why it stopped.
+		expect(words("lost")).toBe(t("work.conversations.deliveryUnconfirmed"));
+		expect(screen.getByText("lost").closest("button")?.textContent).toContain(`, ${t("agents.chat.lifecycle.turn_failed")}`);
 		act(() => useAgentAttention.setState((state) => ({ displayStates: { ...state.displayStates, failed: "waiting" } })));
 		expect(words("failed")).toBe("failed says");
+	});
+
+	it("gives the reason its agent stopped for in a few words, where that says more than that it failed (#4550)", () => {
+		runsHere(["unknown", "limit", "chat"], 3 * MINUTE);
+		const why = { unknown: "provider_error", limit: "usage_limit" } as const;
+		useStore.setState(({ sessionAgentRuntimeState: sessions }) => ({
+			sessionAgentRuntimeState: Object.fromEntries(
+				Object.entries(why).map(([key, turnFailure]) => [`session-${key}`, { ...sessions[`session-${key}`], attention: "error", turnFailure }]),
+			) as typeof sessions,
+			agents: useStore.getState().agents.map((agent) =>
+				agent.id === "chat"
+					? { ...agent, interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "here", interactionSessionId: "i" } }
+					: agent,
+			),
+			structuredAgentRuntimeTiers: {
+				here: {
+					chat: {
+						agentId: "chat",
+						interactionSessionId: "i",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "error",
+						timelineEpoch: "t",
+						turnCompletedSequence: "1",
+						turnFailure: {
+							reason: "provider_error",
+							cause: { error: "overloaded", status: 529, words: null, requiredRuntimeVersion: null },
+						},
+					},
+				},
+			},
+		}));
+		listed.rows = [agentRow("unknown", 0, "error"), agentRow("limit", 0, "error"), agentRow("chat", 0, "error")];
+		render(<WorkConversationList />);
+		expect(words("unknown")).toBe(t("agents.chat.lifecycle.turn_failed"));
+		expect(words("limit")).toBe(t("work.conversations.failed.usageLimit"));
+		expect(words("chat")).toBe(t("work.conversations.failed.unavailable"));
+		// A limit waits for the person; red stays with real failures.
+		const tone = (key: string) =>
+			screen.getByText(key).closest("button")?.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone;
+		expect([tone("unknown"), tone("limit"), tone("chat")]).toEqual(["danger", "attention", "danger"]);
 	});
 
 	it("keeps them for an agent this app doesn't run", () => {
@@ -492,6 +542,8 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 			const made = agentRow(key, unread, state);
 			return {
 				...made,
+				// Such a row waits for the person, as the list makes it.
+				waits: made.waits || extra?.messagesUnconfirmed === true,
 				agent: { ...(made.agent as NonNullable<WorkRow["agent"]>), profile: profile ?? "local" },
 				direct: { ...made.direct, ...extra } as DirectConversation,
 			};
@@ -544,15 +596,21 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 	});
 
 	it("says that the turn failed for one put to rest after it, and still offers Resume (#4550)", () => {
-		rows([["failed", "exited", 0, {}], ["rests", "exited", 0, {}]]);
-		useAgentAttention.setState({ restingSince: { failed: 5, rests: 5 }, restingAfterFailure: { failed: true } });
+		rows([["failed", "exited", 0, {}], ["limited", "exited", 0, {}], ["rests", "exited", 0, {}]]);
+		useAgentAttention.setState({
+			restingSince: { failed: 5, limited: 5, rests: 5 },
+			restingAfterFailure: { failed: true, limited: "limit" },
+		});
 		render(<WorkConversationList />);
 		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
+		expect(words("limited")).toBe(t("agents.status.limitReached"));
 		expect(words("rests")).toBe("rests says");
 		const failedRow = screen.getByText("failed").closest("li");
 		expect(failedRow?.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("danger");
+		const limitedRow = screen.getByText("limited").closest("li");
+		expect(limitedRow?.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("attention");
 		expect(dotTone("rests")).toBeUndefined();
-		expect(screen.getAllByRole("button", { name: t("common.resumeContinue") })).toHaveLength(2);
+		expect(screen.getAllByRole("button", { name: t("common.resumeContinue") })).toHaveLength(3);
 	});
 
 	it("says only that it isn't running once its agent received the message (#4436)", () => {
@@ -565,6 +623,40 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		render(<WorkConversationList />);
 		expect(words("ended")).toBe(t("work.conversations.notRunning"));
 		expect(words("crashed")).toBe(t("agents.row.unexpectedExit"));
+	});
+
+	it("says that delivery was not confirmed where nobody knows whether its agent has the message, running or not (#4301)", () => {
+		const lost = { ...mine, messagesUnconfirmed: true as const };
+		rows([
+			["ended", "exited", 0, lost],
+			["idle", "waiting", 0, lost],
+			["busy", "working", 0, lost],
+			["waiting", "exited", 0, mine],
+		]);
+		render(<WorkConversationList />);
+		expect(words("ended")).toBe(t("work.conversations.deliveryUnconfirmed"));
+		expect(words("idle")).toBe(t("work.conversations.deliveryUnconfirmed"));
+		// A message that only waits says so as before.
+		expect(words("waiting")).toBe(t("work.conversations.notRunningMessageWaits"));
+		// No row says both, and a screen reader still hears that its agent isn't running.
+		expect(said("ended")).not.toContain(t("work.conversations.notRunningMessageWaits"));
+		expect(said("ended")).toContain(`, ${t("work.conversations.notRunning")}`);
+		expect(said("idle")).not.toContain(t("work.conversations.notRunning"));
+		// Nor does one whose agent works say both, and a screen reader still hears that it works.
+		expect(words("busy")).toBe(t("work.conversations.deliveryUnconfirmed"));
+		expect(said("busy")).toContain(`, ${t("common.working")}`);
+	});
+
+	it("says it for a screen reader on a row without its words", () => {
+		rows([["ended", "exited", 0, { ...mine, messagesUnconfirmed: true as const }]]);
+		act(() => useWorkListViewStore.setState({ showPreviews: false }));
+		try {
+			render(<WorkConversationList />);
+			expect(words("ended")).toBeUndefined();
+			expect(said("ended")).toContain(t("work.conversations.deliveryUnconfirmed"));
+		} finally {
+			act(() => useWorkListViewStore.setState({ showPreviews: true }));
+		}
 	});
 
 	it("keeps authorship but drops the wait after a queue withdrawal", () => {

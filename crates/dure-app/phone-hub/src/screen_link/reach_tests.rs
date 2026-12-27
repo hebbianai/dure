@@ -756,6 +756,7 @@ fn agent(agent_id: &str, profile_id: &str) -> ChatAgent {
         provider_id: "claude".into(),
         name: None,
         rest: None,
+        ended: false,
     }
 }
 

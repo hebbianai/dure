@@ -414,3 +414,27 @@ fn a_phone_follow_ends_for_the_watch_that_waits_on_it() {
     assert_eq!(waits.join().unwrap(), Change::Ended);
     end();
 }
+
+#[test]
+fn a_hundred_backend_follows_leave_room_for_an_open_view() {
+    let (_directory, path) = transcript("children.jsonl");
+    let mut registry = registry_under_test();
+    for _ in 0..100 {
+        registry
+            .follow(
+                path.clone(),
+                conversation("c"),
+                page("#compaction"),
+                Box::new(subscriber().0),
+            )
+            .unwrap();
+    }
+    registry
+        .follow(
+            path,
+            conversation("c"),
+            page("work"),
+            Box::new(subscriber().0),
+        )
+        .unwrap();
+}

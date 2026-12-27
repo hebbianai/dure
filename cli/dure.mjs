@@ -1976,16 +1976,15 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
     return;
   }
-  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const projectPath = opts.projectSpecified
     ? undefined
     : backendProjectPathSelector(opts, backend, true);
   const deadlineMs =
     opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
-  let runInterface;
-  let executionProfile;
+  let runInterface, executionProfile, place;
   try {
     executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
+    if (opts.cloudIfPossible) ({ executionProfile } = place = await (await import("./lib/run-place.mjs")).chooseRunPlace(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent }));
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -2003,9 +2002,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
+  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
-    newAgent: !legacySpawn, appSelected: opts.account === undefined, issue: opts.issue,
+    newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, issue: opts.issue,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
@@ -2014,7 +2014,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     agentNameSupplied: Boolean(suppliedName),
     prompt: runPrompt,
     idempotencyKey, generatedKey: !opts.idempotencyKey,
-    worktree,
+    worktree, placeChoice: place,
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,
@@ -3513,19 +3513,15 @@ async function cmdDoctor(opts) {
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
   const commands = await import("./lib/backend-setup-command.mjs");
-  const context = { fail, channel: APP_CHANNEL, cliScriptPath: CLI_SCRIPT_PATH, loadServer, packageVersion: cliPackageVersion(CLI_SCRIPT_PATH) };
+  const loadRegistry = () => loadSessionClientProjection({ registryPath: REG });
+  const context = { fail, channel: APP_CHANNEL, cliScriptPath: CLI_SCRIPT_PATH, loadServer, loadRegistry, packageVersion: cliPackageVersion(CLI_SCRIPT_PATH) };
   return await commands[command](opts, context);
 }
 
 /** backend profile 조회 — 앱 레지스트리나 app daemon이 없어도 동작한다. */
 async function cmdProfiles(opts) {
-  const {
-    backendProfilesErrorReport,
-    formatBackendProfilesReport,
-    loadBackendProfiles,
-    selectBackendProfile,
-  } = await import("./lib/backend-profiles.mjs");
-  const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }, { listedBackendProfile }] = await Promise.all([
+  const { backendProfilesErrorReport, formatBackendProfilesReport, loadBackendProfiles, selectBackendProfile } = await import("./lib/backend-profiles.mjs");
+  const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }, { listedBackendProfile, listedBackendProfiles }] = await Promise.all([
     import("./lib/local-backend.mjs"), import("./lib/local-backend-error.mjs"), import("./lib/backend-profile-files.mjs")]);
   const action = groupSubcommand(PROFILES_COMMANDS, opts.rest, ["add", "remove", "messages", "list", "show", "resolve", "test"]);
   if (action === undefined) return;
@@ -3557,12 +3553,13 @@ async function cmdProfiles(opts) {
             cliScriptPath: CLI_SCRIPT_PATH,
           });
     let report;
+    const sshHosts = action === "test" ? [] : loadSessionClientProjection({ registryPath: REG }).sshHosts;
     if (action === "list") {
       report = {
         schemaVersion: 1,
         apiVersion: "dure.backend-profiles/v1",
         kind: "dure.backend_profiles.list",
-        profiles: catalog.profiles.map((profile) => listedBackendProfile(profile)),
+        profiles: listedBackendProfiles(catalog, process.env, { sshHosts }),
       };
     } else {
       const selection = selectBackendProfile(catalog, {
@@ -3592,7 +3589,7 @@ async function cmdProfiles(opts) {
             source: selection.source,
             id: selection.profile.id,
           },
-          profile: listedBackendProfile(selection.profile),
+          profile: listedBackendProfile(selection.profile, process.env, { catalog, sshHosts }),
         };
       }
     }
@@ -3800,7 +3797,7 @@ async function main() {
       operationId: opts.operationId,
       conversationId: opts.conversationId, provider: opts.provider,
       account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional, loadAgentList: loadClientProjection,
-      expectedOperationId: opts.expectedOperationId,
+      expectedOperationId: opts.expectedOperationId, model: opts.model, effort: opts.effort,
       credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),

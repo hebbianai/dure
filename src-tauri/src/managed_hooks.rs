@@ -113,10 +113,6 @@ pub(crate) fn write_owner_only_file(
             }
             file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
-        #[cfg(windows)]
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
         std::fs::rename(&temporary_path, path)
     })();
     if result.is_err() {

@@ -157,6 +157,26 @@ describe("parseAgentRuntimeRecord", () => {
     ).toBeUndefined();
   });
 
+  it("reads turn_failure only beside a running error and drops unknown reasons (#4724)", () => {
+    const failed = { ...FULL_PAYLOAD, attention: "error", attention_id: "err-1" };
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...failed, turn_failure: "usage_limit" }))?.turnFailure,
+    ).toBe("usage_limit");
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...failed, turn_failure: "rate_limit" }))?.turnFailure,
+    ).toBe("rate_limit");
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...failed, turn_failure: "provider_error" }))?.turnFailure,
+    ).toBe("provider_error");
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...failed, turn_failure: "future_reason" }))?.turnFailure,
+    ).toBeUndefined();
+    expect(
+      parseAgentRuntimeRecord(runtimeRecord({ ...FULL_PAYLOAD, attention: "none", turn_failure: "usage_limit" }))
+        ?.turnFailure,
+    ).toBeUndefined();
+  });
+
   /** #1036: the Host's wait for messages unsent text holds, with its count. */
   it("reads the held messages and the Host's reason for its input wait, and drops them when malformed", () => {
     const held = {

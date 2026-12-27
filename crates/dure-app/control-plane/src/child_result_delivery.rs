@@ -43,9 +43,9 @@
 //! recovery settled what it does, and of when the limit resets
 //! ([`crate::limit_stop`]).
 //!
-//! A lead that can't receive now pauses its children's results: they are not
-//! observed or sent until its runtime changes, which the commit announces
-//! ([`crate::agent_runtime_changes`]). One that rests in its terminal can:
+//! A lead that can't receive now pauses its children's results. Only open
+//! unread requests are checked until [`crate::agent_runtime_changes`]
+//! announces a change. A lead that rests in its terminal can receive:
 //! a result starts it (#3928), after the reset when its account is at a limit. They are never given up for it. A
 //! person or another agent may bring the lead back at any time. A child with
 //! a notice that still waits in the lead's queue is read on, so one that is
@@ -96,9 +96,13 @@ use crate::structured_provider_runtime::{BACKGROUND_WORK_READ, ProviderWork};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 mod host_reads;
+mod requests;
+#[cfg(test)]
+pub(crate) use requests::{FAIL_REQUEST_READ, REQUEST_READS};
 mod stops;
 pub(crate) use host_reads::ChildHosts;
 use host_reads::Due;
+pub(crate) use requests::awaiting_first_pass;
 pub(crate) use stops::{resting_chat, resting_terminal};
 
 const TICK: Duration = Duration::from_secs(5);
@@ -160,7 +164,12 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
             continue;
         }
         // A failed pass leaves every undelivered outcome to the next tick.
-        let _ = tick(&state, &mut deliveries).await;
+        if tick(&state, &mut deliveries).await.is_err()
+            && state.run_links.awaiting_first_delivery_pass()
+        {
+            // Failed discovery cannot keep an open request from waking.
+            state.run_links.record_settled(BTreeSet::new());
+        }
     }
 }
 
@@ -305,7 +314,7 @@ impl ChildResultDeliveries {
         state.child_hosts.hold(
             self.children
                 .values()
-                .filter(|child| !child.finished && !child.paused)
+                .filter(|child| !child.finished)
                 .filter_map(|child| {
                     let reading = child.terminal.as_ref()?;
                     Some((child.agent_id.clone(), reading.inspection.clone()))
@@ -343,6 +352,9 @@ struct LinkedChild {
     /// The marker of the last outcome the parent received, or that waits
     /// for it in a Chat parent's notice.
     delivered: Option<String>,
+    /// Check for keyed requests on startup and after a send. Released
+    /// backends sent unkeyed requests, which we cannot identify or settle.
+    check_requests: bool,
     /// The marker of the last finished turn the parent received, which a
     /// dialog the child's program opens after it does not replace.
     heard_turn: Option<String>,
@@ -357,7 +369,7 @@ struct LinkedChild {
     /// The Agent it last reported to, whose runtime change is worth a try;
     /// none for a plain shell.
     lead: Option<AgentIdV1>,
-    /// That lead couldn't receive: the child isn't observed meanwhile.
+    /// The lead cannot receive. Only outstanding requests need observation.
     paused: bool,
     /// The close its policy holds back, so that a pass needn't read again how
     /// the child rested ([`Observation::HeldStop`]).
@@ -381,7 +393,6 @@ impl LinkedChild {
         self.paused = true;
         self.failures = 0;
         self.retry_at_ms = until;
-        self.terminal = None;
     }
 
     /// Leaves the child alone for a lead whose Host didn't answer: a moment at
@@ -525,11 +536,31 @@ async fn deliver_outcomes(
     let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
     // The leads found unable to receive in this pass, and until when.
     let mut away: BTreeMap<AgentIdV1, i64> = BTreeMap::new();
+    let mut requests = if deliveries
+        .children
+        .values()
+        .any(|child| child.check_requests)
+    {
+        requests::unread(state).await.ok()
+    } else {
+        None
+    };
     for (operation_id, child) in &mut deliveries.children {
-        if !child.finished && child.retry_at_ms <= now {
+        let unread = requests
+            .as_mut()
+            .map(|batch| {
+                let unread = batch.remove(operation_id.as_str()).unwrap_or_default();
+                child.check_requests = !unread.is_empty();
+                unread
+            })
+            .unwrap_or_default();
+        let open = unread.iter().any(|(r, _)| !r.is_settled_message());
+        let inspect = child.paused && open && child.failures == 0;
+        if !child.finished && (child.retry_at_ms <= now || inspect) {
             // A lead is looked at once for all its paused children, and while
             // its runtime changes not at all: the change's end is announced.
             if child.paused
+                && child.retry_at_ms <= now
                 && let Some(lead) = &child.lead
             {
                 if !away.contains_key(lead)
@@ -539,11 +570,14 @@ async fn deliver_outcomes(
                 }
                 if let Some(until) = away.get(lead) {
                     child.retry_at_ms = *until;
-                    continue;
+                    if !open {
+                        child.terminal = None;
+                        continue;
+                    }
                 }
             }
-            child.paused = false;
-            match deliver_outcome(state, operation_id, child).await {
+            child.paused = child.retry_at_ms > now;
+            match deliver_outcome(state, operation_id, child, unread).await {
                 Ok(None) if child.paused => {}
                 Ok(None) => child.failures = 0,
                 Ok(Some(notice)) => notices
@@ -551,6 +585,10 @@ async fn deliver_outcomes(
                     .or_default()
                     .add(operation_id, notice),
                 Err(_) => child.back_off(now),
+            }
+            // A failed batch read must not evict the last chance to settle.
+            if child.check_requests && requests.is_none() {
+                child.finished = false;
             }
             // Only what its records say holds for the lead's other children:
             // not a Host that missed one probe, nor the Session one Run named.
@@ -561,6 +599,9 @@ async fn deliver_outcomes(
             {
                 away.insert(lead.clone(), child.retry_at_ms);
             }
+        }
+        if child.paused && !open {
+            child.terminal = None;
         }
         // What the queue did with a waiting notice is taken in either way.
         if let Some(conversation) = &child.waiting_in {
@@ -718,6 +759,7 @@ async fn refresh_children(
             read: part.is_some(),
             old_news: None,
             delivered: None,
+            check_requests: true,
             heard_turn: None,
             settling: None,
             waiting_in: None,
@@ -761,6 +803,8 @@ struct ObservedOutcome {
     interface: AgentInterface,
     /// Distinguishes this outcome from every earlier one of the same Run.
     marker: String,
+    /// A permission can be reported ahead of a question that is still open.
+    open_requests: Vec<String>,
     /// Where a finished turn's answer is kept.
     result: Option<AnswerSource>,
     /// The local client's exit reason or the provider's cleaned failure.
@@ -784,6 +828,7 @@ impl ObservedOutcome {
             outcome: ChildOutcomeV1::SessionEnded,
             interface: AgentInterface::Chat,
             marker: format!("exited:{session}:{id}"),
+            open_requests: Vec::new(),
             result: None,
             diagnostic: Some(reason.clone()),
             cloud_result: None,
@@ -803,6 +848,8 @@ enum Observation {
     HeldStop,
     /// Nothing: it is working, or has done nothing to report yet.
     Working,
+    /// No runtime remains to answer a request.
+    Gone,
     /// It can't be read now, so what it reported last stands.
     Unknown,
 }
@@ -814,6 +861,7 @@ async fn deliver_outcome(
     state: &ServiceState,
     operation_id: &OperationIdV1,
     child: &mut LinkedChild,
+    unread: Vec<requests::Request>,
 ) -> Result<Option<ChildNotice>, BackendDispatchError> {
     let nothing = |child: &LinkedChild| {
         child.waiting_in.as_ref().map(|conversation| ChildNotice {
@@ -826,16 +874,26 @@ async fn deliver_outcome(
         })
     };
     let notify = crate::child_result_policy::notify(state, operation_id).await?;
-    // A parent that hears nothing needs no observation of the child.
-    if notify == ChildResultNotifyV1::None {
+    // Turning off future notices must not orphan a held request.
+    if notify == ChildResultNotifyV1::None && unread.is_empty() {
         child.settled = true;
         child.terminal = None;
         return Ok(nothing(child));
     }
     let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
     let observation = observe_child(state, operation_id, child, turns_reported).await?;
+    let mut pending = None;
     if !matches!(observation, Observation::Unknown) {
-        child.settled = false;
+        child.settled = matches!(observation, Observation::Gone);
+        for request in unread {
+            if requests::settle(state, operation_id, child, &request, &observation).await? {
+                pending = Some(request);
+            }
+        }
+    }
+    // A paused parent need not be contacted to retire its stale requests.
+    if child.paused {
+        return Ok(None);
     }
     let observed = match observation {
         Observation::Outcome(observed) => observed,
@@ -858,7 +916,7 @@ async fn deliver_outcome(
             child.read = true;
             return Ok(nothing(child));
         }
-        Observation::Unknown => return Ok(None),
+        Observation::Gone | Observation::Unknown => return Ok(None),
     };
     let first_reading = !std::mem::replace(&mut child.read, true);
     // An outcome held back is not recorded as delivered: a policy that
@@ -867,7 +925,7 @@ async fn deliver_outcome(
         child.settled = true;
         return Ok(nothing(child));
     }
-    if child.delivered.as_deref() == Some(observed.marker.as_str()) {
+    if pending.is_none() && child.delivered.as_deref() == Some(observed.marker.as_str()) {
         child.settled = true;
         child.finished = observed.outcome.ends_run();
         return Ok(None);
@@ -1025,16 +1083,37 @@ async fn deliver_outcome(
             return Ok(None);
         }
         inbox => {
-            send_message(
-                state,
-                inbox,
-                operation_id,
-                &parent,
-                &observed,
-                title,
-                markdown,
-            )
-            .await?;
+            if let (AgentInbox::Session(session), Some((record, delivery))) = (&inbox, pending) {
+                if record.is_settled_message()
+                    && !state
+                        .store
+                        .revise_child_request(&record, &delivery, title, markdown, None)
+                        .await
+                        .map_err(crate::orchestration_store_error)?
+                {
+                    return Ok(None);
+                }
+                let context = crate::exact_orchestration_context(state, session).await?;
+                crate::interaction_wake::wake_exact_session_delivery(
+                    state,
+                    session,
+                    &context,
+                    &mut [delivery],
+                    now,
+                )
+                .await?;
+            } else {
+                send_message(
+                    state,
+                    inbox,
+                    operation_id,
+                    &parent,
+                    &observed,
+                    child,
+                    (title, markdown),
+                )
+                .await?;
+            }
             child.sent(&observed);
             return Ok(None);
         }
@@ -1116,11 +1195,24 @@ async fn send_message(
     operation_id: &OperationIdV1,
     parent: &ChildParent,
     observed: &ObservedOutcome,
-    title: String,
-    markdown: String,
+    child: &mut LinkedChild,
+    (title, markdown): (String, String),
 ) -> Result<(), BackendDispatchError> {
+    let from = requests::sender(&child.agent_id, operation_id, observed.outcome);
+    child.check_requests |= from.is_some();
+    let mut id = interaction_id(operation_id, parent, &observed.marker);
+    if from.is_some() {
+        let revision = state
+            .store
+            .settled_request_revision(&id)
+            .await
+            .map_err(crate::orchestration_store_error)?;
+        if revision > 0 {
+            id = format!("{id}.{revision}");
+        }
+    }
     let ids = InboxMessageIds {
-        interaction_id: interaction_id(operation_id, parent, &observed.marker),
+        interaction_id: id,
         input_id: input_id(operation_id, parent, &observed.marker),
     };
     inbox
@@ -1130,7 +1222,7 @@ async fn send_message(
                 ids,
                 title,
                 markdown,
-                from: None,
+                from,
                 hearing: Hearing::NextStep,
                 chat_notice: None,
             },
@@ -1210,6 +1302,7 @@ async fn observe_child(
                 outcome: ChildOutcomeV1::Stopped,
                 interface,
                 marker: stopped_marker(&operation_id),
+                open_requests: Vec::new(),
                 result: None,
                 diagnostic: None,
                 cloud_result: None,
@@ -1217,10 +1310,7 @@ async fn observe_child(
             }));
         }
         // One that never ran here is nobody's to hear about.
-        ChildRuntime::Gone => {
-            child.settled = true;
-            return Ok(Observation::Unknown);
-        }
+        ChildRuntime::Gone => return Ok(Observation::Gone),
         // One between runtimes reports once it settles.
         ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
@@ -1236,6 +1326,7 @@ async fn observe_child(
             outcome: ChildOutcomeV1::Exited,
             interface: AgentInterface::Terminal,
             marker: format!("exited:{}", authority.terminal_epoch),
+            open_requests: Vec::new(),
             result,
             diagnostic: None,
             cloud_result: None,
@@ -1245,7 +1336,19 @@ async fn observe_child(
     let inspection = match held.filter(|held| held.authority == authority) {
         Some(held) => held.inspection,
         None => match inspect_terminal(state, &selection, &authority).await? {
-            Some(inspection) => inspection,
+            Some(inspection) => {
+                if selection.provider_id.as_str() == "claude" {
+                    let conversation =
+                        crate::agent_runtime_transition_apply::native_source_conversation(
+                            &authority,
+                            &inspection,
+                        );
+                    state
+                        .compactions
+                        .observed(&child.agent_id, conversation.as_deref());
+                }
+                inspection
+            }
             None => return Ok(Observation::Unknown),
         },
     };
@@ -1286,6 +1389,7 @@ async fn observe_child(
         outcome,
         interface: AgentInterface::Terminal,
         marker,
+        open_requests: Vec::new(),
         result,
         diagnostic: None,
         cloud_result: None,
@@ -1307,6 +1411,12 @@ async fn observe_chat_child(
     {
         return Ok(reading.observation.clone());
     }
+    if binding.provider_id.as_str() == "claude" {
+        state.compactions.observed(
+            &child.agent_id,
+            binding.provider_conversation_ref.as_deref(),
+        );
+    }
     // A turn its parent doesn't hear of needs no word on background work.
     let Some(ChatReading {
         page,
@@ -1318,6 +1428,22 @@ async fn observe_chat_child(
         // It moved to another runtime or can't be told yet; observe it later.
         return Ok(Observation::Unknown);
     };
+    let open_requests = page
+        .pending_requests
+        .iter()
+        .map(|pending| {
+            let kind = if pending.request.kind == dure_app::AgentPendingRequestKindV1::Permission {
+                ChildOutcomeV1::ApprovalRequired
+            } else {
+                ChildOutcomeV1::InputRequired
+            };
+            chat_marker(
+                kind,
+                &binding.interaction_session_id,
+                pending.request.request_id.as_str(),
+            )
+        })
+        .collect();
     // Dispatch can beat this pass, even finishing the next turn. Deliver
     // the lost client's own marker first. Leave the reading uncached so
     // the next pass can report the new result once the lead heard it.
@@ -1325,12 +1451,18 @@ async fn observe_chat_child(
         current.wait.is_none() && child.delivered.as_ref() != Some(&current.marker)
     }) && let Some(exit) = client_exit_before_queued_turn(&page)
     {
-        let lost = ObservedOutcome::lost_client(&binding.interaction_session_id, &exit);
+        let mut lost = ObservedOutcome::lost_client(&binding.interaction_session_id, &exit);
         if child.delivered.as_ref() != Some(&lost.marker) || child.waiting_in.is_some() {
+            lost.open_requests = open_requests;
             return Ok(Observation::Outcome(lost));
         }
     }
-    let observation = outcome.map_or(Observation::Working, Observation::Outcome);
+    let observation = outcome.map_or(Observation::Working, |mut observed| {
+        if !observed.outcome.ends_run() {
+            observed.open_requests = open_requests;
+        }
+        Observation::Outcome(observed)
+    });
     child.conversation = (!held).then(|| ConversationReading {
         interaction_session_id: binding.interaction_session_id.clone(),
         observation: observation.clone(),
@@ -1535,6 +1667,10 @@ async fn read_settlement(
     })
 }
 
+fn chat_marker(outcome: ChildOutcomeV1, session: &AgentInteractionSessionIdV1, id: &str) -> String {
+    format!("{}:{session}:{id}", outcome.code())
+}
+
 /// The outcome a chat conversation reports, if any. An ended provider is
 /// known by its exit, and outranks everything the conversation read before
 /// it, since nothing runs it now; like a terminal's exit, it carries the
@@ -1596,11 +1732,8 @@ fn chat_outcome(
     Some(ObservedOutcome {
         outcome,
         interface: AgentInterface::Chat,
-        marker: format!(
-            "{}:{}:{id}",
-            outcome.code(),
-            interaction_session_id.as_str()
-        ),
+        marker: chat_marker(outcome, interaction_session_id, &id),
+        open_requests: Vec::new(),
         result,
         diagnostic: None,
         cloud_result: reading
@@ -1703,8 +1836,8 @@ fn short_hex(digest: &[u8]) -> String {
         .collect()
 }
 
-/// One inbox Message per outcome and parent. The same outcome always maps to
-/// the same ID, which is also its idempotency key.
+/// Stable ID per outcome and parent. A request that returns after its
+/// settlement was read adds the revision to this ID and idempotency key.
 pub(crate) fn interaction_id(
     operation_id: &OperationIdV1,
     parent: &ChildParent,
@@ -1977,6 +2110,9 @@ pub(crate) fn result_message(
                     // hears where to see it.
                     LimitRecovery::ContinuesAt(_) => format!(
                         "Input sent before then takes over and ends that wait. `dure ls` shows the wait under CONTINUES; if it is gone before then, continue the child with `dure send {name} <text>` once the limit has reset."
+                    ),
+                    LimitRecovery::AwaitsReading => format!(
+                        "Input sent before then takes over from it. If the child is still stopped well after the limit has reset, continue it with `dure send {name} <text>`."
                     ),
                     _ => format!(
                         "Once the limit has reset, continue it with `dure send {name} <text>`."
@@ -2816,6 +2952,10 @@ mod tests {
         assert!(body.contains("Input sent before then takes over and ends that wait."));
         assert!(body.contains("`dure ls` shows the wait under CONTINUES"));
         assert!(!body.contains("does not continue it"));
+        let (_, body) = message(reset, LimitRecovery::AwaitsReading);
+        assert!(body.contains("continues it by itself once a usage reading says so."));
+        assert!(body.contains("If the child is still stopped well after the limit has reset"));
+        assert!(!body.contains("Once the limit has reset, continue it"));
         // The old account's limit holds nobody back on another one.
         let (_, body) = message(None, LimitRecovery::OnAnotherAccount);
         assert!(body.contains("It runs on another account since, and waits for work there.\n"));
@@ -3305,6 +3445,7 @@ mod tests {
             read: false,
             old_news: None,
             delivered: None,
+            check_requests: true,
             heard_turn: None,
             settling: None,
             waiting_in: None,

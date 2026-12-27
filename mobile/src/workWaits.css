@@ -70,7 +70,7 @@
 
 .needs-you__action {
   min-height: 36px;
-  padding: 0 14px;
+  padding: 5px 14px;
   border: 1px solid var(--glass-edge);
   border-radius: 9999px;
   background: var(--glass-chip);

@@ -8,6 +8,7 @@ import type { ProviderConversationRecord } from "@/lib/agents/providerConversati
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { UNOPENED_DESKTOP, type LayoutSpace, type SidebarLayout } from "@/lib/hub/sidebarLayout";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { offerModel } from "@/lib/hub/modelOffers";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -22,7 +23,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 
 const mocks = vi.hoisted(() => ({
 	history: { entries: [] as ProviderConversationRecord[], loadState: "ready" },
-	spaces: [] as (LayoutSpace & { key: string; kind: "term" | "agent"; agentId?: string; notificationsMuted?: true })[],
+	spaces: [] as (LayoutSpace & { key: string; kind: "term" | "agent"; agentId?: string; notificationsMuted?: true; titleGiven?: true })[],
 }));
 
 // Most fixtures have no open panes, so agent rows use unopened presentation.
@@ -624,6 +625,14 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(published()).toBe(true);
 		named({});
 		expect(published()).toBeUndefined();
+		// A user-set pane title override marks titleGiven on open terminal panes too (#2690).
+		mocks.spaces = [{
+			key: "term:one", kind: "term", desktopId: "work", projectName: "Dure",
+			title: "Deploy logs", hmuxSessionId: "hmux-1", titleGiven: true,
+		}];
+		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
+		expect(lastSent(send).placements["hmux-1"].title).toBe("Deploy logs");
+		expect(published()).toBe(true);
 	});
 
 	/** #4149: the phone calls nobody while the agent's lead may answer. */
@@ -808,6 +817,55 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			}),
 		);
 		expect(presentation("hmux-1")?.limitResetsAtMs).toBe(1_700_000_900_000);
+	});
+
+	/** #4588: the phone's card of a Chat agent says when the limit that
+	 * stopped it resets, only while it stands on that failure. */
+	it("sends a Chat agent's limit reset while it is in error", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation?.limitResetsAtMs;
+		const facts = { waits: {}, signedOutSwitches: {}, unknown: {} };
+		const resetsAtMs = 1_700_000_900_000;
+		const limit = { agentId: agent.id, terminalEpoch: "interaction-1:timeline-1", attentionId: "failed-1", resetsAtMs };
+		act(() => {
+			useAgentAttention.setState({ displayStates: { [agent.id]: "error" } });
+			useAgentAttention.getState().setRecoveryFacts({ ...facts, chatLimits: { [agent.id]: limit } });
+		});
+		expect(sent()).toBe(resetsAtMs);
+		expect(useAgentAttention.getState().recoveryLimits).toEqual({});
+		// It went on before its backend's lists were read again.
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
+		expect(sent()).toBeUndefined();
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
+		expect(sent()).toBe(resetsAtMs);
+		// Resting or active limit-reached states still carry the Chat reset time and atLimit (#4724).
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		expect(sent()).toBe(resetsAtMs);
+		expect(lastSent(send).placements["hmux-1"].presentation?.atLimit).toBe(true);
+		act(() => useAgentAttention.getState().setRecoveryFacts(facts));
+		expect(sent()).toBeUndefined();
+	});
+
+	it.each(["error", "limit"] as const)("sends the model a stopped agent can go on with, only while its state says so: %s (#4621)", (stopped) => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation?.goOnWithModel;
+		const offer = { group: "Claude and GPT models", stop: "turn-4", model: "gemini-4-neon", name: "Gemini 4 Neon" };
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: stopped } }));
+		expect(sent()).toBeUndefined();
+		let withdraw = () => {};
+		act(() => { withdraw = offerModel(agent.id, { offer, run: () => {} }); });
+		expect(sent()).toEqual(offer);
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
+		expect(sent()).toBeUndefined();
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: stopped } }));
+		expect(sent()).toEqual(offer);
+		// The card says when that limit resets, for a Chat agent too.
+		act(() => useAgentAttention.setState({ chatLimits: { [agent.id]: { agentId: agent.id, terminalEpoch: "interaction-1:timeline-1", attentionId: "failed-1", resetsAtMs: 1_700_000_900_000 } } }));
+		expect(lastSent(send).placements["hmux-1"].presentation?.limitResetsAtMs).toBe(1_700_000_900_000);
+		act(() => withdraw());
+		expect(sent()).toBeUndefined();
 	});
 
 	/** #879: a phone row says when recovery is switching the agent's account,

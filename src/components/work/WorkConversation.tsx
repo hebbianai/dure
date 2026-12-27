@@ -35,6 +35,8 @@ import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { useGoOn } from "@/components/agents/chat/useGoOn";
+import { useWorkGoOnWithModel } from "@/components/work/useWorkGoOnWithModel";
 import { OpenWorkAccount, useWorkFailureLimit, useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
@@ -197,9 +199,11 @@ function WorkChatConversation({
 	const rows = session.page?.rows;
 	const failure = useMemo(() => latestTurnFailure(latestFailure, rows), [latestFailure, rows]);
 	const limit = useWorkFailureLimit(agent, failure, presentedModel(launchSelection?.presentation));
+	const goOnWithModel = useWorkGoOnWithModel(agent, launchSelection && limit, useGoOn(agent, failure?.itemId));
 	const recovery = {
 		...useWorkTurnRecovery(agent, failure?.createdAtMs),
 		...(limit && { limit }),
+		goOnWithModel,
 	};
 	const repair = useAgentRuntimeRepair(agent.id, {
 		canSignIn: signIn !== undefined,
@@ -637,12 +641,14 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 	const fileContext = useWorkAgentFileContext(agent);
 	const { restingSinceMs } = recovery;
 	const crashed = exitedOnItsOwn(useNeedsPerson().get(agent.id));
-	const failed = useAgentAttention((facts) => facts.restingAfterFailure[agent.id] === true) && !crashed;
+	const failed = useAgentAttention((facts) => (crashed ? undefined : facts.restingAfterFailure[agent.id]));
 	const line = restingSinceMs !== undefined && (
 		<span>
 			{failed && (
 				<>
-					<span className="text-status-error">{t("agents.chat.lifecycle.turn_failed")}</span>
+					<span className={failed === "limit" ? "text-status-warn" : "text-status-error"}>
+						{t(failed === "limit" ? "agents.status.limitReached" : "agents.chat.lifecycle.turn_failed")}
+					</span>
 					{" · "}
 				</>
 			)}

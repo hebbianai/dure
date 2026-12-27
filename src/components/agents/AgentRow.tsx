@@ -60,6 +60,7 @@ export function agentRecoveryText(
 		});
 	}
 	if (note.continuesAtMs === undefined) return undefined;
+	if (note.fault?.unreached) return t("agents.row.waitsForProvider");
 	const time = clockTimeLabel(note.continuesAtMs, currentLang(), nowMs);
 	// The time leads and the reason comes last, so a narrow row cuts the
 	// reason, never the time, whatever the account's name.
@@ -75,6 +76,7 @@ export function agentRecoveryText(
 const HELD_ROW_TEXT: Readonly<Record<RecoveryHold, string>> = {
 	pinned: "agents.row.heldPinned",
 	unlisted: "agents.row.heldUnlisted",
+	outside_group: "agents.row.heldOutsideGroup",
 	other_organization: "agents.row.heldOtherOrganization",
 };
 
@@ -258,7 +260,9 @@ export function AgentRow({
 		// limit caused says which, and when it resets.
 		row.status &&
 		!(row.status.kind === "error" && row.limitResetsAtMs !== undefined)
-			? agentRowStatusLabel(row.status)
+			? row.status.kind === "error" && row.dot.state === "limit"
+				? activityLabel("limit")
+				: agentRowStatusLabel(row.status)
 			: (agentRecoveryText(row, now) ??
 				(variant === "card" && row.dot.state && !row.dot.unnamed
 					? activityLabel(row.dot.state)

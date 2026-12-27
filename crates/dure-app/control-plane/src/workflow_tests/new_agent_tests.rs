@@ -2,6 +2,8 @@ use super::*;
 use crate::agent_start;
 use std::sync::Weak;
 
+#[path = "cloud_place_tests.rs"]
+mod cloud_place_tests;
 #[path = "cloud_resume_tests.rs"]
 mod cloud_resume;
 #[path = "folder_question_tests.rs"]
@@ -1102,6 +1104,15 @@ async fn new_and_run_cannot_launch_remote_cloud_with_only_the_shipped_writers() 
     use dure_app::AgentSpawnJournalStore;
     let (_root, state, launcher, deliverer) = backend().await;
     let repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    assert!(
+        state
+            .credential_profiles
+            .first_setup_open(
+                &ProviderIdV1::new("antigravity").unwrap(),
+                &AgentExecutionProfileV1::ProviderDefault,
+            )
+            .await
+    );
     let place = json!({"kind":"cloud","environmentId":"project_a"});
     let mut wire = orchestration_backend_request(&state, "remote-cloud", "", Value::Null);
     for (operation, key, body) in [

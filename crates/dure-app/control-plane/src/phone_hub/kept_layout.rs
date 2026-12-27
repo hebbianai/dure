@@ -345,6 +345,7 @@ mod tests {
             provider_id: "codex".into(),
             name: None,
             rest: None,
+            ended: false,
         }];
         kept.publish(layout.clone());
         kept.close();

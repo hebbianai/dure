@@ -17,6 +17,7 @@ import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
 import { isShownImageFile, splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
+import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { ProviderToolCall } from "@/lib/agents/chat/transcriptToolCalls";
 import { hostTurnRuns } from "@/lib/agents/agentStateModel";
 import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
@@ -131,6 +132,18 @@ export function opensChatOnly(
   return session.agent_chat === true || (session.last_conversation === true && !session.ready);
 }
 
+/**
+ * Whether a chat-owned agent ended with nobody knowing how its last turn in a
+ * cloud ended (#4607): its computer reads the conversation and takes no
+ * message for it. One that rests ended too, for a phone that knows no more, and
+ * a message wakes it.
+ */
+export function chatForReading(session: Partial<Pick<HubProbeSession, "agent_chat" | "presentation">>): boolean {
+  const shown = session.presentation;
+  return session.agent_chat === true && shown?.displayState === "exited" &&
+    shown.cloudTurnUnconfirmed === true && shown.restingSinceMs === undefined;
+}
+
 /** The backend offers Resume on one generation of a terminal agent. */
 export function resumableAgentId(session: RemoteSession & Partial<HubProbeSession>): string | undefined {
   if (!session.resume_session || !session.last_conversation || session.ready || session.agent_chat ||
@@ -212,12 +225,12 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
  * (`asking`).
  */
 export type AttentionNotice =
-  | { readonly kind: "asking" | "dialog" | "code_mode" | "start_held" | "error" }
+  | { readonly kind: "asking" | "dialog" | "code_mode" | "start_held" | "error" | "limit" }
   | { readonly kind: "held_prompts"; readonly count: number };
 
 export function attentionNotice(runtime: AgentRuntimeState | undefined): AttentionNotice | undefined {
   if (runtime?.lifecycle !== "running") return undefined;
-  if (runtime.attention === "error") return { kind: "error" };
+  if (runtime.attention === "error") return { kind: stoppedAtLimit(runtime.turnFailure) ? "limit" : "error" };
   if (agentReadiness(runtime) !== "attention") return undefined;
   const wait = hostWaitOf(runtime);
   switch (wait?.reason) {

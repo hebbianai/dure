@@ -1,12 +1,21 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	ChatGoOnByItself,
 	ChatLoginContext,
 } from "@/components/agents/chat/ChatGoOnByItself";
-import type { RecoveryAccount, RecoveryPolicy } from "@/lib/agents/accountRecoveryContract";
+import type {
+	RecoveryAccount,
+	RecoveryPolicy,
+} from "@/lib/agents/accountRecoveryContract";
 import {
 	knownBackendLogins,
 	publishRecoverySettings,
@@ -54,7 +63,10 @@ const allow = () => t("agents.chat.notice.byItself.allow");
 
 /** Each test reads its own backend: a window keeps what it read of one. */
 let backend = 0;
-function show(notice = moved, binding: Partial<AgentInteractionBindingV1> = {}) {
+function show(
+	notice = moved,
+	binding: Partial<AgentInteractionBindingV1> = {},
+) {
 	return render(
 		<ChatLoginContext.Provider
 			value={{
@@ -83,7 +95,11 @@ function backendSays(goOnWith: RecoveryAccount[] | null) {
 		ownConversations: null,
 		logins: null,
 		goOnWith,
-		routeAuthority: testDureBackendRouteAuthority(`backend-${backend}`, "generation-1"),
+		routeAuthority: testDureBackendRouteAuthority(
+			`backend-${backend}`,
+			"generation-1",
+			`backend-${backend}`,
+		),
 	}));
 }
 beforeEach(() => {
@@ -97,7 +113,9 @@ it("allows the next move in one press, beside the recovery settings as they are"
 	backendSays([]);
 	show();
 	fireEvent.click(await screen.findByRole("button", { name: allow() }));
-	expect(await screen.findByText(t("agents.chat.notice.byItself.on"))).toBeTruthy();
+	expect(
+		await screen.findByText(t("agents.chat.notice.byItself.on")),
+	).toBeTruthy();
 	expect(mocks.put).toHaveBeenCalledOnce();
 	expect(mocks.put.mock.calls[0]?.[0]).toMatchObject({
 		providerId: "claude",
@@ -113,21 +131,13 @@ it("offers it again once the settings turned it off", async () => {
 	backendSays([]);
 	show();
 	fireEvent.click(await screen.findByRole("button", { name: allow() }));
-	expect(await screen.findByText(t("agents.chat.notice.byItself.on"))).toBeTruthy();
-	const authority = testDureBackendRouteAuthority(`backend-${backend}`, "generation-1");
+	expect(
+		await screen.findByText(t("agents.chat.notice.byItself.on")),
+	).toBeTruthy();
 	const known = knownBackendLogins(`backend-${backend}`, "claude");
 	if (!known) throw new Error("the line read the registry");
 	act(() =>
-		publishRecoverySettings("claude", known, {
-			providerId: "claude",
-			policy,
-			profiles: [],
-			agentRan: null,
-			ownConversations: null,
-			logins: null,
-			goOnWith: [],
-			routeAuthority: authority,
-		}),
+		publishRecoverySettings("claude", known, { ...known, goOnWith: [] }),
 	);
 	expect(screen.queryByText(t("agents.chat.notice.byItself.on"))).toBeNull();
 	expect(screen.getByRole("button", { name: allow() })).toBeTruthy();
@@ -138,9 +148,13 @@ it("says when it couldn't, and can be pressed again", async () => {
 	mocks.put.mockRejectedValueOnce(new Error("provider_recovery_conflict"));
 	show();
 	fireEvent.click(await screen.findByRole("button", { name: allow() }));
-	expect(await screen.findByText(t("agents.chat.notice.byItself.failed"))).toBeTruthy();
+	expect(
+		await screen.findByText(t("agents.chat.notice.byItself.failed")),
+	).toBeTruthy();
 	fireEvent.click(screen.getByRole("button", { name: allow() }));
-	expect(await screen.findByText(t("agents.chat.notice.byItself.on"))).toBeTruthy();
+	expect(
+		await screen.findByText(t("agents.chat.notice.byItself.on")),
+	).toBeTruthy();
 });
 
 it("offers nothing that is allowed already, or that this backend can't do", async () => {
@@ -149,11 +163,32 @@ it("offers nothing that is allowed already, or that this backend can't do", asyn
 		backendSays(said);
 		const view = show();
 		await vi.waitFor(() => expect(mocks.get).toHaveBeenCalled());
-		await Promise.resolve();
+		await act(async () => {});
 		expect(view.container.textContent).toBe("");
+		// Nothing to offer, so the other provider's groups don't matter.
+		expect(mocks.get).toHaveBeenCalledTimes(1);
 		view.unmount();
 		mocks.get.mockClear();
 	}
+});
+
+it("offers nothing where a group keeps the login's agents with its own provider (#4643)", async () => {
+	backendSays([]);
+	const read = mocks.get.getMockImplementation();
+	mocks.get.mockImplementation(async (providerId: string) => ({
+		...(await read?.(providerId)),
+		...(providerId === "codex" && {
+			policy: {
+				...policy,
+				providerId,
+				groups: [{ name: "Client", accounts: ["codex-work", "codex-home"] }],
+			},
+		}),
+	}));
+	const view = show();
+	await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+	await act(async () => {});
+	expect(view.container.textContent).toBe("");
 });
 
 it("asks no backend for a move it can't make by itself", () => {

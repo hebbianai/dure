@@ -396,6 +396,154 @@ async fn a_move_to_another_providers_login_keeps_the_organization_rule() {
     }
 }
 
+/// A recovery group is a boundary for cross-provider moves too: when either
+/// the source login or the target login is named in a recovery group of its
+/// own provider, the move is refused with `"{C} isn't in a group with {A}."`
+/// even when both accounts are personal plans (#4643).
+#[tokio::test]
+async fn a_move_to_another_providers_login_respects_recovery_groups() {
+    use dure_app::{
+        ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    };
+
+    for (case, group_source) in [("source grouped", true), ("target grouped", false)] {
+        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        let state = &fixture.state;
+        let source_ref = state
+            .store
+            .agent_runtime_selection(&agent())
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile
+            .reference_id()
+            .unwrap_or("default")
+            .to_owned();
+        if group_source {
+            state
+                .store
+                .put_provider_recovery_policy(
+                    &ProviderRecoveryPolicyPutV1 {
+                        schema_version: 1,
+                        provider_id: ProviderIdV1::new("claude").unwrap(),
+                        expected_revision: 0,
+                        idempotency_key: "group-claude-source".into(),
+                        enabled: true,
+                        accounts: Vec::new(),
+                        continue_after_reset: false,
+                        groups: vec![ProviderRecoveryGroupV1 {
+                            name: "Client X".into(),
+                            accounts: vec![source_ref.clone(), "claude-backup".into()],
+                        }],
+                        go_on_with: None,
+                    },
+                    10,
+                )
+                .await
+                .unwrap();
+        } else {
+            let codex_ref = fixture
+                .codex_login
+                .reference_id()
+                .expect("codex reference")
+                .to_owned();
+            state
+                .store
+                .put_provider_recovery_policy(
+                    &ProviderRecoveryPolicyPutV1 {
+                        schema_version: 1,
+                        provider_id: ProviderIdV1::new("codex").unwrap(),
+                        expected_revision: 0,
+                        idempotency_key: "group-codex-target".into(),
+                        enabled: true,
+                        accounts: Vec::new(),
+                        continue_after_reset: false,
+                        groups: vec![ProviderRecoveryGroupV1 {
+                            name: "Codex isolated".into(),
+                            accounts: vec![codex_ref, "codex-backup".into()],
+                        }],
+                        go_on_with: None,
+                    },
+                    10,
+                )
+                .await
+                .unwrap();
+        }
+        let error = agent_runtime_transition_apply::apply(
+            state,
+            "move-refused-group",
+            go_on_with_codex(&fixture.codex_login),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.code, "agent_runtime_transition_request_invalid",
+            "{case}"
+        );
+        let target_name = fixture.codex_login.reference_id().unwrap();
+        assert_eq!(
+            error.message,
+            format!("{target_name} isn't in a group with {source_ref}."),
+            "{case}"
+        );
+        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");
+        assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
+        assert_eq!(selected_provider(state).await, "claude", "{case}");
+    }
+}
+
+/// If the recovery policy or registered accounts cannot be read, a move to
+/// another provider must refuse with a retryable error rather than assuming
+/// no groups exist and letting two personal logins cross a group boundary
+/// (#4643).
+#[tokio::test]
+async fn a_move_to_another_provider_refuses_when_policy_or_accounts_cannot_be_read() {
+    for (case, drop_sql) in [
+        ("unreadable policy", "DROP TABLE provider_recovery_policies"),
+        (
+            "unreadable accounts",
+            "DROP TABLE provider_credential_profiles",
+        ),
+    ] {
+        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        let state = &fixture.state;
+        let options =
+            sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path());
+        let mut conn = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+            .await
+            .unwrap();
+        // Disable foreign-key checks so dropping provider_credential_profiles
+        // succeeds even when child tables reference it.
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::query(drop_sql).execute(&mut conn).await.unwrap();
+        sqlx::Connection::close(conn).await.unwrap();
+
+        let error = agent_runtime_transition_apply::apply(
+            state,
+            "move-refused-unreadable",
+            go_on_with_codex(&fixture.codex_login),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.disposition,
+            BackendFailureDispositionV1::RetrySame,
+            "{case}"
+        );
+        assert!(
+            error.message.contains("Nothing was stopped or changed."),
+            "{case}: unexpected message: {}",
+            error.message
+        );
+        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");
+        assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
+        assert_eq!(selected_provider(state).await, "claude", "{case}");
+    }
+}
+
 /// The agent stays the same agent: the same conversation, now on Codex in a
 /// conversation of its own, on the login named, in the mode it had, and
 /// told first what the person asked and what was done.
@@ -606,7 +754,11 @@ async fn a_move_cut_by_a_backend_restart_finishes_on_the_target_provider() {
 
 /// The person let Claude's Chats go on with the Codex login at a limit, and
 /// the agent's turn stopped at one.
-async fn stopped_at_a_limit_with_codex_allowed(fixture: &Fixture, resets_at_ms: Option<i64>) {
+async fn stopped_at_a_limit_with_codex_allowed(
+    fixture: &Fixture,
+    resets_at_ms: Option<i64>,
+    groups: Vec<dure_app::ProviderRecoveryGroupV1>,
+) {
     let state = &fixture.state;
     let AgentExecutionProfileV1::CredentialReference {
         reference_id,
@@ -627,7 +779,7 @@ async fn stopped_at_a_limit_with_codex_allowed(fixture: &Fixture, resets_at_ms: 
                 enabled: false,
                 accounts: Vec::new(),
                 continue_after_reset: resets_at_ms.is_some(),
-                groups: Vec::new(),
+                groups,
                 go_on_with: Some(vec![ProviderRecoveryAccountV1 {
                     profile: ProviderCredentialProfileV1 {
                         schema_version: 1,
@@ -648,6 +800,14 @@ async fn stopped_at_a_limit_with_codex_allowed(fixture: &Fixture, resets_at_ms: 
         .await
         .unwrap()
         .unwrap();
+    // Its provider still runs: recovery moves no Chat it can't see.
+    state
+        .agent_conversation_runtimes
+        .register(
+            binding.clone(),
+            Arc::new(super::agent_recovery_tests::RecoveryCommands::default()),
+        )
+        .unwrap();
     super::agent_recovery_tests::fail_chat(state, binding, resets_at_ms, failed_at_ms).await;
 }
 
@@ -658,90 +818,104 @@ async fn stopped_at_a_limit_with_codex_allowed(fixture: &Fixture, resets_at_ms: 
 /// ended before the handover was given.
 #[tokio::test]
 async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
-    let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
-    make_fixture_mutation_authority(&mut fixture.state);
-    stopped_at_a_limit_with_codex_allowed(&fixture, None).await;
-    let state = Arc::new(fixture.state);
-    // Whoever is told of the stop meanwhile hears that recovery may act.
-    let stop = crate::limit_stop::limit_stop(&state, &agent(), None, now_ms().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stop.recovery, crate::limit_stop::LimitRecovery::Undecided);
-    let advanced = crate::agent_recovery::advance(&state, &agent()).await;
-    let attempts = state.store.agent_recovery_attempts(&agent()).await.unwrap();
-    assert_eq!(
-        advanced,
-        Ok(crate::agent_recovery::AgentRecoveryHoldV1::Released),
-        "{attempts:?}"
-    );
-    assert_eq!(selected_provider(&state).await, "codex");
-    assert_eq!(attempts.len(), 1);
-    assert_eq!(
-        attempts[0].stopped(),
-        Some(&AgentRecoveryStopV1::Superseded)
-    );
-    let binding = state
-        .store
-        .agent_interaction_for_agent(&agent())
-        .await
-        .unwrap()
-        .unwrap();
-    for pass in 0..3 {
-        if pass == 1 {
-            the_backend_ended_before_the_handover(&state).await;
+    for cut in [false, true] {
+        let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        make_fixture_mutation_authority(&mut fixture.state);
+        stopped_at_a_limit_with_codex_allowed(&fixture, None, Vec::new()).await;
+        let state = Arc::new(fixture.state);
+        // Whoever is told of the stop meanwhile hears that recovery may act.
+        let stop = crate::limit_stop::limit_stop(&state, &agent(), None, now_ms().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stop.recovery, crate::limit_stop::LimitRecovery::Undecided);
+        if cut {
+            // The backend ends between the committed move and its handover:
+            // nothing is queued, and the attempt never settles.
+            sql(
+                &state,
+                "CREATE TRIGGER cut BEFORE INSERT ON agent_queued_turns \
+                 BEGIN SELECT RAISE(ABORT, 'cut'); END",
+            )
+            .await;
+        }
+        let advanced = crate::agent_recovery::advance(&state, &agent()).await;
+        let attempts = state.store.agent_recovery_attempts(&agent()).await.unwrap();
+        assert_eq!(
+            advanced,
+            Ok(crate::agent_recovery::AgentRecoveryHoldV1::Released),
+            "{cut}: {attempts:?}"
+        );
+        assert_eq!(selected_provider(&state).await, "codex", "{cut}");
+        assert_eq!(attempts.len(), 1, "{cut}");
+        assert_eq!(
+            attempts[0].stopped(),
+            Some(&AgentRecoveryStopV1::Superseded),
+            "{cut}"
+        );
+        let binding = state
+            .store
+            .agent_interaction_for_agent(&agent())
+            .await
+            .unwrap()
+            .unwrap();
+        let handovers = async || {
+            state
+                .store
+                .read_queued_agent_turns(&binding.interaction_session_id, 0)
+                .await
+                .unwrap()
+                .inputs
+        };
+        if cut {
+            assert!(handovers().await.is_empty());
+            sql(&state, "DROP TRIGGER cut").await;
+            sql(
+                &state,
+                "UPDATE agent_recoveries SET record_json = json_remove(record_json, '$.stopped')",
+            )
+            .await;
+        }
+        // The next backend finishes what is left, and once is enough.
+        for _ in 0..2 {
             crate::agent_recovery::advance(&state, &agent())
                 .await
                 .unwrap();
         }
-        let queued = state
-            .store
-            .read_queued_agent_turns(&binding.interaction_session_id, 0)
-            .await
-            .unwrap();
-        assert_eq!(queued.inputs.len(), 1);
+        let given = handovers().await;
+        assert_eq!(given.len(), 1, "{cut}");
         assert_eq!(
-            queued.inputs[0].notice,
+            given[0].notice,
             Some(dure_app::AgentNoticeV1::provider_move(
                 ProviderIdV1::new("claude").unwrap(),
                 ProviderIdV1::new("codex").unwrap(),
                 Some(dure_app::AgentTurnFailureReasonV1::UsageLimit),
-            ))
+            )),
+            "{cut}"
         );
-        let handover = &queued.inputs[0].preview;
+        let handover = &given[0].preview;
         assert!(
             handover.contains(
                 "its Claude Code accounts reached their limits, so Dure moved it to Codex"
             ),
-            "{handover}"
+            "{cut}: {handover}"
         );
-        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 1);
-        assert_eq!(fixture.codex.opens.lock().unwrap().len(), 1);
-        // Nothing is left to do for the same limit.
-        crate::agent_recovery::advance(&state, &agent())
+        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 1, "{cut}");
+        assert_eq!(fixture.codex.opens.lock().unwrap().len(), 1, "{cut}");
+        let moves = crate::agent_recovery::agent_recovery_moves(&state, &agent())
             .await
             .unwrap();
+        assert_eq!(moves.len(), 1, "{cut}");
     }
-    let moves = crate::agent_recovery::agent_recovery_moves(&state, &agent())
-        .await
-        .unwrap();
-    assert_eq!(moves.len(), 1);
 }
 
-/// What the store holds when the backend ended between the committed move and
-/// its handover.
-async fn the_backend_ended_before_the_handover(state: &ServiceState) {
+async fn sql(state: &ServiceState, statement: &'static str) {
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
     )
     .await
     .unwrap();
-    for statement in [
-        "DELETE FROM agent_queued_turns",
-        "UPDATE agent_recoveries SET record_json = json_remove(record_json, '$.stopped')",
-    ] {
-        sqlx::query(statement).execute(&pool).await.unwrap();
-    }
+    sqlx::query(statement).execute(&pool).await.unwrap();
     pool.close().await;
 }
 
@@ -753,7 +927,7 @@ async fn a_provider_that_cant_start_leaves_the_wait_for_the_reset() {
     make_fixture_mutation_authority(&mut fixture.state);
     fixture.codex.missing.store(true, Ordering::SeqCst);
     let resets_at_ms = now_ms().unwrap() + 3_600_000;
-    stopped_at_a_limit_with_codex_allowed(&fixture, Some(resets_at_ms)).await;
+    stopped_at_a_limit_with_codex_allowed(&fixture, Some(resets_at_ms), Vec::new()).await;
     let state = Arc::new(fixture.state);
     let held = crate::agent_recovery::advance(&state, &agent()).await;
     let attempts = state.store.agent_recovery_attempts(&agent()).await.unwrap();
@@ -766,6 +940,132 @@ async fn a_provider_that_cant_start_leaves_the_wait_for_the_reset() {
     assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0);
 }
 
+/// Taking the permission back before the move takes the move back, not the
+/// wait for the reset the agent would have had without it.
+#[tokio::test]
+async fn a_permission_taken_back_leaves_the_wait_for_the_reset() {
+    let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    make_fixture_mutation_authority(&mut fixture.state);
+    let resets_at_ms = now_ms().unwrap() + 3_600_000;
+    stopped_at_a_limit_with_codex_allowed(&fixture, Some(resets_at_ms), Vec::new()).await;
+    let state = Arc::new(fixture.state);
+    let prepared = state
+        .store
+        .prepare_agent_recovery(&agent(), now_ms().unwrap(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(prepared.other_provider().is_some());
+    let claude = ProviderIdV1::new("claude").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&claude)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: claude,
+                expected_revision: policy.revision,
+                idempotency_key: "no-longer-codex".into(),
+                enabled: policy.enabled,
+                accounts: policy.accounts,
+                continue_after_reset: policy.continue_after_reset,
+                groups: policy.groups,
+                go_on_with: Some(Vec::new()),
+            },
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    let held = crate::agent_recovery::advance(&state, &agent()).await;
+    assert!(
+        matches!(held, Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(at)) if at >= resets_at_ms),
+        "{held:?}"
+    );
+    assert_eq!(selected_provider(&state).await, "claude");
+    assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0);
+}
+
+/// An account in a recovery group shares agents within that group only, so on
+/// either side it keeps the agent from another provider: it waits for its own
+/// reset, and no switch is tried (#4643).
+#[tokio::test]
+async fn at_a_limit_an_account_in_a_group_goes_to_no_other_provider() {
+    let group = |account: &str| {
+        vec![dure_app::ProviderRecoveryGroupV1 {
+            name: "Client X".into(),
+            accounts: vec![account.into(), "backup".into()],
+        }]
+    };
+    for source_grouped in [true, false] {
+        let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        make_fixture_mutation_authority(&mut fixture.state);
+        let selection = fixture
+            .state
+            .store
+            .agent_runtime_selection(&agent())
+            .await
+            .unwrap()
+            .unwrap();
+        let claude = selection
+            .execution_profile
+            .reference_id()
+            .unwrap_or("default");
+        if !source_grouped {
+            fixture
+                .state
+                .store
+                .put_provider_recovery_policy(
+                    &ProviderRecoveryPolicyPutV1 {
+                        schema_version: 1,
+                        provider_id: ProviderIdV1::new("codex").unwrap(),
+                        expected_revision: 0,
+                        idempotency_key: "codex-group".into(),
+                        enabled: false,
+                        accounts: Vec::new(),
+                        continue_after_reset: false,
+                        groups: group(fixture.codex_login.reference_id().unwrap()),
+                        go_on_with: None,
+                    },
+                    10,
+                )
+                .await
+                .unwrap();
+        }
+        let resets_at_ms = now_ms().unwrap() + 3_600_000;
+        let groups = if source_grouped {
+            group(claude)
+        } else {
+            Vec::new()
+        };
+        stopped_at_a_limit_with_codex_allowed(&fixture, Some(resets_at_ms), groups).await;
+        let state = Arc::new(fixture.state);
+        let held = crate::agent_recovery::advance(&state, &agent()).await;
+        let attempts = state.store.agent_recovery_attempts(&agent()).await.unwrap();
+        assert!(
+            matches!(held, Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(at)) if at >= resets_at_ms),
+            "{source_grouped}: {held:?} {attempts:?}"
+        );
+        // The look set it aside; no switch was asked for and refused.
+        assert_eq!(attempts[0].target(), None, "{source_grouped}");
+        let operation_id = attempts[0].runtime_operation_id().unwrap();
+        assert!(
+            state
+                .store
+                .agent_runtime_transition(&operation_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(selected_provider(&state).await, "claude");
+        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0);
+    }
+}
+
 /// What a person allowed is a provider, not a company's work: the move
 /// Dure makes keeps the organization rule, and a refused one stops nothing.
 #[tokio::test]
@@ -773,11 +1073,12 @@ async fn at_a_limit_a_company_agent_stays_where_another_login_is_not_the_company
     for codex in [personal("user-codex"), company("org-other"), None] {
         let mut fixture = fixture(company("org-acme"), codex).await;
         make_fixture_mutation_authority(&mut fixture.state);
-        stopped_at_a_limit_with_codex_allowed(&fixture, None).await;
+        stopped_at_a_limit_with_codex_allowed(&fixture, None, Vec::new()).await;
         let state = Arc::new(fixture.state);
-        crate::agent_recovery::advance(&state, &agent())
-            .await
-            .unwrap();
+        assert_eq!(
+            crate::agent_recovery::advance(&state, &agent()).await,
+            Err("agent_recovery_accounts_exhausted")
+        );
         assert_eq!(selected_provider(&state).await, "claude");
         assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0);
         assert!(fixture.codex.opens.lock().unwrap().is_empty());

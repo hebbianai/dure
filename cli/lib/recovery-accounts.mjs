@@ -542,8 +542,9 @@ export function formatRegisteredAccounts({ backend, listings, nowMs = Date.now()
   lines.push(...listings.flatMap(({ providerId, accounts }) =>
     signInLines({ providerId, accounts, environment, homeDirectory })));
   if (listings.some(({ boundary }) => boundary)) {
-    lines.push("Automatic recovery moves an agent only to an account of its own organization, between two " +
-      "personal plans, or within a recovery group; an unknown organization or plan counts as another one.");
+    lines.push("Automatic recovery moves an agent only within a recovery group when either account is named " +
+      "in one; otherwise to an account of its own organization or between two personal plans " +
+      "(an unknown organization or plan counts as another one).");
   }
   if (listings.some(({ accounts }) => accounts.some(({ recoveryListed }) => recoveryListed === false))) {
     lines.push(`An account ${NOT_LISTED} is one automatic recovery never moves an agent to, and an agent on it ` +

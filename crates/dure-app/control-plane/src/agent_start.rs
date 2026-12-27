@@ -25,6 +25,8 @@ pub(crate) const SUGGEST_NAME: &str = "agent_spawn.suggest_name";
 pub(crate) const CAPABILITY: &str = "agent_spawn.start.v1";
 
 mod attachments;
+mod destination;
+pub(crate) use destination::{CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, choose_place, proven_environment};
 mod environments;
 pub(crate) use environments::{CLOUD_ENVIRONMENTS, cloud_environments};
 mod place;
@@ -57,6 +59,13 @@ struct Start {
 }
 
 pub(crate) fn supported(body: &Value, capabilities: &[String]) -> bool {
+    if body["providerId"] == "auto"
+        && !capabilities
+            .iter()
+            .any(|cap| cap == "agent_spawn.provider_choice.v1")
+    {
+        return false;
+    }
     if body.get("accountChoice").is_some()
         && !capabilities
             .iter()
@@ -240,6 +249,11 @@ pub(crate) async fn start(
     if incoming.schema_version != 1
         || !crate::valid_token(&incoming.idempotency_key)
         || (!incoming.prepare_only && incoming.launch.contains_key("accountChoice"))
+        || (body["providerId"] == "auto"
+            && (!matches!(source, Source::DesktopOrCli)
+                || !incoming.prepare_only
+                || incoming.launch.contains_key("executionProfile")
+                || incoming.launch.contains_key("accountChoice")))
     {
         return Err(invalid());
     }
@@ -356,14 +370,21 @@ pub(crate) async fn start(
     if resolved.owned && !cloud && preview["worktree"] != json!({"kind":"project_root"}) {
         return Err(invalid());
     }
-    let mut planned = crate::agent_spawn_preview::preview_agent_spawn_at(
+    let mut planned = match crate::agent_spawn_preview::preview_agent_spawn_at(
         state,
         authority,
         &preview,
         Some((project, &nonce, !resolved.owned)),
     )
     .await
-    .map_err(|code| crate::agent_spawn_preview_failure(state, &preview, code))?;
+    {
+        Ok(planned) => planned,
+        Err(error) if error.details.is_some() => return Err(error),
+        Err(error) => {
+            let code = error.message;
+            return Err(crate::agent_spawn_preview_failure(state, &preview, code).await);
+        }
+    };
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(planned["receipt"].clone())
         .map_err(|_| BackendDispatchError::from("agent_spawn_plan_invalid"))?;
     drop(names);

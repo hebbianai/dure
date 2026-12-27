@@ -28,8 +28,12 @@ vi.mock("@/lib/workspace/dock/panelFocusHandoff", async (importOriginal) => ({
 	navigateToPanel: mocks.navigateToPanel,
 }));
 
+import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
+import { t } from "@/lib/i18n";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
 import { launchDiscoveredRemoteConversationPane } from "@/lib/sessions/launch/discoveredConversationLaunch";
+import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
+import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { useStore } from "@/store";
 import type { Agent, HmuxManagedStopFenceV1, Project } from "@/types";
 
@@ -421,6 +425,42 @@ describe("launchDiscoveredRemoteConversationPane", () => {
 			"desktop-active",
 			successor,
 		);
+	});
+
+	it("keeps the Agent and leaves a missing server sign-in on its pane, also when opened again", async () => {
+		const refusal = new ServerSignInNeededError("Work", "build-box");
+		const cause = (panelId: string) =>
+			getHmuxPaneHealth(hmuxPaneHealthId("desktop-active", panelId))?.reason;
+		mocks.ensureRemoteRuntime.mockRejectedValue(refusal);
+		mocks.openAgentPanel.mockReturnValueOnce("agent:first");
+
+		const agent = await launch();
+
+		expect(useStore.getState().agents).toEqual([agent]);
+		expect(cause("agent:first")).toBe(refusal.message);
+		// One refused start is enough to ask.
+		expect(mocks.ensureRemoteRuntime).toHaveBeenCalledOnce();
+
+		mocks.openAgentPanel.mockReturnValueOnce("agent:again");
+		await expect(launch()).resolves.toEqual(agent);
+		expect(cause("agent:again")).toBe(refusal.message);
+		expect(useStore.getState().agents).toEqual([agent]);
+	});
+
+	it("says why in the dialog for an Agent that ran before, whose pane would show its end", async () => {
+		const agent = remoteAgent({ id: "ran-before" });
+		useStore.setState({ projects: [remoteProject], agents: [agent] });
+		mocks.ensureRemoteRuntime.mockRejectedValueOnce(
+			new ServerSignInNeededError("Work", "build-box"),
+		);
+
+		await expect(launch()).rejects.toThrow(
+			new Error(
+				t("agents.serverSignIn.refused", { account: "Work", host: "build-box" }),
+			),
+		);
+		expect(mocks.openAgentPanel).not.toHaveBeenCalled();
+		expect(useStore.getState().agents).toEqual([agent]);
 	});
 
 	it("rolls back its Agent and pane when remote admission is refused", async () => {

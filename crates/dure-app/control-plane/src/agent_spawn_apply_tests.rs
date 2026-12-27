@@ -904,7 +904,8 @@ async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login
     );
 }
 
-async fn apply_chat(
+/// A succeeded chat Run of `intent`, started at `at`.
+pub(crate) async fn apply_chat(
     store: &SqliteDomainStore,
     intent: AgentSpawnPreviewIntentV1,
     at: i64,
@@ -966,6 +967,8 @@ struct FixtureLauncher {
     calls: Arc<AtomicUsize>,
 }
 
+type GateReport = (String, AgentSpawnStartupGateKindV1);
+
 #[derive(Clone, Default)]
 struct RecordingLauncher {
     calls: Arc<AtomicUsize>,
@@ -975,7 +978,7 @@ struct RecordingLauncher {
     setup_commands: Arc<Mutex<Vec<Option<String>>>>,
     provider_state_environments: Arc<Mutex<Vec<ProviderStateEnvironment>>>,
     provider_conversations: Arc<Mutex<Vec<Option<String>>>>,
-    startup_gates: Arc<Mutex<Vec<(String, AgentSpawnStartupGateKindV1)>>>,
+    startup_gates: Arc<Mutex<Vec<GateReport>>>,
     first_run_prompts: Arc<Mutex<Vec<Vec<ProviderLaunchFeatureIdV1>>>>,
     /// What the Host shows about the launch prompt; `None` is a Host that
     /// showed nothing in time.
@@ -4106,4 +4109,100 @@ fn a_refused_account_login_names_its_check() {
         super::spawn_preparation_error(&other),
         "provider_credential_profile_unavailable"
     );
+}
+
+#[tokio::test]
+async fn a_late_first_setup_is_named_only_by_prompt_delivery() {
+    launch_at_first_setup(true).await;
+}
+
+#[tokio::test]
+async fn first_setup_without_a_task_leaves_the_question_to_antigravity() {
+    launch_at_first_setup(false).await;
+}
+
+async fn launch_at_first_setup(task: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap(),
+    );
+    let profiles = ProviderCredentialProfileRegistry::with_platform_home(
+        root.path().join("dure"),
+        Some(root.path().into()),
+        store.clone(),
+    );
+    let cache = root.path().join(".gemini/antigravity-cli/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let file = cache.join("onboarding.json");
+    std::fs::write(&file, "{").unwrap();
+    register_project(&store).await;
+    let providers =
+        crate::provider_extension::test_launcher_provider_registry("antigravity", "/bin/sh");
+    let mut request = request();
+    request.provider_id = ProviderIdV1::new("antigravity").unwrap();
+    request.interaction_preference = Some(AgentSpawnInteractionPreferenceV1::NativeCli);
+    if !task {
+        request.prompt_digest = None;
+    }
+    let planned = agent_spawn_api::preview(
+        &store,
+        &providers,
+        "dure-local",
+        "generation-1",
+        project(),
+        request,
+        1,
+    )
+    .await
+    .unwrap();
+    let mut body = apply_body(&planned, "private prompt");
+    if !task {
+        body.prompt = None;
+    }
+    let launcher = RecordingLauncher::default();
+    let deliverer = FixturePromptDeliverer {
+        calls: Arc::new(AtomicUsize::new(0)),
+        uncertain: false,
+    };
+    std::fs::write(&file, r#"{"onboardingComplete":false}"#).unwrap();
+    let applied = apply(
+        &store,
+        planned,
+        &body,
+        Some(execution_with_prompt_target(
+            &launcher,
+            &deliverer,
+            &profiles,
+            &FixturePromptActivityObserver::observed(),
+            dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+        )),
+    )
+    .await
+    .unwrap();
+    if task {
+        assert!(
+            matches!(
+                &applied.recovery,
+                AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
+                    error_code: Some(code), ..
+                } if code == "antigravity_first_setup_open"
+            ),
+            "{:?}",
+            applied.recovery
+        );
+    } else {
+        assert_eq!(applied.state, AgentSpawnJournalStateV1::Succeeded);
+    }
+    assert!(applied.completed.iter().any(|stage| matches!(
+        &stage.evidence,
+        AgentSpawnStageEvidenceV1::RuntimeLaunch {
+            initial_prompt_accepted: false,
+            startup_gate: None,
+            ..
+        }
+    )));
+    assert!(launcher.startup_gates.lock().unwrap().is_empty());
+    assert_eq!(deliverer.calls.load(Ordering::SeqCst), 0);
 }

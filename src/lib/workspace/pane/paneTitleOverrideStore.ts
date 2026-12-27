@@ -1,8 +1,20 @@
 import type { DockviewPanelApi } from "dockview-react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
+import {
+	convergeDurableRecord,
+	createFieldwiseDurableStateConvergence,
+	DURABLE_FIELD_MISSING,
+	type DurableFieldValue,
+} from "@/lib/persistence/durableWriteCoordinator";
+import { followDurableStore } from "@/lib/persistence/followDurableStore";
+import {
+	createReferenceAwareLocalStorage,
+	rehydrateFromDurableStorage,
+} from "@/lib/persistence/persistStorage";
+import { publishDurableStoreChanged } from "@/lib/workspace/window/durableStoreBroadcast";
 
+const STORAGE_KEY = "agent-ide-pane-title-overrides";
 const MAX_PANE_TITLE_LENGTH = 120;
 
 export interface PaneTitleOverride {
@@ -37,6 +49,29 @@ export function normalizePaneTitleOverrides(
 	}
 	return normalized;
 }
+
+type SavedPaneTitleOverrides = {
+	overrides: Record<string, PaneTitleOverride>;
+};
+
+const readOverrides = (
+	value: DurableFieldValue<SavedPaneTitleOverrides["overrides"]>,
+) =>
+	value === DURABLE_FIELD_MISSING
+		? value
+		: normalizePaneTitleOverrides(value);
+
+const storage = createReferenceAwareLocalStorage<SavedPaneTitleOverrides>({
+	convergeState: createFieldwiseDurableStateConvergence<SavedPaneTitleOverrides>({
+		overrides: (base, local, remote) =>
+			convergeDurableRecord(
+				readOverrides(base),
+				readOverrides(local),
+				readOverrides(remote),
+			),
+	}),
+	onCommitted: (name) => void publishDurableStoreChanged(name),
+});
 
 export const usePaneTitleOverrides = create<PaneTitleOverrideStore>()(
 	persist(
@@ -81,9 +116,9 @@ export const usePaneTitleOverrides = create<PaneTitleOverrideStore>()(
 				}),
 		}),
 		{
-			name: "agent-ide-pane-title-overrides",
+			name: STORAGE_KEY,
 			version: 1,
-			storage: createReferenceAwareLocalStorage(),
+			storage,
 			partialize: (state) => ({ overrides: state.overrides }),
 			merge: (persisted, current) => ({
 				...current,
@@ -94,6 +129,15 @@ export const usePaneTitleOverrides = create<PaneTitleOverrideStore>()(
 		},
 	),
 );
+
+/** Keeps this window's pane title overrides in step with renames made in
+ *  other windows, until the returned function is called. */
+export const followPaneTitleOverridesOfOtherWindows = (): (() => void) =>
+	followDurableStore(STORAGE_KEY, () =>
+		rehydrateFromDurableStorage(storage, STORAGE_KEY, () =>
+			usePaneTitleOverrides.persist.rehydrate(),
+		),
+	).stop;
 
 type TitledPanelApi = Pick<DockviewPanelApi, "id" | "setTitle"> & {
 	title?: string;

@@ -1,6 +1,4 @@
 use super::*;
-use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
@@ -9,10 +7,7 @@ use tempfile::TempDir;
 fn fixture() -> (TempDir, PathBuf) {
     let temporary = tempfile::tempdir().expect("tempdir");
     let control_root = temporary.path().join("channel");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&control_root)
-        .expect("control root");
+    create_private_directory(&control_root).expect("control root");
     (temporary, control_root)
 }
 
@@ -32,7 +27,7 @@ fn target_and_plan(
 ) -> (ResolvedPluginPermissionTarget, PluginPermissionPlanV2) {
     let plugin_id = PluginIdV2::new("dure.beads").unwrap();
     let target = state.resolve_target(workspace, &plugin_id).unwrap();
-    let plan = crate::plugin_catalog::bundled_permission_plan(
+    let plan = crate::plugin_catalog::fixture_bundled_permission_plan(
         &plugin_id,
         target.workspace().identity().clone(),
     )

@@ -247,6 +247,30 @@ pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     folder.sync_all()
 }
 
+/// Preserve the original read after the caller's Unix checks.
+#[cfg(unix)]
+pub(crate) fn read_checked(path: &Path, _: &Entry, _: u64) -> io::Result<Vec<u8>> {
+    fs::read(path)
+}
+
+/// Windows reads through the checked handle. Opening by name after
+/// checking metadata could otherwise follow a substituted reparse point.
+#[cfg(windows)]
+pub(crate) fn read_checked(path: &Path, before: &Entry, limit: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = open_for_read(path)?;
+    let opened = Entry::of(&file)?;
+    if opened.id() != before.id() || !private_file(&opened) || opened.metadata().len() > limit {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
+}
+
 /// Publish a private file in one rename. A link at `target`, or a file others
 /// may open, is replaced itself: nothing of it stays.
 pub(crate) fn replace(source: &Path, target: &Path) -> io::Result<()> {

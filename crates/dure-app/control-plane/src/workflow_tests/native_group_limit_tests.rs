@@ -15,6 +15,9 @@ use dure_app::{
 };
 use serde_json::{Value, json};
 
+use super::agent_conversation_activity_tests::{host_chat_runtime, relay_of, session_row};
+use super::child_limit_stop_tests::limited_turn;
+use super::child_result_delivery_tests::ChatConversation;
 use super::*;
 use crate::agent_recovery::{self, AgentRecoveryHoldV1};
 use crate::host_pass::tests::{FakeHosts, resting};
@@ -309,7 +312,7 @@ async fn with_recovery_off_a_groups_limit_is_listed_until_its_episode_ends() {
     assert_eq!(
         waits["limitsReached"],
         json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "attention-3",
-            "resetsAtMs": resets_s * 1000}])
+            "models": "Gemini Models", "resetsAtMs": resets_s * 1000}])
     );
     // Shown, never acted on: nothing waits, moves or types.
     assert_eq!(waits["waits"], json!([]));
@@ -375,6 +378,98 @@ async fn a_groups_limit_is_told_with_its_reset_and_what_recovery_does() {
     assert_eq!(
         agy.limit().await,
         stop(LimitRecovery::ContinuesAt(resume_at_ms))
+    );
+}
+
+/// A Chat's row names the group beside the reset, by the same reading (#4621).
+#[tokio::test]
+async fn a_chat_row_names_the_group_whose_limit_stopped_it() {
+    let (now_s, resets_s) = now_and_an_hour();
+    let mut agy = agy("gemini-4-neon").await;
+    agy.read_usage(
+        now_s - 60,
+        &[
+            ("Gemini Models", "5h", 10.0, Some(resets_s)),
+            ("Claude and GPT models", "5h", 100.0, Some(resets_s)),
+        ],
+    );
+    let provider = ProviderIdV1::new(AGY).unwrap();
+    let agent = AgentIdV1::new("chat").unwrap();
+    agy.state()
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: provider.clone(),
+            display_name: "chat".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let (_, binding) = initialize_structured_source_as(
+        agy.state(),
+        agent,
+        provider,
+        Some("conversation-chat"),
+        Some("claude-opus-4-6"),
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: agy.login.reference_id.clone(),
+            credential_generation: Some(agy.login.credential_generation.clone()),
+        },
+        "interaction-chat",
+    )
+    .await;
+    let relay = relay_of(&binding);
+    host_chat_runtime(
+        &mut agy.hosts.state,
+        HostingChatRuntime {
+            session: relay.clone(),
+            binding: binding.clone(),
+            recorded_relay: None,
+            activity: ProviderActivity::Unreported,
+        },
+    );
+    let mut chat = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    let failed = limited_turn(&chat, "1", "usage_limit", None);
+    chat.commit(agy.state(), failed).await;
+    let mut rows = vec![session_row(&relay, "healthy")];
+    crate::session_chat_runtime::attach(agy.state(), &mut rows).await;
+    let row = &rows[0]["chatRuntime"];
+    assert_eq!(row["limitModels"], "Claude and GPT models", "{row}");
+    assert_eq!(row["limitResetsAtMs"], json!(resets_s * 1000), "{row}");
+
+    // A name no client can show is left out, not replaced by words.
+    agy.read_usage(
+        now_s - 30,
+        &[("Claude/GPT models", "5h", 100.0, Some(resets_s))],
+    );
+    crate::session_chat_runtime::attach(agy.state(), &mut rows).await;
+    let row = &rows[0]["chatRuntime"];
+    assert_eq!(row.get("limitModels"), None, "{row}");
+    assert_eq!(row["limitResetsAtMs"], json!(resets_s * 1000), "{row}");
+}
+
+/// A terminal's limit is listed with its reset also when the group's name
+/// can't be shown, and then without a name (#4621).
+#[tokio::test]
+async fn a_groups_limit_is_listed_without_a_name_that_cannot_be_shown() {
+    let (now_s, resets_s) = now_and_an_hour();
+    let mut agy = agy("gemini-4-neon").await;
+    agy.read_usage(
+        now_s - 60,
+        &[("Gemini/Flash models", "5h", 100.0, Some(resets_s))],
+    );
+    agy.show(error_without_a_reason("attention-3"));
+    assert_eq!(agy.scan(&mut BTreeSet::new()).await, ["g"]);
+    assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(
+        agy.waits().await["limitsReached"],
+        json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "attention-3",
+            "resetsAtMs": resets_s * 1000}])
     );
 }
 

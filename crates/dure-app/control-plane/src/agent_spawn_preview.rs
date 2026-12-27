@@ -1,7 +1,9 @@
 mod account;
+mod provider;
 #[cfg(test)]
 pub(crate) use account::alternative;
-pub(crate) use account::{Need, candidate};
+pub(crate) use account::{Need, candidate, for_cloud};
+pub(crate) use provider::suggest;
 
 use super::*;
 use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};
@@ -86,7 +88,9 @@ pub(super) async fn preview_agent_spawn(
     authority: &BackendRequestAuthority,
     body: &Value,
 ) -> Result<Value, String> {
-    preview_agent_spawn_at(state, authority, body, None).await
+    preview_agent_spawn_at(state, authority, body, None)
+        .await
+        .map_err(|error| error.message)
 }
 
 pub(crate) async fn preview_agent_spawn_at(
@@ -94,7 +98,7 @@ pub(crate) async fn preview_agent_spawn_at(
     authority: &BackendRequestAuthority,
     body: &Value,
     resolved: Option<(&project_catalog::ProjectAuthority, &str, bool)>,
-) -> Result<Value, String> {
+) -> Result<Value, BackendDispatchError> {
     let mut incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
     let names_account = incoming.execution_profile.is_some();
@@ -261,6 +265,14 @@ pub(crate) async fn preview_agent_spawn_at(
         send_delivery: incoming.send_delivery,
         agent_name_supplied: incoming.agent_name_supplied,
     };
+    let provider_notice = if request.provider_id.as_str() == "auto" {
+        if resolved.is_none() {
+            return Err("agent_spawn_request_invalid".into());
+        }
+        Some(provider::choose(state, &mut request, existing.as_ref()).await?)
+    } else {
+        None
+    };
     let credential = state
         .credential_profiles
         .resolve(&request.provider_id, &request.execution_profile)
@@ -296,7 +308,7 @@ pub(crate) async fn preview_agent_spawn_at(
     }
     workspace_git::validate_preview_policy(project.root(), &request.worktree, existing.is_none())
         .await?;
-    if !cloud && existing.is_none() {
+    if !cloud && existing.is_none() && provider_notice.is_none() {
         refuse_unusable_account(state, &request).await?;
     }
     let account_notice = match incoming.account_choice {
@@ -313,6 +325,17 @@ pub(crate) async fn preview_agent_spawn_at(
         }
         None => None,
     };
+    if !cloud
+        && existing.is_none()
+        && request.prompt_digest.is_some()
+        && !agent_spawn_api::starts_as_chat(&state.agent_providers, &request)
+        && state
+            .credential_profiles
+            .first_setup_open(&request.provider_id, &request.execution_profile)
+            .await
+    {
+        return Err(provider_credential_profile::FIRST_SETUP_OPEN.into());
+    }
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
     let receipt = if let Some((_, nonce, _)) = resolved {
         agent_spawn_api::preview_for_start(
@@ -363,6 +386,9 @@ pub(crate) async fn preview_agent_spawn_at(
         );
     }
     let mut response = json!({ "schemaVersion": 1, "receipt": receipt });
+    if let Some(notice) = provider_notice {
+        response["providerNotice"] = notice;
+    }
     if let Some(notice) = account_notice {
         response["accountNotice"] = json!(notice);
     }

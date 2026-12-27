@@ -45,11 +45,6 @@ export function recentList(sources: readonly RecentSource[]): readonly RecentLis
 		);
 }
 
-/** How many conversations wait for the person. */
-export function recentWaiting(sources: readonly RecentSource[]): number {
-	return sources.reduce((sum, source) => sum + source.rows.filter(waitsForPerson).length, 0);
-}
-
 /** Something in the conversation is unread, or a question in it has no answer
  * yet. Reading a question doesn't answer it. */
 export function waitsForPerson(row: TeamRecentConversation): boolean {
@@ -84,6 +79,14 @@ export function readerMessageUnanswered(row: TeamRecentConversation): boolean {
  * doesn't say when it has: the message then waits until it is answered. */
 export function readerMessageWaits(row: TeamRecentConversation): boolean {
 	return readerMessageUnanswered(row) && !row.messagesReceived;
+}
+
+/** Nobody knows whether the agent has something the reader wrote since it
+ * last wrote (#4301). Dure gives no such message again by itself, so its
+ * row waits for the reader until the agent writes. An agent that was removed
+ * writes nothing any more: its row waits for nothing. */
+export function readerMessageUnconfirmed(row: TeamRecentConversation): boolean {
+	return row.messagesUnconfirmed === true && recentAgent(row)?.here !== false;
 }
 
 /** A fast server's message time is capped at each read. Keep the first cap

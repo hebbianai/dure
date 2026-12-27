@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import {
 	newestIsReaders,
+	readerMessageUnconfirmed,
 	recentAgent,
 	recentList,
 	type RecentSource,
-	recentWaiting,
 	staleSources,
+	waitsForPerson,
 } from "@/lib/team/recentConversations";
 
 function row(conversation: string, atMs: number, over: Partial<TeamRecentConversation> = {}): TeamRecentConversation {
@@ -59,7 +60,7 @@ describe("recentConversations", () => {
 			row("cnv-asks", 3, { asking: 1 }),
 			row("cnv-both", 4, { unread: 1, asking: 2 }),
 		];
-		expect(recentWaiting([source("laptop", rows), source("server", [row("cnv-1", 5, { unread: 1 })])])).toBe(4);
+		expect(rows.map(waitsForPerson)).toEqual([false, true, true, true]);
 	});
 
 	it("names a computer that can't be reached only where old rows of it are shown", () => {
@@ -83,5 +84,20 @@ describe("newestIsReaders", () => {
 		expect(newestIsReaders(row("c", 1, { with: [...row("c", 1).with, other], newest: { ...theirs, author: "prn-2" } }))).toBe(false);
 		// Without its agent named, nothing is taken for the reader's.
 		expect(newestIsReaders(row("c", 1, { with: [], newest: theirs }))).toBe(false);
+	});
+});
+
+describe("readerMessageUnconfirmed", () => {
+	const mine = { seq: 2, atMs: 2, author: "prn-reader", text: "Do it", files: 0 };
+
+	it("says so only where the backend does, and never of an agent that was removed (#4301)", () => {
+		expect(readerMessageUnconfirmed(row("c", 1, { newest: mine }))).toBe(false);
+		expect(readerMessageUnconfirmed(row("c", 1, { newest: mine, messagesUnconfirmed: true }))).toBe(true);
+		const removed = [{ ...row("c", 1).with[0], here: false }];
+		expect(readerMessageUnconfirmed(row("c", 1, { newest: mine, messagesUnconfirmed: true, with: removed }))).toBe(false);
+	});
+
+	it("is not unread words or an open question", () => {
+		expect(waitsForPerson(row("c", 1, { newest: mine, messagesUnconfirmed: true }))).toBe(false);
 	});
 });

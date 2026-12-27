@@ -45,6 +45,19 @@ const launchAccount = {
     "account-default-switched", "account-default-picked", "account-cloud"],
 };
 
+const cloudStepScenes = ["waiting", "other", "sent"]
+  .flatMap((state) => ["", "-ko"].map((lang) => `cloud_environment_unavailable-${state}-narrow${lang}`))
+const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused"]
+  .flatMap((why) => [`place-${why}`, `place-${why}-ko`]);
+
+const paneHealthHover = {
+  page: "scripts/qa/pane-health-hover.fixture.html",
+  scenes: ["", "-ko"].flatMap((lang) =>
+    ["stopped-known", "stopped-unknown", "error-known", "error-unknown", "recovering-known", "stopped-nothing"].map(
+      (scene) => `${scene}${lang}`,
+    )),
+};
+
 /**
  * The pages a capture can show. `app` is the whole app over the canned
  * backend; the others are QA browser fixtures that render their components
@@ -74,6 +87,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["new", "reply", "phone", "empty", "minimum"],
     about: "First-start guidance and the empty New greeting, over read-only conversation fixtures",
   },
+  "start-place": {
+    page: "scripts/qa/first-start.fixture.html",
+    viewport: { width: 440, height: 500 },
+    scenes: startPlaceScenes,
+    about: "Where Dure started an agent for the cloud if possible, and why, in a narrow pane",
+  },
   "launch-account": {
     ...launchAccount,
     viewport: { width: 1100, height: 660 },
@@ -88,14 +107,25 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
     scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
-      "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko"],
-    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, a limited account, a start that failed, and one that waits about its folder",
+      "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
+      "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko"],
+    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible, a limited account, a start that failed, and one that waits about its folder",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },
     scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
+  },
+  "pane-health-hover": {
+    ...paneHealthHover,
+    viewport: { width: 560, height: 380 },
+    about: "The open hover of a pane's health chip: stopped answering, not connected or recovering, with a reason Dure knows, one it doesn't, or nothing known",
+  },
+  "pane-health-hover-narrow": {
+    ...paneHealthHover,
+    viewport: { width: 320, height: 380 },
+    about: "The same hover in a 320px window",
   },
   "backend-commands": {
     ...backendCommands,
@@ -121,8 +151,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-cloud": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["cloud_sign_in", "cloud_sign_in-ko", "cloud_sign_in-narrow", "cloud_sign_in-narrow-ko", "cloud_environment_unavailable", "cloud_environment_unavailable-ko", "cloud_environment_unavailable-narrow", "cloud_environment_unavailable-narrow-ko", "cloud_environment_unavailable-later", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup", "cloud_lost", "cloud_lost-narrow", "cloud_lost-ko", "cloud_answered", "cloud_answered-ko", "cloud_unanswered"],
-    about: "Codex Cloud turn failures with Dure's explanation below the reason, and the question for a step only the person can do, before and after Not now",
+    scenes: ["cloud_sign_in", "cloud_sign_in-ko", "cloud_sign_in-narrow", "cloud_sign_in-narrow-ko", "cloud_environment_unavailable", "cloud_environment_unavailable-ko", "cloud_environment_unavailable-narrow", "cloud_environment_unavailable-narrow-ko", "cloud_environment_unavailable-later", ...cloudStepScenes, "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup", "cloud_lost", "cloud_lost-narrow", "cloud_lost-ko", "cloud_answered", "cloud_answered-ko", "cloud_unanswered"],
+    about: "Codex Cloud turn failures with Dure's explanation below the reason, and the question for a step only the person can do, before and after Not now and while Dure waits for it",
   },
   "chat-cloud-result": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -300,11 +330,23 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "busy-ko", "busy-narrow-ko", "away-ko", "away-narrow-ko", "transcript-ko", "transcript-narrow-ko"],
     about: "A slow or unreachable backend in Work and a slow server in an agent transcript, wide and narrow in English and Korean",
   },
+  "work-list-delivery": {
+    page: "scripts/qa/work-list-delivery.fixture.html",
+    viewport: { width: 304, height: 330 },
+    scenes: ["en", "ko"],
+    about: "The Work list at its narrowest with rows about the person's own message: delivery not confirmed for an agent that isn't running and for one that is, a message that waits, and an agent at work",
+  },
   "work-failed-start": {
     page: "scripts/qa/work-failed-start.fixture.html",
     viewport: { width: 900, height: 520 },
     scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow", "waits", "waits-narrow", "declined", "declined-menu"],
     about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove; one that waits about its folder, and one whose folder wasn't trusted",
+  },
+  "work-goes-on": {
+    page: "scripts/qa/work-goes-on.fixture.html",
+    viewport: { width: 900, height: 520 },
+    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
+    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
   },
   "work-questions": {
     page: "scripts/qa/work-questions.fixture.html",

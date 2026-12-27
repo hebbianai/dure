@@ -23,9 +23,15 @@ const PROJECT_TRUST: &str = "folder_trust.projects.v1";
 /// Tells before a project move is offered that none can work. Without it the
 /// move is offered and its preview says so (#3893).
 const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
+/// Older hosts keep the manual list and the existing launch path.
+pub(super) const SUGGEST_PROVIDER: &str = "agent_spawn.suggest_provider.v1";
+const AGENT_LOAD: &str = "agent_runtime.load.v1";
 /// Which agent holds a conversation chosen from a history (#4193). Without it
 /// the choice goes by the app's own records, as before.
 const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
+/// What a person chose for an agent that goes on by itself (#4529). Asked only
+/// of a backend that lists such agents, so one that lists none isn't missing it.
+const FAULT_CHOICE: &str = "account_recovery.fault.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -401,7 +407,10 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | FOLDER_QUESTIONS
                     | PROJECT_TRUST
                     | MOVE_AVAILABILITY
+                    | SUGGEST_PROVIDER
+                    | AGENT_LOAD
                     | CONVERSATION_HOLDER
+                    | FAULT_CHOICE
             ) && enabled_in_build(capability)
         })
 }
@@ -418,8 +427,13 @@ const AGENT_TARGETS: &str = "schedule.agent_target_v1";
 /// the read's, which only a backend with typed queued notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
     // The activity feed's records say what a prompt waiting on a person
-    // waits on (#3475), when an open request began (#4149), and when the
-    // current compaction began (#4421). Each form includes the earlier ones.
+    // waits on (#3475), when an open request began (#4149), when the
+    // current compaction began (#4421), and why a turn failed (#4550). Each
+    // form includes the earlier ones.
+    (
+        "agent_conversation.activity.v1",
+        "agent_conversation.activity.failure.v1",
+    ),
     (
         "agent_conversation.activity.v1",
         "agent_conversation.activity.compaction.v1",
@@ -703,6 +717,7 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_spawn.choose_place",
                 "agent_spawn.cloud_environments",
                 "client_link.consent.ask",
                 "client_link.consent.put",
@@ -726,6 +741,10 @@ mod tests {
         for operation in listed.app.keys() {
             assert!(!operation.contains(".servers."), "{operation}");
         }
+        assert_eq!(
+            super::window_operation_capability("agent_runtime.load.v1", false),
+            Some(super::AGENT_LOAD)
+        );
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
@@ -739,8 +758,12 @@ mod tests {
             super::FOLDER_QUESTIONS,
             super::PROJECT_TRUST,
             super::MOVE_AVAILABILITY,
+            super::SUGGEST_PROVIDER,
+            super::AGENT_LOAD,
             super::CONVERSATION_HOLDER,
+            super::FAULT_CHOICE,
             "agent_runtime.native_session.resolve.v1",
+            "agent_spawn.choose_place.v1",
             "client_link.v1",
             "client_link.relay.v1",
             "provider_credential_profile.clear_name.v1",
@@ -925,6 +948,42 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn provider_suggestion_and_start_require_their_own_capabilities() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::json;
+
+        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let start = "agent_spawn.start.v1";
+        let choice = "agent_spawn.provider_choice.v1";
+        selected.profile.expected.capabilities.push(start.into());
+        let query = json!({"schemaVersion":1});
+        let read = SupportedOperation::parse("agent_spawn.suggest_provider", &query).unwrap();
+        assert!(read.required(&selected, &query).is_err());
+        selected
+            .profile
+            .expected
+            .capabilities
+            .push(super::SUGGEST_PROVIDER.into());
+        assert!(read
+            .required(&selected, &query)
+            .unwrap()
+            .contains(&super::SUGGEST_PROVIDER));
+        let body = json!({"prepareOnly":true,"providerId":"auto"});
+        let plan = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
+        let error = plan.required(&selected, &body).unwrap_err();
+        assert_eq!(error.details, Some(json!({"capability":choice})));
+        selected.profile.expected.capabilities.push(choice.into());
+        let required = plan.required(&selected, &body).unwrap();
+        assert!(required.contains(&start) && required.contains(&choice));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn account_choice_adds_to_the_start_capability_on_the_wire() {
         use super::super::{serialize_request, ProfileEndpoint, SupportedOperation};
