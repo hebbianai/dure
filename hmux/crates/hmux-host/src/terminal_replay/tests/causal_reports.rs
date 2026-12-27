@@ -1416,6 +1416,47 @@ fn first_causal_bootstrap_cannot_end_work_observed_before_it() {
 }
 
 #[test]
+fn the_first_ordered_start_settles_startup_keys_but_not_a_persons_prompt() {
+    let inserted = ControllerDraftEdit::inserted;
+    for (edit, enter, pending) in [
+        (ControllerDraftEdit::InsertedUncounted, true, false),
+        (inserted("1"), true, false),
+        (inserted("mine"), false, true),
+        (inserted("mine"), true, true),
+    ] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay
+            .record_controller_draft_edit(edit, ProgramStatusRead::Unsettled)
+            .unwrap();
+        if enter {
+            replay
+                .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Unsettled)
+                .unwrap();
+        }
+        let mut start = state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            false,
+        );
+        start.causality = Some(AgentStateReportCausality {
+            sequence: 1,
+            work_id: None,
+        });
+        replay
+            .apply_agent_state_report_with_identity(start, None)
+            .unwrap();
+        assert_eq!(replay.has_pending_controller_input(), pending);
+        assert_eq!(
+            replay.fresh_prompt_spent(&fresh_agent_prompt_target()),
+            pending
+        );
+        if !pending {
+            assert!(replay.has_agent_runtime_state());
+        }
+    }
+}
+
+#[test]
 fn first_causal_bootstrap_cannot_acknowledge_submitted_input() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     let now = Instant::now();
