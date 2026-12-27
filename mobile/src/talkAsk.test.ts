@@ -9,6 +9,7 @@ import type { CensusModel } from "./censusView";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
+import type { FaultChoices, FaultChoiceState } from "./faultChoices";
 import { askingTalk, renderTalkAsk, talkAsk, talkAskCard } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
 import { needsYouKey, placeWaits, renderApprovalRow, type WaitActions } from "./workWaits";
@@ -131,7 +132,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 	beforeEach(() => vi.useFakeTimers({ now }));
 	afterEach(() => vi.useRealTimers());
 
-	const card = (displayState: string, presentation: object) => {
+	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices) => {
 		const hub: HubSessions = {
 			hubId: "qa-hub",
 			hubLabel: "QA Mac",
@@ -145,6 +146,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 				answers: () => ({}),
 				open: vi.fn(),
 				answer: vi.fn(),
+				faultChoices: () => faultChoices,
 			},
 			{ key: talkKey("cut") },
 		);
@@ -162,6 +164,33 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		const recoveryFault = { cause: "connection_lost" };
 		expect(card("waiting", { recoveryFault })?.textContent).toBe(words);
 		expect(card("waiting", { recoveryFault, continuesAtMs: now - 1 })?.textContent).toBe(words);
+	});
+
+	it("offers the two choices only where the computer names the wait", () => {
+		const choose = vi.fn(async () => {});
+		const buttons = (recoveryFault: object, state?: FaultChoiceState) => {
+			const line = card("waiting", { recoveryFault }, { of: () => state, choose });
+			return { line, all: [...(line?.querySelectorAll("button") ?? [])] };
+		};
+		expect(buttons({ cause: "overloaded" }).all).toEqual([]);
+
+		const wait = { cause: "overloaded", attemptId: "attempt-1" };
+		const { all } = buttons(wait);
+		expect(all.map((button) => button.textContent)).toEqual(["Go on now", "Leave it stopped"]);
+		for (const button of all) button.click();
+		expect(choose.mock.calls).toEqual([
+			["qa-hub", "attempt-1", true],
+			["qa-hub", "attempt-1", false],
+		]);
+		const off = (state: FaultChoiceState) => buttons(wait, state).all.map((button) => button.disabled);
+		expect(off("sending")).toEqual([true, true]);
+		expect(off("goes_on")).toEqual([true, false]);
+		expect(off("failed")).toEqual([false, false]);
+		expect(buttons(wait, "failed").line?.querySelector("[role=alert]")?.textContent).toBe(
+			"The computer did not answer in time. Try again.",
+		);
+		// The next wait is drawn anew, though it reads the same: its buttons are its own.
+		expect(buttons({ ...wait, attemptId: "attempt-2" }).line?.outerHTML).not.toBe(buttons(wait).line?.outerHTML);
 	});
 
 	it("leaves out a cause that it doesn't know, and any line once the agent works", () => {

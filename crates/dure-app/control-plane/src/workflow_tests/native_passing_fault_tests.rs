@@ -471,6 +471,64 @@ async fn a_person_makes_it_go_on_before_its_time() {
     assert_eq!(claude.waits().await["faults"], json!([]));
 }
 
+/// A phone's press counts as the desktop's does (#4529): only for the attempt
+/// that waits, only while the phone is paired, and once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_settles_only_the_attempt_that_waits() {
+    use dure_hub_protocol::fault_choice::{FaultChoiceOutcome, HubFaultChoiceResult};
+    use dure_hub_protocol::hello::HubRequest;
+
+    let claude = cut_off().await;
+    claude.advance().await.unwrap();
+    let Claude { hosts, prompts, .. } = claude;
+    let (state, phone) = super::phone_hub_chat_tests::hosted(hosts.state).await;
+    let waits = async || {
+        crate::phone_hub::fault_choices::waiting(&state.store)
+            .await
+            .unwrap()
+    };
+    let before = waits().await;
+    let attempt_id = before[0].attempt_id.clone();
+    let press = async |attempt_id: &str, go_on| {
+        let answer: HubFaultChoiceResult = phone
+            .ask(HubRequest::SettleFaultV1 {
+                attempt_id: attempt_id.into(),
+                go_on,
+            })
+            .await;
+        answer.outcome
+    };
+
+    // The phone may do nothing any more, or was removed after the press.
+    state.phone_hub.permit_nothing(true).await;
+    for go_on in [true, false] {
+        assert_eq!(
+            press(&attempt_id, go_on).await,
+            FaultChoiceOutcome::Unavailable
+        );
+    }
+    state.phone_hub.permit_nothing(false).await;
+    // Nor does a press for another wait change this one.
+    assert_eq!(press("attempt-0", false).await, FaultChoiceOutcome::Over);
+    assert_eq!(waits().await, before);
+
+    for _ in 0..2 {
+        assert_eq!(press(&attempt_id, true).await, FaultChoiceOutcome::Settled);
+        let after = waits().await;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].attempt_id, attempt_id);
+        assert!(after[0].resume_at_ms <= now_ms().unwrap());
+    }
+
+    assert_eq!(press(&attempt_id, false).await, FaultChoiceOutcome::Settled);
+    // It is over: neither the same press again nor the other one counts.
+    for go_on in [false, true] {
+        assert_eq!(press(&attempt_id, go_on).await, FaultChoiceOutcome::Over);
+        assert_eq!(waits().await, []);
+    }
+    assert!(prompts.requests().is_empty());
+}
+
 /// "Leave it stopped" holds for this error, however often the Host shows it.
 #[tokio::test]
 async fn a_person_leaves_it_stopped() {

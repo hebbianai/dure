@@ -21,8 +21,8 @@ use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::trouble::{HubTrouble, report};
 use super::{
     agent_chat, agent_mute, agent_read, agent_remove, agent_setting, attach, catalog, conversation,
-    conversation_watch, file_diff, folder_browser, git_status, personal, prompt_images, push,
-    session_account, session_file, start_agent,
+    conversation_watch, fault_choice, file_diff, folder_browser, git_status, personal,
+    prompt_images, push, session_account, session_file, start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
@@ -115,6 +115,9 @@ pub(super) fn serve(
                 });
             }
             agent_remove::present(&mut catalog, hub.agent_removals, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
+            fault_choice::present(&mut catalog, hub.fault_choices, |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
             // The control plane always installs the screen link alongside the
@@ -398,6 +401,16 @@ pub(super) fn serve(
                 &hub.permission,
             )),
             "setting_answer",
+        ),
+        HubRequest::SettleFaultV1 { attempt_id, go_on } => write_frame(
+            &mut tls,
+            dure_hub_protocol::fault_choice::encode(&fault_choice::answer(
+                hub.fault_choices,
+                &attempt_id,
+                go_on,
+                &hub.permission,
+            )),
+            "fault_choice_answer",
         ),
         HubRequest::RemoveAgentV1 {
             agent_id,

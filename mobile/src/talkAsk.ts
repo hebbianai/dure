@@ -10,7 +10,8 @@
  * as the row does: nothing here decides that a request was answered.
  *
  * In the same place it says that the agent goes on by itself after a fault
- * that passes (#4529), which asks nothing.
+ * that passes (#4529), and offers the desktop's two choices where the
+ * computer takes them from the phone (`faultChoices.ts`).
  */
 
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
@@ -21,6 +22,7 @@ import type { UnifiedSource } from "./allSessions";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
+import type { FaultChoices } from "./faultChoices";
 import { goesOnAfterFault, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
 import { currentLanguage, t } from "./i18n";
@@ -64,6 +66,8 @@ export interface TalkAskApp {
 	readonly retryTurn?: (card: NeedsYouCard) => Promise<boolean>;
 	/** Opens the account switch of an agent a limit stopped (#4493). */
 	readonly switchAccount?: WaitActions["switchAccount"];
+	/** The choice for an agent that goes on after a fault that passes (#4529). */
+	readonly faultChoices?: () => FaultChoices | undefined;
 }
 
 /** Whether the agent asks the person something its conversation shows: an
@@ -182,7 +186,7 @@ const FAULT_CAUSE: ReadonlyMap<string | undefined, string> = new Map([
 /** The desktop's sentence for an agent that goes on by itself after a fault
  * that passes (`AgentContinuesLine`): why it was cut off, where its computer
  * says a cause this phone knows, and when it goes on. */
-function renderGoesOn({ view }: WorkItem, now: number): HTMLElement | undefined {
+function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | undefined): HTMLElement | undefined {
 	const goesOn = view && goesOnAfterFault(view, now);
 	if (!goesOn) return undefined;
 	const when = goesOn.atMs === undefined
@@ -193,7 +197,37 @@ function renderGoesOn({ view }: WorkItem, now: number): HTMLElement | undefined 
 	words.setAttribute("role", "status");
 	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
 	item.append(words);
+	const { source } = view.row;
+	if (choices && goesOn.attemptId && source.kind === "hub") {
+		appendFaultChoice(item, choices, source.hubId, goesOn.attemptId);
+	}
 	return item;
+}
+
+/** The two choices under the line, for the wait `attemptId`, or why the last
+ * press did not go through. */
+function appendFaultChoice(item: HTMLElement, choices: FaultChoices, hubId: string, attemptId: string): void {
+	const state = choices.of(attemptId);
+	// Another wait is another card, also where it reads the same.
+	item.dataset.request = attemptId;
+	if (state === "failed") {
+		const problem = element("p", "needs-you__problem", t("agentSetting.refused.screenSilent"));
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+	const choice = (label: string, goOn: boolean, off: boolean) => {
+		const button = element("button", `needs-you__action${goOn ? " needs-you__action--primary" : ""}`, label);
+		button.type = "button";
+		button.disabled = off;
+		button.addEventListener("click", () => void choices.choose(hubId, attemptId, goOn));
+		return button;
+	};
+	const buttons = element("div", "needs-you__actions");
+	buttons.append(
+		choice(t("agents.recovery.goOnNow"), true, state === "sending" || state === "goes_on"),
+		choice(t("agents.recovery.leaveStopped"), false, state === "sending"),
+	);
+	item.append(buttons);
 }
 
 /** The card above the box of `talk`, as home lists its agent now, or none. */
@@ -202,7 +236,7 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 	const card = talkAsk(list, talk.key);
 	if (!card) {
 		const item = talkItem(list, talk.key);
-		return item && renderGoesOn(item, Date.now());
+		return item && renderGoesOn(item, Date.now(), app.faultChoices?.());
 	}
 	return renderTalkAsk(
 		card,

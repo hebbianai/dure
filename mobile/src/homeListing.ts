@@ -11,6 +11,7 @@ import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type Unif
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { opensChatOnly } from "./chat";
+import { createFaultChoices } from "./faultChoices";
 import { createHomeChatRequests } from "./homeChatRequests";
 import { followWorkingMinutes, workingTurn } from "./workingTurn";
 import { type HomeRow, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
@@ -134,7 +135,7 @@ export function createHomeListing(
 		readonly visible: () => boolean;
 		readonly changed: () => void;
 		readonly approvalGate: () => ApprovalGate;
-		readonly readAgain: () => void;
+		readonly readAgain: () => Promise<void>;
 	},
 ) {
 	let first: StartedTalk | undefined;
@@ -149,6 +150,7 @@ export function createHomeListing(
 				readAgain: chat.readAgain,
 			})
 		: undefined;
+	const faultChoices = chat && createFaultChoices(chat);
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
 		watch: watchCommands.hubPersonalWatch,
@@ -260,6 +262,8 @@ export function createHomeListing(
 		) => chatRequests?.answer(card, requestId, value) ?? Promise.resolve(false),
 		/** Sends the message of a chat-owned agent's failed turn once more. */
 		retryTurn: (card: NeedsYouCard) => chatRequests?.retry(card) ?? Promise.resolve(false),
+		/** The choice for an agent that goes on after a fault (`faultChoices.ts`). */
+		faultChoices,
 		/** Whether each place answers (`PersonalInbox.reach`). */
 		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */

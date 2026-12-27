@@ -624,6 +624,8 @@ export const ko: Record<string, string> = {
   "agents.recovery.afterCause": "{cause} {when}",
   "agents.recovery.goesOnAt": "{time}에 이어서 진행합니다.",
   "agents.recovery.goesOnOnceReached": "프로바이더에 다시 연결되면 이어서 진행합니다.",
+  "agents.recovery.goOnNow": "지금 이어서 진행",
+  "agents.recovery.leaveStopped": "멈춘 채로 두기",
   "home.row.limitReached": "한도 도달 · {time}에 초기화",
   "home.row.heldOtherOrganization": "{time}까지 {account} 계정에서 대기 (같은 조직 계정 없음)",
   "home.row.heldPinned": "{time}까지 {account} 계정에서 대기",
