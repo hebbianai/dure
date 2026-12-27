@@ -174,7 +174,7 @@ describe("failed starts in Work", () => {
 	it("can hide a declined start whose first message was never confirmed", () => {
 		const row = { ...direct, failedStart: { ...failedStart, stage: "folder_not_trusted" as const } };
 		const declined = said("a", "Alpha Mac", [row]);
-		const context = { ...model([laptop], [declined]), notSent: new Set([recentKey(declined, row.conversation)]) };
+		const context = { ...model([laptop], [declined]), notSent: new Set([recentKey(declined.id, row.conversation)]) };
 		const hidden = listOf(context).top[0].failedStart?.hideOnRemove;
 		expect(hidden).toBeDefined();
 		expect(workItems(listOf({ ...context, choices: { ...noChoices, hidden: hidden! } }))).toEqual([]);
