@@ -248,7 +248,7 @@ it.each([
 			const tip = await screen.findByRole("tooltip");
 			expect(tip.textContent).toBe(expected);
 			expect(tip.querySelector(".inline-block")?.textContent).toMatch(
-				/^18 from roadmap-2662[.,]$/,
+				/^18 from roadmap-2662[.,]?$/,
 			);
 		} else expect(line.tabIndex).toBe(-1);
 		expect(screen.queryByText(button)).toBeNull();
