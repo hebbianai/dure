@@ -5,7 +5,6 @@ use std::{
     collections::VecDeque,
     fs::File,
     io::{Seek, Write},
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -18,11 +17,7 @@ pub(super) struct Diagnostics {
 impl Diagnostics {
     pub(super) fn open(directory: &Path) -> std::io::Result<Self> {
         Ok(Self {
-            file: File::options()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(directory.join("lifecycle.json"))?,
+            file: dure_private_files::create_private_file(&directory.join("lifecycle.json"))?,
             recent: VecDeque::new(),
             sequence: 0,
         })
@@ -89,6 +84,7 @@ impl Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -125,6 +121,8 @@ mod tests {
         assert_eq!(entries.len(), 128);
         assert_eq!(entries[127]["sequence"], 140);
         assert_eq!(entries[127]["conversationId"], "thread");
+        assert!(dure_private_files::Entry::at(&path).unwrap().owner_only());
+        #[cfg(unix)]
         assert_eq!(
             std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o600

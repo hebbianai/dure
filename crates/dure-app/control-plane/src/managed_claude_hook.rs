@@ -58,6 +58,8 @@ pub enum HookFailure {
     InvalidFence,
     /// The published hook names no `hmux-runtime` to report to.
     RuntimeMissing,
+    #[cfg(windows)]
+    QuestionWaitUnsupported,
     /// The broker did not answer: its runtime could not run, or gave no answer.
     Unavailable,
     /// The report was not confirmed within the budget.
@@ -73,6 +75,10 @@ impl HookFailure {
             Self::InputUnavailable => "managed_hook_input_unavailable",
             Self::InvalidInput => "managed_hook_input_invalid",
             Self::InvalidFence => "managed_hook_fence_invalid",
+            #[cfg(windows)]
+            Self::QuestionWaitUnsupported => {
+                "Dure cannot wait for Claude hook answers on Windows yet."
+            }
             Self::RuntimeMissing => "managed_hook_runtime_missing",
             Self::Unavailable => "managed_hook_report_unavailable",
             Self::Timeout => "managed_hook_report_timeout",
@@ -99,6 +105,7 @@ fn identifier(value: &str) -> bool {
 
 /// Shared with the direct Python hook: a host-wide clock captured before any
 /// input or transport wait, never a receiver timestamp or process-local epoch.
+#[cfg(unix)]
 fn source_sequence() -> Result<u64, HookFailure> {
     let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
     // SAFETY: clock_gettime writes one timespec to a valid output pointer.
@@ -113,6 +120,27 @@ fn source_sequence() -> Result<u64, HookFailure> {
         .and_then(|nanos| nanos.checked_add(u64::try_from(time.tv_nsec).ok()?))
         .filter(|sequence| *sequence > 0)
         .ok_or(HookFailure::Unavailable)
+}
+
+/// Python's Windows monotonic clock uses the performance counter too.
+#[cfg(windows)]
+fn source_sequence() -> Result<u64, HookFailure> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryPerformanceCounter(count: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+    }
+    let (mut count, mut frequency) = (0, 0);
+    // SAFETY: each call writes one signed 64-bit value to its output.
+    if unsafe { QueryPerformanceCounter(&mut count) } == 0
+        || unsafe { QueryPerformanceFrequency(&mut frequency) } == 0
+        || count <= 0
+        || frequency <= 0
+    {
+        return Err(HookFailure::Unavailable);
+    }
+    u64::try_from(i128::from(count) * 1_000_000_000 / i128::from(frequency))
+        .map_err(|_| HookFailure::Unavailable)
 }
 
 /// The exact Host generation the hook's environment names: every field a
@@ -153,6 +181,11 @@ fn session_fence(
 /// not start in place (a background session, say) inherits the same fence;
 /// the broker tells them apart by this process.
 fn hook_parent_process() -> Option<u32> {
+    // The broker accepts an unknown announcer. Windows has no exec shim
+    // here to establish that the parent is Claude.
+    #[cfg(windows)]
+    return None;
+    #[cfg(unix)]
     Some(std::os::unix::process::parent_id()).filter(|process| *process > 1)
 }
 
@@ -325,6 +358,7 @@ impl ReportedQuestion {
     /// Goes on as the broker that waits for its answers, for as long as
     /// Claude lets this hook run. Returns only when that broker can not start.
     fn wait(self) -> HookFailure {
+        #[cfg(unix)]
         let _ = self
             .reporter
             .become_question_wait(self.fence, self.event, self.sequence);
@@ -364,6 +398,12 @@ async fn report_to_broker(
             event: event.clone(),
             sequence,
         });
+    // The broker takes over this process with exec. Never announce a
+    // question the hook cannot stay to answer.
+    #[cfg(windows)]
+    if question.is_some() {
+        return Err(HookFailure::QuestionWaitUnsupported);
+    }
     let reported = tokio::task::spawn_blocking(move || {
         reporter.report(fence, event, sequence, parent_process)
     })

@@ -1,7 +1,5 @@
 use std::{
     collections::BTreeMap,
-    fs,
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -23,6 +21,10 @@ use dure_provider_adapter::{
     NativeProviderConversationReference, NativeProviderLaunch, apply_provider_runtime_integration,
     native_provider_launch_plan, native_provider_preflight_plan, reviewed_native_provider_ids,
 };
+#[cfg(test)]
+use std::fs;
+#[cfg(all(test, unix))]
+use std::os::unix::fs::PermissionsExt;
 
 const BUNDLED_PROBE_TIMEOUT: Duration = Duration::from_millis(50);
 const PROVIDER_INTEGRATION_MAX_BYTES: u64 = 64 * 1024;
@@ -232,14 +234,16 @@ impl ChannelProviderRuntimeIntegrationSource {
             OwnerEntryFailure::Unsafe => Requirement::Directory,
         })?;
         let path = control_dir.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1);
-        let metadata = require_owner_file(&path, false).map_err(|failure| match failure {
+        let entry = require_owner_file(&path, false).map_err(|failure| match failure {
             OwnerEntryFailure::Missing => Requirement::DocumentMissing,
             OwnerEntryFailure::Unsafe => Requirement::DocumentUnsafe,
         })?;
-        if metadata.len() > PROVIDER_INTEGRATION_MAX_BYTES {
+        if entry.metadata().len() > PROVIDER_INTEGRATION_MAX_BYTES {
             return Err(Requirement::DocumentUnsafe);
         }
-        let source = fs::read(&path).map_err(|_| Requirement::DocumentUnsafe)?;
+        let read =
+            crate::private_record::read_checked(&path, &entry, PROVIDER_INTEGRATION_MAX_BYTES);
+        let source = read.map_err(|_| Requirement::DocumentUnsafe)?;
         let document: ProviderRuntimeIntegrationsV1 =
             serde_json::from_slice(&source).map_err(|_| Requirement::DocumentInvalid)?;
         document
@@ -257,7 +261,7 @@ impl ChannelProviderRuntimeIntegrationSource {
     ) -> Result<(), ProviderRuntimeIntegrationRequirement> {
         let unavailable = ProviderRuntimeIntegrationRequirement::Reference;
         let control_dir = self.control_dir.as_ref().ok_or(unavailable)?;
-        let canonical_control = fs::canonicalize(control_dir).map_err(|_| unavailable)?;
+        let canonical_control = dunce::canonicalize(control_dir).map_err(|_| unavailable)?;
         let paths: Vec<(&str, bool)> = match integration {
             ProviderRuntimeIntegrationV1::NotificationCommand { command } => {
                 command.iter().map(|path| (path.as_str(), true)).collect()
@@ -272,7 +276,7 @@ impl ChannelProviderRuntimeIntegrationSource {
         for (path, executable) in paths {
             let path = Path::new(path);
             require_owner_file(path, executable).map_err(|_| unavailable)?;
-            let canonical = fs::canonicalize(path).map_err(|_| unavailable)?;
+            let canonical = dunce::canonicalize(path).map_err(|_| unavailable)?;
             if !canonical.starts_with(&canonical_control) {
                 return Err(unavailable);
             }
@@ -310,8 +314,8 @@ enum OwnerEntryFailure {
     Unsafe,
 }
 
-fn owner_entry_metadata(path: &Path) -> Result<fs::Metadata, OwnerEntryFailure> {
-    fs::symlink_metadata(path).map_err(|error| {
+fn owner_entry_metadata(path: &Path) -> Result<dure_private_files::Entry, OwnerEntryFailure> {
+    dure_private_files::Entry::kept_at(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             OwnerEntryFailure::Missing
         } else {
@@ -321,28 +325,39 @@ fn owner_entry_metadata(path: &Path) -> Result<fs::Metadata, OwnerEntryFailure> 
 }
 
 fn require_owner_directory(path: &Path) -> Result<(), OwnerEntryFailure> {
-    let metadata = owner_entry_metadata(path)?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-    {
+    let entry = owner_entry_metadata(path)?;
+    if entry.is_link() || !entry.metadata().is_dir() || !entry.owner_only() {
         return Err(OwnerEntryFailure::Unsafe);
     }
     Ok(())
 }
 
-fn require_owner_file(path: &Path, executable: bool) -> Result<fs::Metadata, OwnerEntryFailure> {
-    let metadata = owner_entry_metadata(path)?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-        || (executable && metadata.permissions().mode() & 0o100 == 0)
-    {
+fn require_owner_file(
+    path: &Path,
+    executable: bool,
+) -> Result<dure_private_files::Entry, OwnerEntryFailure> {
+    let entry = owner_entry_metadata(path)?;
+    if !crate::private_record::private_file(&entry) {
         return Err(OwnerEntryFailure::Unsafe);
     }
-    Ok(metadata)
+    if executable {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if entry.metadata().permissions().mode() & 0o100 == 0 {
+                return Err(OwnerEntryFailure::Unsafe);
+            }
+        }
+        // A private shell script alone is no Windows executable.
+        #[cfg(windows)]
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Err(OwnerEntryFailure::Unsafe);
+        }
+    }
+    Ok(entry)
 }
 
 /// The refusal of a native launch on a host where nobody published the
@@ -602,8 +617,7 @@ pub(crate) fn test_left_out_integrations(
     home: PathBuf,
     codex_home: PathBuf,
 ) -> Arc<dyn ProviderRuntimeIntegrationSource> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+    dure_private_files::create_private_directory(&home).unwrap();
     fs::create_dir_all(&codex_home).unwrap();
     fs::write(codex_home.join("config.toml"), "notify = \"one string\"\n").unwrap();
     let mut source = ChannelProviderRuntimeIntegrationSource::at(STABLE_CHANNEL, home);
@@ -861,17 +875,9 @@ mod tests {
     use super::*;
     use crate::fixture_executable::write_fixture_executable;
     use dure_app::AgentExecutionProfileV1;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
     fn write_fixture_file(path: &Path, contents: &[u8]) {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .unwrap();
+        let mut file = dure_private_files::create_private_file(path).unwrap();
         std::io::Write::write_all(&mut file, contents).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     fn write_fixture_document(
@@ -1524,8 +1530,7 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let channel = "dev-completion-fixture-a1b2c3d4";
         let control_dir = fixture.path().join("channels").join(channel);
-        fs::create_dir_all(&control_dir).unwrap();
-        fs::set_permissions(&control_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::private_record::create_private_folders(&control_dir).unwrap();
 
         let codex_notify = control_dir.join("managed-codex-notify.sh");
         let claude_settings = control_dir.join("managed-claude-settings.json");

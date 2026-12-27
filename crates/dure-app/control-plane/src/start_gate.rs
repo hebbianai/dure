@@ -8,7 +8,6 @@
 //! one itself, and waiting for it here would never end.
 
 use std::fs::File;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -16,23 +15,22 @@ use crate::{ControlPlaneError, owner_file};
 
 const POLL: Duration = Duration::from_millis(40);
 
-fn try_lock(root: &Path, operation: libc::c_int) -> Result<Option<File>, ControlPlaneError> {
+fn try_lock(
+    root: &Path,
+    operation: fn(&File) -> std::io::Result<()>,
+) -> Result<Option<File>, ControlPlaneError> {
     let lock = owner_file(&root.join("backend.start.lock"))?;
-    if unsafe { libc::flock(lock.as_raw_fd(), operation | libc::LOCK_NB) } == 0 {
-        return Ok(Some(lock));
-    }
-    let error = std::io::Error::last_os_error();
-    if error.kind() == std::io::ErrorKind::WouldBlock {
-        Ok(None)
-    } else {
-        Err(error.into())
+    match operation(&lock) {
+        Ok(()) => Ok(Some(lock)),
+        Err(error) if crate::private_record::lock_contended(&error) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
 /// Held while a backend starts or is switched to. Refused at once while an
 /// older backend is being ended: the launcher tries again.
 pub(crate) fn start(root: &Path) -> Result<File, ControlPlaneError> {
-    try_lock(root, libc::LOCK_SH)?.ok_or(ControlPlaneError::Invalid(
+    try_lock(root, fs2::FileExt::try_lock_shared)?.ok_or(ControlPlaneError::Invalid(
         "an older backend is being ended",
     ))
 }
@@ -40,7 +38,7 @@ pub(crate) fn start(root: &Path) -> Result<File, ControlPlaneError> {
 /// Whether an older backend is being ended now.
 pub(crate) fn is_closed(root: &Path) -> bool {
     // Only an end holds it alone, so a start could share it otherwise.
-    matches!(try_lock(root, libc::LOCK_SH), Ok(None))
+    matches!(try_lock(root, fs2::FileExt::try_lock_shared), Ok(None))
 }
 
 /// What closing it came to.
@@ -58,7 +56,7 @@ pub(crate) enum Closing {
 pub(crate) async fn close(root: &Path, timeout: Duration) -> Result<Closing, ControlPlaneError> {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Some(gate) = try_lock(root, libc::LOCK_EX)? {
+        if let Some(gate) = try_lock(root, fs2::FileExt::try_lock_exclusive)? {
             return Ok(Closing::Closed(gate));
         }
         if is_closed(root) {

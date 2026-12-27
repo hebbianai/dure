@@ -3,9 +3,8 @@
 //! and anything else the main thread reports forgets it.
 
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
+    fs,
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -30,12 +29,7 @@ pub(super) fn stamp_root() -> Option<PathBuf> {
 }
 
 fn owned_directory(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| {
-        // SAFETY: geteuid takes no arguments and returns this process's UID.
-        metadata.is_dir()
-            && metadata.uid() == unsafe { libc::geteuid() }
-            && metadata.mode() & 0o077 == 0
-    })
+    dure_private_files::assert_owner_directory(path).is_ok()
 }
 
 pub(super) struct Stamp {
@@ -74,20 +68,14 @@ impl Stamp {
         if !owned_directory(directory) {
             return false;
         }
-        let Ok(mut file) = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(&self.path)
-        else {
+        let Ok(mut file) = crate::private_record::open_for_read(&self.path) else {
             return false;
         };
-        let Ok(metadata) = file.metadata() else {
+        let Ok(entry) = dure_private_files::Entry::of(&file) else {
             return false;
         };
-        // SAFETY: geteuid takes no arguments and returns this process's UID.
-        if !metadata.is_file()
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o077 != 0
+        let metadata = entry.metadata();
+        if !crate::private_record::private_file(&entry)
             || metadata.len() != self.fence.len() as u64
             || !metadata
                 .modified()
@@ -116,18 +104,22 @@ impl Stamp {
         let Some(directory) = self.path.parent() else {
             return;
         };
-        let _ = DirBuilder::new().mode(0o700).create(directory);
+        let _ = dure_private_files::create_private_directory(directory);
         if !owned_directory(directory) {
             return;
         }
         // Replacing our own private stamp atomically avoids following a link or
         // truncating another file if the previous entry has been substituted.
         let result = (|| -> std::io::Result<()> {
-            let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
+            let mut temporary = tempfile::Builder::new()
+                .make_in(directory, dure_private_files::create_private_file)?;
             temporary.write_all(&self.fence)?;
+            #[cfg(unix)]
             temporary
                 .persist(&self.path)
                 .map_err(std::io::Error::other)?;
+            #[cfg(windows)]
+            crate::private_record::replace(temporary.path(), &self.path)?;
             Ok(())
         })();
         let _ = result;

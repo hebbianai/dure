@@ -28,9 +28,13 @@
 use crate::backend_log::event::{FileStep, OwnFile};
 use crate::backend_log::record_file_failed;
 use crate::{ControlPlaneError, private_record};
+use dure_private_files::Entry;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+#[cfg(all(test, unix))]
+use std::os::unix::fs::MetadataExt as _;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -201,20 +205,26 @@ impl<T: Kept> KeptFile<T> {
     /// owner first where its own mode keeps even them out: starting over is the
     /// one way on from there, and leaves nothing of this behind.
     pub(super) fn leave_home(&self) -> Result<(), ControlPlaneError> {
-        let refused = match self.follow(Switch::Off) {
-            Err(ControlPlaneError::Io(error))
-                if error.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                ControlPlaneError::Io(error)
+        // Only Unix can reopen a read-only home by restoring its mode.
+        #[cfg(windows)]
+        return self.follow(Switch::Off);
+        #[cfg(unix)]
+        {
+            let refused = match self.follow(Switch::Off) {
+                Err(ControlPlaneError::Io(error))
+                    if error.kind() == io::ErrorKind::PermissionDenied =>
+                {
+                    ControlPlaneError::Io(error)
+                }
+                left => return left,
+            };
+            if !self.record.has_home()? {
+                return Err(refused);
             }
-            left => return left,
-        };
-        if !self.record.has_home()? {
-            return Err(refused);
+            let opened = fs::Permissions::from_mode(0o700);
+            fs::set_permissions(&self.record.directory, opened).map_err(|_| refused)?;
+            self.follow(Switch::Off)
         }
-        let opened = fs::Permissions::from_mode(0o700);
-        fs::set_permissions(&self.record.directory, opened).map_err(|_| refused)?;
-        self.follow(Switch::Off)
     }
 
     /// `value` is all there is from now on, while it is on.
@@ -387,9 +397,7 @@ impl<T: Kept> Record<T> {
         }
         match read(&self.directory.join(T::FILE)) {
             // A link is none of this hub's, as a file others can read is.
-            Err(ControlPlaneError::Io(error)) if error.raw_os_error() != Some(libc::ELOOP) => {
-                Err(error.into())
-            }
+            Err(ControlPlaneError::Io(error)) if !is_link_error(&error) => Err(error.into()),
             Err(error) => {
                 record_file_failed(T::LOGGED_AS, FileStep::Read, &error);
                 Ok((T::nothing(), false))
@@ -417,7 +425,7 @@ impl<T: Kept> Record<T> {
         let deleted = match fs::remove_file(&file) {
             Ok(()) => {
                 // It is gone for everybody now, whether or not this works.
-                let _ = fs::File::open(&self.directory).and_then(|home| home.sync_all());
+                let _ = private_record::sync_directory(&self.directory);
                 Ok(())
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -459,16 +467,41 @@ fn read<T: Kept>(path: &Path) -> Result<(T, bool), ControlPlaneError> {
 
 /// Whether `directory` is a folder of this user's, and no link to one.
 pub(super) fn is_own_folder(directory: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(directory) {
-        // SAFETY: geteuid has no preconditions.
-        Ok(home) => Ok(home.is_dir() && home.uid() == unsafe { libc::geteuid() }),
+    match Entry::at(directory) {
+        Ok(home) => Ok(home.metadata().is_dir()
+            && !home.is_link()
+            && home.is_this_accounts()
+            && (cfg!(unix) || home.owner_only())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
 }
 
+fn is_link_error(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    return error.raw_os_error() == Some(libc::ELOOP);
+    // A refused Windows open can also be an access failure. Propagate it.
+    #[cfg(windows)]
+    {
+        let _ = error;
+        false
+    }
+}
+
 /// Leave nothing in the file at `path`, never through a link.
 pub(super) fn empty(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let file = {
+        let file =
+            dure_private_files::open_without_following(path, fs::OpenOptions::new().write(true))?;
+        if !private_record::private_file(&Entry::of(&file)?) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        file
+    };
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt as _;
+    #[cfg(unix)]
     let file = fs::OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)

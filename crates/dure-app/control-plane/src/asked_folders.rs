@@ -3,7 +3,9 @@
 //! to be about that same folder, still by the rules it was chosen by.
 
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -105,14 +107,24 @@ impl AskedFolder {
         worktree: Option<MadeWorktree>,
         accounts: &impl AccountDirectory,
     ) -> Option<Self> {
-        let folder = fs::symlink_metadata(path).ok()?;
-        (folder.is_dir() && path.canonicalize().ok()? == path).then(|| Self {
+        let entry = dure_private_files::Entry::at(path).ok()?;
+        let folder = entry.metadata();
+        if !folder.is_dir() || entry.is_link() || dunce::canonicalize(path).ok()? != path {
+            return None;
+        }
+        #[cfg(unix)]
+        let (owner, group, writers) = (folder.uid(), folder.gid(), folder.mode() & 0o022);
+        // Windows has no uid, gid or mode to keep. Only take an account-private
+        // folder and require that same proof again when the answer arrives.
+        #[cfg(windows)]
+        let (owner, group, writers) = entry.owner_only().then_some((0, 0, 0))?;
+        Some(Self {
             path: path.into(),
-            device: folder.dev(),
-            inode: folder.ino(),
-            owner: folder.uid(),
-            group: folder.gid(),
-            writers: folder.mode() & 0o022,
+            device: entry.id().volume,
+            inode: entry.id().file.try_into().ok()?,
+            owner,
+            group,
+            writers,
             only_the_user_writes: only_the_user_writes(path, accounts),
             worktree,
         })
@@ -153,10 +165,12 @@ impl AskedFolder {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
     use crate::owner_write_access::SystemAccounts;
+    #[cfg(unix)]
     use crate::owner_write_access::tests::Accounts;
 
     /// Going on while the start still waits doesn't make another folder at that
@@ -164,11 +178,11 @@ mod tests {
     #[test]
     fn a_folder_stays_as_it_was_first_asked_about() {
         let root = tempfile::TempDir::new().unwrap();
-        let home = root.path().canonicalize().unwrap();
+        let home = dunce::canonicalize(root.path()).unwrap();
         let path = home.join("folder");
         let read = || AskedFolder::read(&path, None, &SystemAccounts).unwrap();
         let start = OperationIdV1::new("start").unwrap();
-        fs::create_dir(&path).unwrap();
+        dure_private_files::create_private_directory(&path).unwrap();
         let first = read();
         let keep = |folder: &AskedFolder| {
             // Each time as after a restart of the backend.
@@ -179,18 +193,19 @@ mod tests {
         assert_eq!(keep(&first), Some(first.clone()));
 
         fs::rename(&path, path.with_file_name("moved")).unwrap();
-        fs::create_dir(&path).unwrap();
+        dure_private_files::create_private_directory(&path).unwrap();
         let second = read();
         assert_eq!(keep(&second), Some(first));
         AskedFolders::default().forget(&home, &start).unwrap();
         assert_eq!(keep(&second), Some(second));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_may_become_more_private_but_no_less() {
         let root = tempfile::TempDir::new().unwrap();
-        let path = root.path().canonicalize().unwrap().join("folder");
-        fs::create_dir(&path).unwrap();
+        let path = dunce::canonicalize(root.path()).unwrap().join("folder");
+        dure_private_files::create_private_directory(&path).unwrap();
         let made = fs::metadata(&path).unwrap();
         let shared = Accounts::shared_group(made.uid(), made.gid());
         let mode = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();

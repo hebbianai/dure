@@ -5,12 +5,11 @@
 
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use hmux_client::LocalFileIdentity;
 
 use crate::{ControlPlaneError, ensure_backend_root, owner_file, valid_generation};
@@ -24,11 +23,7 @@ fn lock_path(root: &Path, generation: &str) -> PathBuf {
 /// flock conflicts between open file descriptions, so this fails while any
 /// other open of the file, in this process or another, holds it.
 fn try_lock(lock: &File) -> Result<(), ControlPlaneError> {
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        Ok(())
-    } else {
-        Err(ControlPlaneError::GenerationRunning)
-    }
+    fs2::FileExt::try_lock_exclusive(lock).map_err(|_| ControlPlaneError::GenerationRunning)
 }
 
 /// Takes `generation` for this process until the returned file is dropped;
@@ -51,24 +46,51 @@ pub(crate) fn hold_stopped(
         return Err(ControlPlaneError::Invalid("generation is invalid"));
     }
     // For writing too, which a lock of one's own needs on NFS.
-    let lock = match fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(lock_path(root, generation))
-    {
+    let path = lock_path(root, generation);
+    #[cfg(unix)]
+    let opened = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(&path)
+    };
+    #[cfg(windows)]
+    let opened = hmux_local_platform::private_storage::open_existing_lock_file(&path)
+        .map_err(io::Error::from);
+    let lock = match opened {
         Ok(lock) => lock,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
+    #[cfg(windows)]
+    if !crate::private_record::private_file(&dure_private_files::Entry::of(&lock)?) {
+        return Err(ControlPlaneError::Invalid(
+            "The generation lock must be a private file.",
+        ));
+    }
     try_lock(&lock)?;
     Ok(Some(lock))
 }
 
 /// The lock file itself, which only the process that serves `generation`
 /// keeps open.
+// Hmux exposes this proof of a process holding an open descriptor only on Unix.
+#[cfg(unix)]
 pub(crate) fn file(root: &Path, generation: &str) -> io::Result<LocalFileIdentity> {
     LocalFileIdentity::at(&lock_path(root, generation))
+}
+
+/// Windows can identify the lock. Proving that a particular process
+/// holds it is a separate operation, currently Unix-only in Hmux.
+#[cfg(windows)]
+pub(crate) fn file(root: &Path, generation: &str) -> io::Result<dure_private_files::FileId> {
+    let entry = dure_private_files::Entry::at(&lock_path(root, generation))?;
+    if !crate::private_record::private_file(&entry) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(entry.id())
 }
 
 /// Whether a process that holds its lock ever served `generation`. One from

@@ -1,8 +1,40 @@
 use super::*;
+#[cfg(unix)]
 use dure_git_checkout::{
     AdmittedGitCheckoutCreation, GitCheckoutCreationOperation, GitCheckoutUseError,
 };
 
+// The checkout crate only grants creation reservations on Unix. Resolving
+// a registered checkout needs no new reservation and remains available.
+#[cfg(windows)]
+fn creation_unavailable() -> WorkspaceFailure {
+    WorkspaceFailure::with_detail(
+        "workspace_claim_unavailable",
+        "Dure cannot create or restore a dedicated checkout on Windows yet.",
+    )
+}
+
+#[cfg(windows)]
+pub(super) async fn acquire_workspace(
+    request: WorkspaceAcquireRequest,
+    _: Option<&dyn CreationOwnerLedger>,
+) -> Result<WorkspaceHandle, WorkspaceFailure> {
+    if request.registration.is_none()
+        && matches!(request.policy, AgentSpawnWorktreePolicyV1::Dedicated { .. })
+    {
+        return Err(creation_unavailable());
+    }
+    resolve_workspace(request).await
+}
+
+#[cfg(windows)]
+pub(super) async fn restore_workspace(
+    _: WorkspaceAcquireRequest,
+) -> Result<WorkspaceHandle, WorkspaceFailure> {
+    Err(creation_unavailable())
+}
+
+#[cfg(unix)]
 pub(super) async fn acquire_workspace(
     request: WorkspaceAcquireRequest,
     creation_owners: Option<&dyn CreationOwnerLedger>,
@@ -32,7 +64,7 @@ pub(super) async fn acquire_workspace(
         }
         AgentSpawnWorktreePolicyV1::ExistingWorkspace { source } => {
             return Ok(project_root_handle(
-                std::fs::canonicalize(&source.workspace_root)
+                dunce::canonicalize(&source.workspace_root)
                     .map_err(|_| WorkspaceFailure::new("workspace_root_unavailable"))?,
             ));
         }
@@ -112,6 +144,7 @@ pub(super) async fn acquire_workspace(
 /// leaving a reservation only its own operation could retire. `creation` holds
 /// the execution lease throughout, so no writer of that reservation remains
 /// while the ledger is asked whether its operation has ended.
+#[cfg(unix)]
 async fn retire_finished_creation_owner(
     creation: GitCheckoutCreationOperation,
     creation_owners: Option<&dyn CreationOwnerLedger>,
@@ -140,6 +173,7 @@ async fn retire_finished_creation_owner(
 
 /// Retire a failed creator without letting its cleanup hide why it failed.
 /// Returns that failure and whether an interrupted checkout was discarded.
+#[cfg(unix)]
 async fn retire_creation(
     retire: impl FnOnce() -> Result<bool, GitCheckoutUseError> + Send + 'static,
     failure: WorkspaceFailure,
@@ -159,6 +193,7 @@ async fn retire_creation(
 
 /// A checkout Git was killed while creating takes the refs it needed with it,
 /// which leaves its worktree name free for the next Run.
+#[cfg(unix)]
 async fn roll_back_creation(
     retire: impl FnOnce() -> Result<bool, GitCheckoutUseError> + Send + 'static,
     request: &WorkspaceAcquireRequest,
@@ -178,6 +213,7 @@ async fn roll_back_creation(
 
 /// Each delete compares against the launch commit, so a branch that moved
 /// stays, and a branch the Run adopted was never this attempt's to remove.
+#[cfg(unix)]
 async fn release_ownership_refs(request: &WorkspaceAcquireRequest) -> Result<(), WorkspaceFailure> {
     let AgentSpawnWorktreePolicyV1::Dedicated {
         base_commit_sha,
@@ -213,12 +249,14 @@ async fn release_ownership_refs(request: &WorkspaceAcquireRequest) -> Result<(),
     }
 }
 
+#[cfg(unix)]
 enum CheckoutPlan {
     Adopt(Box<WorkspaceHandle>),
     CheckoutOwnedBranch,
     PublishOwnership,
 }
 
+#[cfg(unix)]
 async fn prepare_checkout(
     request: &WorkspaceAcquireRequest,
     target: &Path,
@@ -275,6 +313,7 @@ async fn prepare_checkout(
     Ok(CheckoutPlan::PublishOwnership)
 }
 
+#[cfg(unix)]
 async fn materialize_workspace(
     plan: CheckoutPlan,
     request: &WorkspaceAcquireRequest,
@@ -334,6 +373,7 @@ async fn materialize_workspace(
 /// Re-attach an owned branch whose checkout was removed because nothing on it
 /// could be lost. The branch may have advanced since launch, so its tip is
 /// adopted instead of being compared with the launch commit.
+#[cfg(unix)]
 pub(super) async fn restore_workspace(
     request: WorkspaceAcquireRequest,
 ) -> Result<WorkspaceHandle, WorkspaceFailure> {
@@ -417,7 +457,7 @@ pub(super) async fn resolve_workspace(
         }
         AgentSpawnWorktreePolicyV1::ExistingWorkspace { source } => {
             return Ok(project_root_handle(
-                std::fs::canonicalize(&source.workspace_root)
+                dunce::canonicalize(&source.workspace_root)
                     .map_err(|_| WorkspaceFailure::new("workspace_root_unavailable"))?,
             ));
         }
@@ -440,6 +480,7 @@ pub(super) async fn resolve_workspace(
         .ok_or_else(|| WorkspaceFailure::new("workspace_checkout_identity_mismatch"))
 }
 
+#[cfg(unix)]
 async fn acquire_owned_checkout(
     request: &WorkspaceAcquireRequest,
     target: &Path,

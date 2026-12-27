@@ -1,6 +1,5 @@
-use std::fs::{self, File, OpenOptions};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use dure_private_files::Entry;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -36,8 +35,7 @@ impl Drop for StoreLock {
 }
 
 pub fn release(lock: &File) {
-    // SAFETY: the caller owns this open descriptor.
-    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
+    let _ = fs2::FileExt::unlock(lock);
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -111,7 +109,7 @@ impl Store {
         let path = root.join("workspace-environments");
         Self::private_directory(&path)?;
         Ok(Self(
-            fs::canonicalize(path).map_err(|_| "environment_store_unavailable")?,
+            dunce::canonicalize(path).map_err(|_| "environment_store_unavailable")?,
         ))
     }
 
@@ -122,16 +120,13 @@ impl Store {
     }
 
     fn private_directory(path: &Path) -> Result<(), &'static str> {
-        match fs::DirBuilder::new().mode(0o700).create(path) {
+        match dure_private_files::create_private_directory(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(_) => return Err("environment_store_unavailable"),
         }
-        let metadata = fs::symlink_metadata(path).map_err(|_| "environment_store_unavailable")?;
-        if !metadata.is_dir()
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o077 != 0
-        {
+        let entry = Entry::kept_at(path).map_err(|_| "environment_store_unavailable")?;
+        if !entry.metadata().is_dir() || entry.is_link() || !entry.owner_only() {
             return Err("environment_store_invalid");
         }
         Ok(())
@@ -141,21 +136,24 @@ impl Store {
     // crash must not let its successor destroy resources while create still runs.
     pub fn lock(&self, id: &str) -> Result<StoreLock, &'static str> {
         let path = self.workdir(id)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(path)
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(path)
+                .map_err(|_| "environment_store_unavailable")?;
+            let opened = Entry::of(&file).map_err(|_| "environment_store_unavailable")?;
+            if !opened.metadata().is_dir() || !opened.owner_only() {
+                return Err("environment_store_invalid");
+            }
+            file
+        };
+        #[cfg(windows)]
+        let file = private_record::open_private_lock(&path.join(".dure-environment.lock"))
             .map_err(|_| "environment_store_unavailable")?;
-        let metadata = file
-            .metadata()
-            .map_err(|_| "environment_store_unavailable")?;
-        if !metadata.is_dir()
-            || metadata.uid() != unsafe { libc::geteuid() }
-            || metadata.mode() & 0o077 != 0
-        {
-            return Err("environment_store_invalid");
-        }
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if fs2::FileExt::try_lock_exclusive(&file).is_err() {
             return Err("environment_busy");
         }
         Ok(StoreLock(Some(file)))

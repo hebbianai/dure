@@ -4,14 +4,18 @@
 //! file, so every other store runs directly in the account: there, canceling
 //! still loses the login, because Codex signs out first.
 
-use std::fs::{self, File, OpenOptions, Permissions};
+#[cfg(unix)]
+use std::fs::Permissions;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 
 use dure_private_files::{
-    assert_owner_directory, create_private_directory, create_private_file, owner_only,
+    Entry, assert_owner_directory, create_private_directory, create_private_file,
 };
 use dure_provider_profile::sign_in::codex_file_settings;
 use hmux_client::ProviderStateEnvironment;
@@ -24,7 +28,7 @@ const PREFIX: &str = ".dure-sign-in-";
 
 pub(super) struct Stage {
     account: PathBuf,
-    lock: File,
+    lock: AccountLock,
     path: PathBuf,
     folder: File,
 }
@@ -46,7 +50,8 @@ impl Stage {
             return Ok(None);
         };
         let lock = lock_account(&account).map_err(|error| {
-            let running = error.kind() == io::ErrorKind::WouldBlock;
+            let running = error.kind() == io::ErrorKind::WouldBlock
+                || crate::private_record::lock_contended(&error);
             SignInFailureV1::new(
                 "provider_sign_in_unavailable",
                 running.then(|| "A sign-in for this account is already running.".into()),
@@ -84,6 +89,7 @@ impl Stage {
         command
             .env("CODEX_HOME", &stage.path)
             .env("CODEX_SQLITE_HOME", &stage.path);
+        #[cfg(unix)]
         // SAFETY: umask is async-signal-safe and changes only the child.
         unsafe {
             command.pre_exec(|| {
@@ -104,7 +110,7 @@ impl Stage {
         {
             return Ok(());
         }
-        let Ok(source) = self.account.join(relative).canonicalize() else {
+        let Ok(source) = dunce::canonicalize(self.account.join(relative)) else {
             return Ok(());
         };
         if source
@@ -116,10 +122,7 @@ impl Stage {
         }
         let target = self.path.join(relative);
         if let Some(parent) = target.parent() {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)?;
+            crate::private_record::create_private_folders(parent)?;
         }
         symlink(source, target)
     }
@@ -128,35 +131,50 @@ impl Stage {
     /// the last writer to that path wins, just as for a direct sign-in.
     /// No fallible step after the rename may report a committed login as failed.
     pub(super) fn publish(&self) -> io::Result<()> {
-        if !same_directory(&self.account, &self.lock)
+        if !same_directory(&self.account, &self.lock.folder)
             || !same_directory(&self.path, &self.folder)
-            || !owner_only(&self.lock.metadata()?)
-            || !owner_only(&self.folder.metadata()?)
+            || !Entry::of(&self.lock.folder)?.owner_only()
+            || !Entry::of(&self.folder)?.owner_only()
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let source = self.path.join(CODEX_CREDENTIAL_FILE);
+        // FlushFileBuffers needs write access on Windows.
+        #[cfg(windows)]
+        let file = dure_private_files::open_without_following(
+            &source,
+            OpenOptions::new().read(true).write(true),
+        )?;
+        #[cfg(unix)]
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&source)?;
-        let metadata = file.metadata()?;
-        if !owned_file(&metadata) || metadata.len() == 0 {
+        let entry = Entry::of(&file)?;
+        if !owned_file(&entry) || entry.metadata().len() == 0 {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        #[cfg(unix)]
         file.set_permissions(Permissions::from_mode(0o600))?;
         file.sync_all()?;
         check_destination(&self.account)?;
         if codex_file_settings(&self.account)?.is_none() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        fs::rename(source, self.account.join(CODEX_CREDENTIAL_FILE))
+        #[cfg(windows)]
+        if !same_directory(&self.account, &self.lock.folder)
+            || !same_directory(&self.path, &self.folder)
+            || Entry::at(&source)?.id() != entry.id()
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        crate::private_record::replace(&source, &self.account.join(CODEX_CREDENTIAL_FILE))
     }
 }
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        if same_directory(&self.account, &self.lock) {
+        if same_directory(&self.account, &self.lock.folder) {
             remove_stage(&self.path, &self.folder);
         }
     }
@@ -165,58 +183,89 @@ impl Drop for Stage {
 fn remove_stage(path: &Path, folder: &File) {
     if same_directory(path, folder) {
         // A crashed provider may have widened the home or made it read-only.
+        #[cfg(unix)]
         let _ = folder.set_permissions(Permissions::from_mode(0o700));
         let _ = fs::remove_dir_all(path);
     }
 }
 
-fn owned_file(metadata: &fs::Metadata) -> bool {
-    metadata.is_file() && metadata.nlink() == 1 && metadata.uid() == unsafe { libc::geteuid() }
+fn owned_file(entry: &Entry) -> bool {
+    entry.metadata().is_file()
+        && !entry.is_link()
+        && entry.links() == 1
+        && entry.is_this_accounts()
+        && (cfg!(unix) || entry.owner_only())
 }
 
 fn check_destination(account: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(account.join(CODEX_CREDENTIAL_FILE)) {
+    match Entry::at(&account.join(CODEX_CREDENTIAL_FILE)) {
         Ok(metadata) if owned_file(&metadata) => Ok(()),
         // A directory holds no file login and rename cannot replace it.
-        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(entry) if entry.metadata().is_dir() && !entry.is_link() => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         _ => Err(io::ErrorKind::PermissionDenied.into()),
     }
 }
 
 fn open_owned_directory(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    let file = hmux_local_platform::private_storage::open_entry(path)?;
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(path)?;
-    if file.metadata()?.uid() != unsafe { libc::geteuid() } {
+    let entry = Entry::of(&file)?;
+    if !entry.metadata().is_dir()
+        || entry.is_link()
+        || !entry.is_this_accounts()
+        || (cfg!(windows) && !entry.owner_only())
+    {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(file)
 }
 
 fn same_directory(path: &Path, file: &File) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|current| {
-        current.is_dir()
-            && current.uid() == unsafe { libc::geteuid() }
-            && file
-                .metadata()
-                .is_ok_and(|opened| current.dev() == opened.dev() && current.ino() == opened.ino())
+    Entry::at(path).is_ok_and(|current| {
+        current.metadata().is_dir()
+            && !current.is_link()
+            && current.is_this_accounts()
+            && (cfg!(unix) || current.owner_only())
+            && Entry::of(file).is_ok_and(|opened| current.id() == opened.id())
     })
+}
+
+struct AccountLock {
+    folder: File,
+    #[cfg(windows)]
+    _lock: File,
 }
 
 /// Lock before creating a stage so a second backend cannot collect it
 /// between creation and spawn. The kernel releases the lock on a crash.
-fn lock_account(path: &Path) -> io::Result<File> {
-    let file = open_owned_directory(path)?;
-    if !owner_only(&file.metadata()?) {
+fn lock_account(path: &Path) -> io::Result<AccountLock> {
+    let folder = open_owned_directory(path)?;
+    if !Entry::of(&folder)?.owner_only() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    // SAFETY: the descriptor remains open for the duration of the lock.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(io::Error::last_os_error());
+    #[cfg(windows)]
+    let lock = crate::private_record::open_private_lock(&path.join(".dure-sign-in.lock"))?;
+    let account = AccountLock {
+        folder,
+        #[cfg(windows)]
+        _lock: lock,
+    };
+    #[cfg(unix)]
+    let held = &account.folder;
+    #[cfg(windows)]
+    let held = &account._lock;
+    fs2::FileExt::try_lock_exclusive(held)?;
+    #[cfg(windows)]
+    if !same_directory(path, &account.folder) {
+        return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok(file)
+    Ok(account)
 }
 
 pub(super) fn remove_abandoned(home: &Path) {
