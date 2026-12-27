@@ -2625,8 +2625,9 @@ describe("Run account switching", () => {
    * Agent is `busy` with a reason, an Apply that carries `atRest` is answered
    * that it waits, and the runtime shows the change until `rests()` makes it.
    * One request replaces the change it names, and one for what the Agent runs
-   * on removes it. `asks` are the requests that carried `atRest`. */
-  function keepsForRest(f, busy = "agent_working") {
+   * on removes it. `asks` are the requests that carried `atRest`, and
+   * `backgroundWork` is what the answer names as held by its provider. */
+  function keepsForRest(f, busy = "agent_working", backgroundWork) {
     // `busy: null` is an Agent at rest.
     const request = f.requestBackend.getMockImplementation();
     const kept = { busy, asks: [], change: undefined, target: undefined, changes: 0 };
@@ -2652,7 +2653,8 @@ describe("Run account switching", () => {
       kept.change = { changeId: `change-${++kept.changes}`, askedRevision: r.body.expectedSourceRevision,
         choice: { account: { id: target.reference_id ?? null }, ...(launch ? { model: { id: launch.model ?? null } } : {}) },
         askedAtMs: 0, deadlineMs: atRest.withinMs };
-      return { result: { schemaVersion: 1, atRest: kept.change, reasonCode: kept.busy } };
+      return { result: { schemaVersion: 1, atRest: kept.change, reasonCode: kept.busy,
+        ...(backgroundWork ? { backgroundWork } : {}) } };
     });
     // The Agent rests, and its backend makes the switch.
     kept.rests = () => {
@@ -2692,6 +2694,24 @@ describe("Run account switching", () => {
     expect(said).toContain("Ctrl-C stops waiting and takes it back.");
     expect(said).not.toContain("run the same command again");
     expect(formatRunsCommand(report)).toContain("Waited 17s while the session was busy.");
+  });
+
+  it.each([
+    ["names the background work it waits for", { items: [{ id: "shell-1", kind: "shell", label: "Run the release checks",
+      startedUnixMs: 5 }], counts: { subagents: 0, workflows: 0, shells: 1, monitors: 0 }, truncated: false }, true],
+    ["leaves out background work it can't read", { items: "shell-1" }, false],
+  ])("--when-idle %s (#2961)", async (_label, backgroundWork, named) => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", backgroundWork);
+    const clock = fakeClock();
+    const errorOutput = vi.fn();
+    const pause = async (ms) => { await clock.sleep(ms); kept.rests(); };
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause, errorOutput, environment: {},
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
+    const said = errorOutput.mock.calls[0][0];
+    expect(said).toContain("agent_runtime_source_busy (agent_background_work): The session's turn ended");
+    expect(said.includes("Still running in the session (1 shell):\n  shell shell-1: Run the release checks")).toBe(named);
   });
 
   it("--when-idle waits the same way for a Chat session (#3902)", async () => {
