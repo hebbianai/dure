@@ -689,20 +689,18 @@ describe("the conversations with the person's agents", () => {
 		mine.messagesWithdrawn = true;
 		await build.tell(true);
 		expect(made.getState().rows[50]?.messagesWithdrawn).toBe(true);
+		// The resend's hand-over ends with nobody knowing whether it arrived (#4301).
 		mine.messagesWithdrawn = false;
+		mine.messagesUnconfirmed = true;
 		await build.tell(true);
 		expect(made.getState().rows[50]?.messagesWithdrawn).toBeUndefined();
 		expect(made.getState().rows[50]?.messagesReceived).toBeUndefined();
+		expect(made.getState().rows[50]?.messagesUnconfirmed).toBe(true);
+		mine.messagesUnconfirmed = false;
 		mine.messagesReceived = true;
 		await build.tell(true);
 		expect(made.getState().rows[50]?.messagesReceived).toBe(true);
 		expect(made.getState().rows[50]?.messagesUnconfirmed).toBeUndefined();
-		// Nobody knows whether the agent has a later one (#4301).
-		mine.messagesReceived = false;
-		mine.messagesUnconfirmed = true;
-		await build.tell(true);
-		expect(made.getState().rows[50]).toMatchObject({ messagesUnconfirmed: true });
-		expect(made.getState().rows[50]?.messagesReceived).toBeUndefined();
 		stop();
 	});
 
