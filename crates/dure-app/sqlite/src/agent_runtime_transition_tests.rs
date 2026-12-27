@@ -23,6 +23,7 @@ use super::schema::downgrade_workflow_launch_fixture_to_v31;
 mod at_rest;
 mod checkout_handoff;
 mod deferred;
+mod goal;
 mod idle_candidates;
 mod in_place;
 mod older_repairs;
