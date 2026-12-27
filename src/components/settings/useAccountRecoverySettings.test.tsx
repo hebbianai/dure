@@ -444,12 +444,12 @@ it("adds an account and signs one in again on the viewed server, never on this c
 	const view = render(<TestRule />);
 	await screen.findByRole("checkbox", { name: "one" });
 	expect(screen.queryByRole("button", again)).toBeNull();
-	expect(screen.queryByRole("button", { name: "Add account…" })).toBeNull();
+	expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
 	view.unmount();
 
 	render(<TestRule initialBackendId="team" />);
 	expect(await screen.findByRole("button", again)).toBeTruthy();
-	fireEvent.click(screen.getByRole("button", { name: "Add account…" }));
+	fireEvent.click(screen.getByRole("button", { name: "Add account" }));
 	expect((await screen.findByRole("dialog")).textContent).toContain(
 		"Add a new Codex account on team",
 	);
