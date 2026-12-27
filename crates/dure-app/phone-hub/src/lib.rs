@@ -55,6 +55,10 @@ pub mod layout;
 pub mod listener;
 mod may_answer;
 pub mod notice;
+#[cfg(unix)]
+pub mod open_files;
+#[cfg(windows)]
+#[path = "open_files_windows.rs"]
 pub mod open_files;
 pub mod own_boxes;
 pub mod pairing;

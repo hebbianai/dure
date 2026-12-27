@@ -24,7 +24,6 @@ use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use dure_hub_protocol::redemption::KnownAs;
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -700,14 +699,16 @@ impl DeviceRegistry {
 
     fn lock_file(&self) -> Result<std::fs::File, IdentityError> {
         std::fs::create_dir_all(self.root())?;
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(self.root().join(WRITER_LOCK_FILE))?;
-        Ok(lock)
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        // On Windows it has the access list of the hub's folder. It holds
+        // nothing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        Ok(options.open(self.root().join(WRITER_LOCK_FILE))?)
     }
 
     /// Every writer saves the list it loaded under the writer lock, removals

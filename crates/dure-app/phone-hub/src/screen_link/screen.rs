@@ -5,6 +5,7 @@
 //! newest of each kind only, so publishing never waits for the hub. Each
 //! question the hub asks is answered on a stream and a thread of its own.
 
+use super::link_stream::LinkStream;
 use super::wire::{self, Detached, FromScreen, Greeting, Refusal, Stream, ToScreen};
 use super::{ScreenKind, UntilStream};
 use crate::alerts::AlertRules;
@@ -24,7 +25,6 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::{self, Write as _};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ const GREETING_LIMIT: Duration = Duration::from_secs(5);
 /// How the screen reaches the hub's socket. Its path can change while the hub
 /// runs, so the app reads it again when a dial fails and dials once more.
 pub trait Dial: Send + Sync + 'static {
-    fn dial(&self) -> io::Result<UnixStream>;
+    fn dial(&self) -> io::Result<LinkStream>;
 }
 
 /// A socket whose path may change while the hub runs: it lives under a short
@@ -57,11 +57,11 @@ impl<F> Address<F> {
 }
 
 impl<F: Fn() -> Option<PathBuf> + Send + Sync + 'static> Dial for Address<F> {
-    fn dial(&self) -> io::Result<UnixStream> {
+    fn dial(&self) -> io::Result<LinkStream> {
         let known = self.path.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        UnixStream::connect(known).or_else(|error| {
+        LinkStream::connect(known).or_else(|error| {
             let now = (self.again)().ok_or(error)?;
-            let stream = UnixStream::connect(&now)?;
+            let stream = LinkStream::connect(&now)?;
             *self.path.lock().unwrap_or_else(|e| e.into_inner()) = now;
             Ok(stream)
         })
@@ -75,7 +75,7 @@ pub trait Answers: Send + Sync + 'static {
 
     /// Answer one question of the kind `serves` on a stream of its own, on a
     /// thread of its own. The stream closes when this returns and drops it.
-    fn answer(&self, serves: &str, stream: UnixStream);
+    fn answer(&self, serves: &str, stream: LinkStream);
 
     /// The sessions of one remote box of this screen's layout, within
     /// `within`, with the account it read them as, or why they could not be
@@ -106,7 +106,7 @@ pub enum Ended {
 /// This app while it is the hub's screen. Dropping it lets go.
 #[derive(Debug)]
 pub struct Attachment {
-    control: UnixStream,
+    control: LinkStream,
     published: Arc<Published>,
 }
 
@@ -213,7 +213,7 @@ impl Drop for Attachment {
 
 /// Follow the control stream until it ends.
 fn listen(
-    mut reader: UnixStream,
+    mut reader: LinkStream,
     dial: &Arc<dyn Dial>,
     attach_id: &str,
     answers: &Arc<dyn Answers>,
@@ -336,7 +336,7 @@ impl Published {
         }
     }
 
-    fn write(&self, mut stream: UnixStream) {
+    fn write(&self, mut stream: LinkStream) {
         while let Some(message) = self.next() {
             match encode(message) {
                 Ok(framed) if stream.write_all(&framed).is_ok() => {}
@@ -367,7 +367,7 @@ fn encode(message: FromScreen) -> Result<Vec<u8>, FrameError> {
 
 /// The question on a stream the hub asked for, and the stream to answer it on.
 /// None when none came in time.
-pub(super) fn read_question<Q: DeserializeOwned>(stream: UnixStream) -> Option<(Q, UntilStream)> {
+pub(super) fn read_question<Q: DeserializeOwned>(stream: LinkStream) -> Option<(Q, UntilStream)> {
     let mut stream = UntilStream::new(stream, Instant::now() + ROUND_TRIP_DEADLINE);
     let question = frame::read(&mut stream, wire::MAX_REQUEST_BYTES).ok()?;
     Some((question, stream))
@@ -377,7 +377,7 @@ pub(super) fn read_question<Q: DeserializeOwned>(stream: UnixStream) -> Option<(
 /// predates saving pastes itself still asks the screen to save an older
 /// phone's file, which no screen does now (#1779). The question is read off
 /// without being kept, so the hub reads the answer and the phone hears why.
-pub fn refuse_older_session_file(stream: UnixStream, detail: &str) {
+pub fn refuse_older_session_file(stream: LinkStream, detail: &str) {
     use dure_hub_protocol::session_file::{MAX_RESULT_BYTES, SessionFileResult};
     use std::io::Read as _;
     let mut stream = UntilStream::new(stream, Instant::now() + ROUND_TRIP_DEADLINE);
@@ -401,7 +401,7 @@ pub fn refuse_older_session_file(stream: UnixStream, detail: &str) {
 /// Answer one round trip: read its question, ask for the answer within the time
 /// the hub gives, and write it. The question is the JSON the main window gets.
 pub fn answer_round_trip<T: ScreenKind>(
-    stream: UnixStream,
+    stream: LinkStream,
     ask: impl FnOnce(Value, Duration, &PhonePermission) -> T,
 ) {
     let mut stream = UntilStream::new(stream, Instant::now() + ROUND_TRIP_DEADLINE);

@@ -5,8 +5,6 @@
 // The control plane trusts owner-only Unix sockets, files and process groups
 // throughout. A port to another platform belongs behind the existing
 // platform adapters, not in fallbacks here.
-#[cfg(not(unix))]
-compile_error!("dure-control-plane builds only for Unix targets");
 
 mod account_sharing_log;
 mod account_usage;

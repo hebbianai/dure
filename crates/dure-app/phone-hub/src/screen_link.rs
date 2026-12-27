@@ -23,6 +23,7 @@ pub mod desktop;
 pub mod folder_questions;
 pub mod hub;
 pub mod key_asks;
+mod link_stream;
 pub mod remote_boxes;
 pub mod screen;
 pub mod server_messages;
@@ -32,8 +33,10 @@ use crate::permission::PhonePermission;
 use crate::roundtrip::RoundTrip;
 use dure_hub_protocol::frame::FrameError;
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
+
+pub use link_stream::LinkStream;
+use link_stream::closed_by_its_peer;
 
 /// One kind of round trip as it crosses the link: the question as JSON, the
 /// answer in the codec the phone reads it with.
@@ -52,13 +55,13 @@ pub trait ScreenKind: RoundTrip + Send {
 /// A socket's own timeout counts from each call, so a peer that sends a byte
 /// now and then would hold its reader for as long as it likes.
 pub struct UntilStream {
-    stream: UnixStream,
+    stream: LinkStream,
     until: Instant,
 }
 
 impl UntilStream {
     #[must_use]
-    pub fn new(stream: UnixStream, until: Instant) -> Self {
+    pub fn new(stream: LinkStream, until: Instant) -> Self {
         Self { stream, until }
     }
 
@@ -89,35 +92,11 @@ impl UntilStream {
     }
 
     /// The stream without a deadline, for what stays open.
-    pub fn into_unbounded(self) -> io::Result<UnixStream> {
+    pub fn into_unbounded(self) -> io::Result<LinkStream> {
         unless_gone(self.stream.set_read_timeout(None))?;
         unless_gone(self.stream.set_write_timeout(None))?;
         Ok(self.stream)
     }
-}
-
-/// Whether the other end closed the stream. What it still wrote before that counts as
-/// open, and nothing is read off.
-fn closed_by_its_peer(stream: &UnixStream) -> bool {
-    use std::os::fd::AsRawFd as _;
-    let mut byte = 0_u8;
-    // SAFETY: the descriptor is open for as long as `stream` is borrowed, and one byte
-    // is written into `byte` at most.
-    let read = unsafe {
-        libc::recv(
-            stream.as_raw_fd(),
-            std::ptr::from_mut(&mut byte).cast(),
-            1,
-            libc::MSG_PEEK | libc::MSG_DONTWAIT,
-        )
-    };
-    let waits = || {
-        matches!(
-            io::Error::last_os_error().kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-        )
-    };
-    read == 0 || (read < 0 && !waits())
 }
 
 /// macOS takes no more options on a socket whose peer closed it, also while
