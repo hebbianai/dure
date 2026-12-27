@@ -281,7 +281,9 @@ impl AgentConversationRuntimeRegistry {
         commands: Arc<dyn AgentProviderCommands>,
     ) -> Result<(), AgentConversationApiErrorV1> {
         if commands.turn_replies().is_some() || commands.steers() {
-            service.recover_turn_effects(binding).await?;
+            service
+                .recover_turn_effects(binding, commands.queues_steers())
+                .await?;
         }
         self.register(binding.clone(), commands)
     }

@@ -1924,6 +1924,7 @@ pub trait AgentTimelineStore: Send + Sync {
         &'a self,
         binding: &'a AgentInteractionBindingV1,
         at_ms: i64,
+        queues_steers: bool,
     ) -> DomainStoreFuture<'a, ()>;
 
     fn complete_agent_turn_effect<'a>(

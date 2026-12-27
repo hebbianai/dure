@@ -13,8 +13,10 @@ use crate::agent_conversation_outcome::ConversationOutcome;
 pub(crate) type ConversationService = AgentConversationService<SqliteDomainStore>;
 
 /// Leave prepared inputs in the database from a different backend process.
-pub(crate) fn abandon_inputs(path: &std::path::Path, binding: &AgentInteractionBindingV1) {
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
+pub(crate) async fn abandon_inputs(path: &std::path::Path, binding: &AgentInteractionBindingV1) {
+    // Let the parent finish releasing its SQLite connections while the
+    // other process opens the same database.
+    let child = tokio::process::Command::new(std::env::current_exe().unwrap())
         .arg("attach_recovers_abandoned_effects_only")
         .env("DURE_EFFECT_TEST_DATABASE", path)
         .env(
@@ -22,6 +24,7 @@ pub(crate) fn abandon_inputs(path: &std::path::Path, binding: &AgentInteractionB
             serde_json::to_string(binding).unwrap(),
         )
         .output()
+        .await
         .unwrap();
     assert!(
         child.status.success(),
@@ -42,6 +45,38 @@ pub(crate) async fn assert_background_recovered(
         .map(|input| input.client_message_id.as_str())
         .collect::<Vec<_>>();
     assert_eq!(queued, ["client-background-queued"]);
+}
+
+pub(crate) async fn assert_cloud_steer_unconfirmed(
+    service: &Arc<ConversationService>,
+    binding: &AgentInteractionBindingV1,
+) {
+    use crate::agent_conversation_api::{AgentConversationApi, InputState};
+    let id = AgentClientMessageIdV1::new("client-background").unwrap();
+    let api = AgentConversationApi::new(service.clone(), Default::default());
+    let session = &binding.interaction_session_id;
+    let Some(AgentInputReceiptV1::Turn { receipt }) = api.kept(session, &id).await.unwrap() else {
+        panic!("missing background steer")
+    };
+    assert_eq!(receipt.state, AgentTurnEffectStateV1::Uncertain);
+    assert!(agent_input_is_unconfirmed(
+        receipt.provider_receipt.as_ref()
+    ));
+    assert!(
+        newest_page(service, binding)
+            .await
+            .queued_inputs
+            .inputs
+            .is_empty()
+    );
+    // The child-result and inbox readers must stop waiting for this receipt.
+    assert_eq!(
+        api.input_state(session, &id).await.unwrap(),
+        InputState::Taken
+    );
+    let held = api.deliver_input(&receipt.intent, None).await.unwrap();
+    assert_eq!(held.state, InputState::Taken);
+    assert_eq!(held.client_message_id, id);
 }
 
 /// A Terminal Agent's conversation `conversation_ref` with `provider_id` that
@@ -268,6 +303,14 @@ pub(crate) async fn replace_runtime_during_a_turn(
     generation: &str,
 ) -> AgentInteractionBindingV1 {
     leave_a_turn_running(service, binding, generation).await;
+    replace_runtime(service, binding, generation).await
+}
+
+pub(crate) async fn replace_runtime(
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+    generation: &str,
+) -> AgentInteractionBindingV1 {
     service
         .replace_runtime(&AgentRuntimeReplacementV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,

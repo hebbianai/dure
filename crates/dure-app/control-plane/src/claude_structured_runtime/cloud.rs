@@ -96,7 +96,7 @@ fn failure(code: &str) -> CommandError {
 fn unconfirmed() -> CommandError {
     // Claude queues each send separately even when its receipt is lost.
     CommandError::new(
-        "agent_conversation_turn_unconfirmed",
+        AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
         "Claude did not confirm delivery. Check Claude before sending again.",
     )
 }
@@ -431,6 +431,9 @@ impl AgentProviderCommands for ClaudeCloud {
         Box::pin(self.deliver(binding, intent))
     }
     fn steers(&self) -> bool {
+        true
+    }
+    fn queues_steers(&self) -> bool {
         true
     }
     fn steer_turn<'a>(

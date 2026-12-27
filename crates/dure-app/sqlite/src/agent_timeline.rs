@@ -562,21 +562,43 @@ pub(crate) async fn recover_turn_effects(
     pool: &SqlitePool,
     binding: &AgentInteractionBindingV1,
     at_ms: i64,
+    queues_steers: bool,
 ) -> Result<(), DomainStoreErrorV1> {
     let error = |e| map_sqlx("recover_agent_turn_effects", e);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(error)?;
     validate_current_runtime(&mut tx, &binding.interaction_session_id, &binding.runtime).await?;
-    settle_prepared_on(&mut tx, binding, at_ms, false, true).await?;
+    settle_prepared_on(&mut tx, binding, at_ms, Recovery::Attach { queues_steers }).await?;
     tx.commit().await.map_err(error)
+}
+
+enum Recovery {
+    Attach { queues_steers: bool },
+    Replace { continues: bool },
 }
 
 async fn settle_prepared_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
     at_ms: i64,
-    replacing: bool,
-    continues: bool,
+    recovery: Recovery,
 ) -> Result<(), DomainStoreErrorV1> {
+    let replacing = matches!(recovery, Recovery::Replace { .. });
+    let (queues_steers, continues) = match recovery {
+        Recovery::Attach { queues_steers } => (queues_steers, true),
+        // Replacement can precede attach. The launch journal still tells
+        // where the old provider took its input, even after an update.
+        Recovery::Replace { continues } => {
+            let cloud = crate::agent_spawn::receipt_by_agent_id_on(connection, &binding.agent_id)
+                .await?
+                .is_some_and(|run| {
+                    matches!(
+                        run.plan.request.worktree,
+                        dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
+                    )
+                });
+            (cloud, continues)
+        }
+    };
     let session = &binding.interaction_session_id;
     let rows = sqlx::query_as::<_, (String, String)>(
         r#"
@@ -584,7 +606,9 @@ async fn settle_prepared_on(
           state = CASE WHEN ?6 AND json_extract(provider_receipt_json, '$.owner') IS NOT ?7
                          AND json_extract(provider_receipt_json, '$.background') = 1
                        THEN 'failed' ELSE 'uncertain' END,
-          provider_receipt_json = NULL, updated_at_ms = MAX(updated_at_ms, ?4)
+          provider_receipt_json = CASE WHEN ?8 AND json_type(provider_receipt_json, '$.background') IS NOT NULL
+                                       THEN json_object('errorCode', ?9) END,
+          updated_at_ms = MAX(updated_at_ms, ?4)
         WHERE interaction_session_id = ?1 AND runtime_generation = ?2 AND provider_epoch = ?3
           AND state = 'prepared' AND (?5 OR json_extract(provider_receipt_json, '$.owner') IS NOT ?7)
         RETURNING client_message_id, state
@@ -595,8 +619,10 @@ async fn settle_prepared_on(
     .bind(&binding.runtime.provider_epoch)
     .bind(at_ms)
     .bind(replacing)
-    .bind(continues)
+    .bind(continues && !queues_steers)
     .bind(*OWNER)
+    .bind(queues_steers)
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
     .fetch_all(&mut *connection)
     .await
     .map_err(|e| map_sqlx("recover_agent_turn_effects", e))?;
@@ -778,8 +804,9 @@ async fn replace_runtime_on(
         connection,
         &current,
         replacement.replaced_at_ms,
-        true,
-        !opens_timeline,
+        Recovery::Replace {
+            continues: !opens_timeline,
+        },
     )
     .await?;
     sqlx::query("DELETE FROM agent_timeline_live_text WHERE interaction_session_id = ?1")

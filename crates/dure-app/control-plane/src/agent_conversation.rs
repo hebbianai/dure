@@ -250,6 +250,12 @@ pub trait AgentProviderCommands: Send + Sync {
         false
     }
 
+    /// A cloud steer enters the provider's own queue. Losing the receipt
+    /// cannot tell us whether that input will start another turn.
+    fn queues_steers(&self) -> bool {
+        false
+    }
+
     /// Delivers one user message into the RUNNING turn, applied by the
     /// provider at its next tool boundary. Only called when [`Self::steers`].
     fn steer_turn<'a>(
@@ -408,10 +414,11 @@ where
     pub(crate) async fn recover_turn_effects(
         &self,
         binding: &AgentInteractionBindingV1,
+        queues_steers: bool,
     ) -> Result<(), AgentConversationErrorV1> {
         Ok(self
             .store
-            .recover_agent_turn_effects(binding, now_ms()?)
+            .recover_agent_turn_effects(binding, now_ms()?, queues_steers)
             .await?)
     }
 

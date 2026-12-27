@@ -518,7 +518,8 @@ async fn attach_recovers_abandoned_effects_only() {
     crate::timeline_bridge_test_support::abandon_inputs(
         f.manager.store.database_path(),
         &f.binding,
-    );
+    )
+    .await;
     let intent = |name| conformance_support::turn_intent(&f.binding, name, name);
     let mut live = intent("live");
     live.turn_id = intent("start").turn_id;

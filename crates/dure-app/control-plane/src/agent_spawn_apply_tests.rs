@@ -742,6 +742,35 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     assert!(!store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
 }
 
+#[tokio::test]
+async fn claude_cloud_replacement_never_repeats_an_abandoned_background_steer() {
+    use crate::timeline_bridge_test_support::{
+        abandon_inputs, assert_cloud_steer_unconfirmed, replace_runtime,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteDomainStore::open(root.path().join("domain.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let mut intent = request();
+    intent.provider_id = ProviderIdV1::new("claude").unwrap();
+    intent.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+        environment_id: None,
+    };
+    let run = apply_chat(&store, intent, 1).await;
+    let service = Arc::new(crate::agent_conversation::AgentConversationService::new(
+        store.clone(),
+    ));
+    let binding = service
+        .create(structured_binding(&run).unwrap())
+        .await
+        .unwrap();
+    abandon_inputs(store.database_path(), &binding).await;
+    let next = replace_runtime(&service, &binding, "replacement").await;
+    assert_cloud_steer_unconfirmed(&service, &next).await;
+}
+
 /// While no runtime is registered (the backend just started, or attaching
 /// fails), where the conversation runs says whether its turn can be stopped.
 /// A Stop that can't happen is not kept: it would hold every later message

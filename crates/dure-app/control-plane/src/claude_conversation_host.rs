@@ -1584,7 +1584,14 @@ where
                     .runtime_registry
                     .register_attached(&self.service, binding, route.bridge.clone())
                     .await
-                    .map_err(registry_error);
+                    .map_err(|error| match error {
+                        AgentConversationApiErrorV1::Conflict => registry_error(error),
+                        // A failed recovery says nothing about the live Query.
+                        _ => ClaudeConversationHostErrorV1::attach_unknown(format!(
+                            "registry_{}",
+                            error.code()
+                        )),
+                    });
             }
             // Reconciliation can commit an exit before events reach this route.
             drop(routes);
@@ -2309,7 +2316,7 @@ mod tests {
         };
 
         let (home, service, binding) = conversation_with_reference("claude", None).await;
-        abandon_inputs(&home.path().join("domain.sqlite"), &binding);
+        abandon_inputs(&home.path().join("domain.sqlite"), &binding).await;
         let identity = query_of(&binding);
         let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
         let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
@@ -2318,6 +2325,51 @@ mod tests {
         tokio::select! {
             result = &mut attaching => result,
             _ = answer_reattach(&mut peer, &[]) => attaching.await,
+        }
+        .unwrap();
+        assert!(host.runtime_registry.for_stop(&binding).is_ok());
+        assert_background_recovered(&service, &binding).await;
+    }
+
+    #[tokio::test]
+    async fn claude_recovery_store_failure_leaves_the_query_for_the_next_attach() {
+        use crate::timeline_bridge_test_support::{
+            abandon_inputs, assert_background_recovered, conversation_with_reference,
+        };
+        let (home, service, binding) = conversation_with_reference("claude", None).await;
+        let path = home.path().join("domain.sqlite");
+        abandon_inputs(&path, &binding).await;
+        let db = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(path),
+        )
+        .await
+        .unwrap();
+        sqlx::query("CREATE TRIGGER fail_recovery BEFORE UPDATE ON agent_turn_effects BEGIN SELECT RAISE(ABORT, 'store unavailable'); END")
+            .execute(&db).await.unwrap();
+
+        let identity = query_of(&binding);
+        let (route, _, mut peer) = route_with_peer(&service, &binding, &identity);
+        let (host, attachment) = reattachment(home.path(), &service, &binding, &route).await;
+        let error = host
+            .register_route(&binding, &identity, &route)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.attach_effect(),
+            &ClaudeConversationAttachEffectV1::Unknown
+        );
+        assert!(host.runtime_registry.for_stop(&binding).is_err());
+        assert!(Arc::ptr_eq(&host.routes.read().await[&identity], &route));
+
+        sqlx::query("DROP TRIGGER fail_recovery")
+            .execute(&db)
+            .await
+            .unwrap();
+        let retry = host.attach(attachment);
+        tokio::pin!(retry);
+        tokio::select! {
+            result = &mut retry => result,
+            _ = answer_reattach(&mut peer, &[]) => retry.await,
         }
         .unwrap();
         assert!(host.runtime_registry.for_stop(&binding).is_ok());
