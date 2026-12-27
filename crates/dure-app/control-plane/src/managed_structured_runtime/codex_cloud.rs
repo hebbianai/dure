@@ -388,9 +388,7 @@ impl CodexCloud {
                     error,
                 })),
             };
-            let _ = stream
-                .finish(end, running.interrupted, &errors, &status)
-                .await;
+            let _ = stream.finish(end, &running, &errors, &status).await;
         });
         receipt.await.map_err(|_| unconfirmed())?
     }
@@ -500,6 +498,7 @@ pub(super) async fn close_interrupted(
     turn: &AgentTimelineActiveTurnV1,
     input: Option<AgentTimelineItemBodyV1>,
     cause: &str,
+    follow: bool,
 ) -> Result<(), CommandError> {
     let branch = cloud::result_branch(binding);
     let snapshot = journal.existing_rows().await?;
@@ -520,7 +519,7 @@ pub(super) async fn close_interrupted(
         .max_by_key(|(sequence, _)| *sequence);
     let Some((_, commit)) = pushed else {
         let resumable = binding.provider_conversation_ref.is_some();
-        return lost_client(journal, turn, input, cause, resumable).await;
+        return lost_client(journal, turn, input, cause, resumable, follow).await;
     };
     let told = snapshot.rows.iter().any(|row| {
         row.item.turn_id.as_ref() == Some(&turn.turn_id)
@@ -538,6 +537,12 @@ pub(super) async fn close_interrupted(
     append(journal, turn, input.into_iter().chain(end)).await
 }
 
+/// Whether `turn` is Dure's own question for the answer of a turn it lost.
+fn asks_for_lost_answer(turn: &AgentTimelineActiveTurnV1) -> bool {
+    let id = turn.client_message_id.as_str();
+    id.starts_with(CODEX_CLOUD_ANSWER_INPUT_PREFIX)
+}
+
 /// Only this turn's exec session ended. Release the local turn and keep the
 /// binding ready for an explicit resume in the same commit.
 pub(super) async fn lost_client(
@@ -546,13 +551,11 @@ pub(super) async fn lost_client(
     input: Option<AgentTimelineItemBodyV1>,
     cause: &str,
     resumable: bool,
+    follow: bool,
 ) -> Result<(), CommandError> {
     // Without an answer to its input nobody knows whether the cloud took it.
-    let asked = turn
-        .client_message_id
-        .as_str()
-        .starts_with(CODEX_CLOUD_ANSWER_INPUT_PREFIX);
-    let lost = if resumable && input.is_none() && !asked {
+    let follow = follow && resumable && input.is_none() && !asks_for_lost_answer(turn);
+    let lost = if follow {
         CodexCloudContactLostV1::followed(cause)
     } else {
         CodexCloudContactLostV1::new(cause, resumable)
@@ -620,13 +623,31 @@ impl Turn {
         }
     }
 
-    async fn lost_client(&self, reason: &str) -> Result<(), CommandError> {
+    /// Dure's question for a lost answer, refused before it began, waits for
+    /// the network and for a rate limit as it does for a busy thread. A
+    /// failure without a reason of its own is here one to connect: any other
+    /// may follow the submission, and is unconfirmed.
+    fn or_wait(&self, failure: Failure) -> Failure {
+        let waits = matches!(
+            failure.error.code.as_str(),
+            "cloud_turn_failed" | "rate_limit"
+        );
+        if waits && asks_for_lost_answer(&self.turn) {
+            Failure::busy()
+        } else {
+            failure
+        }
+    }
+
+    async fn lost_client(&self, client: &Running, reason: &str) -> Result<(), CommandError> {
         lost_client(
             &self.journal,
             &self.turn,
             None,
             reason,
             self.thread.is_some(),
+            // Dure hurried it for the next message, which starts now.
+            !client.hurried,
         )
         .await
     }
@@ -634,10 +655,11 @@ impl Turn {
     async fn finish(
         &mut self,
         end: End,
-        interrupted: bool,
+        client: &Running,
         stderr: &events::Diagnostics,
         status: &str,
     ) -> Result<(), CommandError> {
+        let interrupted = client.interrupted;
         let before_start = self.committed.is_some() && self.thread.is_some();
         let diagnostic = || stderr.failure(before_start);
         // A dropped stream, a Stop, or malformed output cannot prove
@@ -661,15 +683,17 @@ impl Turn {
             End::Failed(failure) => failure,
             End::Unrecorded => {
                 let reason = "Dure could not record the output of Codex CLI.";
-                return self.lost_client(reason).await;
+                return self.lost_client(client, reason).await;
             }
-            End::Disconnected(error) if self.ack.is_some() => error.unwrap_or_else(diagnostic),
+            End::Disconnected(error) if self.ack.is_some() => {
+                self.or_wait(error.unwrap_or_else(diagnostic))
+            }
             End::Disconnected(error) => {
                 let reason = error.or_else(|| diagnostic().classified()).map_or_else(
                     || status.to_owned(),
                     |f| format!("Codex CLI reported {}: {}", f.error.code, f.error.detail),
                 );
-                return self.lost_client(&reason).await;
+                return self.lost_client(client, &reason).await;
             }
         };
         let result = if self.committed.is_some() {
@@ -880,7 +904,7 @@ impl Turn {
                         // for a start, even across reconnects.
                         reconnecting = true;
                     } else {
-                        return Ok(End::Failed(failure));
+                        return Ok(End::Failed(self.or_wait(failure)));
                     }
                 }
                 Some(Event::Failed(failure)) => {

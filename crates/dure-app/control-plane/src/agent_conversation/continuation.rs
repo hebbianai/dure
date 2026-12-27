@@ -265,6 +265,12 @@ pub(crate) async fn advance(
     else {
         return recovery.map(|_| wake_at_ms).map_err(Stalled::settled);
     };
+    // Before what waits: that was sent behind the lost turn. A question that
+    // could not be asked never ends a goal.
+    match cut_turn::ask_for_lost_answer(state, &binding).await {
+        Err(stalled) if goal.is_none() => return Err(stalled),
+        _ => {}
+    }
     if state
         .store
         .has_queued_agent_turns(&binding.interaction_session_id)

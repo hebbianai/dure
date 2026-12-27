@@ -158,6 +158,10 @@ impl Failure {
         }
     }
 
+    pub fn busy() -> Self {
+        Self::from_message(ACTIVE_TURN, true)
+    }
+
     pub fn lost_thread() -> Self {
         Self {
             reason: Reason::ProviderError,

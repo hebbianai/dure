@@ -1220,9 +1220,11 @@ fi
         let settled = child_result_delivery::settlement(&state, agent).await;
         assert_eq!(settled.reading["state"], "working");
         if !asked {
-            crate::agent_conversation::continuation::advance(&state, agent, None)
-                .await
-                .unwrap();
+            let asked = crate::agent_conversation::continuation::cut_turn::ask_for_lost_answer(
+                &state, &binding,
+            )
+            .await;
+            assert!(asked.is_ok());
         }
     }
     // Once somebody withdraws the question, the loss is news.
@@ -1547,8 +1549,10 @@ echo '{"type":"turn.completed"}'
         .collect();
     assert_eq!(states, [&TurnStarted, &SessionExited, &SessionReady]);
     let settled = crate::child_result_delivery::settlement(&next, agent).await;
-    assert_eq!(settled.reading["state"], "exited");
-    assert!(settled.outcome_id.is_some());
+    // Dure asks for the answer, unless no client can run to ask.
+    let state = if folder { "working" } else { "exited" };
+    assert_eq!(settled.reading["state"], state);
+    assert_eq!(settled.outcome_id.is_none(), folder);
     assert_eq!(
         fs::read_to_string(root.path().join("codex.args")).unwrap(),
         "exec --cloud --json -\n"

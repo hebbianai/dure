@@ -119,9 +119,20 @@ impl Cloud {
     }
 
     async fn restart(&mut self) {
+        self.reopen(true).await.unwrap();
+    }
+
+    /// Restarts the backend, on a computer with or without the Codex CLI.
+    async fn reopen(
+        &mut self,
+        cli: bool,
+    ) -> Result<(), crate::structured_provider_runtime::StructuredProviderRuntimeErrorV1> {
         let mut state =
             reopen_goal_runtime_fixture(&self.state, &self.root.path().join("domain.sqlite")).await;
         install_codex_chat(&self.root, &mut state, CLIENT);
+        if !cli {
+            fs::remove_file(self.root.path().join("codex")).unwrap();
+        }
         self.state = Arc::new(state);
         let selection = self
             .state
@@ -136,7 +147,7 @@ impl Cloud {
             .unwrap()
             .attach_existing(&selection, &self.binding)
             .await
-            .unwrap();
+            .map(drop)
     }
 
     async fn send(&self, id: &str) -> Value {
@@ -164,6 +175,27 @@ impl Cloud {
     async fn lose(&self) {
         self.flag("lost");
         self.idle().await;
+    }
+
+    /// Loses the turn, and has nobody ask for its answer.
+    async fn lose_unasked(&self) {
+        self.lose().await;
+        let asked = crate::agent_conversation::continuation::cut_turn::ask_for_lost_answer(
+            &self.state,
+            &self.binding,
+        )
+        .await;
+        assert!(asked.is_ok());
+        self.state
+            .agent_conversations
+            .dispatch(
+                "agent_conversation.cancel_queued_turn",
+                &json!({"schemaVersion":1,"interactionSessionId":self.binding.interaction_session_id,
+                "clientMessageId":self.waiting().await[0]}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     async fn waiting(&self) -> Vec<String> {
@@ -195,7 +227,7 @@ async fn queued_before_loss_three_refusals_keep_the_first_message_ahead_and_deli
     for id in ["next", "last"] {
         assert_eq!(chat.send(id).await["delivery"], "queued");
     }
-    chat.lose().await;
+    chat.lose_unasked().await;
     for (index, delay) in [30, 60, 120].into_iter().enumerate() {
         assert!(chat.step().await.is_some());
         assert_eq!(chat.waiting().await, ["next-queued", "last"]);
@@ -298,22 +330,102 @@ async fn a_turn_a_restart_cut_off_brings_its_answer() {
     hear_the_answer(&chat).await;
 }
 
+/// The messages the cloud's agent was given, Dure's question as "?".
+fn heard(chat: &Cloud) -> Vec<String> {
+    chat.read("heard")
+        .lines()
+        .map(|line| {
+            if line.contains("Repeat your final answer") {
+                "?".into()
+            } else {
+                line.into()
+            }
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn withdrawing_the_question_for_a_lost_answer_reports_the_loss() {
+async fn the_question_for_a_lost_answer_goes_before_the_messages_that_wait() {
     let chat = Cloud::new().await;
+    for id in ["next", "last"] {
+        assert_eq!(chat.send(id).await["delivery"], "queued");
+    }
     chat.lose().await;
     chat.step().await;
     let waiting = chat.waiting().await;
-    chat.state
-        .agent_conversations
-        .dispatch(
-            "agent_conversation.cancel_queued_turn",
-            &json!({"schemaVersion":1,"interactionSessionId":chat.binding.interaction_session_id,
-            "clientMessageId":waiting[0]}),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    assert!(waiting[0].starts_with(dure_app::CODEX_CLOUD_ANSWER_INPUT_PREFIX));
+    assert_eq!(waiting[1..], ["next", "last"]);
+    assert_eq!(lost_reading(&chat).await, (false, true));
+    elapse(31).await;
+    chat.flag("free");
+    for _ in 0..3 {
+        chat.step().await;
+        chat.idle().await;
+    }
+    assert_eq!(heard(&chat), ["First", "?", "next", "last"]);
+}
+
+#[tokio::test]
+async fn the_question_for_a_lost_answer_outlasts_a_broken_connection_and_a_rate_limit() {
+    for refusal in ["offline", "connect", "limit"] {
+        let chat = Cloud::new().await;
+        chat.lose().await;
+        chat.flag(refusal);
+        for delay in [31, 61] {
+            chat.step().await;
+            assert_eq!(chat.waiting().await.len(), 1, "{refusal}");
+            assert_eq!(lost_reading(&chat).await, (false, true), "{refusal}");
+            elapse(delay).await;
+        }
+        fs::remove_file(chat.root.path().join(format!("codex.{refusal}"))).unwrap();
+        chat.flag("free");
+        chat.step().await;
+        chat.idle().await;
+        assert_eq!(heard(&chat), ["First", "?"], "{refusal}");
+    }
+}
+
+#[tokio::test]
+async fn a_question_the_account_cannot_ask_reports_the_loss() {
+    let chat = Cloud::new().await;
+    chat.lose().await;
+    chat.flag("login");
+    // The refusal is this step's error, and is recorded.
+    let _ = advance(&chat.state, &chat.binding.agent_id, None).await;
+    let page = chat.page().await;
+    assert!(page.queued_inputs.inputs.is_empty());
+    assert!(!lost_reading(&chat).await.1, "nobody asks any more");
+}
+
+#[tokio::test]
+async fn a_turn_a_restart_cut_off_is_reported_when_no_codex_can_ask() {
+    let mut chat = Cloud::new().await;
+    assert!(chat.reopen(false).await.is_err());
+    assert_eq!(lost_reading(&chat).await, (true, false));
+}
+
+#[tokio::test]
+async fn a_stopped_agent_is_not_asked_for_its_lost_answer() {
+    let chat = Cloud::new().await;
+    chat.lose().await;
+    agent_runtime_close_apply::apply(
+        &chat.state,
+        "stop",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: chat.binding.agent_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(chat.step().await.is_none());
+    assert_eq!(heard(&chat), ["First"]);
+}
+
+#[tokio::test]
+async fn withdrawing_the_question_for_a_lost_answer_reports_the_loss() {
+    let chat = Cloud::new().await;
+    chat.lose_unasked().await;
     assert_eq!(lost_reading(&chat).await, (true, false));
     chat.step().await;
     assert!(chat.waiting().await.is_empty(), "it is not asked again");
@@ -354,7 +466,7 @@ async fn an_answer_lost_twice_is_reported_and_not_asked_for_again() {
 #[tokio::test]
 async fn a_person_writing_after_lost_contact_can_withdraw_and_edit() {
     let chat = Cloud::new().await;
-    chat.lose().await;
+    chat.lose_unasked().await;
     assert_eq!(chat.send("note").await["delivery"], "queued");
     assert_eq!(chat.waiting().await, ["note-queued"]);
     chat.state
@@ -380,7 +492,7 @@ async fn a_person_writing_after_lost_contact_can_withdraw_and_edit() {
 #[tokio::test]
 async fn a_parent_send_reports_queued_and_survives_backend_restart() {
     let mut chat = Cloud::new().await;
-    chat.lose().await;
+    chat.lose_unasked().await;
     for _ in 0..2 {
         let reply = chat.send("dure-send-parent").await;
         assert_eq!(reply["delivery"], "queued");
@@ -422,7 +534,7 @@ async fn a_parent_send_reports_queued_and_survives_backend_restart() {
 #[tokio::test]
 async fn stopping_between_attempts_prevents_another_resume() {
     let chat = Cloud::new().await;
-    chat.lose().await;
+    chat.lose_unasked().await;
     assert_eq!(chat.send("note").await["delivery"], "queued");
     agent_runtime_close_apply::apply(
         &chat.state,
@@ -494,7 +606,7 @@ async fn a_quiet_client_stays_until_the_waiting_message_is_accepted() {
 async fn restarting_during_an_unanswered_try_leaves_the_input_unconfirmed() {
     let mut chat = Cloud::new().await;
     assert_eq!(chat.send("note").await["delivery"], "queued");
-    chat.lose().await;
+    chat.lose_unasked().await;
     chat.flag("hold");
     tokio::select! {
         _ = chat.step() => panic!("no answer yet"),
@@ -750,7 +862,7 @@ impl Cloud {
 #[tokio::test]
 async fn a_direct_resume_starts_once_after_reconnecting() {
     let chat = Cloud::new().await;
-    chat.lose().await;
+    chat.lose_unasked().await;
     chat.reconnect();
     assert_eq!(chat.send("note").await["delivery"], "started");
     chat.assert_one_delivery().await;
@@ -769,7 +881,7 @@ async fn a_probe_starts_once_after_reconnecting() {
 #[tokio::test]
 async fn a_direct_resume_that_ends_while_reconnecting_is_unconfirmed() {
     let chat = Cloud::new().await;
-    chat.lose().await;
+    chat.lose_unasked().await;
     chat.reconnect();
     chat.flag("drop");
     assert_eq!(chat.send("note").await["delivery"], "unconfirmed");
@@ -813,7 +925,7 @@ const REFUSALS_AFTER_RECONNECTING: [&str; 3] = [
 async fn a_refusal_after_reconnecting_never_sends_a_direct_input_again() {
     for refusal in REFUSALS_AFTER_RECONNECTING {
         let chat = Cloud::new().await;
-        chat.lose().await;
+        chat.lose_unasked().await;
         chat.reconnect();
         fs::write(
             chat.root.path().join("codex.refusal"),
@@ -983,7 +1095,7 @@ async fn a_finishing_client_can_deliver_its_last_answer_during_handoff() {
 #[tokio::test]
 async fn continuation_retries_on_its_timer_without_notifications() {
     let chat = Cloud::new().await;
-    chat.lose().await;
+    chat.lose_unasked().await;
     let owner = tokio::spawn(crate::agent_conversation::continuation::run(
         chat.state.clone(),
     ));

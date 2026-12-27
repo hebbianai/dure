@@ -960,7 +960,7 @@ impl CodexCloudContactLostV1 {
 
     fn next(resumable: bool, followed: bool) -> &'static str {
         if followed {
-            "Dure asks for its answer as soon as it is done."
+            "Dure will try to get its answer."
         } else if resumable {
             "Check the thread in Codex before asking again."
         } else {

@@ -502,6 +502,23 @@ pub(crate) async fn queue_at_on(
     record_on(connection, binding, intent, queued, at_ms, Some(place)).await
 }
 
+/// The place before every input that waits, or `None` when nothing does.
+async fn place_before_all_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+) -> Result<Option<i64>, DomainStoreErrorV1> {
+    let first: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(queued_sequence) FROM agent_queued_turns \
+         WHERE interaction_session_id = ?1 AND state = 'queued'",
+    )
+    .bind(session.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("first_queued_input", error))?;
+    // A conversation's first rows start its session: no input is at 1.
+    Ok(first.map(|place| (place - 1).max(1)))
+}
+
 /// Records `state` of `intent`'s input in the queue and in the timeline. New
 /// input takes `place` in the queue's order, or its end; input the queue
 /// holds keeps the place it has.
@@ -915,12 +932,18 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     "this input already has a turn effect",
                 ));
             }
-            let receipt = record_state_on(
+            let place = if matches!(route, AgentQueuedInputRouteV1::First) {
+                place_before_all_on(&mut tx, &intent.interaction_session_id).await?
+            } else {
+                None
+            };
+            let receipt = record_on(
                 &mut tx,
                 &binding,
                 intent,
                 AgentQueuedTurnStateV1::Queued,
                 intent.requested_at_ms,
+                place,
             )
             .await?;
             crate::agent_person_inputs::record_on(&mut tx, intent, origin).await?;
@@ -940,7 +963,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                     )
                     .await?;
                 }
-                AgentQueuedInputRouteV1::Backend(None) => {}
+                AgentQueuedInputRouteV1::Backend(None) | AgentQueuedInputRouteV1::First => {}
             }
             tx.commit()
                 .await

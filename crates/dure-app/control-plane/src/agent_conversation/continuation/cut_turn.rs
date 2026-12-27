@@ -58,6 +58,7 @@ use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
 
 use super::Stalled;
+use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_conversation_outcome::lost_turn;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, input_intent};
 use crate::agent_runtime_transition_apply::newest_step;
@@ -121,9 +122,6 @@ pub(super) async fn tell(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
 ) -> Result<bool, Stalled> {
-    if ask_for_lost_answer(state, binding).await? {
-        return Ok(true);
-    }
     // Only a runtime that takes input now is told: this never starts one.
     if state.agent_conversation_runtimes.resolve(binding).is_err() {
         return Ok(false);
@@ -157,23 +155,31 @@ pub(super) async fn tell(
 /// cloud worked on: Dure restarted, or the connection was lost (#4436). The
 /// Codex CLI reads a thread's answer only by continuing the thread, and the
 /// cloud refuses that while the turn still runs, so the question waits in the
-/// conversation's queue, which tries until the thread is free. It goes there
-/// also while no provider runs: the queue starts one, and shows what holds
-/// it. True once the question is in the queue.
-async fn ask_for_lost_answer(
+/// conversation's queue, which tries until the thread is free, ahead of the
+/// messages that were sent behind the lost turn. It goes there also while no
+/// provider runs: the queue starts one, and shows what holds it.
+pub(crate) async fn ask_for_lost_answer(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
-) -> Result<bool, Stalled> {
-    if binding.provider_id.as_str() != "codex" || tail(&state.store, binding, 1).await?.is_none() {
-        return Ok(false);
+) -> Result<(), Stalled> {
+    let store = &state.store;
+    if binding.provider_id.as_str() != "codex"
+        // A closed conversation takes no input.
+        || matches!(
+            state.agent_conversation_runtimes.resolve(binding),
+            Err(AgentConversationApiErrorV1::NotFound)
+        )
+        || tail_between_turns(store, binding, 1).await?.is_none()
+    {
+        return Ok(());
     }
-    let Some(page) = tail(&state.store, binding, TAIL_ROWS).await? else {
-        return Ok(false);
+    let Some(page) = tail_between_turns(store, binding, TAIL_ROWS).await? else {
+        return Ok(());
     };
     let Some(lost) =
         lost_turn(binding, &page.rows).filter(|lost| lost.awaits_answer && !lost.asked)
     else {
-        return Ok(false);
+        return Ok(());
     };
     let failed = || Stalled::owed("agent_cloud_answer_ask_failed");
     let id = format!(
@@ -184,10 +190,10 @@ async fn ask_for_lost_answer(
     state
         .agent_conversations
         .service()
-        .enqueue_turn(&intent, None, AgentQueuedInputRouteV1::Backend(None))
+        .enqueue_turn(&intent, None, AgentQueuedInputRouteV1::First)
         .await
         .map_err(|_| failed())?;
-    Ok(true)
+    Ok(())
 }
 
 /// What the agent is asked after Dure missed its answer.
@@ -263,6 +269,16 @@ async fn tail(
     binding: &AgentInteractionBindingV1,
     limit: usize,
 ) -> Result<Option<Box<AgentTimelinePageV1>>, Stalled> {
+    let page = tail_between_turns(store, binding, limit).await?;
+    Ok(page.filter(|page| page.queued_inputs.inputs.is_empty()))
+}
+
+/// The newest `limit` rows of the conversation, while no turn runs.
+async fn tail_between_turns(
+    store: &SqliteDomainStore,
+    binding: &AgentInteractionBindingV1,
+    limit: usize,
+) -> Result<Option<Box<AgentTimelinePageV1>>, Stalled> {
     let read = store
         .read_agent_timeline(&AgentTimelineReadRequestV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
@@ -274,11 +290,7 @@ async fn tail(
         .await
         .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
     Ok(match read {
-        AgentTimelineReadV1::Page { page }
-            if page.active_turn.is_none() && page.queued_inputs.inputs.is_empty() =>
-        {
-            Some(page)
-        }
+        AgentTimelineReadV1::Page { page } if page.active_turn.is_none() => Some(page),
         _ => None,
     })
 }

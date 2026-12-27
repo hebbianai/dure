@@ -477,7 +477,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.sessionExit.unknown": sessionExitEnglish.unknown,
 	"agents.chat.cloudContactLost.said": "Dure lost contact with this Codex Cloud turn. The agent may still be working in the cloud.",
 	"agents.chat.cloudContactLost.check": "Check the thread in Codex before asking again.",
-	"agents.chat.cloudContactLost.followed": "Dure asks for its answer as soon as it is done.",
+	"agents.chat.cloudContactLost.followed": "Dure will try to get its answer.",
 	"agents.chat.cloudContactLost.startNew": "Dure can't continue this thread. Start a new agent to go on.",
 	"agents.chat.cloudPush.private": "Dure asked it to push its changes to {branch}, unless the task says not to publish them.",
 	"agents.chat.cloudPush.internal": "This repository is open to your whole company, so Dure asked it to push to {branch} only if the task asks for it.",

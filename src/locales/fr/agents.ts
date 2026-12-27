@@ -475,7 +475,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.sessionExit.unknown": "Dure n’a pas pu déterminer pourquoi la conversation s’est terminée.",
 	"agents.chat.cloudContactLost.said": "Dure a perdu le contact avec ce tour Codex Cloud. L’agent travaille peut-être encore dans le cloud.",
 	"agents.chat.cloudContactLost.check": "Vérifiez le fil dans Codex avant de renvoyer une demande.",
-	"agents.chat.cloudContactLost.followed": "Dure lui demandera sa réponse dès qu’il aura terminé.",
+	"agents.chat.cloudContactLost.followed": "Dure essaiera de récupérer sa réponse.",
 	"agents.chat.cloudContactLost.startNew": "Dure ne peut pas poursuivre ce fil. Démarrez un nouvel agent pour continuer.",
 	"agents.chat.cloudPush.private": "Dure lui a demandé de pousser ses modifications vers la branche {branch}, sauf si la tâche dit de ne pas les publier.",
 	"agents.chat.cloudPush.internal": "Ce dépôt est ouvert à toute votre entreprise, Dure lui a donc demandé de pousser vers {branch} uniquement si la tâche le demande.",

@@ -222,6 +222,9 @@ pub enum AgentQueuedInputRouteV1<'a> {
     /// and Dure's notice when it is one. It waits while a turn carries the
     /// person's message (#3568).
     Backend(Option<&'a crate::AgentNoticeV1>),
+    /// The backend's question for the answer of a cloud turn it lost: ahead
+    /// of all that waits, which was sent behind that turn (#4436).
+    First,
 }
 
 /// What has to happen before one input can run. No conversation content

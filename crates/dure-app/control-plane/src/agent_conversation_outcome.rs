@@ -415,10 +415,9 @@ fn client_exit(
     binding: &AgentInteractionBindingV1,
     rows: &[AgentTimelineRowV1],
 ) -> Option<(AgentTimelineItemIdV1, String)> {
-    let lost = lost_turn(binding, rows).filter(|lost| !lost.awaits_answer)?;
-    // The row says that Dure asks for the answer, which no longer holds.
-    let unasked = CodexCloudContactLostV1::new(&lost.cause, lost.resumable);
-    Some((lost.exit.item_id.clone(), unasked.reason))
+    lost_turn(binding, rows)
+        .filter(|lost| !lost.awaits_answer)
+        .map(|lost| lost.report())
 }
 
 /// The cloud turn a conversation's newest rows lost contact with.
@@ -430,6 +429,15 @@ pub(crate) struct LostTurn<'a> {
     pub(crate) awaits_answer: bool,
     /// The input that asks for it is in the conversation.
     pub(crate) asked: bool,
+}
+
+impl LostTurn<'_> {
+    /// What is told of it once nobody asks for its answer any more, which its
+    /// row says that Dure does.
+    fn report(&self) -> (AgentTimelineItemIdV1, String) {
+        let unasked = CodexCloudContactLostV1::new(&self.cause, self.resumable);
+        (self.exit.item_id.clone(), unasked.reason)
+    }
 }
 
 pub(crate) fn lost_turn<'a>(
@@ -509,7 +517,15 @@ pub(crate) fn client_exit_before_queued_turn(
     {
         return None;
     }
-    client_exit(&page.binding, before)
+    // The question for the lost answer is the one turn that brings it.
+    let asks = page.rows[start]
+        .item
+        .client_message_id
+        .as_ref()
+        .is_some_and(|id| id.as_str().starts_with(CODEX_CLOUD_ANSWER_INPUT_PREFIX));
+    lost_turn(&page.binding, before)
+        .filter(|_| !asks)
+        .map(|lost| lost.report())
 }
 
 fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {

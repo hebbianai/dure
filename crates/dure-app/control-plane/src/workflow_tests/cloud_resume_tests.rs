@@ -164,6 +164,10 @@ async fn resume(running: bool) {
             .filter_map(|row| row.item.codex_cloud_client_exit(&current.provider_id))
             .collect();
         assert_eq!(losses.len(), 1);
+        assert!(
+            !losses[0].followed,
+            "nobody waits for a turn that was stopped"
+        );
         assert!(losses[0].resumable && losses[0].reason.contains("may still be working"));
         assert_eq!(resumed.queued_inputs.inputs.len(), 1);
         fs::remove_dir(dir.join("codex.hold")).unwrap();
