@@ -954,7 +954,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.finish": "完成重启",
 	"agents.restart.checkFailed": "Dure 无法确认重启是否仍在进行。请重试。",
 	"agents.restart.finishFailed": "无法完成重启：{error}",
-	"agents.restart.settingsNotKept": "{name} 已重启，但未保留模型和推理强度：此服务器上的 Dure 版本过旧，无法保留。你可以重新选择。",
+	"agents.restart.settingsNotKept": "{name} 的模型和推理强度可能未保留：此服务器上的 Dure 无法读取。请在继续前检查。",
 	"agents.keepAwake.on": "保持唤醒",
 	"agents.keepAwake.off": "允许休息",
 	"agents.keepAwake.failed": "无法更改 {name} 是否保持唤醒。请重试。",

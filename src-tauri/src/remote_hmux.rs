@@ -1711,7 +1711,7 @@ fn project_remote_managed_create_receipt(
             ManagedCreateOutcome::Reused => "reused",
         },
         initial_prompt_accepted: expected.initial_prompt_accepted,
-        // A session that ran already lost nothing.
+        // A session that already ran was not started here.
         settings_not_kept: expected.settings_not_kept
             && receipt.outcome() == ManagedCreateOutcome::Created,
         session: session.into(),

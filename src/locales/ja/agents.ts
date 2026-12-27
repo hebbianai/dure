@@ -955,7 +955,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.finish": "再起動を完了",
 	"agents.restart.checkFailed": "Dure は再起動がまだ進行中かどうかを確認できませんでした。もう一度お試しください。",
 	"agents.restart.finishFailed": "再起動を完了できませんでした: {error}",
-	"agents.restart.settingsNotKept": "{name} はモデルと推論の強さを引き継がずに再起動しました。このサーバーの Dure が古く、引き継げません。もう一度選べます。",
+	"agents.restart.settingsNotKept": "{name} のモデルと推論の強さが引き継がれていない可能性があります。このサーバーの Dure では読み取れません。続ける前に確認してください。",
 	"agents.keepAwake.on": "休止させない",
 	"agents.keepAwake.off": "休止を許可",
 	"agents.keepAwake.failed": "{name} を休止させるかどうかを変更できませんでした。もう一度お試しください。",
