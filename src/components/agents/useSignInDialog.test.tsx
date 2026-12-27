@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 const { close, openStartSignIn, terminalProps, runBackendSignIn } = vi.hoisted(() => {
@@ -17,15 +17,17 @@ vi.mock("@/lib/agents/backendSignIn", async (original) => ({
 	runBackendSignIn,
 }));
 vi.mock("@/components/terminal/TerminalView", () => ({
-	TerminalView: (props: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void; onFirstPaint?: () => void; plainClickLinks?: boolean }) => {
+	TerminalView: (props: { sessionId: string; onHmuxSessionExit: (receipt: { exitCode?: number }) => void; onFirstPaint?: () => void; plainClickLinks?: boolean }) => {
 		terminalProps(props);
-		const { onHmuxSessionExit, onFirstPaint } = props;
+		const { sessionId, onHmuxSessionExit, onFirstPaint } = props;
 		return (
 			<>
+				<span data-testid="session-id">{sessionId}</span>
 				<textarea aria-label="terminal" data-terminal-input="" />
 				<button type="button" onClick={onFirstPaint}>paint</button>
 				<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 0 })}>exit 0</button>
 				<button type="button" onClick={() => onHmuxSessionExit({ exitCode: 1 })}>exit 1</button>
+				<button type="button" onClick={() => onHmuxSessionExit({})}>exit unknown</button>
 			</>
 		);
 	},
@@ -192,5 +194,88 @@ it("renders BackendSignInDialog for backend sign-in targets and notifies on clos
 	fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
 	expect(await done).toBe(true);
 	expect(worked).toHaveBeenCalledOnce();
+	await waitFor(() => expect(document.activeElement).toBe(run));
+});
+
+it("shows the auto-close hint and Cancel while running, and Cancel ends the command and restores focus", async () => {
+	render(<Page />);
+	const run = screen.getByText("run");
+	run.focus();
+	fireEvent.click(run);
+	await screen.findByText("paint");
+	const dialog = screen.getByRole("dialog", { name: "Sign in" });
+	expect(within(dialog).getByText(t("agents.signIn.terminal.closesWhenFinished"))).toBeTruthy();
+	const cancel = within(dialog).getByRole("button", { name: t("common.cancel") });
+	fireEvent.click(cancel);
+	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(close).toHaveBeenCalledOnce();
+	expect(worked).not.toHaveBeenCalled();
+	await waitFor(() => expect(document.activeElement).toBe(run));
+});
+
+it("shows exit code, Try again, and Close on non-zero exit, and retries cleanly with plainClickLinks", async () => {
+	render(<Page />);
+	const run = screen.getByText("run");
+	run.focus();
+	fireEvent.click(run);
+	fireEvent.click(await screen.findByText("exit 1"));
+
+	const dialog = screen.getByRole("dialog", { name: "Sign in" });
+	const footer = dialog.querySelector('[data-slot="sign-in-terminal-footer"]') as HTMLElement;
+	expect(within(footer).getByRole("alert").textContent).toBe(
+		t("agents.signIn.terminal.exitedWithCode", { code: 1 }),
+	);
+	expect(within(footer).queryByText(t("agents.signIn.terminal.closesWhenFinished"))).toBeNull();
+	const retry = within(footer).getByRole("button", { name: t("common.retry") });
+	expect(within(footer).getByRole("button", { name: t("common.close") })).toBeTruthy();
+
+	const closeSecond = vi.fn(async () => {});
+	openStartSignIn.mockResolvedValueOnce({ sessionId: "shell-2", ownerId: "owner-2", close: closeSecond });
+	fireEvent.click(retry);
+
+	await waitFor(() => expect(screen.getByTestId("session-id").textContent).toBe("shell-2"));
+	expect(close).toHaveBeenCalledOnce();
+	expect(openStartSignIn).toHaveBeenCalledTimes(2);
+	expect(terminalProps).toHaveBeenLastCalledWith(
+		expect.objectContaining({ sessionId: "shell-2", plainClickLinks: true }),
+	);
+	expect(within(dialog).getByText(t("agents.signIn.terminal.closesWhenFinished"))).toBeTruthy();
+	expect(within(dialog).queryByRole("alert")).toBeNull();
+
+	fireEvent.click(screen.getByText("exit 0"));
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(closeSecond).toHaveBeenCalledOnce();
+	expect(worked).toHaveBeenCalledOnce();
+	await waitFor(() => expect(document.activeElement).toBe(run));
+});
+
+it("allows Escape and footer Close to dismiss once the command failed, including with unknown exit code", async () => {
+	render(<Page />);
+	const run = screen.getByText("run");
+	run.focus();
+	fireEvent.click(run);
+	fireEvent.click(await screen.findByText("exit unknown"));
+
+	const dialog = screen.getByRole("dialog", { name: "Sign in" });
+	const footer = dialog.querySelector('[data-slot="sign-in-terminal-footer"]') as HTMLElement;
+	expect(within(footer).getByRole("alert").textContent).toBe(
+		t("agents.signIn.terminal.exitedFailed"),
+	);
+
+	// Pressing Escape now dismisses the failed modal instead of trapping the user.
+	fireEvent.keyDown(screen.getByRole("textbox", { name: "terminal" }), { key: "Escape" });
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(close).toHaveBeenCalledOnce();
+	await waitFor(() => expect(document.activeElement).toBe(run));
+
+	// Re-open, fail with exit 1, and dismiss via the footer Close button.
+	fireEvent.click(run);
+	fireEvent.click(await screen.findByText("exit 1"));
+	const secondFooter = screen
+		.getByRole("dialog", { name: "Sign in" })
+		.querySelector('[data-slot="sign-in-terminal-footer"]') as HTMLElement;
+	fireEvent.click(within(secondFooter).getByRole("button", { name: t("common.close") }));
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	expect(close).toHaveBeenCalledTimes(2);
 	await waitFor(() => expect(document.activeElement).toBe(run));
 });
