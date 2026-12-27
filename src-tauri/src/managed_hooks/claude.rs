@@ -4,16 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 const CLAUDE_SETTINGS_FILE: &str = "managed-claude-settings.json";
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 const CLAUDE_HOOK_SCRIPT_FILE: &str = "managed-claude-hook-v2.sh";
-#[cfg(not(unix))]
-const CLAUDE_HOOK_SCRIPT_FILE: &str = "managed-claude-hook-v1.py";
 #[derive(Clone)]
 pub(super) struct PublishedClaudeSettings {
     pub(super) path: PathBuf,
     pub(super) contents: Vec<u8>,
-    pub(super) script_path: PathBuf,
-    pub(super) script_contents: Vec<u8>,
+    /// The script the settings run, where they run one.
+    pub(super) script: Option<(PathBuf, Vec<u8>)>,
 }
 
 pub(super) fn published_claude_settings() -> &'static Mutex<Option<PublishedClaudeSettings>> {
@@ -25,10 +23,12 @@ pub(super) fn claude_settings_path(control_dir: &Path) -> PathBuf {
     control_dir.join(CLAUDE_SETTINGS_FILE)
 }
 
+#[cfg(any(unix, test))]
 pub(super) fn claude_hook_script_path(control_dir: &Path) -> PathBuf {
     control_dir.join(CLAUDE_HOOK_SCRIPT_FILE)
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn claude_settings(script_path: &Path) -> Value {
     dure_app::claude_managed_hook_settings_v1(&script_path.to_string_lossy())
 }
@@ -41,25 +41,25 @@ pub(crate) fn publish_claude_settings(
     resource_dir: &Path,
     hmux_runtime: &Path,
 ) -> std::io::Result<()> {
+    let channel = crate::app_channel::current().map_err(std::io::Error::other)?;
+    let home = dirs::home_dir()
+        .ok_or_else(|| std::io::Error::other("managed Claude home unavailable"))?;
+    let runtime = crate::dure_cli_install::resolve_control_plane_companion(
+        &channel.name,
+        &home,
+        resource_dir,
+    )
+    .map_err(std::io::Error::other)?;
     #[cfg(unix)]
-    let script_contents = {
-        let channel = crate::app_channel::current().map_err(std::io::Error::other)?;
-        let home = dirs::home_dir()
-            .ok_or_else(|| std::io::Error::other("managed Claude home unavailable"))?;
-        let runtime = crate::dure_cli_install::resolve_control_plane_companion(
-            &channel.name,
-            &home,
-            resource_dir,
-        )
-        .map_err(std::io::Error::other)?;
-        native_hook_shim(&runtime, hmux_runtime)?
-    };
-    #[cfg(not(unix))]
-    let script_contents = {
-        let _ = resource_dir;
-        super::render_managed_provider_hook_script(hmux_runtime)?
-    };
-    publish_claude_settings_from(control_dir, script_contents)
+    return publish_claude_settings_from(control_dir, native_hook_shim(&runtime, hmux_runtime)?);
+    // Windows runs no script by itself, so the settings name the program.
+    #[cfg(windows)]
+    publish(
+        control_dir,
+        &dure_app::claude_program_hook_settings_v1(&runtime, hmux_runtime)
+            .map_err(std::io::Error::other)?,
+        None,
+    )
 }
 
 /// The hook Claude runs: the control-plane companion `runtime`, told which
@@ -69,19 +69,30 @@ pub(super) fn native_hook_shim(runtime: &Path, hmux_runtime: &Path) -> std::io::
     dure_app::claude_native_hook_shim_v1(runtime, hmux_runtime).map_err(std::io::Error::other)
 }
 
+#[cfg(any(unix, test))]
 pub(super) fn publish_claude_settings_from(
     control_dir: &Path,
     script_contents: Vec<u8>,
 ) -> std::io::Result<()> {
-    let path = claude_settings_path(control_dir);
     let script_path = claude_hook_script_path(control_dir);
+    let settings = claude_settings(&script_path);
+    publish(control_dir, &settings, Some((script_path, script_contents)))
+}
+
+fn publish(
+    control_dir: &Path,
+    settings: &Value,
+    script: Option<(PathBuf, Vec<u8>)>,
+) -> std::io::Result<()> {
+    let path = claude_settings_path(control_dir);
     *published_claude_settings()
         .lock()
         .map_err(|_| std::io::Error::other("managed Claude settings registry poisoned"))? = None;
-    let mut contents =
-        serde_json::to_vec_pretty(&claude_settings(&script_path)).map_err(std::io::Error::other)?;
+    let mut contents = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
     contents.push(b'\n');
-    write_owner_only_file(control_dir, &script_path, &script_contents, 0o700)?;
+    if let Some((script_path, script_contents)) = &script {
+        write_owner_only_file(control_dir, script_path, script_contents, 0o700)?;
+    }
     write_owner_only_file(control_dir, &path, &contents, 0o600)?;
     *published_claude_settings()
         .lock()
@@ -89,8 +100,7 @@ pub(super) fn publish_claude_settings_from(
         Some(PublishedClaudeSettings {
             path,
             contents,
-            script_path,
-            script_contents,
+            script,
         });
     Ok(())
 }
@@ -113,12 +123,14 @@ pub(super) fn validate_published_claude_settings(
     )?;
     // Both the settings and native shim must still match this publication.
     // Owner-only permissions alone do not establish the executable generation.
-    validate_published_file(
-        &published.script_path,
-        &published.script_contents,
-        "Claude channel handoff script",
-        "managed_hook_settings_unavailable",
-    )?;
+    if let Some((script_path, script_contents)) = &published.script {
+        validate_published_file(
+            script_path,
+            script_contents,
+            "Claude channel handoff script",
+            "managed_hook_settings_unavailable",
+        )?;
+    }
     Ok(())
 }
 
@@ -171,8 +183,7 @@ mod tests {
                 PublishedClaudeSettings {
                     contents: std::fs::read(&path).unwrap(),
                     path,
-                    script_path: claude_hook_script_path(&directory),
-                    script_contents,
+                    script: Some((claude_hook_script_path(&directory), script_contents)),
                 }
             };
 

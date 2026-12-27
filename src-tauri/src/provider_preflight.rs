@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::login_shell::resolve_login_shell;
+use dure_provider_adapter::program_files::programs_in;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const ENVIRONMENT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -422,6 +423,36 @@ fn apply_terminal_environment(command: &mut Command, environment: &TerminalEnvir
     }
 }
 
+/// Windows has no login shell: a program gets its environment from the account.
+#[cfg(windows)]
+fn capture_login_environment(
+    _shell: &Path,
+    _cwd: &Path,
+    terminal_environment: &TerminalEnvironment,
+    _timeout: Duration,
+) -> Result<BTreeMap<String, String>, CommandFailure> {
+    // Windows names no variable twice, however it is written.
+    let mut environment: BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .map(|(key, value)| (key.to_ascii_uppercase(), value))
+        .collect();
+    let policy = interactive_terminal_environment_policy(terminal_environment);
+    for key in policy.remove() {
+        environment.remove(&key.to_ascii_uppercase());
+    }
+    for (key, value) in policy.set() {
+        environment.insert(key.to_ascii_uppercase(), value.to_string());
+    }
+    if let Some(path) = crate::login_shell::login_command_path(
+        dirs::home_dir(),
+        environment.get("PATH").map(std::ffi::OsString::from),
+    ) {
+        environment.insert("PATH".to_string(), path.to_string_lossy().into_owned());
+    }
+    Ok(environment)
+}
+
+#[cfg(unix)]
 fn capture_login_environment(
     shell: &Path,
     cwd: &Path,
@@ -670,6 +701,18 @@ fn path_supplement(login_path: &str, interactive_path: &str) -> Option<String> {
     (supplement.len() <= MAX_PATH_SUPPLEMENT_BYTES).then_some(supplement)
 }
 
+/// No shell of Windows adds folders that its programs don't get.
+#[cfg(windows)]
+fn capture_interactive_path(
+    _shell: &Path,
+    _cwd: &Path,
+    _terminal_environment: &TerminalEnvironment,
+    _timeout: Duration,
+) -> Result<String, CommandFailure> {
+    Ok(String::new())
+}
+
+#[cfg(unix)]
 fn capture_interactive_path(
     shell: &Path,
     cwd: &Path,
@@ -793,6 +836,23 @@ fn launch_path_supplement_with_shell(
     }
 }
 
+/// Where a launch finds `command_name`, as its preflight does.
+#[cfg(windows)]
+pub(crate) fn launch_program(command_name: &str, cwd: &Path) -> Option<PathBuf> {
+    validate_command_name(command_name).ok()?;
+    let environment = capture_login_environment(
+        Path::new(""),
+        cwd,
+        &TerminalEnvironment::default(),
+        ENVIRONMENT_TIMEOUT,
+    )
+    .ok()?;
+    match resolve_from_path(command_name, environment.get("PATH")?, cwd) {
+        PathResolution::Ready { command_path, .. } => Some(command_path),
+        _ => None,
+    }
+}
+
 fn run_version(
     executable: &Path,
     cwd: &Path,
@@ -847,7 +907,7 @@ enum PathResolution {
 fn resolve_from_path(command_name: &str, path: &str, cwd: &Path) -> PathResolution {
     let mut broken = None;
     let mut not_executable = None;
-    for directory in std::env::split_paths(path) {
+    let candidates = std::env::split_paths(path).flat_map(|directory| {
         let directory = if directory.as_os_str().is_empty() {
             cwd.to_path_buf()
         } else if directory.is_relative() {
@@ -855,7 +915,9 @@ fn resolve_from_path(command_name: &str, path: &str, cwd: &Path) -> PathResoluti
         } else {
             directory
         };
-        let candidate = directory.join(command_name);
+        programs_in(&directory, command_name)
+    });
+    for candidate in candidates {
         if fs::symlink_metadata(&candidate).is_err() {
             continue;
         }

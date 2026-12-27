@@ -151,11 +151,35 @@ const CLAUDE_OTHER_TOOLS_MATCHER: &str = "^(?!AskUserQuestion$)";
 /// hands the event to the Host's state-report broker. The app and a backend
 /// without one publish the same settings, each with its own hook.
 pub fn claude_managed_hook_settings_v1(hook_command: &str) -> serde_json::Value {
+    claude_settings_running(
+        hook_command,
+        &["claude", "--managed-direct", "--terminal-events"],
+    )
+}
+
+/// The managed Claude settings of a computer with Windows, which runs no
+/// script by itself: the hook is the control plane at `control_plane`, and its
+/// arguments say what [`claude_native_hook_shim_v1`] says elsewhere.
+pub fn claude_program_hook_settings_v1(
+    control_plane: &Path,
+    hmux_runtime: &Path,
+) -> Result<serde_json::Value, ProviderRuntimeIntegrationContractErrorV1> {
+    Ok(claude_settings_running(
+        absolute_executable(control_plane)?,
+        &[
+            "managed-claude-hook",
+            "--hmux-runtime",
+            absolute_executable(hmux_runtime)?,
+        ],
+    ))
+}
+
+fn claude_settings_running(program: &str, arguments: &[&str]) -> serde_json::Value {
     let hooks_within = |timeout_seconds: u64| {
         serde_json::json!([{
             "type": "command",
-            "command": hook_command,
-            "args": ["claude", "--managed-direct", "--terminal-events"],
+            "command": program,
+            "args": arguments,
             "timeout": timeout_seconds,
         }])
     };
@@ -395,6 +419,30 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(claude_managed_hook_settings_v1("/managed/hook.sh"), vector);
+    }
+
+    #[test]
+    fn a_program_is_the_same_hook_with_other_arguments() {
+        let folder = std::env::current_dir().unwrap();
+        let (program, runtime) = (folder.join("a program.exe"), folder.join("hmux.exe"));
+        let settings = claude_program_hook_settings_v1(&program, &runtime).unwrap();
+        let arguments = serde_json::json!(["managed-claude-hook", "--hmux-runtime", runtime]);
+        let mut script = claude_managed_hook_settings_v1(program.to_str().unwrap());
+        for groups in script["hooks"].as_object_mut().unwrap().values_mut() {
+            for group in groups.as_array_mut().unwrap() {
+                group["hooks"][0]["args"] = arguments.clone();
+            }
+        }
+        assert_eq!(settings, script);
+        for (program, runtime) in [
+            (Path::new("dure.exe"), &*runtime),
+            (&*program, Path::new("hmux.exe")),
+        ] {
+            assert_eq!(
+                claude_program_hook_settings_v1(program, runtime),
+                Err(ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)
+            );
+        }
     }
 
     #[cfg(unix)]

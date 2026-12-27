@@ -13,7 +13,8 @@ use dure_control_plane::{
 use hmux_local_platform::user_scope;
 
 enum Command {
-    ManagedClaudeHook,
+    /// The `hmux-runtime` to report to, where the hook names it itself.
+    ManagedClaudeHook(Option<PathBuf>),
     McpStdioRelay(Vec<String>),
     McpMemoryRelay(Vec<String>),
     ActivateStaged(ActivateStagedOptions),
@@ -59,10 +60,12 @@ fn parse_args() -> Command {
     let mut arguments = std::env::args().skip(1);
     let command = arguments.next().unwrap_or_else(|| usage());
     if command == "managed-claude-hook" {
-        if arguments.next().is_some() {
-            usage();
-        }
-        return Command::ManagedClaudeHook;
+        let runtime = match (arguments.next(), arguments.next(), arguments.next()) {
+            (None, ..) => None,
+            (Some(option), Some(path), None) if option == "--hmux-runtime" => Some(path.into()),
+            _ => usage(),
+        };
+        return Command::ManagedClaudeHook(runtime);
     }
     if command == "identity" {
         if arguments.next().is_some() {
@@ -338,9 +341,13 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
                 .await
                 .map_err(|error| dure_control_plane::ControlPlaneError::Message(error.to_string()))
         }
-        Command::ManagedClaudeHook => dure_control_plane::managed_claude_hook::run()
-            .await
-            .map_err(|error| dure_control_plane::ControlPlaneError::Message(error.code().into())),
+        Command::ManagedClaudeHook(runtime) => {
+            dure_control_plane::managed_claude_hook::run(runtime)
+                .await
+                .map_err(|error| {
+                    dure_control_plane::ControlPlaneError::Message(error.code().into())
+                })
+        }
         Command::ActivateStaged(options) => activate_staged(options).map(|_| ()),
         Command::AwaitGenerationStopped(options) => await_generation_stopped(options),
         Command::PreviousBackend(options) => {
@@ -459,7 +466,7 @@ fn main() {
     // Hooks and MCP endpoints forward serial I/O, not service work. Each owns
     // its completed input reader and does not need a resident worker pool.
     let (mut builder, owns_stdin) = match &command {
-        Command::ManagedClaudeHook => (tokio::runtime::Builder::new_current_thread(), true),
+        Command::ManagedClaudeHook(_) => (tokio::runtime::Builder::new_current_thread(), true),
         Command::McpStdioRelay(_) | Command::McpMemoryRelay(_) | Command::Gateway(_) => {
             (tokio::runtime::Builder::new_current_thread(), true)
         }

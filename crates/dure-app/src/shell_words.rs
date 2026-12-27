@@ -20,11 +20,7 @@ pub fn quote(value: &str) -> String {
 /// (which zsh expands). Any other word is quoted. For command text that is
 /// also compared as it is written, such as a provider's launch command.
 pub fn word(value: &str) -> std::borrow::Cow<'_, str> {
-    let bare = !value.is_empty()
-        && !value.starts_with('=')
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"@%+=:,./_-".contains(&byte));
+    let bare = !value.is_empty() && !value.starts_with('=') && value.bytes().all(bare);
     if bare {
         value.into()
     } else {
@@ -46,9 +42,72 @@ where
         .join(" ")
 }
 
+/// Whether the shell reads `byte` as itself anywhere in a word.
+fn bare(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"@%+=:,./_-".contains(&byte)
+}
+
+/// The words of `text`, which [`word`], [`quote`] or [`join`] wrote, for a
+/// computer whose programs take their arguments without a shell. `None` for
+/// anything these don't write, so that no shell syntax is taken for a word.
+pub fn split(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut open: Option<String> = None;
+    let mut rest = text;
+    while let Some(first) = rest.bytes().next() {
+        if first == b' ' {
+            words.extend(open.take());
+            rest = &rest[1..];
+            continue;
+        }
+        let word = open.get_or_insert_default();
+        if first == b'\'' {
+            let (literal, after) = rest[1..].split_once('\'')?;
+            word.push_str(literal);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("\"'\"") {
+            word.push('\'');
+            rest = after;
+        } else if bare(first) {
+            word.push(char::from(first));
+            rest = &rest[1..];
+        } else {
+            return None;
+        }
+    }
+    words.extend(open);
+    Some(words)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{join, quote, word};
+    use super::{join, quote, split, word};
+
+    #[test]
+    fn reads_back_the_words_it_wrote_and_nothing_else() {
+        let words = [
+            "claude",
+            "--settings",
+            r"C:\Users\a person\s.json",
+            "",
+            "it's",
+            "'",
+            "''",
+            "a & b | %PATH% \"c\" $(d)\n",
+            "ü 漢",
+            "--resume=x",
+        ];
+        assert_eq!(split(&join(words)).unwrap(), words);
+        let bare = words.map(|value| word(value).into_owned()).join(" ");
+        assert_eq!(split(&bare).unwrap(), words);
+        assert_eq!(split("").unwrap(), Vec::<String>::new());
+        for syntax in [
+            "a; b", "a && b", "a | b", "$HOME", "`id`", "a > b", "\"a b\"", "'open", r"a\ b",
+            "a\nb", "~/x", "*",
+        ] {
+            assert_eq!(split(syntax), None, "{syntax}");
+        }
+    }
 
     #[test]
     fn leaves_a_word_the_shell_reads_as_itself_bare() {

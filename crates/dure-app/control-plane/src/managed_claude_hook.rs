@@ -462,7 +462,9 @@ fn completed(delivered: Result<(), HookFailure>, guided: bool) -> Result<(), Hoo
 /// One invocation owns one deadline, including input and guidance, and its
 /// event decides how long that is. Provider input is never included in failure
 /// output.
-pub async fn run() -> Result<(), HookFailure> {
+/// `runtime` is the `hmux-runtime` the hook's arguments name; a hook that is a
+/// script names it in its environment.
+pub async fn run(runtime: Option<PathBuf>) -> Result<(), HookFailure> {
     let sequence = source_sequence()?;
     let environment = FENCE_VARIABLES
         .iter()
@@ -474,8 +476,8 @@ pub async fn run() -> Result<(), HookFailure> {
         .collect();
     let parent_process = hook_parent_process();
     let fence = session_fence(&environment)?;
-    let runtime = std::env::var_os(RUNTIME_ENV)
-        .map(PathBuf::from)
+    let runtime = runtime
+        .or_else(|| std::env::var_os(RUNTIME_ENV).map(PathBuf::from))
         .filter(|runtime| runtime.is_absolute());
     let started = Instant::now();
     let mut raw = Vec::new();

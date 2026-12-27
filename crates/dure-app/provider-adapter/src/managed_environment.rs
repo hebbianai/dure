@@ -214,8 +214,8 @@ mod tests {
 
     #[test]
     fn a_launch_on_windows_says_what_its_launcher_starts() {
-        let provider = strings(&[r"C:\\Program Files\\claude.exe", "--", "a & b", ""]);
-        for directory in [None, Some(r"C:\\Users\\a b\\bin")] {
+        let provider = strings(&[r"C:\Program Files\claude.exe", "--", "a & b", ""]);
+        for directory in [None, Some(r"C:\Users\a b\bin")] {
             let mut command = windows_managed_launch_prefix("dure.exe", "stable", directory);
             command.extend(provider.clone());
             assert_eq!(managed_launch_program(&command), Some(provider[0].as_str()));

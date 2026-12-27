@@ -236,11 +236,10 @@ fn publish_document(
     let published = match source.load() {
         Ok(document) if is_backends(&document) => Some(document),
         Ok(_) => {
-            if cfg!(unix)
-                && control_dir
-                    .join(CLAUDE_HOOK_FILE)
-                    .try_exists()
-                    .map_err(ControlPlaneError::from)?
+            if control_dir
+                .join(CLAUDE_SETTINGS_FILE)
+                .try_exists()
+                .map_err(ControlPlaneError::from)?
             {
                 write_files(
                     control_dir,
@@ -255,11 +254,6 @@ fn publish_document(
         Err(Requirement::DocumentMissing) => None,
         Err(requirement) => return Ok(Unavailable(requirement)),
     };
-    // The backend currently renders /bin/sh launchers. Do not advertise
-    // those scripts as executable Windows integrations.
-    if cfg!(windows) {
-        return Ok(Unavailable(Requirement::Reference));
-    }
     if published.is_none() {
         // A channel no app ran for has no directory yet.
         private_record::create_private_folders(control_dir).map_err(|error| {
@@ -327,12 +321,19 @@ fn write_files(
     codex_config_root: Result<PathBuf, String>,
     left_out: &mut LeftOutProviders,
 ) -> Result<BTreeMap<ProviderIdV1, ProviderRuntimeIntegrationV1>, NotWritten> {
-    let hook = control_dir.join(CLAUDE_HOOK_FILE);
     let settings = control_dir.join(CLAUDE_SETTINGS_FILE);
-    let shim = claude_native_hook_shim_v1(control_plane, hmux_runtime)
+    #[cfg(unix)]
+    let document = {
+        let hook = control_dir.join(CLAUDE_HOOK_FILE);
+        let shim = claude_native_hook_shim_v1(control_plane, hmux_runtime)
+            .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+        replace(control_dir, CLAUDE_HOOK_FILE, &shim, 0o700)?;
+        claude_managed_hook_settings_v1(&utf8(&hook)?)
+    };
+    #[cfg(windows)]
+    let document = dure_app::claude_program_hook_settings_v1(control_plane, hmux_runtime)
         .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
-    replace(control_dir, CLAUDE_HOOK_FILE, &shim, 0o700)?;
-    let mut contents = serde_json::to_vec_pretty(&claude_managed_hook_settings_v1(&utf8(&hook)?))
+    let mut contents = serde_json::to_vec_pretty(&document)
         .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
     contents.push(b'\n');
     replace(control_dir, CLAUDE_SETTINGS_FILE, &contents, 0o600)?;
@@ -342,6 +343,10 @@ fn write_files(
             path: utf8(&settings)?,
         },
     )]);
+    // The launchers of the others are scripts, which Windows doesn't run.
+    if cfg!(windows) {
+        return Ok(integrations);
+    }
     // Codex's config is the person's own; one the backend cannot read leaves
     // Codex out, and Claude's integration still stands.
     match publish_codex(control_dir, control_plane, hmux_runtime, codex_config_root) {

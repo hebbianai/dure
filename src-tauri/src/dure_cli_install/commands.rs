@@ -36,7 +36,6 @@ pub(crate) fn resolve_channel_dure_payload(
 
 /// Resolve the companion from the same immutable installation as the CLI.
 /// PATH and another version's companion cannot select the hook runtime.
-#[cfg(unix)]
 pub(crate) fn resolve_control_plane_companion(
     channel: &str,
     home: &Path,
@@ -57,7 +56,6 @@ pub(crate) fn resolve_control_plane_companion(
     installed_companion(channel, home)
 }
 
-#[cfg(unix)]
 pub(crate) fn installed_companion(channel: &str, home: &Path) -> Result<PathBuf, String> {
     let payload = resolve_channel_dure_payload(channel, home)?
         .ok_or_else(|| "managed provider runtime is not installed".to_string())?;
@@ -93,7 +91,7 @@ fn bundled_companion(current: &Path) -> Result<PathBuf, String> {
 
 #[cfg(unix)]
 fn companion_in(directory: &Path) -> Result<PathBuf, String> {
-    let expected = directory.join("dure-control-plane");
+    let expected = directory.join(format!("dure-control-plane{}", std::env::consts::EXE_SUFFIX));
     let command = canonicalize_optional(&expected, "managed provider runtime")?
         .ok_or_else(|| "managed provider runtime is not installed".to_string())?;
     if command != expected {

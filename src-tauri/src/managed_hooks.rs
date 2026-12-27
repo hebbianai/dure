@@ -327,7 +327,7 @@ fn managed_hook_executable(provider_id: &str) -> Option<String> {
 }
 
 /// The Claude command with the launch's one `--settings`: the published
-/// managed settings, composed on Unix with the settings that depend on the
+/// managed settings, composed with the settings that depend on the
 /// account and project, those of a conversation moved to another account and
 /// those of the features the launch turns on.
 fn claude_command(
@@ -343,7 +343,6 @@ fn claude_command(
             "managed_hook_command_unsupported: Claude command must use the reviewed executable",
         )?;
     let settings = managed_settings.to_string_lossy().into_owned();
-    #[cfg(unix)]
     let settings = {
         use dure_provider_adapter::{
             merge_native_provider_launch_settings, native_provider_launch_feature_settings,
@@ -370,7 +369,6 @@ fn claude_command(
             })?
         }
     };
-    #[cfg(unix)]
     let settings = dure_provider_profile::claude_account_settings::prepare_arguments(
         home,
         context.provider_state_environment,
@@ -378,8 +376,6 @@ fn claude_command(
         &["--settings".into(), settings],
     )?
     .remove(1);
-    #[cfg(not(unix))]
-    let _ = (context, home);
     Ok(format!(
         "claude --settings {}{suffix}",
         shell_words::quote(&settings)
@@ -480,6 +476,7 @@ pub(crate) fn inject_provider_settings(
     )
 }
 
+#[cfg(unix)]
 fn inject_app_channel_from(command: &str, channel: &str) -> String {
     let prefix = shell_words::join(
         dure_provider_adapter::managed_environment::unix_managed_environment_prefix(channel),
@@ -487,6 +484,7 @@ fn inject_app_channel_from(command: &str, channel: &str) -> String {
     format!("{prefix} {command}")
 }
 
+#[cfg(unix)]
 fn inject_dure_command_path_from(
     command: &str,
     directory: &Path,
@@ -509,10 +507,68 @@ fn inject_dure_command_path_from(
 
 /// A complete shell command whose environment assignments precede `exec`.
 /// Consumers pass it to the shell unchanged so they cannot reorder the launch.
+#[cfg(unix)]
 #[derive(Clone)]
 #[must_use]
 pub(crate) struct PreparedManagedExec(String);
 
+/// The whole argument list of a launch, which no shell reads on Windows.
+#[cfg(windows)]
+#[derive(Clone)]
+#[must_use]
+pub(crate) struct PreparedManagedExec(Vec<String>);
+
+#[cfg(windows)]
+impl PreparedManagedExec {
+    pub(crate) fn with_shell_argument(mut self, argument: &str) -> Self {
+        self.0.push(argument.to_string());
+        self
+    }
+
+    pub(crate) fn into_command_template(self, _shell: &Path) -> Vec<String> {
+        self.0
+    }
+}
+
+/// `command` is what this module wrote: words for a shell, of which the first
+/// is the provider's program. `launcher` starts it with the channel's
+/// environment.
+#[cfg(windows)]
+fn render_managed_exec_from(
+    command: &str,
+    channel: &str,
+    dure_command_directory: &Path,
+    launcher: &Path,
+    program: impl FnOnce(&str) -> Option<PathBuf>,
+) -> Result<PreparedManagedExec, String> {
+    use dure_provider_adapter::managed_environment::windows_managed_launch_prefix;
+    let text = |path: &Path| {
+        path.to_str()
+            .map(str::to_string)
+            .ok_or_else(|| "managed launch path is not Unicode".to_string())
+    };
+    let mut words = shell_words::split(command)
+        .filter(|words| !words.is_empty())
+        .ok_or("managed_launch_command_unsupported: Dure starts only a program with its arguments on Windows")?;
+    let named = words.remove(0);
+    let program = if Path::new(&named).is_absolute() {
+        named
+    } else {
+        text(&program(&named).ok_or_else(|| {
+            format!("managed_provider_executable_unavailable: {named} was not found")
+        })?)?
+    };
+    let mut launch = windows_managed_launch_prefix(
+        &text(launcher)?,
+        channel,
+        Some(&text(dure_command_directory)?),
+    );
+    launch.push(program);
+    launch.append(&mut words);
+    Ok(PreparedManagedExec(launch))
+}
+
+#[cfg(unix)]
 impl PreparedManagedExec {
     pub(crate) fn with_shell_argument(mut self, argument: &str) -> Self {
         self.0.push(' ');
@@ -529,6 +585,7 @@ impl PreparedManagedExec {
     }
 }
 
+#[cfg(unix)]
 fn render_managed_exec_from(
     command: &str,
     channel: &str,
@@ -596,11 +653,20 @@ pub(crate) fn prepare_managed_exec_with_prefix(
                 channel.name
             )
         })?;
-    render_managed_exec_from(
+    #[cfg(unix)]
+    return render_managed_exec_from(
         &command,
         &channel.name,
         &dure.directory,
         context.path_supplement,
+    );
+    #[cfg(windows)]
+    render_managed_exec_from(
+        &command,
+        &channel.name,
+        &dure.directory,
+        &crate::dure_cli_install::installed_companion(&channel.name, &home)?,
+        |name| crate::provider_preflight::launch_program(name, context.cwd),
     )
 }
 
@@ -1219,8 +1285,7 @@ mod tests {
         let published = PublishedClaudeSettings {
             path: path.clone(),
             contents: expected,
-            script_path,
-            script_contents: MANAGED_PROVIDER_HOOK_SCRIPT.to_vec(),
+            script: Some((script_path.clone(), MANAGED_PROVIDER_HOOK_SCRIPT.to_vec())),
         };
         validate_published_claude_settings(&path, &published).unwrap();
 
@@ -1230,7 +1295,7 @@ mod tests {
             .contains("changed after publication"));
 
         std::fs::write(&path, &published.contents).unwrap();
-        std::fs::write(&published.script_path, b"#!/usr/bin/env python3\n").unwrap();
+        std::fs::write(&script_path, b"#!/usr/bin/env python3\n").unwrap();
         assert!(validate_published_claude_settings(&path, &published)
             .unwrap_err()
             .contains("Claude channel handoff script changed after publication"));

@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dure_provider_adapter::program_files::programs_in;
 use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction, run_async_detailed};
 use serde_json::json;
 
@@ -143,33 +144,6 @@ fn resolve_on_path(
         }
     }
     Err(reason.error())
-}
-
-/// Where the program `executable` can be in the PATH folder `directory`.
-#[cfg(unix)]
-fn programs_in(directory: &Path, executable: &str) -> [PathBuf; 1] {
-    [directory.join(executable)]
-}
-
-/// Where the program `executable` can be in the PATH folder `directory`: only
-/// an `.exe` is a program there. What npm puts in that folder are a shell
-/// script by the bare name and a `.cmd`, both of which start the program in the
-/// package beside them.
-#[cfg(windows)]
-fn programs_in(directory: &Path, executable: &str) -> Vec<PathBuf> {
-    let program = if Path::new(executable)
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-    {
-        executable.to_owned()
-    } else {
-        format!("{executable}.exe")
-    };
-    let mut programs = vec![directory.join(&program)];
-    if program.eq_ignore_ascii_case("claude.exe") && directory.join("claude.cmd").is_file() {
-        programs.push(directory.join("node_modules/@anthropic-ai/claude-code/bin/claude.exe"));
-    }
-    programs
 }
 
 /// The variables of its own environment this backend keeps from the providers
