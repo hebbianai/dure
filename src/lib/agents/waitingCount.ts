@@ -122,7 +122,10 @@ export function readWorkUnread(): TeamUnread {
 		// Two entries can reach one conversation, as above: it counts once.
 		const conversation = conversationKey(workspace ?? profile, row.conversation);
 		const id = partyAgentId(row);
-		if (row.unread > 0) unreadToo.add(conversation);
+		// This computer's unread words count through the team store, which leaves
+		// out a muted conversation and can be ahead of the list: ask what it told.
+		const local = profile === LOCAL_BACKEND_PROFILE || (workspace !== undefined && workspace === here);
+		if (local ? id !== undefined && told.has(agentKey(LOCAL_BACKEND_PROFILE, id)) : row.unread > 0) unreadToo.add(conversation);
 		if (!readerMessageUnconfirmed(row)) continue;
 		// An agent the app lists, through either entry, counts under its id: once
 		// with what it needs and what it told. It can run through an entry the
