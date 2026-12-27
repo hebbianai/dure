@@ -911,7 +911,7 @@ async function sendExactSession(sessionId, text, opts) {
   const guarded = managedInputDirectCompatible(compatibility, opts.draftGuard);
   const direct = sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
   if (direct.kind !== "success") throw direct.failure;
-  return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
+  return { ...direct.input, ...(guarded ? {} : { unguardedReason: "hmux" }), backgroundWork: binding.backgroundWork };
 }
 
 /** Input to a registered Agent, terminal or chat, as `dure send` and
@@ -2007,7 +2007,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
-    newAgent: !legacySpawn, appSelected: opts.account === undefined,
+    newAgent: !legacySpawn, appSelected: opts.account === undefined, issue: opts.issue,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,
@@ -3488,10 +3488,10 @@ app.webviewDiagnostics; --json includes all retained rows. Older apps report una
 The hub section reads the local hub's run records without contacting it: current
 uptime, why it was launched, and how the previous hub ended (shutdown, signal,
 error, panic, or ended without an exit record).
-The refusals section counts the starts, account moves and restarts of the last 30
-days that a check stopped here, by first reason, and whether the next try got
+The refusals section counts the starts, messages, account moves and restarts of the
+last 30 days that a check stopped here, by first reason, and whether the next try got
 through. It reads this computer's own records, sends nothing and names what the
-records don't hold. A start stopped before it left any other record is kept 30 days.
+records don't hold. A start or message with no other record is kept 30 days, as codes.
 Without --check, diagnostic findings do not change the exit status.`;
 
 /** 유지보수 커맨드 — 레지스트리 불필요(앱이 안 돌았어도 동작해야 한다). */

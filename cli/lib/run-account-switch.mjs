@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { endedWorkLines, switchWithoutBackgroundWork, WAITED, waitingLine } from "./account-switch-wait.mjs";
+import { leftWorkLines, switchWithoutBackgroundWork, WAITED, waitingLine } from "./account-switch-wait.mjs";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, KEEP_CURRENT_LOGIN_CAPABILITY, keepsTryingMessage,
   readAgentRuntimeChangeOutcome, runtimeHoldReader, underWayMessage } from "./agent-runtime-command.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
@@ -278,7 +278,7 @@ export async function collectRunAccountSwitch({
     return failure("backend_transport_profile_capability_missing", `Backend ${backend.profile?.id} is too old to keep a ` +
       `switch until the session is idle. ${backendUpdateAdvice(backend.profile)}. Nothing was stopped or switched.`);
   }
-  const without = switchWithoutBackgroundWork({ agentId: run.agentId, mode, ids: whenIdle?.endWork, ended: startedOver?.endedWork, requestBackend, command: (...options) =>
+  const without = switchWithoutBackgroundWork({ agentId: run.agentId, mode, ids: whenIdle?.withoutWork, left: startedOver?.leftWork, requestBackend, command: (...options) =>
     ["runs", "switch-account", run.agentId, ...confirmedSwitchArgs(account, anyway, sharesConversations), "--when-idle",
       "--timeout", String(Math.ceil(whenIdle.timeoutMs / 1000)), ...options, "--backend", backend.profile.id] });
   const cannot = waits ? without.refuses(backend) : undefined;
@@ -351,7 +351,7 @@ export async function collectRunAccountSwitch({
   let reason;      // The busy reason said last.
   const isNews = busyNews();
   const readHold = runtimeHoldReader({ agentId: run.agentId, requestBackend, now, heardAt: startedAt,
-    ...(whenIdle?.endWork ? { everyMs: 0 } : {}) });
+    ...(whenIdle?.withoutWork ? { everyMs: 0 } : {}) });
   let unanswered;  // What a backend answers while an update replaces it.
   // Nothing is said once the command was told to end: a terminal that
   // closed takes no more output, and the switch is still to be taken back.
@@ -449,7 +449,7 @@ export async function collectRunAccountSwitch({
       const kept = parseAgentRuntimeAtRest(seen.atRest);
       if (!switches(kept)) return settled(seen);
       mine = kept;
-      // The restart that ended the work did not start the session again.
+      // The restart without the work did not start the session again.
       if (without.parked) return notStarted(seen);
       // The backend ended it: at its deadline, as a wait that ran out, or
       // because its target can't be used. A try it began before that may
@@ -471,7 +471,7 @@ export async function collectRunAccountSwitch({
       if (ended && !stillRuns) return { startOver: seen };
       stillRuns &&= ended;
       const hold = await readHold(backend);
-      const over = hold && latest && !signal?.aborted ? await without.end(hold, latest.selectionRevision, backend) : undefined;
+      const over = hold && latest && !signal?.aborted ? await without.leave(hold, latest.selectionRevision, backend) : undefined;
       if (over?.error) return unsent(over.error);
       if (hold?.reasonCode && !over?.asks) say(busy(hold.reasonCode, "wait", hold.backgroundWork), without.offer(hold, backend));
       return undefined;
@@ -519,7 +519,7 @@ export async function collectRunAccountSwitch({
     requestBackend, native, shareConversations, anyway, signal, whenIdle, startedOver: { startedAt, tries, ...change } });
   let report = watched.ended;
   if (report?.startOver) {
-    const again = await startOver(report.startOver, { mine, own, endedWork: without.ended });
+    const again = await startOver(report.startOver, { mine, own, leftWork: without.left });
     if (again.waited) return again;
     report = unsent(again.error); // It asked for nothing, as when the account is gone.
   }
@@ -560,7 +560,7 @@ export async function collectRunAccountSwitch({
   const waited = waits || watched.gaveUp ? { outcome, waitedMs: Math.max(0, now() - startedAt), tries,
     ...(reason ? { reasonCode: reason } : {}), ...(unanswered ? { backendUnanswered: true } : {}) } : undefined;
   const applied = { ...prepared, ...undone, ...(waited ? { waited } : {}), ...(stillWaits ? { atRest: stillWaits } : {}),
-    ...(restMade ? { restMade } : {}), ...(without.ended ? { endedWork: without.ended } : {}),
+    ...(restMade ? { restMade } : {}), ...(without.left ? { leftWork: without.left } : {}),
     continuation: { ...prepared.continuation, ...request(requestId) } };
   // The backend is making the switch as the command gives up: it finishes it.
   if (report.underWay) {
@@ -617,7 +617,7 @@ export async function collectRunAccountSwitch({
     const fix = error.targetCheck ? `${parkedCheckWords(error.targetCheck, without.parked ? undefined : accountLabel ?? account)} ` : "";
     const reason = error.targetFailure && !fix ? ` (${error.targetFailure})` : "";
     return { ...applied, ok: false, state: "exited", execution: "failed",
-      error: { ...error, message: without.parked ? `The session did not start again after its background work was ended${reason}, so nothing is ` +
+      error: { ...error, message: without.parked ? `The session did not start again after its restart without the background work${reason}, so nothing is ` +
         `running now. ${fix}` + "Resume restarts this Agent on the account it had; switch again once it runs."
         : (sharingParked(error.targetFailure)
         ? `The old session stopped, but the accounts could not share the conversation${reason}, so nothing is running now. `
@@ -769,8 +769,8 @@ const unlistedLine = (reference, account) => `Account ${account} is not on the r
 const SOURCE_PREVIEW = {
   stopped: "This Agent is stopped. Apply restarts it with this account and its retained conversation.",
   running: "Apply restarts this Agent's provider process with this account and the same conversation. " +
-    "Background work the session started (shells, subagents or workflows) ends with the old process " +
-    "and is not resumed, so let it finish before you apply, or add --when-idle to switch as soon as it is idle.",
+    "The new process does not take over background work the session started (shells, subagents or workflows), " +
+    "and a script among it may run on by itself, so let it finish before you apply, or add --when-idle to switch as soon as it is idle.",
 };
 /** Only a Terminal session switches while it has something scheduled. */
 const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the switch, " +
@@ -881,7 +881,7 @@ export function formatRunAccountSwitch(report, reference) {
     ...(["preview", "completed"].includes(report.state) && report.recoveryListed === false
       ? [unlistedLine(reference, account)] : []),
     ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
-    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...endedWorkLines(report.endedWork),
+    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...leftWorkLines(report.leftWork),
     ...(report.restMade ? ["What else waited for the Agent was made as the command stopped waiting, since its session was idle."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
       namedMessage(report.error.message ?? "Account switch failed", reference)] : []),

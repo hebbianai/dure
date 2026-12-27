@@ -2447,7 +2447,6 @@ describe("StructuredTerminalView resize transaction", () => {
 	});
 
 	it("dismisses an oversized paste notice without replaying input or replacing the attachment", async () => {
-		mocks.readClipboardImage.mockResolvedValue(null);
 		mocks.readClipboardText.mockResolvedValue("");
 		const onRecords = installAttachMock();
 		const resume = vi.fn(async () => {});
@@ -2508,21 +2507,22 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(resume).not.toHaveBeenCalled();
 	});
 
-	it("saves a native clipboard image and pastes its path through the Host", async () => {
+	it("saves a pasted clipboard image and pastes its path through the Host", async () => {
 		const onRecords = installAttachMock();
-		mocks.readClipboardImage.mockResolvedValue({
-			dataB64: "aW1hZ2U=",
-			ext: "png",
-		});
 		mocks.saveTempFiles.mockResolvedValue(["/tmp/dure-paste.png"]);
 		const view = renderTerminalView();
 		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
 		await deliverRecord(onRecords[0], viewportFrameRecord());
 		const input = terminalInput(view);
+		const picture = new File([new Uint8Array([0x69, 0x6d, 0x61, 0x67, 0x65])], "image.png", {
+			type: "image/png",
+		});
 
 		fireEvent.paste(input, {
 			clipboardData: {
-				items: [],
+				types: ["Files"],
+				files: [picture],
+				items: [{ type: "image/png", getAsFile: () => picture }],
 				getData: () => "",
 			},
 		});
@@ -2531,7 +2531,7 @@ describe("StructuredTerminalView resize transaction", () => {
 			expect(mocks.saveTempFiles).toHaveBeenCalledWith([
 				{
 					dataB64: "aW1hZ2U=",
-					fileName: "pasted-image.png",
+					fileName: "image.png",
 				},
 			]),
 		);
@@ -2550,10 +2550,6 @@ describe("StructuredTerminalView resize transaction", () => {
 		"uploads a remote clipboard image without retargeting a replaced attachment (%s)",
 		async (replaceAttachment) => {
 			let finishUpload!: (paths: string[]) => void;
-			mocks.readClipboardImage.mockResolvedValue({
-				dataB64: "aW1hZ2U=",
-				ext: "png",
-			});
 			mocks.uploadSshFilesToTemp.mockReturnValue(
 				new Promise((resolve) => {
 					finishUpload = resolve;
@@ -2575,8 +2571,16 @@ describe("StructuredTerminalView resize transaction", () => {
 			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
 			await deliverViewportFrame(onRecords[0]);
 			mocks.send.mockClear();
+			const picture = new File([new Uint8Array([0x69, 0x6d, 0x61, 0x67, 0x65])], "image.png", {
+				type: "image/png",
+			});
 			fireEvent.paste(terminalInput(view), {
-				clipboardData: { items: [], getData: () => "" },
+				clipboardData: {
+					types: ["Files"],
+					files: [picture],
+					items: [{ type: "image/png", getAsFile: () => picture }],
+					getData: () => "",
+				},
 			});
 			await waitFor(() =>
 				expect(mocks.uploadSshFilesToTemp).toHaveBeenCalledOnce(),
@@ -2589,7 +2593,7 @@ describe("StructuredTerminalView resize transaction", () => {
 					auth: "auto",
 					hostKeyFingerprints: ["SHA256:abcdefghijklmnop"],
 				},
-				[{ fileName: "pasted-image.png", dataB64: "aW1hZ2U=" }],
+				[{ fileName: "image.png", dataB64: "aW1hZ2U=" }],
 			);
 			expect(mocks.saveTempImage).not.toHaveBeenCalled();
 			expect(mocks.saveTempFiles).not.toHaveBeenCalled();
@@ -2622,7 +2626,6 @@ describe("StructuredTerminalView resize transaction", () => {
 
 	it("attributes asynchronous paste resolution to the paste input boundary", async () => {
 		let resolveClipboardText!: (text: string) => void;
-		mocks.readClipboardImage.mockResolvedValue(null);
 		mocks.readClipboardText.mockReturnValue(
 			new Promise((resolve) => {
 				resolveClipboardText = resolve;
@@ -2696,10 +2699,6 @@ describe("StructuredTerminalView resize transaction", () => {
 		const onRecords = installAttachMock((attach) => ({
 			terminalEpoch: attach === 1 ? "terminal-a" : "terminal-b",
 		}));
-		mocks.readClipboardImage.mockResolvedValue({
-			dataB64: "aW1hZ2U=",
-			ext: "png",
-		});
 		mocks.saveTempFiles.mockResolvedValue(["/tmp/local-staging.png"]);
 		mocks.routeSessionFiles.mockReturnValue(
 			new Promise((resolve) => {
@@ -2713,8 +2712,16 @@ describe("StructuredTerminalView resize transaction", () => {
 			const seed = viewportFrameRecord({ terminalEpoch: "terminal-a" });
 			onRecords[0]?.(seed.buffer as ArrayBuffer);
 		});
+		const picture = new File([new Uint8Array([0x69, 0x6d, 0x61, 0x67, 0x65])], "image.png", {
+			type: "image/png",
+		});
 		fireEvent.paste(terminalInput(view), {
-			clipboardData: { items: [], getData: () => "" },
+			clipboardData: {
+				types: ["Files"],
+				files: [picture],
+				items: [{ type: "image/png", getAsFile: () => picture }],
+				getData: () => "",
+			},
 		});
 		await waitFor(() => expect(mocks.routeSessionFiles).toHaveBeenCalledOnce());
 
@@ -2736,22 +2743,26 @@ describe("StructuredTerminalView resize transaction", () => {
 		"routes a local pane image through its SSH process and rejects a changed route (%s)",
 		async (routeChanged) => {
 			const { view } = await bootTerminalWithFrame();
-			mocks.readClipboardImage.mockResolvedValue({
-				dataB64: "aW1hZ2U=",
-				ext: "png",
-			});
-			mocks.saveTempFiles.mockResolvedValue(["/tmp/mac/pasted-image.png"]);
+			mocks.saveTempFiles.mockResolvedValue(["/tmp/mac/image.png"]);
 			if (routeChanged)
 				mocks.routeSessionFiles.mockRejectedValue(
 					new Error("session_file_ssh_changed"),
 				);
 			else
 				mocks.routeSessionFiles.mockResolvedValue([
-					"/tmp/hmux-paste.aB123z/0-pasted-image.png",
+					"/tmp/hmux-paste.aB123z/0-image.png",
 				]);
 			mocks.send.mockClear();
+			const picture = new File([new Uint8Array([0x69, 0x6d, 0x61, 0x67, 0x65])], "image.png", {
+				type: "image/png",
+			});
 			fireEvent.paste(terminalInput(view), {
-				clipboardData: { items: [], getData: () => "" },
+				clipboardData: {
+					types: ["Files"],
+					files: [picture],
+					items: [{ type: "image/png", getAsFile: () => picture }],
+					getData: () => "",
+				},
 			});
 			await waitFor(() =>
 				expect(mocks.routeSessionFiles).toHaveBeenCalledOnce(),
@@ -2760,7 +2771,7 @@ describe("StructuredTerminalView resize transaction", () => {
 				sessionId: "session-a",
 				workspaceId: "workspace-a",
 				terminalEpoch: "terminal-a",
-				paths: ["/tmp/mac/pasted-image.png"],
+				paths: ["/tmp/mac/image.png"],
 			});
 			if (routeChanged) {
 				await waitFor(() =>
@@ -2780,7 +2791,7 @@ describe("StructuredTerminalView resize transaction", () => {
 					throw new Error("paste missing");
 				expect(
 					new TextDecoder().decode(record.record.body.value.intent.value.utf8),
-				).toBe("'/tmp/hmux-paste.aB123z/0-pasted-image.png' ");
+				).toBe("'/tmp/hmux-paste.aB123z/0-image.png' ");
 			}
 		},
 	);
@@ -2799,17 +2810,21 @@ describe("StructuredTerminalView resize transaction", () => {
 		});
 		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
 		await deliverViewportFrame(onRecords[0]);
-		mocks.readClipboardImage.mockResolvedValue({
-			dataB64: "aW1hZ2U=",
-			ext: "png",
-		});
-		mocks.saveTempFiles.mockResolvedValue(["/tmp/mac/pasted-image.png"]);
+		mocks.saveTempFiles.mockResolvedValue(["/tmp/mac/image.png"]);
 		mocks.routeSessionFiles.mockRejectedValue(
 			"session_file_process_unavailable: bounded process table sampling failed at process_exit",
 		);
 		mocks.send.mockClear();
+		const picture = new File([new Uint8Array([0x69, 0x6d, 0x61, 0x67, 0x65])], "image.png", {
+			type: "image/png",
+		});
 		fireEvent.paste(terminalInput(view), {
-			clipboardData: { items: [], getData: () => "" },
+			clipboardData: {
+				types: ["Files"],
+				files: [picture],
+				items: [{ type: "image/png", getAsFile: () => picture }],
+				getData: () => "",
+			},
 		});
 		await waitFor(() =>
 			expect(mocks.showErrorToast).toHaveBeenCalledWith(
@@ -2918,10 +2933,6 @@ describe("terminal editing chords and external file drop", () => {
 	it("saves a pasted file and types its quoted path through the Host (#3031)", async () => {
 		const { view } = await bootTerminalWithFrame();
 		const input = terminalInput(view);
-		mocks.readClipboardImage.mockResolvedValue({
-			dataB64: "aWNvbg==",
-			ext: "png",
-		});
 		mocks.saveTempFiles.mockResolvedValue(["/tmp/dure-paste/0-report.pdf"]);
 		mocks.send.mockClear();
 		const pdf = new File([new Uint8Array([1, 2, 3])], "report.pdf", {
@@ -2953,7 +2964,44 @@ describe("terminal editing chords and external file drop", () => {
 		expect(new TextDecoder().decode(record.record.body.value.intent.value.utf8)).toBe(
 			"'/tmp/dure-paste/0-report.pdf' ",
 		);
-		expect(mocks.readClipboardImage).not.toHaveBeenCalled();
+		expect(mocks.readClipboardFiles).not.toHaveBeenCalled();
+	});
+
+	it("saves a Linux WebKitGTK pasted file via readClipboardFiles and types its quoted path (#3031)", async () => {
+		setDesktopPlatform("linux");
+		const { view } = await bootTerminalWithFrame();
+		const input = terminalInput(view);
+		mocks.readClipboardFiles.mockResolvedValue([
+			{ fileName: "report.pdf", dataB64: "AQID" },
+		]);
+		mocks.saveTempFiles.mockResolvedValue(["/tmp/dure-paste/0-report.pdf"]);
+		mocks.send.mockClear();
+
+		fireEvent.paste(input, {
+			clipboardData: {
+				types: ["text/uri-list"],
+				files: [],
+				items: [],
+				getData: () => "",
+			},
+		});
+
+		await waitFor(() =>
+			expect(mocks.saveTempFiles).toHaveBeenCalledWith([
+				{ dataB64: "AQID", fileName: "report.pdf" },
+			]),
+		);
+		await waitFor(() => expect(sentInputIntents("paste")).toHaveLength(1));
+		const [record] = sentInputIntents("paste");
+		if (
+			record?.record.body.case !== "inputIntent" ||
+			record.record.body.value.intent.case !== "paste"
+		) {
+			throw new Error("paste intent missing");
+		}
+		expect(
+			new TextDecoder().decode(record.record.body.value.intent.value.utf8),
+		).toBe("'/tmp/dure-paste/0-report.pdf' ");
 	});
 
 	it("sends the catalog control sequence for the terminal editing chords", async () => {
