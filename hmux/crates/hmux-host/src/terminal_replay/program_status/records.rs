@@ -6,7 +6,7 @@
 //! starting agent keeps only the records `attribution` lets it call its own.
 use super::attribution::{StartAttribution, StartingAgentKeeps, Tick};
 use super::report::RecordId;
-use crate::local_protocol::{ProgramStatusProjection, ProgramStatusState};
+use crate::local_protocol::{AgentProvider, ProgramStatusProjection, ProgramStatusState};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -74,6 +74,10 @@ impl ProgramStatusRecords {
         self.attribution.direct_launch();
     }
 
+    pub(super) fn mark_managed_shell(&mut self, provider: AgentProvider) {
+        self.attribution.managed_shell(provider);
+    }
+
     pub(super) fn mark_seen_without_agent(&mut self, current_until: Instant) {
         let at = self.tick();
         self.attribution.no_agent_seen(at, current_until);
@@ -81,8 +85,12 @@ impl ProgramStatusRecords {
 
     /// Removes what a starting agent cannot call its own. Returns whether
     /// any record was removed.
-    pub(super) fn keep_for_starting_agent(&mut self, now: Instant) -> bool {
-        match self.attribution.starting_agent_keeps(now) {
+    pub(super) fn keep_for_starting_agent(
+        &mut self,
+        now: Instant,
+        observed: Option<AgentProvider>,
+    ) -> bool {
+        match self.attribution.starting_agent_keeps(now, observed) {
             StartingAgentKeeps::All => false,
             StartingAgentKeeps::ReportedAfter(probe) => {
                 self.retain(|_, stored| stored.updated > probe)
@@ -197,7 +205,10 @@ mod tests {
         let current = now + std::time::Duration::from_secs(2);
         let mut records = ProgramStatusRecords::default();
         apply(&mut records, "state=error:app=make");
-        assert!(records.keep_for_starting_agent(now), "nothing grounds it");
+        assert!(
+            records.keep_for_starting_agent(now, None),
+            "nothing grounds it"
+        );
         assert_eq!(records.len(), 0);
 
         records.mark_seen_without_agent(current);
@@ -207,14 +218,14 @@ mod tests {
         records.mark_probe_answered();
         apply(&mut records, "state=blocked:id=build");
         apply(&mut records, "state=idle:id=lint");
-        assert!(records.keep_for_starting_agent(now));
+        assert!(records.keep_for_starting_agent(now, None));
         assert_eq!(root_state(&records), None, "make's failure is make's");
         assert_eq!(records.len(), 2, "build was reported again after the probe");
 
         records.mark_direct_launch();
         apply(&mut records, "state=working");
         records.mark_seen_without_agent(current);
-        assert!(!records.keep_for_starting_agent(now));
+        assert!(!records.keep_for_starting_agent(now, None));
         assert_eq!(
             records.len(),
             3,

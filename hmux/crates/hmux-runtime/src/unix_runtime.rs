@@ -2574,6 +2574,11 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     if direct_launch::direct_launch_agent(&packet.provider_id, &provider_identity_program).is_some()
     {
         session_host.observe_direct_agent_launch(&fence)?;
+    } else if packet.session_class == SessionClass::Managed
+        && let Some(provider) =
+            direct_launch::managed_shell_agent(&packet.provider_id, &provider_identity_program)
+    {
+        session_host.observe_managed_shell_launch(&fence, provider)?;
     }
     session_host.read_program_status_with(
         &fence,

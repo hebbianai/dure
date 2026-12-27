@@ -197,6 +197,7 @@ fn a_directly_launched_agent_keeps_what_it_reported_before_the_host_saw_it_start
 
 fn managed_shell() -> TerminalReplay {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_managed_shell_launch(AgentProvider::Antigravity);
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
             "antigravity",

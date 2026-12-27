@@ -1386,6 +1386,12 @@ impl TerminalReplay {
         self.program_status.direct_launch();
     }
 
+    /// The managed terminal starts this provider through a shell. Its first
+    /// program status can precede the first sighting of that provider.
+    pub(crate) fn observe_managed_shell_launch(&mut self, provider: AgentProvider) {
+        self.program_status.managed_shell(provider);
+    }
+
     #[must_use]
     pub fn current_agent_provider(&self) -> Option<AgentProvider> {
         self.agent_identity
@@ -2559,7 +2565,8 @@ impl TerminalReplay {
             self.sent_message = None;
             self.forget_queued_prompts();
         } else if agent_started {
-            self.program_status.agent_started(now);
+            self.program_status
+                .agent_started(now, self.current_agent_provider());
             self.forget_queued_prompts();
             self.start_hold_agent_started(now);
         }

@@ -1,4 +1,4 @@
-//! An agent that a session launches directly as its provider.
+//! What a provider launch says about the first program in its terminal.
 
 use hmux_host::local_protocol::AgentProvider;
 use std::path::Path;
@@ -18,9 +18,46 @@ pub(crate) fn direct_launch_agent(
         .map(|_| provider)
 }
 
+/// A managed shell starts the named provider. Unlike a direct launch,
+/// only the first agent may claim reports following its own probe.
+pub(crate) fn managed_shell_agent(provider_id: &str, program: &Path) -> Option<AgentProvider> {
+    let shell = program.file_stem()?.to_str()?;
+    if [
+        "sh",
+        "bash",
+        "dash",
+        "zsh",
+        "fish",
+        "ksh",
+        "cmd",
+        "powershell",
+        "pwsh",
+    ]
+    .iter()
+    .any(|name| shell.eq_ignore_ascii_case(name))
+    {
+        AgentProvider::from_id(provider_id)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_known_provider_through_a_shell_gets_the_first_probe() {
+        assert_eq!(
+            managed_shell_agent("antigravity", Path::new("/bin/sh")),
+            Some(AgentProvider::Antigravity)
+        );
+        assert_eq!(
+            managed_shell_agent("local-shell", Path::new("/bin/sh")),
+            None
+        );
+        assert_eq!(managed_shell_agent("antigravity", Path::new("tool")), None);
+    }
 
     #[test]
     fn only_the_providers_own_program_is_a_direct_launch() {

@@ -1528,6 +1528,11 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     )?;
     if launched_agent.is_some() {
         session_host.observe_direct_agent_launch(&fence)?;
+    } else if packet.session_class == SessionClass::Managed
+        && let Some(provider) =
+            direct_launch::managed_shell_agent(&packet.provider_id, &packet.provider_program)
+    {
+        session_host.observe_managed_shell_launch(&fence, provider)?;
     }
     session_host.read_program_status_with(
         &fence,
