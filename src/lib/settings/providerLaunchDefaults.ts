@@ -502,34 +502,37 @@ export function launchFeatureChange(
 	};
 }
 
-/** Write one provider's entry as `change` leaves it, over the document as
+/** Write the selected entries as `change` leaves it, over the document as
  * the backend behind `transport` has it now, and answer what it then holds.
  * Every launch default a person changes, on this computer's backend or on
  * another, goes through here, so a write keeps what it does not change.
  * `project` sees each document read or written. */
 async function writeProviderLaunchDefaultEntry(
 	transport: ProviderLaunchDefaultsTransport,
-	provider: Provider,
+	provider: Provider | readonly Provider[],
 	change: ProviderLaunchDefaultChange,
 	project: (projection: ProviderLaunchDefaultsProjectionV1) => void,
 ): Promise<ProviderLaunchDefaultsProjectionV1> {
 	const projection = await transport.get();
 	project(projection);
 	const current = projection.document;
-	const entry = change(
-		current.defaults[provider] ?? { permissionMode: "require_approvals" },
-	);
-	if (projection.readerVersion < 2 && (entry.features?.length ?? 0) > 0) {
-		throw new ProviderLaunchDefaultsError(
-			"provider_launch_features_unsupported",
-			"This Dure backend predates launch features.",
-		);
+	const defaults = { ...current.defaults };
+	const providers = [provider].flat();
+	for (const id of providers) {
+		const entry = change(defaults[id] ?? { permissionMode: "require_approvals" });
+		if (projection.readerVersion < 2 && entry.features?.length) {
+			throw new ProviderLaunchDefaultsError(
+				"provider_launch_features_unsupported",
+				"This Dure backend predates launch features.",
+			);
+		}
+		defaults[id] = entry;
 	}
 	const { backend, receipt } = await transport.put({
 		schemaVersion: projection.readerVersion,
 		idempotencyKey: updateIdempotencyKey(),
 		expectedRevision: current.revision,
-		defaults: { ...current.defaults, [provider]: entry },
+		defaults,
 	});
 	const written = {
 		backend,
@@ -537,11 +540,10 @@ async function writeProviderLaunchDefaultEntry(
 		readerVersion: projection.readerVersion,
 	};
 	project(written);
-	const stored = receipt.document.defaults[provider];
-	if (
-		stored?.permissionMode !== entry.permissionMode ||
-		!sameFeatures(stored, entry)
-	) {
+	if (providers.some(id => {
+		const stored = receipt.document.defaults[id];
+		return stored?.permissionMode !== defaults[id].permissionMode || !sameFeatures(stored, defaults[id]);
+	})) {
 		throw new ProviderLaunchDefaultsError(
 			"provider_launch_defaults_revision_conflict",
 			"Provider launch defaults changed before the update committed.",
@@ -550,10 +552,10 @@ async function writeProviderLaunchDefaultEntry(
 	return written;
 }
 
-/** Change one provider's entry on this computer's backend and project the
+/** Change the selected entries on this computer's backend and project the
  * result into the store. */
 function updateLocalProviderLaunchDefault(
-	provider: Provider,
+	provider: Provider | readonly Provider[],
 	change: ProviderLaunchDefaultChange,
 ): Promise<void> {
 	const profileId = "local";
@@ -592,7 +594,7 @@ function updateLocalProviderLaunchDefault(
 }
 
 export function updateProviderLaunchPermissionDefault(
-	provider: Provider,
+	provider: Provider | readonly Provider[],
 	bypass: boolean,
 ): Promise<void> {
 	const permissionMode: ProviderLaunchPermissionModeV1 = bypass

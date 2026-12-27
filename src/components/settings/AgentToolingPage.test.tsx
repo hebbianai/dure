@@ -202,7 +202,7 @@ describe("AgentToolingPage", () => {
     expect(screen.getByText("Durable orchestration 연동 · Claude")).toBeTruthy();
     expect(screen.getByText("Durable orchestration 연동 · Codex")).toBeTruthy();
     expect(screen.getAllByText("설치됨 · 최신")).toHaveLength(2);
-    expect(screen.getByText("업데이트 필요")).toBeTruthy();
+    expect(screen.getByText("업데이트 있음")).toBeTruthy();
     expect(screen.getByRole("button", { name: "업데이트" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "모두 업데이트" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "설치" })).toBeTruthy();
@@ -261,7 +261,7 @@ describe("AgentToolingPage", () => {
     );
     render(<AgentToolingPage />);
 
-    expect(await screen.findByText("업데이트 필요")).toBeTruthy();
+    expect(await screen.findByText("업데이트 있음")).toBeTruthy();
     expect(screen.getByText("에이전트 도구 업데이트가 필요합니다.")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "업데이트" })).toHaveLength(2);
     expect(screen.queryByText("설치됨 · 최신")).toBeNull();
@@ -280,7 +280,7 @@ describe("AgentToolingPage", () => {
     });
     render(<AgentToolingPage />);
 
-    expect(await screen.findAllByText("업데이트 필요")).toHaveLength(2);
+    expect(await screen.findAllByText("업데이트 있음")).toHaveLength(2);
     expect(screen.getByText(/0\.1\.4\+old · b{64} → \/cli\/current/)).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "업데이트" })).toHaveLength(2);
     expect(screen.getByRole("button", { name: "모두 업데이트" })).toBeTruthy();

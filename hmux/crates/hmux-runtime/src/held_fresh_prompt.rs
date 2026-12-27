@@ -7,7 +7,7 @@
 //! (`TerminalReplay::hold_fresh_prompt`) and answers the sender that it is
 //! held. This writer then types it once the Host admits it, through the same
 //! admission and serialized PTY input as the sender's own write
-//! (`HeldPromptRuntime::write_held_prompt`), so it is written at most once,
+//! (`HostWriterRuntime::write_for_sender`), so it is written at most once,
 //! never into a dialog and never after the person's own prompt. It waits
 //! through every refusal that passes and lets the brief go only when its
 //! attempt is over (`TerminalReplay::fresh_prompt_attempt_over`), the Host
@@ -35,17 +35,18 @@ use crate::input_transaction::{InputAdmission, InputTransactionOutcome};
 /// may last as long as the session.
 const HELD_PROMPT_PASS: Duration = Duration::from_secs(10 * 60);
 
-/// What the writer of a held brief needs of the runtime it runs in.
-pub(crate) trait HeldPromptRuntime: Send + Sync + 'static {
+/// What a writer of the Host's own needs of the runtime it runs in: the
+/// writer of a held brief, and of the Host's Enter for a sender (`resubmit`).
+pub(crate) trait HostWriterRuntime: Send + Sync + 'static {
     fn admission_signal(&self) -> &AgentPromptAdmissionSignal;
     fn host(&self) -> &Mutex<SessionHost>;
     fn fence(&self) -> &SessionFence;
     /// Whether the Host exits, so nothing is written any more.
     fn exiting(&self) -> bool;
-    /// Writes the brief as the runtime writes any input, deciding on
+    /// Writes `intent` as the runtime writes any input, deciding on
     /// `admission` again before the first byte. `None` when the runtime could
     /// not try.
-    fn write_held_prompt(
+    fn write_for_sender(
         &self,
         intent: &InputIntent,
         input_effect: ControllerInputEffect,
@@ -96,7 +97,7 @@ pub(crate) fn claim(
 /// why the sender's own write was not written: the brief is held. When the
 /// writer cannot start, the hold is let go at once, and the sender is told
 /// the brief was not written. The caller holds no Host lock.
-pub(crate) fn start_writer<R: HeldPromptRuntime>(
+pub(crate) fn start_writer<R: HostWriterRuntime>(
     runtime: &Arc<R>,
     intent: InputIntent,
     input_effect: ControllerInputEffect,
@@ -111,7 +112,7 @@ pub(crate) fn start_writer<R: HeldPromptRuntime>(
 }
 
 /// `start_writer` on the thread `spawn` starts.
-fn start_writer_on<R: HeldPromptRuntime>(
+fn start_writer_on<R: HostWriterRuntime>(
     runtime: &Arc<R>,
     intent: InputIntent,
     input_effect: ControllerInputEffect,
@@ -136,7 +137,7 @@ fn start_writer_on<R: HeldPromptRuntime>(
 }
 
 /// Publishes what became of the held brief, when it changed.
-fn publish_fresh_prompt(runtime: &impl HeldPromptRuntime, mut host: MutexGuard<'_, SessionHost>) {
+fn publish_fresh_prompt(runtime: &impl HostWriterRuntime, mut host: MutexGuard<'_, SessionHost>) {
     if let Some(state) = host.fresh_prompt_publication() {
         runtime.publish(host, state);
     }
@@ -145,7 +146,7 @@ fn publish_fresh_prompt(runtime: &impl HeldPromptRuntime, mut host: MutexGuard<'
 /// Lets the brief go, says why when nothing of it was written, and wakes the
 /// writes that waited for it to go first
 /// (`TerminalReplay::input_reserved_for_person`).
-fn release(runtime: &impl HeldPromptRuntime, admission: &InputAdmission, end: HoldEnd) {
+fn release(runtime: &impl HostWriterRuntime, admission: &InputAdmission, end: HoldEnd) {
     if let Ok(mut host) = runtime.host().lock() {
         let unwritten = match end {
             HoldEnd::Over if admission.fresh_prompt_spent(&host, runtime.fence()) => {
@@ -166,7 +167,7 @@ fn release(runtime: &impl HeldPromptRuntime, admission: &InputAdmission, end: Ho
 /// ends the hold: the brief written, also in part, its attempt over, the Host
 /// exiting, or a second write that failed.
 fn write_once_admitted(
-    runtime: &impl HeldPromptRuntime,
+    runtime: &impl HostWriterRuntime,
     intent: &InputIntent,
     input_effect: ControllerInputEffect,
     admission: &InputAdmission,
@@ -178,7 +179,7 @@ fn write_once_admitted(
             Some(AgentPromptWaitOutcome::TimedOut) => continue,
             Some(AgentPromptWaitOutcome::Refused) | None => return HoldEnd::Over,
         }
-        match runtime.write_held_prompt(intent, input_effect, admission) {
+        match runtime.write_for_sender(intent, input_effect, admission) {
             Some(InputTransactionOutcome::NotWritten(
                 OperationReceiptReason::AgentRuntimeChanged,
             )) => {}
@@ -206,7 +207,7 @@ fn write_once_admitted(
 /// a program has not acknowledged yet, waits for the next change like a
 /// start still converging; only the end of the brief's attempt refuses.
 fn wait_until_admitted(
-    runtime: &impl HeldPromptRuntime,
+    runtime: &impl HostWriterRuntime,
     admission: &InputAdmission,
 ) -> Option<AgentPromptWaitOutcome> {
     runtime

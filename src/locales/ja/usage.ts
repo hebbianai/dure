@@ -71,6 +71,7 @@ export const usage: Record<string, string> = {
 	"usage.limit.tipNamedPct": "{model} — 上限 {pct}%",
 	"usage.meter.viewDetails": "{provider} の使用量の詳細を表示",
 	"usage.reset.atWeekdayTime": "({weekday}) {time}にリセット",
+	"usage.reset.inlineWeekdayTime": "({weekday}) {time}にリセット",
 	"usage.reset.inlineDotted": "・{reset} 後にリセット",
 	"usage.reset.inlineShort": "{reset} 後にリセット",
 	"usage.reset.passed": "{time}にリセット済み",

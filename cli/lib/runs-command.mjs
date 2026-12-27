@@ -81,7 +81,9 @@ agent's. The app shows the same name, and one given there is the backend's too.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
-(opened, closed, reopened or merged; pullRequests in --json) and name any repository it cannot ask.
+(opened, closed, reopened or merged) and show checks while the pull request is open.
+The pullRequests field in --json keeps the last known checks even after a close or merge.
+List names any repository the backend cannot ask.
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 It says when the agent was last started and what started it, where its backend records
@@ -231,7 +233,7 @@ the Agent there at its limit unless recovery was turned on for it (recovery on).
 ACCOUNT is a registered account's name or ID; dure recovery get PROVIDER on
 the same --backend lists both with usage. --account default selects provider defaults.
 First register the account on that backend. In the desktop app, use
-Settings → Agents → AI provider accounts. Busy work is retained, never interrupted or silently resent.
+Settings → Agents. Busy work is retained, never interrupted or silently resent.
 A busy refusal names its reason (a running turn, background work, a pending
 approval or unsent input) and changes nothing; retry the same command when idle.
 A session the backend could not stop safely is kept as it was, and the refusal
@@ -243,7 +245,7 @@ soon as the session is idle, for up to --timeout SECONDS (default 86400), and th
 command waits for that. Nothing changes while it waits, and the app shows the
 switch as waiting. The backend decides when the session is idle, as for any switch,
 so it waits only for work the session reports. Stderr names what it waits on (JSON
-lines with --json). A change made meanwhile that keeps the switch, such as a model
+lines with --json), and again when that differs ten minutes later. A change made meanwhile that keeps the switch, such as a model
 picked in the app, leaves the command waiting; one that takes the switch out ends
 it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time
 exits 124; both take the switch back, so neither stops or switches anything, then

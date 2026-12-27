@@ -89,13 +89,14 @@ let publishedRefresh = 0;
  *  Settings all read it. The latest-started refresh that succeeds wins: a slow
  *  one started before an install cannot overwrite what the install added, and
  *  a failed one keeps the last published list. */
-export async function refreshInstalledProviders(): Promise<void> {
+export async function refreshInstalledProviders(): Promise<boolean> {
   const refresh = ++refreshesStarted;
   const providers = await detectInstalledProviders().catch(() => undefined);
   if (providers && refresh > publishedRefresh) {
     publishedRefresh = refresh;
     useStore.getState().setInstalledAgents(providers);
   }
+  return providers !== undefined;
 }
 
 /** The rollout catalog includes uninstalled providers for SSH and setup offers. */
