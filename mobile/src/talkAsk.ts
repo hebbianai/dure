@@ -26,6 +26,7 @@ import type { FaultChoices } from "./faultChoices";
 import { goesOnAfterFault, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
 import { currentLanguage, t } from "./i18n";
+import { createRequestPresses } from "./requestPress";
 import { drawParts } from "./textParts";
 import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
@@ -198,18 +199,27 @@ function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | u
 	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
 	item.append(words);
 	const { source } = view.row;
-	if (choices && goesOn.attemptId && source.kind === "hub") {
-		appendFaultChoice(item, choices, source.hubId, goesOn.attemptId);
+	// Only the computer that named the wait can settle it: another way to the
+	// same agent may lead the row.
+	const attemptId = source.kind === "hub" ? source.session.presentation?.recoveryFault?.attemptId : undefined;
+	if (choices && source.kind === "hub" && attemptId && attemptId === goesOn.attemptId) {
+		appendFaultChoice(item, choices, source.hubId, attemptId);
 	}
 	return item;
 }
+
+/** The presses on those choices: a card that just came takes none yet. */
+const goesOnPresses = createRequestPresses();
 
 /** The two choices under the line, for the wait `attemptId`, or why the last
  * press did not go through. */
 function appendFaultChoice(item: HTMLElement, choices: FaultChoices, hubId: string, attemptId: string): void {
 	const state = choices.of(attemptId);
-	// Another wait is another card, also where it reads the same.
-	item.dataset.request = attemptId;
+	// Another wait, or another way to it, is another card, also where it reads
+	// the same.
+	const key = JSON.stringify([hubId, attemptId]);
+	item.dataset.request = key;
+	goesOnPresses.place([key]);
 	if (state === "failed") {
 		const problem = element("p", "needs-you__problem", t("agentSetting.refused.screenSilent"));
 		problem.setAttribute("role", "alert");
@@ -218,14 +228,13 @@ function appendFaultChoice(item: HTMLElement, choices: FaultChoices, hubId: stri
 	const choice = (label: string, goOn: boolean, off: boolean) => {
 		const button = element("button", `needs-you__action${goOn ? " needs-you__action--primary" : ""}`, label);
 		button.type = "button";
-		button.disabled = off;
-		button.addEventListener("click", () => void choices.choose(hubId, attemptId, goOn));
+		goesOnPresses.wire(button, key, () => off, () => void choices.choose(hubId, attemptId, goOn));
 		return button;
 	};
 	const buttons = element("div", "needs-you__actions");
 	buttons.append(
-		choice(t("agents.recovery.goOnNow"), true, state === "sending" || state === "goes_on"),
-		choice(t("agents.recovery.leaveStopped"), false, state === "sending"),
+		choice(t("agents.recovery.goOnNow"), true, state !== undefined && state !== "failed"),
+		choice(t("agents.recovery.leaveStopped"), false, state === "sending" || state === "over"),
 	);
 	item.append(buttons);
 }

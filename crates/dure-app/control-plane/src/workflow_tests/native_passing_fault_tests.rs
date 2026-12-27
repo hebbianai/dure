@@ -477,18 +477,30 @@ async fn a_person_makes_it_go_on_before_its_time() {
 async fn a_phone_settles_only_the_attempt_that_waits() {
     use dure_hub_protocol::fault_choice::{FaultChoiceOutcome, HubFaultChoiceResult};
     use dure_hub_protocol::hello::HubRequest;
+    use dure_phone_hub::fault_choice::FaultChoices as _;
 
     let claude = cut_off().await;
     claude.advance().await.unwrap();
-    let Claude { hosts, prompts, .. } = claude;
+    let Claude {
+        hosts,
+        prompts,
+        agent_id,
+        ..
+    } = claude;
     let (state, phone) = super::phone_hub_chat_tests::hosted(hosts.state).await;
-    let waits = async || {
-        crate::phone_hub::fault_choices::waiting(&state.store)
-            .await
-            .unwrap()
-    };
+    let waits = async || state.store.agent_recovery_waits().await.unwrap();
     let before = waits().await;
     let attempt_id = before[0].attempt_id.clone();
+    // The agent's row names that attempt, and once it is over none.
+    let named = async || {
+        let choices = crate::phone_hub::fault_choices::of(&state);
+        let named = tokio::task::spawn_blocking(move || {
+            choices.waiting(dure_phone_hub::fault_choice::WAITING_BUDGET)
+        });
+        named.await.unwrap()
+    };
+    let agent = agent_id.as_str().to_owned();
+    assert_eq!(named().await, [(agent, attempt_id.clone())].into());
     let press = async |attempt_id: &str, go_on| {
         let answer: HubFaultChoiceResult = phone
             .ask(HubRequest::SettleFaultV1 {
@@ -526,6 +538,7 @@ async fn a_phone_settles_only_the_attempt_that_waits() {
         assert_eq!(press(&attempt_id, go_on).await, FaultChoiceOutcome::Over);
         assert_eq!(waits().await, []);
     }
+    assert!(named().await.is_empty());
     assert!(prompts.requests().is_empty());
 }
 

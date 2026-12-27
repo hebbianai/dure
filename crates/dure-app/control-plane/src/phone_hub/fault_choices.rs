@@ -5,6 +5,7 @@
 
 use super::chats::BackendChats;
 use crate::agent_recovery::passing_fault;
+use crate::provider_recovery_api::FAULT_SETTLE_OPERATION;
 use dure_app::{AgentRecoveryStore as _, AgentRecoveryWaitV1};
 use dure_app_sqlite::SqliteDomainStore;
 use dure_hub_protocol::fault_choice::FaultChoiceOutcome;
@@ -33,7 +34,8 @@ impl FaultChoices for BackendChats {
         within: Duration,
         permission: &PhonePermission,
     ) -> FaultChoiceOutcome {
-        let Ok(backend) = self.backend() else {
+        // Refused by a backend that is being replaced, as from the desktop.
+        let Ok((backend, _permit)) = self.admit(FAULT_SETTLE_OPERATION) else {
             return FaultChoiceOutcome::Unavailable;
         };
         let settled = async {
@@ -55,8 +57,14 @@ impl FaultChoices for BackendChats {
     }
 }
 
+/// `state`'s side of a phone's choice, as its hub holds it.
+#[cfg(test)]
+pub(crate) fn of(state: &std::sync::Arc<crate::ServiceState>) -> impl FaultChoices + use<> {
+    BackendChats::new(std::sync::Arc::downgrade(state))
+}
+
 /// The waits after passing faults now. `None` when the store failed.
-pub(crate) async fn waiting(store: &SqliteDomainStore) -> Option<Vec<AgentRecoveryWaitV1>> {
+async fn waiting(store: &SqliteDomainStore) -> Option<Vec<AgentRecoveryWaitV1>> {
     let mut waits = store.agent_recovery_waits().await.ok()?;
     waits.retain(|wait| wait.repairs_passing_fault);
     Some(waits)

@@ -15,8 +15,9 @@ export interface FaultChoiceAnswer {
 	outcome: "settled" | "over" | "unavailable";
 }
 
-/** `goes_on`: it goes on as soon as its provider answers. */
-export type FaultChoiceState = "sending" | "goes_on" | "failed";
+/** `goes_on`: it goes on as soon as its provider answers. `over`: nothing is
+ * left to choose, and the computer's next list says what holds. */
+export type FaultChoiceState = "sending" | "goes_on" | "over" | "failed";
 
 export interface FaultChoices {
 	/** What became of this phone's press for the wait `attemptId`, if any. */
@@ -30,14 +31,13 @@ const settleFault = (hubId: string, attemptId: string, goOn: boolean) =>
 export function createFaultChoices(port: {
 	readonly changed: () => void;
 	/** Reads the computers' lists again. */
-	readonly readAgain: () => Promise<void>;
+	readonly readAgain: () => void;
 	readonly settle?: typeof settleFault;
 }): FaultChoices {
 	const settle = port.settle ?? settleFault;
 	const choices = new Map<string, FaultChoiceState>();
-	const put = (attemptId: string, state: FaultChoiceState | undefined) => {
-		if (state) choices.set(attemptId, state);
-		else choices.delete(attemptId);
+	const put = (attemptId: string, state: FaultChoiceState) => {
+		choices.set(attemptId, state);
 		port.changed();
 	};
 	return {
@@ -47,9 +47,8 @@ export function createFaultChoices(port: {
 			put(attemptId, "sending");
 			const answer = await settle(hubId, attemptId, goOn).catch(() => undefined);
 			if (!answer || answer.outcome === "unavailable") return put(attemptId, "failed");
-			// The buttons stay off until the list says what holds now.
-			await port.readAgain().catch(() => {});
-			put(attemptId, goOn && answer.outcome === "settled" ? "goes_on" : undefined);
+			put(attemptId, goOn && answer.outcome === "settled" ? "goes_on" : "over");
+			port.readAgain();
 		},
 	};
 }

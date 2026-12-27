@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createFaultChoices, type FaultChoiceAnswer } from "./faultChoices";
 
 const over = (settle: () => Promise<FaultChoiceAnswer>) => {
-	const port = { changed: vi.fn(), readAgain: vi.fn(async () => {}), settle: vi.fn(settle) };
+	const port = { changed: vi.fn(), readAgain: vi.fn(), settle: vi.fn(settle) };
 	return { ...port, choices: createFaultChoices(port) };
 };
 
@@ -21,16 +21,11 @@ describe("the choice for an agent that goes on after a fault (#4529)", () => {
 		["settled", false],
 		["over", true],
 		["over", false],
-	] as const)("shows what the computer lists after %s (go on: %s)", async (outcome, goOn) => {
+	] as const)("leaves the rest to the computer's list after %s (go on: %s)", async (outcome, goOn) => {
 		const { choices, readAgain } = over(async () => ({ outcome }));
-		let listed = () => {};
-		readAgain.mockImplementation(() => new Promise<void>((resolve) => (listed = resolve)));
-		const pressed = choices.choose("hub", "attempt-1", goOn);
-		await vi.waitFor(() => expect(readAgain).toHaveBeenCalledTimes(1));
-		expect(choices.of("attempt-1")).toBe("sending");
-		listed();
-		await pressed;
-		expect(choices.of("attempt-1")).toBeUndefined();
+		await choices.choose("hub", "attempt-1", goOn);
+		expect(choices.of("attempt-1")).toBe("over");
+		expect(readAgain).toHaveBeenCalledTimes(1);
 	});
 
 	it("takes another press after one that did not go through", async () => {

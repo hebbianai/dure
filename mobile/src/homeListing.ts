@@ -135,7 +135,7 @@ export function createHomeListing(
 		readonly visible: () => boolean;
 		readonly changed: () => void;
 		readonly approvalGate: () => ApprovalGate;
-		readonly readAgain: () => Promise<void>;
+		readonly readAgain: () => void;
 	},
 ) {
 	let first: StartedTalk | undefined;

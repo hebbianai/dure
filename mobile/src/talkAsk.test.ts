@@ -132,7 +132,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 	beforeEach(() => vi.useFakeTimers({ now }));
 	afterEach(() => vi.useRealTimers());
 
-	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices) => {
+	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices, others: readonly HubSessions[] = []) => {
 		const hub: HubSessions = {
 			hubId: "qa-hub",
 			hubLabel: "QA Mac",
@@ -142,7 +142,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		const said: RecentSource = { id: "qa-hub", label: "QA Mac", reachable: true, readAtMs: now, rows: [talk("cut")] };
 		return talkAskCard(
 			{
-				listing: () => ({ census: [], hubs: [hub], layout: { desktop_order: [], placements: {} }, said: [said] }),
+				listing: () => ({ census: [], hubs: [...others, hub], layout: { desktop_order: [], placements: {} }, said: [said] }),
 				answers: () => ({}),
 				open: vi.fn(),
 				answer: vi.fn(),
@@ -170,11 +170,16 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		const choose = vi.fn(async () => {});
 		const buttons = (recoveryFault: object, state?: FaultChoiceState) => {
 			const line = card("waiting", { recoveryFault }, { of: () => state, choose });
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 			return { line, all: [...(line?.querySelectorAll("button") ?? [])] };
 		};
 		expect(buttons({ cause: "overloaded" }).all).toEqual([]);
 
 		const wait = { cause: "overloaded", attemptId: "attempt-1" };
+		// One that just came takes no press yet.
+		const fresh = card("waiting", { recoveryFault: wait }, { of: () => undefined, choose })?.querySelector("button");
+		expect(fresh?.disabled).toBe(true);
+		fresh?.click();
 		const { all } = buttons(wait);
 		expect(all.map((button) => button.textContent)).toEqual(["Go on now", "Leave it stopped"]);
 		for (const button of all) button.click();
@@ -185,12 +190,25 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		const off = (state: FaultChoiceState) => buttons(wait, state).all.map((button) => button.disabled);
 		expect(off("sending")).toEqual([true, true]);
 		expect(off("goes_on")).toEqual([true, false]);
+		expect(off("over")).toEqual([true, true]);
 		expect(off("failed")).toEqual([false, false]);
 		expect(buttons(wait, "failed").line?.querySelector("[role=alert]")?.textContent).toBe(
 			"The computer did not answer in time. Try again.",
 		);
 		// The next wait is drawn anew, though it reads the same: its buttons are its own.
 		expect(buttons({ ...wait, attemptId: "attempt-2" }).line?.outerHTML).not.toBe(buttons(wait).line?.outerHTML);
+	});
+
+	it("never sends a choice to a computer that didn't name the wait", () => {
+		const choose = vi.fn(async () => {});
+		const listed = { ...agent("cut", "waiting"), presentation: undefined } as HubProbeSession;
+		const other: HubSessions = { hubId: "other-hub", hubLabel: "Other", reachable: true, sessions: [listed] };
+		const recoveryFault = { cause: "overloaded", attemptId: "attempt-1" };
+		const line = card("waiting", { recoveryFault }, { of: () => undefined, choose }, [other]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(line?.textContent).toContain("The provider was overloaded.");
+		for (const button of line?.querySelectorAll("button") ?? []) button.click();
+		expect(choose).not.toHaveBeenCalledWith("other-hub", expect.anything(), expect.anything());
 	});
 
 	it("leaves out a cause that it doesn't know, and any line once the agent works", () => {

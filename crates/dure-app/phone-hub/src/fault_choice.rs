@@ -90,8 +90,11 @@ pub fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::CatalogSource as _;
-    use dure_hub_protocol::catalog::{SessionPresentation, SessionRecoveryFault};
+    use crate::server::{CatalogSource, HubServices};
+    use crate::test_hub::{BOX_ID, NoSessions, TestHub};
+    use dure_hub_protocol::catalog::{self, SessionPresentation, SessionRecoveryFault};
+    use dure_hub_protocol::hello::HubRequest;
+    use std::sync::Arc;
 
     struct Waiting;
 
@@ -105,43 +108,65 @@ mod tests {
         }
     }
 
-    /// A row says which attempt it is only by this box's own backend: not by
-    /// the screen, nor for an agent of another box, nor for one whose row
-    /// doesn't say that it waits.
+    /// A hub whose sessions say these waits, as a screen or an older backend
+    /// might.
+    struct Rows;
+
+    impl CatalogSource for Rows {
+        fn catalog(&self) -> HubCatalog {
+            let row = |box_id: &str, agent_id: &str, waits: bool| {
+                let mut entry =
+                    crate::catalog::entry_from(&crate::test_hub::descriptor(), box_id, "Box", None);
+                entry.presentation = Some(SessionPresentation {
+                    agent_id: Some(agent_id.into()),
+                    recovery_fault: waits.then(|| SessionRecoveryFault {
+                        attempt_id: Some("stale".into()),
+                        ..SessionRecoveryFault::default()
+                    }),
+                    ..SessionPresentation::default()
+                });
+                entry
+            };
+            HubCatalog {
+                sessions: vec![
+                    row(BOX_ID, "cut", true),
+                    row(BOX_ID, "other", true),
+                    row("elsewhere", "cut", true),
+                    row(BOX_ID, "cut", false),
+                ],
+                ..NoSessions.catalog()
+            }
+        }
+    }
+
+    /// The list a phone reads names an attempt only by this box's own backend:
+    /// not by the screen, nor for an agent of another box, nor for one whose
+    /// row doesn't say that it waits.
     #[test]
     fn an_attempt_is_named_only_on_this_boxs_own_waiting_rows() {
-        let row = |box_id: &str, agent_id: &str, fault: Option<&str>| {
-            let mut entry =
-                crate::catalog::entry_from(&crate::test_hub::descriptor(), box_id, "Box", None);
-            entry.presentation = Some(SessionPresentation {
-                agent_id: Some(agent_id.into()),
-                recovery_fault: fault.map(|said| SessionRecoveryFault {
-                    attempt_id: Some(said.into()),
-                    ..SessionRecoveryFault::default()
-                }),
-                ..SessionPresentation::default()
+        let named = |settles: bool| {
+            let hub = TestHub::start(|services| {
+                let services = HubServices {
+                    source: Arc::new(Rows),
+                    ..services
+                };
+                if settles {
+                    services.settling_faults(Arc::new(Waiting))
+                } else {
+                    services
+                }
             });
-            entry
-        };
-        let named = |choices: Option<&dyn FaultChoices>| {
-            let mut catalog = crate::test_hub::NoSessions.catalog();
-            catalog.sessions = vec![
-                row("own", "cut", Some("stale")),
-                row("own", "other", Some("stale")),
-                row("elsewhere", "cut", Some("stale")),
-                row("own", "cut", None),
-            ];
-            present(&mut catalog, choices, |box_id| box_id == "own");
-            let faults = catalog.sessions.into_iter().map(|entry| {
+            let listed = catalog::read(&mut hub.ask(HubRequest::Catalog)).unwrap();
+            let faults = listed.sessions.into_iter().map(|entry| {
                 let fault = entry.presentation.unwrap().recovery_fault;
                 fault.and_then(|fault| fault.attempt_id)
             });
             faults.collect::<Vec<_>>()
         };
         assert_eq!(
-            named(Some(&Waiting)),
+            named(true),
             [Some("attempt-1".to_owned()), None, None, None]
         );
-        assert_eq!(named(None), [None, None, None, None]);
+        assert_eq!(named(false), [None, None, None, None]);
     }
 }
