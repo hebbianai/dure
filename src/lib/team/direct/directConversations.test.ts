@@ -708,6 +708,25 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("shares one older page between two open columns without paging a different backend", async () => {
+		const rows = Array.from({ length: 120 }, (_, i) => ({ conversation: `dm-${i}`, atMs: 1_000 - i }));
+		const local = backend("local", rows);
+		const server = backend("build", rows);
+		const { made } = list({ local, build: server });
+		made.setSources(sources("local", "build"));
+		const stop = made.watch();
+		await settle();
+		await Promise.all([made.more("local"), made.more("local")]);
+		expect(local.queries).toHaveLength(2);
+		expect(server.queries).toHaveLength(1);
+		expect(made.getState().sources.map(({ next }) => next?.conversation)).toEqual(["dm-99", "dm-49"]);
+		await made.more("local");
+		expect(made.getState().sources.map(({ next }) => next?.conversation)).toEqual([undefined, "dm-49"]);
+		expect(local.open).not.toHaveBeenCalled();
+		expect(server.open).not.toHaveBeenCalled();
+		stop();
+	});
+
 	it("are no more than a list holds, whatever a server goes on naming", async () => {
 		const named = (from: number, count: number) =>
 			Array.from({ length: count }, (_, at) => ({ conversation: `c${from + at}`, atMs: from + at }));
