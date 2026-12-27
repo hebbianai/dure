@@ -171,7 +171,13 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
 #[tokio::test]
 async fn rejects_unconfirmed_turns_and_never_restarts_a_thread_without_its_id() {
     for (script, code) in [
-        ("exit 17", "cloud_turn_failed"),
+        ("exit 0", "cloud_turn_failed"),
+        ("kill -9 $$", "cloud_turn_failed"),
+        ("echo 'Not signed in' >&2; exit 0", "cloud_sign_in"),
+        (
+            r#"echo '{"type":"error","message":"Environment not published"}'"#,
+            "cloud_environment_unavailable",
+        ),
         (
             r#"echo '{"type":"thread.started","thread_id":"unsafe"}'"#,
             "cloud_not_resumable",
@@ -204,57 +210,49 @@ async fn rejects_unconfirmed_turns_and_never_restarts_a_thread_without_its_id() 
 /// step, their next message begins it, with the task that never arrived.
 #[tokio::test]
 async fn a_message_after_the_missing_step_begins_the_refused_task() {
-    for (refusal, code) in [
-        ("echo 'Not signed in' >&2; exit 1", "cloud_sign_in"),
-        (
-            r#"echo '{"type":"error","message":"Environment not published"}'; exit 1"#,
-            "cloud_environment_unavailable",
-        ),
-    ] {
-        let (temp, provider, binding) = client(&format!(
-            r#"
-if [ ! -e step-done ]; then rm prompts; {refusal}; fi
+    let (temp, provider, binding) = client(&format!(
+        r#"
+if [ ! -e step-done ]; then rm prompts; echo 'Not signed in' >&2; exit 1; fi
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
 echo '{{"type":"turn.completed"}}'
 "#
-        ))
-        .await;
-        let mut again = intent(&binding, "again");
-        again.input = "hello first\n".into();
-        for refused in [intent(&binding, "first"), again] {
-            provider
-                .service
-                .start_turn(&provider, &refused, None)
-                .await
-                .unwrap_err();
-            let page = finished(&provider, &binding).await;
-            assert_cloud_detail(&page, code, "");
-            assert!(page.latest_failure.is_some());
-        }
-        std::fs::write(temp.path().join("step-done"), "").unwrap();
+    ))
+    .await;
+    let mut again = intent(&binding, "again");
+    again.input = "hello first\n".into();
+    for refused in [intent(&binding, "first"), again] {
         provider
             .service
-            .start_turn(&provider, &intent(&binding, "go on"), None)
+            .start_turn(&provider, &refused, None)
+            .await
+            .unwrap_err();
+        let page = finished(&provider, &binding).await;
+        assert_cloud_detail(&page, "cloud_sign_in", "Sign in to Codex");
+    }
+    std::fs::write(temp.path().join("step-done"), "").unwrap();
+    for id in ["go-on", "later"] {
+        provider
+            .service
+            .start_turn(&provider, &intent(&binding, id), None)
             .await
             .unwrap();
-        let page = finished(&provider, &binding).await;
-        assert_eq!(
-            page.binding.provider_conversation_ref.as_deref(),
-            Some(THREAD)
-        );
-        assert_eq!(
-            std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
-            format!(
-                "hello first\n\n\nhello go on\n\n\n{}",
-                request(&cloud::result_branch(&binding), &unknown(), false)
-            )
-        );
-        assert_eq!(
-            std::fs::read_to_string(temp.path().join("args")).unwrap(),
-            "exec --cloud --json --env ws~asenvcfg_saved -\n".repeat(3)
-        );
+        finished(&provider, &binding).await;
     }
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
+        format!(
+            "hello first\n\n\nhello go-on\n\n\n{}hello later\n",
+            request(&cloud::result_branch(&binding), &unknown(), false)
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("args")).unwrap(),
+        format!(
+            "{}exec --cloud --json resume {THREAD} -\n",
+            "exec --cloud --json --env ws~asenvcfg_saved -\n".repeat(3)
+        )
+    );
 }
 
 /// One message that Codex may have is enough: nothing begins a second thread.
@@ -262,7 +260,7 @@ echo '{{"type":"turn.completed"}}'
 async fn a_refused_message_does_not_excuse_one_that_codex_may_have() {
     let (temp, provider, binding) = client(
         r#"
-if [ -e refused ]; then exit 17; fi
+if [ -e refused ]; then exit 0; fi
 touch refused
 echo 'Not signed in' >&2; exit 1
 "#,
@@ -280,13 +278,8 @@ echo 'Not signed in' >&2; exit 1
         "cloud_not_resumable",
         "cloud thread ID",
     );
-    assert_eq!(
-        std::fs::read_to_string(temp.path().join("args"))
-            .unwrap()
-            .lines()
-            .count(),
-        2
-    );
+    let args = std::fs::read_to_string(temp.path().join("args")).unwrap();
+    assert_eq!(args.lines().count(), 2);
 }
 
 #[tokio::test]

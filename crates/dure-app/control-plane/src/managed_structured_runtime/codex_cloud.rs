@@ -39,14 +39,6 @@ const LAST_ANSWER_GRACE: Duration = Duration::from_secs(2);
 // How much longer it may bring that turn's branch into the project.
 const RESULT_GRACE: Duration = Duration::from_secs(20);
 
-/// Why Codex takes no message at all until the person has done a step.
-const BEFORE_THREAD: [&str; 4] = [
-    "cloud_cli_missing",
-    "cloud_cli_old",
-    "cloud_sign_in",
-    "cloud_environment_unavailable",
-];
-
 type Journal = ProviderTimelineJournal<SqliteDomainStore>;
 type Acknowledgment = oneshot::Sender<Result<Value, CommandError>>;
 
@@ -128,6 +120,9 @@ struct Clients {
     running: Option<Running>,
     probe: Option<Running>,
     checked: Option<(std::time::SystemTime, u64)>,
+    /// Every message so far, while Codex surely has none of them: the next one
+    /// may begin the thread. Not known after a restart.
+    unsent: Option<Vec<String>>,
 }
 
 impl Clients {
@@ -264,13 +259,17 @@ impl CodexCloud {
             turn_id: intent.turn_id.clone(),
             client_message_id: intent.client_message_id.clone(),
         };
-        let refused = match binding.provider_conversation_ref {
-            None if self.first_message != intent.client_message_id => {
-                refused_before(&journal, &intent.client_message_id).await?
-            }
-            _ => Some(Vec::new()),
-        };
-        let mut command = match self.command(binding, refused.is_some(), &mut slot).await {
+        let begins = binding.provider_conversation_ref.is_none()
+            && (slot.unsent.is_some() || self.first_message == intent.client_message_id);
+        // The task is in what Codex never got, not always in what follows it.
+        let mut inputs = slot.unsent.take().unwrap_or_default();
+        inputs.retain(|input| *input != intent.input);
+        inputs.push(intent.input.clone());
+        let command = self.command(binding, begins, &mut slot).await;
+        if begins && command.is_err() {
+            slot.unsent = Some(inputs.clone());
+        }
+        let mut command = match command {
             Err(error) if committed.is_none() && error.code.starts_with("cloud_") => {
                 // No exec stream will report a missing thread or unusable CLI.
                 let failure = Failure {
@@ -294,10 +293,6 @@ impl CodexCloud {
             });
             let asked = cloud::push_request::push_request(&branch, &repository, allowed);
             let request = result::request(&branch, &asked);
-            // The task is in what Codex refused, not always in what follows it.
-            let mut inputs = refused.unwrap_or_default();
-            inputs.retain(|input| *input != intent.input);
-            inputs.push(intent.input.clone());
             (
                 format!("{}\n\n{request}", inputs.join("\n\n")),
                 Some(asked.added),
@@ -381,7 +376,16 @@ impl CodexCloud {
             if matches!(&result, Err(e) if e.code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE) {
                 let _ = running.child.start_kill();
             }
+            // Codex says the thread before it submits the message. A client that
+            // ended by itself without a word of one never submitted it.
+            let silent = matches!(result, Ok(End::Disconnected(None)))
+                && stream.thread.is_none()
+                && !running.interrupted;
             let status = match timeout(Duration::from_secs(3), running.child.wait()).await {
+                Ok(Ok(status)) if silent && status.code().is_some_and(|code| code != 0) => {
+                    clients.unsent = Some(inputs);
+                    format!("Codex CLI ended with {status}.")
+                }
                 Ok(Ok(status)) => format!("Codex CLI ended with {status}."),
                 Ok(Err(_)) => "The exit status of Codex CLI is unavailable.".into(),
                 Err(_) => {
@@ -467,51 +471,6 @@ fn unconfirmed() -> CommandError {
         AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
         "Codex Cloud did not confirm the turn.",
     )
-}
-
-/// The messages that Codex refused before it had a thread, so that the next one
-/// can begin it. None unless a step the person can do explains every message so
-/// far: otherwise Codex may have one, and would do its work twice.
-async fn refused_before(
-    journal: &Journal,
-    next: &AgentClientMessageIdV1,
-) -> Result<Option<Vec<String>>, CommandError> {
-    let rows = journal.existing_rows().await?.rows;
-    let of_message = |id| {
-        rows.iter()
-            .map(|row| &row.item)
-            .filter(move |item| item.client_message_id.as_ref() == Some(id))
-    };
-    let mut earlier: Vec<&AgentClientMessageIdV1> = Vec::new();
-    for id in rows
-        .iter()
-        .filter_map(|row| row.item.client_message_id.as_ref())
-    {
-        if id != next && !earlier.contains(&id) {
-            earlier.push(id);
-        }
-    }
-    let refused = |id| {
-        of_message(id).any(|item| {
-            matches!(&item.body, AgentTimelineItemBodyV1::Error { code, .. }
-                if BEFORE_THREAD.contains(&code.as_str()))
-        })
-    };
-    if earlier.is_empty() || !earlier.iter().all(|id| refused(id)) {
-        return Ok(None);
-    }
-    let mut inputs: Vec<String> = Vec::new();
-    for item in earlier.iter().flat_map(|id| of_message(id)) {
-        if let AgentTimelineItemBodyV1::Message {
-            role: AgentTimelineMessageRoleV1::User,
-            markdown,
-        } = &item.body
-            && !inputs.contains(markdown)
-        {
-            inputs.push(markdown.clone());
-        }
-    }
-    Ok(Some(inputs))
 }
 
 enum End {
