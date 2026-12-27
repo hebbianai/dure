@@ -256,6 +256,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["one", "three", "partly", "sent", "not-taken", "answered", "kept"],
     about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, one of three answered, sent, still open after 5 seconds, answered elsewhere, and kept where only the terminal answers now",
   },
+  "work-not-delivered": {
+    page: "scripts/qa/work-not-delivered.fixture.html",
+    viewport: { width: 900, height: 420 },
+    scenes: ["person-prompt", "agent-exited", "write-failed", "unconfirmed", "again", "person-prompt-ko"],
+    about: "A first message its agent never got, by why, or may not have received, with Send again, and once it was sent again",
+  },
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },

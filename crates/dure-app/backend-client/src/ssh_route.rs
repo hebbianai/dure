@@ -13,17 +13,19 @@
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Read as _;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::time::SystemTime;
 
+use dure_private_files::{Entry, open_without_following};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
 use tokio::time::{Duration, Instant, timeout_at};
 
+use crate::kept_file::owner_only_regular;
 use crate::{
     DureBackendTransportError, ProfileTransport, SelectedProfile, effective_connect_timeout_ms,
     ssh_references, valid_profile_id,
@@ -221,17 +223,8 @@ fn shell_word(word: &str) -> String {
 /// details carry the route's code and the jump host that stopped it, for a
 /// caller that words the refusal itself.
 pub(crate) fn reported_refusal(report: &Path) -> Option<DureBackendTransportError> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(report)
-        .ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-        || metadata.len() > MAX_REPORT_BYTES
-    {
+    let mut file = open_without_following(report, OpenOptions::new().read(true)).ok()?;
+    if !owner_only_regular(&Entry::of(&file).ok()?, MAX_REPORT_BYTES) {
         return None;
     }
     let mut source = Vec::new();
@@ -301,7 +294,7 @@ fn route_unsupported() -> DureBackendTransportError {
 /// What the Hmux at a path answered about `ssh-route-stdio`, by the file it
 /// was at then: a replaced file is asked again. Only an answer is kept; a
 /// question that failed or ran out of time is asked again next time.
-static ASKED: Mutex<BTreeMap<PathBuf, (u64, i64, i64, bool)>> = Mutex::new(BTreeMap::new());
+static ASKED: Mutex<BTreeMap<PathBuf, (u64, SystemTime, bool)>> = Mutex::new(BTreeMap::new());
 
 /// Requires `hmux` to publish [`ROUTE_STDIO_CAPABILITY`], asking it once per
 /// file within its own short limit and `deadline`. A question that runs out
@@ -313,20 +306,20 @@ pub(crate) async fn require_route_command(
     let hmux = hmux.ok_or_else(route_unsupported)?;
     let stamp = std::fs::metadata(hmux)
         .ok()
-        .map(|metadata| (metadata.len(), metadata.mtime(), metadata.mtime_nsec()))
+        .and_then(|metadata| Some((metadata.len(), metadata.modified().ok()?)))
         .ok_or_else(route_unsupported)?;
     let known = ASKED
         .lock()
         .ok()
         .and_then(|asked| asked.get(hmux).copied())
-        .filter(|&(len, mtime, nsec, _)| (len, mtime, nsec) == stamp)
+        .filter(|&(len, modified, _)| (len, modified) == stamp)
         .map(|(.., supported)| supported);
     let supported = match known {
         Some(supported) => supported,
         None => match publishes_route_command(hmux, deadline).await {
             Asked::Answered(supported) => {
                 if let Ok(mut asked) = ASKED.lock() {
-                    asked.insert(hmux.to_path_buf(), (stamp.0, stamp.1, stamp.2, supported));
+                    asked.insert(hmux.to_path_buf(), (stamp.0, stamp.1, supported));
                 }
                 supported
             }
@@ -428,7 +421,7 @@ pub(crate) async fn proxy_command_for(
     .map(Some)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::fixture_executable::write_fixture_executable;

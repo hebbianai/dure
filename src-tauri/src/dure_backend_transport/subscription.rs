@@ -2393,8 +2393,8 @@ mod tests {
         });
         let mut rewritten = opened.clone();
         let references = rewritten.ssh_references.as_mut().unwrap();
-        references.known_hosts_file.inode += 1;
-        references.known_hosts_file.changed_seconds += 1;
+        references.known_hosts_file.state.inode += 1;
+        references.known_hosts_file.state.changed_seconds += 1;
         assert!(!pinned_copy_changed(&opened, Ok(rewritten.clone())));
 
         rewritten
