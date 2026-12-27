@@ -18,8 +18,9 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { writeInstalledRelease } from "./lib/installed-release-fixture.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const cliPath = join(repoRoot, "cli", "dure.mjs");
@@ -410,6 +411,15 @@ describe("dure doctor — dure-skills dependency", () => {
 });
 
 describe("dure skills refresh", () => {
+	/** What `dure doctor` says of the skills, as the CLI in `cli`. */
+	function doctorSkills(home, cli) {
+		const module = pathToFileURL(join(cli, "lib", "skills-dependency.mjs")).href;
+		const script = `import { skillsDependency } from ${JSON.stringify(module)};
+			console.log(JSON.stringify(skillsDependency({ home: ${JSON.stringify(home)} })));`;
+		const env = { ...process.env, HOME: home, DURE_HOME: join(home, "dure-home") };
+		return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env }));
+	}
+
 	it("updates what an older release installed, as the command dure doctor names", () => {
 		const home = makeTempHome();
 		markProviderPresent(home, "claude");
@@ -423,31 +433,19 @@ describe("dure skills refresh", () => {
 		writeFileSync(target, "older\n");
 		writeFileSync(receiptFile, JSON.stringify({ ...receipt, digest, cliVersion: "0.0.1" }));
 		// This CLI as the stable release 9.9.9, where an install puts it.
-		const bin = join(home, "versions", "9.9.9", "bin");
+		const bin = join(home, "cli", "versions", writeInstalledRelease(join(home, "cli"), "9.9.9"), "bin");
 		cpSync(join(repoRoot, "cli"), bin, { recursive: true });
-		writeFileSync(
-			join(bin, "..", "install.json"),
-			JSON.stringify({
-				schemaVersion: 3,
-				command: "dure",
-				packageVersion: "9.9.9",
-				buildId: "9.9.9+fixture",
-				bundle: { app: { schemaVersion: 2, channel: "stable", sourceRevision: "a".repeat(40) } },
-			}),
-		);
-		const release = (args) => runCli(args, home, undefined, join(bin, "dure.mjs"));
-		const skills = (run) =>
-			JSON.parse(run(["doctor", "--json"], home).stdout).dependencies.find(({ id }) => id === "dure-skills");
+		const release = join(bin, "dure.mjs");
 
 		// A source checkout has no order to a release, so it leaves the skill.
-		expect(skills(runCli)).toMatchObject({ ok: false, refreshCommand: null });
-		expect(skills(release)).toMatchObject({ ok: false, refreshCommand: "dure skills refresh --global" });
-		const refresh = release(["skills", "refresh", "--global"]);
+		expect(doctorSkills(home, join(repoRoot, "cli"))).toMatchObject({ ok: false, refreshCommand: null });
+		expect(doctorSkills(home, bin)).toMatchObject({ ok: false, refreshCommand: "dure skills refresh --global" });
+		const refresh = runCli(["skills", "refresh", "--global"], home, undefined, release);
 
-		expect(refresh.status).toBe(0);
+		expect(refresh.stderr).toBe("");
 		expect(refresh.stdout).toContain("dure (claude): refreshed");
 		expect(readFileSync(target, "utf8")).toBe(shipped);
-		expect(skills(release)).toMatchObject({ ok: true, refreshCommand: null });
+		expect(doctorSkills(home, bin)).toMatchObject({ ok: true, refreshCommand: null });
 	});
 
 	it.each([[[]], [["--global", "--provider", "claude"]], [["dure", "--global"]]])("refuses %j", (args) => {
