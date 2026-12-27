@@ -114,6 +114,13 @@ pub(super) async fn admit_replacement(
         target_provider,
     )
     .await?;
+    if let Some(error) = state
+        .first_setup_on_resume(&successor_intent, false)
+        .await
+        .map_err(store_error)?
+    {
+        return Err(error);
+    }
     account_conversations::admit_stopped(
         state,
         &successor_intent,

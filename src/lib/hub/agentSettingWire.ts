@@ -6,9 +6,9 @@
  * type that lists the kinds stays free of the store.
  */
 
-/** Every setting kind this desktop applies for a phone, in the catalog's
- * words and the order the phone's menu lists them. A row's
- * `presentation.agentSettings` lists those it offers for its agent. */
+/** Every setting kind the phone's menu can change on this desktop, in the
+ * catalog's words and the menu's order. A row's `presentation.agentSettings`
+ * lists those it offers for its agent. */
 export const HUB_AGENT_SETTING_KINDS = [
 	"recovery_pinned",
 	"notifications_muted",
@@ -17,9 +17,29 @@ export const HUB_AGENT_SETTING_KINDS = [
 /** A setting and the value to give it. Mirrors `AgentSetting`. */
 export type HubAgentSetting =
 	| { readonly kind: "notifications_muted"; readonly muted: boolean }
-	| { readonly kind: "recovery_pinned"; readonly pinned: boolean };
+	| { readonly kind: "recovery_pinned"; readonly pinned: boolean }
+	/** Pressed on the card of a stopped agent, never in the menu: the row's
+	 * `goOnWithModel` offers it. */
+	| { readonly kind: "go_on_with_model"; readonly stop: string; readonly model: string };
 
-export type HubAgentSettingKind = HubAgentSetting["kind"];
+export type HubAgentSettingKind = (typeof HUB_AGENT_SETTING_KINDS)[number];
+
+/** The model an agent that a limit stopped can go on with (#4621), as its row
+ * offers it. Mirrors `catalog::ModelOffer`. */
+export interface HubModelOffer {
+	/** The provider's name for the group of models whose limit is used up. */
+	readonly group: string;
+	/** The stop it goes on from. */
+	readonly stop: string;
+	readonly model: string;
+	/** What the provider calls `model`. */
+	readonly name: string;
+	/** The agent changes its model now. */
+	readonly moving?: true;
+	/** What the last press came to. The phone reads a word it doesn't know as
+	 * `unconfirmed`. */
+	readonly failed?: "unchanged" | "unconfirmed" | "untold";
+}
 
 /** What the hub emits. Matches `AgentSettingRequest` in `hub/agent_setting.rs`. */
 export interface HubAgentSettingDispatch {

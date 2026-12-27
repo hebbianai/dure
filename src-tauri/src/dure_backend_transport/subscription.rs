@@ -1536,6 +1536,11 @@ mod tests {
             .push(COMPACTION_FORM.into());
         let told = capabilities_for(&here, &kind).unwrap();
         assert!(told.contains(&COMPACTION_FORM), "{told:?}");
+        const FAILURE_FORM: &str = "agent_conversation.activity.failure.v1";
+        assert!(!told.contains(&FAILURE_FORM));
+        here.profile.expected.capabilities.push(FAILURE_FORM.into());
+        let told = capabilities_for(&here, &kind).unwrap();
+        assert!(told.contains(&FAILURE_FORM), "{told:?}");
     }
 
     #[test]

@@ -1,14 +1,16 @@
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use dure_backend_client::local_stream::{LocalListener, LocalStream};
 use futures_util::{SinkExt, StreamExt};
 use hmux_session_protocol::exit::ProviderExitDiagnostic;
 use serde_json::{Value, json};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{Child, Command};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
@@ -41,8 +43,13 @@ const MAX_UPSTREAM_MESSAGE_BYTES: usize = 1024 * 1024 * 1024;
 /// 15-minute backfill lease before it listens. Stopping it earlier leaves the
 /// lease held and every Codex session sharing that home fails until it lapses.
 /// A server that exits is still reported as soon as it exits.
+#[cfg(unix)]
 const UPSTREAM_READY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+#[cfg(unix)]
 const UPSTREAM_READY_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Codex serves its connection on a Unix socket, which it can't on Windows.
+const UNSUPPORTED_ON_WINDOWS: &str = "unsupported_on_windows";
 
 /// Starts every error code of this driver, as launch details carry it.
 pub(crate) const ERROR_PREFIX: &str = "dure_codex_connection_driver_";
@@ -73,6 +80,7 @@ impl CodexConnectionDriverError {
         }
         [
             "arguments_invalid",
+            UNSUPPORTED_ON_WINDOWS,
             "socket_target_invalid",
             "socket_parent_invalid",
             "socket_parent_unsafe",
@@ -163,7 +171,7 @@ impl DriverOptions {
     }
 }
 
-type Socket = WebSocketStream<UnixStream>;
+type Socket = WebSocketStream<LocalStream>;
 
 pub async fn run_from_arguments(
     arguments: impl Iterator<Item = OsString>,
@@ -177,6 +185,7 @@ async fn run_chat(
     arguments: impl Iterator<Item = OsString>,
 ) -> Result<(), CodexConnectionDriverError> {
     let options = DriverOptions::parse(arguments)?;
+    supported()?;
     validate_socket_target(&options.endpoint)?;
     validate_socket_target(&options.upstream)?;
     let mut child = Command::new(&options.executable)
@@ -226,7 +235,9 @@ async fn run_driver(
                     .map_err(|_| CodexConnectionDriverError::new("endpoint_accept_failed"))?,
             }
         };
-        let (stream, _) = accepted;
+        let Ok(stream) = accepted.check().await else {
+            continue;
+        };
         enlarge_send_buffer(&stream);
         let Ok(downstream) =
             accept_async_with_config(stream, Some(websocket_configuration())).await
@@ -708,14 +719,32 @@ async fn initialize_upstream(upstream: &mut Socket) -> Result<Value, CodexConnec
     Ok(result)
 }
 
+/// Refuses, before anything is started, where Codex isn't supported yet.
+fn supported() -> Result<(), CodexConnectionDriverError> {
+    if cfg!(windows) {
+        return Err(CodexConnectionDriverError::new(UNSUPPORTED_ON_WINDOWS));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn connect_upstream(
+    _path: &Path,
+    _child: &mut Child,
+    _limit: usize,
+) -> Result<Socket, CodexConnectionDriverError> {
+    Err(CodexConnectionDriverError::new(UNSUPPORTED_ON_WINDOWS))
+}
+
 /// The connection to the app-server `child` serves at `path`, reading
 /// messages of up to `limit` bytes.
+#[cfg(unix)]
 async fn connect_upstream(
     path: &Path,
     child: &mut Child,
     limit: usize,
 ) -> Result<Socket, CodexConnectionDriverError> {
-    let daemon_directory = fs::canonicalize("/tmp")
+    let daemon_directory = dunce::canonicalize("/tmp")
         .map(|root| root.join(format!("codex-daemon-{}", unsafe { libc::geteuid() })))
         .map_err(|_| CodexConnectionDriverError::new("upstream_socket_unsafe"))?;
     connect_upstream_in(path, child, &daemon_directory, limit).await
@@ -724,6 +753,7 @@ async fn connect_upstream(
 /// Codex 0.156+ binds inside its per-user daemon directory and publishes the
 /// requested path as a symlink. Accept only the alias Codex itself derives:
 /// sha256 of the canonical requested path, in a user-owned 0700 directory.
+#[cfg(unix)]
 fn codex_protected_socket_path(
     alias: &Path,
     daemon_directory: &Path,
@@ -732,13 +762,14 @@ fn codex_protected_socket_path(
     use std::os::unix::ffi::OsStrExt;
 
     let unsafe_socket = || CodexConnectionDriverError::new("upstream_socket_unsafe");
-    let parent =
-        fs::canonicalize(alias.parent().ok_or_else(unsafe_socket)?).map_err(|_| unsafe_socket())?;
+    let parent = dunce::canonicalize(alias.parent().ok_or_else(unsafe_socket)?)
+        .map_err(|_| unsafe_socket())?;
     let name = alias.file_name().ok_or_else(unsafe_socket)?;
     let hash = Sha256::digest(parent.join(name).as_os_str().as_bytes());
     Ok(daemon_directory.join(format!("{hash:x}")))
 }
 
+#[cfg(unix)]
 fn codex_rendezvous_socket(
     alias: &Path,
     daemon_directory: &Path,
@@ -762,6 +793,7 @@ fn codex_rendezvous_socket(
     Ok(physical)
 }
 
+#[cfg(unix)]
 async fn connect_upstream_in(
     path: &Path,
     child: &mut Child,
@@ -779,11 +811,11 @@ async fn connect_upstream_in(
             {
                 fs::set_permissions(path, fs::Permissions::from_mode(0o600))
                     .map_err(|_| CodexConnectionDriverError::new("upstream_socket_unsafe"))?;
-                UnixStream::connect(path).await
+                LocalStream::connect(path).await
             }
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 let socket = codex_rendezvous_socket(path, daemon_directory)?;
-                UnixStream::connect(socket).await
+                LocalStream::connect(socket).await
             }
             Err(error) if error.kind() == NotFound => Err(error),
             _ => return Err(CodexConnectionDriverError::new("upstream_socket_unsafe")),
@@ -805,14 +837,14 @@ async fn connect_upstream_in(
 }
 
 async fn open_upstream(path: &Path) -> Result<Socket, CodexConnectionDriverError> {
-    let stream = UnixStream::connect(path)
+    let stream = LocalStream::connect(path)
         .await
         .map_err(|_| CodexConnectionDriverError::new("upstream_connect_failed"))?;
     handshake_upstream(stream, MAX_MESSAGE_BYTES).await
 }
 
 async fn handshake_upstream(
-    stream: UnixStream,
+    stream: LocalStream,
     limit: usize,
 ) -> Result<Socket, CodexConnectionDriverError> {
     enlarge_send_buffer(&stream);
@@ -833,7 +865,7 @@ fn validate_socket_target(path: &Path) -> Result<(), CodexConnectionDriverError>
         .map_err(CodexConnectionDriverError::new)
 }
 
-fn bind_endpoint(path: &Path) -> Result<UnixListener, CodexConnectionDriverError> {
+fn bind_endpoint(path: &Path) -> Result<LocalListener, CodexConnectionDriverError> {
     crate::private_driver_socket::bind_endpoint(path).map_err(CodexConnectionDriverError::new)
 }
 

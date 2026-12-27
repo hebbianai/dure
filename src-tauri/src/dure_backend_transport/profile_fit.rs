@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::{
     compare_version,
-    operation_capability::requestable_capabilities,
+    operation_capability::{requestable_capabilities, SUGGEST_PROVIDER},
     subscription::{subscription_capabilities, FOLDER_ANSWERS},
     ExpectedBackend, ProtocolVersion,
 };
@@ -27,6 +27,8 @@ pub(super) struct ProfileFit {
     /// Whether a server takes the person's answers about folders from this app
     /// (#3460). One that doesn't still lacks nothing.
     takes_folder_answers: bool,
+    /// The optional Auto choice needs both the read and the launch.
+    offers_provider_choice: bool,
 }
 
 /// Every capability a request or a subscription from one of the app's
@@ -50,6 +52,9 @@ pub(super) fn profile_fit(expected: &ExpectedBackend) -> ProfileFit {
             .filter(|capability| !declares(capability))
             .collect(),
         takes_folder_answers: declares(FOLDER_ANSWERS),
+        offers_provider_choice: declares(SUGGEST_PROVIDER)
+            && declares("agent_spawn.provider_choice.v1")
+            && declares("agent_spawn.start.v1"),
         protocol_supported: compare_version(&expected.protocol.minimum, &APP_PROTOCOL).is_le()
             && compare_version(&expected.protocol.maximum, &APP_PROTOCOL).is_ge(),
     }
@@ -98,6 +103,7 @@ mod tests {
                 missing_capabilities: Vec::new(),
                 protocol_supported: true,
                 takes_folder_answers: true,
+                offers_provider_choice: true,
             }
         );
     }
@@ -141,6 +147,7 @@ mod tests {
                 missing_capabilities: Vec::new(),
                 protocol_supported: true,
                 takes_folder_answers: true,
+                offers_provider_choice: true,
             }
         );
     }
@@ -157,8 +164,20 @@ mod tests {
                 missing_capabilities: Vec::new(),
                 protocol_supported: true,
                 takes_folder_answers: false,
+                offers_provider_choice: true,
             }
         );
+    }
+
+    #[test]
+    fn manual_starts_still_fit_when_either_half_of_auto_is_absent() {
+        for absent in [SUGGEST_PROVIDER, "agent_spawn.provider_choice.v1"] {
+            let mut older = this_release();
+            older.retain(|capability| capability != absent);
+            let fit = profile_fit(&expected(older, (1, 0), (1, 0)));
+            assert!(!fit.offers_provider_choice);
+            assert!(fit.missing_capabilities.is_empty());
+        }
     }
 
     #[test]
