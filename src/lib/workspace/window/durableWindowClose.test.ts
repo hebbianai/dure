@@ -107,4 +107,103 @@ describe("durable window close barrier", () => {
 		expect(close).toHaveBeenCalledOnce();
 		expect(onFailure).toHaveBeenCalledOnce();
 	});
+
+	it("stays open, with nothing said, when the window says it stays", async () => {
+		let stays = true;
+		const order: string[] = [];
+		const onFailure = vi.fn();
+		const preventDefault = vi.fn();
+		const barrier = createDurableWindowCloseBarrier({
+			prepare: async () => {
+				order.push("prepare");
+			},
+			// Asked after the preparation, whose outcome it tells.
+			stays: () => {
+				order.push("stays?");
+				return stays;
+			},
+			settleDurableState: async () => {
+				order.push("settle");
+			},
+			close: async () => {
+				order.push("close");
+			},
+			onFailure,
+		});
+
+		await barrier.handle({ preventDefault });
+		expect(preventDefault).toHaveBeenCalledOnce();
+		expect(order).toEqual(["prepare", "stays?"]);
+		expect(onFailure).not.toHaveBeenCalled();
+
+		// The next request asks again, and closes once nothing keeps the window.
+		stays = false;
+		order.length = 0;
+		await barrier.handle({ preventDefault: vi.fn() });
+		expect(order).toEqual(["prepare", "stays?", "settle", "close"]);
+	});
+
+	it("does not count a window that stayed as a failed close", async () => {
+		const answers = [true, false];
+		const close = vi.fn(async () => undefined);
+		const onFailure = vi.fn();
+		const barrier = createDurableWindowCloseBarrier({
+			stays: () => answers.shift() ?? false,
+			settleDurableState: async () => {
+				throw new Error("durable write failed");
+			},
+			close,
+			onFailure,
+		});
+
+		await barrier.handle({ preventDefault: vi.fn() });
+		// A failure after it is the first one: said, and the window is kept.
+		await barrier.handle({ preventDefault: vi.fn() });
+		expect(onFailure).toHaveBeenCalledOnce();
+		expect(close).not.toHaveBeenCalled();
+	});
+
+	it("closes a window that would stay once the app is quitting", async () => {
+		const order: string[] = [];
+		const stays = vi.fn(() => true);
+		const barrier = createDurableWindowCloseBarrier({
+			prepare: async () => {
+				order.push("prepare");
+			},
+			stays,
+			settleDurableState: async () => {
+				order.push("settle");
+			},
+			close: async () => {
+				order.push("close");
+			},
+		});
+
+		barrier.appQuitting();
+		await barrier.handle({ preventDefault: vi.fn() });
+		expect(order).toEqual(["prepare", "settle", "close"]);
+		expect(stays).not.toHaveBeenCalled();
+	});
+
+	it("closes when the quit begins while the preparation is still running", async () => {
+		let prepared: (() => void) | undefined;
+		const close = vi.fn(async () => undefined);
+		const barrier = createDurableWindowCloseBarrier({
+			prepare: () =>
+				new Promise<void>((resolve) => {
+					prepared = resolve;
+				}),
+			stays: () => true,
+			settleDurableState: async () => undefined,
+			close,
+		});
+
+		// The person's own close, then the quit's, which joins it.
+		const asked = barrier.handle({ preventDefault: vi.fn() });
+		barrier.appQuitting();
+		const joined = barrier.handle({ preventDefault: vi.fn() });
+		prepared?.();
+		await Promise.all([asked, joined]);
+		expect(close).toHaveBeenCalledOnce();
+	});
 });

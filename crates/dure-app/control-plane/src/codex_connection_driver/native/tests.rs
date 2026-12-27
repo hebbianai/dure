@@ -397,7 +397,7 @@ fn managed_lifecycle(directory: &Path, guidance: Option<String>) -> ManagedLifec
     ManagedLifecycle {
         guidance,
         resume_permissions: None,
-        reporter: ManagedAgentStateReporter::new("/usr/bin/false", directory)
+        reporter: ManagedAgentStateReporter::new("/usr/bin/false", directory, ReportWait::OneTry)
             .with_discovery_root(directory.join("discovery")),
         request: ManagedAttachRequest::new("fixture-session", "fixture-workspace").unwrap(),
         fence: SessionFence {

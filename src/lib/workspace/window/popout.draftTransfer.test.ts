@@ -17,6 +17,7 @@ import {
 import { recoverCurrentDurableStoreProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import { movePanelsToDesktop } from "@/lib/workspace/dock";
+import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import {
 	getDockview,
 	movingPanels,
@@ -32,9 +33,10 @@ import { executeAgentSessionWindowCommand } from "./agentSessionWindowCommandRun
 import { mountedWindowGeneration } from "./mountedWindowIdentity";
 import {
 	popOutPanels,
+	popoutWindowStays,
 	returnPopoutPanels,
-	returnPopoutWindow,
 } from "./popout";
+import { reopenPopoutWindows } from "./popoutWindowReopening";
 
 type State = ReturnType<typeof useStore.getState>;
 const context = vi.hoisted(() => ({
@@ -1481,7 +1483,7 @@ it("return says so at the pane, and keeps its Space and pane, when the move back
 	expect(failuresSaid().map((toast) => toast.paneId)).toEqual([panelId]);
 });
 
-it("\"Return\" keeps its window open, and says so at the pane, when the move back is refused", async () => {
+it("a popout window asked to close stays open, and says so at the pane, when the move back is refused", async () => {
 	const api = source("term:x", { sessionId: "x" }, "terminal");
 	context.source.setState((state) => ({
 		spaces: [
@@ -1490,7 +1492,8 @@ it("\"Return\" keeps its window open, and says so at the pane, when the move bac
 		],
 		layouts: { ...state.layouts, origin: "not a layout" },
 	}));
-	await returnPopoutWindow("source");
+	expect(await returnPopoutPanels("source")).toBe(false);
+	expect(popoutWindowStays("source")).toBe(true);
 	expect(context.closed).not.toHaveBeenCalled();
 	expect(api.getPanel("term:x")).toBeDefined();
 	expect(
@@ -1499,7 +1502,7 @@ it("\"Return\" keeps its window open, and says so at the pane, when the move bac
 	expect(failuresSaid().map((toast) => toast.paneId)).toEqual(["term:x"]);
 });
 
-it("\"Return\" closes a window that has no panes to return", async () => {
+it("a popout window with no panes to return closes", async () => {
 	dock("source");
 	context.source.setState({
 		spaces: [
@@ -1507,17 +1510,27 @@ it("\"Return\" closes a window that has no panes to return", async () => {
 			{ id: "origin", name: "Origin" },
 		],
 	});
-	await returnPopoutWindow("source");
-	expect(context.closed).toHaveBeenCalledOnce();
+	expect(await returnPopoutPanels("source")).toBe(false);
+	expect(popoutWindowStays("source")).toBe(false);
 	expect(failuresSaid()).toEqual([]);
 });
 
-it("\"Return\" closes a window whose Space is gone", async () => {
-	await returnPopoutWindow("gone");
-	expect(context.closed).toHaveBeenCalledOnce();
+it("a popout window whose Space is gone closes", async () => {
+	// Its panes are still on screen, and belong to no Space.
+	const api = source("term:x", { sessionId: "x" }, "terminal");
+	context.source.setState({ spaces: [{ id: "origin", name: "Origin" }] });
+	expect(await returnPopoutPanels("source")).toBe(false);
+	expect(api.getPanel("term:x")).toBeDefined();
+	expect(popoutWindowStays("source")).toBe(false);
 });
 
-it("\"Return\" closes its window once, with the panes that went back", async () => {
+it("a window that shows a regular Space is not kept open by its panes", async () => {
+	source("term:x", { sessionId: "x" }, "terminal");
+	expect(await returnPopoutPanels("source")).toBe(false);
+	expect(popoutWindowStays("source")).toBe(false);
+});
+
+it("a popout window closes with the panes that went back", async () => {
 	source("term:x", { sessionId: "x" }, "terminal");
 	context.source.setState({
 		spaces: [
@@ -1525,7 +1538,9 @@ it("\"Return\" closes its window once, with the panes that went back", async () 
 			{ id: "origin", name: "Origin" },
 		],
 	});
-	await returnPopoutWindow("source");
+	expect(await returnPopoutPanels("source")).toBe(true);
+	expect(popoutWindowStays("source")).toBe(false);
+	// The return asks once for the window that showed them to close.
 	expect(context.closed).toHaveBeenCalledOnce();
 	expect(
 		context.source.getState().spaces.some((space) => space.id === "source"),
@@ -1540,16 +1555,16 @@ it("a return asked for again while the panes are on their way joins the first", 
 			{ id: "origin", name: "Origin" },
 		],
 	});
-	// The "Return" button, then the window's close button.
-	const asked = [returnPopoutWindow("source"), returnPopoutPanels("source")];
+	// The closing window, and the pane menu's return.
+	const asked = [returnPopoutPanels("source"), returnPopoutPanels("source")];
 	expect(await asked[1]).toBe(true);
-	await asked[0];
+	expect(await asked[0]).toBe(true);
 	expect(context.closed).toHaveBeenCalledOnce();
 	// The next return starts anew, and finds nothing left.
 	expect(await returnPopoutPanels("source")).toBe(false);
 });
 
-it("\"Return\" keeps a window that still has a draft move to settle", async () => {
+it("a popout window that still has a draft move to settle stays open", async () => {
 	dock("source");
 	context.source.setState({
 		spaces: [
@@ -1566,8 +1581,65 @@ it("\"Return\" keeps a window that still has a draft move to settle", async () =
 			} as never,
 		},
 	});
-	await returnPopoutWindow("source");
+	expect(await returnPopoutPanels("source")).toBe(false);
+	expect(popoutWindowStays("source")).toBe(true);
 	expect(context.closed).not.toHaveBeenCalled();
+});
+
+it("a return that ends in an error is logged, and lets a window that shows no pane any more close", async () => {
+	const api = source("term:x", { sessionId: "x" }, "terminal");
+	const { removeSpace } = context.source.getState();
+	context.source.setState({
+		spaces: [
+			{ id: "source", name: "Popout", kind: "popout", originSpaceId: "origin" },
+			{ id: "origin", name: "Origin" },
+		],
+		// The panes go back, and then their Space cannot be removed.
+		removeSpace: () => {
+			throw new Error("the Space was not removed");
+		},
+	});
+	const log = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		expect(await returnPopoutPanels("source")).toBe(false);
+		expect(log).toHaveBeenCalledWith(
+			"[pane return:source]",
+			expect.objectContaining({ message: "the Space was not removed" }),
+		);
+	} finally {
+		log.mockRestore();
+		context.source.setState({ removeSpace });
+	}
+	expect(api.getPanel("term:x")).toBeUndefined();
+	expect(popoutWindowStays("source")).toBe(false);
+});
+
+it("a pane left in its popout Space by a move back that was refused comes back in that window at the next start", async () => {
+	source("term:x", { sessionId: "x" }, "terminal");
+	context.source.setState((state) => ({
+		spaces: [
+			{ id: "source", name: "Popout", kind: "popout", originSpaceId: "origin" },
+			{ id: "origin", name: "Origin" },
+		],
+		layouts: { ...state.layouts, origin: "not a layout" },
+	}));
+	// The window would stay; a quit closes it all the same, with the pane
+	// still saved in its Space.
+	expect(await returnPopoutPanels("source")).toBe(false);
+	expect(popoutWindowStays("source")).toBe(true);
+	expect(
+		panelsFromLayout(context.source.getState().layouts.source).map(
+			(panel) => panel.id,
+		),
+	).toEqual(["term:x"]);
+
+	// The next start: the main window is the only one, and opens that window
+	// without taking the keyboard.
+	context.open.mockReset().mockResolvedValue(true);
+	await reopenPopoutWindows();
+	expect(context.open.mock.calls).toEqual([
+		["source", "Popout", { focus: false }],
+	]);
 });
 
 /** A pane in the new window whose draft is still arriving: the window refused

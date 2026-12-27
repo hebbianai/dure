@@ -772,7 +772,7 @@ mod tests {
             "workspace-source",
             "fixture",
             PermissionMode::Default,
-            "/tmp",
+            std::env::temp_dir(),
             vec![command.to_string()],
             24,
             80,

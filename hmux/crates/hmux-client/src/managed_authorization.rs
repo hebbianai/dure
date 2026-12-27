@@ -1,5 +1,5 @@
 use crate::connection::{ConnectionOptions, LocalAttachRole};
-use crate::error::host_refused;
+use crate::error::{GRANT_TIMEOUT_CODE, host_refused};
 use crate::{ClientError, LocalSession, SessionClass};
 use hmux_session_protocol::{
     FrameBody, MANAGED_AUTHORIZATION_GRANT_CAPABILITY, ManagedAuthorizationGrantRequest,
@@ -80,7 +80,7 @@ impl LocalSession {
             let elapsed = started.elapsed();
             if elapsed >= GRANT_RECEIPT_TIMEOUT {
                 return Err(ClientError::transport(
-                    "hmux_managed_authorization_grant_timeout",
+                    GRANT_TIMEOUT_CODE,
                     "Hmux Host did not mint a managed authorization grant",
                 ));
             }
