@@ -49,14 +49,19 @@ describe("Windows desktop configuration boundary", () => {
   // uninstaller deletes only its own version's files (#4747).
   test("the uninstaller removes every shipped file, also once a later version drops it", () => {
     const hooks = "src-tauri/windows/installer-hooks.nsh";
+    // What the installer's own hooks delete doesn't count.
+    const uninstalling = [
+      ...read(hooks).matchAll(/^!macro NSIS_HOOK_(?:PRE|POST)UNINSTALL$[^]*?^!macroend$/gm),
+    ].join("\n");
     const paths = (command) =>
-      [...read(hooks).matchAll(new RegExp(`^ *${command} "\\$INSTDIR(.*)"$`, "gm"))].map(
+      [...uninstalling.matchAll(new RegExp(`^ *${command} "\\$INSTDIR(.*)"$`, "gm"))].map(
         ([, file]) => file.slice(1).replaceAll("\\", "/"),
       );
     const folders = paths("RMDir /r");
     const files = paths("Delete");
     const emptied = paths("RMDir");
 
+    const retired = ["plugins/beads/"];
     const shipped = ["src-tauri/tauri.conf.json", "src-tauri/tauri.windows.conf.json"].flatMap(
       (config) => {
         const { externalBin, resources } = json(config).bundle;
@@ -70,7 +75,7 @@ describe("Windows desktop configuration boundary", () => {
       folders.some((folder) => `${target}/`.startsWith(`${folder}/`)) ||
       files.some((file) => path.posix.matchesGlob(target, file));
     expect(
-      shipped.filter((target) => !removed(target)),
+      [...retired, ...shipped].filter((target) => !removed(target)),
       `Add these to ${hooks}, and never take a line out there: a retired resource is still on the machine of everybody who updated from a version that had it`,
     ).toEqual([]);
 

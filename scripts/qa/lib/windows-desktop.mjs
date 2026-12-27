@@ -172,6 +172,7 @@ export async function uninstall(own = []) {
   run(path.join(installFolder, "uninstall.exe"), ["/S"]);
   // The uninstaller goes on from a copy of itself after this returns.
   await eventually("Windows no longer lists Dure", () => !listedAsInstalled(), 60);
+  await eventually("the uninstaller ends", () => !uninstallerRuns());
   // The files and the folders they are in.
   const allowed = new Set(own.flatMap((file) => file.split("\\").map((_, at, parts) => parts.slice(0, at + 1).join("\\"))));
   const left = () => {
