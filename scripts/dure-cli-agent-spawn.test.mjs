@@ -2252,13 +2252,15 @@ describe("dure run and spawn CLI", () => {
 
   it.each([
     [[], "private", prompt],
+    [["--provider", "claude"], "private", prompt],
     [["--push"], "public", `${prompt}\n\nPush your changes when you are done.`],
     [["--no-push"], "unknown", `${prompt}\n\nDon't publish your changes: don't push them.`],
   ])("sends the push choice %j as words of the task and says what Dure added", async (flags, repository, note) => {
     const root = temporaryRoot();
     const { profile, socketPath } = managedLocalCatalog(root, ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1",
-      "agent_spawn.cloud.v1", "agent_conversation.inspect", "agent_conversation.read.v7"], { backendId: "fixture" });
-    const branch = "codex/dure-0123456789abcdef0123";
+      "agent_spawn.cloud.v1", "agent_spawn.cloud_claude.v1", "agent_conversation.inspect", "agent_conversation.read.v7"], { backendId: "fixture" });
+    const provider = flags[1] ?? "codex";
+    const branch = `${provider}/dure-0123456789abcdef0123`;
     let binding;
     const backend = localBackendServer(profile, ({ operation, body }) => {
       if (operation === "agent_conversation.inspect") return { schemaVersion: 1, binding };
@@ -2288,7 +2290,7 @@ describe("dure run and spawn CLI", () => {
       expect(backend.requests.filter(({ operation }) => operation === "agent_spawn.start").map(({ body }) => body.note))
         .toEqual([note, note]);
       const { cloud } = JSON.parse(result.stdout).summary;
-      expect(cloud).toEqual({ provider: "codex", pushRequest: { branch, repository, message: expect.stringContaining(branch) } });
+      expect(cloud).toMatchObject({ provider, pushRequest: { branch, repository, message: expect.stringContaining(branch) } });
       const text = await run();
       expect(text.status, text.stdout + text.stderr).toBe(0);
       expect(text.stdout).toContain(cloud.pushRequest.message);

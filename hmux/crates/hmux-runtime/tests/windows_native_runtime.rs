@@ -1106,6 +1106,50 @@ fn send_or_hold(
     delivery
 }
 
+/// The state of the session's agent, as the Host gives it to a new observer.
+/// A terminal surface gets none of its own on Windows.
+fn published_state(
+    fixture: &WindowsAgentPromptFixture,
+) -> Option<Box<hmux_client::AgentRuntimeStateDescriptor>> {
+    let descriptor = fixture.created.session().descriptor();
+    let observer = LocalSessionObserver::connect(
+        &LocalSessionCatalog::new(&fixture.discovery_root),
+        &SessionSelector::new(
+            descriptor.session_id.clone(),
+            Some(descriptor.workspace_id.clone()),
+        ),
+        ObserverAttachOptions::default(),
+    )
+    .unwrap();
+    let state = observer
+        .attachment()
+        .initial_snapshot
+        .agent_runtime_state
+        .clone();
+    observer.detach().unwrap();
+    state
+}
+
+/// Waits until the Host tells a new reader `expected` of the brief left with
+/// it.
+fn wait_for_fresh_prompt(
+    fixture: &WindowsAgentPromptFixture,
+    expected: hmux_client::FreshPromptProjection,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let said = published_state(fixture).and_then(|state| state.fresh_prompt);
+        if said == Some(expected) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Host says {said:?} of the brief instead of {expected:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// What the person types in the session's terminal, written as its own input.
 fn person_types(fixture: &WindowsAgentPromptFixture, keys: &str) {
     let descriptor = fixture.created.session().descriptor();
@@ -1142,6 +1186,9 @@ fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows(
         .expect_err("another brief cannot take the held one's place");
     assert_eq!(other.code(), "hmux_agent_prompt_runtime_changed");
     assert_eq!(other.delivery_state(), "not_written");
+    // This program is no agent the Host knows by its process. Until it
+    // reports, there is no state that could say what became of the brief.
+    assert!(published_state(&fixture).is_none());
 
     person_types(&fixture, "\r");
     std::thread::sleep(Duration::from_secs(1));
@@ -1172,6 +1219,7 @@ fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows(
         ["BRIEF", "DRAIN"],
         "the brief is typed once"
     );
+    wait_for_fresh_prompt(&fixture, hmux_client::FreshPromptProjection::WRITTEN);
     fixture.stop("held-dialog");
 }
 
@@ -1206,6 +1254,12 @@ fn the_persons_own_prompt_ends_a_held_brief_untyped_on_windows() {
             .collect::<Vec<_>>(),
         ["MY_OWN", "DRAIN"]
     );
+    wait_for_fresh_prompt(
+        &fixture,
+        hmux_client::FreshPromptProjection::let_go(
+            hmux_client::FreshPromptLetGoReason::PersonPrompt,
+        ),
+    );
     fixture.stop("held-person");
 }
 
@@ -1220,25 +1274,10 @@ fn a_programs_own_dialog_report_reaches_the_host_through_conpty() {
         WindowsAgentPromptFixture::running("program-status", "program_status_fixture_provider");
     wait_for_snapshot(fixture.created.session(), PROGRAM_STATUS_WRITTEN, (24, 80));
 
-    let descriptor = fixture.created.session().descriptor();
     let deadline = Instant::now() + Duration::from_secs(2);
     let reported = loop {
-        let observer = LocalSessionObserver::connect(
-            &LocalSessionCatalog::new(&fixture.discovery_root),
-            &SessionSelector::new(
-                descriptor.session_id.clone(),
-                Some(descriptor.workspace_id.clone()),
-            ),
-            ObserverAttachOptions::default(),
-        )
-        .unwrap();
-        let runtime = observer
-            .attachment()
-            .initial_snapshot
-            .agent_runtime_state
-            .clone()
+        let runtime = published_state(&fixture)
             .expect("the Host publishes the state of the agent it launched");
-        observer.detach().unwrap();
         let reported = runtime.program_status.map(|status| status.state);
         if reported.is_some() || Instant::now() >= deadline {
             break reported;
