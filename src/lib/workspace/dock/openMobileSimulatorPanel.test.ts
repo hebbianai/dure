@@ -100,6 +100,21 @@ it("saves the Space's layout with the simulator a request opened there", async (
 	expect(api.panels).toHaveLength(1);
 });
 
+it("refuses a Space that was replaced while the simulator opened, and leaves no pane", async () => {
+	const api = mountedSpace();
+	const replaced = api.onDidAddPanel(() => unregisterDockview("space-one", api));
+	await expect(
+		openMobileSimulatorPanelInSpace("space-one"),
+	).rejects.toMatchObject({
+		code: "pane_changed",
+		message: "Space space-one changed before the simulator pane was saved",
+	});
+	replaced.dispose();
+	expect(api.panels).toEqual([]);
+	expect(useStore.getState().layouts).toEqual({});
+	expect(holder.publishLayoutPush).not.toHaveBeenCalled();
+});
+
 it("opens no simulator for a request that names a Space that is gone", async () => {
 	const api = mountedSpace();
 	await expect(openMobileSimulatorPanelInSpace("gone")).rejects.toThrow(
