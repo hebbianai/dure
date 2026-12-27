@@ -93,14 +93,18 @@ export function terminalTurnFailure(
 
 /** When the usage limit `runtime` stands at resets, while the backend lists
  * that very episode and the reset is ahead of `nowMs`: what a phone's row
- * says of it (#4708). The hub's own rows go by the same rule
+ * says of it (#4708). Only in a `displayState` that waits on the person: one
+ * that recovery moves or continues says that instead, and the reading of a
+ * session the desktop lost sight of stays in the store. The hub's own rows go by the same rule
  * (`Shows::at_limit` in `crates/dure-app/phone-hub/src/row_state.rs`). */
 export function matchedLimitResetMs(
+	displayState: string | undefined,
 	runtime: LimitedRuntime | undefined,
 	limitReached: Pick<RecoveryLimitReached, "terminalEpoch" | "attentionId" | "resetsAtMs"> | undefined,
 	nowMs: number,
 ): number | undefined {
-	const resetsAtMs = canStandAtLimit(runtime)
+	const waits = displayState === "error" || displayState === "limit" || displayState === "input";
+	const resetsAtMs = waits && canStandAtLimit(runtime)
 		? matchedLimitReached(runtime, limitReached)?.resetsAtMs
 		: undefined;
 	return resetsAtMs !== undefined && resetsAtMs > nowMs ? resetsAtMs : undefined;

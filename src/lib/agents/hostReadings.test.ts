@@ -41,6 +41,7 @@ interface HostReading {
 	readonly source: string;
 	readonly turn_completed_count?: string;
 	readonly startup_gate?: string;
+	readonly turn_failure?: string;
 	readonly input_reason?: string;
 	readonly background_work?: boolean;
 	readonly scheduled_only?: boolean;
@@ -71,6 +72,7 @@ interface Step {
 	readonly signOutAgeMs?: number;
 	/** The time the row is shown at, in a case with `limitReached`. */
 	readonly nowMs?: number;
+	readonly faultAgeMs?: number;
 	readonly due?: Due | null;
 	readonly shows: Shows;
 }
@@ -99,6 +101,10 @@ interface Case {
 	readonly desktopDiffers?: string;
 	readonly signOutMove?: NonNullable<AgentTierInputs["signedOutSwitch"]>;
 	readonly limitReached?: Omit<RecoveryLimitReached, "agentId">;
+	readonly fault?: {
+		readonly waits: boolean;
+		readonly over?: { readonly terminalEpoch: string; readonly attentionId: string; readonly wentOn: boolean };
+	};
 	readonly steps: readonly Step[];
 }
 
@@ -141,6 +147,7 @@ function desktopReading(reading: HostReading): HmuxAgentRuntimeState {
 				}
 			: {}),
 		...(reading.startup_gate ? { startupGate: reading.startup_gate } : {}),
+		...(reading.turn_failure ? { turnFailure: reading.turn_failure } : {}),
 		...(reading.input_reason ? { inputReason: reading.input_reason } : {}),
 		// The wire leaves both out while false.
 		...(reading.background_work ? { backgroundWork: true } : {}),
@@ -156,12 +163,22 @@ const DUE_KIND: Readonly<Record<AttentionEpisodeKind, Due["kind"]>> = {
 	done: "turnFinished",
 };
 
+/** What recovery says of a passing fault, as this window keeps it. */
+function faultTiers({ waits, over }: NonNullable<Case["fault"]>): Partial<AgentTierInputs> {
+	return {
+		faultOver: over
+			? { terminalEpoch: over.terminalEpoch, attentionId: over.attentionId, outcome: over.wentOn ? "went_on" : "lasts" }
+			: null,
+		...(waits ? { continuesAtMs: START_MS } : {}),
+	};
+}
+
 /** When the replay of a case starts, in the watcher's clock. */
 const START_MS = 1_000_000;
 
 /** One case through the desktop's attention watcher, round by round, as it
  * runs: what each row publishes and which episodes it tells. The watcher's
- * clock stands at each step's sign-out age, so it measures the age itself. */
+ * clock stands at each step's sign-out or fault age, so it measures the age itself. */
 function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 	let previous = new Map<string, AgentDisplayState>();
 	let approvalSignatures = new Map<string, string>();
@@ -175,6 +192,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 			hmux,
 			hmuxObserved: true,
 			...(item.signOutMove ? { signedOutSwitch: item.signOutMove } : {}),
+			...(item.fault ? faultTiers(item.fault) : {}),
 		};
 		const source: AgentAttentionSource = {
 			agentId: "agent-1",
@@ -191,7 +209,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 				turnCompletedCounts,
 				waitingSince,
 				episodesSeen,
-				nowMs: START_MS + (step.signOutAgeMs ?? index),
+				nowMs: START_MS + (step.signOutAgeMs ?? step.faultAgeMs ?? index),
 			},
 		);
 		// What the screen publishes for the row (`useHubSidebarLayout.ts`).
@@ -199,7 +217,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 			displayState: resolved.displayStates["agent-1"],
 			switchingAccount: resolved.switchingAccount["agent-1"],
 			hostWait: hostWaitOf(hmux),
-			limitResetsAtMs: matchedLimitResetMs(hmux, item.limitReached, step.nowMs ?? 0),
+			limitResetsAtMs: matchedLimitResetMs(resolved.displayStates["agent-1"], hmux, item.limitReached, step.nowMs ?? 0),
 		});
 		const shows: Shows = {
 			displayState: presentation.displayState ?? "",
@@ -274,10 +292,10 @@ describe("the shared table of Host readings", () => {
 	});
 
 	// The desktop's notifier tells the episode the table's `due` says. A case
-	// of recovery's move pins only what the row shows.
+	// of what recovery does pins only what the row shows.
 	it.each(
 		table.cases
-			.filter((item) => !item.desktopDiffers && !item.signOutMove)
+			.filter((item) => !item.desktopDiffers && !item.signOutMove && !item.fault)
 			.map((item) => [item.name, item] as const),
 	)("%s: the desktop tells what is due", (_name, item) => {
 		const rounds = replay(item);

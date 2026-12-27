@@ -60,6 +60,7 @@ import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionH
 import { useSpaces } from "@/components/spaces/useSpaces";
 import { sessionAccountSummary } from "@/lib/hub/sessionAccount";
 import {
+	publishedWait,
 	type SessionAgentRelation,
 	sessionPresentation,
 } from "@/lib/hub/sessionPresentation";
@@ -147,6 +148,7 @@ export function useHubSidebarLayoutForSpaces(
 	// Each Agent's backend wait to continue it after its usage limit resets:
 	// the phone's needs-person authority reads it beside the display state.
 	const recoveryWaits = useAgentAttention((state) => state.recoveryWaits);
+	const recoveryFaults = useAgentAttention((state) => state.recoveryFaults);
 	// Each Agent's reached model-group usage limit while recovery is off.
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
 	// The limit that stopped each Chat agent, said only while it stands on it.
@@ -274,16 +276,17 @@ export function useHubSidebarLayoutForSpaces(
 	 * desktop's rows read it: the backend's own wait, not the row's words. */
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => {
-			// The reading of a session the desktop lost sight of stays in the
-			// store; its state says that nobody knows it now.
 			const { displayState } = stateOf(agent);
-			const failed = isFailedDisplayState(displayState);
 			return {
-				continuesAtMs: recoveryWaits[agent.id],
+				...publishedWait(
+					recoveryWaits[agent.id],
+					recoveryFaults[agent.id],
+					runtimeStates[agent.sessionId]?.attention === "error",
+					Date.now(),
+				),
 				limitResetsAtMs:
-					(failed || displayState === "input"
-						? matchedLimitResetMs(runtimeStates[agent.sessionId], recoveryLimits[agent.id], Date.now())
-						: undefined) ?? (failed ? chatLimits[agent.id] : undefined),
+					matchedLimitResetMs(displayState, runtimeStates[agent.sessionId], recoveryLimits[agent.id], Date.now()) ??
+					(isFailedDisplayState(displayState) ? chatLimits[agent.id] : undefined),
 				restingSinceMs: restingSince[agent.id],
 				waitsForLead: waitsForLead[agent.id],
 				switchingAccount: switchingAccount[agent.id],
@@ -292,7 +295,7 @@ export function useHubSidebarLayoutForSpaces(
 				recoveryPinned: recoveryKept[agent.id],
 			};
 		},
-		[recoveryWaits, recoveryLimits, runtimeStates, chatLimits, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, recoveryLimits, runtimeStates, chatLimits, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */

@@ -44,9 +44,11 @@ use crate::seats::SessionKey;
 use dure_hub_protocol::agent_chat::HubChatSession;
 use dure_hub_protocol::catalog::{
     HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
+    SessionRecoveryFault,
 };
 use dure_hub_protocol::push::PushId;
 use dure_hub_protocol::question::SessionQuestion;
+use dure_provider_profile::transcript::writes_api_errors;
 use hmux_session_protocol::{
     AgentApprovalRequest, AgentRuntimeAttention, AgentRuntimeLifecycle,
     is_program_status_format_char,
@@ -193,6 +195,12 @@ pub struct Recovery {
     /// When the same account continues the Agent after its usage limit
     /// resets, in Unix milliseconds, while recovery waits for that.
     pub continues_at_ms: HashMap<String, u64>,
+    /// The Agents that wait to go on by themselves after a passing fault
+    /// (#4529).
+    pub fault_waits: HashMap<String, FaultWait>,
+    /// The error each Agent's recovery was last done with; none when it
+    /// could not be read, and then no error waits for what recovery says.
+    pub faults_over: Option<HashMap<String, row_state::FaultOver>>,
     /// When the usage limit a chat agent's last turn stopped at resets, in
     /// Unix milliseconds (#4588).
     pub limit_resets_at_ms: HashMap<String, u64>,
@@ -204,6 +212,15 @@ pub struct Recovery {
     pub resting_sessions: HashMap<SessionKey, Rest>,
     /// The Agents whose open request is still their lead's to answer (#4149).
     pub wait_for_leads: HashSet<String>,
+}
+
+/// A wait to go on after a passing fault.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FaultWait {
+    pub fault: SessionRecoveryFault,
+    /// When it goes on, in Unix milliseconds; none once that has passed, or
+    /// while it waits for the provider to answer.
+    pub continues_at_ms: Option<u64>,
 }
 
 impl Recovery {
@@ -667,7 +684,7 @@ impl WatchedRows {
                 continue;
             }
             if let Some(chat) = held.chats.get(&row.agent_id) {
-                let shows = row_state::shows(&chat.reading, None);
+                let shows = row_state::shows(&chat.reading, None, None);
                 let presentation = row
                     .presentation
                     .get_or_insert_with(SessionPresentation::default);
@@ -795,14 +812,28 @@ impl WatchedRows {
             if !states {
                 continue;
             }
-            let sign_out = recovery.sign_out_moves.get(&watched.agent_id).map(|move_| {
-                (
-                    move_,
-                    held.wait_age(&row.session_id, &watched.reading, now_ms),
-                )
-            });
+            let age_ms = held.wait_age(&row.session_id, &watched.reading, now_ms);
+            let sign_out = recovery
+                .sign_out_moves
+                .get(&watched.agent_id)
+                .map(|move_| (move_, age_ms));
+            // A wait listed for an agent whose turn finished since is over.
+            let fault_wait = recovery
+                .fault_waits
+                .get(&watched.agent_id)
+                .filter(|_| watched.reading.attention == AgentRuntimeAttention::Error);
+            let fault = match (fault_wait, &recovery.faults_over) {
+                (Some(_), _) => Some(row_state::Fault::Waits),
+                (None, Some(over)) if writes_api_errors(&row.provider_id) => {
+                    Some(row_state::Fault::Recorded {
+                        over: over.get(&watched.agent_id),
+                        age_ms,
+                    })
+                }
+                (None, _) => None,
+            };
             let limit = recovery.limits_reached.get(&watched.agent_id);
-            let shows = row_state::shows(&watched.reading, sign_out).at_limit(
+            let shows = row_state::shows(&watched.reading, sign_out, fault).at_limit(
                 &watched.reading,
                 limit,
                 now_ms,
@@ -820,7 +851,11 @@ impl WatchedRows {
                 } else {
                     watched.activity_at_ms
                 };
-            presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
+            presentation.continues_at_ms = match fault_wait {
+                Some(wait) => wait.continues_at_ms,
+                None => recovery.continues_at_ms.get(&watched.agent_id).copied(),
+            };
+            presentation.recovery_fault = fault_wait.map(|wait| wait.fault.clone());
             presentation.waits_for_lead =
                 recovery.waits_for_lead(&watched.agent_id, &watched.reading);
             // Only of the agent the row names, which the phone marks by.

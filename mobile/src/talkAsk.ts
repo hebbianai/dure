@@ -8,18 +8,22 @@
  * Work list's (`workList.ts`). The card goes once the computer's listing no
  * longer says the agent waits, or once the computer took this phone's answer,
  * as the row does: nothing here decides that a request was answered.
+ *
+ * In the same place it says that the agent goes on by itself after a fault
+ * that passes (#4529), which asks nothing.
  */
 
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
 import type { UnifiedSource } from "./allSessions";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
-import type { NeedsYouCard } from "./homeProjection";
+import { goesOnAfterFault, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
-import { t } from "./i18n";
+import { currentLanguage, t } from "./i18n";
 import { drawParts } from "./textParts";
 import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
@@ -83,10 +87,9 @@ function asked(item: WorkItem): NeedsYouCard | undefined {
 	return card && asksInTalk(card) ? card : undefined;
 }
 
-/** What the agent of the conversation `talkKey` (`recentKey`) asks there, or
- * that its last turn failed, or nothing. */
-export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
-	const item = workItems(list).find(({ talk, view }) => {
+/** The item of the conversation `talkKey` (`recentKey`). */
+function talkItem(list: WorkList, talkKey: string): WorkItem | undefined {
+	return workItems(list).find(({ talk, view }) => {
 		if (!talk) return false;
 		if (talk.key === talkKey) return true;
 		// Another pairing can supply the next inbox read while this talk stays open.
@@ -97,6 +100,12 @@ export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefin
 		}
 		return false;
 	});
+}
+
+/** What the agent of the conversation `talkKey` asks there, or that its last
+ * turn failed, or nothing. */
+export function talkAsk(list: WorkList, talkKey: string): NeedsYouCard | undefined {
+	const item = talkItem(list, talkKey);
 	if (!item) return undefined;
 	return asked(item) ?? (item.card && failedInTalk(item.card) ? item.card : undefined);
 }
@@ -168,26 +177,51 @@ export function renderTalkAsk(
 	return item;
 }
 
+const FAULT_CAUSE: ReadonlyMap<string | undefined, string> = new Map([
+	["connection_lost", "agents.recovery.fault.connectionLost"],
+	["overloaded", "agents.recovery.fault.overloaded"],
+	["server_error", "agents.recovery.fault.serverError"],
+]);
+
+/** The desktop's sentence for an agent that goes on by itself after a fault
+ * that passes (`AgentContinuesLine`): why it was cut off, where its computer
+ * says a cause this phone knows, and when it goes on. */
+function renderGoesOn({ view }: WorkItem, now: number): HTMLElement | undefined {
+	const goesOn = view && goesOnAfterFault(view, now);
+	if (!goesOn) return undefined;
+	const when = goesOn.atMs === undefined
+		? t("agents.recovery.goesOnOnceReached")
+		: t("agents.recovery.goesOnAt", { time: clockTimeLabel(goesOn.atMs, currentLanguage(), now) });
+	const cause = FAULT_CAUSE.get(goesOn.cause);
+	const words = element("p", undefined, cause ? t("agents.recovery.afterCause", { cause: t(cause), when }) : when);
+	words.setAttribute("role", "status");
+	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
+	item.append(words);
+	return item;
+}
+
 /** The card above the box of `talk`, as home lists its agent now, or none. */
 export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): HTMLElement | undefined {
-	const card = talkAsk(workNow(app.listing()), talk.key);
-	return (
-		card &&
-		renderTalkAsk(
-			card,
-			app.answers(),
-			{
-				open: (source) => app.open(source),
-				openTerminal: (source) => app.open(source, "terminal"),
-				answerApproval: (asked, choice) => void app.answer(asked, choice),
-				answerQuestion: (asked, option) => void app.answer(asked, { option }),
-				...(app.answerChat
-					? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
-					: {}),
-				...(app.switchAccount ? { switchAccount: app.switchAccount } : {}),
-				...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
-			},
-			app.chatAnswers?.() ?? {},
-		)
+	const list = workNow(app.listing());
+	const card = talkAsk(list, talk.key);
+	if (!card) {
+		const item = talkItem(list, talk.key);
+		return item && renderGoesOn(item, Date.now());
+	}
+	return renderTalkAsk(
+		card,
+		app.answers(),
+		{
+			open: (source) => app.open(source),
+			openTerminal: (source) => app.open(source, "terminal"),
+			answerApproval: (asked, choice) => void app.answer(asked, choice),
+			answerQuestion: (asked, option) => void app.answer(asked, { option }),
+			...(app.answerChat
+				? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
+				: {}),
+			...(app.switchAccount ? { switchAccount: app.switchAccount } : {}),
+			...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
+		},
+		app.chatAnswers?.() ?? {},
 	);
 }

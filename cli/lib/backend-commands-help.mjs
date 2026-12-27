@@ -121,7 +121,7 @@ export const BACKEND_COMMANDS = Object.freeze({
         ...backendReplacementLimits(),
       ].join(" "),
     },
-    { about: ["install"], text: APP_SSH_HOST_ID_SOURCE },
+    { about: ["install", "check"], text: APP_SSH_HOST_ID_SOURCE },
     { about: ["install"], text: providerSignInNext() },
   ],
 });
