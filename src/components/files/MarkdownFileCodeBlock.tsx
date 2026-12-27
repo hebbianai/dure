@@ -20,7 +20,7 @@ export function MarkdownFileCodeBlock({ node, ...props }: ComponentProps<typeof 
 		<div className="my-[1em] overflow-hidden rounded-lg border border-border bg-[var(--prose-chip)]">
 			<div className="flex justify-end gap-0.5 px-1.5 py-1">
 				<IconButton
-					title={sourceMode ? t("common.preview") : t("design.prompt.source")}
+					title={sourceMode ? t("common.preview") : t("panels.fileViewer.showSource")}
 					onClick={() => setSourceMode((value) => !value)}
 				>
 					{sourceMode ? <Eye /> : <CodeXml />}
@@ -32,7 +32,7 @@ export function MarkdownFileCodeBlock({ node, ...props }: ComponentProps<typeof 
 			) : (
 				<div className="bg-white p-3">
 					<img
-						className="mx-auto h-auto max-w-full object-contain"
+						className="mx-auto h-auto max-w-full object-contain [color-scheme:light]"
 						src={diagram.src}
 						width={diagram.width}
 						alt={diagram.title || t("agents.chat.image.label")}

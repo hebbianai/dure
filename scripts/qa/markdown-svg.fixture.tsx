@@ -8,8 +8,16 @@ import "@/index.css";
 
 const scene = new URLSearchParams(location.search).get("scene");
 const namespace = 'xmlns="http://www.w3.org/2000/svg"';
+const adaptive = `<style>
+    :root { color-scheme: light dark }
+    text { fill: light-dark(#152c45, #f5f9ff) }
+    @media (prefers-color-scheme: dark) {
+      rect, path { stroke: #e3edff }
+      rect { fill: none }
+    }
+  </style>`;
 const flow = `<svg ${namespace} viewBox="0 0 480 112">
-  <title>Draft to review</title>
+  <title>Draft to review</title>${scene === "scheme" ? adaptive : ""}
   <g stroke="#365276" stroke-width="2" fill="#edf4ff">
     <rect x="16" y="24" width="160" height="64" rx="8"/>
     <path d="M176 56H304 M293 48L304 56L293 64" fill="none"/>
@@ -52,7 +60,7 @@ await ensureLangLoaded("en");
 setLang("en");
 if (scene === "source") {
   const observer = new MutationObserver(() => {
-    const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("design.prompt.source")}"]`);
+    const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("panels.fileViewer.showSource")}"]`);
     if (button) {
       observer.disconnect();
       button.click();

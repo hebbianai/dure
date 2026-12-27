@@ -496,7 +496,7 @@ describe("SVG fences in rendered Markdown", () => {
     const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
     click(t("common.copyCode"));
     expect(mocks.copy).toHaveBeenCalledExactlyOnceWith(diagram);
-    click(t("design.prompt.source"));
+    click(t("panels.fileViewer.showSource"));
     expect(screen.queryByRole("img")).toBeNull();
     expect(container.querySelector("pre code.language-svg")?.textContent).toBe(`${diagram}\n`);
     click(t("common.copyCode"));
@@ -530,7 +530,7 @@ describe("SVG fences in rendered Markdown", () => {
     const view = render(panel());
     const map = await screen.findByRole("img", { name: "Map" });
     await waitFor(() => expect(map.getAttribute("src")).toBe("data:image/png;base64,AAAA"));
-    fireEvent.click(screen.getByRole("button", { name: t("design.prompt.source") }));
+    fireEvent.click(screen.getByRole("button", { name: t("panels.fileViewer.showSource") }));
     view.rerender(panel());
     expect(screen.getByRole("img", { name: "Map" })).toBe(map);
     expect(readFile).toHaveBeenCalledTimes(2);

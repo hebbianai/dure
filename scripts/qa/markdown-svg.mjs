@@ -31,6 +31,14 @@ const { server, origin } = await startFixtureViteServer({
 });
 try {
   const page = await browser.newPage();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto(`${origin}/${entry}?scene=scheme`, { waitUntil: "networkidle", timeout: 120_000 });
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  const diagram = page.getByRole("img", { name: "Draft to review" });
+  await diagram.evaluate((img) => img.decode());
+  await page.screenshot({ path: resolve(root, "output/playwright/markdown-svg-scheme-dark.png") });
+  assert.equal(await diagram.evaluate((img) => getComputedStyle(img).colorScheme), "light");
+
   const attempts = [];
   await page.context().route(`${host}/**`, (route) => {
     attempts.push(route.request().url());

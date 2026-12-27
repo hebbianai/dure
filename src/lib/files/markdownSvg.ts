@@ -6,14 +6,23 @@ function embedded(reference: string) {
 }
 
 function needsExternalCssResource(value: string) {
-	// CSS identifiers (including url and @import) can contain escapes.
-	const css = value.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "").replace(
+	// Keep quoted strings intact. A comment separates tokens, even without spaces.
+	const css = value.replace(
+		/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?(?:\*\/|$)/g,
+		(token) => token.startsWith("/*") ? " " : token,
+	).replace(
 		/\\(?:([\da-f]{1,6})\s?|(.))/gi,
 		(_, hex, char) => hex ? String.fromCodePoint(Math.min(Number.parseInt(hex, 16), 0x10ffff)) : char,
 	);
 	// @import can also take a quoted string without url().
-	for (const match of css.matchAll(/(?:\burl\s*\((?:\s*["'])?|@import\s*["'])\s*([^\s"')]+)/gi)) {
+	for (const match of css.matchAll(/(?:\b(?:url|src)\s*\((?:\s*["'])?|@import\s*["'])\s*([^\s"')]+)/gi)) {
 		if (!embedded(match[1])) return true;
+	}
+	// image-set allows bare strings alongside url() and type() functions.
+	for (const [, items] of css.matchAll(/\bimage-set\s*\(((?:[^()]|\([^()]*\))*)\)/gi)) {
+		for (const [, url] of items.matchAll(/(?:^|,)\s*["']([^"']+)/g)) {
+			if (!embedded(url)) return true;
+		}
 	}
 	return false;
 }
@@ -25,9 +34,18 @@ function needsExternalResource(doc: Document) {
 		if (href && !embedded(href[1])) return true;
 	}
 	for (const element of doc.querySelectorAll("*")) {
+		const link = element.localName === "a" &&
+			(element.namespaceURI === SVG_NAMESPACE || element.namespaceURI === "http://www.w3.org/1999/xhtml");
 		for (const { localName, value } of element.attributes) {
-			// localName also covers xlink:href.
-			if (/^(href|src)$/i.test(localName)) {
+			// SVG and XHTML anchors (including xlink:href) fetch nothing in an image.
+			if (link && localName === "href") continue;
+			const foreign = /^(srcset|poster|data)$/i.test(localName) && element.closest("foreignObject");
+			if (foreign && /^srcset$/i.test(localName)) {
+				// The first comma of a data URL belongs to the candidate.
+				for (const [, url] of value.matchAll(/(?:^|,)\s*((?:data:[^,\s]*,)?[^,\s]+)/gi)) {
+					if (!embedded(url)) return true;
+				}
+			} else if (foreign || /^(href|src)$/i.test(localName)) {
 				if (!embedded(value)) return true;
 			} else if (needsExternalCssResource(value)) return true;
 		}
@@ -52,6 +70,10 @@ function viewBoxWidth(root: Element) {
  * image resource; never mount the parsed document in the page. */
 export function markdownSvg(source: string) {
 	if (source.length > MAX_BYTES || new TextEncoder().encode(source).length > MAX_BYTES) return;
+	// Entity expansion happens during parsing, before we can inspect the DOM.
+	if (source.includes("<!ENTITY")) return;
+	const encoding = source.match(/^\uFEFF?<\?xml\s+[^?]*\bencoding\s*=\s*["']([^"']+)["']/i)?.[1];
+	if (encoding && encoding.toLowerCase() !== "utf-8") return;
 	const doc = new DOMParser().parseFromString(source, "image/svg+xml");
 	const root = doc.documentElement;
 	if (root.localName !== "svg" || root.namespaceURI !== SVG_NAMESPACE || doc.querySelector("parsererror")) return;
