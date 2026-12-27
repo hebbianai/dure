@@ -39,7 +39,7 @@ interface TurnRead extends TurnIdentity {
 	/** It rests for so long that a turn nobody can read any more, or that was
 	 * stopped, counts as ended (`unreadableTurnEndsAt`). */
 	longAtRest: boolean;
-	/** "stopped": its last turn ended before it was done, less than
+	/** "stopped": the Chat's last turn was canceled, less than
 	 * `longAtRest` ago. */
 	read(): Promise<boolean | "stopped" | undefined>;
 }
@@ -48,7 +48,6 @@ interface TurnRead extends TurnIdentity {
  * the fields that identify a turn after ruling out work and attention. */
 function turnRead(agent: Agent, runtime: Runtime, attention: Pick<Attention, "restingSince" | "turns">, ended: boolean, longAtRest = false): TurnRead | false {
 	const resting = attention.restingSince[agent.id] !== undefined;
-	const stopped = longAtRest || "stopped";
 	const profile = agent.interactionProfile;
 	if (profile) {
 		const session = profile.interactionSessionId;
@@ -71,7 +70,7 @@ function turnRead(agent: Agent, runtime: Runtime, attention: Pick<Attention, "re
 					(activity && page.binding.timelineEpoch !== activity.timelineEpoch)) return undefined;
 				if (ended) return !observedCloudTurnUnconfirmed(page);
 				const completed = observedTurnCompleted(page);
-				return completed === "stopped" ? stopped : completed;
+				return completed === "stopped" ? longAtRest || "stopped" : completed;
 			},
 		};
 	}
@@ -102,7 +101,8 @@ function turnRead(agent: Agent, runtime: Runtime, attention: Pick<Attention, "re
 		async read() {
 			const transcript = await readProviderConversationTranscript(source.provider, source.conversationId);
 			if (!transcript.historyComplete) return longAtRest;
-			return nativeFinalResponse(source, transcript) !== null || stopped;
+			// A missing answer can be a stop or a failure: the row stays.
+			return nativeFinalResponse(source, transcript) !== null;
 		},
 	};
 }

@@ -334,19 +334,12 @@ describe("Work conversations with an agent", () => {
 		expect(turnWasStopped(workRowKeyOf(useStore.getState().agents[0]))).toBe(false);
 	});
 
-	it.each(["Chat", "terminal"])("folds a %s agent whose last turn was stopped after a week at rest, and says why it stays before (#4436)", async (kind) => {
+	it("folds a Chat whose last turn was stopped after a week at rest, and says why it stays before (#4436)", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(100 * DAY);
-		const id = `stopped-${kind}`;
-		if (kind === "Chat") {
-			chats(id);
-			listed.tail.mockResolvedValue(answer(id, "turn_canceled"));
-		} else {
-			vi.spyOn(conversations, "readProviderConversationTranscript").mockResolvedValue({
-				schemaVersion: 1, provider: "codex", conversationId: id, historyComplete: true, entries: [], finalResponse: null,
-			});
-			useStore.setState({ agents: [terminal(id).agent], sessionAgentRuntimeState: {} });
-		}
+		const id = "stopped-chat";
+		chats(id);
+		listed.tail.mockResolvedValue(answer(id, "turn_canceled"));
 		const [agent] = useStore.getState().agents;
 		const at = 94 * DAY;
 		rest([id], 6 * DAY);
@@ -364,6 +357,19 @@ describe("Work conversations with an agent", () => {
 		expect(await result.current.stillFinished(result.current.projected.finished[0])).toBe(true);
 		expect(turnWasStopped(workRowKeyOf(agent))).toBe(false);
 		expect([hub.time(id), hub.stopped(id)]).toEqual([at, undefined]);
+	});
+
+	it("keeps a terminal agent without a final answer, and claims no stop (#4436)", async () => {
+		const id = "terminal-no-answer";
+		vi.spyOn(conversations, "readProviderConversationTranscript").mockResolvedValue({
+			schemaVersion: 1, provider: "codex", conversationId: id, historyComplete: true, entries: [], finalResponse: null,
+		});
+		useStore.setState({ agents: [terminal(id).agent], sessionAgentRuntimeState: {} });
+		rest([id], 50 * DAY);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+		expect(turnWasStopped(workRowKeyOf(useStore.getState().agents[0]))).toBe(false);
 	});
 
 	it("folds terminals after a week at rest whose history is gone, cut or on a server", async () => {
