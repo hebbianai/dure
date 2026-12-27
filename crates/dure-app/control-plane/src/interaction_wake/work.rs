@@ -108,7 +108,7 @@ pub(super) enum Order {
 
 /// A reference is positive evidence at once. Absence only counts after a
 /// completed input from the new process. A new message takes precedence,
-/// otherwise an idle, guarded punctuation-only prompt releases the queue.
+/// otherwise Dure asks the idle program to continue under the same guard.
 pub(super) async fn recorded_on_resume(
     state: &ServiceState,
     request: &WorkflowPromptDeliveryRequestV1,
@@ -138,7 +138,7 @@ pub(super) async fn recorded_on_resume(
             next.intent = WorkflowPromptDeliveryIntentV1::ExistingConversation {
                 provider_conversation_id: conversation.to_owned(),
             };
-            next.handoff = ".".into();
+            next.handoff = InboxWake::RESUME.into();
             next.delivery_idempotency_key = format!("work-next:{reference}");
             if let Err(failure) = state.workflow_prompt_deliverer.deliver(next).await
                 && !failure.may_have_written

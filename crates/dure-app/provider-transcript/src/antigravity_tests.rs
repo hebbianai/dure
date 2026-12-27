@@ -409,14 +409,25 @@ fn joined_inputs_keep_each_wake_but_only_new_input_reveals_the_resumed_queue() {
     write_log(brain.path(), "joined", std::slice::from_ref(&queued));
     let before = read();
     assert!(!before.has_input_since(resumed));
-    write_log(
+    let path = write_log(
         brain.path(),
         "joined",
-        &[queued, step(".", "2026-12-27T17:05:41.9+09:00")],
+        &[
+            queued,
+            step(crate::InboxWake::RESUME, "2026-12-27T17:05:41.9+09:00"),
+        ],
     );
     let after = read();
     assert!(after.has_input_since(resumed));
     assert_eq!(after.recorded("000000000002", 0), Some(true));
     assert_eq!(after.recorded("000000000003", 0), Some(true));
     assert_eq!(after.recorded("000000000004", 0), Some(false));
+    let activity = activity_from_file(&path, "antigravity", "joined").unwrap();
+    let resume = activity.transcript.entries.last().unwrap();
+    assert_eq!(resume.text, crate::InboxWake::RESUME);
+    assert!(matches!(
+        resume.origin,
+        Some(crate::TranscriptEntryOrigin::InboxWake { messages: 0, .. })
+    ));
+    assert_eq!(after.recorded("resume", 0), Some(false));
 }

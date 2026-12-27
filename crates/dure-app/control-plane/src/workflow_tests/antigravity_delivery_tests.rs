@@ -342,6 +342,8 @@ async fn a_later_post_settles_only_ambiguous_inputs_on_resume() {
 
 #[tokio::test]
 async fn a_resumed_queue_is_visible_only_after_the_next_input() {
+    use dure_provider_profile::transcript::inbox_wake::InboxWake;
+
     for fresh in [false, true] {
         let (mentioned, conversation) = burst().await;
         let first = mentioned.wakes.requests();
@@ -366,7 +368,7 @@ async fn a_resumed_queue_is_visible_only_after_the_next_input() {
                     if fresh {
                         assert!(next.handoff.contains("one more request"));
                     } else {
-                        assert_eq!(next.handoff, ".");
+                        assert_eq!(next.handoff, InboxWake::RESUME);
                     }
                     // 28.1, 28.2 and 28.3 were queued. Only 300 ms after
                     // the next input (41.9) do the old timestamps appear.

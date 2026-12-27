@@ -138,7 +138,7 @@ impl ProviderTranscriptEntry {
         attachments: Vec<ProviderTranscriptAttachment>,
     ) -> Self {
         let origin = (role == ConversationTurnRole::User)
-            .then(|| InboxWake::read(&text))
+            .then(|| InboxWake::for_transcript(&text))
             .flatten()
             .map(
                 |InboxWake {

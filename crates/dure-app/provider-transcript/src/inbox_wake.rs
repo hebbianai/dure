@@ -49,6 +49,22 @@ pub struct InboxWake {
 }
 
 impl InboxWake {
+    /// A resumed program can keep queued messages invisible until its next
+    /// input. This line asks it to continue without naming any delivery.
+    pub const RESUME: &str = "Dure: go on with the messages that waited while you were stopped. If there are none, wait.";
+
+    /// Show the resume line as Dure's own wake. Its non-hex name cannot
+    /// match a delivery, and it supplies no evidence of a Work message.
+    pub(crate) fn for_transcript(text: &str) -> Option<Self> {
+        if text == Self::RESUME {
+            return Some(Self {
+                reference: "resume".into(),
+                messages: 0,
+            });
+        }
+        Self::read(text)
+    }
+
     /// Adds the person's bounded words, quoted as data, to a single wake or
     /// digest. Paths of files they sent are included by the caller.
     #[must_use]
@@ -93,23 +109,30 @@ impl InboxWake {
         lines.join("\n")
     }
 
-    /// A provider may put consecutive submissions in a single user input.
-    /// Only a whole wake can open a segment. Quoted lines in a preview
-    /// begin with `> ` and never delimit another wake.
+    /// A provider may put consecutive submissions, including a person's
+    /// own lines, in one input. Only complete wakes count. Quoted lines
+    /// in a preview begin with `> ` and never delimit another wake.
     pub(crate) fn joined(text: &str) -> Vec<Self> {
         let mut wakes = Vec::new();
-        let mut start = 0;
-        for (at, _) in text.match_indices(PREFIX) {
-            if at > 0 && text.as_bytes()[at - 1] == b'\n' {
-                let Some(wake) = Self::read(text[start..at].trim_end()) else {
-                    return Vec::new();
-                };
-                wakes.push(wake);
-                start = at;
+        let mut start = None;
+        let mut at = 0;
+        for raw in text.split_inclusive('\n') {
+            if raw.starts_with(PREFIX) {
+                start = Some(at);
             }
-        }
-        if let Some(wake) = Self::read(text[start..].trim_end()) {
-            wakes.push(wake);
+            let line = raw.strip_suffix('\n').unwrap_or(raw);
+            let end = at + line.len();
+            at += raw.len();
+            let Some(from) = start else { continue };
+            if line == PERSON_END
+                || (matches!(line, ONE_MESSAGE | OLDEST_FIRST | SELECTED_READS)
+                    && !text[end..].starts_with(PERSON))
+            {
+                if let Some(wake) = Self::read(&text[from..end]) {
+                    wakes.push(wake);
+                }
+                start = None;
+            }
         }
         wakes
     }
@@ -186,6 +209,30 @@ fn digest_messages(rest: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joined_inputs_keep_whole_wakes_on_either_side_of_other_text() {
+        let quoted = InboxWake::for_message("000000000099");
+        let wake =
+            InboxWake::with_person_messages(&InboxWake::for_message("000000000001"), &quoted);
+        let other = InboxWake::for_message("000000000002");
+        let first = InboxWake::read(&wake).unwrap();
+        for input in [
+            format!(".\n{wake}"),
+            format!("{}\n\n{wake}", InboxWake::RESUME),
+            format!("One more thing\n{wake}"),
+            format!("{wake}\nOne more thing"),
+            format!("{PREFIX}unfinished\n\n{wake}"),
+        ] {
+            assert_eq!(InboxWake::joined(&input), [first.clone()]);
+            assert_eq!(InboxWake::read(&input), None);
+        }
+        assert_eq!(
+            InboxWake::joined(&format!("{wake}\nA line in between\n{other}")),
+            [first, InboxWake::read(&other).unwrap()]
+        );
+        assert!(InboxWake::joined(wake.strip_suffix(PERSON_END).unwrap()).is_empty());
+    }
 
     #[test]
     fn a_person_preview_keeps_the_wakes_origin_and_quotes_every_line() {
