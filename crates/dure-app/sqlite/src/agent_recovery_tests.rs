@@ -976,7 +976,7 @@ async fn a_planned_start_counts_and_one_that_cannot_be_read_stops_no_choice() {
         ("created_at_ms = 3600000001, updated_at_ms = 3600000001", c),
         ("created_at_ms = 3599999999", b),
         ("created_at_ms = 3600000001, state = 'failed'", b),
-        ("state = 'planned'", c),
+        ("state = 'applying'", c),
         (
             "receipt_json = json_remove(receipt_json, '$.plan.agentId')",
             b,
