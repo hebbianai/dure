@@ -266,6 +266,17 @@
   gap: 8px;
 }
 
+/* The answers to a long change stay whole at the lower edge of the list while
+ * its lines scroll behind them. The list ends 8px below its cards. */
+.agent-chat__card:has(.agent-chat__diff) .agent-chat__card-actions:not(.agent-chat__card-actions--column) {
+  position: sticky;
+  bottom: -8px;
+  margin: 0 -12px -12px;
+  padding: 8px 12px 12px;
+  border-radius: 0 0 11px 11px;
+  background: var(--glass-bubble);
+}
+
 /* Three answers, the main one on top. */
 .agent-chat__card-actions--column {
   flex-direction: column;
