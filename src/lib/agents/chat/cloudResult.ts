@@ -127,6 +127,10 @@ export function readCloudResult(body: AgentTimelineItemBodyV1): CloudResult | un
 	return { branch: value.branch, here: value.state === "here", copy: COPY[value.state] };
 }
 
+/** Whether `body` says where a turn's changes are, which stands below it. */
+export const isCloudChangesRow = (body: AgentTimelineItemBodyV1): boolean =>
+	(readCloudResult(body) ?? readCloudChangesWaiting(body)) !== undefined;
+
 /** The line the agent was asked to end with (dure-app `codex_cloud/result.rs`),
  * as the backend reads it. */
 const UNPUSHED_LINE = /(?:^|\n)[ \t*`_-]*Changes not pushed\.[ \t*`_-]*\s*$/;
