@@ -7,6 +7,7 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { isCloudChangesRow, readCloudPushRequest, withoutUnpushedLine } from "@/lib/agents/chat/cloudResult";
+import { type LostAnswer, lostAnswer } from "@/lib/agents/chat/lostAnswer";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
@@ -63,10 +64,8 @@ export interface AgentChatProjectedRow {
 	 * shows as that turn's one line (`showInputOnce`): how many of the turn's
 	 * messages were. */
 	queuedAgain?: number;
-	/** The row is a cloud turn whose lost answer Dure asks for: whether that
-	 * answer came, or won't. Absent while Dure still tries, and for every
-	 * other row. */
-	lostAnswer?: "arrived" | "missed";
+	/** Absent while Dure still tries, and for every other row. */
+	lostAnswer?: LostAnswer;
 }
 
 export type AgentChatRowSegment =
@@ -489,43 +488,6 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 		default:
 			return false;
 	}
-}
-
-/** What became of Dure's question for the answer of the lost turn `lost`,
- * read from the rows after it: the input whose ID names that row
- * (`CODEX_CLOUD_ANSWER_INPUT_PREFIX` in dure-app), also under the second ID
- * Dure queues input again with. */
-function lostAnswer(
-	journal: readonly AgentTimelineRowV1[],
-	lost: AgentTimelineRowV1,
-): AgentChatProjectedRow["lostAnswer"] {
-	if (!cloudContactLost(lost.item.body)?.followed) return undefined;
-	const id = `cloud-answer-${lost.item.itemId}`;
-	let asked = false;
-	let turn: string | null = null;
-	let became: AgentChatProjectedRow["lostAnswer"];
-	for (const { item } of journal.slice(journal.indexOf(lost) + 1)) {
-		const { body } = item;
-		const starts = body.type === "lifecycle" && body.state === "turn_started";
-		if (item.clientMessageId !== id && item.clientMessageId !== `${id}-queued`) {
-			// Another turn began, and nobody asks after that.
-			if (starts && !asked) return "missed";
-			if (turn === null || item.turnId !== turn) continue;
-		}
-		if (body.type === "queued_input") {
-			asked = true;
-			became = body.state === "canceled" ? "missed" : undefined;
-		} else if (starts) {
-			asked = true;
-			turn = item.turnId;
-			became = undefined;
-		} else if (body.type === "lifecycle") {
-			if (body.state === "turn_completed") became = "arrived";
-			else if (body.state === "turn_failed" || body.state === "turn_canceled" || cloudContactLost(body))
-				became = "missed";
-		}
-	}
-	return became;
 }
 
 /** `row` as a notice of its own, outside any turn. */
