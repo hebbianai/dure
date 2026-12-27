@@ -602,6 +602,18 @@ where
         let mut kinds = Vec::new();
         if receipt.timeline_changed {
             kinds.push(AgentConversationNotificationKindV1::Timeline);
+            if event
+                .mutations
+                .iter()
+                .any(|m| matches!(m, dure_app::AgentTimelineMutationV1::AcceptInput { .. }))
+                && let Some(listener) = self.accepted_inputs.get()
+                && let Ok(Some(binding)) = self
+                    .store
+                    .agent_interaction(&event.interaction_session_id)
+                    .await
+            {
+                listener(&binding.agent_id);
+            }
         }
         if receipt.live_text_changed {
             kinds.push(AgentConversationNotificationKindV1::LiveText);
@@ -1230,6 +1242,11 @@ where
         }
         if let Some(tx) = committed {
             let _ = tx.send(());
+        }
+        // The provider's event stream may have already confirmed acceptance
+        // before a broken transport dropped the command reply (#4301).
+        if completed.state == AgentTurnEffectStateV1::Accepted {
+            return Ok(completed);
         }
         outcome
             .map(|_| completed)

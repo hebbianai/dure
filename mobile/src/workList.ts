@@ -437,7 +437,7 @@ export function workItemAway(item: WorkItem): RowAgentAway | undefined {
  * #4550). `continues`: the row's state words say when, or that it switches
  * account (`rowStateWords`). Only a computer that answers says either, and
  * an ended agent's row says that instead (`workItemAway`). */
-export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "continues" | undefined {
+export function workItemStop(item: WorkItem, nowMs: number): "limit" | "stopped" | "continues" | undefined {
 	const { talk, view } = item;
 	if (!talk || !view?.row.source.reachable || workRowState(view) === "exited") return undefined;
 	// A computer's open app sends an agent it continues after a usage limit as
@@ -445,7 +445,7 @@ export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "contin
 	const continues = isFailedDisplayState(view.displayState) || view.displayState === "waiting" ? view.continuesAtMs : undefined;
 	const now: AgentNow | undefined =
 		view.need?.reason === "error"
-			? { kind: "waits", display: "error" }
+			? { kind: "waits", display: view.displayState === "limit" ? "limit" : "error" }
 			: view.need !== undefined
 				? undefined
 				: view.switchingAccount
@@ -461,7 +461,9 @@ export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "contin
 		asks: (talk.row.asking ?? 0) > 0,
 		unreachable: false,
 	});
-	return said && (said.kind === "stopped" ? "stopped" : "continues");
+	if (!said) return undefined;
+	if (said.kind === "stopped") return said.atLimit ? "limit" : "stopped";
+	return "continues";
 }
 
 /** The paired computer whose list or conversations hold the row. */

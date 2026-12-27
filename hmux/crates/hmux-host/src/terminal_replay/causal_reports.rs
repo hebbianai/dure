@@ -124,12 +124,19 @@ impl TerminalReplay {
         {
             return Ok(true);
         }
-        // Bootstrap has no work identity to acknowledge input or contradict
-        // semantic work that an older reporter already established. A sign-in
-        // before the start is no such work (`signs_in_before_start`).
+        // The first start settles a startup answer even if process
+        // inspection or a new draft arrived since Enter. It has no work
+        // identity to acknowledge a prompt or contradict established work.
+        let startup_keys = self.provider_start == ProviderStart::Unreported
+            && !self.provider_reports_turns()
+            && self.input_before_provider_start
+            && matches!(
+                self.pending_controller_input.unacknowledged_submit(),
+                None | Some(SubmittedInput::DialogAnswer)
+            );
         Ok(
             (self.report_causality.is_none() || self.provider_start == ProviderStart::Unreported)
-                && !self.has_pending_controller_input()
+                && (!self.has_pending_controller_input() || startup_keys)
                 && !self.agent_runtime_state.as_ref().is_some_and(|current| {
                     current.activity == AgentRuntimeActivity::Working
                         && matches!(

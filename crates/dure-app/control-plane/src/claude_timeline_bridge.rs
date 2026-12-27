@@ -33,6 +33,8 @@ use crate::claude_sdk_host_client::{
 };
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
+/// What the ID of every row this bridge writes begins with.
+pub(crate) const ITEM_ID_PREFIX: &str = "claude-item-";
 const MAX_REPLAY_PAGES: usize = 1024;
 const MAX_HISTORY_PAGES: usize = 64;
 const MAX_HISTORY_BYTES: usize = 4 * 1024 * 1024;
@@ -1191,7 +1193,7 @@ fn pending_request(value: &Value) -> Result<AgentPendingRequestDraftV1, ClaudeTi
     })
 }
 
-fn map_event(
+pub(crate) fn map_event(
     interaction_session_id: &AgentInteractionSessionIdV1,
     identity: &ClaudeDch1QueryIdentity,
     event: &ClaudeDch1ProviderEvent,
@@ -1208,7 +1210,18 @@ fn map_event(
         // launch whose bind an older backend committed without a start still
         // starts at its init. The store keeps one start per launch.
         "initialized" => mutations.push(start_session(identity, event, observed_at_ms)?),
-        "user_message_accepted" | "provider_turn_result" => {}
+        "user_message_accepted" => {
+            let prompt = client_message_id(string(
+                payload,
+                "clientMessageId",
+                "user_message_accepted_invalid",
+            )?)?;
+            mutations.push(AgentTimelineMutationV1::AcceptInput {
+                client_message_id: prompt,
+                accepted_at_ms: observed_at_ms,
+            });
+        }
+        "provider_turn_result" => {}
         "provider_session_initialized" => {
             mutations.push(AgentTimelineMutationV1::EstablishProviderConversation {
                 provider_conversation_ref: string(
@@ -1665,7 +1678,7 @@ fn timeline_item_id(
     identity: &ClaudeDch1QueryIdentity,
     key: &str,
 ) -> Result<AgentTimelineItemIdV1, ClaudeTimelineBridgeError> {
-    AgentTimelineItemIdV1::new(format!("claude-item-{}", digest(&(identity, key))?))
+    AgentTimelineItemIdV1::new(format!("{ITEM_ID_PREFIX}{}", digest(&(identity, key))?))
         .map_err(|_| ClaudeTimelineBridgeError::new("timeline_item_id_invalid"))
 }
 
