@@ -11,7 +11,7 @@ export const sessions: Record<string, string> = {
 	"sessions.actions.openInNewPane": "Ouvrir dans un nouveau volet",
 	"sessions.actions.openPaneInDesktop": "Ouvrir le pane dans {desktop}",
 	"sessions.actions.openWorkingDirectory": "Ouvrir le dossier de travail",
-	"sessions.credentials.remoteRuntimeUpdateRequired": "Impossible de confirmer le contrat de réconciliation du runtime Hmux distant. Mettez à jour le runtime puis réessayez. Le résultat étant incertain, la connexion du pane reste associée au binding actuel.",
+	"sessions.credentials.remoteRuntimeUpdateRequired": "Impossible de confirmer la version du runtime distant. Mettez à jour Dure sur le serveur distant puis réessayez. Le résultat étant incertain, le panneau reste sur sa session actuelle.",
 	"sessions.exactResume.conversationPickerLabel": "Conversation exacte à récupérer",
 	"sessions.exactResume.failureReason": "Raison de l'échec de récupération",
 	"sessions.exactResume.noRecoverableConversations": "Aucune conversation récupérable n'a été trouvée dans ce répertoire de travail.",

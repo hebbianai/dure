@@ -15,9 +15,10 @@ describe("normalizeSidebarTab", () => {
     expect(normalizeSidebarTab("automations")).toBe("automations");
   });
 
-  it("moves retired ssh and recovery tabs to spaces (#4620)", () => {
+  it("moves retired ssh, recovery, and extension tabs to spaces (#4620)", () => {
     expect(normalizeSidebarTab("ssh")).toBe("spaces");
     expect(normalizeSidebarTab("recovery")).toBe("spaces");
+    expect(normalizeSidebarTab("extension")).toBe("spaces");
   });
 
   it("moves removed overview, agents, conversations, and search tabs to spaces", () => {

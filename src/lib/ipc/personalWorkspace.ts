@@ -54,10 +54,10 @@ const ANSWER_MS = 30_000;
 /** The requests every backend takes. */
 export const workspaceCalls = (backend: WorkspaceBackend) =>
 	({
-		query: (query) => askWorkspace(backend, "query", { query }),
+		query: (query, reads?: readonly string[]) => askWorkspace(backend, "query", { query, ...(reads ? { reads } : {}) }),
 		command: (command) => askWorkspace(backend, "command", { command }),
-		watch: (cursor, limit) =>
-			askWorkspace(backend, "watch", { limit, ...(cursor === undefined ? {} : { cursor }) }),
+		watch: (cursor, limit, reads?: readonly string[]) =>
+			askWorkspace(backend, "watch", { limit, ...(cursor === undefined ? {} : { cursor }), ...(reads ? { reads } : {}) }),
 		upload: (step) => askWorkspace(backend, "upload", step),
 		file: (asked) => askWorkspace(backend, "file", asked),
 	}) satisfies PersonalCalls & FileCalls;

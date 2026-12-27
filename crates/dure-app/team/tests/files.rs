@@ -400,6 +400,7 @@ fn a_person_posts_files_in_their_own_organization() {
         client_id: ClientId::new("c-plan").expect("valid"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let seq = posted(host.run(&policy, &mina, &post));

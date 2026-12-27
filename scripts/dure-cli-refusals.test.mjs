@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { formatRefusalLines, inspectLocalRefusals } from "../cli/lib/local-refusals.mjs";
+import { formatRefusalLines, inspectLocalRefusals, refusalsSince } from "../cli/lib/local-refusals.mjs";
 import { refusalLink } from "../cli/lib/refusal-records.mjs";
 import { createDiagnosticReport, evaluateDiagnosticCheck, formatDiagnosticReport } from "../cli/lib/runtime-diagnostics.mjs";
 
@@ -198,6 +198,46 @@ describe("counting starts refused before a record", () => {
   });
 });
 
+describe("counting refused messages", () => {
+  const send = (more) => ({ operation: "send", stage: "delivery", reason: "agent_conversation_runtime_unavailable", ...more });
+  const link = (id) => refusalLink(`send\0secret-session\0${id}`);
+
+  it("finds what became of a refused message where the store keeps it", async () => {
+    const records = store();
+    records.refusedBefore(...["started", "queued", "after-steer", "unanswered", "queued-unanswered", "queued-refused", "refused-by-provider", "never"].map((id) => send({ link: link(id) })),
+      send({ link: link("again"), askedBy: "person" }), send({ link: link("again"), at: NOW - DAY + 5 }));
+    // Without these tables, as in an older store, nothing is known of a next try.
+    expect(await records.count()).toMatchObject({ blockedActions: 9, nextTry: tries({ refused: 1, notObserved: 8 }) });
+    records.db.exec(`
+      CREATE TABLE agent_turn_effects (interaction_session_id TEXT, client_message_id TEXT, state TEXT, provider_receipt_json TEXT);
+      CREATE TABLE agent_queued_turns (interaction_session_id TEXT, client_message_id TEXT);
+      INSERT INTO agent_turn_effects VALUES
+        ('secret-session', 'started', 'accepted', '{}'), ('secret-session', 'again', 'accepted', '{}'),
+        ('secret-session', 'after-steer', 'failed', '{"errorCode":"turn_not_running"}'),
+        ('secret-session', 'unanswered', 'failed', '{"errorCode":"agent_conversation_turn_unconfirmed"}'),
+        ('secret-session', 'queued-unanswered', 'uncertain', NULL), ('secret-session', 'queued-refused', 'failed', '{}'),
+        ('secret-session', 'refused-by-provider', 'failed', NULL), ('another', 'never', 'accepted', '{}');
+      INSERT INTO agent_queued_turns VALUES ('secret-session', 'queued'), ('secret-session', 'after-steer-queued'),
+        ('secret-session', 'queued-unanswered'), ('secret-session', 'queued-refused')`);
+    const counted = await records.count();
+    expect(counted).toMatchObject({
+      blockedActions: 9, rawRefusals: 10, nextTry: tries({ succeeded: 3, refused: 2, unknown: 2, notObserved: 2 }),
+      askedBy: { person: 1, agent: 0, unknown: 8 }, reliability: { eligible: 0, needsReview: 0 },
+    });
+    expect(counted.rows).toMatchObject([{ operation: "send", firstReason: "agent_conversation_runtime_unavailable", release: "0.3.82" }]);
+    expect(JSON.stringify(counted)).not.toMatch(/secret/iu);
+  });
+
+  it("counts each message refused in a terminal by itself", async () => {
+    const records = store();
+    const refused = send({ reason: "agent_runtime_native_not_idle", askedBy: "person" });
+    records.refusedBefore(refused, refused);
+    const counted = await records.count();
+    expect(counted).toMatchObject({ blockedActions: 2, rawRefusals: 2, nextTry: tries({ notObserved: 2 }) });
+    expect(counted.gaps).not.toContain("unreadable_records");
+  });
+});
+
 describe("counting refused moves, restarts and sleeps", () => {
   it("joins a retry to the refused try its record names, and nothing else", async () => {
     const records = store();
@@ -250,6 +290,69 @@ describe("counting refused moves, restarts and sleeps", () => {
     expect(counted.sleep).toEqual({ rawRefusals: 3, continuingRefusals: 2 });
     expect(counted.rows.map((row) => row.operation).sort()).toEqual(["reopen", "restart"]);
     expect(counted.reliability).toMatchObject({ eligible: 0, needsReview: 0 });
+  });
+});
+
+describe("counting from a day on", () => {
+  it("leaves out what was first asked before it, and never goes past 30 days", async () => {
+    const records = store();
+    records.start("before", "retry_required", [failed("workspace_git_timeout")], NOW - 3 * DAY);
+    records.start("after", "retry_required", [failed("workspace_git_timeout")], NOW - DAY);
+    records.start("too-old", "retry_required", [failed("workspace_git_timeout")], NOW - 31 * DAY);
+    records.transition("move-before", "source_retained", { at: NOW - 3 * DAY });
+    const since = NOW - 2 * DAY;
+    const counted = await records.count({ since });
+    expect(counted).toMatchObject({ blockedActions: 1, reliability: { eligible: 1 }, since: new Date(since).toISOString() });
+    expect(formatRefusalLines(counted)).toContain(`  window: last 30 days, from ${counted.since}`);
+    expect(await records.count({ since: NOW - 40 * DAY })).toMatchObject({ blockedActions: 3 });
+    expect(await records.count()).not.toHaveProperty("since");
+  });
+
+  it("counts an account move that replaced a sleep or a failed wake from before it", async () => {
+    const records = store();
+    const before = { to: "secret-a", at: NOW - 3 * DAY };
+    const move = (predecessorOperationId) => ({ record: { targetFailure: WRITER, predecessorOperationId } });
+    records.transition("asleep", "superseded", { ...before, record: { deferredTarget: { state: "waiting" }, supersededByOperationId: "move-1" } });
+    records.transition("move-1", "repair_required", move("asleep"));
+    records.transition("wake", "superseded", { ...before, record: { deferredTarget: { state: "requested" }, targetFailure: WRITER } });
+    records.transition("move-2", "repair_required", move("wake"));
+    // The next try of an older move, and a move whose earlier record is gone.
+    records.transition("refused", "superseded", { at: NOW - 3 * DAY, record: { targetFailure: WRITER } });
+    records.transition("again", "repair_required", move("refused"));
+    records.transition("unknown", "repair_required", move("gone"));
+    expect(await records.count({ since: NOW - 2 * DAY })).toMatchObject({ blockedActions: 2, reliability: { eligible: 2, needsReview: 2 } });
+  });
+
+  it("leaves out the later tries of a request first refused before it", async () => {
+    const records = store();
+    const send = { operation: "send", stage: "delivery", reason: "agent_conversation_runtime_unavailable" };
+    const both = (line) => [{ ...line, at: NOW - 3 * DAY }, { ...line, at: NOW - DAY }];
+    records.start("planned-later", "retry_required", [failed("workspace_git_timeout")], NOW - DAY);
+    records.refusedBefore(
+      ...both({ ...send, link: "message" }), ...both({ link: "start" }), ...both({ link: refusalLink("key-planned-later") }),
+      // Nothing ties these two together, so the later one counts.
+      ...both({ ...send, link: undefined }),
+    );
+    const since = NOW - 2 * DAY;
+    expect(await records.count({ since })).toMatchObject({ blockedActions: 1, rawRefusals: 1, reliability: { eligible: 0 } });
+    expect(await records.count()).toMatchObject({ blockedActions: 5 });
+  });
+
+  it("takes a day, which begins at midnight here, or a time", () => {
+    expect(refusalsSince([])).toBeUndefined();
+    expect(refusalsSince(["--since", "2026-12-28"])).toBe(new Date(2026, 11, 28).getTime());
+    expect(refusalsSince(["--since", "2026-12-28T09:30Z"])).toBe(Date.UTC(2026, 11, 28, 9, 30));
+    for (const args of [["--since"], ["--since", "monday"], ["--since", "2026-13-40"], ["--since", "2026-02-31"], ["--since", "2026-12-28", "x"], ["x"]]) {
+      expect(() => refusalsSince(args)).toThrow("--since");
+    }
+  });
+
+  it("names each thing it doesn't count, and why", async () => {
+    const lines = formatRefusalLines(await store().count());
+    for (const gap of ["file_attachments", "server_connections", "disabled_buttons"]) {
+      expect(lines.some((line) => line.startsWith(`    - ${gap}: `) && line.length > gap.length + 20)).toBe(true);
+    }
+    expect(lines.join("\n")).not.toContain("undefined");
   });
 });
 

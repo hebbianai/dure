@@ -11,7 +11,7 @@ export const sessions: Record<string, string> = {
 	"sessions.actions.openInNewPane": "새 pane에서 열기",
 	"sessions.actions.openPaneInDesktop": "{desktop}의 pane 열기",
 	"sessions.actions.openWorkingDirectory": "작업 폴더 열기",
-	"sessions.credentials.remoteRuntimeUpdateRequired": "원격 Hmux runtime의 reconcile 계약을 확인하지 못했습니다. runtime을 업데이트한 뒤 다시 시도하세요. 결과가 불확실해 pane 연결은 현재 binding에 유지합니다.",
+	"sessions.credentials.remoteRuntimeUpdateRequired": "원격 런타임 버전을 확인하지 못했습니다. 원격 서버의 Dure를 업데이트한 뒤 다시 시도하세요. 결과가 불확실해 창은 현재 세션에 유지됩니다.",
 	"sessions.exactResume.conversationPickerLabel": "복구할 정확한 대화",
 	"sessions.exactResume.failureReason": "복구 실패 사유",
 	"sessions.exactResume.noRecoverableConversations": "이 작업 경로에서 복구 가능한 대화를 찾지 못했습니다.",
