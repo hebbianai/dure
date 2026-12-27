@@ -411,7 +411,7 @@ it("renders in Basic mode, displays observed usage and running agents, and honor
 	expect(screen.getByText("86%")).toBeTruthy();
 	expect(screen.getByText("Signed out")).toBeTruthy();
 	expect(screen.getByText(/1 running · Lead A/)).toBeTruthy();
-	expect(screen.getByText(/1 running on System default \(Lead B\)/)).toBeTruthy();
+	expect(screen.getByText(/1 running on System login \(Lead B\)/)).toBeTruthy();
 
 	fireEvent.click(screen.getByRole("button", { name: "Allow all" }));
 	expect(

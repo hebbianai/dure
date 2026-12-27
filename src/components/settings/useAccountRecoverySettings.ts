@@ -30,6 +30,7 @@ import type { Provider } from "@/types";
 export interface AccountRecoveryInitialTarget {
 	readonly backendId?: string;
 	readonly provider?: Provider;
+	readonly paused?: boolean;
 }
 
 export function useAccountRecoverySettings(
@@ -88,7 +89,7 @@ export function useAccountRecoverySettings(
 				if (!current) return;
 				setProfiles(next);
 				setBackendId((id) => {
-					if (id && next.some((profile) => profile.id === id)) return id;
+					if (id) return id;
 					return next.find((profile) => profile.default)?.id ?? next[0]?.id;
 				});
 			})
@@ -114,7 +115,7 @@ export function useAccountRecoverySettings(
 		});
 	useEffect(() => {
 		setSnapshot(undefined);
-		if (!client) return;
+		if (!client || initial?.paused || (initial?.provider && initialProvider !== provider)) return;
 		let current = true;
 		setLoading(true);
 		setError(undefined);
@@ -144,7 +145,7 @@ export function useAccountRecoverySettings(
 		return () => {
 			current = false;
 		};
-	}, [client, provider, revision]);
+	}, [client, provider, revision, initial?.paused, initial?.provider, initialProvider]);
 	const { choices, choiceOf } = choicesOf(snapshot);
 	const options = new Map(choices.map(({ id, name }) => [id, name]));
 	const nowSec = Date.now() / 1000;
@@ -302,6 +303,7 @@ export function useAccountRecoverySettings(
 							loginDirectoryAmong(provider, id, snapshot.profiles),
 					}
 				: undefined,
+		snapshot,
 		reloadAccounts,
 		profiles,
 		profileLabel,

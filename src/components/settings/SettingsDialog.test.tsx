@@ -9,19 +9,10 @@ import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 
 vi.mock("@/components/settings/AccountsPage", () => ({
-  AccountsPage: () => <div>Accounts</div>,
-}));
-
-vi.mock("@/components/settings/AccountRecoverySettings", () => ({
-  AccountRecoverySettings: ({
-    initialBackendId,
-    initialProvider,
-  }: {
-    initialBackendId?: string;
-    initialProvider?: string;
-  }) => (
-    <div data-testid="account-recovery">
-      {initialBackendId ?? ""}:{initialProvider ?? ""}
+  AccountsPage: ({target}: {target: {server?: string; provider?: string}}) => (
+    <div data-section="accounts">
+      <div data-section="providers">Accounts</div>
+      <div data-testid="account-recovery">{target.server ?? ""}:{target.provider ?? ""}</div>
     </div>
   ),
 }));
@@ -93,7 +84,7 @@ describe("SettingsDialog", () => {
     fireEvent.change(input, { target: { value: t("settings.accounts.rename") } });
     expect(screen.queryByText("Accounts")).toBeNull();
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(screen.getByText("Accounts").closest("details")?.open).toBe(true);
+    expect(screen.getByText("Accounts").closest('[data-section="accounts"]')).toBeTruthy();
     expect(screen.getByRole("tab", { name: t("common.agent"), selected: true })).toBeTruthy();
   });
 
@@ -291,4 +282,19 @@ describe("SettingsDialog", () => {
       useStore.setState({ uiPrefs: held });
     }
   });
+});
+
+it.each(["accounts","providers","agentTooling","usage"] as const)("opens and scrolls to the old %s destination", (initialPage) => {
+  const scrollIntoView = vi.fn();
+  HTMLElement.prototype.scrollIntoView = scrollIntoView;
+  try {
+    render(<SettingsDialog initialPage={initialPage} onClose={vi.fn()} />);
+    const target = document.querySelector<HTMLElement>(`[data-section="${initialPage}"]`)!;
+    expect(target).toBeTruthy();
+    if (initialPage === "accounts" || initialPage === "providers") expect(target.tagName).not.toBe("DETAILS");
+    else expect(target.hasAttribute("open")).toBe(true);
+    expect(scrollIntoView.mock.contexts.some(element => target.contains(element as Node))).toBe(true);
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
 });

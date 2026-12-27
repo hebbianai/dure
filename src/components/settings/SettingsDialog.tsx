@@ -7,8 +7,6 @@ import { AgentSettings, InterfaceSettings } from "./GeneralPage";
 import { EnvironmentsPage } from "./EnvironmentsPage";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AccountsPage } from "@/components/settings/AccountsPage";
-import { AccountRecoverySettings } from "@/components/settings/AccountRecoverySettings";
-import { SettingsSection } from "@/components/settings/SettingsSection";
 import { AgentToolingPage } from "@/components/settings/AgentToolingPage";
 import { PrivacyPage } from "@/components/settings/PrivacyPage";
 import { MacosPermsPage } from "@/components/settings/MacosPermsPage";
@@ -35,12 +33,11 @@ import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { t } from "@/lib/i18n";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
 import { betaSetting, type PageId, settingsNavigationGroups } from "./settingsNav";
-import { useAccountsPageState } from "./useAccountsPageState";
+import { useSettingsAccounts } from "./useAccountsPageState";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
-import { ProvidersPage } from "@/components/settings/ProvidersPage";
 import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { usePersonalSpace, useTeamSpace } from "@/components/team/TeamSpaceRoot";
 import { personalSpace } from "@/lib/team/personalSpace";
@@ -87,7 +84,7 @@ export function SettingsDialog({
     server: initialServer,
     provider: initialProvider,
   });
-  const { route, label, server, provider } = destination;
+  const { route, label, server } = destination;
   const previous = useRef({ initialPage, initialServer, initialProvider });
   useEffect(() => {
     if (
@@ -106,7 +103,7 @@ export function SettingsDialog({
     setNarrowNavOpen(false);
   }, [initialPage, initialServer, initialProvider]);
   const providers = useAvailableProviders();
-  const { accounts } = useAccountsPageState();
+  const accounts = useSettingsAccounts();
   const mode = useInterfaceMode();
   const nav = useMemo(
     () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts),
@@ -116,13 +113,19 @@ export function SettingsDialog({
     (route === "macos" ? "privacy" : route === "backends" ? "servers" : "appearance");
   const filteredNav = filterSettingsNavigation(nav, query);
   const items = filteredNav.flatMap(group => group.items);
-  const content = useRef<HTMLDivElement>(null);
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const searching = Boolean(query.trim());
 
   // Only a committed result opens a panel. Typing must not trigger scans or pairing.
   function choose(item: typeof items[number]) {
-    show({ route: item.target ?? item.id, label: searching ? item.label : undefined });
+    const aliases = new Map([
+      [t("settings.nav.keyword.activeAccount"), t("settings.agents.next")],
+      [t("settings.nav.keyword.permissionPrompts"), t("settings.agents.permissions")],
+      [t("settings.nav.keyword.agentPane"), t("settings.general.defaultAgentPane.title")],
+      [t("settings.nav.keyword.otherAgents"), t("settings.providers.install.title")],
+    ]);
+    show({ route: item.target ?? item.id, label: searching ? aliases.get(item.label) ?? item.label : undefined });
     setQuery("");
     setNarrowNavOpen(false);
   }
@@ -139,20 +142,33 @@ export function SettingsDialog({
   }
 
   useEffect(() => {
-    const root = content.current;
     if (!root) return;
-    const row = label && Array.from(root.querySelectorAll<HTMLElement>("[data-setting], [aria-label]"))
-      .find(el => el.dataset.setting === label || el.getAttribute("aria-label") === label);
-    const section = Array.from(root.querySelectorAll<HTMLElement>("[data-section]")).find(el => el.dataset.section === route);
-    const target = row || section?.querySelector<HTMLElement>(":scope > summary") || section;
+    const section = root.querySelector<HTMLElement>(`[data-section="${route}"]`);
+    const installed = root.querySelector<HTMLElement>("[data-provider][data-destination] > details");
+    const install = label === t("settings.providers.install.title");
+    const detail = route === "providers" && (install ? root.querySelector<HTMLElement>("[data-install-agents]")
+      : installed?.querySelector<HTMLElement>("[data-provider-details]"));
+    const account = route === "accounts" && label !== t("common.installed") && installed;
+    const scope = detail || account || (page === "agents" && section) || root;
+    const menu = account && (label === t("settings.accounts.rename") || label === t("settings.accounts.removeAccount"))
+      && Array.from(account.querySelectorAll("button")).find(button => button.title === t("settings.accounts.actionsMenu"));
+    const selector = page === "agents" ? "[data-setting], [aria-label], summary, h3, span, button" : "[data-setting], [aria-label]";
+    const row = label && Array.from(scope.querySelectorAll<HTMLElement>(selector))
+      .find(el => el.dataset.setting === label || el.getAttribute("aria-label") === label ||
+        (page === "agents" && (el.childElementCount === 0 || el.tagName === "BUTTON") && el.textContent === label));
+    const target = menu || row || detail || account ||
+      section?.querySelector<HTMLElement>(":scope > summary") || section;
+    for (let ancestor = target; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
+      if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
+    }
     root.scrollTop = 0;
-    target?.scrollIntoView?.({ block: row ? "center" : "nearest" });
+    target?.scrollIntoView?.({ block: row || menu ? "center" : page === "agents" ? "start" : "nearest" });
     if (label) {
       const focus = target ?? root;
       if (focus.tabIndex < 0) focus.tabIndex = -1;
       focus.focus({ preventScroll: true });
     }
-  }, [destination, page, label, route]);
+  }, [destination, page, label, route, root]);
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -304,7 +320,7 @@ export function SettingsDialog({
                 </IconButton>
               </DialogClose>
             </div>
-            <div ref={content} tabIndex={-1}
+            <div ref={setRoot} tabIndex={-1}
               data-slot="settings-dialog-scroll-page"
               className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-5 pt-2 pb-11 [mask-image:linear-gradient(to_bottom,transparent_0,black_16px)] sm:mr-3 sm:pt-4 sm:pr-6 sm:pl-9"
             >
@@ -321,20 +337,10 @@ export function SettingsDialog({
               {page === "agents" && (
                 <>
                   <PageTitle title={t("common.agent")} />
+                  <AgentSettings />
+                  <AccountsPage embedded target={destination} />
+                  <TrustedFolders />
                   {([
-                    ["accounts", t("settings.accounts.title"), () => (
-                      <>
-                        <AccountsPage embedded />
-                        <TrustedFolders />
-                        <SettingsSection>
-                          <AccountRecoverySettings
-                            initialBackendId={server}
-                            initialProvider={provider}
-                          />
-                        </SettingsSection>
-                      </>
-                    )],
-                    ["providers", t("settings.providers.title"), () => <ProvidersPage />],
                     ["agentTooling", t("settings.agentTooling.title"), () => <AgentToolingPage />],
                     ["usage", t("settings.stats.title"), () => <><UsageIndicators /><StatsPage /></>],
                   ] as const).map(([id, title, body]) => (
@@ -347,7 +353,6 @@ export function SettingsDialog({
                       {route === id && body()}
                     </Disclosure>
                   ))}
-                  <AgentSettings />
                 </>
               )}
               {page === "appearance" && (

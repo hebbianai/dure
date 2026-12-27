@@ -159,6 +159,8 @@ describe("AgentLaunchPreferences", () => {
 		const view = render(<AgentLaunchPreferences />);
 		const control = screen.getByRole("switch", { name: label() });
 		fireEvent.click(control);
+		expect(mocks.update).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: t("agents.chat.permissionSkip") }));
 		expect(mocks.update).toHaveBeenCalledExactlyOnceWith("claude", true);
 		expect((control as HTMLButtonElement).disabled).toBe(true);
 		expect(control.getAttribute("aria-checked")).toBe("false");
@@ -208,4 +210,29 @@ describe("AgentLaunchPreferences", () => {
 			t("settings.general.providerDefaults.failed"),
 		);
 	});
+});
+
+it("confirms the shared bypass and leaves mixed provider choices untouched on cancellation", () => {
+	useStore.setState({ providerLaunchDefaults: document, skipPermissions: { claude: true } });
+	render(<AgentLaunchPreferences />);
+	expect(mocks.update).not.toHaveBeenCalled();
+	fireEvent.click(screen.getByRole("radio", {name: t("agents.chat.permissionSkip")}));
+	expect(screen.getByRole("alertdialog").textContent).toContain(t("agents.permission.bypassHint"));
+	fireEvent.click(screen.getByRole("button", {name: t("common.cancel")}));
+	expect(screen.queryByRole("alertdialog")).toBeNull();
+	expect(mocks.update).not.toHaveBeenCalled();
+	expect(useStore.getState().skipPermissions).toEqual({claude:true});
+});
+
+it("applies one confirmed choice to all offered providers with a permission switch", async () => {
+	useStore.setState({providerLaunchDefaults:document,skipPermissions:{}});
+	mocks.update.mockResolvedValue(undefined);
+	render(<AgentLaunchPreferences />);
+	const bypass = screen.getByRole("radio",{name:t("agents.chat.permissionSkip")});
+	fireEvent.keyDown(screen.getByRole("radio",{name:t("agents.chat.permissionDefault")}), {key:"ArrowRight"});
+	expect(bypass.getAttribute("aria-checked")).toBe("false");
+	expect(mocks.update).not.toHaveBeenCalled();
+	fireEvent.click(screen.getByRole("button",{name:t("agents.chat.permissionSkip")}));
+	expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining(["codex","claude"]),true);
+	await waitFor(() => expect(bypass.hasAttribute("disabled")).toBe(false));
 });

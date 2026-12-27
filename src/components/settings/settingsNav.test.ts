@@ -2,7 +2,7 @@ import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfi
 import { describe, expect, it } from "vitest";
 import { type PageId, settingsNavigationGroups } from "./settingsNav";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
-import { t } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
 
 describe("Settings by subject", () => {
@@ -55,4 +55,24 @@ describe("Settings by subject", () => {
       expect(results.some(r => (r.target ?? r.id) === id), label).toBe(true);
     }
   });
+});
+
+it("keeps search destinations for the old agent labels and every folded section", () => {
+  setLang("en");
+  try {
+    const nav = settingsNavigationGroups(true, true, true, true, ["claude","codex"]);
+    const expected = new Map<string, string>([
+      ["Active account","accounts"], ["Permission prompts skipped","agents"],
+      ["Other agents","providers"], ["Default agent pane","agents"],
+    ]);
+    for (const [route, labels] of Object.entries(nav[0].items[0].sections)) {
+      for (const label of labels) expected.set(label, route);
+    }
+    for (const [label, target] of expected) {
+      const results = filterSettingsNavigation(nav,label).flatMap(group => group.items);
+      expect(results.some(row => row.id === "agents" && (row.target ?? row.id) === target && row.label === label),label).toBe(true);
+    }
+  } finally {
+    setLang("ko");
+  }
 });

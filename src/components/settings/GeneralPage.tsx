@@ -1,5 +1,4 @@
-import { AgentLaunchPreferences } from "@/components/settings/AgentLaunchPreferences";
-import { ProviderLaunchFeatures } from "@/components/settings/ProviderLaunchFeatures";
+import { DefaultProvider } from "@/components/settings/AgentLaunchPreferences";
 import { LanguageSelectOptions } from "@/components/settings/LanguageSelectOptions";
 import { Button } from "@/components/ui/button";
 import { NumberField } from "@/components/settings/NumberField";
@@ -201,10 +200,10 @@ export function EditorSettings() {
 export function AgentSettings() {
   const { ui, setUi } = useGeneralPageState();
   return (
-    <SettingsSection first>
+    <SettingsSection first label={t("settings.agents.new")} className="gap-3">
+      <DefaultProvider />
       <SettingRow
         title={t("settings.general.defaultAgentPane.title")}
-        desc={t("settings.general.defaultAgentPane.desc")}
         align="center"
       >
         <Segmented<"terminal" | "chat">
@@ -217,9 +216,6 @@ export function AgentSettings() {
           ]}
         />
       </SettingRow>
-
-      <AgentLaunchPreferences />
-      <ProviderLaunchFeatures />
     </SettingsSection>
   );
 }

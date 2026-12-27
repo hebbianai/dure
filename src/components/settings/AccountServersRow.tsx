@@ -130,7 +130,7 @@ export function AccountServersRow({
 										key={other.id}
 										onSelect={() => void copyTo(other)}
 									>
-										<span className="truncate">{other.name}</span>
+										<span className="whitespace-normal [overflow-wrap:anywhere]">{other.name}</span>
 									</DropdownMenuItem>
 								))}
 							</DropdownMenuContent>

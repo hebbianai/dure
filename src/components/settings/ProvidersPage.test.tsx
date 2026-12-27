@@ -36,7 +36,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	}),
 }));
 
-import { ProvidersPage } from "@/components/settings/ProvidersPage";
+import { AccountsPage } from "@/components/settings/AccountsPage";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { accountProviders } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
@@ -61,7 +61,7 @@ afterEach(() => {
 describe("ProvidersPage 열거", () => {
 	it("설치가 감지된 CLI를 계정 지원 여부와 무관하게 싣는다", async () => {
 		setInstalled(["goose", "amp"]);
-		render(<ProvidersPage />);
+		render(<AccountsPage embedded />);
 		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
 		expect(screen.getByText(PROVIDERS.amp.label)).toBeTruthy();
 		// core 셋은 감지와 무관하게 항상 실린다.
@@ -76,26 +76,26 @@ describe("ProvidersPage 열거", () => {
 	// 있는 것처럼 읽힌다.
 	it("계정 분리를 지원하지 않는 provider에는 활성 계정 행을 그리지 않는다", async () => {
 		setInstalled(["goose"]);
-		render(<ProvidersPage />);
+		render(<AccountsPage embedded />);
 		await waitFor(() => expect(screen.getByText(PROVIDERS.goose.label)).toBeTruthy());
 		const section = screen.getByText(PROVIDERS.goose.label).closest("section") as HTMLElement;
-		expect(within(section).queryByText("활성 계정")).toBeNull();
+		expect(within(section).queryByText(t("settings.agents.next"))).toBeNull();
 		const claude = screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement;
-		expect(within(claude).getByText("활성 계정")).toBeTruthy();
+		expect(within(claude).getByText(t("settings.agents.next"))).toBeTruthy();
 	});
 });
 
 describe("ProvidersPage 능력 표", () => {
 	it("provider마다 능력 점수를 낸다", async () => {
 		setInstalled([]);
-		render(<ProvidersPage />);
+		render(<AccountsPage embedded />);
 		await waitFor(() => expect(screen.getAllByText("이 앱이 쓸 수 있는 것").length).toBeGreaterThan(0));
 		expect(screen.getAllByText("이 앱이 쓸 수 있는 것")).toHaveLength(availableProviders().length);
 	});
 
 	it("지원하는 능력은 그것을 수행하는 명령을 함께 보여준다", async () => {
 		setInstalled([]);
-		render(<ProvidersPage />);
+		render(<AccountsPage embedded />);
 		const claude = await waitFor(
 			() => screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement,
 		);
@@ -110,7 +110,7 @@ it("does not expose installed Pro-only provider settings in Basic", async () => 
 		installedAgents: ["gemini"],
 		uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "basic" },
 	});
-	render(<ProvidersPage />);
+	render(<AccountsPage embedded />);
 	await waitFor(() =>
 		expect(screen.getByText(PROVIDERS.claude.label)).toBeTruthy(),
 	);
@@ -133,7 +133,7 @@ describe("ProvidersPage install", () => {
 			if (!notFound.has(provider)) throw new Error("no backend in test");
 			return { provider, ready: false, executable: false, status: "not_found", message: "kimi was not found on PATH." } as never;
 		});
-		render(<ProvidersPage />);
+		render(<AccountsPage embedded />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		const install = await waitFor(() =>
 			within(kimi).getByRole("button", { name: t("agents.install.action", { provider: "Kimi Code" }) }),
@@ -173,7 +173,7 @@ describe("ProvidersPage install", () => {
 			if (!notFound.has(provider)) throw new Error("no backend in test");
 			return { provider, command, ready: false, executable: false, status: "version_failed", message: native } as never;
 		});
-		render(<ProvidersPage />);
+		render(<AccountsPage embedded />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		await waitFor(() =>
 			expect(within(kimi).getByText(t("settings.providers.cli.versionFailed", { command: "kimi" }))).toBeTruthy(),
@@ -187,7 +187,7 @@ describe("ProvidersPage install", () => {
 
 	it("leaves the CLI row's description empty while the check runs", async () => {
 		vi.mocked(providerPreflight).mockImplementation(() => new Promise(() => {}));
-		render(<ProvidersPage />);
+		render(<AccountsPage embedded />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		await waitFor(() => expect(within(kimi).getByText(t("common.checking"))).toBeTruthy());
 		const title = within(kimi).getByText("CLI");
@@ -195,7 +195,7 @@ describe("ProvidersPage install", () => {
 	});
 
 	it("does not call an unchecked CLI missing", async () => {
-		render(<ProvidersPage />);
+		render(<AccountsPage embedded />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
 		await waitFor(() => expect(within(kimi).getByText(t("common.unverified"))).toBeTruthy());
 		expect(within(kimi).queryByRole("button", { name: t("agents.install.action", { provider: "Kimi Code" }) })).toBeNull();
@@ -203,8 +203,8 @@ describe("ProvidersPage install", () => {
 
 	it("lists the installable agents that have no section yet, with the npm note", async () => {
 		setInstalled(["gemini"]);
-		render(<ProvidersPage />);
-		const others = screen.getByText(t("settings.providers.install.title")).closest("section") as HTMLElement;
+		render(<AccountsPage embedded />);
+		const others = screen.getByText(t("settings.providers.install.title")).closest("details") as HTMLElement;
 		expect(within(others).queryByRole("button", { name: t("agents.install.action", { provider: "Gemini CLI" }) })).toBeNull();
 		expect(within(others).queryByRole("button", { name: t("agents.install.action", { provider: "Claude Code" }) })).toBeNull();
 		for (const label of ["Pi", "Hermes Agent", "Qwen Code"]) {
@@ -220,9 +220,22 @@ describe("ProvidersPage install", () => {
 	});
 
 	it("checks installed CLIs again when opened and on Check again, so one installed elsewhere joins the list", async () => {
-		render(<ProvidersPage />);
+		render(<AccountsPage embedded />);
 		await waitFor(() => expect(mocks.refreshInstalledProviders).toHaveBeenCalledOnce());
 		fireEvent.click(screen.getByRole("button", { name: t("common.recheck") }));
 		expect(mocks.refreshInstalledProviders).toHaveBeenCalledTimes(2);
 	});
+});
+
+it("distinguishes a pending or failed probe from a computer with no installed agents", async () => {
+	vi.mocked(providerPreflight).mockRejectedValue(new Error("offline"));
+	const view = render(<AccountsPage embedded />);
+	const status = () => view.container.querySelector('[data-section=providers] > [role=status]')?.textContent;
+	expect(status()).toBe(t("common.checking"));
+	await waitFor(() => expect(status()).toBe(t("common.unverified")));
+	vi.mocked(providerPreflight).mockImplementation(async ({provider}) =>
+		({provider, ready:false, executable:false, status:"not_found", message:"Missing"} as never));
+	fireEvent.click(screen.getByRole("button",{name:t("common.recheck")}));
+	await waitFor(() => expect(status()).toBe(t("settings.agents.empty")));
+	expect(screen.getByText(t("settings.providers.install.title")).closest("details")?.open).toBe(false);
 });

@@ -255,7 +255,11 @@ describe("UsageBadge", () => {
 		async (meter) => {
 			mockUsage({});
 			const pages: (string | undefined)[] = [];
-			const stop = onOpenSettings((page) => pages.push(page));
+			const targets: (string | undefined)[] = [];
+			const stop = onOpenSettings((page, target) => {
+				pages.push(page);
+				targets.push(target?.provider);
+			});
 			try {
 				render(<UsageBadge />);
 				fireEvent.click(await screen.findByRole("button", { name: meter }));
@@ -265,6 +269,7 @@ describe("UsageBadge", () => {
 					}),
 				);
 				expect(pages).toEqual(["accounts"]);
+				expect(targets).toEqual([meter === CLAUDE_METER ? "claude" : "codex"]);
 				await waitFor(() =>
 					expect(
 						document.querySelector(
@@ -1111,7 +1116,7 @@ describe("UsageBadge", () => {
 		expect(otherRow.textContent).toContain("90%");
 		expect(otherRow.textContent).toContain("12시간 후 재설정");
 		expect(
-			screen.getByRole("menuitemradio", { name: "Claude Code 기본" })
+			screen.getByRole("menuitemradio", { name: "Claude Code 시스템 로그인" })
 				.textContent,
 		).not.toContain("%");
 		fireEvent.click(otherRow);
@@ -1289,10 +1294,10 @@ describe("UsageBadge", () => {
 		expect(current.textContent).toContain("한도 초기화 0회");
 		expect(other.textContent).toContain("한도 초기화 3회");
 		expect(
-			screen.getByRole("menuitemradio", { name: "Codex 기본" }).textContent,
+			screen.getByRole("menuitemradio", { name: "Codex 시스템 로그인" }).textContent,
 		).not.toContain("한도 초기화 3회");
 		expect(
-			screen.getByRole("menuitemradio", { name: "Codex 기본" }).textContent,
+			screen.getByRole("menuitemradio", { name: "Codex 시스템 로그인" }).textContent,
 		).not.toContain("1,250.5");
 		expect(current.getAttribute("aria-checked")).toBe("true");
 		fireEvent.click(other);
@@ -1357,7 +1362,7 @@ describe("UsageBadge", () => {
 		);
 		expect(rows).toHaveLength(3);
 		expect(
-			screen.getByRole("menuitemradio", { name: "Codex 기본" }).textContent,
+			screen.getByRole("menuitemradio", { name: "Codex 시스템 로그인" }).textContent,
 		).not.toContain("67%");
 		const current = screen.getByRole("menuitemradio", {
 			name: "Codex codex-a",
@@ -1378,8 +1383,8 @@ describe("UsageBadge", () => {
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CODEX_METER));
 		await openAccountMenu("Codex");
-		const row = await screen.findByRole("menuitemradio", { name: /기본$/ });
-		expect(row.getAttribute("aria-label")).toBe("Codex 기본");
+		const row = await screen.findByRole("menuitemradio", { name: /시스템 로그인$/ });
+		expect(row.getAttribute("aria-label")).toBe("Codex 시스템 로그인");
 	});
 
 	it("기본(계정 미지정) 행을 클릭하면 활성 계정 지정이 해제된다", async () => {
@@ -1390,7 +1395,7 @@ describe("UsageBadge", () => {
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CODEX_METER));
 		await openAccountMenu("Codex");
-		fireEvent.click(screen.getByRole("menuitemradio", { name: /기본/ }));
+		fireEvent.click(screen.getByRole("menuitemradio", { name: /시스템 로그인/ }));
 		expect(useStore.getState().activeAccounts.codex).toBeUndefined();
 	});
 

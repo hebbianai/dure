@@ -56,6 +56,8 @@ const {
 // 무관한 "No export is defined on the mock"으로 터지므로 원본 위에 얹는다.
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
+	appHomeInfo: vi.fn(async () => ({ appRoot: "/home" })),
+	listDir: vi.fn(async () => []),
 	createAccountDir: vi.fn(async () => ({ dir: "/tmp/claude-work", created: true })),
 	accountLoginIdentity: vi.fn(),
 	codexSignInWarning: vi.fn(async () => null),
@@ -94,6 +96,10 @@ vi.mock("@/lib/agents/backendLoginRegistry", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/backendLoginRegistry")>()),
 	useBackendLoginRegistries: useBackendLoginRegistriesMock,
 }));
+vi.mock("@/lib/ipc/dureBackendProfiles", async importOriginal => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfiles: async () => [{id: "local", kind:"local", default:true}, {id:"studio", kind:"ssh"}],
+}));
 vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc/dureAccountRecovery")>()),
 	createAccountRecoveryClient: () => ({ get: recoveryGet, put: recoveryPut }),
@@ -106,6 +112,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AccountsPage } from "@/components/settings/AccountsPage";
+import { rereadLoginIdentity } from "@/lib/agents/loginIdentity";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
@@ -116,6 +123,10 @@ import { type AccountLoginIdentity, accountLoginIdentity, codexSignInWarning, cr
 import { useStore } from "@/store";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
+
+function seedRegistry(entries: {providerId:string; profiles?: unknown[]; agentRan: unknown[] | null}[]) {
+	useBackendLoginRegistriesMock.mockReturnValue(new Map(entries.map(entry => [entry.providerId, {profiles: [], ...entry}])));
+}
 
 const createAccountDirMock = vi.mocked(createAccountDir);
 const accountLoginIdentityMock = vi.mocked(accountLoginIdentity);
@@ -198,9 +209,9 @@ const listedAccountProviders = () =>
 	accountProviders().filter((provider) => availableProviders().includes(provider));
 
 describe("AccountsPage", () => {
-	it("checks every provider's account readings again when the page opens behind schedule", () => {
+	it("only reads usage on open without triggering an account refresh", () => {
 		render(<AccountsPage />);
-		expect(checkWhenBehindMock.mock.calls).toEqual([[["codex", "claude", "antigravity"]]]);
+		expect(checkWhenBehindMock).not.toHaveBeenCalled();
 	});
 
 	it("signs a new account in over the page, which reads it anew once that worked", async () => {
@@ -263,7 +274,7 @@ describe("AccountsPage", () => {
 	it("관리 계정이 없으면 시스템 기본값 카드를 활성으로 보여준다", () => {
 		render(<AccountsPage />);
 		const providers = listedAccountProviders();
-		expect(screen.getAllByText("시스템 기본값")).toHaveLength(providers.length);
+		expect(screen.getAllByText(t("agents.account.defaultCli"))).toHaveLength(providers.length);
 		expect(screen.getAllByText("활성")).toHaveLength(providers.length);
 	});
 
@@ -330,7 +341,7 @@ describe("AccountsPage", () => {
 		const scope = within(codexSection as HTMLElement);
 		expect(scope.getByText("7%")).toBeTruthy();
 		expect(scope.getByText("18%")).toBeTruthy();
-		expect(scope.getByText(/3일 후 재설정|resets in 3 days/i)).toBeTruthy();
+		expect(scope.queryByText(/3일 후 재설정|resets in 3 days/i)).toBeNull();
 	});
 
 	it("shows each Antigravity account's groups of models, and no usage line for the person's own login", () => {
@@ -387,7 +398,7 @@ describe("AccountsPage", () => {
 				{ id: "acc-new", provider: "claude", name: "new", dir: "/tmp/claude-new" },
 			],
 		});
-		useRegisteredAccountSyncMock.mockReturnValue([
+		seedRegistry([
 			{
 				providerId: "claude",
 				agentRan: [
@@ -860,7 +871,7 @@ describe("AccountsPage sign-in state", () => {
 			fireEvent.pointerDown(screen.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
 			fireEvent.click(await screen.findByRole("menuitem", { name: "다시 로그인" }));
 			const question = within(await screen.findByRole("alertdialog"));
-			const name = t("common.systemDefault");
+			const name = t("agents.account.defaultCli");
 			expect(question.getByRole("heading", { name: `‘${name}’에 다시 로그인할까요?` })).toBeTruthy();
 			expect(question.getByText(text)).toBeTruthy();
 			expect(document.activeElement).toBe(question.getByRole("button", { name: t("common.cancel") }));
@@ -1030,7 +1041,7 @@ describe("AccountsPage sign-in state", () => {
 	it("warns that new agents use the active login when it is signed out", async () => {
 		signOut("codex|");
 		render(<AccountsPage />);
-		const name = t("common.systemDefault");
+		const name = t("agents.account.defaultCli");
 		const signIn = await screen.findByRole("button", {
 			name: signInTitle("codex", name),
 		});
@@ -1116,7 +1127,7 @@ describe("AccountsPage account rows", () => {
 			updatedAtMs: 1,
 		};
 		const registry = [{ providerId: "claude", agentRan: null, profiles: [profile], policy }];
-		useRegisteredAccountSyncMock.mockReturnValue(registry);
+		seedRegistry(registry);
 		recoveryGet.mockResolvedValue({ ...registry[0], routeAuthority: "route" });
 		return registry;
 	};
@@ -1170,7 +1181,7 @@ describe("AccountsPage account rows", () => {
 		useStore.setState({
 			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
 		});
-		useRegisteredAccountSyncMock.mockReturnValue([
+		seedRegistry([
 			{ providerId: "claude", agentRan: null, profiles: [] },
 		]);
 		render(<AccountsPage />);
@@ -1233,7 +1244,8 @@ describe("AccountsPage account rows", () => {
 			],
 		});
 		render(<AccountsPage />);
-		expect(useRegisteredAccountSyncMock).toHaveBeenCalled();
+		expect(useBackendLoginRegistriesMock).toHaveBeenCalled();
+		expect(useRegisteredAccountSyncMock).not.toHaveBeenCalled();
 		const menus = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
 		expect(menus).toHaveLength(2);
 		const removable = async (menu: HTMLElement) => {
@@ -1249,7 +1261,7 @@ describe("AccountsPage account rows", () => {
 		expect(await removable(menus[1])).toBe(false);
 		cleanup();
 		// Once the registry no longer lists it, the app can remove it.
-		useRegisteredAccountSyncMock.mockReturnValue([
+		seedRegistry([
 			{ providerId: "claude", agentRan: null, profiles: [] },
 		]);
 		render(<AccountsPage />);
@@ -1278,7 +1290,7 @@ describe("AccountsPage 제공업체 열거", () => {
 		expect(section).toBeTruthy();
 		const scope = within(section as HTMLElement);
 		expect(scope.queryByRole("button", { name: /계정 추가/ })).toBeNull();
-		expect(scope.getByText("시스템 기본값")).toBeTruthy();
+		expect(scope.getByText(t("agents.account.defaultCli"))).toBeTruthy();
 		// 고를 계정이 없으므로 활성 배지가 달린 계정 카드도 그리지 않는다.
 		expect(scope.queryByText("활성")).toBeNull();
 	});
@@ -1320,4 +1332,130 @@ describe("AccountsPage 제공업체 열거", () => {
 		expect(within(section).getByRole("button", { name: /계정 추가/ })).toBeTruthy();
 		expect(within(section).getByText("활성")).toBeTruthy();
 	});
+});
+
+it("flags a replacement login used by a running agent without hiding its repair step", () => {
+	const account = {id:"desk", provider:"claude" as const, name:"Desk", dir:"/tmp/desk"};
+	const {agents, agentActivity} = useStore.getState();
+	seedRegistry([{providerId:"claude", agentRan:null, profiles:[{
+		providerId:"claude",referenceId:"desk",credentialGeneration:"new",schemaVersion:1,
+	}]}]);
+	useStore.setState({accounts:[account], agentActivity: {"agent-a":"working"}, agents:[{
+		id:"agent-a",provider:"claude",executionProfile:{kind:"credential_reference",reference_id:"desk",credential_generation:"old"},
+	} as typeof agents[number]]});
+	try {
+		render(<AccountsPage embedded />);
+		expect(screen.getByRole("radio",{name:"Desk"}).textContent).toContain(t("settings.agents.readded"));
+	} finally {
+		useStore.setState({agents,agentActivity});
+	}
+});
+
+it("orders ten logins by their fullest window, excludes unusable logins and shows resets only at a limit", async () => {
+	setLang("en");
+	try {
+		const now = Math.floor(Date.now() / 1000);
+		const accounts = [9,4,8,6,3,1,0,5,7,2].map(i => ({
+			id: `slot-${i}`, provider: "claude" as const, dir: `/accounts/slot-${i}`, name: `Desk ${i}`,
+		}));
+		useStore.setState({ accounts, activeAccounts: { claude: "slot-2" }, installedAgents: ["claude","goose"] });
+		signOut("claude|/accounts/slot-7");
+		useRecentUsageMock.mockReturnValue({
+			u5: { claude: emptyUsage(), codex: emptyUsage(), codexAccounts: [],
+				claudeLogins: accounts.map(({ id }) => {
+					const n = Number(id.slice(-1));
+					return servedLogin(id, { capturedAt: now - (n === 3 ? 10800 : 60),
+						fiveHour: { usedPercent: n === 8 ? 100 : n, resetsAt: now + 300 },
+						weekly: { usedPercent: n === 9 ? 100 : n * 10, resetsAt: now + 259200 },
+					});
+				}),
+			}, u24: null, collector: null, setCollector: vi.fn(),
+		});
+		render(<AccountsPage embedded />);
+		const summary = await screen.findByText("7 of 10 have room");
+		const section = summary.closest("section")!;
+		expect(summary.closest("summary")?.textContent).toContain("Desk 2");
+		fireEvent.click(summary);
+		const rows = Array.from(section.querySelectorAll<HTMLElement>('[role="radio"]')).slice(1);
+		expect(rows.map(row => row.textContent?.match(/Desk \d/)?.[0])).toEqual(
+			[0,1,2,3,4,5,6,7,9,8].map(i => `Desk ${i}`),
+		);
+		expect(rows[3].textContent).toContain("Read 3 hr ago");
+		expect(rows[2].textContent).not.toContain("reset");
+		expect(rows[7].textContent).not.toContain("%");
+		expect(within(rows[7]).getByRole("button", { name: /Sign in/ })).toBeTruthy();
+		expect(rows[9].textContent).toMatch(/5-hour limit.*resets in 5 min/i);
+		expect(rows[8].textContent).toMatch(/weekly limit.*(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i);
+		const goose = screen.getByText(PROVIDERS.goose.label).closest("section")!;
+		expect(goose.querySelector('[data-slot^="account-usage-"]')).toBeNull();
+		expect(goose.textContent).not.toContain(t("settings.agents.unread"));
+		expect(useStore.getState().activeAccounts).toEqual({claude:"slot-2"});
+		expect(recoveryPut).not.toHaveBeenCalled();
+		expect(useRegisteredAccountSyncMock).not.toHaveBeenCalled();
+	} finally {
+		setLang("ko");
+	}
+});
+
+it("shows a missing folder in place of usage and keeps keyboard selection available for the other login", async () => {
+	const accounts = ["Birch","Ash"].map(name => ({
+		id:name, name, dir: name === "Ash" ? "/home/accounts/Ash" : "/tmp/Birch", provider:"claude" as const,
+	}));
+	useStore.setState({accounts});
+	render(<AccountsPage embedded />);
+	const missing = await screen.findByText(t("settings.agents.missing"));
+	expect(missing.closest('[role=radio]')?.textContent).not.toContain(t("settings.agents.unread"));
+	const row = screen.getByRole("radio", {name:"Birch"});
+	row.focus();
+	fireEvent.keyDown(row, {key:"Enter"});
+	expect(useStore.getState().activeAccounts.claude).toBe("Birch");
+});
+
+it("changes only the computer's accounts and rule and reveals Save when the rule changes", async () => {
+	const saved = [{id:"birch",name:"Birch",dir:"/tmp/birch",provider:"claude" as const}];
+	useStore.setState({accounts:saved,activeAccounts:{claude:"birch"}});
+	recoveryGet.mockImplementation(async providerId => ({
+		providerId, routeAuthority: {profileId:"studio"}, profiles:[], logins:[], policy:null,
+	}));
+	const view = render(<AccountsPage embedded target={{route:"accounts",provider:"claude"}} />);
+	useBackendLoginRegistriesMock.mockImplementation((profile) => profile === "studio" ? new Map([["codex", {
+		profiles:[{providerId:"codex",referenceId:"north",credentialGeneration:"a"},
+			{providerId:"codex",referenceId:"south",credentialGeneration:"b"}],
+		logins:new Map([["a",{signedIn:true,usage:servedLogin("north",{
+			capturedAt:Date.now()/1000,fiveHour:{usedPercent:10,resetsAt:Date.now()/1000+60},
+		}).usage}], ["b",{signedIn:false,usage:null}]]),policy:null,
+	}]]) : new Map());
+	expect(screen.getByText("Birch")).toBeTruthy();
+	view.rerender(<AccountsPage embedded target={{route:"accounts",provider:"claude",server:"studio"}} />);
+	await waitFor(() => expect(screen.queryByText("Birch")).toBeNull());
+	expect(screen.queryByText(t("settings.agents.permissions"))).toBeNull();
+	expect(screen.getByText(t("settings.agents.room",{count:1,total:2})).closest("summary")?.textContent).toContain(PROVIDERS.codex.label);
+	expect(useStore.getState().activeAccounts).toEqual({claude:"birch"});
+	recoveryGet.mockImplementation(async providerId => ({
+		providerId, routeAuthority:{profileId:"local"},profiles:[], logins:[], policy:null,
+	}));
+	view.rerender(<AccountsPage embedded target={{route:"accounts",provider:"claude"}} />);
+	await screen.findByText("Birch");
+	const rule = await screen.findByRole("switch",{name:t("settings.recovery.title")});
+	await waitFor(() => expect(rule.hasAttribute("disabled")).toBe(false));
+	fireEvent.click(rule);
+	expect(screen.getByRole("button",{name:t("common.save")}).closest("details")?.open).toBe(true);
+	expect(recoveryPut).not.toHaveBeenCalled();
+});
+
+it("names the single login's window and flags an unusable system login before expanding", async () => {
+	const now = Math.floor(Date.now()/1000);
+	const login = {id:"desk",provider:"claude" as const,dir:"/tmp/desk",name:"Desk"};
+	useStore.setState({accounts:[login],activeAccounts:{claude:"desk"},installedAgents:["claude","codex"]});
+	signOut("codex|");
+	rereadLoginIdentity("codex", undefined);
+	useRecentUsageMock.mockReturnValue({
+		u5:{claude:emptyUsage(),codex:emptyUsage(),codexAccounts:[],claudeLogins:[servedLogin("desk",{
+			capturedAt:now,weekly:{usedPercent:37,resetsAt:now+3600},
+		})]},u24:null,collector:null,setCollector:vi.fn(),
+	});
+	render(<AccountsPage embedded />);
+	expect(screen.getByText(PROVIDERS.claude.label).closest("summary")?.textContent).toContain("37%");
+	await waitFor(() => expect(screen.getByText(PROVIDERS.codex.label).closest("summary")?.textContent)
+		.toContain(t("agents.status.signedOut")));
 });

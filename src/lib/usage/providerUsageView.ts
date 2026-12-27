@@ -270,7 +270,7 @@ function claudeTip(facts: ClaudeFacts): string {
 	].join("\n");
 }
 
-function weekdayResetLabel(
+export function weekdayResetLabel(
 	resetAt: number | null,
 	nowSec: number,
 	language: Lang,

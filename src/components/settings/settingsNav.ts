@@ -42,13 +42,14 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
     { group: t("work.title"), items: [
       page("agents", Bot, t("common.agent"), {
         agents: [...titles("general", "defaultAgentPane defaultProvider"), t("settings.general.defaultProvider.auto"),
-          t("settings.general.defaultAgentPane.chat"), t("settings.providers.capability.skipPermissions"),
+          t("settings.general.defaultAgentPane.chat"), t("settings.nav.keyword.agentPane"), t("settings.agents.new"), t("settings.agents.permissions"),
+          t("settings.nav.keyword.permissionPrompts"), t("agents.chat.permissionDefault"), t("agents.chat.permissionSkip"), t("settings.providers.capability.skipPermissions"),
           ...features,
           ...providers.filter(p => PROVIDERS[p].skipPermFlag)
             .map(p => t("settings.general.providerSkipPermissions", { label: PROVIDERS[p].label }))],
-        accounts: [t("settings.accounts.title"), t("settings.accounts.add"), t("settings.accounts.removeAccount"), t("common.systemDefault"),
+        accounts: [t("settings.nav.keyword.activeAccount"), t("settings.accounts.title"), t("settings.accounts.add"), t("settings.accounts.removeAccount"), t("common.systemDefault"), t("agents.account.defaultCli"), t("settings.agents.next"), t("common.installed"),
           t("common.login"), t("settings.accounts.rename"), t("settings.recovery.title"), t("settings.recovery.continueAfterReset"), ...providers.map(p => PROVIDERS[p].label)],
-        providers: [...labels("providers"), t("settings.nav.keyword.wiring"), t("settings.nav.keyword.version"),
+        providers: [...labels("providers"), t("settings.nav.keyword.otherAgents"), t("common.details"), t("settings.nav.keyword.wiring"), t("settings.nav.keyword.version"),
           t("common.provider"), t("common.install"), t("common.update"), "notify", "CLI", "provider"],
         agentTooling: [...labels("agentTooling"), t("common.install"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.checkpoint"),
           t("settings.nav.keyword.skills"), "Dure CLI", "hooks"],

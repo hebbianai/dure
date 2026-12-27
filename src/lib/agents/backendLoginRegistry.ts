@@ -21,7 +21,7 @@ import type { Provider } from "@/types";
 export type BackendLoginRegistry = Pick<
 	RecoverySettingsSnapshot,
 	"profiles" | "policy" | "logins" | "names"
->;
+> & Partial<Pick<RecoverySettingsSnapshot, "agentRan">>;
 
 interface Entry {
 	readonly readAtMs?: number;
@@ -104,6 +104,7 @@ function readBackendLogins(place: Place, observe: boolean): Promise<void> {
 					authority: snapshot.routeAuthority,
 					registry: {
 						profiles: snapshot.profiles,
+						agentRan: snapshot.agentRan,
 						policy: snapshot.policy,
 						logins: snapshot.logins,
 						names: snapshot.names,
