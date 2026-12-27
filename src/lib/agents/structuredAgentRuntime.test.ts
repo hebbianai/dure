@@ -71,6 +71,24 @@ describe("structuredAgentHmuxState", () => {
 		expect(resolve({ attention: "approval_required" })).toBe("blocked");
 		expect(resolve({ attention: "input_required" })).toBe("input");
 		expect(resolve({ attention: "error" })).toBe("error");
+		expect(
+			resolve({
+				attention: "error",
+				turnFailure: { reason: "provider_error" },
+			}),
+		).toBe("error");
+		expect(
+			resolve({
+				attention: "error",
+				turnFailure: { reason: "usage_limit" },
+			}),
+		).toBe("limit");
+		expect(
+			resolve({
+				attention: "error",
+				turnFailure: { reason: "rate_limit" },
+			}),
+		).toBe("limit");
 		expect(resolve({ activity: "working" })).toBe("working");
 		expect(resolve({})).toBe("waiting");
 		expect(resolve({ lifecycle: "starting" })).toBe("connecting");

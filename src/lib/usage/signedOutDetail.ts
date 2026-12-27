@@ -1,0 +1,95 @@
+/**
+ * Localized signed-out status formatting for desktop and phone surfaces,
+ * backed by the single shared contract in `cli/lib/contracts/signed-out-detail.mjs`.
+ */
+
+import {
+	formatSignedOutTime,
+	hasSignedOutContext,
+	mergeSignedOutDetails,
+	parseSignedOutDetail,
+	type SignedOutDetail,
+	type SignedOutObservation,
+	signedOutFromCheckError,
+	signedOutProviderDisplayName,
+} from "../../../cli/lib/contracts/signed-out-detail.mjs";
+
+export {
+	hasSignedOutContext,
+	mergeSignedOutDetails,
+	parseSignedOutDetail,
+	type SignedOutDetail,
+	type SignedOutObservation,
+	signedOutFromCheckError,
+};
+
+const OBSERVATION_COPY_KEY = {
+	login_refused: "agents.status.signedOut.loginRefused",
+	login_expired: "agents.status.signedOut.loginExpired",
+	not_signed_in: "agents.status.signedOut.notSignedIn",
+	no_stored_login: "agents.status.signedOut.noStoredLogin",
+} as const satisfies Record<SignedOutObservation, string>;
+
+export type SignedOutTranslate = (
+	key: string,
+	vars?: Record<string, string>,
+) => string;
+
+/** Maps a provider ID to the concise display name used in signed-out sentences. */
+function signedOutProviderName(
+	provider: string | null | undefined,
+	translate: SignedOutTranslate,
+): string {
+	return signedOutProviderDisplayName(
+		provider,
+		translate("agents.status.signedOut.providerFallback"),
+	);
+}
+
+/**
+ * Formats a signed-out account status line, e.g.:
+ * - "Signed out since 10:41 PM. Claude refused the sign-in."
+ * - "Signed out since 10:41 PM."
+ * - "Signed out. No sign-in stored."
+ * - "Signed out"
+ */
+export function formatSignedOutDetail(
+	detail: SignedOutDetail | null | undefined,
+	{
+		provider,
+		locale,
+		nowMs = Date.now(),
+		translate,
+	}: {
+		provider?: string | null;
+		locale: string;
+		nowMs?: number;
+		translate: SignedOutTranslate;
+	},
+): string {
+	const sinceMs = detail?.sinceMs ?? null;
+	const lastSeen = detail?.lastSeen ?? null;
+	const time =
+		sinceMs !== null ? formatSignedOutTime(sinceMs, locale, nowMs) : null;
+	const observation =
+		lastSeen !== null
+			? translate(OBSERVATION_COPY_KEY[lastSeen], {
+					provider: signedOutProviderName(provider, translate),
+				})
+			: null;
+	if (time && observation) {
+		return translate("agents.status.signedOutSinceDetail", {
+			time,
+			detail: observation,
+		});
+	}
+	if (time) {
+		return translate("agents.status.signedOutSince", { time });
+	}
+	if (observation) {
+		return translate("agents.status.signedOutDetail", {
+			detail: observation,
+		});
+	}
+	return translate("agents.status.signedOut");
+}

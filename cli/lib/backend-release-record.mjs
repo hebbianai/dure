@@ -42,7 +42,7 @@ const CHAT_HANDOVER_RELEASE = "0.2.147";
 export function backendReplacementLimits(previousRelease) {
   const older = comparePackageVersions(previousRelease, CHAT_HANDOVER_RELEASE) === -1;
   return [
-    "A Chat that can't be reattached keeps running for up to 15 minutes, then restarts, and commands it started end then.",
+    "A Chat that can't be reattached keeps running for up to 15 minutes, then restarts: it loses the commands it started, though a script may run on by itself.",
     ...(previousRelease === undefined || older
       ? [`A backend older than ${CHAT_HANDOVER_RELEASE} ends its Chats' turns and the commands they started when it is replaced.`]
       : []),

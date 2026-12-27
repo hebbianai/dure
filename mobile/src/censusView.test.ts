@@ -1171,6 +1171,15 @@ describe("a row whose agent stopped (#4550)", () => {
     for (const id of ["failed", "unread", "limited"]) expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
   });
 
+  it("says a dialog in the terminal as an older computer sends it, with no limit (#4708)", () => {
+    const row = agent("dialog", "input", 3);
+    const dialog = { ...row, presentation: { ...row.presentation, terminalDialog: true } as HubProbeSession["presentation"] };
+    const screen = draw([dialog], [said("dialog", "Halfway there.", 4)]);
+    expect(words(screen, "dialog")).toContain("Halfway there.");
+    expect(rowOf(screen, "dialog")?.textContent).not.toContain("Limit reached");
+    expect(rowOf(screen, "dialog")?.classList.contains("work-row--waits")).toBe(true);
+  });
+
   it("keeps an open question of the agent's, whose answer moves it on", () => {
     expect(words(draw([failed("asks")], [said("asks", "Which one?", 4, { asking: 1 })]), "asks")).toBe("Which one?");
   });
