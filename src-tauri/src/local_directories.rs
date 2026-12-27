@@ -17,11 +17,23 @@ pub fn list_dir(
 
 const MAX_RESULTS: usize = 100;
 
+/// What follows the home folder in a path that starts with `~`.
+fn below_home(query: &str) -> Option<&str> {
+    let rest = query.strip_prefix('~')?;
+    if rest.is_empty() {
+        return Some(rest);
+    }
+    rest.strip_prefix(std::path::is_separator)
+}
+
 fn direct_paths(query: &str) -> Result<Vec<String>, String> {
-    let expanded = if query == "~" || query.starts_with("~/") {
+    let expanded = if let Some(below) = below_home(query) {
         dirs::home_dir()
             .ok_or("Home directory is unavailable")?
-            .join(query.strip_prefix("~/").unwrap_or(""))
+            .join(below)
+    } else if cfg!(windows) {
+        // Written with `\`, whichever way it was typed.
+        Path::new(query).components().collect()
     } else {
         PathBuf::from(query)
     };
@@ -29,7 +41,7 @@ fn direct_paths(query: &str) -> Result<Vec<String>, String> {
     if expanded.is_dir() {
         paths.push(expanded.to_string_lossy().into_owned());
     }
-    let (parent, prefix) = if query.ends_with('/') {
+    let (parent, prefix) = if query.ends_with(std::path::is_separator) {
         (expanded.as_path(), String::new())
     } else {
         (
@@ -86,7 +98,7 @@ pub fn search_local_directories(query: String) -> Result<Vec<String>, String> {
     if query.is_empty() || query.len() > 1024 || query.contains('\0') {
         return Ok(Vec::new());
     }
-    if query.starts_with('/') || query == "~" || query.starts_with("~/") {
+    if Path::new(query).is_absolute() || below_home(query).is_some() {
         return direct_paths(query);
     }
     if !cfg!(target_os = "macos") {
@@ -122,7 +134,7 @@ mod tests {
     #[test]
     fn explicit_search_finds_a_directory_without_history_or_an_index() {
         let root = std::env::temp_dir().join(format!("dure-project-search-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("unseen-repository/.git")).unwrap();
+        std::fs::create_dir_all(root.join("unseen-repository").join(".git")).unwrap();
         let results =
             search_local_directories(root.join("unseen").to_string_lossy().into_owned()).unwrap();
         assert_eq!(

@@ -144,7 +144,10 @@ fn one_writer_at_a_time() {
     let held = desk.keys().lock().unwrap();
     let another = File::open(desk.path("ssh").join(".lock")).unwrap();
     let refused = another.try_lock_exclusive().unwrap_err();
-    assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(
+        refused.raw_os_error(),
+        fs2::lock_contended_error().raw_os_error()
+    );
     drop(held);
     another.try_lock_exclusive().unwrap();
 }

@@ -5,6 +5,7 @@ mod resources;
 mod agent_naming;
 mod agent_notice;
 mod agent_registry;
+mod awake;
 mod app_channel;
 mod app_instance;
 mod app_update;
@@ -76,7 +77,7 @@ mod webview_recovery;
 mod conversation_account;
 mod launch_answers;
 mod launch_features;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod disposable_launch_home;
 mod launch_environment;
 #[cfg(any(target_os = "linux", test))]
@@ -1788,12 +1789,12 @@ fn hex_lower(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        app_caps, create_account_dir, prepare_local_managed_create_launch, APP_FEATURES,
-        APP_PROTOCOL_VERSION,
+        app_caps, prepare_local_managed_create_launch, APP_FEATURES, APP_PROTOCOL_VERSION,
     };
     #[cfg(target_os = "macos")]
     use super::macos_permissions;
 
+    #[cfg(unix)]
     #[test]
     fn account_profile_creation_honors_dure_home_override() {
         let temporary = tempfile::tempdir().unwrap();
@@ -1805,10 +1806,10 @@ mod tests {
             ("DURE_HOME", &dure_home),
         ]);
 
-        let profile = create_account_dir("codex".into(), "work".into()).unwrap();
+        let profile = super::create_account_dir("codex".into(), "work".into()).unwrap();
 
         assert!(profile.created);
-        let kept = create_account_dir("codex".into(), "work".into()).unwrap();
+        let kept = super::create_account_dir("codex".into(), "work".into()).unwrap();
         assert!(!kept.created);
         assert_eq!(kept.dir, profile.dir);
         assert_eq!(
@@ -2052,8 +2053,15 @@ fn ssh_copy_account(
     provider: String,
     local_dir: String,
     remote_dir: String,
+    shared_sign_in_chosen: bool,
 ) -> Result<Vec<String>, String> {
-    remote_accounts::copy_account(&opts, &provider, &local_dir, &remote_dir)
+    remote_accounts::copy_account(
+        &opts,
+        &provider,
+        &local_dir,
+        &remote_dir,
+        shared_sign_in_chosen,
+    )
 }
 
 /// 외부 `dure` CLI가 읽는 에이전트 레지스트리를 ~/.dure/agents.json에
@@ -2275,6 +2283,7 @@ pub fn run() {
         .setup(move |app| {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
+            awake::start(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
             dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());

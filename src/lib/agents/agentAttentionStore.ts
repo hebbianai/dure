@@ -17,7 +17,12 @@ import {
   withReadMarks,
   withReadThrough,
 } from "@/lib/agents/agentReadMarks";
-import { type AgentDisplayState, restingMarkState, shownAgentState } from "@/lib/agents/agentStateModel";
+import {
+  type AgentDisplayState,
+  type RestingAfterFailure,
+  restingMarkState,
+  shownAgentState,
+} from "@/lib/agents/agentStateModel";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
  *  입력 요청(input_required)을 구분할 수 없어 watcher가 전이 시점에 확정한다.
@@ -60,6 +65,9 @@ export interface AgentRecoveryFacts {
    *  nothing continues it by itself (agy's quota group or Claude's limit
    *  dialog, #4592), with when the limit resets (Unix ms). */
   readonly limitsReached?: Record<string, RecoveryLimitReached>;
+  /** agentId → when the usage limit that stopped the Chat Agent's last turn
+   *  resets (Unix ms), for the phone's rows alone. */
+  readonly chatLimits?: Record<string, number>;
   /** agentId → the passing fault it waits after (#4529), beside its wait. */
   readonly faults?: Record<string, RecoveryFault>;
   /** agentId → the error its backend goes on after no more, null while it
@@ -69,7 +77,7 @@ export interface AgentRecoveryFacts {
    *  idle and keeps its conversation, until a message or a person wakes it. */
   readonly restingSince?: Record<string, number>;
   /** Those of them whose last turn failed. */
-  readonly restingAfterFailure?: Record<string, true>;
+  readonly restingAfterFailure?: Record<string, RestingAfterFailure>;
 }
 
 /** What says whether an Agent has a result nobody has read (#2056): its
@@ -138,11 +146,15 @@ interface AgentAttentionStore extends AgentReadFacts {
    *  backend last listed, while nothing continues it. */
   limitMoves: readonly LimitMove[];
   recoveryLimits: Record<string, RecoveryLimitReached>;
+  /** agentId → when the limit that stopped a Chat Agent resets. Only the
+   *  phone's rows read it: this app's own card and rows of a Chat read the
+   *  limit themselves. */
+  chatLimits: Record<string, number>;
   /** agentId → since when it rests, as its backend last listed. */
   restingSince: Record<string, number>;
   /** The resting Agents whose last turn failed; the attention watcher reads
    *  it, so they keep the state of that failure. */
-  restingAfterFailure: Record<string, true>;
+  restingAfterFailure: Record<string, RestingAfterFailure>;
   /** Recovery wait runtime only — the merged facts of every backend. Equal
    *  content keeps the previous records, so readers keyed on them hold. */
   setRecoveryFacts: (facts: AgentRecoveryFacts) => void;
@@ -268,6 +280,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   recoveryKept: {},
   limitMoves: [],
   recoveryLimits: {},
+  chatLimits: {},
   restingSince: {},
   restingAfterFailure: {},
   setRecoveryFacts: ({
@@ -277,6 +290,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     held = {},
     kept = {},
     limitsReached = {},
+    chatLimits = {},
     faults = {},
     faultsOver = {},
     limitMoves = [],
@@ -301,6 +315,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (nextLimits) {
         next.recoveryLimits = nextLimits;
       }
+      if (!sameRecord(s.chatLimits, chatLimits)) next.chatLimits = chatLimits;
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
       if (!sameRecord(s.restingAfterFailure, restingAfterFailure)) next.restingAfterFailure = restingAfterFailure;
       return Object.keys(next).length === 0 ? s : next;
@@ -450,6 +465,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         recoveryHeld: filterKeys(s.recoveryHeld, aliveAgentIds),
         recoveryKept: filterKeys(s.recoveryKept, aliveAgentIds),
         recoveryLimits: filterKeys(s.recoveryLimits, aliveAgentIds),
+        chatLimits: filterKeys(s.chatLimits, aliveAgentIds),
         restingSince: filterKeys(s.restingSince, aliveAgentIds),
         restingAfterFailure: filterKeys(s.restingAfterFailure, aliveAgentIds),
       };

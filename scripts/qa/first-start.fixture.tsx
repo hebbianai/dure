@@ -10,6 +10,7 @@ import { useStore } from "@/store";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { cloudProvider } from "@/lib/work/cloudPlace";
 import { describeLaunchAccount } from "@/lib/work/launchAccountNotice";
+import type { ChosenPlace } from "../../cli/lib/contracts/start-place.mjs";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
@@ -30,7 +31,17 @@ const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: st
 const original = bridge.invoke.bind(bridge);
 const route = testDureBackendRouteAuthority("qa-backend", "qa-generation");
 const answer = (result: unknown) => ({ schemaVersion: 1, backendId: route.backend.id, backendGeneration: route.backend.generation, routeAuthority: route, result });
-const launch = scene.startsWith("account-");
+// Where Dure sent a start that asked for the cloud if possible.
+const places: Record<string, ChosenPlace> = {
+ "place-cloud": { kind: "cloud", leftPercent: 82, resetsAtMs: Date.now() + 2 * 86_400_000 },
+ "place-unpushed": { kind: "here", why: { reason: "unpublished", files: 3, commits: 0 } },
+ "place-files": { kind: "here", why: { reason: "files" } },
+ "place-picked": { kind: "here", why: { reason: "picked", picked: ["model", "branch"] } },
+ "place-setup": { kind: "here", why: { reason: "setup", code: "cloud_sign_in" } },
+ "place-unused": { kind: "here", why: { reason: "unused" } },
+};
+const chosenPlace = places[scene];
+const launch = scene.startsWith("account-") || chosenPlace !== undefined;
 const ids = launch ? ["target"] : scene === "reply" || scene === "phone" ? ["target", "other"] : [];
 const messages = (id: string) => [
  { id: `${id}-1`, conversation: `cnv-${id}`, seq: 1, author: "prn-person", body: t("onboarding.firstSteps.scene.note"), mentions: [], clientId: `start-${id}`, createdAtMs: Date.now() - 60000 },
@@ -81,7 +92,7 @@ useWindowSidebarStore.setState({ tab: scene === "new" || scene === "minimum" ? "
 useWorkNewStore.setState({ open: scene === "empty", choices: { projectId: null, hostId: null, provider: "codex", accountId: "codex-personal", model: null, effort: null, permission: "inherit", name: null, reportsTo: null } });
 if (launch) {
  const own = scene.startsWith("account-default");
- const cloud = scene === "account-cloud";
+ const cloud = scene === "account-cloud" || chosenPlace?.kind === "cloud";
  const first = scene === "account-first";
  const switched = first || scene.endsWith("-switched");
  const fixed = scene.endsWith("-picked");
@@ -102,11 +113,11 @@ if (launch) {
  useWorkNewStore.getState().setStarted({
   requestId: "start-target", agentId: "target", profile: "local", name: "find-slow-tests",
   conversation: "cnv-target", seq: 1, place: cloud ? cloudProvider("codex")!.name : "cedar",
-  accountNotice: describeLaunchAccount(first ? { reason: "first", leftPercent: 43, resetsAtMs: Date.now() + 21.5 * 3600_000 } : {
+  ...(chosenPlace ? { placeNotice: { place: chosenPlace, provider: "codex" as const, account: "Work" } } : { accountNotice: describeLaunchAccount(first ? { reason: "first", leftPercent: 43, resetsAtMs: Date.now() + 21.5 * 3600_000 } : {
    reason: "limit", limit: { window: switched ? "weekly" : "5h", ...(switched ? { scope: "Fable" } : {}), resetsAtMs: reset.getTime() },
    ...(fixed ? { alternative: "home" } : {}),
   }, selected, chosen, "codex", useStore.getState().accounts, undefined,
-   cloud ? { kind: "cloud", environmentId: "asenvcfg_qa" } : undefined),
+   cloud ? { kind: "cloud", environmentId: "asenvcfg_qa" } : undefined) }),
  });
 }
 useWorkConversationStore.setState({ selected: launch ? "local\ntarget" : ids.length ? "local\nother" : null });

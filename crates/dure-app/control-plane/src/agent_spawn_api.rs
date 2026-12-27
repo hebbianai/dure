@@ -62,6 +62,7 @@ fn valid_selector(value: &str) -> bool {
 pub(crate) async fn list(
     store: &SqliteDomainStore,
     observations: &pull_requests::PullRequestObservations,
+    follows: bool,
     body: AgentSpawnListBody,
 ) -> Result<serde_json::Value, String> {
     if body.schema_version != 1
@@ -79,6 +80,9 @@ pub(crate) async fn list(
     let (receipts, next_cursor) = run_page(store, body.after.as_ref(), listing).await?;
     let mut runs: Vec<_> = receipts.iter().map(run_entry).collect();
     pull_requests::attach_to_runs(store, &receipts, &mut runs).await;
+    if follows {
+        pull_requests::follow::attach(store, observations, &receipts, &mut runs).await;
+    }
     crate::agent_name::attach_to_runs(store, &mut runs).await;
     crate::agent_lifecycle::attach_to_runs(store, &mut runs).await;
     let mut page =
@@ -1181,6 +1185,7 @@ mod tests {
         let listed = list(
             &store,
             &Default::default(),
+            false,
             AgentSpawnListBody {
                 schema_version: 1,
                 after: None,
@@ -1249,7 +1254,10 @@ mod tests {
                 after: None,
                 selector: None,
             };
-            list(&store, &Default::default(), body).await.unwrap()["runs"][0].clone()
+            list(&store, &Default::default(), false, body)
+                .await
+                .unwrap()["runs"][0]
+                .clone()
         };
         assert!(listed().await.get("givenName").is_none());
 
@@ -1273,7 +1281,7 @@ mod tests {
                 after: None,
                 selector: Some(selector.into()),
             };
-            list(&store, &Default::default(), body)
+            list(&store, &Default::default(), false, body)
                 .await
                 .map(|page| page["runs"].as_array().unwrap().len())
         };
@@ -1346,7 +1354,9 @@ mod tests {
                 after: None,
                 selector: Some(selector.into()),
             };
-            let page = list(&store, &Default::default(), body).await.unwrap();
+            let page = list(&store, &Default::default(), false, body)
+                .await
+                .unwrap();
             assert_eq!(page["runs"].as_array().unwrap().len(), count, "{selector}");
         }
     }
@@ -1384,6 +1394,7 @@ mod tests {
         let listed = list(
             &store,
             &Default::default(),
+            false,
             AgentSpawnListBody {
                 schema_version: 1,
                 after: None,
@@ -1468,6 +1479,7 @@ mod tests {
         let listed = list(
             &store,
             &Default::default(),
+            false,
             AgentSpawnListBody {
                 schema_version: 1,
                 after: None,
@@ -1547,6 +1559,7 @@ mod tests {
         let listed = list(
             &store,
             &Default::default(),
+            false,
             AgentSpawnListBody {
                 schema_version: 1,
                 after: None,
@@ -1627,6 +1640,7 @@ mod tests {
             list(
                 store,
                 &Default::default(),
+                false,
                 AgentSpawnListBody {
                     schema_version: 1,
                     after: None,

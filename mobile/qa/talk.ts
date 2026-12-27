@@ -42,10 +42,15 @@
  * - `asks-failed`: the agent's last turn failed (#4290) on a lost connection,
  *   which the phone can send again; `asks-failed-refused`: that did not go;
  *   `asks-failed-signin`: on a sign-in; `asks-failed-limit`: on a usage
- *   limit, with the account switch the computer offers; `asks-failed-cloud`: in Codex Cloud,
+ *   limit, with the account switch the computer offers, which resets in
+ *   `&limit=<minutes>`; `asks-failed-cloud`: in Codex Cloud,
  *   with its sentence; `asks-failed-unknown`: for a reason nobody knows;
  *   `asks-failed-resting`: the agent rests since; `asks-failed-terminal`: a
  *   terminal agent's.
+ * - `goes-on`: it goes on by itself after a passing fault (#4529);
+ *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
+ *   cause its computer doesn't know. With `&choice` its computer takes the
+ *   two choices; `&choice=sending|goes_on|over|unavailable|not_reached`: after a press.
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
@@ -67,6 +72,7 @@ import { sha256Hex } from "@/lib/platform/sha256";
 import type { ComposerItem } from "../src/composerPictures";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { createApprovalGate } from "../src/approvalGate";
+import type { FaultChoiceState } from "../src/faultChoices";
 import { createHomeChatRequests } from "../src/homeChatRequests";
 import { homeRows, openRequests } from "../src/homeProjection";
 import { t } from "../src/i18n";
@@ -478,6 +484,9 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-unknown": ["error", true],
 	"asks-failed-resting": ["error", true],
 	"asks-failed-terminal": ["error", true],
+	"goes-on": ["waiting", true],
+	"goes-on-unreached": ["waiting", true],
+	"goes-on-unknown": ["waiting", true],
 };
 /** How the turn of each `asks-failed` scene ended, as its timeline says. */
 const FAILED: Record<string, { readonly reason: string; readonly error?: string; readonly code?: string; readonly words: string }> = {
@@ -517,6 +526,12 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		kind: "agent",
 		provider: "claude",
 		agentId: "agent-login",
+		...(scene.startsWith("goes-on") ? { recoveryFault: {
+			...(scene === "goes-on-unknown" ? {} : { cause: "connection_lost" }),
+			...(query.has("choice") ? { attemptId: "attempt-1" } : {}),
+		} } : {}),
+		...(scene === "goes-on" || scene === "goes-on-unknown" ? { continuesAtMs: now + MINUTE } : {}),
+		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
 		question: {
 			attentionId: "attention-2",
@@ -580,6 +595,7 @@ const asks =
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
 				...(scene === "asks-failed-limit" ? { switchAccount: () => () => {} } : {}),
+				faultChoices: () => ({ of: () => (query.get("choice") || undefined) as FaultChoiceState | undefined, choose: async () => {} }),
 			},
 			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
 		));

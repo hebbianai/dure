@@ -21,7 +21,7 @@ import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
-import { newestIsReaders, readerMessageUnanswered, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
+import { newestIsReaders, readerMessageUnanswered, readerMessageUnconfirmed, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { openContextMenuFromElement } from "@/lib/ui/keyboardContextMenu";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
@@ -71,8 +71,12 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error"; stopped?: true } {
-	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
+): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error" | "limit"; stopped?: true } {
+	// A message of which nobody knows whether it arrived waits for nothing:
+	// its row says that instead (`unconfirmed` below), and its agent's state
+	// is then for the row's accessible name alone.
+	const unconfirmed = row.direct !== undefined && readerMessageUnconfirmed(row.direct);
+	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct) && !unconfirmed;
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
@@ -103,7 +107,7 @@ function useAgentWords(
 	);
 	if (!now) return turnStopped ? { words: t("work.conversations.stopped"), stopped: true } : {};
 	// The row has one time, its newest message's.
-	if (now.kind === "stopped") return { words: stopWords(now).text, stopped: true };
+	if (now.kind === "stopped") return { words: stopWords(now, undefined, now.atLimit).text, stopped: true };
 	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs, fault: now.fault }), stopped: true };
 	if (now.kind !== "responding") {
 		// Only a row that stays although its agent is done is known as stopped.
@@ -114,7 +118,7 @@ function useAgentWords(
 			...(now.kind === "unreached" ? {} : { ended: true as const }),
 		};
 		const said = now.restsAfterFailure
-			? stopWords({}).text
+			? stopWords({}, undefined, now.restsAfterFailure === "limit").text
 			: !resting
 				? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
 				: now.messageWaits
@@ -122,9 +126,15 @@ function useAgentWords(
 					: resting;
 		const ended = now.kind === "unreached" ? {} : { ended: true as const };
 		return {
-			...(now.inPlace ? { words: said } : { state: said }),
+			...(now.inPlace && !unconfirmed ? { words: said } : { state: said }),
 			...ended,
-			mark: !resting ? undefined : now.restsAfterFailure ? "error" : "waiting",
+			mark: !resting
+				? undefined
+				: now.restsAfterFailure === "limit"
+					? "limit"
+					: now.restsAfterFailure
+						? "error"
+						: "waiting",
 			...(now.restsAfterFailure ? { stopped: true as const } : {}),
 		};
 	}
@@ -214,13 +224,23 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 			: row.startWaits
 				? "work.conversations.notStartedMessageWaits"
 				: "work.conversations.notStarted";
+	// Nobody knows whether its agent has a message of the person's (#4301):
+	// the row waits for them and says why, in place of its agent's state.
+	const unconfirmed =
+		!failedStart &&
+		!folderWaits &&
+		row.direct !== undefined &&
+		readerMessageUnconfirmed(row.direct)
+			? t("work.conversations.deliveryUnconfirmed")
+			: undefined;
 	const words = failedStart
 		? t(startWords)
 		: folderWaits
 			? t("work.conversations.folderWaits")
-			: waitsForLead && !row.waits
-				? t("work.conversations.waitsForLead")
-				: (said.words ?? rowWords(row));
+			: (unconfirmed ??
+				(waitsForLead && !row.waits
+					? t("work.conversations.waitsForLead")
+					: (said.words ?? rowWords(row))));
 	// Resume, or another try of a start that failed, in the time's place while the row is pointed at or in focus,
 	// and first in its menu.
 	const app = said.ended ? row.agent?.app : undefined;
@@ -298,8 +318,9 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								</span>
 								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
-								{compact && said.stopped && <span className="sr-only">, {said.words}</span>}
+								{((compact && said.stopped) || unconfirmed) && said.words && <span className="sr-only">, {said.words}</span>}
 								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
+								{compact && unconfirmed && <span className="sr-only">, {unconfirmed}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
 									<Pin
 										aria-label={t("spaces.pane.pinned")}

@@ -92,6 +92,7 @@ export function useWorkNew(observe = true) {
 			preferred !== undefined ||
 			state.choices.hostId !== null ||
 			state.choices.cloud ||
+			state.choices.cloudIfPossible ||
 			!installedDetected ||
 			installed.length === 0 ||
 			state.choices.provider === provider

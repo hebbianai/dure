@@ -12,12 +12,17 @@ import {
 	ProviderExplicitResumeUnsupportedError,
 	providerSupportsExplicitResume,
 } from "@/lib/agents/providers";
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import { normalizeSlashPath } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import {
 	isDureProviderConversationRefV1,
 	LOCAL_BACKEND_PROFILE,
 } from "@/lib/ipc/dureProtocolIdentity";
+import {
+	leaveStartRefusalOnPane,
+	managedAgentAwaitsFirstStart,
+} from "@/lib/sessions/launch/managedAgentFirstStart";
 import {
 	advanceRemoteManagedAgentRuntime,
 	ensureRemoteManagedAgentRuntime,
@@ -120,15 +125,24 @@ async function resumeRemoteConversationOwner(
 	// A history action explicitly continues this create ledger. Client activity
 	// cannot distinguish a live Host from a lost reply or an exited generation.
 	// A Chat agent has no such ledger: its backend continues it from its pane.
+	let refusal: unknown;
 	const resumed =
 		agent.interactionProfile?.kind === "structured_protocol"
 			? agent
-			: (
-					await advanceRemoteManagedAgentRuntime(
-						agent,
-						REMOTE_BOOTSTRAP_GEOMETRY,
-					)
-				).agent;
+			: await advanceRemoteManagedAgentRuntime(
+					agent,
+					REMOTE_BOOTSTRAP_GEOMETRY,
+				).then(
+					(advanced) => advanced.agent,
+					(cause: unknown) => {
+						const signIn = serverSignInNeeded(cause);
+						if (!signIn) throw cause;
+						// The pane of one that ran before asks once it is resumed there.
+						if (!managedAgentAwaitsFirstStart(agent)) throw new Error(signIn);
+						refusal = cause;
+						return agent;
+					},
+				);
 	const state = useStore.getState();
 	const existing = agentPaneLocations(
 		state.layouts,
@@ -136,11 +150,21 @@ async function resumeRemoteConversationOwner(
 	).find((pane) => pane.agentId === resumed.id);
 	if (existing) {
 		navigateToPanel(existing.desktopId, existing.panelId);
+		if (refusal) {
+			// Another window's pane doesn't know this start was refused.
+			const here = mountedDockviewEntries().some(
+				([mounted]) => mounted === existing.desktopId,
+			);
+			if (!here) throw new Error(serverSignInNeeded(refusal));
+			leaveStartRefusalOnPane(existing, refusal);
+		}
 		return resumed;
 	}
-	if (!openAgentPanel(desktopId, resumed)) {
+	const panelId = openAgentPanel(desktopId, resumed);
+	if (!panelId) {
 		throw new Error("managed conversation target desktop is not mounted");
 	}
+	if (refusal) leaveStartRefusalOnPane({ desktopId, panelId }, refusal);
 	return resumed;
 }
 
@@ -399,6 +423,17 @@ export function launchDiscoveredRemoteConversationPane(input: {
 					},
 				}),
 		);
+		if (admission.state === "rejected" && serverSignInNeeded(admission.error)) {
+			// Its pane asks how to sign in on the server, and starts it then.
+			const panelId = openAgentPanel(desktopId, admission.agent);
+			if (panelId) {
+				leaveStartRefusalOnPane(
+					{ desktopId, panelId },
+					admission.error,
+				);
+				return admission.agent;
+			}
+		}
 		if (admission.state === "rejected") {
 			await rollbackCreatedAgentRegistration(admission.agent, rollbackEvidence);
 			throw admission.error;

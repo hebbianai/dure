@@ -16,10 +16,14 @@
  * them waits. This file decides and draws nothing on screen.
  */
 
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	isFailedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import {
 	readerMessageUnanswered,
+	readerMessageUnconfirmed,
 	readerMessageWaits,
 	type RecentListRow,
 	type RecentSource,
@@ -51,6 +55,7 @@ import { accountId, type HeldAccounts } from "./hostAccounts";
 import { agentPlace, isServer } from "./personalPlaces";
 import {
 	type HomeRow,
+	goesOnAfterFault,
 	homeRowDisplayState,
 	homeRows,
 	markedAgentId,
@@ -403,7 +408,9 @@ export function workItemAway(item: WorkItem): RowAgentAway | undefined {
 	const view = item.view;
 	const session = view ? sessionOf(view) : "unreached";
 	const restingSinceMs = view?.agent?.restingSinceMs;
-	const messageWaits = readerMessageWaits(talk.row);
+	// A message of which nobody knows whether it arrived waits for nothing:
+	// its row says that instead (#4301).
+	const messageWaits = readerMessageWaits(talk.row) && !readerMessageUnconfirmed(talk.row);
 	// One that rests says so before its words (`rowStateWords`, #3928); while
 	// the person's message waits for it, the row says both at once.
 	if (session === "live" && !(restingSinceMs !== undefined && messageWaits)) return undefined;
@@ -433,9 +440,9 @@ export function workItemAway(item: WorkItem): RowAgentAway | undefined {
 export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "continues" | undefined {
 	const { talk, view } = item;
 	if (!talk || !view?.row.source.reachable || workRowState(view) === "exited") return undefined;
-	// A computer's open app sends an agent it continues as waiting, and its
-	// hub alone sends the error.
-	const continues = view.displayState === "error" || view.displayState === "waiting" ? view.continuesAtMs : undefined;
+	// A computer's open app sends an agent it continues after a usage limit as
+	// waiting, and its hub alone sends the error.
+	const continues = isFailedDisplayState(view.displayState) || view.displayState === "waiting" ? view.continuesAtMs : undefined;
 	const now: AgentNow | undefined =
 		view.need?.reason === "error"
 			? { kind: "waits", display: "error" }
@@ -443,8 +450,8 @@ export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "contin
 				? undefined
 				: view.switchingAccount
 					? { kind: "responding", display: "connecting", switchingAccount: true }
-					: continues !== undefined && continues > nowMs
-						? { kind: "continues", atMs: continues }
+					: goesOnAfterFault(view, nowMs) || (continues !== undefined && continues > nowMs)
+						? { kind: "continues", atMs: continues ?? nowMs }
 						: undefined;
 	const said = rowAgentNow(now, {
 		words: true,

@@ -313,7 +313,7 @@ pub(crate) async fn terminal_reading(
     )))
 }
 
-fn is_limit(reason: AgentTurnFailureReasonV1) -> bool {
+pub(crate) fn is_limit(reason: AgentTurnFailureReasonV1) -> bool {
     reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit)
 }
 

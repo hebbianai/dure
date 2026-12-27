@@ -6,9 +6,7 @@ const mocks = vi.hoisted(() => ({
 	recordEnd: vi.fn(),
 	stop: vi.fn(),
 	openAgentPanel: vi.fn(),
-	getDockview: vi.fn(),
 	openTerminal: vi.fn(),
-	prepareRemoteAccountLogin: vi.fn(),
 	resolveRemoteSession: vi.fn(),
 	resolvePane: vi.fn(async (panelId: string) => ({
 		desktopId: "desktop-1",
@@ -37,21 +35,14 @@ vi.mock("@/lib/workspace/dock", () => ({
 	openAgentPanel: mocks.openAgentPanel,
 	resolvePaneById: mocks.resolvePane,
 }));
-vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
-	getDockview: mocks.getDockview,
-}));
 vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
 	openTerminal: mocks.openTerminal,
 }));
-vi.mock("@/lib/agents/remoteAccountOverlay", async (importOriginal) => {
-	const actual =
-		await importOriginal<typeof import("@/lib/agents/remoteAccountOverlay")>();
-	return {
-		...actual,
-		prepareRemoteAccountLogin: mocks.prepareRemoteAccountLogin,
-	};
-});
 
+import {
+	ServerSignInNeededError,
+	serverSignInNeeded,
+} from "@/lib/agents/serverSignIn";
 import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import {
 	managedAgentAwaitsFirstStart,
@@ -606,77 +597,23 @@ describe("Resume from the Spaces list", () => {
 		});
 	});
 
-	it("opens Host sign-in when Resume from Spaces fails with remote_credential_unavailable", async () => {
-		const host = {
-			id: "host-1",
-			name: "Build box",
-			host: "build.example",
-			port: 22,
-			user: "dev",
-			auth: "key" as const,
-		};
-		const account = {
-			id: "acct-work",
-			name: "Work",
-			provider: "claude" as const,
-			dir: "/tmp/acct-work",
-		};
-		const project = {
-			id: "proj-ssh",
-			name: "Repo",
-			path: "/srv/repo",
-			isRepo: true,
-			kind: "ssh" as const,
-			sshHostId: host.id,
-		};
-		const agentNeedingSignIn = agentFixture({
-			id: "agent-1",
-			projectId: project.id,
-			provider: "claude",
-			sessionId: "agent-1",
-			sessionKind: "ssh",
-			worktreePath: "/srv/repo/.worktrees/agent-1",
-			credentialId: account.id,
-			runtimeBinding: sshBinding,
-		});
-		const dockview = { id: "dock-1" };
-		useStore.setState({
-			agents: [agentNeedingSignIn],
-			projects: [project],
-			sshHosts: [host],
-			accounts: [account],
-		});
+	it("leaves a missing server sign-in on the pane for it to ask about, and opens nothing itself", async () => {
+		const refusal = new ServerSignInNeededError("Work", "Build box");
+		useStore.setState({ agents: [neverStarted] });
 		mocks.openAgentPanel.mockReturnValue("agent:agent-1");
-		mocks.getDockview.mockReturnValue(dockview);
-		mocks.prepareRemoteAccountLogin.mockResolvedValue("claude login");
-		mocks.openTerminal.mockResolvedValue(undefined);
 		mocks.begin.mockReturnValue({
 			source: "ssh",
-			receipt: Promise.reject(
-				new Error("remote_credential_unavailable: no login on Host"),
-			),
+			receipt: Promise.reject(refusal),
 		});
 
-		await resumeAgentPanel("desktop-signin", agentNeedingSignIn);
+		await resumeAgentPanel("desktop-signin", neverStarted);
 
-		expect(mocks.prepareRemoteAccountLogin).toHaveBeenCalledExactlyOnceWith(
-			host,
-			agentNeedingSignIn.worktreePath,
-			account,
+		const health = getHmuxPaneHealth(
+			hmuxPaneHealthId("desktop-signin", "agent:agent-1"),
 		);
-		expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(dockview, {
-			kind: "ssh",
-			hostId: host.id,
-			hostName: host.name,
-			commandLine: "claude login",
-			title: expect.stringContaining(account.name),
-		});
-		expect(
-			getHmuxPaneHealth(hmuxPaneHealthId("desktop-signin", "agent:agent-1")),
-		).toMatchObject({
-			state: "error",
-			reason: "remote_credential_unavailable: no login on Host",
-		});
+		expect(health).toMatchObject({ state: "error", reason: refusal.message });
+		expect(serverSignInNeeded(refusal.message)).toBeDefined();
+		expect(mocks.openTerminal).not.toHaveBeenCalled();
 	});
 
 	it.each([

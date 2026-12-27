@@ -744,7 +744,7 @@ impl DureBackendTransportState {
         }))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     async fn close(&self) {
         let connections = self
             .connections
@@ -757,7 +757,7 @@ impl DureBackendTransportState {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     async fn has_cached_connection(&self, profile_id: &str) -> bool {
         let connection = self
             .connections
@@ -988,7 +988,7 @@ pub async fn dure_backend_route_assert(
     state.assert_route(&app_root()?, &route).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     mod concurrency;
     mod ssh_profiles;

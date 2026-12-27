@@ -24,7 +24,7 @@ mod native_scan;
 pub(crate) mod passing_fault;
 mod target_wait;
 
-pub(crate) use limit_episodes::LimitEpisodes;
+pub(crate) use limit_episodes::{AgentLimitReachedV1, LimitEpisodes};
 use limit_episodes::{LimitDecisionV1, ReachedRefreshV1};
 pub(crate) use native_scan::NativeFailures;
 #[cfg(test)]

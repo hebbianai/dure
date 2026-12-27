@@ -21,6 +21,7 @@ import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRu
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import type { AgentConversationHistoryActionLease } from "@/components/agents/AgentConversationHistoryControl";
 import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
+import { askServerSignIn } from "@/components/agents/ServerSignInQuestion";
 import { ContinuedConversationNote } from "@/components/sessions/ContinuedConversationNote";
 import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { AgentConversationHistoryControl } from "@/components/agents/AgentConversationHistoryControl";
@@ -39,7 +40,7 @@ import {
 } from "@/lib/agents/providers";
 import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
-import { isRemoteCredentialUnavailable } from "@/lib/agents/remoteAccountOverlay";
+import { serverSignInTarget } from "@/lib/agents/serverSignIn";
 import {
   applyWaitingChangeNow,
   removeFromWaitingChange,
@@ -374,15 +375,7 @@ export function NativeAgentPanel({
         }
       : undefined;
 
-  // A start that finds no credential in the Host's account profile opens its
-  // sign-in. That is not a successful create: the same action starts the
-  // Agent once the person has signed in there.
-  const signInOnMissingCredential = async (cause: unknown): Promise<never> => {
-    if (remoteAgentHost && currentAccount && isRemoteCredentialUnavailable(cause)) {
-      await openRemoteLogin(currentAccount);
-    }
-    throw cause;
-  };
+  const serverSignIn = serverSignInTarget(agent, project, sshHosts, accounts);
   // Attach failure and clean exit share this one action authority. The action
   // starts a new Host directly; presentation state never admits or rejects it.
   const attachRecovery: TerminalAttachRecovery = {
@@ -392,6 +385,7 @@ export function NativeAgentPanel({
     remote: binding?.source === "ssh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
+    ...(serverSignIn ? { askServerSignIn: askServerSignIn(serverSignIn) } : {}),
     ...(restingSinceMs === undefined ? {} : { restingSinceMs }),
     checkingContinuation: continuation.state === "checking",
     heldElsewhere: continuation.state === "held",
@@ -452,8 +446,6 @@ export function NativeAgentPanel({
         setActiveConvId(conversationId);
         setAgentActivity(agent.id, "connecting");
         return conversationId;
-      } catch (cause) {
-        return await signInOnMissingCredential(cause);
       } finally {
         setResuming(false);
       }
@@ -462,9 +454,7 @@ export function NativeAgentPanel({
     ...(managedAgentAwaitsFirstStart(agent)
       ? {
           startSession: () =>
-            startAgentFirstSessionInPane(agent.id, props.api.id).catch(
-              signInOnMissingCredential,
-            ),
+            startAgentFirstSessionInPane(agent.id, props.api.id),
         }
       : {}),
     context: paneContext,

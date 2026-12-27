@@ -164,19 +164,35 @@ export async function newTerminal({ page, screen }) {
   });
 }
 
-export async function uninstall() {
+/** Uninstalls Dure. `own` are the person's files in the install folder, the only thing that may stay there. */
+export async function uninstall(own = []) {
   // What the person made and what the app remembers.
   const kept = [dureHome, path.join(LOCALAPPDATA, "io.hebbian.ade")];
   for (const folder of kept) expect(filesIn(folder).length > 0, `The app kept nothing in ${folder}`);
   run(path.join(installFolder, "uninstall.exe"), ["/S"]);
   // The uninstaller goes on from a copy of itself after this returns.
   await eventually("Windows no longer lists Dure", () => !listedAsInstalled(), 60);
+  await eventually("the uninstaller ends", () => !uninstallerRuns());
+  // The files and the folders they are in.
+  const allowed = new Set(own.flatMap((file) => file.split("\\").map((_, at, parts) => parts.slice(0, at + 1).join("\\"))));
+  const left = () => {
+    try {
+      return fs.readdirSync(installFolder, { recursive: true }).filter((name) => !allowed.has(name));
+    } catch {
+      // Gone, or a folder in it went while it was read.
+      return fs.existsSync(installFolder) ? ["(changing)"] : [];
+    }
+  };
   try {
-    await eventually("the install folder is gone", () => !fs.existsSync(installFolder), 20);
+    await eventually(
+      own.length > 0 ? "only the person's files are left" : "the install folder is gone",
+      () => left().length === 0 && (own.length > 0 || !fs.existsSync(installFolder)),
+      20,
+    );
   } catch (error) {
-    const left = filesIn(installFolder).map(({ name }) => name).join(", ");
-    throw new Error(`Left in ${installFolder}: ${left}; still running: ${runningPrograms().join(", ")}`, { cause: error });
+    throw new Error(`Left in ${installFolder}: ${left().join(", ")}; still running: ${runningPrograms().join(", ")}`, { cause: error });
   }
+  for (const name of own) expect(fs.existsSync(path.join(installFolder, name)), `Uninstalling removed the person's ${name}`);
   expect(terminalHosts().length === 0, "Uninstalling left a terminal running");
   expect(runningPrograms().length === 0, `Still running: ${runningPrograms().join(", ")}`);
   expect(!fs.existsSync(startMenuEntry), "The Start menu still has an entry for Dure");

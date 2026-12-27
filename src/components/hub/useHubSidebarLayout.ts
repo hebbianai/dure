@@ -59,6 +59,7 @@ import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionH
 import { useSpaces } from "@/components/spaces/useSpaces";
 import { sessionAccountSummary } from "@/lib/hub/sessionAccount";
 import {
+	publishedWait,
 	type SessionAgentRelation,
 	sessionPresentation,
 } from "@/lib/hub/sessionPresentation";
@@ -142,8 +143,11 @@ export function useHubSidebarLayoutForSpaces(
 	// Each Agent's backend wait to continue it after its usage limit resets:
 	// the phone's needs-person authority reads it beside the display state.
 	const recoveryWaits = useAgentAttention((state) => state.recoveryWaits);
+	const recoveryFaults = useAgentAttention((state) => state.recoveryFaults);
 	// Each Agent's reached model-group usage limit while recovery is off.
 	const recoveryLimits = useAgentAttention((state) => state.recoveryLimits);
+	// The limit that stopped each Chat agent, said only while it stands on it.
+	const chatLimits = useAgentAttention((state) => state.chatLimits);
 	// Since when each agent rests (#3928), beside what its session does.
 	const restingSince = useAgentAttention((state) => state.restingSince);
 	const restingAfterFailure = useAgentAttention((state) => state.restingAfterFailure);
@@ -267,8 +271,15 @@ export function useHubSidebarLayoutForSpaces(
 	 * desktop's rows read it: the backend's own wait, not the row's words. */
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => ({
-			continuesAtMs: recoveryWaits[agent.id],
-			limitResetsAtMs: recoveryLimits[agent.id]?.resetsAtMs,
+			...publishedWait(
+				recoveryWaits[agent.id],
+				recoveryFaults[agent.id],
+				runtimeStates[agent.sessionId]?.attention === "error",
+				Date.now(),
+			),
+			limitResetsAtMs:
+				recoveryLimits[agent.id]?.resetsAtMs ??
+				(stateOf(agent).displayState === "error" ? chatLimits[agent.id] : undefined),
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],
@@ -276,7 +287,7 @@ export function useHubSidebarLayoutForSpaces(
 			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
 			recoveryPinned: recoveryKept[agent.id],
 		}),
-		[recoveryWaits, recoveryLimits, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
+		[recoveryWaits, recoveryFaults, runtimeStates, recoveryLimits, chatLimits, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
 	/** The session's account line. */
