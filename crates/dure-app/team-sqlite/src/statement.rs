@@ -263,6 +263,10 @@ statements! {
     MESSAGE = message_where!("conversation = ?1 AND seq = ?2");
     MESSAGE_BY_ID = message_where!("id = ?1");
     MESSAGE_BY_CLIENT = message_where!("author = ?1 AND client_id = ?2");
+    /// What was said in a conversation and is still there, for a search.
+    SAID_IN =
+        "SELECT seq, body, created_at_ms FROM message
+         WHERE conversation = ?1 AND deleted_at_ms IS NULL";
     LAST_MESSAGE_BY = message_where!(
         "conversation = ?1 AND author = ?2 ORDER BY seq DESC LIMIT 1"
     );

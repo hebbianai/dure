@@ -225,6 +225,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["offer", "kept", "left", "few", "many", "removed"],
     about: "What the person decided for a project: the line under an answered question, and the list from the count in the conversation's head",
   },
+  "work-search": {
+    page: "scripts/qa/work-search.fixture.html",
+    viewport: { width: 1100, height: 760 },
+    scenes: ["many", "few", "none", "missed", "opened"],
+    about: "The Work list's search over what was said: many, few and no matches, servers that were not searched, and an old message opened in its conversation",
+  },
   "work-conversation-wait": {
     page: "scripts/qa/work-failed-start.fixture.html",
     viewport: { width: 900, height: 520 },
