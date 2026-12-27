@@ -18,6 +18,7 @@ interface Row {
 	kind?: string;
 	mine?: boolean;
 	messagesWithdrawn?: boolean;
+	messagesReceived?: boolean;
 }
 
 /** A backend with a list, as `hub_personal` passes
@@ -96,7 +97,7 @@ function backend(name: string, rows: Row[] = []) {
 				answer: {
 					answer: "recent",
 					with: {
-						items: page.map(({ conversation, atMs, seq = 1, unread = 0, asking, kind = "dm", mine, messagesWithdrawn }) => ({
+						items: page.map(({ conversation, atMs, seq = 1, unread = 0, asking, kind = "dm", mine, messagesWithdrawn, messagesReceived }) => ({
 							conversation,
 							kind,
 							with: [{ principal: `prn-${conversation}`, kind: "agent", agentId: `agent-${conversation}`, name: conversation }],
@@ -109,6 +110,7 @@ function backend(name: string, rows: Row[] = []) {
 							},
 							unread,
 							messagesWithdrawn,
+							messagesReceived,
 							lastReadSeq: 0,
 							...(asking === undefined ? {} : { asking }),
 						})),
@@ -670,8 +672,8 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
-	it("refresh a withdrawal and a resend after a newer conversation pushes the row past page one", async () => {
-		const mine = { conversation: "mine", atMs: 1, mine: true, messagesWithdrawn: false };
+	it("refresh a withdrawal, a resend and its receipt after a newer conversation pushes the row past page one", async () => {
+		const mine = { conversation: "mine", atMs: 1, mine: true, messagesWithdrawn: false, messagesReceived: false };
 		const others = Array.from({ length: 49 }, (_, i) => ({ conversation: `c${i}`, atMs: i + 2 }));
 		const build = backend("build", [...others, mine]);
 		const { made } = list({ build });
@@ -688,6 +690,10 @@ describe("the conversations with the person's agents", () => {
 		mine.messagesWithdrawn = false;
 		await build.tell(true);
 		expect(made.getState().rows[50]?.messagesWithdrawn).toBeUndefined();
+		expect(made.getState().rows[50]?.messagesReceived).toBeUndefined();
+		mine.messagesReceived = true;
+		await build.tell(true);
+		expect(made.getState().rows[50]?.messagesReceived).toBe(true);
 		stop();
 	});
 

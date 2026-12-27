@@ -3,10 +3,13 @@ import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
+import { useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
 import { WorkConversationAway } from "@/components/work/WorkConversationWait";
-import { AgentWaitBar } from "@/components/team/TeamAgentNow";
+import { AgentContinuesLine, AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { MessageComposer } from "@/components/team/TeamComposer";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { chatDraftIsEmpty } from "@/lib/agents/chat/workMessageDraft";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
@@ -70,13 +73,16 @@ export function WorkWriteFirst({
 }) {
 	const here = writeFirstPlace(profile, agentId);
 	const { fontSize, lineHeight } = useChatContentTypography();
+	const agent = useIndexedAgent(agentId);
+	const waits = now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
 	return (
 		<FileDropArea
 			className={placement === "standalone" ? "@container/chat flex min-h-0 min-w-0 flex-1 flex-col" : "@container/chat min-w-0"}
 			style={{ fontSize, lineHeight }}
 		>
 			{placement === "standalone" && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
-			{now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} />}
+			{waits && agent && agentBackendProfileId(agent) === profile && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
+			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} />}
 			<WorkConversationAway profile={profile} />
 			<MessageComposer
 				layout={placement === "transcript" ? "centered" : "start"}

@@ -48,7 +48,12 @@ fn a_panic_leaves_its_place_and_only_a_message_of_our_own() {
         backend_log::record(event::earlier_backend_lost(Duration::from_secs(1)));
     }
     assert!(started.elapsed() < Duration::from_secs(5));
-    backend_log::flush();
+    // One flush gives up on a disk that stalls; the count is exact once the
+    // writer has answered.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !backend_log::flush() {
+        assert!(Instant::now() < deadline, "the writer never answered");
+    }
 
     let log = fs::read_to_string(root.path().join("logs").join(backend_log::LOG_FILE)).unwrap();
     assert!(

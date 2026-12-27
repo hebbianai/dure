@@ -1,3 +1,5 @@
+import { History } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { WorkConversationColumns } from "@/components/work/WorkConversationColumns";
 import { WorkNewComposer } from "@/components/work/WorkNewComposer";
 import { WorkRecoveryRiskBanner } from "@/components/work/WorkRecoveryRiskBanner";
@@ -6,6 +8,7 @@ import { useWorkSignIn, WorkSignInPlace } from "@/components/work/useWorkSignIn"
 import { useWorkConversations } from "@/components/work/useWorkConversations";
 import { WindowContentPainted } from "@/components/workspace/WindowContentPainted";
 import { t } from "@/lib/i18n";
+import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 
 /** The Work view in the main area (#2651), in front of the Spaces deck
@@ -27,8 +30,18 @@ export function WorkMain() {
 			<div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
 				{newShown ? (
 					<section className="flex min-h-0 min-w-0 flex-1 flex-col">
-						<header className="flex h-10 shrink-0 items-center border-b border-glass-hairline px-4">
+						<header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-glass-hairline px-4">
 							<h1 className="m-0 text-xs font-medium">{t("work.new.title")}</h1>
+							<Button
+								type="button"
+								variant="ghost"
+								size="xs"
+								className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+								onClick={() => useWorkImportSessionStore.getState().openDialog()}
+							>
+								<History aria-hidden="true" className="size-3.5" />
+								{t("work.importSession.action")}
+							</Button>
 						</header>
 						<WorkSignInPlace.Provider value={setup.open}>
 							<WorkNewComposer

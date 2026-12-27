@@ -48,7 +48,7 @@ const start = {
 		schemaVersion: 1, profileId: "build", revision: "rev", backend: { id: "server", generation: "one" },
 		target: { source: "ssh", hostId: "build", remote },
 	},
-	step: { stage: "structured_launch", errorCode: "codex_app_server_credential_unavailable", providerId: "codex" },
+	step: { stage: "structured_launch", errorCode: "codex_app_server_credential_unavailable", providerId: "codex", sameAccount: true },
 	login: { provider: "codex" },
 } satisfies FailedStart;
 const row = { key: "row", direct: { source: { profile: "build" } } } as WorkRow;
@@ -108,6 +108,45 @@ it("opens one separate terminal beside the conversation on the Run's host and ne
 	expect(useFailedStarts.getState().starts.get("row")).toBe(start);
 	expect(screen.queryByText("login-1")).toBeNull();
 	expect(calls.depart).toHaveBeenCalledOnce();
+	expect(calls.retry).not.toHaveBeenCalled();
+});
+
+it("replaces the old login failure only for the start whose sign-in finished", async () => {
+	const other = { ...start, operationId: "start-b", agentId: "agent-b" };
+	useFailedStarts.getState().keep("other", other);
+	show();
+	click();
+	await screen.findByText("login-1");
+	act(() => calls.exit(0));
+	const signedIn = t("agents.startFailure.signedIn", { retry: t("common.retry") });
+	expect(screen.getByRole("status").textContent).toContain(signedIn);
+	expect(screen.queryByRole("button", { name: /Build/ })).toBeNull();
+	expect(useFailedStarts.getState().answered.has("other")).toBe(false);
+	expect(calls.retry).not.toHaveBeenCalled();
+
+	// A repeated reading of this failure is still answered. A new one is not.
+	act(() => useFailedStarts.getState().keep("row", { ...start }));
+	expect(screen.getByRole("status").textContent).toContain(signedIn);
+	for (const later of [
+		{ ...start, lastSequence: 2 },
+		other,
+		{ ...start, login: { provider: "codex" as const, referenceId: "codex-team" } },
+		{ ...start, authority: { ...start.authority, revision: "next" } },
+	]) {
+		act(() => useFailedStarts.getState().keep("row", later));
+		expect(screen.getByRole("status").textContent).not.toContain(signedIn);
+		expect(screen.getByRole("button", { name: /Build/ })).toBeTruthy();
+	}
+});
+
+it("does not clear a newer failure that arrived while the sign-in was open", async () => {
+	show();
+	click();
+	await screen.findByText("login-1");
+	act(() => useFailedStarts.getState().keep("row", { ...start, lastSequence: 2 }));
+	act(() => calls.exit(0));
+	expect(screen.getByRole("button", { name: /Build/ })).toBeTruthy();
+	expect(useFailedStarts.getState().answered.has("row")).toBe(false);
 	expect(calls.retry).not.toHaveBeenCalled();
 });
 
@@ -203,6 +242,8 @@ describe("a named login on a remote backend (#3940)", () => {
 		act(() => say({ kind: "done", name: "team" }));
 		fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
 		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(screen.getByRole("status").textContent).toContain(t("agents.startFailure.signedIn", { retry: t("common.retry") }));
+		expect(calls.retry).not.toHaveBeenCalled();
 		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 		expect(calls.retry).toHaveBeenCalledExactlyOnceWith("build", named);
 	});

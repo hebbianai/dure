@@ -93,7 +93,7 @@ pub fn validate_directory(path: &Path) -> Result<(), StorageError> {
     validate_handle(path, handle.raw(), ExpectedKind::Directory).map(|_| ())
 }
 
-/// Who owns an entry on Windows, as [`path_owner`] reads it.
+/// Who owns an entry on Windows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PathOwner {
     /// This process's account.
@@ -105,46 +105,6 @@ pub enum PathOwner {
     Administrators,
     /// Any other account or group.
     Other,
-}
-
-/// What [`path_owner`] read.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PathOwnerFacts {
-    pub owner: PathOwner,
-    pub directory: bool,
-}
-
-/// The owner of the entry at `path`, and whether it is a folder. A link (a
-/// symbolic link or a junction) is read itself, or with `follow` what it
-/// leads to. Nothing is changed and the access list is not judged, unlike
-/// [`validate_directory`]: this serves a caller that keeps a folder it did
-/// not make.
-pub fn path_owner(path: &Path, follow: bool) -> Result<PathOwnerFacts, StorageError> {
-    let flags = if follow {
-        FILE_FLAG_BACKUP_SEMANTICS
-    } else {
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
-    };
-    let handle = open_path_handle(
-        path,
-        FILE_READ_ATTRIBUTES | READ_CONTROL,
-        flags,
-        "open path to read its owner",
-    )?;
-    let mut information = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: information is writable and handle is live for this call.
-    if unsafe { GetFileInformationByHandle(handle.raw(), &raw mut information) } == 0 {
-        return Err(StorageError::io(
-            "inspect path to read its owner",
-            path,
-            io::Error::last_os_error(),
-        ));
-    }
-    let security = SecurityInfo::read(path, handle.raw(), OWNER_SECURITY_INFORMATION)?;
-    Ok(PathOwnerFacts {
-        owner: owner_of(path, security.owner)?,
-        directory: information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
-    })
 }
 
 /// This process's account, and the system.
@@ -846,59 +806,24 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_owner_of_a_folder_a_link_and_what_the_link_leads_to() {
-        let temporary = tempfile::tempdir().unwrap();
-        let target = temporary.path().join("target");
-        create_directory(&target).unwrap();
-        assert_eq!(
-            path_owner(&target, false).unwrap(),
-            PathOwnerFacts {
-                owner: PathOwner::CurrentUser,
-                directory: true,
-            }
-        );
-        // What this process makes without a descriptor is the token's default
-        // owner: this account, or the Administrators group on Windows Server.
-        let plain = temporary.path().join("plain");
-        fs::create_dir(&plain).unwrap();
-        let made = path_owner(&plain, false).unwrap().owner;
-        assert_ne!(made, PathOwner::Other);
-
-        let link = temporary.path().join("link");
-        symlink_dir(&target, &link).unwrap();
-        assert_eq!(path_owner(&link, false).unwrap().owner, made);
-        assert_eq!(
-            path_owner(&link, true).unwrap(),
-            PathOwnerFacts {
-                owner: PathOwner::CurrentUser,
-                directory: true,
-            }
-        );
-        let file = target.join("file");
-        fs::write(&file, b"").unwrap();
-        assert!(!path_owner(&file, false).unwrap().directory);
-    }
-
-    #[test]
     fn reads_an_owner_icacls_gave() {
         let temporary = tempfile::tempdir().unwrap();
         let folder = temporary.path().join("given");
+        let owner = || {
+            entry_facts(&folder, &open_entry(&folder).unwrap())
+                .unwrap()
+                .owner
+        };
         fs::create_dir(&folder).unwrap();
         if !give_owner(&folder, "*S-1-5-32-545") {
             eprintln!("skipped: setting another owner needs an elevated test run");
             return;
         }
-        assert_eq!(path_owner(&folder, false).unwrap().owner, PathOwner::Other);
+        assert_eq!(owner(), PathOwner::Other);
         assert!(give_owner(&folder, "*S-1-5-32-544"));
-        assert_eq!(
-            path_owner(&folder, false).unwrap().owner,
-            PathOwner::Administrators
-        );
+        assert_eq!(owner(), PathOwner::Administrators);
         assert!(give_owner(&folder, "*S-1-5-18"));
-        assert_eq!(
-            path_owner(&folder, false).unwrap().owner,
-            PathOwner::LocalSystem
-        );
+        assert_eq!(owner(), PathOwner::LocalSystem);
     }
 
     #[test]

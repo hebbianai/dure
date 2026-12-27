@@ -24,7 +24,7 @@ use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use dure_hub_protocol::redemption::KnownAs;
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -159,6 +159,9 @@ pub(super) fn token_digest(token: &str) -> String {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PairedDevice {
     pub device_id: String,
+    /// Whether a phone has ever connected. Older hubs do not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected: Option<bool>,
     pub label: String,
     /// When a phone used a one-time code, and whether it has connected since:
     /// the only sign that someone else used it first. Absent for a device
@@ -300,6 +303,7 @@ impl DeviceRegistry {
             .load()?
             .into_iter()
             .map(|device| PairedDevice {
+                connected: Some(device.has_connected()),
                 answers_declined: device.answers_declined,
                 answers_allowed: match device.answers_allowed_at_ms {
                     Some(_) => Some(true),
@@ -358,9 +362,9 @@ impl DeviceRegistry {
         Ok(device)
     }
 
-    /// Record that a phone has connected with this device's token. Nothing to
-    /// do for a device that was removed meanwhile.
-    pub fn record_connection(&self, device_id: &str) -> Result<(), IdentityError> {
+    /// Record the first connection. False means the device was removed
+    /// before this connection acquired the same writer lock as withdrawal.
+    pub fn record_connection(&self, device_id: &str) -> Result<bool, IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
         match list
@@ -372,9 +376,11 @@ impl DeviceRegistry {
                 Some(redeemed) => redeemed.connected = true,
                 None => device.connected = true,
             },
-            _ => return Ok(()),
+            Some(_) => return Ok(true),
+            None => return Ok(false),
         }
-        self.save(&list)
+        self.save(&list)?;
+        Ok(true)
     }
 
     /// The person allowed this phone to answer for them, or didn't. It stays
@@ -408,6 +414,22 @@ impl DeviceRegistry {
     pub fn revoke(&self, device_id: &str) -> Result<Option<DeviceToken>, IdentityError> {
         let removed = self.remove(|device| device.device_id == device_id)?;
         Ok(removed.into_iter().next())
+    }
+
+    /// A legacy code registers a device before a phone sees it. Check and
+    /// remove under the same writer lock as record_connection, so a stale
+    /// screen cannot remove a phone that has since connected.
+    pub(super) fn withdraw_unused(&self, device_id: &str) -> Result<bool, IdentityError> {
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let removed = list.remove(|device| {
+            device.device_id == device_id && device.redeemed.is_none() && !device.has_connected()
+        });
+        if removed.is_empty() {
+            return Ok(false);
+        }
+        self.save(&list)?;
+        Ok(true)
     }
 
     /// Remove every device, all in one write, and answer them.
@@ -700,14 +722,16 @@ impl DeviceRegistry {
 
     fn lock_file(&self) -> Result<std::fs::File, IdentityError> {
         std::fs::create_dir_all(self.root())?;
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(self.root().join(WRITER_LOCK_FILE))?;
-        Ok(lock)
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        // On Windows it has the access list of the hub's folder. It holds
+        // nothing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        Ok(options.open(self.root().join(WRITER_LOCK_FILE))?)
     }
 
     /// Every writer saves the list it loaded under the writer lock, removals
@@ -727,13 +751,12 @@ impl DeviceRegistry {
         })
         .map_err(|error| IdentityError::Generate(error.to_string()))?;
         // Readers keep a complete snapshot while token or consent changes.
-        // Reuse the private writer, then publish the new file atomically.
-        let temporary = tempfile::NamedTempFile::new_in(self.root())?;
-        identity::write_private(temporary.path(), &body)?;
+        let mut temporary = tempfile::Builder::new()
+            .make_in(self.root(), dure_private_files::create_private_file)?;
+        temporary.write_all(&body)?;
         temporary.as_file().sync_all()?;
-        temporary
-            .persist(&self.path)
-            .map_err(|error| IdentityError::Io(error.error))?;
+        // Not `persist`: on Windows it can't replace a file somebody reads.
+        std::fs::rename(temporary.into_temp_path(), &self.path)?;
         // `list` was read without them.
         self.unsaved().retain(|token| !list.removed.contains(token));
         Ok(())
@@ -1091,6 +1114,7 @@ mod tests {
         assert_eq!(
             listed,
             vec![PairedDevice {
+                connected: Some(false),
                 device_id: phone.device_id,
                 label: "내 폰".into(),
                 redeemed: None,
@@ -1221,6 +1245,7 @@ mod tests {
     fn only_a_phone_that_never_came_back_for_days_is_abandoned() {
         let now = 1_800_000_000_000;
         let device = |redeemed| PairedDevice {
+            connected: None,
             device_id: "device_1".into(),
             label: "Phone".into(),
             redeemed,
@@ -1262,8 +1287,9 @@ mod tests {
         )
         .unwrap();
 
-        registry.record_connection("device_1").unwrap();
-        registry.record_connection("device_gone").unwrap();
+        assert!(registry.record_connection("device_1").unwrap());
+        assert!(registry.record_connection("device_1").unwrap());
+        assert!(!registry.record_connection("device_gone").unwrap());
         written["devices"][0]["connected"] = true.into();
 
         assert_eq!(registry.list(None).unwrap()[0].redeemed, None);

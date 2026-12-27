@@ -9,7 +9,7 @@ import {
 	useRef,
 	useSyncExternalStore,
 } from "react";
-import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { ChatCloudStepOwner, TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { ChatCloudQuestionContext } from "@/components/agents/chat/ChatCloudBranch";
 import {
 	type ChatTurnFailureRecovery,
@@ -44,7 +44,11 @@ import {
 	type ProviderHistoryPages,
 	providerHistoryAnchors,
 } from "@/lib/agents/chat/providerHistoryPages";
-import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
+import { useCloudStepOwner } from "@/lib/agents/chat/cloudStep";
+import {
+	canResendFailedTurn,
+	unconfirmedToSendAgain,
+} from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
 import { useBackendStart, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { backendWaitWords } from "@/lib/work/conversationWait";
@@ -154,10 +158,19 @@ export function AgentChatTranscript({
 		() => void resendRef.current().catch(() => {}),
 		[],
 	);
+	const { sendUnconfirmedAgain } = session;
+	const sendAgainRef = useRef(sendUnconfirmedAgain);
+	sendAgainRef.current = sendUnconfirmedAgain;
+	const sendAgain = useCallback(
+		(clientMessageId: string) =>
+			void sendAgainRef.current(clientMessageId).catch(() => {}),
+		[],
+	);
 	const cloudQuestion = useCloudQuestion(
 		session,
 		composerClosed || session.liveText.read().length > 0,
 	);
+	const cloudStepOwner = useCloudStepOwner(session.draftIdentity);
 	const isLocalBackend = session.draftIdentity.backendProfileId === "local";
 	const updatingData = usePreviousBackendStore(
 		({ shown }) => isLocalBackend && shown.updatingData,
@@ -257,9 +270,14 @@ export function AgentChatTranscript({
 						? resend
 						: undefined
 				}
+				sendAgainFor={
+					unconfirmedToSendAgain(session, composerClosed)?.clientMessageId
+				}
+				sendAgain={sendAgain}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
+						<ChatCloudStepOwner.Provider value={conversationRef ? null : cloudStepOwner}>
 						<ChatCloudQuestionContext.Provider value={cloudQuestion}>
 							<LiveTranscript
 								visible={visible}
@@ -280,6 +298,7 @@ export function AgentChatTranscript({
 								renderPending={renderPending}
 							/>
 						</ChatCloudQuestionContext.Provider>
+						</ChatCloudStepOwner.Provider>
 					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>
 				<KeptClear className="flex flex-col">{children}</KeptClear>

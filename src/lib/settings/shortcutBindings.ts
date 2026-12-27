@@ -65,6 +65,16 @@ export function formatShortcutLabels(
   return platform === "macos" ? localized.join("") : localized.join("+");
 }
 
+/** Format a control's tooltip label with its inline platform shortcut hint. */
+export function formatShortcutTooltip(
+  label: string,
+  keys: readonly string[],
+  platform: DesktopPlatform = detectDesktopPlatform(),
+): string {
+  const shortcut = formatShortcutLabels(keys, platform);
+  return shortcut ? `${label} (${shortcut})` : label;
+}
+
 /** 키캡 라벨 → 주 키 이름. 카탈로그가 쓰는 기호를 이벤트 key와 잇는다. */
 const LABEL_TO_KEY: Record<string, string> = {
   "⌫": "backspace",

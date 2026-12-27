@@ -414,6 +414,7 @@ async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() 
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
@@ -503,6 +504,7 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
@@ -742,6 +744,35 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     assert!(!store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
 }
 
+#[tokio::test]
+async fn claude_cloud_replacement_never_repeats_an_abandoned_background_steer() {
+    use crate::timeline_bridge_test_support::{
+        abandon_inputs, assert_cloud_steer_unconfirmed, replace_runtime,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteDomainStore::open(root.path().join("domain.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let mut intent = request();
+    intent.provider_id = ProviderIdV1::new("claude").unwrap();
+    intent.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+        environment_id: None,
+    };
+    let run = apply_chat(&store, intent, 1).await;
+    let service = Arc::new(crate::agent_conversation::AgentConversationService::new(
+        store.clone(),
+    ));
+    let binding = service
+        .create(structured_binding(&run).unwrap())
+        .await
+        .unwrap();
+    abandon_inputs(store.database_path(), &binding).await;
+    let next = replace_runtime(&service, &binding, "replacement").await;
+    assert_cloud_steer_unconfirmed(&service, &next).await;
+}
+
 /// While no runtime is registered (the backend just started, or attaching
 /// fails), where the conversation runs says whether its turn can be stopped.
 /// A Stop that can't happen is not kept: it would hold every later message
@@ -900,6 +931,7 @@ async fn apply_chat(
     let launcher = FixtureStructuredLauncher::for_provider(provider.as_str());
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
@@ -1488,6 +1520,7 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
     };
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
@@ -1687,6 +1720,7 @@ fn execution_with_prompt_target<'a>(
 ) -> AgentSpawnExecution<'a> {
     AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,

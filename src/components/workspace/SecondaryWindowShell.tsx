@@ -3,7 +3,10 @@ import { useEffect, type ReactNode } from "react";
 import { Toaster } from "@/components/Toaster";
 import { useAppLanguage } from "@/components/settings/useAppLanguage";
 import { useRootDarkClass } from "@/lib/theme/themePreference";
-import { nativeWindowTitle } from "@/lib/platform/windowAppearance";
+import {
+	nativeWindowTitle,
+	useNativeWindowTheme,
+} from "@/lib/platform/windowAppearance";
 import { cn } from "@/lib/utils";
 import { chromeDragIntent } from "@/lib/workspace/window/windowChromeDrag";
 import {
@@ -18,8 +21,9 @@ import {
  * language init (i18n globals are per window — without it the window sticks
  * to Korean), keyboard first-responder recovery (a freshly created window
  * boots without the WebView as first responder → no input), cross-window
- * store sync via storage events, and the native window title (taskbar /
- * window switcher identity; failures ignored).
+ * store sync via storage events, the native window's colours (on Windows its
+ * caption), and the native window title (taskbar / window switcher identity;
+ * failures ignored).
  *
  * Returns the language key. Callers put it as `key` on their root element
  * (normally `<SecondaryWindowShell key={lang}>`) so a language change both
@@ -27,6 +31,7 @@ import {
  */
 export function useSecondaryWindowBoot(title: string): string {
 	useRootDarkClass();
+	useNativeWindowTheme();
 	const lang = useAppLanguage();
 	useEffect(() => startWebviewKeyboardFocus(), []);
 	useEffect(() => startWindowSync(), []);

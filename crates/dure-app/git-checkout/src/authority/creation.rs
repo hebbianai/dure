@@ -1,97 +1,29 @@
 //! Physical creation admission owned by the existing checkout-use authority.
 
 use super::*;
-use fs2::FileExt;
-use hebbian_bounded_process::{UnixBoundCommandFailure, UnixDirectoryAnchor};
-use std::fs::{DirBuilder, File, OpenOptions};
-use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::process::Output;
 
-struct ExecutionLease {
-    directory: File,
-    path: PathBuf,
-}
+#[cfg(unix)]
+#[path = "creation/lease_unix.rs"]
+mod lease;
+#[cfg(windows)]
+#[path = "creation/lease_windows.rs"]
+mod lease;
+
+pub use lease::ExecutionAnchor;
+use lease::ExecutionLease;
 
 impl ExecutionLease {
-    fn acquire(authority: &Authority) -> Result<Self, GitCheckoutUseError> {
-        let path = authority
-            .git_common_dir
-            .join("dure-checkout-execution-v1")
-            .join(&authority.path_digest);
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&path)
-            .map_err(execution_error)?;
-        Self::lock(Self::open(&path)?, path)
-    }
-
-    fn open(path: &Path) -> Result<File, GitCheckoutUseError> {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(execution_error)
-    }
-
-    fn lock(directory: File, path: PathBuf) -> Result<Self, GitCheckoutUseError> {
-        let deadline = Instant::now() + super::super::git_process::GIT_TIMEOUT;
-        loop {
-            match FileExt::try_lock_exclusive(&directory) {
-                Ok(()) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        return Err(reconciliation_required(
-                            "original Git execution still owns its lease",
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(error) => return Err(execution_error(error)),
-            }
-        }
-        Ok(Self { directory, path })
-    }
-
-    fn quiesce(self) -> Result<Self, GitCheckoutUseError> {
-        // A second open description must acquire the same inode after the
-        // parent's original handle closes. A duplicated handle would keep the
-        // old lock, proving nothing about surviving Git children.
-        let directory = Self::open(&self.path)?;
-        let original = self.directory.metadata().map_err(execution_error)?;
-        let reopened = directory.metadata().map_err(execution_error)?;
-        if (original.dev(), original.ino()) != (reopened.dev(), reopened.ino()) {
-            return Err(reconciliation_required(
-                "creation execution lease was replaced",
-            ));
-        }
-        let path = self.path.clone();
-        drop(self);
-        Self::lock(directory, path)
-    }
-
-    fn anchor(&self) -> Result<UnixDirectoryAnchor<'_>, UnixBoundCommandFailure> {
-        UnixDirectoryAnchor::new(self.directory.as_fd(), &self.path)
-    }
-
     fn apply(
         &self,
         request: PreparedRequest,
         loaded: Option<LoadedState>,
     ) -> Result<GitCheckoutUseReceiptV1, GitCheckoutUseError> {
-        let anchor = self.anchor().map_err(|cause| {
-            reconciliation_required(&format!("creation execution anchor: {cause:?}"))
-        })?;
+        self.anchor()?;
         apply_loaded_request_using(request, loaded, |authority, expected, state| {
             compare_and_swap_using(authority, expected, state, |args| {
-                super::super::git_process::capture_bound_git_output(
-                    &authority.repository,
-                    args,
-                    std::slice::from_ref(&anchor),
-                )
-                .map_err(|cause| instance_error(cause, InstanceErrorContext::Git))
+                self.run_git(&authority.repository, args)
+                    .map_err(|cause| instance_error(cause, InstanceErrorContext::Git))
             })
         })
     }
@@ -108,8 +40,17 @@ fn reconciliation_required(message: &str) -> GitCheckoutUseError {
     GitCheckoutUseError::new("checkout_use_creation_reconcile_required", message)
 }
 
+/// Where the lease of `authority`'s checkout is: it outlives every creation.
+fn lease_directory(authority: &Authority) -> std::path::PathBuf {
+    authority
+        .git_common_dir
+        .join("dure-checkout-execution-v1")
+        .join(&authority.path_digest)
+}
+
 /// Only `admit` mints this prefix, and only while holding the execution lease
-/// its Git children inherit, so a free lease proves such a start has ended.
+/// that lasts as long as its Git children, so a free lease proves such a start
+/// has ended.
 const BOUND_CREATION_START_PREFIX: &str = "checkout-create-start-";
 
 /// Holds one still-admitted creation and its actual Git execution lifetime.
@@ -205,9 +146,7 @@ pub fn prepare_git_checkout_creation(
     {
         return Ok(None);
     }
-    let metadata = lease.directory.metadata().map_err(execution_error)?;
-    let device = metadata.dev().to_string();
-    let inode = metadata.ino().to_string();
+    let (device, inode) = lease.directory_id()?;
     let mut fields = vec![
         registration_id.as_str(),
         &request.authority.path_digest,
@@ -383,7 +322,8 @@ fn retirable_reservation<'a>(
 }
 
 impl AdmittedGitCheckoutCreation {
-    pub fn execution_anchor(&self) -> Result<UnixDirectoryAnchor<'_>, UnixBoundCommandFailure> {
+    /// What a Git command that writes this checkout is started with.
+    pub fn execution_anchor(&self) -> Result<ExecutionAnchor<'_>, GitCheckoutUseError> {
         self.lease.anchor()
     }
 
@@ -419,22 +359,21 @@ impl AdmittedGitCheckoutCreation {
         if !interrupted {
             return Ok(false);
         }
-        let anchor = self.lease.anchor().map_err(|cause| {
-            reconciliation_required(&format!("creation execution anchor: {cause:?}"))
-        })?;
+        self.lease.anchor()?;
         // Git refuses a locked worktree unless the force is doubled.
-        let output = super::super::git_process::capture_bound_git_output(
-            &authority.repository,
-            &[
-                "worktree",
-                "remove",
-                "--force",
-                "--force",
-                &authority.canonical_path,
-            ],
-            std::slice::from_ref(&anchor),
-        )
-        .map_err(|cause| instance_error(cause, InstanceErrorContext::Git))?;
+        let output = self
+            .lease
+            .run_git(
+                &authority.repository,
+                &[
+                    "worktree",
+                    "remove",
+                    "--force",
+                    "--force",
+                    &authority.canonical_path,
+                ],
+            )
+            .map_err(|cause| instance_error(cause, InstanceErrorContext::Git))?;
         if !output.status.success() {
             return Err(reconciliation_required(&format!(
                 "interrupted checkout could not be removed: {}",
@@ -466,42 +405,5 @@ impl AdmittedGitCheckoutCreation {
         let loaded = read_state(&request.authority)?;
         self.lease.apply(request, loaded)?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quiescence_waits_for_every_handle_of_the_original_open_description() {
-        let root = tempfile::tempdir().unwrap();
-        let path = fs::canonicalize(root.path()).unwrap();
-        let lease =
-            ExecutionLease::lock(ExecutionLease::open(&path).unwrap(), path.clone()).unwrap();
-        let inheritor = lease.directory.try_clone().unwrap();
-        let (entered, waiting) = std::sync::mpsc::channel();
-        let (finished, completion) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            entered.send(()).unwrap();
-            let lease = lease.quiesce().unwrap();
-            finished.send(()).unwrap();
-            lease
-        });
-        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-        let early = completion.recv_timeout(Duration::from_millis(200));
-        drop(inheritor);
-        let recovered = worker.join().unwrap();
-        assert_eq!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
-        completion.recv_timeout(Duration::from_secs(2)).unwrap();
-        let observer = ExecutionLease::open(&path).unwrap();
-        assert_eq!(
-            FileExt::try_lock_exclusive(&observer).unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        drop(recovered);
-        // Other concurrently running tests may briefly inherit CLOEXEC FDs
-        // between fork and exec. Availability is eventual, not instantaneous.
-        ExecutionLease::lock(observer, path).unwrap();
     }
 }

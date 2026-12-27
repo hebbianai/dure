@@ -14,18 +14,18 @@ import { SERVICE_ANSWER_MS, SERVICE_POLL_MS, wait } from "./local-backend-servic
  * A replaced one usually stops within seconds. */
 const TAKE_OVER_TIMEOUT_MS = 15_000;
 
-function askWhetherItWaits(descriptor) {
-  return performBackendProfileRequest(profileForDescriptor(descriptor, []), RELEASE_AND_WAIT, { deadlineMs: SERVICE_ANSWER_MS });
+function askWhetherItWaits(descriptor, environment) {
+  return performBackendProfileRequest(profileForDescriptor(descriptor, []), RELEASE_AND_WAIT, { deadlineMs: SERVICE_ANSWER_MS, environment });
 }
 
 /** Returns once the service of `descriptor` takes changes: it finishes its
  * replacement by itself, and answers without authority whether it still waits. */
-export async function untilTakenOver(descriptor) {
+export async function untilTakenOver(descriptor, environment) {
   const deadline = Date.now() + TAKE_OVER_TIMEOUT_MS;
   let waits = false;
   do {
     try {
-      const { result } = await askWhetherItWaits(descriptor);
+      const { result } = await askWhetherItWaits(descriptor, environment);
       if (result?.waitsForPrevious === null) return;
       waits = Boolean(result?.waitsForPrevious);
       // It waited so long already that a few seconds more change nothing.
@@ -46,11 +46,11 @@ export async function untilTakenOver(descriptor) {
  * place, as one of 0.2.147 and older does while that update's intent is there.
  * No CLI does that any more, so this one's own service takes its place, and
  * finishes both. */
-export async function waitsForACli(descriptor, root) {
+export async function waitsForACli(descriptor, root, environment) {
   const source = descriptor.activationSourceGeneration;
   if (!source || !existsSync(join(root, "backend", "replacement-intents", `${source}.json`))) return false;
   try {
-    await askWhetherItWaits(descriptor);
+    await askWhetherItWaits(descriptor, environment);
     return false;
   } catch (error) {
     return predatesWaitReport(error);

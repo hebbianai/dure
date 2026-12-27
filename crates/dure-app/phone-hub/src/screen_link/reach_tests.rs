@@ -4,8 +4,8 @@
 use super::*;
 use crate::agent_chat::{BackendFailure, ChangeTeller, ChatBackend, ChatChanges};
 use crate::host::remote_box_tests::{
-    REMOTE_BOX, SILENT_BOX, assert_ended, attach, frame as framed, read_exactly, remote_account,
-    rows_of, sessions_reaching,
+    REMOTE_BOX, SILENT_BOX, ask_outcome, assert_ended, attach, failed, frame as framed,
+    read_exactly, remote_account, rows_of, sessions_reaching,
 };
 use crate::host::{
     ChatAgents, LOCAL_PROFILE, ListedBox, ListedChats, RemoteBoxes as _, RemoteGateway,
@@ -15,7 +15,7 @@ use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
 use crate::permission::{Asks, PhonePermission};
 use crate::screen_link::chats::{self, ChatsByProfile};
 use crate::screen_link::remote_boxes::{ScreenBoxes, answer_attach};
-use crate::server::{CatalogSource as _, LocalSessions};
+use crate::server::{CatalogSource as _, HubServices, LocalSessions};
 use crate::terminal_width::tests::{ack, fence, hello, receipt, resize};
 use crate::test_hub::{PhoneStream, TestHub};
 use dure_app::AgentInputOriginV1;
@@ -73,7 +73,7 @@ impl Answers for Desktop {
             wire::REMOTE_ATTACH => answer_attach(stream, |host_id, writable, within, _| {
                 assert!(writable && within > Duration::from_secs(10), "{within:?}");
                 if host_id != REMOTE_BOX {
-                    return Err("no route to the box".to_string());
+                    return Err("no route to the box".to_string().into());
                 }
                 let (screen_end, box_end) = UnixStream::pair().unwrap();
                 box_end.set_read_timeout(Some(PATIENCE)).unwrap();
@@ -101,6 +101,375 @@ impl Answers for Desktop {
 
 fn sessions(hub: &Hub) -> LocalSessions {
     sessions_reaching(Arc::new(ScreenBoxes::new(Arc::clone(&hub.link))))
+}
+
+/// Hold each request at the app until the test answers it or drops the link.
+struct Requests(Sender<UnixStream>);
+
+impl Answers for Requests {
+    fn serves(&self) -> Vec<String> {
+        vec![wire::REMOTE_ATTACH.into()]
+    }
+
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        assert_eq!(serves, wire::REMOTE_ATTACH);
+        self.0.send(stream).unwrap();
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
+        unreachable!()
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
+}
+
+fn serving(hub: &Hub) -> (TestHub, Attachment, Receiver<UnixStream>) {
+    let (send, questions) = channel();
+    let (screen, _) = hub.attach(Arc::new(Requests(send)));
+    let phones = TestHub::start(|services| HubServices {
+        source: Arc::new(sessions(hub)),
+        ..services
+    });
+    (phones, screen, questions)
+}
+
+fn question(questions: &Receiver<UnixStream>) -> UnixStream {
+    let mut stream = questions.recv_timeout(PATIENCE).unwrap();
+    let request: Value = frame::read(&mut stream, wire::MAX_REQUEST_BYTES).unwrap();
+    assert_eq!(request["host_id"], REMOTE_BOX);
+    stream
+}
+
+/// A refusal from the same app must be readable while both ends are present.
+fn password_refusal(phones: &TestHub, questions: &Receiver<UnixStream>) {
+    let phone = ask_outcome(phones, REMOTE_BOX);
+    let mut stream = question(questions);
+    stream
+        .write_all(&framed(
+            br#"{"type":"refused","detail":"","code":"password"}"#,
+        ))
+        .unwrap();
+    failed(phone, "password");
+}
+
+#[test]
+fn remote_attach_carries_each_screen_code_to_the_phone_alone() {
+    let hub = Hub::hosting();
+    let (phones, _screen, questions) = serving(&hub);
+    for code in [
+        "verify",
+        "capabilities",
+        "start",
+        "not_told",
+        "password",
+        "rsa_host_key",
+        "rsa_login",
+        "no_key_file",
+        "key_locked",
+        "key_unusable",
+        "untrusted",
+        "revoked",
+        "route",
+        "other_host_key",
+        "login_refused",
+        "unreachable",
+        "other_host",
+    ] {
+        let phone = ask_outcome(&phones, REMOTE_BOX);
+        let stream = questions.recv_timeout(PATIENCE).unwrap();
+        answer_attach(stream, |_, _, _, _| {
+            Err(crate::host::GatewayError {
+                detail: "dev@private.test /private ssh error".into(),
+                failure: Some(serde_json::from_value(json!(code)).unwrap()),
+            })
+        });
+        failed(phone, code);
+    }
+}
+
+#[test]
+fn remote_attach_classifies_the_failed_ssh_step_before_sending_any_bytes() {
+    use hmux_ssh_transport::{
+        HostKeyPolicy, SshAuthentication as Auth, SshEndpoint, SshExecConfig,
+        SshTransportError as Error,
+    };
+    let hub = Hub::hosting();
+    let (phones, _screen, questions) = serving(&hub);
+    let password = || Auth::Password("secret".into());
+    let key = || Auth::PrivateKey {
+        openssh_pem: "bad key".into(),
+        passphrase: None,
+    };
+    let login = || Error::Authentication {
+        user: "dev".into(),
+        agent: None,
+    };
+    let target = || "private.test:22".to_string();
+    let detail = || "private details".to_string();
+    let automatic = |keys| Auth::Automatic { agent: false, keys };
+    let locked = || "-----BEGIN ENCRYPTED PRIVATE KEY-----".to_string();
+    let damaged = || "damaged".to_string();
+    for (auth, error, code) in [
+        (
+            password(),
+            Error::Connect {
+                target: target(),
+                detail: detail(),
+            },
+            "unreachable",
+        ),
+        (
+            password(),
+            Error::HostKeyRejected {
+                target: target(),
+                fingerprint: "private".into(),
+                advice: None,
+            },
+            "other_host_key",
+        ),
+        (password(), login(), "password"),
+        (key(), login(), "login_refused"),
+        (
+            Auth::Automatic {
+                agent: false,
+                keys: vec![],
+            },
+            login(),
+            "no_key_file",
+        ),
+        (
+            key(),
+            Error::PrivateKey { detail: detail() },
+            "key_unusable",
+        ),
+        (
+            Auth::PrivateKey {
+                openssh_pem: locked(),
+                passphrase: None,
+            },
+            Error::PrivateKey { detail: detail() },
+            "key_locked",
+        ),
+        (
+            automatic(vec![damaged()]),
+            Error::PrivateKey { detail: detail() },
+            "key_unusable",
+        ),
+        (
+            automatic(vec![locked()]),
+            Error::PrivateKey { detail: detail() },
+            "key_locked",
+        ),
+        (
+            automatic(vec![damaged(), locked()]),
+            Error::PrivateKey { detail: detail() },
+            "key_locked",
+        ),
+        (
+            automatic(vec![locked(), "usable".into()]),
+            login(),
+            "login_refused",
+        ),
+        (
+            key(),
+            Error::Exec {
+                command: "/private/hmux".into(),
+                detail: "backend too old".into(),
+            },
+            "other_host",
+        ),
+    ] {
+        let phone = ask_outcome(&phones, REMOTE_BOX);
+        let stream = questions.recv_timeout(PATIENCE).unwrap();
+        answer_attach(stream, |_, _, _, _| {
+            let config = SshExecConfig::new(
+                SshEndpoint {
+                    host: "private.test".into(),
+                    port: 22,
+                },
+                "dev",
+                auth,
+                HostKeyPolicy::pinned(["private".into()]),
+            );
+            RemoteGateway::open_ssh(config, |_| Err(error)).map_err(Into::into)
+        });
+        failed(phone, code);
+    }
+}
+
+#[test]
+fn remote_attach_reports_only_the_screens_known_code_in_the_backend_log() {
+    use crate::trouble::{HubTrouble, TerminalStep, take_reported};
+
+    let hub = Hub::hosting();
+    let (send, questions) = channel();
+    let (_screen, _) = hub.attach(Arc::new(Requests(send)));
+    let boxes = ScreenBoxes::new(Arc::clone(&hub.link));
+    let host = sessions(&hub).layout.remote_host(REMOTE_BOX).unwrap();
+    for (suffix, reason) in [
+        ("", None),
+        (r#","code":"future""#, None),
+        (r#","code":"key_locked""#, Some("key_locked")),
+    ] {
+        let reply = format!(r#"{{"type":"refused","detail":"private"{suffix}}}"#);
+        std::thread::scope(|scope| {
+            let refusal = scope.spawn(|| {
+                assert!(
+                    boxes
+                        .gateway(&host, true, &PhonePermission::always())
+                        .is_err()
+                );
+                take_reported()
+            });
+            question(&questions)
+                .write_all(&framed(reply.as_bytes()))
+                .unwrap();
+            let expected = HubTrouble::Terminal(TerminalStep::OtherHost(reason));
+            assert_eq!(refusal.join().unwrap(), [(expected, None)]);
+        });
+    }
+}
+
+#[test]
+fn remote_attach_an_older_screen_or_an_unknown_code_gives_no_reason() {
+    let hub = Hub::hosting();
+    let (phones, _screen, questions) = serving(&hub);
+    for suffix in [
+        "",
+        r#","code":"future""#,
+        r#","code":{"kind":"password"}"#,
+        r#","code":{"password":null}"#,
+        r#","code":null"#,
+    ] {
+        let mut phone = ask_outcome(&phones, REMOTE_BOX);
+        let mut stream = question(&questions);
+        let old = format!(
+            r#"{{"type":"refused","detail":"password dev@private.test /private"{suffix}}}"#
+        );
+        stream.write_all(&framed(old.as_bytes())).unwrap();
+        assert_ended(&mut phone);
+    }
+    password_refusal(&phones, &questions);
+    // A phone that never asked for a result gets no bytes even for a known code.
+    let mut phone = phones.ask(dure_hub_protocol::hello::HubRequest::Attach {
+        writable: false,
+        box_id: REMOTE_BOX.into(),
+        attach_outcome: false,
+    });
+    answer_attach(questions.recv_timeout(PATIENCE).unwrap(), |_, _, _, _| {
+        Err(crate::own_boxes::Unreached::Password.into())
+    });
+    assert_ended(&mut phone);
+}
+
+#[test]
+fn remote_attach_losing_the_screen_or_the_phone_during_open_is_silent() {
+    for remove in [true, false] {
+        let hub = Hub::hosting();
+        let (phones, screen, questions) = serving(&hub);
+        password_refusal(&phones, &questions);
+        let mut phone = ask_outcome(&phones, REMOTE_BOX);
+        let mut stream = question(&questions);
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        if remove {
+            phones.remove_phone_now();
+            let _ = stream.write_all(&framed(
+                br#"{"type":"refused","detail":"","code":"password"}"#,
+            ));
+        } else {
+            drop(screen);
+        }
+        assert_ended(&mut phone);
+        assert_ended(&mut stream);
+        assert!(questions.try_recv().is_err());
+    }
+
+    let hub = Hub::hosting();
+    let (phones, _screen, questions) = serving(&hub);
+    let mut phone = ask_outcome(&phones, REMOTE_BOX);
+    let stream = questions.recv_timeout(PATIENCE).unwrap();
+    answer_attach(stream, |_, _, _, _| {
+        // Keep the socket open so a leaked reply would be visible.
+        phones.connections().let_go_of_all();
+        Err(crate::own_boxes::Unreached::OtherHostKey.into())
+    });
+    assert_ended(&mut phone);
+    phones.connections().permit_nothing(true);
+    assert_ended(&mut ask_outcome(&phones, REMOTE_BOX));
+    assert!(questions.try_recv().is_err());
+}
+
+#[test]
+fn remote_attach_after_open_a_version_refusal_and_network_loss_stay_hmux() {
+    let hub = Hub::hosting();
+    // The same link takes a setup failure before a terminal opens.
+    let (phones, screen, questions) = serving(&hub);
+    password_refusal(&phones, &questions);
+    drop(screen);
+    let (desktop, reached) = desktop();
+    let (_screen, _) = hub.attach(desktop);
+    let opened = framed(br#"{"kind":"opened"}"#);
+    use hmux_session_protocol::{ErrorCode, ErrorFrame, FrameBody, RetryPosture};
+    let refusal = crate::terminal_width::tests::control(FrameBody::Error(ErrorFrame {
+        code: ErrorCode::UnsupportedProtocolVersion,
+        origin_code: None,
+        message: "older backend".into(),
+        retry: RetryPosture::Never,
+        required_capability: None,
+        supported_versions: None,
+        in_reply_to_request_id: None,
+    }));
+    for answer in [refusal, ack(fence(), true)] {
+        let mut phone = ask_outcome(&phones, REMOTE_BOX);
+        let mut server = reached.boxes.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(read_exactly(&mut phone, opened.len()), opened);
+        let greeting = hello();
+        phone.write_all(&greeting).unwrap();
+        phone.flush().unwrap();
+        assert_eq!(read_exactly(&mut server, greeting.len()), greeting);
+        server.write_all(&answer).unwrap();
+        assert_eq!(read_exactly(&mut phone, answer.len()), answer);
+        drop(server);
+        assert_ended(&mut phone);
+        assert!(reached.boxes.try_recv().is_err());
+    }
+}
+
+#[test]
+fn remote_attach_an_older_backend_reads_the_refusal_without_private_details() {
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum OldAnswer {
+        Opened,
+        Refused { detail: String },
+    }
+    use dure_hub_protocol::attach::Failure;
+    for (failure, suffix) in [
+        (None, ""),
+        (Some(Failure::Password), r#","code":"password""#),
+    ] {
+        let (mut backend, app) = UnixStream::pair().unwrap();
+        backend
+            .write_all(&framed(
+                br#"{"host_id":"gate","writable":true,"within_ms":1000}"#,
+            ))
+            .unwrap();
+        answer_attach(app, |_, _, _, _| {
+            Err(crate::host::GatewayError {
+                detail: "dev@private.test /private ssh error".into(),
+                failure,
+            })
+        });
+        let mut bytes = Vec::new();
+        backend.read_to_end(&mut bytes).unwrap();
+        assert_eq!(
+            bytes,
+            framed(format!(r#"{{"type":"refused","detail":""{suffix}}}"#).as_bytes())
+        );
+        let answer: OldAnswer =
+            frame::read(&mut bytes.as_slice(), wire::MAX_REQUEST_BYTES).unwrap();
+        assert!(matches!(answer, OldAnswer::Refused { detail } if detail.is_empty()));
+    }
 }
 
 /// Why each remote box was not listed, by its id.
@@ -306,7 +675,7 @@ fn a_box_the_screen_cannot_open_or_without_a_screen_is_refused_with_the_reason()
     assert_eq!(refusal(REMOTE_BOX), NO_SCREEN);
     let (desktop, _reached) = desktop();
     let (_screen, _) = hub.attach(desktop);
-    assert_eq!(refusal(SILENT_BOX), "no route to the box");
+    assert_eq!(refusal(SILENT_BOX), "", "the app sends no diagnostic");
 }
 
 /// A backend that keeps what it was asked.

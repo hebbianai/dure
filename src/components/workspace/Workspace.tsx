@@ -33,8 +33,6 @@ import {
   LazyDiffPanelLoader,
   LazyFileViewerPanelLoader,
   LazyGitPanelLoader,
-  LazyGitHubIssuePanelLoader,
-  LazyGitHubWorkspacePanelLoader,
   LazyMockupPanelLoader,
   LazyOnboardingPanelLoader,
   LazyTokenInspectorPanelLoader,
@@ -70,6 +68,7 @@ import {
 import { recoverCurrentDurableProjection } from "@/lib/persistence/currentDurableProjectionRecovery";
 import {
   onLayoutPush,
+  publishLayoutPush,
   projectPushedLayout,
 } from "@/lib/workspace/layout/layoutPushChannel";
 import { installWorkspaceLayoutPersistence } from "@/lib/workspace/layout/workspaceLayoutPersistence";
@@ -107,8 +106,6 @@ const components = {
   browser: activateOnPointerDown(LazyBrowserPanelLoader),
   mobileSimulator: activateOnPointerDown(LazyMobileSimulatorPanelLoader),
   git: activateOnPointerDown(LazyGitPanelLoader),
-  github: activateOnPointerDown(LazyGitHubWorkspacePanelLoader),
-  githubissue: activateOnPointerDown(LazyGitHubIssuePanelLoader),
   diff: activateOnPointerDown(LazyDiffPanelLoader),
   mockup: activateOnPointerDown(LazyMockupPanelLoader),
   tokeninspector: activateOnPointerDown(LazyTokenInspectorPanelLoader),
@@ -240,23 +237,34 @@ export const Workspace = memo(function Workspace({
     [presentationRoleStore],
   );
 
-  // Only the active Space of the focused window saves its layout, and a
-  // projection's replay is not an edit.
-  const layoutWriter = useCallback(() => {
-    const api = dockviewApi.current;
-    return api &&
-      !workspaceDisposing.current &&
-      !layoutProjection.projecting &&
-      activeRef.current &&
-      document.hasFocus()
-      ? api
-      : undefined;
-  }, [layoutProjection]);
+  // A projection's replay is not an edit.
+  const editableApi = useCallback(
+    () =>
+      workspaceDisposing.current || layoutProjection.projecting
+        ? undefined
+        : dockviewApi.current,
+    [layoutProjection],
+  );
+
+  // Only the active Space of the focused window saves whatever its layout becomes.
+  const layoutWriter = useCallback(
+    () => (activeRef.current && document.hasFocus() ? editableApi() : undefined),
+    [editableApi],
+  );
 
   const commitLayout = useCallback(() => {
     const api = layoutWriter();
     return api ? layoutProjection.persist(api, desktopId) : false;
   }, [desktopId, layoutProjection, layoutWriter]);
+
+  // A pane says it changed itself, so this saves behind another view too. The
+  // window in front takes that over only when it is told.
+  const commitPaneChange = useCallback(() => {
+    const api = editableApi();
+    if (!api || !layoutProjection.persist(api, desktopId)) return false;
+    if (!layoutWriter()) publishLayoutPush([desktopId]);
+    return true;
+  }, [desktopId, editableApi, layoutProjection, layoutWriter]);
 
   const captureResizeLayoutCommit = useCallback(() => {
     const api = layoutWriter();
@@ -547,7 +555,7 @@ export const Workspace = memo(function Workspace({
       active={active}
       frozen={frozen}
       presentationRoleStore={presentationRoleStore}
-      commitLayout={commitLayout}
+      commitLayout={commitPaneChange}
     >
       {/* Inactive workspaces move off-screen so Dockview and non-terminal pane
           state remain mounted. Warm shells also keep their structured terminal

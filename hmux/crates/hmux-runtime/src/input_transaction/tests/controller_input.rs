@@ -974,15 +974,21 @@ fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
         InputAdmission::Ordinary.submit_write(true),
         SubmitWrite::OrdinaryText
     );
-    for (admitted, write) in [
+    for (admitted, write, enter_alone) in [
         (
             admission(&existing_prompt(b"inbox message", "conversation-1")),
             SubmitWrite::Admitted,
+            SubmitWrite::Admitted,
         ),
-        (admission(&fresh_prompt(b"brief")), SubmitWrite::Brief),
+        (
+            admission(&fresh_prompt(b"brief")),
+            SubmitWrite::Brief,
+            SubmitWrite::Brief,
+        ),
         (
             guarded_admission(&draft_guarded(b"lane report", true)),
             SubmitWrite::Admitted,
+            SubmitWrite::AdmittedEnter,
         ),
         (
             InputAdmission::AttentionResponse(hmux_host::terminal_replay::AttentionResponse {
@@ -991,17 +997,16 @@ fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
                 arrived_at: std::time::Instant::now(),
             }),
             SubmitWrite::Admitted,
+            SubmitWrite::AdmittedEnter,
         ),
-        #[cfg(unix)]
-        (InputAdmission::Resubmit, SubmitWrite::Resubmit),
+        (
+            InputAdmission::Resubmit,
+            SubmitWrite::Resubmit,
+            SubmitWrite::Resubmit,
+        ),
     ] {
-        for text_before_submit in [false, true] {
-            assert_eq!(
-                admitted.submit_write(text_before_submit),
-                write,
-                "{admitted:?}"
-            );
-        }
+        assert_eq!(admitted.submit_write(true), write, "{admitted:?}");
+        assert_eq!(admitted.submit_write(false), enter_alone, "{admitted:?}");
     }
 }
 

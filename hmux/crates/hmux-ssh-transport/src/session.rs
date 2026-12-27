@@ -240,20 +240,23 @@ impl SshAuthentication {
         self
     }
 
-    /// Whether it is a private key that a passphrase locks, and none is given.
+    /// Whether any configured key is locked without a passphrase. Automatic
+    /// login may still succeed with a different key.
     #[must_use]
     pub fn needs_passphrase(&self) -> bool {
-        let Self::PrivateKey {
-            openssh_pem,
-            passphrase: None,
-        } = self
-        else {
-            return false;
-        };
-        // How PEM says it, in the two forms that are not OpenSSH's own.
-        openssh_pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
-            || openssh_pem.contains("Proc-Type: 4,ENCRYPTED")
-            || PrivateKey::from_openssh(openssh_pem).is_ok_and(|key| key.is_encrypted())
+        fn locked(pem: &str) -> bool {
+            pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+                || pem.contains("Proc-Type: 4,ENCRYPTED")
+                || PrivateKey::from_openssh(pem).is_ok_and(|key| key.is_encrypted())
+        }
+        match self {
+            Self::PrivateKey {
+                openssh_pem,
+                passphrase: None,
+            } => locked(openssh_pem),
+            Self::Automatic { keys, .. } => keys.iter().any(|pem| locked(pem)),
+            Self::PrivateKey { .. } | Self::Password(_) => false,
+        }
     }
 
     /// The type of the key it signs with, as known_hosts writes one, such as
@@ -1384,6 +1387,22 @@ mod tests {
             automatic(true, &[]).identity(),
             SshAuthentication::Password("one".to_string()).identity()
         );
+    }
+
+    #[test]
+    fn automatic_login_finds_a_locked_key_among_damaged_keys() {
+        let locked = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)
+            .unwrap()
+            .encrypt(&mut rand::rng(), "test passphrase")
+            .unwrap()
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .unwrap()
+            .to_string();
+        let automatic = |keys| SshAuthentication::Automatic { agent: false, keys };
+        let damaged = "damaged".to_string();
+        assert!(!automatic(vec![damaged.clone()]).needs_passphrase());
+        assert!(automatic(vec![locked.clone()]).needs_passphrase());
+        assert!(automatic(vec![damaged, locked]).needs_passphrase());
     }
 
     #[test]

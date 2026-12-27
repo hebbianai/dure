@@ -98,8 +98,9 @@ after that, so don't send it again.
 ACTIVITY shows code_mode_question, and runtime.agentRuntimeState.startupGate says
 code_mode, when Claude asks a new agent whether to turn on Code Mode, at each start
 until the account says yes. Only a person answers it, in the agent's terminal. An
-agent that goes on after a move, a resume or an update is not asked: where the
-account has not said yes, it goes on without Code Mode.
+agent that another agent (also dure run --parent), a schedule or a workflow starts is
+not asked, nor is one that goes on after a move, a resume or an update: where the
+account has not said yes, it works without Code Mode.
 runtime.agentRuntimeState.inputReason says why the Host itself reports
 input_required when the provider did not ask: terminal_dialog, first_run_prompt,
 held_prompts or start_held. start_held is an agent that has reported nothing for 30
@@ -139,7 +140,8 @@ predate it.`,
       about: ["list", "show"],
       text: `HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
 wakes, the Host refused because unsent text stands at the agent's prompt, and
-since when. They wait until that text is sent or cleared in the terminal; Dure
+since when. A sent message that no Enter submitted is such text, and counts as
+one of them. They wait until that text is sent or cleared in the terminal; Dure
 never sends it. With openedByEnter: true, what a person's Enter opened there,
 such as a /status panel, holds them instead, until it is closed. After 5
 minutes or 5 messages the row needs input, with inputReason held_prompts for

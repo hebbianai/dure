@@ -1,5 +1,5 @@
 {
-  "about": "Folder questions on the phone (#3460). `published` is what the desktop app hands its hub; `catalog` is what the hub serves its own paired phones after its display filter. A provider's or account's name a phone can't show as written is left out, and its ID stands for it. A question whose folder, Agent, schedule or asking Agent can't be shown so is not served: it is answered on the computer. `request` is a phone's answer to the first question; `results` are the answers it can get.",
+  "about": "Folder questions on the phone (#3460). `published` is what the desktop app hands its hub; `catalog` is what the hub serves its own paired phones after its display filter. A provider's or account's name a phone can't show as written is left out, and its ID stands for it. A question whose folder, Agent, schedule or asking Agent can't be shown so is not served: it is answered on the computer. Those that wait on a server the computer has as a backend (#4448) are served apart, each naming its server; one whose server's name can't be shown is not served. `request` is a phone's answer to the first question, `server_request` one to the server's; `results` are the answers it can get.",
   "published": [
     {
       "operation_id": "operation-1",
@@ -53,6 +53,28 @@
       "provider_id": "claude",
       "agent_name": "scheduled-4f2a",
       "schedule": "Night​ly"
+    },
+    {
+      "operation_id": "operation-1",
+      "folder": "/srv/projects/cedar",
+      "provider_id": "claude",
+      "provider_name": "Claude Code",
+      "agent_name": "cedar-fix",
+      "asked_by": "planner",
+      "server": {
+        "id": "ssh-build-box",
+        "name": "build-box"
+      }
+    },
+    {
+      "operation_id": "operation-8",
+      "folder": "/srv/projects/cedar",
+      "provider_id": "claude",
+      "agent_name": "cedar-fix",
+      "server": {
+        "id": "ssh-build-box",
+        "name": "build‮box"
+      }
     }
   ],
   "catalog": {
@@ -86,6 +108,20 @@
         "schedule": "Nightly review"
       }
     ],
+    "server_folder_questions": [
+      {
+        "operation_id": "operation-1",
+        "folder": "/srv/projects/cedar",
+        "provider_id": "claude",
+        "provider_name": "Claude Code",
+        "agent_name": "cedar-fix",
+        "asked_by": "planner",
+        "server": {
+          "id": "ssh-build-box",
+          "name": "build-box"
+        }
+      }
+    ],
     "folder_answer": true
   },
   "request": {
@@ -94,6 +130,14 @@
     "folder": "/Users/dev/clients/northwind/reporting",
     "provider_id": "antigravity",
     "account": "antigravity-1f0c",
+    "trust": true
+  },
+  "server_request": {
+    "kind": "folder_answer_v1",
+    "operation_id": "operation-1",
+    "folder": "/srv/projects/cedar",
+    "provider_id": "claude",
+    "server": "ssh-build-box",
     "trust": true
   },
   "results": [
@@ -116,6 +160,10 @@
     {
       "hub_folder_answer_version": 1,
       "outcome": "refused"
+    },
+    {
+      "hub_folder_answer_version": 1,
+      "outcome": "unconfirmed"
     }
   ]
 }

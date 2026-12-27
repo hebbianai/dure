@@ -26,8 +26,9 @@ import type { AccountProfile } from "@/types";
  *  2 minutes. `setCollector` stays exposed because the install flows differ
  *  per screen (the badge shows an error dialog, settings stays silent), so
  *  installs live at the call sites. A view that starts showing account
- *  readings calls `checkWhenBehind`. */
-export function useRecentUsage(accounts: readonly AccountProfile[]) {
+ *  readings can call `checkWhenBehind`. The installed list only reads the
+ *  account snapshot, without updating the catalog. */
+export function useRecentUsage(accounts: readonly AccountProfile[], accountsOnly = false) {
 	const [u5, setU5] = useState<UsageRecentReport | null>(null);
 	const [u24, setU24] = useState<UsageRecentReport | null>(null);
 	const [collector, setCollector] = useState<ClaudeCollectorState | null>(null);
@@ -62,13 +63,14 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 			usageRecent(5)
 				.then((u) => !stop && setU5(u))
 				.catch(() => {});
+			if (accountsOnly) return;
 			usageRecent(24)
 				.then((u) => !stop && setU24(u))
 				.catch(() => {});
 		};
 		// Sync the account usage check's catalog first so the report covers
 		// every registered account; load runs regardless of sync failure.
-		const catalog = accountUsageProfilesSync(accountUsageProfiles(accounts));
+		const catalog = accountsOnly ? Promise.resolve() : accountUsageProfilesSync(accountUsageProfiles(accounts));
 		void catalog.catch(() => {}).then(load);
 		const run = async (provider: UsageRefreshProvider) => {
 			setRefreshing(provider);
@@ -117,7 +119,7 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 				await refreshNow(provider);
 			}
 		};
-		claudeCollectorStatus()
+		if (!accountsOnly) claudeCollectorStatus()
 			.then((s) => !stop && setCollector(s))
 			.catch(() => {});
 		const unsubscribeRefresh = subscribeProviderUsageRefresh((next) => {
@@ -135,7 +137,7 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 			unsubscribeRefresh();
 			clearMaintenanceLaneInterval(timer);
 		};
-	}, [accounts]);
+	}, [accounts, accountsOnly]);
 
 	return {
 		u5,

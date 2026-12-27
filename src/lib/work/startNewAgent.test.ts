@@ -209,7 +209,7 @@ describe("New's account preview", () => {
 			.mockRejectedValueOnce(new Error("Lost reply"));
 		await expect(startNewAgent(sent)).rejects.toThrow("Lost reply");
 		const [preview, apply] = fixture.request.mock.calls;
-		expect(preview?.[1]).toMatchObject({ accountChoice: "app_selected", prepareOnly: true, executionProfile: work });
+		expect(preview?.[1]).toMatchObject({ accountChoice: "automatic", prepareOnly: true, executionProfile: work });
 		expect(apply?.[1]).toMatchObject({ executionProfile: home, idempotencyKey: sent.requestId });
 		expect(apply?.[1]).not.toHaveProperty("accountChoice");
 		expect(apply?.[1]).not.toHaveProperty("prepareOnly");
@@ -250,11 +250,15 @@ describe("New's account preview", () => {
 		fixture.credential.mockResolvedValue(work);
 		fixture.request.mockRejectedValueOnce(new DureBackendRequestError(
 			"backend_transport_capability_missing", "Unsupported", { kind: "transport" },
+			{ capability: "agent_spawn.account_choice.v3" },
+		)).mockRejectedValueOnce(new DureBackendRequestError(
+			"backend_transport_capability_missing", "Unsupported", { kind: "transport" },
 			{ capability: "agent_spawn.account_choice.v1" },
 		)).mockResolvedValueOnce(planned(sent, work));
 		await expect(startNewAgent(sent)).resolves.toMatchObject({ agentId: "agent-1" });
-		expect(fixture.request.mock.calls[1]?.[1].executionProfile).toEqual(work);
-		expect(fixture.request.mock.calls[1]?.[1]).not.toHaveProperty("accountChoice");
+		expect(fixture.request.mock.calls.map(([, body]) => body.accountChoice)).toEqual(["automatic", "app_selected", undefined]);
+		expect(fixture.request.mock.calls[2]?.[1].executionProfile).toEqual(work);
+		expect(fixture.request.mock.calls[2]?.[1]).not.toHaveProperty("accountChoice");
 	});
 
 	it("retains the provider default on a peer supporting only registered previews", async () => {
@@ -262,11 +266,14 @@ describe("New's account preview", () => {
 		const own = { kind: "provider_default" } as const;
 		fixture.request.mockRejectedValueOnce(new DureBackendRequestError(
 			"backend_transport_capability_missing", "Unsupported", { kind: "transport" },
+			{ capability: "agent_spawn.account_choice.v3" },
+		)).mockRejectedValueOnce(new DureBackendRequestError(
+			"backend_transport_capability_missing", "Unsupported", { kind: "transport" },
 			{ capability: "agent_spawn.account_choice.v2" },
 		)).mockResolvedValueOnce(planned(sent, own));
 		await expect(startNewAgent(sent)).resolves.toMatchObject({ agentId: "agent-1" });
-		expect(fixture.request.mock.calls[1]?.[1].executionProfile).toEqual(own);
-		expect(fixture.request.mock.calls[1]?.[1]).not.toHaveProperty("accountChoice");
+		expect(fixture.request.mock.calls[2]?.[1].executionProfile).toEqual(own);
+		expect(fixture.request.mock.calls[2]?.[1]).not.toHaveProperty("accountChoice");
 	});
 
 	it("never applies after losing the account preview", async () => {
@@ -987,5 +994,41 @@ describe("New's shared start adapter", () => {
 		const started = await startNewAgent(request({ hostId: "box-1" }));
 		expect(started.profile).toBe("box-1");
 		expect(fixture.listAgent).not.toHaveBeenCalled();
+	});
+	it("records the separate worktree path when the receipt creates an isolated checkout", async () => {
+		fixture.projects = [{ id: "cedar", path: "/work/cedar" }];
+		fixture.request.mockResolvedValueOnce({
+			...response({
+				checkoutRegistration: {
+					repositoryPath: "/work/cedar",
+					instance: {
+						schemaVersion: 1,
+						canonicalPath: "/work/cedar/.worktrees/review-3",
+						gitCommonDir: "/work/cedar/.git",
+						gitDir: "/work/cedar/.git/worktrees/review-3",
+						instanceToken: "tok-1",
+					},
+				},
+			}),
+			result: {
+				...response({
+					checkoutRegistration: {
+						repositoryPath: "/work/cedar",
+						instance: {
+							schemaVersion: 1,
+							canonicalPath: "/work/cedar/.worktrees/review-3",
+							gitCommonDir: "/work/cedar/.git",
+							gitDir: "/work/cedar/.git/worktrees/review-3",
+							instanceToken: "tok-1",
+						},
+					},
+				}).result,
+				place: { kind: "project", path: "/work/cedar", projectId: "cedar" },
+			},
+		});
+		const started = await startNewAgent(request({ projectId: "cedar" }));
+		expect(started.place).toBe("/work/cedar");
+		expect(started.worktreePath).toBe("/work/cedar/.worktrees/review-3");
+		expect(started.cloud).toBeUndefined();
 	});
 });

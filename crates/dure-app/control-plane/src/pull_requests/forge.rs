@@ -137,6 +137,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_nonzero_gh_exit_preserves_lifecycle_data_only_for_rollup_errors() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        fixture_repository(root.path(), "https://github.com/example/app.git");
+        let gh = root.path().join("gh");
+        let body = root.path().join("body");
+        write_fixture_executable(
+            &gh,
+            "#!/bin/sh\nif [ \"$1\" = auth ]; then echo fixture-token; exit; fi\n\
+             printf 'HTTP/2.0 200 OK\\n\\n'\ncat body\necho 'GraphQL: forbidden' >&2\nexit 1\n",
+        );
+        let forge = GhPullRequestForge::new(Forge::at(gh));
+        let query = HeadPullRequestQuery::new(["agent/a"]);
+        let ask = || forge.head_pull_requests(root.path(), &query);
+        let mut response = json!({
+            "data":{"repository":{"nameWithOwner":"example/app","b0":{"nodes":[
+                {"number":13,"state":"OPEN","url":"open","createdAt":"now","headRefOid":"abc","statusCheckRollup":null},
+                {"number":12,"state":"MERGED","url":"merged","createdAt":"now","mergedAt":"later"},
+                {"number":11,"state":"OPEN","url":"other","createdAt":"now","headRefOid":"def","statusCheckRollup":{"state":"SUCCESS"}}
+            ]}}},
+            "errors":[
+                {"path":["repository","b0","nodes",0,"statusCheckRollup"]},
+                {"path":["repository","b0","nodes",1,"statusCheckRollup","state"]}
+            ]
+        });
+        std::fs::write(&body, response.to_string()).unwrap();
+        let answer = ask().await.unwrap();
+        let pulls = &answer.branches[0].1;
+        assert_eq!(pulls[0].state, "OPEN");
+        assert!(pulls[0].checks.is_none());
+        assert_eq!(pulls[1].merged_at.as_deref(), Some("later"));
+        assert_eq!(pulls[2].checks.as_ref().unwrap().state, "SUCCESS");
+
+        response["errors"][1]["path"] = json!(["repository", "b0", "nodes", 1, "mergedAt"]);
+        std::fs::write(&body, response.to_string()).unwrap();
+        assert_eq!(ask().await, Err(ForgeUnavailable::Failed.into()));
+        std::fs::write(&body, json!({"errors":[response["errors"][0]]}).to_string()).unwrap();
+        assert_eq!(ask().await, Err(ForgeUnavailable::Failed.into()));
+    }
+
+    #[tokio::test]
     async fn a_rate_limited_gh_is_told_apart() {
         let root = tempfile::tempdir().unwrap();
         fixture_repository(root.path(), "https://github.com/example/app.git");

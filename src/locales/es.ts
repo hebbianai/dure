@@ -24,7 +24,6 @@ import { ipc } from "./es/ipc";
 import { hmux } from "./es/hmux";
 import { theme } from "./es/theme";
 import { files } from "./es/files";
-import { github } from "./es/github";
 import { feedback } from "./es/feedback";
 import { platform } from "./es/platform";
 import { updates } from "./es/updates";
@@ -58,7 +57,6 @@ export const es: Record<string, string> = {
 	...hmux,
 	...theme,
 	...files,
-	...github,
 	...feedback,
 	...platform,
 	...updates,

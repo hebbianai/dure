@@ -275,9 +275,9 @@ describe("a new Run on a registered login at its limit", () => {
 
   async function launch({
     limit = weekly, appSelected = true, noRecovery = false, chosen = profile, notice = "limit",
-    alternative, older = false, source = profile, v2 = false, shared = false, lead = shared, providerId = "codex",
+    alternative, older = false, source = profile, v2 = false, shared = false, lead = shared, providerId = "codex", v3 = false, reasonFields = {},
   } = {}) {
-    const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", ...(older ? [] : [feature]), ...(v2 ? ["agent_spawn.account_choice.v2"] : [])];
+    const capabilities = ["agent_spawn.start.v1", "account_recovery.boundary.v1", ...(older ? [] : [feature]), ...(v2 ? ["agent_spawn.account_choice.v2"] : []), ...(v3 ? ["agent_spawn.account_choice.v3"] : [])];
     if (shared) capabilities.push("agent_spawn.host_check.v1");
     const parent = lead ? { agentId: "lead" } : undefined;
     let hostChecks = 0;
@@ -304,7 +304,7 @@ describe("a new Run on a registered login at its limit", () => {
       return {
         backend: { id: "fixture", generation: "fixture-1", protocol: { major: 1, minor: 0 }, capabilities, observedAtMs: Date.now() },
         result: { schemaVersion: 1, receipt, place: { kind: "project", path: "/repo" }, conversation: null,
-          ...(body.prepareOnly && notice ? { accountNotice: { reason: notice, ...(notice === "limit" ? { limit } : {}), ...(alternative ? { alternative } : {}) } } : {}) },
+          ...(body.prepareOnly && notice ? { accountNotice: { reason: notice, ...(notice === "limit" ? { limit } : {}), ...reasonFields, ...(alternative ? { alternative } : {}) } } : {}) },
       };
     };
     const { report } = await collectAgentRun({ ...request({ providerId }), parent, newAgent: true, appSelected, noRecovery, warn, requestBackend,
@@ -393,7 +393,7 @@ describe("a new Run on a registered login at its limit", () => {
     }
   });
 
-  it("checks a Claude host only for a new account change with a local lead", async () => {
+  it("names a Claude lead's account only for a new account change with a local lead", async () => {
     const run = async (options) => {
       const result = await launch({ shared: true, providerId: "claude", ...options });
       expect(result.report.receipt?.state, JSON.stringify(result.report)).toBe("succeeded");
@@ -401,13 +401,35 @@ describe("a new Run on a registered login at its limit", () => {
     };
     for (const options of [{}, { appSelected: false }, { chosen: home, notice: "planned" }, { chosen: home, lead: false }]) {
       const { hostChecks, warn } = await run(options);
-      expect(hostChecks).toBe(0);
+      // An agent's Claude is checked for Code Mode; a person's isn't.
+      expect(hostChecks).toBe(options.lead === false ? 0 : 1);
       expect(warn).toHaveBeenCalledOnce();
       expect(warn.mock.calls[0][0]).not.toContain("lead");
     }
     const { hostChecks, warn } = await run({ chosen: home });
     expect(hostChecks).toBe(1);
     expect(warn.mock.calls[0][0]).toContain("the lead’s account");
+  });
+
+  it("asks a v3 backend for the account to use first and says why it took it", async () => {
+    const first = { v3: true, chosen: home, notice: "first" };
+    const week = await launch({ ...first, reasonFields: { leftPercent: 43, resetsAtMs: weekly.resetsAtMs } });
+    expect(week.report.receipt?.state, JSON.stringify(week.report)).toBe("succeeded");
+    expect(week.calls[0].body.accountChoice).toBe("automatic");
+    expect(week.calls[0].requiredCapabilities).toContain("agent_spawn.account_choice.v3");
+    expect(week.calls[0].requiredCapabilities).not.toContain(feature);
+    expect(week.calls[1].body.executionProfile).toEqual(home);
+    expect(week.warn).toHaveBeenCalledWith("Using home for this Run: 43% left, its week ends Tue 09:00.\n");
+    const undated = await launch({ ...first, reasonFields: { leftPercent: 43 } });
+    expect(undated.warn).toHaveBeenCalledWith("Using home for this Run: 43% left.\n");
+    const picked = await launch({ v3: true, appSelected: false, notice: null });
+    expect(picked.calls[0].body.accountChoice).toBe("fixed");
+    expect(picked.calls[0].requiredCapabilities).toContain(feature);
+    for (const reasonFields of [{}, { leftPercent: 101 }, { leftPercent: 43, limit: weekly }]) {
+      const invalid = await launch({ ...first, reasonFields });
+      expect(invalid.report.error.code).toBe("backend_agent_spawn_payload_invalid");
+      expect(invalid.calls).toHaveLength(1);
+    }
   });
 
   it("tells a retry which login the plan already recorded", async () => {

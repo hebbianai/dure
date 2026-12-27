@@ -10,6 +10,7 @@ import type {
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentNoticeV1 } from "@/lib/agents/chat/agentConversationTypes";
+import { unconfirmedToSendAgain } from "@/lib/agents/chat/failedTurnResend";
 import type {
 	AgentConversationInvalidationV1,
 	DureAgentConversationClient,
@@ -4773,6 +4774,75 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		expect(actionError).toBeTruthy();
 		expect(resentFailureItemId).toBeUndefined();
 		expect(sending).toBe(false);
+		controller.stop();
+	});
+
+	/** A conversation whose newest message Dure could not confirm. */
+	const unconfirmedMessage = () => {
+		const value = read();
+		if (value.type !== "page") throw new Error("expected page fixture");
+		const row = (
+			sequence: number,
+			body: AgentTimelineRowV1["item"]["body"],
+		): AgentTimelineRowV1 => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `item-${sequence}`,
+				turnId: "turn-1",
+				clientMessageId: "message-1",
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence,
+			},
+		});
+		value.page.rows = [
+			row(1, { type: "message", role: "user", markdown: "and run clippy" }),
+			row(2, {
+				type: "error",
+				code: "agent_conversation_turn_unconfirmed",
+				message: "Message delivery could not be confirmed.",
+			}),
+		];
+		value.page.finalCursor = { epoch: "timeline-1", sequence: 2 };
+		return value;
+	};
+
+	it("sends a message whose delivery could not be confirmed again once, as a new message of the person's", async () => {
+		const fixture = client(unconfirmedMessage());
+		vi.mocked(fixture.transport.deliverInput).mockResolvedValue("started");
+		const controller = await started(fixture);
+		// Two surfaces press it at once; reads still show the same message.
+		await Promise.all([
+			controller.sendUnconfirmedAgain("message-1"),
+			controller.sendUnconfirmedAgain("message-1"),
+		]);
+		await vi.waitFor(() => expect(fixture.transport.read).toHaveBeenCalled());
+		await settle();
+		await controller.sendUnconfirmedAgain("message-1");
+		const sent = asked(fixture);
+		expect(sent).toMatchObject([{ input: "and run clippy", origin: "person" }]);
+		expect(sent[0]?.clientMessageId).not.toBe("message-1");
+		controller.stop();
+	});
+
+	it("says why that message did not go again, and offers it again", async () => {
+		const value = unconfirmedMessage();
+		if (value.type !== "page") throw new Error("expected page fixture");
+		// Over the input limit: refused before anything is sent or kept.
+		const body = value.page.rows[0]!.item.body;
+		if (body.type !== "message") throw new Error("expected a message");
+		body.markdown = "x".repeat(256 * 1024 + 1);
+		const fixture = client(value);
+		const controller = await started(fixture);
+		await expect(controller.sendUnconfirmedAgain("message-1")).rejects.toThrow();
+		expect(asked(fixture)).toEqual([]);
+		const { actionError, sentAgainMessageId, sending } = controller.getSnapshot();
+		expect(actionError).toBeTruthy();
+		expect(sentAgainMessageId).toBeUndefined();
+		expect(sending).toBe(false);
+		expect(unconfirmedToSendAgain(controller.getSnapshot())).toMatchObject({
+			clientMessageId: "message-1",
+		});
 		controller.stop();
 	});
 

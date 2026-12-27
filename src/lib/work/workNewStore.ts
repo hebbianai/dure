@@ -17,12 +17,15 @@ interface WorkNewState {
 	started: StartedNewAgent | null;
 	/** The start on its way waits for the person's answer about its folder. */
 	folderWaits: boolean;
+	/** True once the person explicitly picked a provider for this draft. */
+	providerChosen: boolean;
 	setStarted(started: StartedNewAgent): void;
 	setAttempt(attempt: StartNewAgentRequest | null): void;
 	restoreAttempt(attempt: StartNewAgentRequest): void;
 	choices: NewAgentChoices | null;
 	show(initial: NewAgentChoices, prefill?: QuickDispatchPrefill): void;
 	change(patch: Partial<NewAgentChoices>): void;
+	applyAutoProvider(provider: NewAgentChoices["provider"], accountId: string | null): void;
 	close(): void;
 }
 
@@ -39,6 +42,7 @@ export const useWorkNewStore = create<WorkNewState>((set) => ({
 	attempt: null,
 	started: null,
 	folderWaits: false,
+	providerChosen: false,
 	setStarted: (started) => set({ started }),
 	setAttempt: (attempt) => set({ attempt }),
 	restoreAttempt: (attempt) => {
@@ -59,6 +63,7 @@ export const useWorkNewStore = create<WorkNewState>((set) => ({
 		set((state) => ({
 			open: true,
 			focusRequest: state.focusRequest + 1,
+			providerChosen: kept && state.choices ? state.providerChosen : false,
 			choices:
 				kept && state.choices
 					? state.choices
@@ -75,7 +80,21 @@ export const useWorkNewStore = create<WorkNewState>((set) => ({
 	},
 	change: (patch) =>
 		set((state) => ({
+			providerChosen:
+				patch.provider !== undefined ? true : state.providerChosen,
 			choices: state.choices && changeNewAgentChoices(state.choices, patch),
+		})),
+	applyAutoProvider: (provider, accountId) =>
+		set((state) => ({
+			choices:
+				state.choices &&
+				changeNewAgentChoices(state.choices, {
+					provider,
+					accountId,
+					model: null,
+					effort: null,
+					permission: "inherit",
+				}),
 		})),
 	close: () => set({ open: false }),
 }));
