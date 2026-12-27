@@ -91,7 +91,7 @@ pub(crate) fn rows_to_skip(cells: u32, columns: u16) -> usize {
 
 /// Leaves out what is before `anchor` in the projection's first line, which
 /// must hold it, and wraps the rest of that line from there. False when the
-/// line ends before `anchor`.
+/// projection has nothing of the line from `anchor` on.
 pub(crate) fn wrap_from(
     projection: &mut NativeHistoryProjection,
     anchor: NativeHistoryAnchor,
@@ -134,10 +134,24 @@ pub(crate) fn wrap_from(
     if ends && wrapped.used > 0 {
         wrapped.finish_row(false);
     }
+    let found = !wrapped.rows.is_empty();
     projection.has_more_before = true;
     projection.rows = wrapped.rows;
     projection.rows.append(&mut rest);
-    !projection.rows.is_empty()
+    found
+}
+
+/// The last row of a line that holds nothing but blanks.
+pub(crate) fn blank_row(anchor: NativeHistoryAnchor, columns: u16) -> NativeHistoryProjectedRow {
+    NativeHistoryProjectedRow {
+        anchor,
+        row: ProjectedRow {
+            wraps: false,
+            continues: anchor.logical_cell_offset > 0,
+            spacer_head: false,
+            cells: vec![ProjectedCell::BLANK; usize::from(columns)],
+        },
+    }
 }
 
 struct WrappedLine {

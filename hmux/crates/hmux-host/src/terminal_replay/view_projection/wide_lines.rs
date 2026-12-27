@@ -348,6 +348,37 @@ fn a_view_inside_a_narrow_line_shows_its_text_whole_after_a_resize() {
     }
 }
 
+/// A program can erase a row and leave it wrapped. After a resize its blanks are
+/// rows of their own, and scrolling up one row at a time goes past them.
+#[test]
+fn one_row_at_a_time_goes_past_erased_rows_after_a_resize() {
+    let mut replay = replay_of(VIEW_ROWS as u16, 80);
+    print_lines(&mut replay, 100, "before");
+    let erased = format!("{}\x1b[A\x1b[80G\x1b[1K\x1b[B\r\x1b[K\r\n", "x".repeat(81));
+    replay.ingest_output(erased.as_bytes()).unwrap();
+    print_lines(&mut replay, LINES_AFTER, "after");
+    wait_for_cold_storage(&mut replay);
+    assert!(cold_lines_end(&replay) > 200);
+    replay.resize(VIEW_ROWS as u16, 40).unwrap();
+
+    let mut view = parked_at(&mut replay, 102, 0);
+    let source = capture(&mut replay, &view);
+    let mut place = (102, 0);
+    let mut blank_rows = 0;
+    while place > (100, 0) {
+        view.pending_scroll_rows = 1;
+        let top = shown(&exact_frame(&source, &mut view).unwrap()).swap_remove(0);
+        assert!((top.line, top.offset) < place, "stuck at {place:?}");
+        place = (top.line, top.offset);
+        if top.line == 101 {
+            assert_eq!(top.text, "");
+            blank_rows += 1;
+        }
+    }
+    assert_eq!(place, (100, 0));
+    assert!(blank_rows > 1, "{blank_rows}");
+}
+
 /// The rows of a line are found once, in steps that each read a bounded part
 /// of the line and then let go of the store. After that no step reads it again.
 #[test]
