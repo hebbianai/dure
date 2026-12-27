@@ -875,6 +875,20 @@ it.each([
 	expect(useModelOffers.getState().chatty).toBeUndefined();
 });
 
+it("knows a Chat's stop in the wish its backend keeps (#4621)", async () => {
+	groupLimit(2, {
+		pending: {
+			requestId: "change-chat",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			goesOnFrom: "failed-kept",
+		},
+	});
+	const { page } = chatComposerSessionFixture("claude");
+	const latestFailure = { itemId: "failed-kept", createdAtMs: 14_034, reason: "usage_limit" as const, userInput: "Review the login" };
+	failed("usage_limit", { page: page && { ...page, latestFailure } }, groupedChat, true);
+	expect(await screen.findByText(t("agents.chat.recovery.goOnWithModelThenTold"), { exact: false })).toBeTruthy();
+});
+
 it("asks for the wish with its press, and leaves the telling to the backend that keeps the change (#4621)", async () => {
 	const switchSelection = vi.fn(async (..._asked: unknown[]) => ({ outcome: "pending" as const }));
 	groupLimit(2, { switchSelection: switchSelection as never });

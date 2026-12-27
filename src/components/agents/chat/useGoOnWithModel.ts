@@ -3,7 +3,6 @@ import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnF
 import type { GoOn } from "@/components/agents/chat/useGoOn";
 import { useWaitReason } from "@/components/agents/chat/useWaitReason";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
-import { waitingChangeTellsAt } from "@/lib/agents/agentRuntimeAtRest";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import type { FailureLimit } from "@/lib/agents/chat/turnFailureReason";
@@ -89,6 +88,7 @@ export function useGoOnWithModel({
 	const { catalog, refresh } = useProviderCatalog(groups && catalogSource);
 	const [failed, setFailed] = useState<{ stop: string; model: string; why: Failed }>();
 	// One that ended without applying waits for nothing: the press asks again.
+	// One asked for at another stop tells the agent nothing at this one.
 	const pending = launch?.pending?.error === undefined ? launch?.pending : undefined;
 	const waitsAfter = useWaitReason(agent, groups && goOn ? pending?.requestId : undefined);
 	const shown = useRef(true);
@@ -132,7 +132,7 @@ export function useGoOnWithModel({
 			model: next,
 			name,
 			moving: false,
-			waits: waitsText(name, waitsAfter, waitingChangeTellsAt(pending.goesOnFrom, goOn.stop)),
+			waits: waitsText(name, waitsAfter, pending.goesOnFrom === goOn.stop),
 			run: () => {},
 		};
 	}

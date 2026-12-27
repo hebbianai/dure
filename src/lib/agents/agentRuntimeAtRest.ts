@@ -212,13 +212,6 @@ export function waitingChangeRequest(
 	};
 }
 
-/** Whether a waiting change that goes on from `from` tells its agent at
- * `stop`, the stop a card shows. The backend names a terminal's stop with the
- * terminal's epoch before it. An agent that worked since stands at another
- * one, and is told nothing. */
-export const waitingChangeTellsAt = (from: string | undefined, stop: string): boolean =>
-	from === stop || from?.endsWith(`:${stop}`) === true;
-
 /** Whether `request` asks for anything: one that asks for nothing only
  * removes the change it replaces. */
 export function waitingChangeAsks(request: AgentWaitingChangeRequest): boolean {
