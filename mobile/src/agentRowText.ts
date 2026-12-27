@@ -11,6 +11,7 @@ import type {
 	AgentRecoveryNote,
 	AgentRowStatus,
 } from "@/lib/agents/agentRowModel";
+import { limitResets } from "@/lib/agents/chat/turnFailureReason";
 import { restedFor } from "@/lib/agents/restedFor";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { compactDurationIn } from "@/lib/ui/compactDuration";
@@ -108,4 +109,12 @@ export function recoveryText(
 				time,
 			})
 		: t("home.row.continuesAt", { time });
+}
+
+/** When the usage limit that stopped an agent's turn resets, as its card says
+ * it under why; nothing once that time has passed (#4588). */
+export function limitResetsText(resetsAtMs: number | undefined, nowMs = Date.now()): string | undefined {
+	if (resetsAtMs === undefined || resetsAtMs <= nowMs) return undefined;
+	const { key, vars } = limitResets(resetsAtMs, currentLanguage(), nowMs);
+	return t(key, vars);
 }

@@ -309,6 +309,11 @@ export interface RecoveryWaits {
 	 * continues by itself, until the group runs again. Absent or empty from
 	 * a backend that predates the list. */
 	limitsReached?: RecoveryLimitReached[];
+	/** Every Chat Agent whose last turn a usage limit stopped, while that
+	 * limit holds it (#4588): for the phone's rows alone, as this app's own
+	 * card reads the limit itself. Absent or empty from a backend that
+	 * predates the list. */
+	chatLimitsReached?: RecoveryLimitReached[];
 	faults?: RecoveryFault[];
 	faultsOver?: RecoveryFaultOver[];
 	/** The providers whose agents it continues after a passing fault. */

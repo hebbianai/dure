@@ -317,6 +317,9 @@ export function createAccountRecoveryClient(
 				!faultsOver
 			)
 				invalid();
+			// Only a phone's rows say it, so an odd list costs nothing else.
+			const chatLimitsReached = (parseRecoveryLimitsReached(response.result.chatLimitsReached) ?? [])
+				.filter(({ resetsAtMs }) => resetsAtMs > 0);
 			const offers = response.result.limitMoves;
 			const limitMoves = Array.isArray(offers) ? offers.flatMap((raw): LimitMove[] => {
 				const { id, target, name, limit } = asRecord(raw) ?? {};
@@ -334,6 +337,7 @@ export function createAccountRecoveryClient(
 				...(pinned ? { pinned } : {}),
 				...(kept ? { kept } : {}),
 				...(limitsReached.length ? { limitsReached } : {}),
+				...(chatLimitsReached.length ? { chatLimitsReached } : {}),
 				...(faults.length ? { faults } : {}),
 				...(faultsOver.length ? { faultsOver } : {}),
 				...(Array.isArray(faultProviders) ? { faultProviders: faultProviders.filter(nonEmptyString) } : {}),

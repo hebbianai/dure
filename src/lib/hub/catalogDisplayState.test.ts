@@ -14,6 +14,10 @@ describe("catalog display state", () => {
 		expect(wire.displayState).toBe("input");
 	});
 
+	it("sends a usage-limit stop as error on the hub wire until the hub carries its reason", () => {
+		expect(catalogDisplayState("limit")).toEqual({ displayState: "error" });
+	});
+
 	it("passes every other state through unchanged", () => {
 		const states: (AgentDisplayState | undefined)[] = [
 			undefined,

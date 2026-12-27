@@ -976,6 +976,7 @@ export const agents: Record<string, string> = {
 	"agents.status.unknown": "无法确认状态",
 	"agents.status.awaitingResponse": "等待响应",
 	"agents.status.error": "错误",
+	"agents.status.limitReached": "已达上限",
 	"agents.worktree.notGitRepo": "不是 Git 仓库，无法创建 Worktree",
 	"agents.worktree.repositoryChecking": "正在检查 Git 仓库…",
 	"agents.worktree.repositoryUnknown": "无法确认 Git 仓库。请检查文件夹和 Git 安装情况后重试。",

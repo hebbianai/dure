@@ -791,6 +791,30 @@ describe("PaneChrome", () => {
     expect(container.querySelector('[data-agent-tone="live"]')).toBeNull();
   });
 
+  it("shows the attention dot (not red) when stopped at a usage limit, keeping red for real failures (#4724)", () => {
+    const agent = makeAgent({ id: "limit-pane", provider: "claude" });
+    useStore.setState({ agents: [agent], agentActivity: { [agent.id]: "waiting" } });
+    useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } });
+
+    const { container, rerender } = renderAgentPane(agent);
+    const dot = () => container.querySelector(".agent-status-dot");
+    expect(dot()?.getAttribute("data-agent-tone")).toBe("attention");
+    expect(dot()?.getAttribute("aria-label")).toBe(t("agents.status.limitReached"));
+
+    act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
+    rerender(
+      <PaneChrome
+        {...paneProps(`agent:${agent.id}`, {
+          agentRef: { agentId: agent.id },
+          agentId: agent.id,
+          sessionId: agent.sessionId,
+        })}
+      />,
+    );
+    expect(dot()?.getAttribute("data-agent-tone")).toBe("danger");
+    expect(dot()?.getAttribute("aria-label")).toBe(t("agents.status.error"));
+  });
+
   it("shows a working mark for manual compaction without changing the waiting state", () => {
     const agent = makeAgent({ id: "manual" });
     useStore.setState({ agents: [agent], agentActivity: { [agent.id]: "waiting" } });

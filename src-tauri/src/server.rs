@@ -20,6 +20,7 @@ pub(crate) mod launch_queries;
 mod listener;
 mod replayable_request;
 mod request_broker;
+use crate::awake::{self, AwakeForRequest};
 use frontend_receipt::{
     dispatch_frontend_receipt, remote_receipt_busy, wait_for_frontend_receipt, waits_on_remote_host,
 };
@@ -647,6 +648,13 @@ fn frontend_route(method: &Method, url: &str) -> Option<&'static FrontendRoute> 
         .find(|route| route.method == *method && route.path == url)
 }
 
+/// Whether a page may have to answer this request, or goes on with it. The
+/// other routes wake no page: the CLI asks one of them every second, for as
+/// long as a person takes to answer.
+fn asks_a_page(method: &Method, url: &str) -> bool {
+    frontend_route(method, url).is_some() || (*method == Method::Post && url == "/spawn/v2")
+}
+
 fn frontend_window_label(params: &Value) -> Result<&str, ()> {
     match params.get("windowLabel") {
         None => Ok("main"),
@@ -870,7 +878,8 @@ pub fn start(
     // The accept loop below only authenticates, rate-limits and answers the
     // reporting routes, none of which waits on the WebView, so a liveness check
     // is never queued behind a pane request.
-    let (control_sender, control_requests) = mpsc::channel::<tiny_http::Request>();
+    let (control_sender, control_requests) =
+        mpsc::channel::<(tiny_http::Request, Option<AwakeForRequest>)>();
     let control_app = app.clone();
     let control_broker = Arc::clone(&broker);
     let control_waiters = Arc::clone(&remote_receipt_waiters);
@@ -879,7 +888,7 @@ pub fn start(
         .spawn(move || {
             let (app, broker, remote_receipt_waiters) =
                 (control_app, control_broker, control_waiters);
-            for mut req in control_requests {
+            for (mut req, awake) in control_requests {
                 let url = req.url().to_string();
                 let method = req.method().clone();
                 if method == Method::Post && url == "/transcript" {
@@ -1166,7 +1175,15 @@ pub fn start(
                 // POST actions are handled by the frontend, where DockView and the
                 // application store live.
                 if let Some(route) = frontend_route(&method, &url) {
-                    serve_frontend_route(req, route, &url, &app, &broker, &remote_receipt_waiters);
+                    serve_frontend_route(
+                        req,
+                        awake,
+                        route,
+                        &url,
+                        &app,
+                        &broker,
+                        &remote_receipt_waiters,
+                    );
                     continue;
                 }
 
@@ -1283,7 +1300,10 @@ pub fn start(
             }
 
             if scope == Some(RouteScope::Control) {
-                if let Err(mpsc::SendError(req)) = control_sender.send(req) {
+                let awake = asks_a_page(&method, &url)
+                    .then(|| awake::for_request(&app))
+                    .flatten();
+                if let Err(mpsc::SendError((req, _awake))) = control_sender.send((req, awake)) {
                     let _ = req.respond(json_response(
                         503,
                         serde_json::json!({
@@ -1319,7 +1339,15 @@ pub fn start(
             }
 
             if let Some(route) = frontend_route(&method, &url) {
-                serve_frontend_route(req, route, &url, &app, &broker, &remote_receipt_waiters);
+                serve_frontend_route(
+                    req,
+                    awake::for_request(&app),
+                    route,
+                    &url,
+                    &app,
+                    &broker,
+                    &remote_receipt_waiters,
+                );
                 continue;
             }
 
@@ -1347,6 +1375,7 @@ pub fn start(
 /// store live, and answers with its receipt when the route waits for one.
 fn serve_frontend_route(
     mut req: tiny_http::Request,
+    awake: Option<AwakeForRequest>,
     route: &'static FrontendRoute,
     url: &str,
     app: &AppHandle,
@@ -1551,7 +1580,7 @@ fn serve_frontend_route(
                 req_id.clone(),
                 action,
                 receiver,
-                permit,
+                (permit, awake),
             ) {
                 broker.cancel(&req_id);
                 eprintln!("could not start remote receipt worker: {error}");
@@ -2307,6 +2336,15 @@ mod tests {
                 "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1", "ports_v1"],
             })
         );
+    }
+
+    #[test]
+    fn only_requests_for_a_page_wake_the_pages() {
+        assert!(asks_a_page(&Method::Post, "/agent/launch-account"));
+        assert!(asks_a_page(&Method::Post, "/spawn/v2"));
+        assert!(!asks_a_page(&Method::Post, "/ssh/hosts/key/ask"));
+        assert!(!asks_a_page(&Method::Post, "/transcript"));
+        assert!(!asks_a_page(&Method::Get, "/ping"));
     }
 
     #[test]

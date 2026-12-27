@@ -236,7 +236,7 @@ async fn all(backend: &ServiceState) -> ListedChats {
             })) => resting.push(ChatAgent {
                 rest: u64::try_from(since_ms).ok().map(|since_ms| Rest {
                     since_ms,
-                    after_failure,
+                    after_failure: after_failure.is_some(),
                 }),
                 ..chat_agent(agent)
             }),

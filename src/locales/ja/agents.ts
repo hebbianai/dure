@@ -977,6 +977,7 @@ export const agents: Record<string, string> = {
 	"agents.status.unknown": "状態を確認できません",
 	"agents.status.awaitingResponse": "応答待ち",
 	"agents.status.error": "エラー",
+	"agents.status.limitReached": "上限に達しました",
 	"agents.worktree.notGitRepo": "git リポジトリではないため、ワークツリーを作成できません",
 	"agents.worktree.repositoryChecking": "Git リポジトリを確認中…",
 	"agents.worktree.repositoryUnknown": "Git リポジトリを確認できませんでした。フォルダーと Git のインストール状態を確認してから再試行してください。",

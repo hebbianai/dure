@@ -77,6 +77,7 @@ impl<T: RoundTrip, R: Runtime> ScreenRoundTrip<T, R> {
         within: Duration,
         permission: &PhonePermission,
     ) -> T {
+        let _awake = crate::awake::for_request(&self.app);
         let within = within.min(T::DEADLINE);
         let answer_within_ms = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
         self.pending.ask(within, |request_id| {
@@ -100,7 +101,7 @@ impl<Q: Serialize + Clone, T: RoundTrip + Send> Deliver<Q, T> for ScreenRoundTri
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;

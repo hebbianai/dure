@@ -10,12 +10,12 @@
 use dure_app::{
     AgentClientMessageIdV1, AgentCloudChangesWaitingV1, AgentCloudResultV1, AgentGoalStatusV1,
     AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionRequestIdV1,
-    AgentPendingRequestKindV1, AgentQueuedTurnStateV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1, AgentTimelineCursorV1,
-    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
-    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineRowV1, AgentTimelineStore, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
+    AgentPendingRequestKindV1, AgentQueuedTurnStateV1, AgentRestAfterFailureV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1,
+    AgentTimelineCursorV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
+    AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
     CodexCloudContactLostV1, DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::limit_stop::is_limit;
 use crate::runtime_login_failures::{PersonWait, ReattachFailure, wire_reason_code};
 
 /// How much of a conversation one outcome reading takes. A finished turn's
@@ -294,14 +295,22 @@ pub(crate) enum ChatRuntime {
         /// Since when the Agent rests (#3928). `None` for one that ended at
         /// its account's limit and waits for the next one.
         resting_since_ms: Option<i64>,
-        /// Its last turn had failed before it rested.
-        after_failure: bool,
+        /// The failure of its last turn, if that had failed before it rested.
+        after_failure: Option<AgentRestAfterFailureV1>,
     },
     /// A change of runtime stopped the source and parked for repair; nothing
     /// runs until a person resumes or repairs it (#2439).
     RepairRequired(AgentInteractionBindingV1),
     /// The chat runtime was stopped.
     Stopped(AgentInteractionBindingV1),
+}
+
+impl ChatRuntime {
+    /// Whether the Agent rests since a usage limit stopped its last turn.
+    pub(crate) fn rests_at_limit(&self) -> bool {
+        matches!(self, Self::Dormant { after_failure: Some(failure), .. }
+            if failure.reason.is_some_and(is_limit))
+    }
 }
 
 /// The chat runtime the Agent is on, or `None` while it runs in a terminal
@@ -313,7 +322,7 @@ pub(crate) async fn chat_runtime(
 ) -> Result<Option<ChatRuntime>, String> {
     let observed = read_from(store, agent_id).await?;
     let resting_since_ms = observed.resting_since_ms();
-    let after_failure = observed.resting_failure().is_some();
+    let after_failure = observed.resting_failure();
     Ok(match observed {
         AgentRuntimeObservedV1::Stable { authority, .. } => match *authority {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {

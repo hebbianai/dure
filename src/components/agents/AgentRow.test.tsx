@@ -382,6 +382,42 @@ describe("AgentRow", () => {
 		expect(text).not.toContain(t("agents.row.switchingAccount"));
 	});
 
+	it("shows the attention dot and limit label for a usage-limit stop (#4724)", () => {
+		const { container, rerender } = render(
+			<AgentRow
+				row={agentRowModel({
+					agentId: "limited",
+					title: "Worker",
+					state: "limit",
+					needsPerson: { reason: "error" },
+				})}
+			/>,
+		);
+		expect(
+			container.querySelector(".agent-status-dot")?.getAttribute("data-agent-tone"),
+		).toBe("attention");
+		expect(agentRow().textContent).toContain(activityLabel("limit"));
+
+		const resetsAtMs = Date.now() + 3_600_000;
+		rerender(
+			<AgentRow
+				row={agentRowModel({
+					agentId: "limited",
+					title: "Worker",
+					state: "limit",
+					needsPerson: { reason: "error" },
+					limitResetsAtMs: resetsAtMs,
+				})}
+			/>,
+		);
+		expect(
+			container.querySelector(".agent-status-dot")?.getAttribute("data-agent-tone"),
+		).toBe("attention");
+		expect(agentRow().textContent).toContain(
+			agentRecoveryText({ limitResetsAtMs: resetsAtMs }),
+		);
+	});
+
 	it("names an exit by its cause", () => {
 		render(
 			<AgentRow

@@ -503,6 +503,23 @@ describe("resolveWorkAttentionRoute", () => {
 		).toEqual({ kind: "reveal_pane" });
 	});
 
+	it("routes a usage-limit stop like a failed turn, not a pending request card (#4724)", () => {
+		expect(
+			resolveWorkAttentionRoute({
+				agent: structuredChatAgent(),
+				runtime: undefined,
+				display: "limit",
+			}),
+		).toEqual({ kind: "show_work" });
+		expect(
+			resolveWorkAttentionRoute({
+				agent: localManagedAgent(),
+				runtime: runningRuntime,
+				display: "limit",
+			}),
+		).toEqual({ kind: "terminal" });
+	});
+
 	it("returns none for non-attention states, missing/unbound agents, or exited unanswerable native waits", () => {
 		const agent = localManagedAgent();
 		expect(

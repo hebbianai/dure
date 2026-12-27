@@ -32,32 +32,43 @@ impl SqliteDomainStore {
         agent_id: &AgentIdV1,
         keep: bool,
     ) -> Result<(), DomainStoreErrorV1> {
-        const OPERATION: &str = "keep_agent_awake";
-        let mut transaction = self.begin_immediate_with_retry(OPERATION).await?;
+        let statement = if keep {
+            "INSERT INTO agents_kept_awake (agent_id) VALUES (?1) ON CONFLICT(agent_id) DO NOTHING"
+        } else {
+            "DELETE FROM agents_kept_awake WHERE agent_id = ?1"
+        };
+        self.set_agent_switch(agent_id, statement, "keep_agent_awake")
+            .await
+    }
+
+    /// A per-agent choice and removal serialize on the same write lock.
+    pub(crate) async fn set_agent_switch(
+        &self,
+        agent_id: &AgentIdV1,
+        statement: &'static str,
+        operation: &'static str,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let mut transaction = self.begin_immediate_with_retry(operation).await?;
         let present: bool = sqlx::query_scalar(PRESENT_AGENT)
             .bind(agent_id.as_str())
             .fetch_one(&mut *transaction)
             .await
-            .map_err(|error| map_sqlx(OPERATION, error))?;
+            .map_err(|error| map_sqlx(operation, error))?;
         if !present {
             return Err(DomainStoreErrorV1::NotFound {
                 entity: "agent",
                 id: agent_id.as_str().to_owned(),
             });
         }
-        sqlx::query(if keep {
-            "INSERT INTO agents_kept_awake (agent_id) VALUES (?1) ON CONFLICT(agent_id) DO NOTHING"
-        } else {
-            "DELETE FROM agents_kept_awake WHERE agent_id = ?1"
-        })
-        .bind(agent_id.as_str())
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| map_sqlx(OPERATION, error))?;
+        sqlx::query(statement)
+            .bind(agent_id.as_str())
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| map_sqlx(operation, error))?;
         transaction
             .commit()
             .await
-            .map_err(|error| map_sqlx(OPERATION, error))
+            .map_err(|error| map_sqlx(operation, error))
     }
 }
 
