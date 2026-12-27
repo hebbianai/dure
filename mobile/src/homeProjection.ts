@@ -68,6 +68,9 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** When the usage limit that stopped the agent resets: a terminal agent's
 	 * that nothing continues by itself (#2170), or a Chat agent's (#4588). */
 	readonly limitResetsAtMs?: number;
+	/** The model the agent can go on with while it stands on its model group's
+	 * limit (#4621), as its computer chose it. */
+	readonly goOnWithModel?: SessionPresentation["goOnWithModel"];
 	/** Since when the agent rests (#3928), as its computer says: a message
 	 * wakes it. */
 	readonly restingSinceMs?: number;

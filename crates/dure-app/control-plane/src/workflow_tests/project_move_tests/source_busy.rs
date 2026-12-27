@@ -20,7 +20,7 @@ pub(super) fn write_restart_inspection(
     write_restart_inspection_for(state, provider, runtime, pending, target, CONVERSATION);
 }
 
-pub(super) fn write_restart_inspection_for(
+pub(in crate::workflow_tests) fn write_restart_inspection_for(
     state: &mut ServiceState,
     provider: &str,
     runtime: Value,

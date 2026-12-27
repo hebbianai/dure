@@ -1,3 +1,5 @@
+// For tests only: the backend's client is Rust. On Windows this one sends the
+// secret without knowing whose pipe it is, which Node can't read.
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";

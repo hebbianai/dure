@@ -848,6 +848,13 @@ async fn an_antigravity_worktree_starts_once_its_repository_is_trusted() {
         .path()
         .join(".gemini/antigravity-cli/settings.json");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let cache = settings.parent().unwrap().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("onboarding.json"),
+        r#"{"onboardingComplete":true}"#,
+    )
+    .unwrap();
     fs::write(&settings, r#"{"trustedWorkspaces":[]}"#).unwrap();
     let _app = on.state.folder_questions.changes().feed();
     let mut request = claude("agy-worktree", &on.folder);

@@ -60,6 +60,7 @@ impl AgentProviderCommands for Starts {
 }
 
 struct ScheduledChat {
+    provider: ProviderIdV1,
     store: Arc<SqliteDomainStore>,
     registry: Arc<AgentConversationRuntimeRegistry>,
     commands: Arc<Starts>,
@@ -79,7 +80,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ScheduledChat {
                     .unwrap(),
                 timeline_epoch: AgentTimelineEpochV1::new(format!("timeline-{id}")).unwrap(),
                 agent_id: request.agent_id.clone(),
-                provider_id: ProviderIdV1::new("codex").unwrap(),
+                provider_id: self.provider.clone(),
                 execution_profile: request.execution_profile,
                 provider_conversation_ref: None,
                 runtime: AgentProviderRuntimeFenceV1 {
@@ -145,15 +146,20 @@ impl structured_provider_runtime::StructuredProviderRuntime for ScheduledChat {
 }
 
 pub(in crate::workflow_tests) fn install(state: &mut ServiceState) -> Arc<Starts> {
+    install_on(state, "codex")
+}
+
+fn install_on(state: &mut ServiceState, provider: &str) -> Arc<Starts> {
     state.agent_providers =
-        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
+        Arc::new(provider_extension::test_local_agent_provider_registry_with_chat(&[provider]));
     let commands = Arc::new(Starts::default());
     commands.replies.attach(commands.clone());
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
         .register(
-            ProviderIdV1::new("codex").unwrap(),
+            ProviderIdV1::new(provider).unwrap(),
             Arc::new(ScheduledChat {
+                provider: ProviderIdV1::new(provider).unwrap(),
                 store: state.store.clone(),
                 registry: state.agent_conversation_runtimes.clone(),
                 commands: commands.clone(),
@@ -250,4 +256,34 @@ async fn an_unanswered_first_prompt_frees_the_schedule_loop_and_close() {
     .unwrap()
     .unwrap();
     assert_eq!(closed["stopped"], true);
+}
+
+#[tokio::test]
+async fn first_setup_allows_a_chat_to_start_and_receive_its_task() {
+    let (root, mut state, launcher, _) =
+        crate::workflow_tests::new_agent_tests::backend_launching(Vec::new()).await;
+    prepare_project(&root, &state).await;
+    crate::workflow_tests::worktree_trust::agy_trusting(&mut state, root.path(), root.path());
+    let commands = install_on(&mut state, "antigravity");
+    commands.accept.store(true, Ordering::SeqCst);
+    commands.closed.notify_one();
+    assert!(
+        state
+            .credential_profiles
+            .first_setup_open(
+                &ProviderIdV1::new("antigravity").unwrap(),
+                &AgentExecutionProfileV1::ProviderDefault,
+            )
+            .await
+    );
+    let mut wire = orchestration_backend_request(&state, "chat", "", Value::Null);
+    wire.operation = crate::agent_start::OPERATION.into();
+    wire.expected.required_capabilities = vec![crate::agent_start::CAPABILITY.into()];
+    wire.body = json!({"schemaVersion":1,"idempotencyKey":"chat","note":"Hello",
+        "providerId":"antigravity","place":{"kind":"project","projectId":"project-1"},
+        "worktree":{"kind":"project_root"}});
+    let sent = dispatch(&state, &wire).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    assert!(launcher.requests().is_empty());
+    assert_eq!(commands.count.load(Ordering::SeqCst), 1);
 }

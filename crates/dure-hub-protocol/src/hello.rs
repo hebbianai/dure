@@ -694,7 +694,8 @@ pub enum HubRequest {
     ///
     /// A write, so a variant of its own (`CreatePullRequest`). Answered with
     /// an `agent_setting::HubAgentSettingResult`. The phone sends it only
-    /// with a kind the row's `presentation.agent_settings` lists; a desktop
+    /// with a kind the row's `presentation.agent_settings` lists, or with the
+    /// model its `presentation.go_on_with_model` offers; a desktop
     /// that predates it lists none and reads it as [`Self::Unsupported`].
     SetAgentSettingV1 {
         /// The row's `presentation.agent_id`: the desktop's Agent, not the

@@ -11,11 +11,11 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::Stdio;
 
+use dure_backend_client::local_stream::LocalStream;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, timeout};
@@ -30,7 +30,7 @@ const MAX_QUEUED: usize = 256;
 const MAX_PROMPTS: usize = 16_384;
 
 pub(crate) type Error = Box<dyn std::error::Error + Send + Sync>;
-type Socket = WebSocketStream<UnixStream>;
+type Socket = WebSocketStream<LocalStream>;
 
 /// A message for one side.
 #[derive(Debug, PartialEq)]
@@ -133,9 +133,12 @@ pub(crate) async fn run(
                     return Err(format!("{agent} input closed").into());
                 }
                 accepted = listener.accept(), if socket.is_none() => {
-                    let stream = accepted?.0;
+                    let client = accepted?;
                     let config = WebSocketConfig::default().max_message_size(Some(MAX_BYTES)).max_frame_size(Some(MAX_BYTES));
-                    if let Ok(Ok(connected)) = timeout(Duration::from_secs(5), accept_async_with_config(stream, Some(config))).await {
+                    let connecting = async {
+                        accept_async_with_config(client.check().await.ok()?, Some(config)).await.ok()
+                    };
+                    if let Ok(Some(connected)) = timeout(Duration::from_secs(5), connecting).await {
                         relay.connect();
                         socket = Some(connected);
                     }

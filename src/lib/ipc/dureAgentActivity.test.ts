@@ -87,6 +87,26 @@ describe("parseDureAgentActivityV1", () => {
 		}
 	});
 
+	it("reads why the turn failed, only beside an error, and drops what it can't read (#4550)", () => {
+		const error = { attention: "error", attentionId: "failed-1" };
+		const read = (turnFailure: unknown, patch: object = error) =>
+			parseDureAgentActivityV1(wire({ ...patch, turnFailure }));
+		expect(read({ reason: "usage_limit" })?.turnFailure).toEqual({ reason: "usage_limit" });
+		expect(read({ reason: "provider_error", error: "overloaded", status: 529 })?.turnFailure).toEqual({
+			reason: "provider_error",
+			cause: { error: "overloaded", status: 529, words: null, requiredRuntimeVersion: null },
+		});
+		expect(read({ reason: "provider_error", requiredRuntimeVersion: "2.1.400" })?.turnFailure?.cause?.requiredRuntimeVersion).toBe("2.1.400");
+		// A class that isn't a plain token says nothing, and neither do other fields.
+		expect(read({ reason: "provider_error", error: "See /private/path", status: "529", words: "Overloaded" })?.turnFailure).toEqual({
+			reason: "provider_error",
+		});
+		for (const unknown of [null, "usage_limit", {}, { reason: "future_reason" }, { reason: 7 }]) {
+			expect(read(unknown), JSON.stringify(unknown)).toEqual(wire(error));
+		}
+		expect(read({ reason: "usage_limit" }, {})).toEqual(wire());
+	});
+
 	it("reads what a prompt waiting on a person waits on (#3475)", () => {
 		const login = {
 			kind: "login",

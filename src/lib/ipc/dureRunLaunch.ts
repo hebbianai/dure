@@ -98,6 +98,7 @@ export async function readRunLaunch(
 		!validWorktree(request.worktree)
 	)
 		throw invalidRunReceipt();
+	const planned = request.worktree as ParsedWorktree;
 	const identity = {
 		operationId,
 		workspaceId: plan.workspaceId,
@@ -113,11 +114,14 @@ export async function readRunLaunch(
 		// Only the starting computer can resolve this link to a local lead.
 		...(asRecord(request.parentClient) ? { hasClientParent: true } : {}),
 		startedAtMs: receipt.createdAtMs,
+		...(planned.kind === "cloud" && planned.environmentId !== undefined
+			? { cloudEnvironmentId: planned.environmentId }
+			: {}),
 		worktree: runWorktreeEvidence(
 			completed,
 			{
 				workspaceId: plan.workspaceId,
-				worktree: request.worktree as ParsedWorktree,
+				worktree: planned,
 			},
 			receipt.checkoutRegistration,
 		),
