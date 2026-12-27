@@ -278,6 +278,40 @@ async fn an_opening_already_stored_for_an_expired_run_keeps_the_merge_watched() 
     );
 }
 
+/// The later Run owns the checks but not the opening, which has to be derived
+/// for it once the first Run leaves the window.
+#[tokio::test]
+async fn checks_of_a_later_run_do_not_hide_the_merge_when_the_first_expires() {
+    let root = TempDir::new().unwrap();
+    let first = branch_run("first", "/app/.git", "agent/fix", T0);
+    let mut backend = Backend::new(CountedStore::scratch(&root, &[first]).await);
+    backend.forge.show("agent/fix", pull_request(12, None));
+    backend.wake(T0 + 70 * MINUTE).await;
+
+    let expired = T0 + WATCH_WINDOW_MS + MINUTE;
+    let started = expired - 10 * MINUTE;
+    backend
+        .store
+        .start(branch_run("second", "/app/.git", "agent/fix", started));
+    backend
+        .forge
+        .show("agent/fix", checked("FAILURE", &"a".repeat(40)));
+    backend.wake(started).await;
+    backend.wake(expired).await;
+    backend
+        .forge
+        .show("agent/fix", pull_request(12, Some("2027-01-05T00:02:00Z")));
+    backend.wake_with(expired + MINUTE, &|_| false).await;
+
+    assert_eq!(
+        backend.kinds("second").await,
+        [
+            (PullRequestEventKindV1::Checks, 12),
+            (PullRequestEventKindV1::Merged, 12)
+        ]
+    );
+}
+
 #[tokio::test]
 async fn checks_follow_pushes_and_reruns_once_across_restarts_and_runs() {
     let root = TempDir::new().unwrap();
