@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { unconfirmedMessage } from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
+import { cn } from "@/lib/utils";
 
 /** Dure's word, under a person's message, that its delivery could not be
  * confirmed (#4301): the sentence and the act the composer's own unconfirmed
@@ -25,7 +26,7 @@ export function ChatDeliveryUnconfirmed({
 	const message =
 		newest && markdown !== undefined ? unconfirmedMessage(markdown) : undefined;
 	return (
-		<div className="mt-1 flex justify-end">
+		<div className="mt-1.5 flex justify-end">
 			<ChatAlert
 				tone="warn"
 				surface="strip"
@@ -33,7 +34,7 @@ export function ChatDeliveryUnconfirmed({
 				data-slot="delivery-unconfirmed"
 				className="w-fit max-w-[85%] border-b-0 p-0 text-muted-foreground"
 			>
-				<div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
+				<div className="flex flex-wrap items-center justify-end gap-2">
 					<span className="min-w-0">
 						{t("ipc.agentConversation.deliveryUnconfirmed")}
 					</span>
@@ -43,7 +44,9 @@ export function ChatDeliveryUnconfirmed({
 							size="xs"
 							variant="outline"
 							wrap
-							className={CHAT_QUIET_ACTION}
+							// Like the notice's own action slot: the control must not set
+							// the row's height, or the sentence sits below its glyph.
+							className={cn(CHAT_QUIET_ACTION, "-my-[0.2em]")}
 							onClick={() => send(message)}
 						>
 							{t("agents.chat.retrySend")}
