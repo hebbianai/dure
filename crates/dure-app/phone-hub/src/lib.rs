@@ -41,6 +41,7 @@ pub mod conversation;
 pub mod conversation_watch;
 pub mod devices;
 mod dispatch;
+pub mod fault_choice;
 pub mod file_diff;
 // The control plane's tests write their fixtures the same way.
 #[cfg(all(test, unix))]

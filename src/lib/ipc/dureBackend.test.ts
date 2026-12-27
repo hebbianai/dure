@@ -616,3 +616,17 @@ describe("project root refusal copy", () => {
 		expect(runError.message).toBe(t(key));
 	});
 });
+
+it("never displays an account ID as the name of an unfinished Antigravity login", () => {
+	const refused = (accountName?: string) => dureBackendInvokeFailure({
+		code: "antigravity_first_setup_open",
+		message: "/private/other@example.com",
+		details: { disposition: "terminal", accountName, accountId: "acc-work", unchanged: true },
+	}, "fallback", "fallback").message;
+	expect(refused("Work login")).toBe(t("ipc.dureRun.antigravityUnchanged", { account: "Work login" }));
+	for (const name of [undefined, "acc-work", "/private/other@example.com"]) {
+		expect(refused(name)).toBe(t("ipc.dureRun.antigravityUnchanged", {
+			account: t("agents.account.unnamedLogin"),
+		}));
+	}
+});

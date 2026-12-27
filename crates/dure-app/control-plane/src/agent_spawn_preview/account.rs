@@ -73,6 +73,7 @@ pub(crate) enum Need<'a> {
         agent: &'a dure_app::AgentIdV1,
         limit: Option<crate::provider_login_observation::MoveWindow<'a>>,
         offered: Option<&'a dure_app::ProviderCredentialProfileV1>,
+        terminal: bool,
     },
 }
 
@@ -266,13 +267,17 @@ pub(crate) async fn candidate(
     now: i64,
     need: Need<'_>,
 ) -> Option<dure_app::ProviderRecoveryAccountV1> {
-    let (launch, matching, offered, run) = match need {
-        Need::Start(launch) => (Some(launch), None, None, AccountRun::Launch(launch.request)),
+    let (launch, matching, offered, moves_terminal, run) = match need {
+        Need::Start(launch) => {
+            let run = AccountRun::Launch(launch.request);
+            (Some(launch), None, None, false, run)
+        }
         Need::Move {
             agent,
             limit,
             offered,
-        } => (None, limit, offered, AccountRun::Agent(agent)),
+            terminal,
+        } => (None, limit, offered, terminal, AccountRun::Agent(agent)),
     };
     let cloud_root = launch.and_then(|launch| {
         matches!(
@@ -281,7 +286,19 @@ pub(crate) async fn candidate(
         )
         .then_some(launch.root)
     });
-    let may_stay = launch.is_some_and(|launch| launch.may_stay);
+    let terminal = match launch {
+        Some(launch) => {
+            cloud_root.is_none()
+                && !crate::agent_spawn_api::starts_as_chat(&state.agent_providers, launch.request)
+        }
+        None => moves_terminal,
+    };
+    let may_stay = launch.is_some_and(|launch| launch.may_stay)
+        && !(terminal
+            && state
+                .credential_profiles
+                .first_setup_open(provider, source)
+                .await);
     let mut policy = state
         .store
         .provider_recovery_policy(provider)
@@ -299,10 +316,10 @@ pub(crate) async fn candidate(
         // Offering a move must not reconcile or update the recovery journal.
         state
             .credential_profiles
-            .observe_recovery_pool(source, model, matching, &policy, now)
+            .observe_recovery_pool(source, model, matching, &policy, now, terminal)
             .await
     } else {
-        crate::agent_recovery::observe_pool(state, &policy, source, model, now)
+        crate::agent_recovery::observe_pool(state, &policy, source, model, now, terminal)
             .await
             .ok()?
     };

@@ -11,6 +11,7 @@ import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type Unif
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { opensChatOnly } from "./chat";
+import { createFaultChoices } from "./faultChoices";
 import { createHomeChatRequests } from "./homeChatRequests";
 import { followWorkingMinutes, workingTurn } from "./workingTurn";
 import { type HomeRow, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
@@ -20,6 +21,7 @@ import { hubTitle } from "./hubs";
 import { t } from "./i18n";
 import { type HubLayout, type HubRow, type ServerRow, ipc } from "./ipc";
 import { type LastConversation, sameConversation } from "./lastConversation";
+import { createModelOfferPresses } from "./modelOfferPresses";
 import type { LaunchNotice, NewResult } from "./newAgent";
 import { type OpenProblem, type PersonalTalk, personalCommands, readPersonal } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
@@ -134,7 +136,8 @@ export function createHomeListing(
 		readonly visible: () => boolean;
 		readonly changed: () => void;
 		readonly approvalGate: () => ApprovalGate;
-		readonly readAgain: () => void;
+		/** Settles once the computers were read. */
+		readonly readAgain: () => Promise<void>;
 	},
 ) {
 	let first: StartedTalk | undefined;
@@ -146,9 +149,16 @@ export function createHomeListing(
 				read: ipc.hubAgentChatTimeline,
 				approvalGate: chat.approvalGate,
 				changed: chat.changed,
-				readAgain: chat.readAgain,
+				readAgain: () => void chat.readAgain(),
 			})
 		: undefined;
+	const modelOffers = chat && createModelOfferPresses({
+		apply: ipc.hubSetAgentSetting,
+		hubs: () => Object.values(state().hubSessions),
+		refresh: chat.readAgain,
+		changed: chat.changed,
+	});
+	const faultChoices = chat && createFaultChoices(chat);
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
 		watch: watchCommands.hubPersonalWatch,
@@ -260,6 +270,10 @@ export function createHomeListing(
 		) => chatRequests?.answer(card, requestId, value) ?? Promise.resolve(false),
 		/** Sends the message of a chat-owned agent's failed turn once more. */
 		retryTurn: (card: NeedsYouCard) => chatRequests?.retry(card) ?? Promise.resolve(false),
+		/** The model a stopped agent can go on with, and its press (#4621). */
+		modelOffer: (card: NeedsYouCard) => modelOffers?.(card),
+		/** The choice for an agent that goes on after a fault (`faultChoices.ts`). */
+		faultChoices,
 		/** Whether each place answers (`PersonalInbox.reach`). */
 		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */

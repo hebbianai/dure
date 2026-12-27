@@ -3,7 +3,7 @@
 // importing the whole transport.
 
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
-import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
+import { accountFolderSentence, firstSetupLogin } from "./contracts/account-preparation-check.mjs";
 import { moveBackgroundDetails } from "./contracts/move-background-details.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 
@@ -174,7 +174,7 @@ export function remoteRefusalDetails(profile, error) {
   const { disposition, reasonCode, reasonCheck, reasonLogin, keptCause, pendingCheck, throughProfileId } = error.details ?? {};
   const provider = providerFailure(error);
   // Remote text stays private but for sentences a reviewed contract reads.
-  const remoteMessage = sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
+  const remoteMessage = firstSetupRefusal(error) ?? sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
     provider?.remoteMessage;
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
@@ -239,4 +239,13 @@ function transportErrorMessage(code, details) {
       ? `${message}: ${details.context}`
       : message;
   return typeof details?.nextStep === "string" ? `${stated}. ${details.nextStep}` : stated;
+}
+
+function firstSetupRefusal({ code, details }) {
+  if (code !== "antigravity_first_setup_open") return;
+  const login = firstSetupLogin(details ?? {}) ?? (validTransportToken(details?.accountId) ? details.accountId : "the default account");
+  const reason = "Antigravity's first setup is still open for " + login + ".";
+  return details?.unchanged
+    ? "Nothing changed. " + reason + " Start an agent on it without a task and answer its questions in its terminal. Then try again."
+    : reason + " Start this one as a Chat (--runtime chat).";
 }

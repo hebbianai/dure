@@ -1184,11 +1184,6 @@ const { errorReport, backendErrorReport: backendFailureReport } = backendCommand
 });
 
 
-function backendErrorReport(action, error, profile, startedAt, deadlineMs, request) {
-  return backendFailureReport(action, error, profile, startedAt, deadlineMs, (detail) =>
-    spawnFailureDetail(detail, request));
-}
-
 function promptDigest(prompt) {
   return typeof prompt === "string" && prompt.length > 0
     ? `sha256:${createHash("sha256").update(prompt).digest("hex")}`
@@ -1335,7 +1330,8 @@ export async function collectAgentSpawnQuery({
     });
   }
   const profile = backend?.profile;
-  const failure = (error) => backendErrorReport(action, error, profile, startedAt, effectiveDeadlineMs, request);
+  const failure = (error) => backendFailureReport(action, error, profile, startedAt, effectiveDeadlineMs,
+    (detail) => spawnFailureDetail(detail, request));
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
   const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile, unattended) : {};

@@ -24,6 +24,7 @@ function makeRow(
 		notSent?: boolean;
 		withDirect?: boolean;
 		received?: boolean;
+		unconfirmed?: boolean;
 	} = {},
 ): WorkConversationRow {
 	const hasDirect =
@@ -65,6 +66,7 @@ function makeRow(
 						unread: options.unread ?? 0,
 						lastReadSeq: 2,
 						...(options.received ? { messagesReceived: true as const } : {}),
+						...(options.unconfirmed ? { messagesUnconfirmed: true as const } : {}),
 						...(options.asking ? { asking: options.asking } : {}),
 						...(options.notSent ? { notSent: options.notSent } : {}),
 						source: { profile: "local" },

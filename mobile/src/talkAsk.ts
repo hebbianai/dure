@@ -10,7 +10,8 @@
  * as the row does: nothing here decides that a request was answered.
  *
  * In the same place it says that the agent goes on by itself after a fault
- * that passes (#4529), which asks nothing.
+ * that passes (#4529), and offers the desktop's two choices where the
+ * computer takes them from the phone (`faultChoices.ts`).
  */
 
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
@@ -21,9 +22,11 @@ import type { UnifiedSource } from "./allSessions";
 import { type ApprovalAnswer, opensChatOnly } from "./chat";
 import { element } from "./dom";
 import type { HomeAnswer } from "./homeApprovalAnswer";
+import type { FaultChoiceState, FaultChoices } from "./faultChoices";
 import { goesOnAfterFault, type NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
 import { currentLanguage, t } from "./i18n";
+import { createRequestPresses } from "./requestPress";
 import { drawParts } from "./textParts";
 import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
@@ -64,6 +67,10 @@ export interface TalkAskApp {
 	readonly retryTurn?: (card: NeedsYouCard) => Promise<boolean>;
 	/** Opens the account switch of an agent a limit stopped (#4493). */
 	readonly switchAccount?: WaitActions["switchAccount"];
+	/** The model such an agent can go on with, and its press (#4621). */
+	readonly modelOffer?: WaitActions["modelOffer"];
+	/** The choice for an agent that goes on after a fault that passes (#4529). */
+	readonly faultChoices?: () => FaultChoices | undefined;
 }
 
 /** Whether the agent asks the person something its conversation shows: an
@@ -182,7 +189,7 @@ const FAULT_CAUSE: ReadonlyMap<string | undefined, string> = new Map([
 /** The desktop's sentence for an agent that goes on by itself after a fault
  * that passes (`AgentContinuesLine`): why it was cut off, where its computer
  * says a cause this phone knows, and when it goes on. */
-function renderGoesOn({ view }: WorkItem, now: number): HTMLElement | undefined {
+function renderGoesOn({ view }: WorkItem, now: number, choices: FaultChoices | undefined): HTMLElement | undefined {
 	const goesOn = view && goesOnAfterFault(view, now);
 	if (!goesOn) return undefined;
 	const when = goesOn.atMs === undefined
@@ -193,7 +200,52 @@ function renderGoesOn({ view }: WorkItem, now: number): HTMLElement | undefined 
 	words.setAttribute("role", "status");
 	const item = element("li", "needs-you__card talk-ask talk-ask--goes-on");
 	item.append(words);
+	const { source } = view.row;
+	// Only the computer that named the wait can settle it: another way to the
+	// same agent may lead the row.
+	const attemptId = source.kind === "hub" ? source.session.presentation?.recoveryFault?.attemptId : undefined;
+	if (choices && source.kind === "hub" && attemptId && attemptId === goesOn.attemptId) {
+		appendFaultChoice(item, choices, source.hubId, attemptId);
+	}
 	return item;
+}
+
+/** What a press that did not go through says. */
+const CHOICE_FAILED: Partial<Record<FaultChoiceState, string>> = {
+	unavailable: "agentChat.refused.unavailable",
+	not_reached: "agentChat.notReached",
+};
+
+/** The presses on those choices: a card that just came takes none yet. */
+const goesOnPresses = createRequestPresses();
+
+/** The two choices under the line, for the wait `attemptId`, or why the last
+ * press did not go through. */
+function appendFaultChoice(item: HTMLElement, choices: FaultChoices, hubId: string, attemptId: string): void {
+	const state = choices.of(attemptId);
+	// Another wait, or another way to it, is another card, also where it reads
+	// the same.
+	const key = JSON.stringify([hubId, attemptId]);
+	item.dataset.request = key;
+	goesOnPresses.place([key]);
+	const failure = state && CHOICE_FAILED[state];
+	if (failure) {
+		const problem = element("p", "needs-you__problem", t(failure));
+		problem.setAttribute("role", "alert");
+		item.append(problem);
+	}
+	const choice = (label: string, goOn: boolean, off: boolean) => {
+		const button = element("button", `needs-you__action${goOn ? " needs-you__action--primary" : ""}`, label);
+		button.type = "button";
+		goesOnPresses.wire(button, key, () => off, () => void choices.choose(hubId, attemptId, goOn));
+		return button;
+	};
+	const buttons = element("div", "needs-you__actions");
+	buttons.append(
+		choice(t("agents.recovery.goOnNow"), true, state !== undefined && !failure),
+		choice(t("agents.recovery.leaveStopped"), false, state === "sending" || state === "over"),
+	);
+	item.append(buttons);
 }
 
 /** The card above the box of `talk`, as home lists its agent now, or none. */
@@ -202,7 +254,7 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 	const card = talkAsk(list, talk.key);
 	if (!card) {
 		const item = talkItem(list, talk.key);
-		return item && renderGoesOn(item, Date.now());
+		return item && renderGoesOn(item, Date.now(), app.faultChoices?.());
 	}
 	return renderTalkAsk(
 		card,
@@ -216,6 +268,7 @@ export function talkAskCard(app: TalkAskApp, talk: Pick<RecentListRow, "key">): 
 				? { answerChat: (asked, requestId, answer) => void app.answerChat?.(asked, requestId, answer) }
 				: {}),
 			...(app.switchAccount ? { switchAccount: app.switchAccount } : {}),
+			...(app.modelOffer ? { modelOffer: app.modelOffer } : {}),
 			...(app.retryTurn ? { retryTurn: (failed) => void app.retryTurn?.(failed) } : {}),
 		},
 		app.chatAnswers?.() ?? {},

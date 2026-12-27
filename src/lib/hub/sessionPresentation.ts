@@ -7,6 +7,7 @@ import { type AgentHostWait, waitsInTerminal } from "@/lib/agents/inputReason";
 import {
 	HUB_AGENT_SETTING_KINDS,
 	type HubAgentSettingKind,
+	type HubModelOffer,
 } from "@/lib/hub/agentSettingWire";
 import {
 	type CatalogDisplayState,
@@ -94,13 +95,23 @@ export interface SessionPresentation
 	 * the turn was cut off, where that is known. Without `continuesAtMs` it
 	 * waits for the provider to answer. A word on the wire; absent otherwise
 	 * and from older computers. */
-	readonly recoveryFault?: { readonly cause?: string };
+	readonly recoveryFault?: {
+		readonly cause?: string;
+		/** The wait, where the phone may settle it. Only the agent's own backend
+		 * says so to the phone, never this app. */
+		readonly attemptId?: string;
+	};
 	/** When the usage limit that stopped the Agent resets: a terminal Agent's
 	 * model group's, while recovery is off and nothing continues it by itself
 	 * (`agent_recovery.waits`'s `limitsReached`), or a Chat Agent's, while it
 	 * is in error (`chatLimitsReached`, #4588). Shown on the phone only while in the future. Absent
 	 * otherwise and from older desktops. */
 	readonly limitResetsAtMs?: number;
+	/** The model of another group that has room on the same login, for an Agent
+	 * that stands on its model group's limit (#4621). The phone draws it and
+	 * sends it back; this desktop chooses it. Absent while there is none and
+	 * from older desktops. */
+	readonly goOnWithModel?: HubModelOffer;
 	/** Since when the Agent rests (`agent_runtime.resting.list`, #3928): its
 	 * backend stopped it while it was idle, and a message wakes it. Its
 	 * `displayState` still says what its session does. Absent for one that
@@ -203,6 +214,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly continuesAtMs?: number;
 	readonly fault?: RecoveryFault;
 	readonly limitResetsAtMs?: number;
+	readonly goOnWithModel?: HubModelOffer;
 	readonly restingSinceMs?: number;
 	readonly settledAtMs?: number;
 	readonly stoppedAtMs?: number;
@@ -275,6 +287,7 @@ export function sessionPresentation(
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
 		...(row.fault ? { recoveryFault: row.fault.cause ? { cause: row.fault.cause } : {} } : {}),
 		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
+		...(row.goOnWithModel ? { goOnWithModel: row.goOnWithModel } : {}),
 		...(row.settledAtMs === undefined ? {} : { settledAtMs: row.settledAtMs }),
 		...(row.stoppedAtMs === undefined ? {} : { stoppedAtMs: row.stoppedAtMs }),
 		...(row.restingSinceMs === undefined ? {} : { restingSinceMs: row.restingSinceMs }),

@@ -74,6 +74,8 @@ export interface ChatTurnFailureRecovery {
 	readonly goOnWithModel?: {
 		readonly name: string;
 		readonly moving: boolean;
+		/** Something else replaces the agent's runtime now. */
+		readonly blocked?: true;
 		readonly failed?: string;
 		readonly run: () => void;
 	};
@@ -425,7 +427,7 @@ export function ChatTurnFailureActions({
 						{ model: withModel.name },
 					),
 					run: withModel.run,
-					disabled: withModel.moving,
+					disabled: withModel.moving || withModel.blocked === true,
 					note: withModel.failed,
 				},
 			]

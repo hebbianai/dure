@@ -672,6 +672,7 @@ export async function collectRunAccountSwitch({
     const login = TARGET_LOGIN[failure] && `The login of ${accountLabel ?? account} ${TARGET_LOGIN[failure]}`;
     const refused = (message) => ({ ...applied, ok: false, state: "refused", execution: "refused",
       error: { ...report.error, message } });
+    if (report.error.remoteCode === "antigravity_first_setup_open") return refused(report.error.message);
     // The account folder's own entries the backend names, said as a start
     // says them, with what to do. The backend names them only when it refuses
     // the login before admitting the switch, so this switch changed nothing,

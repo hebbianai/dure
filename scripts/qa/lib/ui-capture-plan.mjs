@@ -330,6 +330,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
       "busy-ko", "busy-narrow-ko", "away-ko", "away-narrow-ko", "transcript-ko", "transcript-narrow-ko"],
     about: "A slow or unreachable backend in Work and a slow server in an agent transcript, wide and narrow in English and Korean",
   },
+  "work-list-delivery": {
+    page: "scripts/qa/work-list-delivery.fixture.html",
+    viewport: { width: 304, height: 330 },
+    scenes: ["en", "ko"],
+    about: "The Work list at its narrowest with rows about the person's own message: delivery not confirmed for an agent that isn't running and for one that is, a message that waits, and an agent at work",
+  },
   "work-failed-start": {
     page: "scripts/qa/work-failed-start.fixture.html",
     viewport: { width: 900, height: 520 },

@@ -19,6 +19,7 @@ interface Row {
 	mine?: boolean;
 	messagesWithdrawn?: boolean;
 	messagesReceived?: boolean;
+	messagesUnconfirmed?: boolean;
 }
 
 /** A backend with a list, as `hub_personal` passes
@@ -97,7 +98,7 @@ function backend(name: string, rows: Row[] = []) {
 				answer: {
 					answer: "recent",
 					with: {
-						items: page.map(({ conversation, atMs, seq = 1, unread = 0, asking, kind = "dm", mine, messagesWithdrawn, messagesReceived }) => ({
+						items: page.map(({ conversation, atMs, seq = 1, unread = 0, asking, kind = "dm", mine, messagesWithdrawn, messagesReceived, messagesUnconfirmed }) => ({
 							conversation,
 							kind,
 							with: [{ principal: `prn-${conversation}`, kind: "agent", agentId: `agent-${conversation}`, name: conversation }],
@@ -111,6 +112,7 @@ function backend(name: string, rows: Row[] = []) {
 							unread,
 							messagesWithdrawn,
 							messagesReceived,
+							messagesUnconfirmed,
 							lastReadSeq: 0,
 							...(asking === undefined ? {} : { asking }),
 						})),
@@ -673,7 +675,7 @@ describe("the conversations with the person's agents", () => {
 	});
 
 	it("refresh a withdrawal, a resend and its receipt after a newer conversation pushes the row past page one", async () => {
-		const mine = { conversation: "mine", atMs: 1, mine: true, messagesWithdrawn: false, messagesReceived: false };
+		const mine = { conversation: "mine", atMs: 1, mine: true, messagesWithdrawn: false, messagesReceived: false, messagesUnconfirmed: false };
 		const others = Array.from({ length: 49 }, (_, i) => ({ conversation: `c${i}`, atMs: i + 2 }));
 		const build = backend("build", [...others, mine]);
 		const { made } = list({ build });
@@ -687,13 +689,18 @@ describe("the conversations with the person's agents", () => {
 		mine.messagesWithdrawn = true;
 		await build.tell(true);
 		expect(made.getState().rows[50]?.messagesWithdrawn).toBe(true);
+		// The resend's hand-over ends with nobody knowing whether it arrived (#4301).
 		mine.messagesWithdrawn = false;
+		mine.messagesUnconfirmed = true;
 		await build.tell(true);
 		expect(made.getState().rows[50]?.messagesWithdrawn).toBeUndefined();
 		expect(made.getState().rows[50]?.messagesReceived).toBeUndefined();
+		expect(made.getState().rows[50]?.messagesUnconfirmed).toBe(true);
+		mine.messagesUnconfirmed = false;
 		mine.messagesReceived = true;
 		await build.tell(true);
 		expect(made.getState().rows[50]?.messagesReceived).toBe(true);
+		expect(made.getState().rows[50]?.messagesUnconfirmed).toBeUndefined();
 		stop();
 	});
 
