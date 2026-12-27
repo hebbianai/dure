@@ -41,7 +41,9 @@ import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { Badge } from "@/components/ui/badge";
 import { SshFailure } from "@/components/ssh/SshRefusalNotice";
+import { UntrustedProjectDialog } from "@/components/ssh/UntrustedProjectDialog";
 import { ErrorText } from "@/components/ui/error-text";
+import type { UntrustedProject } from "@/lib/spaces/projectAdd";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
@@ -573,7 +575,7 @@ export function AddRemoteProjectDialog({
 }: {
   hostId: string;
   onClose: () => void;
-  /** Closes every dialog, to show a terminal opened from here. Omit it where a
+  /** Closes every dialog, to show a terminal or Settings opened from here. Omit it where a
    *  form underneath would lose what was filled in. */
   onLeave?: () => void;
   /** 지정 시 선택한 폴더로 프로젝트를 확보(재사용/등록)해 넘긴다 — 원격
@@ -597,6 +599,7 @@ export function AddRemoteProjectDialog({
     asked?: { target: string | undefined; syncInput: boolean };
   } | null>(null);
   const [history, setHistory] = useState<string[]>([]); // 방문 이력 (뒤로가기)
+  const [added, setAdded] = useState<{ project: Project; untrusted: UntrustedProject } | null>(null);
 
   const request = useRef(0);
   const pendingInput = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -668,8 +671,9 @@ export function AddRemoteProjectDialog({
     try {
       if (onChoosePath) onChoosePath(path, isRepo);
       else {
-        const project = await addServerProject(hostId, path);
-        onResolved?.(project);
+        const result = await addServerProject(hostId, path);
+        if (result.untrusted) return setAdded({ project: result.project, untrusted: result.untrusted });
+        onResolved?.(result.project);
       }
       onClose();
     } catch (e) {
@@ -712,6 +716,22 @@ export function AddRemoteProjectDialog({
       navigate(navItems[hi].target);
     }
   };
+
+  if (added) {
+    const goOn = (close: () => void) => () => {
+      onResolved?.(added.project);
+      close();
+    };
+    return (
+      <UntrustedProjectDialog
+        server={host?.name ?? hostId}
+        folder={added.project.path}
+        untrusted={added.untrusted}
+        onDone={goOn(onClose)}
+        onLeave={goOn(onLeave ?? onClose)}
+      />
+    );
+  }
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
