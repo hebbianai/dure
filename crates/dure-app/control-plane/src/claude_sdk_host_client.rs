@@ -558,7 +558,7 @@ async fn read_frame(reader: &mut LocalReadHalf) -> Result<Value, ClaudeDch1Error
     serde_json::from_slice(&body).map_err(|_| ClaudeDch1Error::new("frame_json_invalid"))
 }
 
-fn encode_frame(value: Value) -> Result<Vec<u8>, ClaudeDch1Error> {
+pub(crate) fn encode_frame(value: Value) -> Result<Vec<u8>, ClaudeDch1Error> {
     if !value.is_object() {
         return Err(ClaudeDch1Error::new("frame_invalid"));
     }
