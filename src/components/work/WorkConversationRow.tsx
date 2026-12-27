@@ -65,7 +65,7 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true; resting?: true } {
+): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" } {
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
@@ -102,7 +102,7 @@ function useAgentWords(
 		return {
 			...(now.inPlace ? { words: said } : { state: said }),
 			...ended,
-			...(resting ? { resting: true as const } : {}),
+			mark: resting ? "waiting" : undefined,
 		};
 	}
 	const word = t(
@@ -110,7 +110,7 @@ function useAgentWords(
 			? "agents.progress.unconfirmed"
 			: AGENT_STATUS_MARK[now.display].labelKey,
 	);
-	return { words: time ? `${word} · ${time}` : word };
+	return { words: time ? `${word} · ${time}` : word, mark: now.compactingSinceMs !== undefined ? "working" : undefined };
 }
 
 /** Today's time, else the day. */
@@ -243,7 +243,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							agent
 							size={14}
 							provider={workRowProvider(row)}
-							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "waiting" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : waitsForLead ? "waiting" : (said.mark ?? session))}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">

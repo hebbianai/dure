@@ -70,7 +70,7 @@ import {
 } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
-import { chatStatusClock, workingWords } from "./workingTurn";
+import { chatStatusClock, compactionCaption, workingWords } from "./workingTurn";
 import type { AskImage } from "./chatImages";
 import {
   afterDelivery,
@@ -351,9 +351,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     row.classList.add("chat__row--sent");
     let caption = t(prompt.whileWorking ? "chat.sentWhileWorking" : "chat.sent");
     if (prompt.whileWorking && runtime?.compactingSinceMs !== undefined) {
-      caption = options.agentName
-        ? t("talk.delivery.compacting", { agent: options.agentName })
-        : t("chat.sentWhileCompacting");
+      caption = compactionCaption(options.agentName);
     }
     row.append(element("div", "chat__meta", caption));
     return row;

@@ -143,6 +143,7 @@ export const common: Record<string, string> = {
 	"common.waiting": "等待中",
 	"common.windowOpenFailed": "无法打开窗口：{error}",
 	"common.compacting": "正在压缩",
+	"common.compactingConversation": "正在压缩对话",
 	"common.working": "工作中",
 	"common.workingFolder": "Working folder",
 	"common.worktree": "工作树",

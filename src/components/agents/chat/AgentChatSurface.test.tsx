@@ -21,7 +21,9 @@ import {
 	NO_PREVIOUS_BACKEND,
 	usePreviousBackendStore,
 } from "@/lib/platform/previousBackend";
+import { compactDuration } from "@/lib/ui/moment";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 import { heldLiveText } from "@/test/chatLiveTextFixture";
 import { previousBackendFixture } from "@/test/previousBackendFixture";
 
@@ -138,6 +140,55 @@ describe("AgentChatSurface", () => {
 	afterEach(() => {
 		cleanup();
 		vi.restoreAllMocks();
+	});
+
+	it("times only compaction and updates the waiting message without a new turn", () => {
+		const value = session();
+		const active = { turnId: "turn-1", clientMessageId: "msg" };
+		value.activeTurn = active;
+		value.queuedMessages = [{ clientMessageId: "next", sequence: 1, preview: "Please lint" }];
+		if (!value.page) throw new Error("expected a timeline page");
+		value.page.activeTurn = active;
+		const [first] = value.page.rows;
+		value.page.rows = [
+			{ ...first, item: { ...first.item, ...active, body: { type: "message", role: "user", markdown: "Run the tests" } } },
+			{ cursor: { ...first.cursor, sequence: 2 }, item: {
+				...first.item, clientMessageId: active.clientMessageId, itemId: "waiting",
+				body: { type: "provider_evidence", namespace: "provider.claude", kind: "prompt_state", value: { state: "waiting" } },
+			} },
+		];
+		value.page.finalCursor = value.page.rows[1].cursor;
+		const { agentId, interactionSessionId } = value.draftIdentity;
+		const agent = agentFixture({ id: agentId, name: "Ada", interactionProfile: {
+			schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId,
+		} });
+		const previous = useStore.getState();
+		const show = (since?: number) => act(() => useStore.setState({
+			agents: [agent],
+			structuredAgentRuntimeTiers: { local: { [agentId]: {
+				agentId, interactionSessionId, timelineEpoch: "timeline-1", turnCompletedSequence: "0",
+				activity: "working", lifecycle: "running", attention: "none", compactingSinceUnixMs: since,
+			} } },
+		}));
+		try {
+			const now = Date.now();
+			show(now);
+			render(<AgentChatSurface session={value} />);
+			const status = () => screen.getByText(t("common.compactingConversation")).parentElement?.textContent;
+			expect(status()).toBe(t("common.compactingConversation"));
+			const caption = t("team.notDelivered.compacting", { agent: "Ada" });
+			expect(screen.getAllByText(caption)).toHaveLength(2);
+			expect(screen.getByText("Run the tests").closest("article")?.nextElementSibling?.textContent).toBe(caption);
+			expect(screen.queryByText(t("agents.chat.queuedInput"))).toBeNull();
+			expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
+			show(now - 31 * 60_000);
+			expect(status()).toBe(`${t("common.compactingConversation")} · ${compactDuration([[31, "minute"]])}`);
+			show();
+			expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
+			expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+		} finally {
+			act(() => useStore.setState({ agents: previous.agents, structuredAgentRuntimeTiers: previous.structuredAgentRuntimeTiers }));
+		}
 	});
 
 	it("renders provider Markdown while keeping raw HTML inert", () => {

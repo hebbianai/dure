@@ -485,7 +485,7 @@ describe("talkView", () => {
 		const turn = { workingSinceMs: AT - 600_000, turnClock: turnClock(AT, () => AT) };
 		view?.agentWorks(turn);
 		view?.agentWorks({ ...turn, compactingSinceMs: AT - 120_000 });
-		expect(host.querySelector(".chat__status")?.textContent).toBe("Compacting · 2 min");
+		expect(host.querySelector(".chat__status")?.textContent).toBe("Compacting its conversation · 2 min");
 		view?.agentWorks(turn);
 		expect(host.querySelector(".chat__status")?.textContent).toBe("Working · 10 min");
 	});

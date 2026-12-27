@@ -1,6 +1,6 @@
 // What the agent of a conversation is doing now (#2967), read where the app
 // holds it: the one place the line under its last message reads the store.
-import { agentIndexOf } from "@/components/agents/useAgentIndex";
+import { agentIndexOf, useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
@@ -10,13 +10,24 @@ import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents
 import { restingText } from "@/lib/agents/restingWords";
 import { useBackendStart } from "@/lib/platform/previousBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
+import { t } from "@/lib/i18n";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { type AgentNow, agentNow, workedFor } from "@/lib/work/agentNow";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-export function useChatCompactingSince(agent: Agent | undefined, sessionId?: string) {
+/** A Chat's line and its waiting messages read the same live session. */
+export function useChatCompaction(binding: { agentId: string; interactionSessionId: string }) {
+	const agent = useIndexedAgent(binding.agentId);
+	const sinceMs = useChatCompactingSince(agent, binding.interactionSessionId);
+	return sinceMs === undefined ? undefined : {
+		sinceMs,
+		caption: t("team.notDelivered.compacting", { agent: agent?.name || t("common.agent") }),
+	};
+}
+
+function useChatCompactingSince(agent: Agent | undefined, sessionId?: string) {
 	return useStore((state) => agent?.interactionProfile?.kind === "structured_protocol" &&
 		(!sessionId || agent.interactionProfile.interactionSessionId === sessionId)
 		? structuredAgentTierInputs(agent, state.structuredAgentRuntimeTiers, undefined)?.hmux?.compactingSinceUnixMs

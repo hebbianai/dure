@@ -165,6 +165,7 @@ export const en: Record<string, string> = {
   "agents.progress.unconfirmed": "Progress unconfirmed",
   "agents.row.programQuote": "“{message}”",
   "common.compacting": "Compacting",
+  "common.compactingConversation": "Compacting its conversation",
   "common.working": "Working",
   "sessionInfo.action": "Session info",
   "sessionInfo.sheetLabel": "Session info: {title}",

@@ -496,7 +496,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				if (drawnTurn.progressUnconfirmed !== turn.progressUnconfirmed) {
 					if (turn.progressUnconfirmed) status.querySelector(".dure-loader")?.remove();
 					else status.prepend(loader(12));
-					if (words.firstChild) words.firstChild.nodeValue = stateWords("working", turn);
+					if (words.firstChild && turn.compactingSinceMs === undefined) words.firstChild.nodeValue = stateWords("working", turn);
 				}
 				if (drawnTurn.workingSinceMs !== turn.workingSinceMs || drawnTurn.turnClock !== turn.turnClock)
 					setWorkingTime(words, turn);

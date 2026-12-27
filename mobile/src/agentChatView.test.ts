@@ -104,14 +104,18 @@ describe("the chat of a chat-owned agent", () => {
     const current = { compactingSinceMs: 60_000, turnClock: turnClock(180_000, () => 1) };
     let works: typeof current | undefined = current;
     const { container } = open({
-      fetch: async () => answer(timeline({ turn: { turn_id: "turn-2" } })),
+      fetch: async () => answer(timeline({ turn: { turn_id: "turn-2" }, queued: [{ preview: "Also lint" }] })),
+      agentName: "Ada",
       works: () => works,
     });
     await flush();
     const status = () => container.querySelector(".chat__status")?.textContent;
-    expect(status()).toContain("Compacting · 2 min");
+    expect(status()).toContain("Compacting its conversation · 2 min");
+    const caption = () => container.querySelector(".chat__row--queued .chat__meta")?.textContent;
+    expect(caption()).toBe("Ada reads it once it has compacted.");
     works = undefined;
     controller?.listed();
+    expect(caption()).toBe(t("agentChat.queued"));
     expect(status()).toContain(t("chat.status.working"));
   });
 
@@ -714,6 +718,27 @@ describe("the chat of a chat-owned agent", () => {
       `Bash${t("chat.tools.state.completed")}`,
     );
     expect(container.querySelectorAll(".chat__row")[1]?.textContent).toContain("Fixed.");
+  });
+
+  it("updates a held prompt on the live listing alone, without claiming a response", async () => {
+    let compacting = false;
+    const { container } = open({
+      fetch: async () => answer(timeline({
+        items: [{ kind: "message", sequence: 1, role: "user", text: "Run lint", held: true }],
+        turn: { turn_id: "turn-1", held: true },
+      })),
+      works: () => compacting ? { compactingSinceMs: 1 } : undefined,
+    });
+    await flush();
+    const hint = () => container.querySelector(".chat__row--queued .chat__meta")?.textContent;
+    expect(hint()).toBe(t("agentChat.held"));
+    compacting = true;
+    controller?.listed();
+    expect(hint()).toBe(t("chat.sentWhileCompacting"));
+    compacting = false;
+    controller?.listed();
+    expect(hint()).toBe(t("agentChat.held"));
+    expect(container.querySelector(".chat__status")?.textContent).toBe("");
   });
 
   it("shows a message the agent has not taken up as queued, in place, until it does", async () => {
@@ -1759,6 +1784,19 @@ describe("what a queued message waits for", () => {
     expect(note()).toBe(t("agentChat.queued"));
     await vi.advanceTimersByTimeAsync(1);
     expect(note()).toBe(t("agentChat.queuedUntilRunning"));
+  });
+
+  it("does not promise the end of a turn while a compaction holds delivery", async () => {
+    const { container } = open({
+      fetch: async () => answer(timeline({ turn: { turn_id: "first" } })),
+      works: () => ({ compactingSinceMs: 1 }),
+      act: async () => ({ state: "done", delivery: "queued" }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    send(container, "Also lint");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(container.textContent).not.toContain(t("agentChat.sent.queued"));
+    expect(container.textContent).toContain(t("chat.sentWhileCompacting"));
   });
 
   it("retires the queued send receipt when the row starts waiting for the session", async () => {

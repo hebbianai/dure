@@ -600,10 +600,19 @@ describe("the chat view", () => {
       await flush();
       for (const activity of ["waiting", "working"] as const) {
         controller?.observe(runtime({ activity, compactingSinceMs: MINUTE }));
-        expect(container.querySelector(".chat__status")?.textContent).toContain("Compacting · 2 min");
+        expect(container.querySelector(".chat__status")?.textContent).toContain("Compacting its conversation · 2 min");
       }
       controller?.observe(runtime());
       expect(container.querySelector(".chat__status")?.textContent).not.toContain("Compacting");
+    });
+
+    it("names the agent generically without a name and omits the first minute", async () => {
+      const { container } = open({ promptWhileWorking: true, now: () => MINUTE });
+      controller?.observe(working({ compactingSinceMs: 1 }));
+      type(container, "Also lint");
+      await flush();
+      expect(container.querySelector(".chat__row--sent .chat__meta")?.textContent).toBe("The agent reads it once it has compacted.");
+      expect(container.querySelector(".chat__status")?.textContent).toBe("Compacting its conversation");
     });
 
     it("explains a compaction without changing where the message waits", async () => {

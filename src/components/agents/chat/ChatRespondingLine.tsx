@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useState } from "react";
+import { useWorkedFor } from "@/components/team/useAgentNow";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { formatWorkedDuration } from "@/lib/agents/chat/chatFormat";
@@ -36,9 +37,18 @@ export function ChatRespondingLine({
 	sinceMs: number | null;
 	children?: ReactNode;
 }) {
+	const elapsed = useWorkedFor(compacting ? sinceMs ?? undefined : undefined);
+	if (compacting) {
+		return (
+			<div className="text-[0.85em] text-muted-foreground">
+				<TextShimmer>{t("common.compactingConversation")}</TextShimmer>
+				{elapsed && <span className="whitespace-nowrap tabular-nums">{` · ${elapsed}`}</span>}
+			</div>
+		);
+	}
 	return (
 		<div className="flex min-w-0 items-baseline gap-2 text-[0.85em]">
-			{(responding || compacting) && <TextShimmer className="shrink-0">{compacting ? `${t("common.compacting")}…` : t("agents.chat.streaming")}</TextShimmer>}
+			{responding && <TextShimmer className="shrink-0">{t("agents.chat.streaming")}</TextShimmer>}
 			{children}
 			{sinceMs !== null && <LiveElapsed startedAtMs={sinceMs} />}
 		</div>

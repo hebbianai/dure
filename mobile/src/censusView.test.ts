@@ -792,6 +792,18 @@ describe("the Work list", () => {
     }
   });
 
+  it("gives a manual compaction the working dot and short label", () => {
+    const screen = renderHomeScreen(model({
+      hubs: [{ hubId: "h1", hubLabel: "Laptop", reachable: true, turnClock: turnClock(NOW), sessions: [
+        agent("manual", "waiting", 30, { presentation: { compactingSinceMs: NOW } }),
+      ] }],
+    }), noActions, NOW);
+    const row = rowOf(screen, "manual");
+    expect(row?.querySelector(".work-row__words")?.textContent).toBe("Compacting");
+    const mark = row?.querySelector(".agent-status-dot");
+    for (const [name, value] of Object.entries(agentStatusMarkData("working"))) expect(mark?.getAttribute(name)).toBe(value);
+  });
+
   it("shows just this compaction’s time in a working row", () => {
     const screen = renderHomeScreen(model({
       hubs: [{ hubId: "h1", hubLabel: "Laptop", reachable: true, turnClock: turnClock(NOW), sessions: [

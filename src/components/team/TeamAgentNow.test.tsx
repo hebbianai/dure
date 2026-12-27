@@ -118,7 +118,7 @@ describe("TeamAgentNow", () => {
 			"session-helper": { ...runtime(undefined, false), compactingSinceUnixMs: Date.now() - 125_000 },
 		} });
 		shows();
-		expect(line()).toBe(`${t("common.compacting")}…·${compactDuration([[2, "minute"]])}`);
+		expect(line()).toBe(`${t("common.compactingConversation")}·${compactDuration([[2, "minute"]])}`);
 	});
 
 	it("says the agent works, as its mark names it: how long the person's message waits, then its program's words", () => {

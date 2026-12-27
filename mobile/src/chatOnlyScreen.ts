@@ -160,6 +160,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
           })
         : undefined;
     return createAgentChatView({
+      agentName: session.session_name?.trim(),
       works: () => deps.agent(offers.presentation?.agentId ?? target.agentId, source.place).works,
       refusals: allowRefusals({ hubId: source.id, agentId: target.agentId, terminalEpoch }),
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),

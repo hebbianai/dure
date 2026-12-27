@@ -63,7 +63,7 @@ import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentatio
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import { attachedFiles } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
-import { chatStatusClock, type LiveTurn, workingWords } from "./workingTurn";
+import { chatStatusClock, compactionCaption, type LiveTurn, workingWords } from "./workingTurn";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook } from "./chatMessageRow";
 import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
@@ -87,6 +87,7 @@ import { createRequestPresses } from "./requestPress";
 import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 
 export interface AgentChatViewOptions {
+  readonly agentName?: string;
   readonly works?: () => true | LiveTurn | undefined;
   /** Read the newest rows, or those before `before`. */
   readonly fetch: (before?: number) => Promise<AgentChatTimelineAnswer>;
@@ -180,6 +181,7 @@ function failureRow(
 
 /** How one item draws. `failure`: the turn it ends failed, and the computer said why. */
 interface ItemRowContext {
+  readonly compacting?: string;
   readonly copyText: CopyText;
   readonly opened: Set<string>;
   readonly failure?: AgentChatTurnFailure;
@@ -197,7 +199,8 @@ function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLEl
 
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
   const { copyText, opened, failure, recover, onRemove } = context;
-  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure]), draw });
+  const heldCaption = item.kind === "message" && item.held ? context.compacting ?? t("agentChat.held") : undefined;
+  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, heldCaption]), draw });
   switch (item.kind) {
     case "message": {
       if (item.text.trim() === "") return undefined;
@@ -217,7 +220,7 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
             ? personRow(item.text, item.truncated === true, copyText)
             : messageRow(item.role, item.text, item.truncated === true, copyText);
         // The agent has it but has not taken it up: it keeps its place.
-        return item.held ? queuedLook(message, t("agentChat.held")) : message;
+        return heldCaption ? queuedLook(message, heldCaption) : message;
       });
     }
     case "status":
@@ -318,7 +321,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   };
   // The rows the person opened (a summary, a run of tools), by key.
   const openedRows = new Set<string>();
-  const paintRows = (queuedHint: string) => {
+  const paintRows = (queuedHint: string, compacting?: string) => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
     const drawn = JSON.stringify([
@@ -328,6 +331,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       timeline?.latest_failure,
       timeline?.queued,
       queuedHint,
+      compacting,
       sending,
       retried,
     ]);
@@ -344,6 +348,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           // sent again from this failure.
           const quiet = sending !== undefined || sequence === retried;
           const row = itemRow(item, {
+            compacting,
             copyText: options.copyText,
             opened: openedRows,
             failure: failed && quiet ? { ...failed, recoveries: [] } : failed,
@@ -370,7 +375,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           queuedNotice
             ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
             : personRow(queued.preview, false, options.copyText),
-          t(queuedHint),
+          compacting ?? t(queuedHint),
         ),
       );
     }
@@ -386,7 +391,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   };
 
   const followStatus = chatStatusClock(status);
-  const paintStatus = () => {
+  const paintStatus = (turn: true | LiveTurn | undefined) => {
     const parts: Node[] = [];
     if (fallback) {
       parts.push(element("span", undefined, t(AGENT_CHAT_FALLBACK_TEXT[fallback])));
@@ -404,13 +409,11 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       parts.push(element("span", undefined, t(WAIT_TEXT[wait])));
     } else if (!timeline) {
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
+    } else if (typeof turn === "object" && turn.compactingSinceMs !== undefined) {
+      parts.push(loader(12), workingWords(turn));
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
-      if (agentChatResponding(timeline)) {
-        const turn = options.works?.();
-        parts.push(loader(12), typeof turn === "object" && turn.compactingSinceMs !== undefined
-          ? workingWords(turn) : element("span", undefined, t("chat.status.working")));
-      }
+      if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
     } else if (timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
       // Hooks that don't run are no conversation yet.
       parts.push(element("span", undefined, t("chat.empty")));
@@ -616,28 +619,40 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
   };
 
+  let drawnCaption: string | undefined;
   const paintComposer = () => {
     fitInput();
     send.disabled = !canSend(input.value);
     stop.hidden = !timeline?.turn || timeline.turn.cannot_stop === true || fallback !== undefined;
     stop.disabled = interrupting;
     composerNote.hidden = notice === undefined;
-    composerNote.textContent = notice ? noticeText(notice) : "";
+    // The send receipt can arrive before the queued row.
+    composerNote.textContent = notice?.key === "agentChat.sent.queued" && drawnCaption
+      ? drawnCaption : notice ? noticeText(notice) : "";
   };
 
-  function paint(): void {
+  function paintMessages(listingOnly = false): void {
+    const turn = options.works?.();
+    paintStatus(turn);
+    const caption = typeof turn === "object" && turn.compactingSinceMs !== undefined
+      ? compactionCaption(options.agentName) : undefined;
+    if (listingOnly && caption === drawnCaption) return;
+    drawnCaption = caption;
     const waitsForSession = queuedUntilRunning({
       runtimeRepair: false,
       providerExit: !!timeline && agentChatProviderExited(timeline),
       queuedWithoutTurn,
     });
-    // Once the queue waits for the session, its send receipt still promises
-    // delivery at the end of the turn. Leave the updated hint on the row.
-    if (waitsForSession && timeline?.queued.length && notice?.key === "agentChat.sent.queued") {
-      notice = undefined;
+    // A receipt promising delivery at turn end would contradict the row.
+    if (notice?.key === "agentChat.sent.queued") {
+      if ((waitsForSession || caption) && timeline?.queued.length) notice = undefined;
+      if (listingOnly) paintComposer();
     }
-    paintRows(waitsForSession ? "agentChat.queuedUntilRunning" : "agentChat.queued");
-    paintStatus();
+    paintRows(waitsForSession ? "agentChat.queuedUntilRunning" : "agentChat.queued", waitsForSession ? undefined : caption);
+  }
+
+  function paint(): void {
+    paintMessages();
     paintCards();
     paintComposer();
     followEnd();
@@ -791,7 +806,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   paint();
 
   return {
-    listed: paintStatus,
+    listed: () => paintMessages(true),
     mount(container) {
       frame.mount(container);
     },

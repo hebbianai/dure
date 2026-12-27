@@ -24,10 +24,15 @@ export function stateWords(state: AgentDisplayState, turn: WorkingTurn): string 
 		: AGENT_STATUS_MARK[state].labelKey);
 }
 
+export function compactionCaption(agent?: string): string {
+	return agent ? t("talk.delivery.compacting", { agent }) : t("chat.sentWhileCompacting");
+}
+
 type Time = HTMLElement & { clock: TurnClock };
 
-export function workingWords(turn: LiveTurn): HTMLElement {
-	const words = element("span", "working-turn", stateWords("working", turn));
+export function workingWords(turn: LiveTurn, surface: "list" | "conversation" = "conversation"): HTMLElement {
+	const words = element("span", "working-turn", surface === "conversation" && turn.compactingSinceMs !== undefined
+		? t("common.compactingConversation") : stateWords("working", turn));
 	setWorkingTime(words, turn);
 	return words;
 }

@@ -268,7 +268,7 @@ export function TeamAgentNow({
 									{t("agents.progress.unconfirmed")}
 								</span>
 							) : (
-								<TextShimmer className="shrink-0">{now.compactingSinceMs !== undefined ? `${t("common.compacting")}…` : t(AGENT_STATUS_MARK[now.display].labelKey)}</TextShimmer>
+								<TextShimmer className="shrink-0">{now.compactingSinceMs !== undefined ? t("common.compactingConversation") : t(AGENT_STATUS_MARK[now.display].labelKey)}</TextShimmer>
 							)}
 							{worked && (
 								<>
