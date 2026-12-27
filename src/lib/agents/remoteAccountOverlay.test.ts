@@ -18,10 +18,14 @@ vi.mock("@/lib/ipc", () => ({
 }));
 
 import {
-	isRemoteCredentialUnavailable,
 	preflightRemoteAccountLaunch,
 	prepareRemoteAccountLogin,
+	shareSignInWithServer,
 } from "@/lib/agents/remoteAccountOverlay";
+import {
+	serverSignInCanCopy,
+	serverSignInNeeded,
+} from "@/lib/agents/serverSignIn";
 import { t } from "@/lib/i18n";
 import { type AccountProfile, PROVIDERS, type SshHostConfig } from "@/types";
 
@@ -226,6 +230,7 @@ describe("remote account launch preflight", () => {
 				provider,
 				selected.dir,
 				`.dure/accounts/${provider}-work`,
+				false,
 			);
 			expect(mocks.sshPrepareAccountOverlay).toHaveBeenCalledOnce();
 			finishCopy();
@@ -279,12 +284,34 @@ describe("remote account launch preflight", () => {
 		expect(mocks.sshCopyAccount).not.toHaveBeenCalled();
 	});
 
+	it("leaves only signing in on the server when this computer has no sign-in to copy", async () => {
+		mocks.sshPrepareAccountOverlay.mockRejectedValue({
+			code: "remote_credential_unavailable",
+		});
+		mocks.sshCopyAccount.mockRejectedValue(
+			"credential_transfer_unavailable: open Claude credential: No such file",
+		);
+		const refusal = await preflightRemoteAccountLaunch(
+			host,
+			"claude",
+			"/srv/repo",
+			account,
+		).catch((error: unknown) => error);
+		expect(serverSignInNeeded(refusal)).toBe(
+			t("agents.serverSignIn.refusedNothingToCopy", {
+				account: "work",
+				host: "remote",
+			}),
+		);
+		expect(serverSignInCanCopy(refusal)).toBe(false);
+	});
+
 	it("preserves transfer failures without declaring the remote credential ready", async () => {
 		mocks.sshPrepareAccountOverlay.mockRejectedValueOnce({
 			code: "remote_credential_unavailable",
 		});
 		const failure = new Error(
-			"credential_transfer_unavailable: missing local credential",
+			"credential_file_untrusted: the local credential is a link",
 		);
 		mocks.sshCopyAccount.mockRejectedValue(failure);
 		await expect(
@@ -331,10 +358,12 @@ describe("remote account launch preflight", () => {
 			credentialPresent: false,
 		});
 		await expect(
-			prepareRemoteAccountLogin(host, "/srv/repo", account),
-		).resolves.toBe(
-			'env CLAUDE_CONFIG_DIR="$HOME/.dure/accounts/claude-work" claude auth login',
-		);
+			prepareRemoteAccountLogin({ host, account, cwd: "/srv/repo" }),
+		).resolves.toEqual({
+			commandLine:
+				'env CLAUDE_CONFIG_DIR="$HOME/.dure/accounts/claude-work" claude auth login',
+			signedIn: false,
+		});
 		expect(mocks.sshPrepareAccountOverlay).toHaveBeenCalledWith(
 			{ host: "example.test", user: "tester" },
 			"claude",
@@ -350,31 +379,63 @@ describe("remote account launch preflight", () => {
 		);
 		mocks.sshPrepareAccountOverlay.mockRejectedValue(failure);
 		await expect(
-			prepareRemoteAccountLogin(host, "/srv/repo", account),
+			prepareRemoteAccountLogin({ host, account, cwd: "/srv/repo" }),
 		).rejects.toBe(failure);
 	});
 
+	it("refuses a start that would copy a sign-in that renews itself, naming the account and the server", async () => {
+		mocks.sshPrepareAccountOverlay.mockRejectedValue(
+			"remote_credential_unavailable: remote profile has no credential",
+		);
+		mocks.sshCopyAccount.mockRejectedValue(
+			"remote_credential_copy_needs_choice: this sign-in renews itself, so copying it needs the person's choice",
+		);
+		const refusal = await preflightRemoteAccountLaunch(
+			host,
+			"claude",
+			"/srv/repo",
+			account,
+		).catch((error: unknown) => error);
+		const sentence = t("agents.serverSignIn.refused", {
+			account: "work",
+			host: "remote",
+		});
+		expect(serverSignInNeeded(refusal)).toBe(sentence);
+		// A pane and a receipt keep only its text.
+		expect(serverSignInNeeded((refusal as Error).message)).toBe(sentence);
+		expect(serverSignInNeeded(String(refusal))).toBe(sentence);
+		expect(serverSignInCanCopy(refusal)).toBe(true);
+		expect(mocks.sshCopyAccount.mock.lastCall?.[4]).toBe(false);
+		// The server was not reported ready.
+		expect(mocks.sshPrepareAccountOverlay).toHaveBeenCalledOnce();
+	});
+
+	it("shares this computer's sign-in once the person chose it", async () => {
+		mocks.sshPrepareAccountOverlay.mockRejectedValueOnce(
+			"remote_credential_unavailable: remote profile has no credential",
+		);
+		await shareSignInWithServer({ host, account, cwd: "/srv/repo" });
+		expect(mocks.sshCopyAccount).toHaveBeenCalledExactlyOnceWith(
+			{ host: "example.test", user: "tester" },
+			"claude",
+			account.dir,
+			".dure/accounts/claude-work",
+			true,
+		);
+	});
+
+	it("does not replace a sign-in the server got meanwhile", async () => {
+		await shareSignInWithServer({ host, account, cwd: "/srv/repo" });
+		expect(mocks.sshCopyAccount).not.toHaveBeenCalled();
+	});
+
 	it.each([
-		[
-			new Error(
-				"remote_credential_unavailable: remote profile has no credential",
-			),
-			true,
-		],
-		[
-			"Error: remote_credential_unavailable: remote profile has no credential",
-			true,
-		],
-		[{ code: "remote_credential_unavailable" }, true],
-		[new Error("remote_provider_preflight_failed: unavailable CLI"), false],
-		["Permission denied (publickey)", false],
-		[null, false],
-	])(
-		"offers credential login only for the adapter's missing-auth result (%s)",
-		(error, expected) => {
-			expect(isRemoteCredentialUnavailable(error)).toBe(expected);
-		},
-	);
+		"remote_credential_unavailable: remote profile has no credential",
+		"Permission denied (publickey)",
+		null,
+	])("asks for a server sign-in only after that refusal (%s)", (failure) => {
+		expect(serverSignInNeeded(failure)).toBeUndefined();
+	});
 
 	it("checks the provider/version before provisioning the reviewed overlay", async () => {
 		const receipt = await preflightRemoteAccountLaunch(

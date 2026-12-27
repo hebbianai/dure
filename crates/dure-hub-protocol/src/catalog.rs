@@ -531,6 +531,12 @@ pub struct SessionRecoveryFault {
     /// Absent when the computer doesn't know it, as after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
+    /// The wait itself, where this computer takes the person's choice for it
+    /// from the phone (`SettleFaultV1`). Only the hub whose own backend holds
+    /// it says so. Absent from older computers, and the phone then shows the
+    /// words alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
 }
 
 /// How far the person has read an agent's turns, in the count its runtime
@@ -1660,6 +1666,7 @@ mod tests {
             display_state: Some("waiting".into()),
             recovery_fault: Some(SessionRecoveryFault {
                 cause: Some("overloaded".into()),
+                attempt_id: Some("attempt-1".into()),
             }),
             ..Default::default()
         });
@@ -1668,7 +1675,10 @@ mod tests {
         let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
         assert_eq!(
             wire,
-            serde_json::json!({ "displayState": "waiting", "recoveryFault": { "cause": "overloaded" } })
+            serde_json::json!({
+                "displayState": "waiting",
+                "recoveryFault": { "cause": "overloaded", "attemptId": "attempt-1" },
+            })
         );
         let unknown: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"waiting","recoveryFault":{}}"#).unwrap();
