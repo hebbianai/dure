@@ -434,17 +434,13 @@ async function announceEpisode(
   kind: Exclude<AttentionEpisodeKind, "done">,
   eventId?: string,
 ): Promise<void> {
-  const { agents, projects, sessionAgentRuntimeState, structuredAgentRuntimeTiers } = useStore.getState();
+  const { agents, projects, structuredAgentRuntimeTiers } = useStore.getState();
   const agent = agents.find((item) => item.id === agentId);
   // Read as the episode is announced: by the time the limit lookup
   // answers, the tier may hold a later reading.
   const wait = agent && structuredAgentWait(agent, structuredAgentRuntimeTiers);
   const body = episodeNotificationBody(kind, wait);
-  const terminalDialog =
-    kind === "input" &&
-    agent !== undefined &&
-    sessionAgentRuntimeState[agent.sessionId]?.inputReason === "terminal_dialog";
-  if ((kind === "failure" || terminalDialog) && eventId) {
+  if (kind === "failure" && eventId) {
     const profile = agent && agentRecoveryBackendProfileId(agent, projects);
     if (profile && await createAccountRecoveryClient(profile).ownsLimit(agentId, eventId).catch(() => false)) return;
   }

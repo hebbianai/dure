@@ -37,7 +37,7 @@
 #[path = "limit_notices.rs"]
 mod limit_notices;
 
-pub(crate) use limit_notices::{LimitMoves, LimitNotice, owns_limit};
+pub(crate) use limit_notices::{LimitMoves, LimitNotice, owns_limit, owns_limit_for_session};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -622,11 +622,17 @@ impl Watch {
         let known = owner.heard(runtime, &shown.key);
         let first = owner.first_look(runtime, &shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);
-        let call = match due.as_ref().map(|episode| episode.kind) {
-            Some(EpisodeKind::SignIn) if self.recovery_takes(shown).await => FaultCallV1::NotYet,
-            Some(EpisodeKind::Failure) => self.fault_calls(shown).await,
-            Some(EpisodeKind::Question) => self.dialog_calls(shown).await,
-            _ => FaultCallV1::Now,
+        let call = if limit {
+            FaultCallV1::Never
+        } else {
+            match due.as_ref().map(|episode| episode.kind) {
+                Some(EpisodeKind::SignIn) if self.recovery_takes(shown).await => {
+                    FaultCallV1::NotYet
+                }
+                Some(EpisodeKind::Failure) => self.fault_calls(shown).await,
+                Some(EpisodeKind::Question) => self.dialog_calls(shown).await,
+                _ => FaultCallV1::Now,
+            }
         };
         if call == FaultCallV1::Never {
             due = None;
@@ -797,16 +803,20 @@ impl Watch {
         if !writes_limit_dialogs {
             return FaultCallV1::Now;
         }
+        let rows = &alerting.rows;
+        let now_ms = rows.now_ms();
         match state.native_limits.dialog_decision(
             &shown.agent_id,
             &shown.reading.terminal_epoch,
             attention_id,
+            i64::try_from(now_ms).unwrap_or(i64::MAX),
         ) {
             DialogDecisionV1::NotALimit => FaultCallV1::Now,
-            DialogDecisionV1::Confirmed { .. } => FaultCallV1::NotYet,
+            // Confirmed as a limit: record the dialog as heard so a subsequent
+            // recovery move commit can never leak it as a Question alert.
+            DialogDecisionV1::Confirmed { .. } => FaultCallV1::Never,
             DialogDecisionV1::Pending => {
-                let rows = &alerting.rows;
-                let age = rows.wait_age(&shown.key, &shown.reading, rows.now_ms());
+                let age = rows.wait_age(&shown.key, &shown.reading, now_ms);
                 if age >= LIMIT_DIALOG_DECIDES_WITHIN_MS {
                     FaultCallV1::Now
                 } else {

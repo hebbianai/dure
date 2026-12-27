@@ -16,7 +16,6 @@ use dure_app::{
 
 use crate::agent_conversation_outcome::read_tail;
 use crate::agent_recovery::DialogDecisionV1;
-use crate::agent_runtime_transition_apply::limit_message;
 use crate::hmux_session_inspection::{AgentRuntimeState, HmuxSessionInspection};
 use crate::provider_login_observation::LaunchLimit;
 use crate::{ServiceState, utc_minute};
@@ -148,20 +147,11 @@ pub(crate) async fn limit_stop(
         ) else {
             return Ok(None);
         };
-        let conversation = host
-            .provider_conversation_identity
-            .as_ref()
-            .map(|identity| identity.conversation_id.as_str());
-        return Ok(terminal_reading(
-            state,
-            &selection,
-            &host.terminal_epoch,
-            shown,
-            conversation,
-            now_ms,
-        )
-        .await?
-        .map(|reading| reading.stop));
+        return Ok(
+            terminal_reading(state, &selection, &host.terminal_epoch, shown, now_ms)
+                .await?
+                .map(|reading| reading.stop),
+        );
     }
     let Some(binding) = state.store.agent_interaction_for_agent(agent_id).await? else {
         return Ok(None);
@@ -262,7 +252,6 @@ pub(crate) async fn terminal_reading(
     selection: &AgentRuntimeSelectionV1,
     epoch: &str,
     shown: &AgentRuntimeState,
-    conversation: Option<&str>,
     now_ms: i64,
 ) -> Result<Option<LimitReading>, DomainStoreErrorV1> {
     let attempt = state
@@ -281,47 +270,37 @@ pub(crate) async fn terminal_reading(
             }
             _ => None,
         });
+    // `agent_recovery::limit_dialog` is the single classifier for Claude's
+    // `terminal_dialog` episodes (`state.native_limits`). Never shortcut while
+    // `Pending`, or Pass 1 races ahead of `limit_dialog` and sends an
+    // ungrouped notice without the reset time or model scope.
     let dialog_limit = match shown.terminal_dialog().filter(|_| {
         dure_provider_profile::transcript::writes_api_errors(selection.provider_id.as_str())
     }) {
-        Some(attention_id) => {
-            match state
-                .native_limits
-                .dialog_decision(&selection.agent_id, epoch, attention_id)
-            {
-                DialogDecisionV1::Confirmed {
-                    models,
-                    resets_at_ms,
-                } => Some((models, resets_at_ms)),
-                DialogDecisionV1::NotALimit => None,
-                DialogDecisionV1::Pending => match conversation {
-                    Some(conversation)
-                        if attempt.is_none()
-                            && limit_message(state, selection, conversation)
-                                .await
-                                .is_some() =>
-                    {
-                        Some((None, None))
-                    }
-                    _ => None,
-                },
-            }
-        }
+        Some(attention_id) => match state.native_limits.dialog_decision(
+            &selection.agent_id,
+            epoch,
+            attention_id,
+            now_ms,
+        ) {
+            DialogDecisionV1::Confirmed {
+                models,
+                resets_at_ms,
+            } => Some((models, resets_at_ms)),
+            DialogDecisionV1::NotALimit | DialogDecisionV1::Pending => None,
+        },
         None => None,
     };
     let login = state
         .credential_profiles
         .observe_profile_login(&selection.provider_id, &selection.execution_profile, now_ms)
         .await;
-    let model = selection
-        .model
+    // Prefer the model `limit_dialog` read from Claude's live conversation
+    // over spawn-time `selection.model` (which may be unset or pre-`/model`).
+    let model = dialog_limit
         .as_ref()
-        .map(|model| model.as_str())
-        .or_else(|| {
-            dialog_limit
-                .as_ref()
-                .and_then(|(models, _)| models.as_deref())
-        });
+        .and_then(|(models, _)| models.as_deref())
+        .or_else(|| selection.model.as_ref().map(|model| model.as_str()));
     let window = login
         .as_ref()
         .and_then(|login| login.launch_limit(model, now_ms));
@@ -351,7 +330,20 @@ pub(crate) async fn terminal_reading(
             attempt.continuation != AgentNativeRecoveryContinuationV1::NotStarted,
             attempt.resume_at_ms,
         ),
-        None => unattempted(state, &selection.provider_id, now_ms).await?,
+        None => {
+            let unattempted = unattempted(state, &selection.provider_id, now_ms).await?;
+            // With recovery active and Claude's limit dialog confirmed without
+            // a usage reading yet (`LimitDecisionV1::Undecided`), recovery is
+            // waiting for a newer usage reading to move the agent.
+            if unattempted == LimitRecovery::Undecided
+                && matches!(dialog_limit, Some((_, None)))
+                && window.is_none()
+            {
+                LimitRecovery::AwaitsReading
+            } else {
+                unattempted
+            }
+        }
     };
     // The reset recovery waits for may be that of a window that is not used
     // up, so without that wait only a used-up one is named. For a Claude limit

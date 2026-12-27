@@ -66,23 +66,17 @@ async fn current_on(
     let (key, session, reading) = match runtime {
         ChildRuntime::Terminal(selection, authority) => {
             let inspection;
-            let (runtime, conversation) = match host {
-                Some(runtime) => (runtime, authority.binding.provider_conversation_id.clone()),
+            let runtime = match host {
+                Some(runtime) => runtime,
                 None => {
                     inspection = inspect_terminal(state, &selection, &authority)
                         .await
                         .map_err(|_| Lookup::Retry)?
                         .ok_or(Lookup::Absent)?;
-                    let runtime = inspection
+                    inspection
                         .agent_runtime_state
                         .as_ref()
-                        .ok_or(Lookup::Absent)?;
-                    let conversation =
-                        crate::agent_runtime_transition_apply::native_source_conversation(
-                            &authority,
-                            &inspection,
-                        );
-                    (runtime, conversation)
+                        .ok_or(Lookup::Absent)?
                 }
             };
             let key = &authority.binding.session_id;
@@ -98,17 +92,11 @@ async fn current_on(
             {
                 return Err(Lookup::Absent);
             }
-            let reading = terminal_reading(
-                state,
-                &selection,
-                &authority.terminal_epoch,
-                runtime,
-                conversation.as_deref(),
-                now,
-            )
-            .await
-            .map_err(|_| Lookup::Retry)?
-            .ok_or(Lookup::Absent)?;
+            let reading =
+                terminal_reading(state, &selection, &authority.terminal_epoch, runtime, now)
+                    .await
+                    .map_err(|_| Lookup::Retry)?
+                    .ok_or(Lookup::Absent)?;
             (
                 key.clone(),
                 Some(WorkflowSessionGenerationV1::from_checkpoint_authority(
@@ -171,6 +159,34 @@ pub(crate) async fn owns_limit(
 ) -> bool {
     state.phone_hub.notices.subscribers() > 0
         && current(state, agent, event, None, now).await.is_ok()
+}
+
+/// Whether `LimitNotices` owns `event` for a terminal agent bound to `key`,
+/// so a `Producer::Screen` Question/Failure alert never duplicates or overrides
+/// the limit notice on paired phones (#4724).
+pub(crate) async fn owns_limit_for_session(
+    state: &ServiceState,
+    key: &str,
+    event: &str,
+    now: i64,
+) -> bool {
+    if !state.phone_hub.notices.on() {
+        return false;
+    }
+    let Some(owners) =
+        crate::agent_runtime_session_lookup::session_owners(state, key, None, 4).await
+    else {
+        return false;
+    };
+    for owner in owners {
+        if current(state, &owner.agent_id, event, None, now)
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn opaque(key: &impl serde::Serialize) -> String {

@@ -926,6 +926,21 @@ impl PhoneHubService {
                 .ok_or_else(|| BackendDispatchError::from("phone_hub_request_invalid"))?;
             if let Some(subject) = &alert.about {
                 self.let_the_watch_look(&owner, subject.key.as_str()).await;
+                if matches!(
+                    alert.occasion,
+                    dure_phone_hub::alerts::Occasion::Question
+                        | dure_phone_hub::alerts::Occasion::Failure
+                ) && let Some(backend) = self.alerting().and_then(|a| a.backend.upgrade())
+                    && watch::owns_limit_for_session(
+                        &backend,
+                        subject.key.as_str(),
+                        &alert.event_id,
+                        crate::now_ms().unwrap_or(0),
+                    )
+                    .await
+                {
+                    return Ok(json!({ "schemaVersion": 1 }));
+                }
             }
             let raised = owner
                 .raise(

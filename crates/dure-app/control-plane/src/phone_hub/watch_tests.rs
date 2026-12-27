@@ -3091,7 +3091,21 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
     }
 
     // Pass 2: once recovery rules plain-agent out as NeverALimit, its normal
-    // Question ("input") alert goes through cleanly.
+    // Question ("input") alert goes through cleanly. Also verify that a
+    // Producer::Screen Question alert for reset-agent is suppressed by
+    // owns_limit_for_session, and that forgetting reset-agent's native_limits
+    // after it was heard never leaks a spurious Question alert.
+    assert!(
+        owns_limit_for_session(
+            &state,
+            "reset-agent-session",
+            "hmux:reset-agent-session:reset-agent-terminal:attention:dialog-reset",
+            now_ms,
+        )
+        .await
+    );
+    state.native_limits.forget(&agent_reset);
+    watched.later(Duration::from_secs(35));
     state.native_limits.decide(
         &agent_plain,
         "plain-agent-terminal",
@@ -3111,6 +3125,79 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
             "plain-agent-terminal:attention:dialog-plain"
         )]
     );
+}
+
+/// With automatic recovery active and a Claude limit dialog still waiting on
+/// a fresh usage reading (`LimitDecisionV1::Undecided`), `LimitNotices` waits
+/// (`AwaitsReading`) rather than alerting prematurely after 30 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_limit_dialog_with_active_recovery_waits_for_usage_reading() {
+    use crate::agent_recovery::LimitDecisionV1;
+
+    let mut watched = Watched::hosting().await;
+    let _phone = watched.phone("aa", PushPreference::All);
+    watched
+        .alerting()
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        });
+    watched.hosts.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
+
+    let agent = watched.hosts.add("waiting-reading", "claude").await;
+    let mut working = state("waiting-reading-terminal", 0, None);
+    working["activity"] = "working".into();
+    watched.hosts.inspect("waiting-reading", "claude", &working);
+    watched.hosts.show("waiting-reading", working);
+    assert_eq!(watched.pass().await, []);
+
+    let dialog = claude_terminal_dialog("waiting-reading-terminal", "dialog-wait");
+    watched.hosts.inspect("waiting-reading", "claude", &dialog);
+    watched.hosts.show("waiting-reading", dialog);
+
+    let now_ms = watched.clock.load(Ordering::SeqCst) as i64;
+    let state = Arc::new(watched.hosts.state);
+    state
+        .store
+        .put_provider_recovery_policy(&ProviderRecoveryPolicyPutV1 {
+            schema_version: 1,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            enabled: true,
+            continue_after_reset: false,
+            fallback_accounts: Vec::new(),
+            paused_until_ms: None,
+            updated_at_ms: now_ms,
+        })
+        .await
+        .unwrap();
+    state.native_limits.decide(
+        &agent,
+        "waiting-reading-terminal",
+        "dialog-wait",
+        LimitDecisionV1::Undecided { read_at_ms: None },
+        None,
+    );
+
+    let (_, mut events) = state.phone_hub.notices.join().unwrap();
+    let clock = Arc::clone(&watched.clock);
+    let read_clock = move || clock.load(Ordering::SeqCst);
+    let mut pass = HostPass::default();
+    let mut watch = AlertWatch::start(&state, Arc::downgrade(&state), Arc::new(read_clock));
+
+    // Pass 1 (t = 0) and Pass 2 (t = +35 s): still settling via AwaitsReading,
+    // so neither a Question push nor a premature LimitNotice fires.
+    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
+        .await
+        .unwrap();
+    watch.settled().await;
+    watched.later(Duration::from_secs(35));
+    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
+        .await
+        .unwrap();
+    watch.settled().await;
+    assert_eq!(watched.pushes.take(), []);
+    assert!(events.try_recv().is_err());
 }
 
 /// While account recovery is moving a Claude agent off its limit dialog to
