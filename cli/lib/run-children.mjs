@@ -77,7 +77,7 @@ function validSettlement(run) {
   const { settlement, launchState } = run;
   const prompt = firstPromptAnswer(run.firstPrompt);
   if (settlement === undefined) return launchState !== "succeeded" && prompt?.state !== "written" && run.outcomeId === undefined;
-  if (launchState !== "succeeded" && !prompt) return false;
+  if (launchState !== "succeeded" && (launchState !== "prompt_delivery_uncertain" || (!prompt && settlement?.state !== "unavailable"))) return false;
   if (run.outcomeId !== undefined && !/^[0-9a-f]{32}$/u.test(run.outcomeId)) return false;
   const turn = (value) => value === undefined || value === null || decimal(value);
   return Object.hasOwn(SETTLEMENT_STATES, settlement?.state) &&
@@ -93,17 +93,13 @@ function validSettlement(run) {
 function settledChild(run) {
   const { state, ...detail } = run.settlement ?? {};
   const firstPrompt = firstPromptAnswer(run.firstPrompt);
-  const current = SETTLEMENT_STATES[state];
-  const settled = { ...current, ...detail, ...(firstPrompt ? { firstPrompt } : {}), ...(run.outcomeId ? { outcomeId: run.outcomeId } : {}) };
-  if (state === "unavailable" || current?.state === "attention_required" || state === "turn_completed" ||
-      (state === "working" && firstPrompt?.state === "let_go") ||
-      (current?.state === "exited" && (firstPrompt?.state === "unknown" ||
-        (firstPrompt?.reason !== "agent_exited" && detail.turnCompletedCount == null))) ||
-      BigInt(detail.turnCompletedCount ?? detail.turnCompletedSequence ?? 0) > 0n) return settled;
+  if (state) return { ...SETTLEMENT_STATES[state], ...detail, ...(firstPrompt && { firstPrompt }),
+    ...(run.outcomeId && { outcomeId: run.outcomeId }) };
+  // Only a backend without settlement leaves us with the launch alone.
   if (firstPrompt?.state === "held") return { state: "launching", firstPrompt };
   if (firstPrompt?.state === "let_go") return { state: "launch_failed", firstPrompt };
   if (firstPrompt?.state === "unknown") return { state: "unobservable", firstPrompt };
-  return (!firstPrompt && unfinishedLaunch(run)) || settled;
+  return unfinishedLaunch(run);
 }
 
 function invalidResponse() {

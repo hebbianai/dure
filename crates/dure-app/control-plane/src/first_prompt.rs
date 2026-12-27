@@ -174,6 +174,9 @@ impl FirstPrompts {
             .answers
             .iter()
             .rfind(|(key, _)| key.session_id == session && key.workspace_id == workspace)?;
+        if !answer.is_settled() {
+            return None;
+        }
         Some(json!({
             "schemaVersion": 1, "firstPrompt": answer.wire()?,
             "session": {"session_id":session,"workspace_id":workspace,"terminal_epoch":key.terminal_epoch}

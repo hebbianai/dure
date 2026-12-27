@@ -25,7 +25,7 @@ pub(super) async fn host_says(state: &ServiceState, agent: &AgentIdV1, said: Val
 
 /// The agent runs in another terminal now, as after a move to another
 /// account or a restart.
-async fn runs_elsewhere_now(state: &ServiceState, agent: &AgentIdV1) {
+pub(super) async fn runs_elsewhere_now(state: &ServiceState, agent: &AgentIdV1) {
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
     )
@@ -476,4 +476,37 @@ async fn sessions_show_keeps_a_first_prompt_when_the_session_is_gone() {
         .unwrap();
     assert_eq!(read["firstPrompt"]["state"], "written");
     assert_eq!(read["session"]["terminal_epoch"], session.terminal_epoch);
+}
+
+#[tokio::test]
+async fn an_unread_worker_does_not_end_a_first_prompt_wait() {
+    for answer in [FirstPrompt::LetGo(WriteFailed), FirstPrompt::Unknown] {
+        let (_root, state, _, _) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![held()]).await;
+        let failure = delegate_once(&state, request()).await.unwrap_err();
+        let task = receipt(failure.details.as_ref().unwrap());
+        settle_all(&state, answer).await;
+        let session = task.session.as_ref().unwrap();
+        fs::write(
+            state
+                .hmux_identity
+                .discovery_root
+                .join(format!("session-{}.json", session.session_id)),
+            "malformed",
+        )
+        .unwrap();
+        if answer == FirstPrompt::Unknown {
+            assert!(
+                state
+                    .first_prompts
+                    .remembered(&session.session_id, &session.workspace_id)
+                    .is_none()
+            );
+        }
+        let read = delegation_receipt(&state, task.clone()).await.unwrap();
+        assert_eq!(read["settlement"]["state"], "unavailable", "{read}");
+        worker_report(&state, &task, answer.wire().unwrap(), "working");
+        let read = delegation_receipt(&state, task).await.unwrap();
+        assert_eq!(read["settlement"]["state"], "working", "{read}");
+    }
 }

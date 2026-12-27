@@ -814,17 +814,30 @@ async fn type_message(
     Ok(())
 }
 
-/// What the Host that just took this prompt to hold says of it. One that did
-/// not answer is asked again as it is followed.
+/// Read this worker's own terminal. A failed read says nothing about an exit.
 pub(crate) async fn prompt_host(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
-) -> Option<HmuxSessionInspection> {
-    let asked = AgentSpawnParentV1 {
-        session_id: session.session_id.clone(),
-        workspace_id: session.workspace_id.clone(),
+) -> Result<HmuxSessionInspection, BackendDispatchError> {
+    let fence = crate::HmuxStopFence {
+        runner_principal: session.runner_principal.clone(),
+        runner_instance: session.runner_instance.clone(),
+        channel_epoch: session.channel_epoch.clone(),
+        host_instance_id: session.host_instance_id.clone(),
+        terminal_epoch: session.terminal_epoch.clone(),
     };
-    inspect(state, &asked).await.ok()
+    let host = crate::query_hmux_for_runtime_transition(
+        &state.hmux_identity,
+        &session.session_id,
+        &session.workspace_id,
+        &fence,
+    )
+    .await
+    .map_err(|e| BackendDispatchError::from(e.code()))?;
+    if host.provider_id != session.provider_id.as_str() {
+        return Err("hmux_descriptor_mismatch".into());
+    }
+    Ok(host)
 }
 
 enum HeldAttempt {

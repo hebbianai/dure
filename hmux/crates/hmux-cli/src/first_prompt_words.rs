@@ -2,10 +2,20 @@
 //! the target as a shell argument, with the workspace for an exact Session.
 use serde_json::Value;
 
-pub(crate) fn prompt_words(answer: &Value, name: &str, target: &str) -> (String, Option<String>) {
-    if answer.is_null() {
+pub(crate) fn prompt_words(
+    answer: Option<&Value>,
+    name: &str,
+    target: &str,
+) -> (String, Option<String>) {
+    let Some(answer) = answer else {
         return (
             "This Host did not answer about the first prompt. Please check again.".into(),
+            None,
+        );
+    };
+    if answer.is_null() {
+        return (
+            "This Host can't say what became of the first prompt.".into(),
             None,
         );
     }

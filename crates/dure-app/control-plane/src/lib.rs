@@ -3608,20 +3608,12 @@ async fn delegation_receipt(
         let mut answer = FirstPrompt::of(stored.as_ref());
         if uncertain || matches!(answer, FirstPrompt::LetGo(_)) {
             let epoch = &session.terminal_epoch;
-            let host = agent_inbox::prompt_host(state, session).await.filter(|h| {
-                &h.terminal_epoch == epoch
-                    && h.agent_runtime_state
-                        .as_ref()
-                        .is_none_or(|s| s.is_well_formed(epoch))
-            });
+            let host = agent_inbox::prompt_host(state, session).await;
             if uncertain {
-                answer = state.first_prompts.standing(epoch, host.as_ref());
+                answer = state.first_prompts.standing(epoch, host.as_ref().ok());
             }
-            if matches!(answer, FirstPrompt::LetGo(_))
-                && let Some(later) = host.as_ref().and_then(child_result_delivery::after_loss)
-            {
-                result["settlement"] = json!({"state":later});
-            }
+            let (current, _) = child_result_delivery::after_loss(host.as_ref().ok(), false, answer);
+            result["settlement"] = json!({"state":current});
         }
         if let Some(value) = answer.wire() {
             if uncertain

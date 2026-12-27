@@ -105,10 +105,10 @@ const QA_TOOLING_PATHS = new Set([
 ]);
 const CLI_SCRIPT_PATHS = new Set(["cli/dure.mjs"]);
 const CLI_SCRIPT_PREFIXES = ["cli/lib/"];
-// The CLI command that Hmux's tests run against the real `hmux`: its module and
-// everything that imports. push-gate-scope.test.mjs holds the list to both.
 const PROMPT_WORDS = "cli/lib/first-prompt-words.json";
 const PROMPT_FORMATTER = "hmux/crates/hmux-cli/src/first_prompt_words.rs";
+// The CLI command that Hmux's tests run against the real `hmux`: its module and
+// everything that imports. push-gate-scope.test.mjs holds the list to both.
 const HMUX_TESTED_CLI_PATHS = new Set([
   "cli/lib/bounded-command.mjs",
   "cli/lib/managed-rehost-identity.mjs",

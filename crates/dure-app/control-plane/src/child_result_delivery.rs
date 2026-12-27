@@ -422,9 +422,15 @@ impl LinkedChild {
         if observed.outcome == ChildOutcomeV1::TurnCompleted {
             self.heard_turn = Some(observed.marker.clone());
         }
-        self.loss_told |= observed.marker.starts_with("first_prompt:");
+        let loss = observed.marker.starts_with("first_prompt:");
+        self.loss_told |= loss;
         self.delivered = Some(observed.marker.clone());
-        self.settled = true;
+        // Reporting a missed start can precede a turn that is still running.
+        self.settled = !loss
+            || self
+                .terminal
+                .as_ref()
+                .is_none_or(|t| shown_outcome(&t.inspection).2 == "launch_failed");
         self.finished = observed.outcome.ends_run();
     }
 
@@ -958,23 +964,16 @@ async fn deliver_outcome(
     let start_wait = host
         .filter(|_| observed.outcome == ChildOutcomeV1::InputRequired)
         .and_then(StartWait::of);
-    let limit = match observed.outcome {
-        ChildOutcomeV1::Error
-            if observed.wait.is_some() || observed.marker.starts_with("first_prompt:") =>
-        {
-            None
-        }
-        ChildOutcomeV1::Error => {
-            // Recovery may continue a chat child while the next try waits for
-            // its runtime, so an error not yet told is read again each time.
-            child.conversation = None;
-            limit_stop(state, &child.agent_id, host, now)
-                .await
-                .map_err(|_| BackendDispatchError::from("child_result_limit_unavailable"))?
-        }
-        _ => None,
-    };
-    if observed.outcome == ChildOutcomeV1::Error && observed.wait.is_none() {
+    let limit = if observed.outcome == ChildOutcomeV1::Error
+        && observed.wait.is_none()
+        && !observed.marker.starts_with("first_prompt:")
+    {
+        // Recovery may continue a chat child while the next try waits for
+        // its runtime, so an error not yet told is read again each time.
+        child.conversation = None;
+        let limit = limit_stop(state, &child.agent_id, host, now)
+            .await
+            .map_err(|_| BackendDispatchError::from("child_result_limit_unavailable"))?;
         let since = child.settling_since(&observed.marker, now);
         let repaired = match child.terminal.as_ref().map(|reading| &reading.inspection) {
             Some(host) => passing_fault::is_repaired(state, &child.agent_id, host, since, now)
@@ -985,7 +984,10 @@ async fn deliver_outcome(
         if repaired || limit.is_some_and(|stop| stop.is_settling(since, now)) {
             return Ok(nothing(child));
         }
-    }
+        limit
+    } else {
+        None
+    };
     let answer = async {
         match &observed.result {
             Some(source) => source.read(state).await,
@@ -1374,74 +1376,75 @@ async fn observe_child(
             }),
     };
     let host = child.terminal.as_ref().map(|held| &held.inspection);
-    let outcome = if archived {
-        Some(ChildOutcomeV1::Exited)
+    let held = child.held_epoch.as_ref() == Some(epoch);
+    let answer = if held {
+        state.first_prompts.standing(epoch, host)
     } else {
-        host.and_then(classify)
+        FirstPrompt::NotSaid
     };
-
+    let (settlement, outcome) = after_loss(host, archived, answer);
     let turns = host
         .and_then(HmuxSessionInspection::turn_completed_count)
         .unwrap_or(0);
-    // The Host keeps the loss for the epoch, even after someone sends again.
-    // A later question, approval or turn is the news the parent needs.
-    if matches!(outcome, None | Some(ChildOutcomeV1::Exited))
-        && child.held_epoch.as_ref() == Some(epoch)
-        && child.heard_turn.is_none()
-        && turns == 0
-    {
-        let marker = format!("first_prompt:{epoch}");
-        let answer = state.first_prompts.standing(epoch, host);
-        if let FirstPrompt::LetGo(reason) = answer
-            && (host.is_some_and(|host| after_loss(host).is_none()) || reason == AgentExited)
-        {
-            if child.loss_told {
-                return Ok(Observation::Settled);
-            }
-            let answer = answer.wire().expect("a lost prompt carries a reason");
+    // A person's own turn may already be over when we first see the loss.
+    // Tell the parent what happened to its task first, then report that turn.
+    if let FirstPrompt::LetGo(reason) = answer {
+        if !child.loss_told {
+            let wire = answer.wire().expect("a lost prompt carries a reason");
             let (why, send) =
-                first_prompt_words::prompt_words(&answer, &child.name, child.agent_id.as_str());
+                first_prompt_words::prompt_words(Some(&wire), &child.name, child.agent_id.as_str());
+            let diagnostic = if settlement == "launch_failed" {
+                format!("{why}\n\n{}", send.unwrap_or_default())
+            } else {
+                match why.rsplit_once(". ") {
+                    Some((fact, _)) => format!("{fact}."),
+                    None => why,
+                }
+            };
             return Ok(Observation::Outcome(ObservedOutcome {
                 outcome: ChildOutcomeV1::Error,
                 interface: AgentInterface::Terminal,
-                marker,
+                marker: format!("first_prompt:{epoch}:{}", reason.as_str()),
                 open_requests: Vec::new(),
                 result: None,
-                diagnostic: Some(format!("{why}\n\n{}", send.unwrap_or_default())),
+                diagnostic: Some(diagnostic),
                 cloud_result: None,
                 wait: None,
             }));
         }
-        // A restart can lose the Host's answer. The existing notice or inbox
-        // entry still proves this zero-turn exit was reported as a loss.
-        if outcome == Some(ChildOutcomeV1::Exited) {
-            let unavailable = |_| BackendDispatchError::from("child_result_message_unavailable");
-            let sent = async |marker: String| -> Result<bool, BackendDispatchError> {
-                Ok(match &child.parent {
-                    LinkedParent::Here(parent) => !state
-                        .store
-                        .orchestration_message_progress(&interaction_id(run, parent, &marker))
-                        .await
-                        .map_err(unavailable)?
-                        .is_empty(),
-                    LinkedParent::Client(parent) => state
-                        .store
-                        .client_outbox_status(
-                            &client_entry_id(run, parent, &marker),
-                            now_ms()
-                                .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
-                        )
-                        .await
-                        .map_err(unavailable)?
-                        .is_some(),
-                })
-            };
-            if (child.loss_told || sent(marker).await?)
-                && !sent(format!("turn_completed:{epoch}:1")).await?
-            {
-                child.finished = true;
-                return Ok(Observation::Settled);
-            }
+        if settlement == "launch_failed" && outcome.is_none() {
+            return Ok(Observation::Settled);
+        }
+    }
+    // Only this reason already told the parent that the child ended.
+    if held && outcome == Some(ChildOutcomeV1::Exited) && turns == 0 && child.heard_turn.is_none() {
+        let marker = format!("first_prompt:{epoch}:agent_exited");
+        let unavailable = |_| BackendDispatchError::from("child_result_message_unavailable");
+        let sent = async |marker: String| -> Result<bool, BackendDispatchError> {
+            Ok(match &child.parent {
+                LinkedParent::Here(parent) => !state
+                    .store
+                    .orchestration_message_progress(&interaction_id(run, parent, &marker))
+                    .await
+                    .map_err(unavailable)?
+                    .is_empty(),
+                LinkedParent::Client(parent) => state
+                    .store
+                    .client_outbox_status(
+                        &client_entry_id(run, parent, &marker),
+                        now_ms()
+                            .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
+                    )
+                    .await
+                    .map_err(unavailable)?
+                    .is_some(),
+            })
+        };
+        if (child.delivered.as_ref() == Some(&marker) || sent(marker).await?)
+            && !sent(format!("turn_completed:{epoch}:1")).await?
+        {
+            child.finished = true;
+            return Ok(Observation::Settled);
         }
     }
     if archived {
@@ -1473,14 +1476,13 @@ async fn observe_child(
         child.heard_turn.as_deref(),
         turns_reported,
     );
-    let count = turns;
     let marker = outcome_marker(outcome, &authority.terminal_epoch, inspection);
     // Only an answered turn has a final response; a pending question or
     // approval is the provider's prompt, not its result.
     let answered = matches!(
         outcome,
         ChildOutcomeV1::TurnCompleted | ChildOutcomeV1::Exited
-    ) && count > 0;
+    ) && turns > 0;
     let result = answered
         .then(|| terminal_source(&selection, &authority, Some(inspection)))
         .flatten();
@@ -1740,40 +1742,34 @@ async fn read_settlement(
             } else {
                 inspect_terminal(state, &selection, &authority).await?
             };
-            let mut lost = false;
-            if let Some((receipt, answer)) = prompt {
+            let host = host.as_ref();
+            let answer = if let Some((receipt, answer)) = prompt {
                 use crate::agent_spawn_apply::first_prompt_on;
-                *answer =
-                    first_prompt_on(state, receipt, &selection, &authority, host.as_ref()).await;
-                lost = matches!(answer, FirstPrompt::LetGo(_));
-            }
-            if archived {
-                return Ok((
-                    json!({
-                        "state": ChildOutcomeV1::Exited.code(),
-                        "turnCompletedCount": Value::Null,
-                    }),
-                    Some(format!("exited:{}", authority.terminal_epoch)),
-                ));
-            }
-            // Another provider runs in the Session now.
-            let Some(inspection) = host else {
-                return Ok(working);
+                *answer = first_prompt_on(state, receipt, &selection, &authority, host).await;
+                if archived && matches!(answer, FirstPrompt::NotSaid | FirstPrompt::Held) {
+                    *answer = FirstPrompt::Unknown;
+                }
+                *answer
+            } else {
+                FirstPrompt::NotSaid
             };
-            let outcome = classify(&inspection);
-            let settled = match outcome {
-                Some(outcome) => outcome.code(),
-                None if inspection.agent_runtime_state.is_none() => "unobservable",
-                None if lost && after_loss(&inspection).is_none() => "launch_failed",
-                None => "working",
+            let (settled, outcome) = after_loss(host, archived, answer);
+            if settled == "unavailable" {
+                return Err("hmux_descriptor_unavailable".into());
+            }
+            let marker = if archived {
+                Some(format!("exited:{}", authority.terminal_epoch))
+            } else {
+                outcome
+                    .zip(host)
+                    .map(|(outcome, host)| outcome_marker(outcome, &authority.terminal_epoch, host))
             };
             (
                 json!({
                     "state": settled,
-                    "turnCompletedCount": inspection.turn_completed_count().map(|count| count.to_string()),
+                    "turnCompletedCount": host.and_then(HmuxSessionInspection::turn_completed_count).map(|n| n.to_string()),
                 }),
-                outcome
-                    .map(|outcome| outcome_marker(outcome, &authority.terminal_epoch, &inspection)),
+                marker,
             )
         }
         ChildRuntime::Chat(binding) => {
@@ -1874,13 +1870,32 @@ fn chat_outcome(
     })
 }
 
-/// A Host keeps the first loss throughout its epoch. Only an idle agent
-/// with no finished turn is still waiting for its first work.
-pub(crate) fn after_loss(host: &HmuxSessionInspection) -> Option<&'static str> {
-    if host.is_agent_quiescent() && host.turn_completed_count() == Some(0) {
-        return None;
-    }
-    Some(classify(host).map_or("working", |outcome| outcome.code()))
+/// A first prompt describes the start. Only the exact idle Host with no
+/// later work can still be waiting for a replacement.
+pub(crate) fn after_loss(
+    host: Option<&HmuxSessionInspection>,
+    archived: bool,
+    prompt: FirstPrompt,
+) -> (&'static str, Option<ChildOutcomeV1>) {
+    use ChildOutcomeV1::Exited;
+    let outcome = archived
+        .then_some(Exited)
+        .or_else(|| host.and_then(classify));
+    let turns = host.and_then(HmuxSessionInspection::turn_completed_count);
+    let waiting = turns == Some(0)
+        && host.is_some_and(|h| h.controller_input_pending != Some(true) && h.is_agent_quiescent());
+    let state = match (outcome, prompt) {
+        (Some(Exited), FirstPrompt::LetGo(AgentExited)) if turns.unwrap_or(0) == 0 => {
+            "launch_failed"
+        }
+        (Some(outcome), _) => outcome.code(),
+        (None, FirstPrompt::LetGo(_)) if waiting => "launch_failed",
+        (None, FirstPrompt::Unknown) if waiting => "unobservable",
+        (None, _) if host.is_some_and(|h| h.agent_runtime_state.is_some()) => "working",
+        (None, FirstPrompt::NotSaid) if host.is_some() => "unobservable",
+        _ => "unavailable",
+    };
+    (state, outcome)
 }
 
 /// The outcome a terminal child's Host shows, by its marker, before
@@ -1888,14 +1903,13 @@ pub(crate) fn after_loss(host: &HmuxSessionInspection) -> Option<&'static str> {
 /// show the same one tell a parent nothing new.
 fn shown_outcome(
     inspection: &HmuxSessionInspection,
-) -> (Option<String>, crate::first_prompt::FirstPrompt) {
+) -> (Option<String>, FirstPrompt, &'static str) {
+    let prompt = inspection.first_prompt(&inspection.terminal_epoch);
+    let (state, outcome) = after_loss(Some(inspection), false, prompt);
     (
-        classify(inspection)
-            .map(|outcome| outcome_marker(outcome, &inspection.terminal_epoch, inspection)),
-        match inspection.first_prompt(&inspection.terminal_epoch) {
-            FirstPrompt::LetGo(_) if after_loss(inspection).is_some() => FirstPrompt::NotSaid,
-            prompt => prompt,
-        },
+        outcome.map(|o| outcome_marker(o, &inspection.terminal_epoch, inspection)),
+        prompt,
+        state,
     )
 }
 
@@ -2471,6 +2485,21 @@ mod tests {
             "controllerInputPending": false,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_second_send_counts_as_work_before_the_first_prompt_hook_reports() {
+        let mut host = inspection("ready", runtime("waiting", "none", "0"));
+        host.controller_input_pending = Some(true);
+        assert_eq!(
+            after_loss(
+                Some(&host),
+                false,
+                FirstPrompt::LetGo(hmux_session_protocol::FreshPromptLetGoReason::WriteFailed)
+            )
+            .0,
+            "working"
+        );
     }
 
     #[test]

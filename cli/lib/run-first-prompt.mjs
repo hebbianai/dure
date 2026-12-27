@@ -32,7 +32,7 @@ export function askingFirstPrompt(requestBackend = performBackendProfileRequest)
         ...(request.operation === "agent_spawn.status" ? { body: { ...request.body, observeFirstPrompt: true } } : {}) }, options);
       const { firstPrompt, settlement: reading, ...result } = response.result ?? {};
       said = firstPrompt;
-      settlement = reading;
+      settlement = firstPrompt?.settlement ?? reading;
       epoch = result.session?.terminal_epoch;
       return { ...response, result };
     },
@@ -43,7 +43,7 @@ export function askingFirstPrompt(requestBackend = performBackendProfileRequest)
 export function firstPromptLines(firstPrompt, { name = "The agent", selector, backendId, workspaceId }, later) {
   if (!firstPrompt) return [];
   const template = words[firstPrompt.reason ?? firstPrompt.state];
-  const history = later && firstPrompt.state === "let_go";
+  const history = later && later !== "launch_failed" && later !== "unobservable" && ["let_go", "unknown"].includes(firstPrompt.state);
   const line = (history ? template.split(". ")[0] + "." : template).replace("{name}", () => name);
   if (firstPrompt.reason === "person_prompt" && ["completed", "turn_completed"].includes(later))
     return [line + " The finished turn may belong to the message the person typed first."];

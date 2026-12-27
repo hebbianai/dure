@@ -298,3 +298,24 @@ it("puts inbox tracking first and gives one follow-up for a held message in send
   expect(printed).toContain("follow the printed dure wait command");
   expect(printed).not.toContain("let_go");
 });
+
+it("keeps a held send accepted when --track times out", async () => {
+  const awake = runtimeOf("agent-term", { ...resting, state: "stable" });
+  awake.receipt.authority.authority.terminalEpoch = "terminal-1";
+  const f = restingBackend({ [WAKE]: ({ body }) => body.message.kind === "follows"
+    ? refusal("agent_runtime_wake_first_prompt_only") : { ...awake, firstPrompt: { state: "held" } },
+    "sessions.show": () => { throw lost; },
+  });
+  f.backend.profile.expected.capabilities.push("agent_spawn.first_prompt.v1");
+  const before = process.exitCode;
+  try {
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (elapsed += 90_000_000));
+    const c = await command(["worker", "--track", "--json", "hello"], { f });
+    expect(process.exitCode).toBe(124);
+    expect(JSON.parse(c.printed)).toMatchObject({ ok: true, firstPrompt: { state: "held" } });
+    expect(c.wakes.map(({ body }) => body.message.kind)).toEqual(["follows", "given"]);
+  } finally {
+    process.exitCode = before;
+  }
+});

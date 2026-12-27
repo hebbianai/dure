@@ -313,3 +313,14 @@ it("offers to send a lost first prompt again only while the start still needs it
     expect(formatRunsCommand(report)).toContain("dure send");
   }
 });
+
+it.each(["unavailable", "working", "turn_completed"])("does not invite a resend on an unknown start while %s", async state => {
+  const receipt = trustGatedNativeReceipt();
+  const firstPrompt = { state: "unknown", settlement: { state } };
+  const f = shown(receipt, { runtime: launchedRuntime(receipt), status: () => ({ result: { schemaVersion: 1, receipt, firstPrompt } }) });
+  for (const action of ["list", "show"]) {
+    const report = await f.collect(action, action === "list" ? { rest: ["list"] } : {}, { capabilities: ["agent_spawn.first_prompt.v1"] });
+    expect(formatRunsCommand(report)).not.toMatch(/send it again|dure send/i);
+    expect((report.runs?.[0] ?? report.launch).settlement).toEqual({ state });
+  }
+});

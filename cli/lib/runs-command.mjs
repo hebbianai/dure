@@ -789,7 +789,7 @@ function runsReportText(report, nowMs) {
     "NAME\tPROVIDER\tRECOVERY\tLIVE\tLAUNCH STATE (not liveness)\tPULL REQUEST",
     ...report.runs.map((entry) =>
       `${listedName(entry)}\t${entry.providerId}\t${entry.recovery ?? "unknown"}\t${livenessCell(entry, nowMs)}\t${entry.launchState}\t${pullRequestCell(entry)}`),
-    ...report.runs.flatMap((entry) => !entry.settlement && ["let_go", "unknown"].includes(entry.firstPrompt?.state)
+    ...report.runs.flatMap((entry) => (!entry.settlement || ["launch_failed", "unobservable"].includes(entry.settlement.state)) && ["let_go", "unknown"].includes(entry.firstPrompt?.state)
       ? firstPromptLines(entry.firstPrompt, { name: listedName(entry), selector: entry.agentId, backendId: report.backendProfileId }) : []),
     ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),

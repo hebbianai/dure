@@ -110,15 +110,17 @@ pub(crate) async fn attach(
         .await;
         if let Some(answer) = prompt.wire() {
             run["firstPrompt"] = answer;
-        } else if !succeeded {
+        } else if !succeeded && settlement.reading["state"] != "unavailable" {
             return;
         }
-        if !child && !matches!(prompt, FirstPrompt::LetGo(_)) {
-            return;
-        }
-        run["settlement"] = settlement.reading;
-        if child && let Some(outcome_id) = settlement.outcome_id {
-            run["outcomeId"] = json!(outcome_id);
+        if child {
+            run["settlement"] = settlement.reading;
+            if let Some(outcome_id) = settlement.outcome_id {
+                run["outcomeId"] = json!(outcome_id);
+            }
+        } else {
+            // Released status readers strip only firstPrompt before checking the receipt.
+            run["firstPrompt"]["settlement"] = settlement.reading;
         }
     }
 }

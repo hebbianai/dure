@@ -400,7 +400,7 @@ export function formatDelivery(agent, input, opts) {
   const diagnostic = input?.receipt?.kind === "durable_message" ? deferredWake(input.receipt.deliveries) : input?.diagnostic;
   if (opts.json) {
     return `${JSON.stringify({
-      apiVersion: "dure.send/v1", ok: !input.exitCode,
+      apiVersion: "dure.send/v1", ok: !input.exitCode || (input.exitCode === 124 && input.firstPrompt?.state === "held"),
       target: { agentId: agent.id, sessionId: input.sessionId, workspaceId: input.workspaceId },
       receipt: input.receipt,
       ...(input.firstPrompt ? { firstPrompt: input.firstPrompt } : {}),

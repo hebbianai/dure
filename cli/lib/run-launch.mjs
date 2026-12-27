@@ -65,7 +65,7 @@ export async function collectRunLaunch({ run, backend, requestBackend }) {
   const firstPrompt = asking.answer(), settlement = asking.settlement();
   return { launch: { state: receipt.state, stage: plannedStages(receipt.plan)[receipt.completed.length] ?? null,
     error: error && { code: error.code, detail: error.detail, message: folderTrustStanding(receipt) },
-    ...(settlement && settlement.state !== "launch_failed" && { settlement }), ...(firstPrompt && { firstPrompt }) } };
+    ...(settlement && { settlement }), ...(firstPrompt && { firstPrompt }) } };
 }
 
 /**

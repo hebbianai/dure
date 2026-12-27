@@ -1761,7 +1761,8 @@ For a held first prompt, check the printed `dure workflow show` or
 `dure wait --task` command. The worker keeps its session. A confirmed loss
 can appear under `promptDelivery.errorCode` while the task is active.
 A second send lets that worker finish the task with `dure workflow done`.
-A finished turn alone does not prove the task is complete.
+If a turn ends without `dure workflow done`, `dure wait --task` reports
+`wait_task_incomplete` and the task stays active.
 
 After a timeout or a `workflow_delegate_start_uncertain` failure, run the same
 command again with the printed `--idempotency-key`. With that key, the backend

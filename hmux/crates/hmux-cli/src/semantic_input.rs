@@ -345,13 +345,13 @@ fn observe_prompt(
     workspace: &str,
     epoch: &str,
     wait: bool,
-) -> Value {
+) -> Option<Value> {
     let selector = SessionSelector::new(session, Some(workspace.to_owned()));
     let mut observer =
         match LocalSessionObserver::connect(catalog, &selector, ObserverAttachOptions::default()) {
             Ok(observer) => observer,
-            Err(error) if prompt_host_gone(&error) => return json!({"state":"unknown"}),
-            Err(_) => return Value::Null,
+            Err(error) if prompt_host_gone(&error) => return Some(json!({"state":"unknown"})),
+            Err(_) => return None,
         };
     // An older Host may never send a state frame.
     let Some(state) = observer
@@ -361,9 +361,10 @@ fn observe_prompt(
         .as_deref()
     else {
         let _ = observer.detach();
-        return Value::Null;
+        return Some(Value::Null);
     };
     let mut initial = Some((state.terminal_epoch.clone(), state.fresh_prompt));
+    let mut unread = false;
     let answer = follow_prompt(epoch, wait, || {
         initial.take().or_else(|| {
             loop {
@@ -374,14 +375,16 @@ fn observe_prompt(
                     Ok(Some(ObserverEvent::Exit(_))) => return None,
                     Err(error) if prompt_host_gone(&error) => return None,
                     Ok(Some(_)) => {}
-                    // No answer from this Host, just as with an older Host.
-                    Ok(None) | Err(_) => return Some((epoch.into(), None)),
+                    Ok(None) | Err(_) => {
+                        unread = true;
+                        return None;
+                    }
                 }
             }
         })
     });
     let _ = observer.detach();
-    answer
+    (!unread).then_some(answer)
 }
 
 /// A send keeps its original receipt. A later show reads only the answer.
@@ -394,7 +397,7 @@ pub(super) fn report_prompt(
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let answer = if send == Some(false) {
-        json!({"state":"held"})
+        Some(json!({"state":"held"}))
     } else {
         observe_prompt(catalog, session, workspace, epoch, send == Some(true))
     };
@@ -411,8 +414,9 @@ fn print_prompt(
     epoch: &str,
     send: Option<bool>,
     json: bool,
-    answer: Value,
+    reading: Option<Value>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let answer = reading.as_ref().unwrap_or(&Value::Null);
     let failure = match (send, answer["state"].as_str()) {
         (Some(true), Some("let_go")) => Some("hmux_first_prompt_lost"),
         (Some(true), None | Some("unknown")) => Some("hmux_first_prompt_unconfirmed"),
@@ -424,7 +428,7 @@ fn print_prompt(
     }
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let target = format!("{} --workspace {}", quote(session), quote(workspace));
-    let (line, resend) = prompt_words(&answer, session, &target);
+    let (line, resend) = prompt_words(reading.as_ref(), session, &target);
     let follow = match answer["state"].as_str() {
         Some("held") => Some(format!(
             "hmux session show {target} --first-prompt {}",
@@ -441,7 +445,7 @@ fn print_prompt(
     if answer.is_null() {
         report["diagnostic"] = json!({"message":line});
     } else {
-        report["firstPrompt"] = answer;
+        report["firstPrompt"] = reading.unwrap_or_default();
         if let Some(line) = follow {
             report["diagnostic"] = json!({"follow":line});
         }
@@ -658,11 +662,21 @@ mod tests {
                     "epoch",
                     Some(true),
                     json,
-                    answer.clone()
+                    Some(answer.clone())
                 )
                 .is_err()
             );
-            assert!(print_prompt("agent", "project", "epoch", None, json, answer.clone()).is_ok());
+            assert!(
+                print_prompt(
+                    "agent",
+                    "project",
+                    "epoch",
+                    None,
+                    json,
+                    Some(answer.clone())
+                )
+                .is_ok()
+            );
         }
     }
 
@@ -680,7 +694,7 @@ mod tests {
         let root = tempfile::NamedTempFile::new().unwrap();
         let catalog = LocalSessionCatalog::new(root.path());
         let answer = observe_prompt(&catalog, "worker", "project", "epoch", true);
-        let (line, send) = prompt_words(&answer, "worker", "worker");
+        let (line, send) = prompt_words(answer.as_ref(), "worker", "worker");
         assert!(line.contains("check again"), "{line}");
         assert_eq!(send, None);
         assert!(print_prompt("worker", "project", "epoch", Some(true), true, answer).is_err());
@@ -688,17 +702,17 @@ mod tests {
 
     #[test]
     fn a_first_prompt_wait_fails_without_a_definite_answer() {
-        for answer in [json!({"state":"unknown"}), Value::Null] {
+        for answer in [Some(json!({"state":"unknown"})), Some(Value::Null), None] {
             assert!(print_prompt("worker", "project", "epoch", Some(true), true, answer).is_err());
         }
     }
 
     #[test]
     fn an_older_host_has_a_one_line_first_prompt_answer() {
-        let (text, follow) = prompt_words(&Value::Null, "worker", "worker");
+        let (text, follow) = prompt_words(Some(&Value::Null), "worker", "worker");
         assert_eq!(follow, None);
         assert_eq!(text.lines().count(), 1);
-        assert!(text.contains("Host"));
+        assert_eq!(text, "This Host can't say what became of the first prompt.");
     }
 
     #[test]
