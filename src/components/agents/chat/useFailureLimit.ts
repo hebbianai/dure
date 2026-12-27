@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import { readFailureLimit } from "@/lib/agents/chat/failureLimit";
+import { failureLimitOf } from "@/lib/agents/chat/failureLimit";
 import { type FailureLimit, stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { usageRecent } from "@/lib/ipc";
@@ -44,15 +44,22 @@ export function useFailureLimit({
 			.then((report) => {
 				if (!shown) return;
 				const account = currentRef.current;
-				const limit = readFailureLimit({
-					words,
-					model,
-					observe: (ran) =>
-						account
+				const limitOf = (ran: string | null | undefined) =>
+					failureLimitOf({
+						words,
+						model: ran,
+						observed: account
 							? accountUsageObservations(provider, report, [account], Date.now() / 1000, ran)[0]
 							: undefined,
-				});
-				if (limit === undefined) return;
+					});
+				const first = limitOf(model);
+				if (first === undefined) return;
+				// The provider named the model of an agent whose own isn't known:
+				// that model's window says when it resets.
+				const limit =
+					first.model !== undefined && first.resetsAtMs === undefined
+						? (limitOf(first.model) ?? first)
+						: first;
 				setKnown((before) =>
 					before?.itemId === itemId &&
 					// The same limit, read since: now with when it resets.

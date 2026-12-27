@@ -119,63 +119,27 @@ impl ProviderLoginObservationV1 {
         let weekly = self
             .full_model_window(model)
             .map(|(at, name)| LaunchLimit::new("weekly", Some(("model", name.to_owned())), at));
-        [general, weekly, self.group_limit(model, now)]
+        let group = self.used_up_group(model, now).and_then(|full| {
+            let window = self.usage.group_windows.iter().find(|window| {
+                window.group == full.group
+                    && window.usage.used_percent >= 100.0
+                    && window.usage.resets_at_ms == Some(full.resets_at_ms)
+            })?;
+            let kind = match window.window.as_str() {
+                "5h" => "5h",
+                "weekly" => "weekly",
+                _ => "usage",
+            };
+            Some(LaunchLimit::new(
+                kind,
+                Some(("group", full.group)),
+                full.resets_at_ms,
+            ))
+        });
+        [general, weekly, group]
             .into_iter()
             .flatten()
             .max_by_key(|limit| limit.resets_at_ms)
-    }
-
-    fn group_limit(&self, model: Option<&str>, now: i64) -> Option<LaunchLimit> {
-        let full = self.used_up_group(model, now)?;
-        let window = self.usage.group_windows.iter().find(|window| {
-            window.group == full.group
-                && window.usage.used_percent >= 100.0
-                && window.usage.resets_at_ms == Some(full.resets_at_ms)
-        })?;
-        let kind = match window.window.as_str() {
-            "5h" => "5h",
-            "weekly" => "weekly",
-            _ => "usage",
-        };
-        Some(LaunchLimit::new(
-            kind,
-            Some(("group", full.group)),
-            full.resets_at_ms,
-        ))
-    }
-
-    /// The full window that stops an agent on `model` now, as the desktop's
-    /// card of a turn it stopped names it (`accountUsageObservations.ts`): one
-    /// over every model whatever the agent runs, unless credits pay for more,
-    /// else the model's own. The latest reset of either kind wins, and a
-    /// scope no client could show is none.
-    pub(crate) fn full_window(&self, model: Option<&str>, now: i64) -> Option<LaunchLimit> {
-        let resets = |window: &UsageWindowV1| {
-            window.resets_at_ms.filter(|at| {
-                window.captured_at_ms <= now && window.used_percent >= 100.0 && *at > now
-            })
-        };
-        let paid = self.usage.credits.as_ref().is_some_and(|credits| {
-            credits.unlimited || credits.balance.is_some_and(|balance| balance > 0.0)
-        });
-        let general = [
-            ("5h", &self.usage.five_hour),
-            ("weekly", &self.usage.weekly),
-        ]
-        .into_iter()
-        .filter(|_| !paid)
-        .filter_map(|(kind, window)| Some(LaunchLimit::new(kind, None, resets(window.as_ref()?)?)))
-        .max_by_key(|limit| limit.resets_at_ms);
-        general.or_else(|| {
-            self.model_windows(model)
-                .filter_map(|limited| {
-                    let scope = Some(("model", limited.model.clone()));
-                    Some(LaunchLimit::new("weekly", scope, resets(&limited.window)?))
-                })
-                .chain(self.group_limit(model, now))
-                .filter(LaunchLimit::is_shown_by_its_name)
-                .max_by_key(|limit| limit.resets_at_ms)
-        })
     }
 
     /// The login's week, for agents that run `models`. One that hasn't started,
@@ -310,10 +274,6 @@ impl LaunchLimit {
             scope,
             resets_at_ms,
         }
-    }
-
-    fn is_shown_by_its_name(&self) -> bool {
-        self.scope.as_deref() == self.identity.as_ref().map(|(_, name)| name.as_str())
     }
 }
 

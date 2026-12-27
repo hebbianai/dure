@@ -285,11 +285,13 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const { chat } = kept;
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
-        const presentation = presentationNow(screen, deps);
+        const { agent_chat, presentation } = screen.session;
+        const place = screen.source.label;
         return renderAgentChatScreen(
           {
             title: sessionTitle(screen.session),
-            machine: limitedPlace(screen.source.label, presentation, Date.now()),
+            // A Chat agent's own chat says its limit itself.
+            machine: agent_chat === true ? place : limitedPlace(place, presentation, Date.now()),
             waiting,
           },
           { back, chat: mount },

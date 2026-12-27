@@ -197,9 +197,8 @@ async fn waits(state: &Arc<ServiceState>) -> Value {
     answer["result"].take()
 }
 
-/// A full window over every model stops the agent whatever it runs, until the
-/// last of them resets, and is what its row says, not a later reset of the
-/// model's own window. It is listed apart from the terminal agents, whose
+/// The agent runs again once the last full window that holds it resets, which
+/// is what its row says, as its alert does. It is listed apart from the terminal agents, whose
 /// list older apps draw rows by.
 #[tokio::test]
 async fn a_chat_agent_at_its_accounts_limit_is_listed_with_the_reset() {
@@ -213,22 +212,21 @@ async fn a_chat_agent_at_its_accounts_limit_is_listed_with_the_reset() {
         None,
     )
     .await;
-    assert_eq!(agent.listed().await, agent.at_limit("limited-failure", 9));
+    assert_eq!(agent.listed().await, agent.at_limit("limited-failure", 90));
     assert_eq!(agent.waits().await["limitsReached"], json!([]));
     assert_eq!(
         crate::chat_limits::resets(&agent.state, agent.now_ms).await,
         [(
             agent.binding.agent_id.to_string(),
-            u64::try_from(agent.now_ms + 9 * HOUR_MS).unwrap()
+            u64::try_from(agent.now_ms + 90 * HOUR_MS).unwrap()
         )]
         .into(),
         "the hub serves the same time"
     );
 }
 
-/// One model's own limit resets when that model's window does: of the model
-/// the agent is set to, the one its provider says it runs, or the one the
-/// provider names in its refusal.
+/// One model's own limit resets when that model's window does. Where the
+/// agent is set to no model, only a full window over every model says so.
 #[tokio::test]
 async fn a_chat_agent_at_one_models_limit_is_listed_with_that_models_reset() {
     let windows = [
@@ -239,32 +237,29 @@ async fn a_chat_agent_at_one_models_limit_is_listed_with_that_models_reset() {
     let agent = Stopped::new(Some("claude-fable-5-2"), &windows, None).await;
     assert_eq!(agent.listed().await, agent.at_limit("limited-failure", 90));
 
-    // Set to no model, it runs its account's default.
-    let mut agent = Stopped::new(None, &windows, None).await;
+    let agent = Stopped::new(None, &windows, None).await;
     assert_eq!(agent.listed().await, Value::Null, "which model is unknown");
-    let initialized = AgentTimelineItemBodyV1::ProviderEvidence {
-        namespace: "provider.claude".into(),
-        kind: "provider_session_initialized".into(),
-        value: json!({ "model": "claude-opus-4-1" }),
-    };
-    agent
-        .commit("limited-input", vec![("initialized", initialized)])
-        .await;
-    assert_eq!(agent.listed().await, agent.at_limit("limited-failure", 40));
-
-    agent
-        .fails("next", "rate_limit", "You've hit your Fable 5 limit")
-        .await;
-    assert_eq!(agent.listed().await, agent.at_limit("failed-next", 90));
 }
 
-/// The card says a reset only from a reading of the account's usage: without
-/// one the agent isn't listed, even with a reset its provider reported, which
-/// the desktop's card doesn't say either. A full window whose reset has
-/// passed holds nobody.
+/// The reset the provider reported with the failure needs no reading of the
+/// account's usage, and comes before one.
+#[tokio::test]
+async fn a_chat_agent_is_listed_with_the_reset_its_provider_reported() {
+    let reported = now_ms().unwrap() / 1000 * 1000 + 3 * HOUR_MS;
+    let readings: [&[Window]; 2] = [&[], &[("weekly", None, 100.0, 9)]];
+    for windows in readings {
+        let agent = Stopped::new(None, windows, Some(reported)).await;
+        assert_eq!(agent.listed().await[0]["resetsAtMs"], reported);
+        let listed = crate::chat_limits::reached(&agent.state, reported).await;
+        assert!(listed.is_empty(), "the time has passed");
+    }
+}
+
+/// Without a reading or a reported reset nothing says when, and a reset that
+/// has passed holds nobody.
 #[tokio::test]
 async fn a_chat_agent_with_no_reading_or_a_reset_that_passed_is_not_listed() {
-    let agent = Stopped::new(None, &[], Some(now_ms().unwrap() + HOUR_MS)).await;
+    let agent = Stopped::new(None, &[], None).await;
     assert_eq!(agent.listed().await, Value::Null);
 
     let agent = Stopped::new(None, &[("weekly", None, 100.0, -1)], None).await;

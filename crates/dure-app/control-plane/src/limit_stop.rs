@@ -333,7 +333,7 @@ async fn unattempted(
 
 /// Whether the Agent runs on another account than it did at `at_ms`, by the
 /// runtime transitions committed since.
-pub(crate) async fn changed_account(
+async fn changed_account(
     state: &ServiceState,
     current: &AgentRuntimeSelectionV1,
     at_ms: i64,

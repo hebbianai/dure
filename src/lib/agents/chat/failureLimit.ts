@@ -31,26 +31,6 @@ export function failureLimitOf({
 	return known.includes(family) ? { model: named } : undefined;
 }
 
-/** The limit that stopped a turn, by what `observe` reads of its account for
- * an agent on one model. Where the provider named the model of an agent
- * whose own isn't known, that model's window says when it resets. */
-export function readFailureLimit({
-	words,
-	model,
-	observe,
-}: {
-	readonly words: TurnFailureDetail | null | undefined;
-	readonly model: string | null | undefined;
-	readonly observe: (model: string | null | undefined) => Parameters<typeof failureLimitOf>[0]["observed"];
-}): FailureLimit | undefined {
-	const limitOf = (ran: string | null | undefined) =>
-		failureLimitOf({ words, model: ran, observed: observe(ran) });
-	const first = limitOf(model);
-	return first?.model !== undefined && first.resetsAtMs === undefined
-		? (limitOf(first.model) ?? first)
-		: first;
-}
-
 /** The words of a model's name that tell it from the provider's others: not
  * its version, nor the name they all share. */
 const familyWords = (name: string) =>

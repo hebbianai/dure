@@ -116,7 +116,8 @@ describe("the conversation on screen", () => {
 		presentation = { displayState: "error", limitResetsAtMs: resetsAtMs };
 		screens.listed();
 		expect(says()).toContain("Resets");
-		expect(screens.render({ source, session }, vi.fn()).textContent).toContain("Limit reached");
+		const limited = { ...session, presentation };
+		expect(screens.render({ source, session: limited }, vi.fn()).textContent).not.toContain("Limit reached");
 		// It moved to another account.
 		presentation = { displayState: "error" };
 		screens.listed();

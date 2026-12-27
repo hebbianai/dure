@@ -500,7 +500,7 @@ describe("what waits on the Work list", () => {
 		expect(words("limited")).toBe(t("home.needsYou.error"));
 	});
 
-	it("says it on a Chat agent's row as well, resting or not (#4588)", () => {
+	it("says it on a Chat agent's row as well, resting or not", () => {
 		const limitResetsAtMs = Date.now() + 600_000;
 		const chat = { agent_chat: true, session_class: "chat_owned" };
 		const resting = { restingSinceMs: Date.now() - 60_000 };
