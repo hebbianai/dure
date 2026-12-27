@@ -16,7 +16,7 @@ export async function runHmuxSessionConversionQaFlag(
 	const profileName = parsed.pairs.get("hmuxcredential-profile");
 	if (!profileName) return;
 	const name = profileName.trim();
-	const directory = await createAccountDir("codex", name);
+	const { dir: directory } = await createAccountDir("codex", name);
 	const account = useStore.getState().addAccount({
 		provider: "codex",
 		name,
