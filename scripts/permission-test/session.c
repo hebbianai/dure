@@ -170,8 +170,8 @@ int main(void) {
 	// One of the session programs asks; the others only stay, as more agents would.
 	int asks = flock(results, LOCK_EX | LOCK_NB) == 0;
 	if (asks) {
-		check_network();
 		check_permissions(person->pw_dir);
+		check_network();
 	}
 #endif
 	for (int round = 0; time(NULL) < end; round++) {
