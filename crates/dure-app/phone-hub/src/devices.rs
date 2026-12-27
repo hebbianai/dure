@@ -362,9 +362,9 @@ impl DeviceRegistry {
         Ok(device)
     }
 
-    /// Record that a phone has connected with this device's token. Nothing to
-    /// do for a device that was removed meanwhile.
-    pub fn record_connection(&self, device_id: &str) -> Result<(), IdentityError> {
+    /// Record the first connection. False means the device was removed
+    /// before this connection acquired the same writer lock as withdrawal.
+    pub fn record_connection(&self, device_id: &str) -> Result<bool, IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
         match list
@@ -376,9 +376,11 @@ impl DeviceRegistry {
                 Some(redeemed) => redeemed.connected = true,
                 None => device.connected = true,
             },
-            _ => return Ok(()),
+            Some(_) => return Ok(true),
+            None => return Ok(false),
         }
-        self.save(&list)
+        self.save(&list)?;
+        Ok(true)
     }
 
     /// The person allowed this phone to answer for them, or didn't. It stays
@@ -1284,8 +1286,9 @@ mod tests {
         )
         .unwrap();
 
-        registry.record_connection("device_1").unwrap();
-        registry.record_connection("device_gone").unwrap();
+        assert!(registry.record_connection("device_1").unwrap());
+        assert!(registry.record_connection("device_1").unwrap());
+        assert!(!registry.record_connection("device_gone").unwrap());
         written["devices"][0]["connected"] = true.into();
 
         assert_eq!(registry.list(None).unwrap()[0].redeemed, None);

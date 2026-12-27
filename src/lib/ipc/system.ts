@@ -580,9 +580,9 @@ export const onHubRemovals = (callback: () => void): Promise<UnlistenFn> =>
  *  it stays paired. */
 export type CodeWithdrawal = "withdrawn" | "redeemed" | "gone";
 
-/** End the code and its SSH invite. The hub keeps a phone that used it. */
-export const hubCodeWithdraw = (deviceId: string, legacy?: boolean) =>
-	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId, legacy });
+/** Withdraw an unused code. A phone that used it can finish installing keys. */
+export const hubCodeWithdraw = (deviceId: string) =>
+	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId });
 
 export interface PairingOffer {
 	/** QR로 그릴 문자열. `dure-hub:4?o=…`, or `dure-hub:3?o=…` for older phone

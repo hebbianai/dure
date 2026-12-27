@@ -413,15 +413,20 @@ pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
 pub async fn hub_code_withdraw(
     app: tauri::AppHandle,
     device_id: String,
-    legacy: Option<bool>,
 ) -> Result<Withdrawal, String> {
     let outcome = withdraw_code(&app, &device_id).await;
-    // A retained legacy phone keeps its keys, but its old SSH listener
-    // must not accept another request, even if the hub failed to answer.
-    if legacy == Some(true) && matches!(outcome, Ok(Withdrawal::Redeemed) | Err(_)) {
-        app.state::<crate::mobile_pairing::PairingProcess>().stop_for(&device_id);
+    if stop_invite_after_withdrawal(&outcome) {
+        app.state::<crate::mobile_pairing::PairingProcess>()
+            .stop_for(&device_id);
     }
     outcome
+}
+
+/// A phone may still be installing keys after it connects to the hub.
+/// Unused codes go through settle_code. Only a missing answer leaves an
+/// unclaimed invite for the window to stop here.
+fn stop_invite_after_withdrawal(outcome: &Result<Withdrawal, String>) -> bool {
+    outcome.is_err()
 }
 
 async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdrawal, String> {
@@ -445,6 +450,23 @@ async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_redeemed_code_keeps_its_ssh_invite_for_the_connecting_phone() {
+        assert!(!stop_invite_after_withdrawal(&Ok(Withdrawal::Redeemed)));
+    }
+
+    #[test]
+    fn an_unanswered_withdrawal_stops_the_unclaimed_invite() {
+        assert!(stop_invite_after_withdrawal(&Err("No reply".into())));
+    }
+
+    #[test]
+    fn the_removal_queue_already_handles_unused_invites() {
+        for outcome in [Withdrawal::Withdrawn, Withdrawal::Gone] {
+            assert!(!stop_invite_after_withdrawal(&Ok(outcome)));
+        }
+    }
 
     /// A notice's receipt reaches the backend only as short tokens, so a
     /// window cannot hand it a text or a field the backend does not know.

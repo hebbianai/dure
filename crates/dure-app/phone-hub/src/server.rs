@@ -1558,6 +1558,16 @@ fn takes_a_phones_place(
     list.is_ok_and(|list| identity::authenticate(&device.token, &list.devices).is_some())
 }
 
+/// Withdrawal can win the writer lock after the last token check. A missing
+/// device ends the connection before its acknowledgement. As before, a failed
+/// write can be retried on the next connection.
+fn can_acknowledge(registry: &DeviceRegistry, device: &DeviceToken) -> bool {
+    device.has_connected()
+        || registry
+            .record_connection(&device.device_id)
+            .unwrap_or(true)
+}
+
 /// Serve one phone, on a connection the relay paired with this hub.
 pub(super) fn serve_one(
     stream: std::net::TcpStream,
@@ -1645,10 +1655,8 @@ pub(super) fn serve_one(
     if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
-    if !hello.device.has_connected() {
-        // Once per pairing. A failure keeps no phone out: its next connection
-        // records it.
-        let _ = registry.record_connection(&hello.device.device_id);
+    if !can_acknowledge(registry, hello.device) {
+        return;
     }
     let outcome = matches!(
         hello.request,
@@ -2323,8 +2331,19 @@ mod tests {
         assert!(takes_a_phones_place(&of_stays, &registry, &checked[1]));
     }
 
-    /// The same over a real connection, which waits for its place while its phone is
-    /// removed. A hub slower than that reads the list without it, and answers neither.
+    #[test]
+    fn withdrawal_after_authentication_prevents_the_first_acknowledgement() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let checked = registry.register("Phone".into()).unwrap();
+        // The greeting passed its last token check, then withdrawal won the writer lock.
+        assert!(registry.withdraw_unused(&checked.device_id).unwrap());
+        assert!(!can_acknowledge(&registry, &checked));
+        assert!(registry.load().unwrap().is_empty());
+    }
+
+    /// A real connection waits for its place while its phone is removed.
+    /// A slower hub reads the list without it and also gives no answer.
     #[test]
     fn a_phone_removed_while_it_connects_hears_nothing() {
         let hub = crate::test_hub::TestHub::start(|services| services);

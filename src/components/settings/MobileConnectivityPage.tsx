@@ -17,7 +17,7 @@
  */
 
 import { ArrowRight, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { DeviceList } from "@/components/settings/PairedDeviceList";
@@ -200,34 +200,49 @@ export function MobileConnectivityPage({
 		}
 	}, [removals, readServer]);
 
+	const finishPairing = useCallback(() => {
+		offerRef.current = undefined;
+		setOffer(undefined);
+		setExcluded(new Set());
+		setStage(undefined);
+	}, []);
+
 	// Back and New code can overlap. Keep one withdrawal in flight, and
 	// keep its identity for a retry if the hub does not answer.
-	const withdraw = useCallback((code: Offer) => {
+	const withdraw = useCallback((code: Offer, replace = false) => {
 		if (leaving.current) return leaving.current;
 		setOffer(undefined);
-		const legacy = code.endsAt === undefined;
 		leaving.current = (async () => {
 			try {
-				const outcome = await (legacy
-					? hubCodeWithdraw(code.deviceId, true)
-					: hubCodeWithdraw(code.deviceId));
-				offerRef.current = undefined;
-				if (outcome !== "redeemed") return false;
-				if (legacy) {
-					await load();
-					setExcluded(new Set());
-					setStage(undefined);
-				} else {
+				const outcome = await hubCodeWithdraw(code.deviceId);
+				if (outcome === "redeemed" && code.endsAt !== undefined) {
 					offerRef.current = { ...code, used: true };
 					setOffer(offerRef.current);
+					return true;
 				}
-				return true;
+				if (outcome === "redeemed" && alive.current) {
+					// Older hubs report every registration as redeemed. Only an
+					// explicit replacement removes one, after a successful read.
+					const listed = await hubDevices();
+					const phone = listed.find(({ device_id }) => device_id === code.deviceId);
+					if (replace && phone && phone.connected === undefined) {
+						await removeHere(code.deviceId);
+					} else {
+						setDevices(listed);
+					}
+					if (phone?.connected) {
+						finishPairing();
+						return true;
+					}
+				}
+				offerRef.current = undefined;
+				return false;
 			} finally {
 				leaving.current = undefined;
 			}
 		})();
 		return leaving.current;
-	}, [load]);
+	}, [finishPairing, removeHere]);
 
 	const mintOffer = useCallback(async (replace = false) => {
 		if (minting.current || (offerRef.current?.used && !replace)) return;
@@ -237,7 +252,7 @@ export function MobileConnectivityPage({
 			const previous = offerRef.current;
 			if (previous || leaving.current) {
 				setDrawing("withdrawing");
-				const pending = previous ? withdraw(previous) : leaving.current;
+				const pending = previous ? withdraw(previous, replace) : leaving.current;
 				if (await pending) return;
 			}
 			if (!pairing.current) return;
@@ -261,8 +276,7 @@ export function MobileConnectivityPage({
 			try {
 				matrix = await mobilePairingQr(made.payload);
 			} catch (cause) {
-				if (left === null) await hubCodeWithdraw(made.device_id, true);
-				else await hubCodeWithdraw(made.device_id);
+				await hubCodeWithdraw(made.device_id);
 				throw cause;
 			}
 			offerRef.current = {
@@ -288,13 +302,20 @@ export function MobileConnectivityPage({
 	const openPairing = useCallback(() => {
 		pairing.current = true;
 		void mintOffer();
-		return () => {
+		return (usedId?: string) => {
 			pairing.current = false;
 			const code = offerRef.current;
 			if (!code || code.used) return;
+			if (code.deviceId === usedId) {
+				if (alive.current) {
+					finishPairing();
+					void load();
+				}
+				return;
+			}
 			void withdraw(code).catch((cause) => setOfferError(String(cause)));
 		};
-	}, [mintOffer, withdraw]);
+	}, [finishPairing, load, mintOffer, withdraw]);
 
 	/** Remove a phone. It gets in here no more as soon as this is done, whatever
 	 *  its servers say. One that could not be removed stays on the list. */
@@ -452,10 +473,7 @@ export function MobileConnectivityPage({
 					onDone={async () => {
 						if (!(await load())) return;
 						// The user finishes after confirming the connection on the phone.
-						offerRef.current = undefined;
-						setOffer(undefined);
-						setExcluded(new Set());
-						setStage(undefined);
+						finishPairing();
 					}}
 				/>
 			)}
@@ -645,7 +663,7 @@ function PairStep({
 	/** The person asked for the code of an older phone app. */
 	olderApp: boolean;
 	/** The step is on screen, until the function it returns runs. */
-	onOpen: () => () => void;
+	onOpen: () => (usedId?: string) => void;
 	/** Draw another code. */
 	onNew: () => Promise<void>;
 	onOlderApp: (older: boolean) => void;
@@ -654,17 +672,21 @@ function PairStep({
 	onBack: () => void;
 	onDone: () => void;
 }) {
-	// Leaving the step or losing a selected server ends the invite.
+	const state = usePairingCodeState(offer);
+	// A phone the list already identified may still be installing its keys,
+	// even if the hub can no longer answer when the step closes.
+	const taken = state.kind === "used" || state.kind === "paired";
+	const usedId = useEffectEvent(() => taken ? state.device.device_id : undefined);
 	useEffect(() => {
-		if (!missing) return onOpen();
+		if (missing) return;
+		const close = onOpen();
+		return () => close(usedId());
 	}, [onOpen, missing]);
 
-	const state = usePairingCodeState(offer);
 	// A backend may draw the other kind than the one asked for.
 	const oneTime = offer
 		? offer.endsAt !== undefined
 		: ONE_TIME_CODES_SINCE !== undefined && !olderApp;
-	const taken = state.kind === "used" || state.kind === "paired";
 	// Older hubs do not report connections for legacy codes. The person
 	// can still confirm on the phone and finish here.
 	const canFinish = oneTime ? taken : offer !== undefined;

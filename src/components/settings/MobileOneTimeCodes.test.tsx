@@ -60,8 +60,8 @@ beforeEach(() => {
 	});
 	ipc.hubRemovals.mockResolvedValue([]);
 	ipc.onHubRemovals.mockResolvedValue(() => {});
-	ipc.hubCodeWithdraw.mockImplementation(async (id: string, legacy?: boolean) => {
-		if (legacy) listed = listed.filter((device) => device.device_id !== id || device.connected);
+	ipc.hubCodeWithdraw.mockImplementation(async (id: string) => {
+		listed = listed.filter((device) => device.device_id !== id || device.redeemed || device.connected);
 		return listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn";
 	});
 	ipc.hubHostState.mockResolvedValue({ route: "backend", notice: null });
@@ -421,7 +421,7 @@ describe("a one-time pairing code", () => {
 		// Today's code registered its device when it was drawn, so taking it
 		// back removes that device, as "New code" always has for it.
 		await press("settings.mobile.pair.useOneTime");
-		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-2", true);
+		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-2");
 		expect(ipc.hubPairingOffer.mock.calls[2][3]).toBe(true);
 		expect(listed).toEqual([]);
 	});
@@ -437,7 +437,7 @@ describe("a one-time pairing code", () => {
 
 		// An unused legacy registration ends with the step too.
 		page.unmount();
-		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1", true]]);
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
 		expect(listed).toEqual([]);
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 	});
