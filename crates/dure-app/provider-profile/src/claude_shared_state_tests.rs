@@ -437,6 +437,11 @@ fn manifest(fixture: &Fixture) -> Value {
     serde_json::from_slice(&std::fs::read(fixture.accounts.join(MANIFEST_FILE)).unwrap()).unwrap()
 }
 
+fn left_out(fixture: &Fixture) -> Value {
+    let record = std::fs::read(fixture.accounts.join(LEFT_OUT_FILE)).unwrap();
+    serde_json::from_slice::<Value>(&record).unwrap()["accounts"].clone()
+}
+
 /// The home and both accounts, which all know `kept`.
 fn shared() -> Fixture {
     let fixture = Fixture::new();
@@ -583,9 +588,8 @@ fn one_unreadable_account_among_three_leaves_out_that_one_alone() {
         json!(["claude-a", "default"])
     );
 
-    // What it does before it is back: an addition and a change count
-    // everywhere. A removal, its own or one it missed, is undone, as nothing
-    // says whether it ever had the server.
+    // What it does before it is back counts everywhere, a removal too. What it
+    // missed, here that `gone` was removed, is not undone.
     fixture.write("b", whole);
     fixture.edit("b", |document| {
         let servers = object_at(document, "mcpServers");
@@ -596,21 +600,54 @@ fn one_unreadable_account_among_three_leaves_out_that_one_alone() {
     fixture.converge(&fixture.a).unwrap();
     assert_eq!(left_undone::take_reported(), []);
     for source in ["default", "a", "b"] {
-        assert_eq!(
-            servers(&fixture, source),
-            ["from-a", "from-b", "gone", "kept"]
-        );
+        assert_eq!(servers(&fixture, source), ["from-a", "from-b"]);
         let document = fixture.read(source);
         assert_eq!(document["mcpServers"]["from-a"], server("changed-in-b"));
     }
+    assert_eq!(left_out(&fixture), json!({}));
+}
 
-    // It is known again, so its removals count again.
-    fixture.edit("b", |document| {
-        object_at(document, "mcpServers").remove("gone");
-    });
+/// Its older value must not win, and trust the person took back must not
+/// come back with it.
+#[test]
+fn an_account_that_is_back_does_not_undo_what_it_missed() {
+    let fixture = shared();
+    let lock = claude_lock(&fixture, "b");
+    let folder = std::fs::File::open(&lock).unwrap();
+    folder
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+    let trusted = |source: &str| {
+        fixture.read(source)["projects"]["/workspace"]["hasTrustDialogAccepted"] == json!(true)
+    };
+    assert!(trusted("b"));
+    put_server(&fixture, "a", "kept", server("newer"));
+    assert!(untrust_folder(&fixture.path("a"), "/workspace").unwrap());
+    // Also when several rounds pass meanwhile.
     fixture.converge(&fixture.a).unwrap();
+    put_server(&fixture, "a", "later", server("later"));
+    fixture.converge(&fixture.a).unwrap();
+    assert!(trusted("b") && !trusted("default"));
+    let record = fixture.accounts.join(LEFT_OUT_FILE);
+    let mode = std::fs::metadata(&record).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    left_undone::take_reported();
+
+    // Nothing new to share: the others' locks stay untouched.
+    let made = || std::fs::metadata(&fixture.a).unwrap().modified().unwrap();
+    let before = made();
+    fixture.converge(&fixture.a).unwrap();
+    assert_eq!(made(), before);
+    assert_eq!(left_undone::take_reported(), [SETTINGS_LEFT]);
+
+    std::fs::remove_dir(&lock).unwrap();
+    put_server(&fixture, "b", "from-b", server("b"));
+    fixture.converge(&fixture.b).unwrap();
     for source in ["default", "a", "b"] {
-        assert_eq!(servers(&fixture, source), ["from-a", "from-b", "kept"]);
+        assert!(!trusted(source), "{source}");
+        assert_eq!(servers(&fixture, source), ["from-b", "kept", "later"]);
+        let document = fixture.read(source);
+        assert_eq!(document["mcpServers"]["kept"], server("newer"));
     }
 }
 

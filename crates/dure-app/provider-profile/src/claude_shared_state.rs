@@ -11,15 +11,23 @@
 //! the folder that a running provider watches.
 //!
 //! An account whose file can't be locked in time or read is left out of the
-//! round and of the manifest's `sources`: it comes back as one Dure doesn't
-//! know. What it holds is then added or changed everywhere, and what it lacks
-//! is given to it and never taken for a removal.
+//! round and of the manifest's `sources`. What it last shared is kept in a file
+//! of its own ([`records::LEFT_OUT_FILE`]), so that once it is back only what changed
+//! there since counts, and not what it missed. An older Dure doesn't read that
+//! file and takes the account for a new one.
+
+#[path = "claude_shared_state_records.rs"]
+mod records;
 
 use super::claude_file_lock::ClaudeFileLock;
 use super::left_undone::{self, LeftUndone};
 use super::{
     FaultInjection, FileGeneration, OverlayTransaction, ProfileLock, atomic_replace_regular_file,
     lock_profile, lock_profile_until, require_owned_real_directory, typed_error,
+};
+use records::{
+    LEFT_OUT_FILE, LeftOut, MANIFEST_FILE, left_out_value, manifest_value, read_left_out,
+    read_manifest,
 };
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,9 +37,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const SCHEMA_VERSION: u64 = 1;
 const STATE_FILE: &str = ".claude.json";
-const MANIFEST_FILE: &str = ".claude-shared-state-v1.json";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ATTEMPTS: usize = 3;
 /// `<account root>/.overlay-locks/<LOCK_NAME>.lock`. The orchestration
@@ -172,12 +178,6 @@ enum SharedKey {
 }
 
 type SharedState = BTreeMap<SharedKey, Value>;
-
-#[derive(Default)]
-struct Manifest {
-    authority: SharedState,
-    sources: BTreeSet<String>,
-}
 
 /// One `.claude.json` that is shared: the home's or an account's.
 struct Place {
@@ -553,92 +553,6 @@ fn read_sources<T>(
     sources
 }
 
-fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| {
-        error(
-            "credential_shared_state_storage_untrusted",
-            "authority is not valid JSON",
-        )
-    })?;
-    let object = value.as_object().ok_or_else(|| {
-        error(
-            "credential_shared_state_storage_untrusted",
-            "authority root is not an object",
-        )
-    })?;
-    // A field this version doesn't know is a later version's, here and in the
-    // authority, and is left unread.
-    if object.get("schemaVersion").and_then(Value::as_u64) != Some(SCHEMA_VERSION) {
-        return Err(error(
-            "credential_shared_state_storage_untrusted",
-            "authority schema is unsupported",
-        ));
-    }
-    let authority_value = object.get("authority").ok_or_else(|| {
-        error(
-            "credential_shared_state_storage_untrusted",
-            "authority state is absent",
-        )
-    })?;
-    let authority_document = authority_value.as_object().ok_or_else(|| {
-        error(
-            "credential_shared_state_storage_untrusted",
-            "authority state is invalid",
-        )
-    })?;
-    let authority = extract(authority_document).map_err(|_| {
-        error(
-            "credential_shared_state_storage_untrusted",
-            "authority state is invalid",
-        )
-    })?;
-    let sources = object
-        .get("sources")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            error(
-                "credential_shared_state_storage_untrusted",
-                "authority sources are invalid",
-            )
-        })?
-        .iter()
-        .map(|value| value.as_str().map(ToOwned::to_owned))
-        .collect::<Option<BTreeSet<_>>>()
-        .ok_or_else(|| {
-            error(
-                "credential_shared_state_storage_untrusted",
-                "authority sources are invalid",
-            )
-        })?;
-    if sources
-        .iter()
-        .any(|source| source != "default" && !source.starts_with("claude-"))
-    {
-        return Err(error(
-            "credential_shared_state_storage_untrusted",
-            "authority source identity is invalid",
-        ));
-    }
-    Ok(Manifest { authority, sources })
-}
-
-fn read_manifest(account_root: &Path) -> Result<(Manifest, Option<FileGeneration>), String> {
-    let Some((bytes, version)) = read_file(
-        &account_root.join(MANIFEST_FILE),
-        "credential_shared_state_storage_untrusted",
-    )?
-    else {
-        return Ok((Manifest::default(), None));
-    };
-    if version.mode & 0o077 != 0 {
-        return Err(error(
-            "credential_shared_state_storage_untrusted",
-            "authority is not owner-only",
-        ));
-    }
-    Ok((parse_manifest(&bytes)?, Some(version)))
-}
-
 fn version(path: &Path, code: &str) -> Result<Option<FileGeneration>, String> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => trusted_version(&metadata, code).map(Some),
@@ -667,28 +581,26 @@ fn pretty(value: &Value) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn manifest_value(authority: &SharedState, sources: &BTreeSet<String>) -> Value {
-    json!({
-        "schemaVersion": SCHEMA_VERSION,
-        "authority": state_value(authority),
-        "sources": sources,
-    })
-}
-
 /// Works out what sharing the `sources` has to write.
 fn plan(account_root: &Path, sources: &[Source]) -> Result<Plan, String> {
     let (manifest, manifest_version) = read_manifest(account_root)?;
+    let (left_out, left_out_version) = read_left_out(account_root)?;
     let baseline = manifest.authority;
+    // What a source had when it last took part; none for a new one.
+    let last_shared = |id: &String| {
+        if manifest.sources.contains(id) {
+            Some(&baseline)
+        } else {
+            left_out.get(id)
+        }
+    };
     let mut authority = baseline.clone();
     let mut changed: Vec<_> = sources
         .iter()
         .filter(|source| source.version.is_some())
-        .filter(|source| {
-            if manifest.sources.contains(&source.id) {
-                source.state != baseline
-            } else {
-                !source.state.is_empty()
-            }
+        .filter(|source| match last_shared(&source.id) {
+            Some(before) => source.state != *before,
+            None => !source.state.is_empty(),
         })
         .collect();
     changed.sort_by(|left, right| {
@@ -698,11 +610,12 @@ fn plan(account_root: &Path, sources: &[Source]) -> Result<Plan, String> {
             .then_with(|| left.id.cmp(&right.id))
     });
     for source in changed {
+        let before = last_shared(&source.id);
         apply_delta(
             &mut authority,
-            &baseline,
+            before.unwrap_or(&baseline),
             &source.state,
-            manifest.sources.contains(&source.id),
+            before.is_some(),
         );
     }
     if manifest_version.is_none() && authority.is_empty() {
@@ -726,6 +639,22 @@ fn plan(account_root: &Path, sources: &[Source]) -> Result<Plan, String> {
             path: source.path.clone(),
             bytes: pretty(&Value::Object(document))?,
             expected: source.version,
+        });
+    }
+    // An account whose folder is gone is not left out; it left.
+    let next_left_out: LeftOut = manifest
+        .sources
+        .iter()
+        .chain(left_out.keys())
+        .filter(|id| !source_ids.contains(*id))
+        .filter(|id| *id == "default" || account_root.join(id).symlink_metadata().is_ok())
+        .filter_map(|id| Some((id.clone(), last_shared(id)?.clone())))
+        .collect();
+    if next_left_out != left_out {
+        writes.push(WritePlan {
+            path: account_root.join(LEFT_OUT_FILE),
+            bytes: pretty(&left_out_value(&next_left_out))?,
+            expected: left_out_version,
         });
     }
     let next_manifest = manifest_value(&authority, &source_ids);
@@ -769,10 +698,10 @@ fn converge_once(
     let mut transaction = OverlayTransaction::default();
     let mut fault = FaultInjection::after(fail_after);
     for write in writes {
-        let code = if write.path.ends_with(MANIFEST_FILE) {
-            "credential_shared_state_storage_untrusted"
-        } else {
+        let code = if write.path.ends_with(STATE_FILE) {
             "credential_shared_state_source_untrusted"
+        } else {
+            "credential_shared_state_storage_untrusted"
         };
         unchanged(&write.path, write.expected, code)?;
         atomic_replace_regular_file(
@@ -849,6 +778,13 @@ pub(super) fn converge(
         current_profile.as_deref(),
         &mut left_out,
     )?;
+    // Until Claude clears such a lock, every launch would find that account
+    // missing and take the locks of all the others to add it.
+    places.retain(|place| {
+        ClaudeFileLock::left_behind(&place.path)
+            .map(|error| left_out.push(error))
+            .is_none()
+    });
     // Claude replaces its file in one step, so this reads whole ones.
     let sources = read_sources(&mut places, |place| place, &mut left_out);
     if plan(&account_root, &sources)?.writes.is_empty() {

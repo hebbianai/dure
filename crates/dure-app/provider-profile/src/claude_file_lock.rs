@@ -38,9 +38,7 @@ impl ClaudeFileLock {
     /// Takes the lock on `file`, at the latest at `deadline`. It is tried once
     /// also when that has passed.
     pub(crate) fn take(file: &Path, deadline: Instant) -> Result<Self, String> {
-        let mut path = file.as_os_str().to_owned();
-        path.push(".lock");
-        let path = PathBuf::from(path);
+        let path = lock_path(file);
         let failed = |error: std::io::Error| {
             typed_error(
                 "credential_shared_state_io",
@@ -54,14 +52,8 @@ impl ClaudeFileLock {
                 Err(error) => return Err(failed(error)),
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            if is_left_behind(&path) {
-                return Err(typed_error(
-                    "credential_shared_state_busy",
-                    format!(
-                        "a program that ended left Claude's lock behind. If no Claude is running, delete the folder {}, then try again",
-                        path.display()
-                    ),
-                ));
+            if let Some(error) = Self::left_behind(file) {
+                return Err(error);
             }
             if left.is_zero() {
                 return Err(typed_error(
@@ -80,6 +72,23 @@ impl ClaudeFileLock {
             })
             .map_err(failed)?;
         Ok(Self { path, folder })
+    }
+
+    /// Says so if a program that ended left a lock on `file` behind.
+    pub(crate) fn left_behind(file: &Path) -> Option<String> {
+        let path = lock_path(file);
+        let touched = std::fs::symlink_metadata(&path)
+            .and_then(|folder| folder.modified())
+            .ok()?;
+        (age(touched) >= LEFT_BEHIND).then(|| {
+            typed_error(
+                "credential_shared_state_busy",
+                format!(
+                    "a program that ended left Claude's lock behind. If no Claude is running, delete the folder {}, then try again",
+                    path.display()
+                ),
+            )
+        })
     }
 
     /// Whether the folder there is still the one this made. A Claude can have
@@ -132,10 +141,10 @@ fn age(touched: SystemTime) -> Duration {
     touched.elapsed().unwrap_or_default()
 }
 
-fn is_left_behind(lock: &Path) -> bool {
-    std::fs::symlink_metadata(lock)
-        .and_then(|folder| folder.modified())
-        .is_ok_and(|touched| age(touched) >= LEFT_BEHIND)
+fn lock_path(file: &Path) -> PathBuf {
+    let mut path = file.as_os_str().to_owned();
+    path.push(".lock");
+    PathBuf::from(path)
 }
 
 #[cfg(test)]
