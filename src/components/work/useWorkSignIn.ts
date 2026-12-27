@@ -1,24 +1,25 @@
 import { createContext, useEffect, useRef, useState } from "react";
 import type { BackendSignInDialogTarget } from "@/components/agents/BackendSignInDialog";
-import type { ChatSignIn } from "@/lib/agents/chat/chatSignIn";
 import { t } from "@/lib/i18n";
 import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 import { errorMessage } from "@/lib/payloadGuards";
 import { showErrorToast } from "@/lib/toast";
-import { openStartSignIn } from "@/lib/work/startSignIn";
+import { openStartSignIn, type SignInAction } from "@/lib/work/startSignIn";
 
 type Shell = Awaited<ReturnType<typeof openStartSignIn>>;
 
 /** Which login to sign in, the words on its button, and what its terminal is
  * called when that is not the same. */
 interface WorkSignInTarget {
-	readonly action: ChatSignIn;
+	readonly action: SignInAction;
 	readonly label: string;
 	readonly title?: string;
 	/** Whose login a `backend` action signs in, as its dialog names it. */
 	readonly login?: Pick<BackendSignInDialogTarget, "profileId" | "provider" | "server"> & { readonly account: string };
 	/** Runs once that sign-in worked. */
 	readonly onSignedIn?: () => void;
+	/** A person can finish setup and close the terminal before the CLI exits. */
+	readonly onTerminalClose?: () => void;
 	/** Runs each time its command ends, however that went. */
 	readonly onExit?: () => void;
 	/** Its command ends without the person, as an installer's does: it goes on
@@ -76,7 +77,10 @@ interface Attempt {
 function end(attempt: Attempt | null) {
 	if (attempt?.signedIn) attempt.target.onSignedIn?.();
 	attempt?.dialogClosed?.(attempt.signedIn ?? false);
-	if (attempt?.shell) void attempt.shell.close().catch(() => showErrorToast(t("terminal.failure.unavailable")));
+	if (attempt?.shell) {
+		void attempt.shell.close().catch(() => showErrorToast(t("terminal.failure.unavailable")));
+		attempt.target.onTerminalClose?.();
+	}
 }
 
 /** The one sign-in of a surface, such as a conversation's column or a page's
@@ -210,8 +214,8 @@ export function useWorkSignIn(
 }
 
 /** The rest of a host's record can change under it. */
-function sameLogin(a: ChatSignIn, b: ChatSignIn) {
-	const key = (action: ChatSignIn) =>
+function sameLogin(a: SignInAction, b: SignInAction) {
+	const key = (action: SignInAction) =>
 		JSON.stringify(action.kind === "host_terminal" ? [action.host.id, action.commandLine] : action);
 	return key(a) === key(b);
 }

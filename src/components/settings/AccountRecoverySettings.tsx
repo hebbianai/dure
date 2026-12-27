@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Titled } from "@/components/ui/tooltip";
 import { accountChoiceLabel, accountChoiceName } from "@/lib/agents/agentAccountChoices";
-import { supportsLimitResetContinuation } from "@/lib/agents/providers";
+import { recoveryMovesAccounts, supportsLimitResetContinuation } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { type Agent, PROVIDERS } from "@/types";
@@ -97,15 +97,11 @@ export function RecoveryRule({ state, expanded }: {
 		</div>
 	);
 	const hasAccounts = state.options.length > 0;
-	const editor = (hasAccounts || reset) && (
-		<Disclosure
-			label={hasAccounts ? t("settings.recovery.accounts") : `${t("settings.recovery.continueAfterReset")} · ${state.server}`}
-			open={editing}
-			onOpenChange={setEditing}
-			bodyClassName="mt-3 flex flex-col gap-3"
-		>
+	const canRecover = recoveryMovesAccounts(state.provider);
+	const rows = (
+		<>
 			{reset}
-			{state.ready && state.defaultLoginAgents.length > 0 && (
+			{canRecover && state.ready && state.defaultLoginAgents.length > 0 && (
 				<p
 					data-slot="recovery-default-login-agents"
 					className={cn("text-xs", defaultAgentsProtected ? "text-muted-foreground" : "text-status-warn")}
@@ -118,7 +114,7 @@ export function RecoveryRule({ state, expanded }: {
 			)}
 			{state.ready && (
 				<div className="space-y-2">
-					{hasUnselected && observations.length > 1 && (
+					{canRecover && hasUnselected && observations.length > 1 && (
 						<Button size="xs" variant="ghost" disabled={busy} onClick={state.allowAll}>
 							{t("settings.recovery.allowAll")}
 						</Button>
@@ -142,7 +138,7 @@ export function RecoveryRule({ state, expanded }: {
 								<div className="flex min-w-0 flex-1 flex-col gap-0.5">
 									<div className="flex min-w-0 flex-wrap items-baseline justify-between gap-3">
 										<label className="flex min-w-0 items-center gap-2">
-											<input
+											{canRecover && <input
 												type="checkbox"
 												checked={state.selected.includes(account.id)}
 												disabled={busy}
@@ -151,7 +147,7 @@ export function RecoveryRule({ state, expanded }: {
 														event.target.checked ? [...current, account.id] : current.filter((id) => id !== account.id),
 													)
 												}
-											/>
+											/>}
 											<span className="[overflow-wrap:anywhere]">{account.name}</span>
 											{named.id && (
 												<span className="font-mono text-meta text-muted-foreground [overflow-wrap:anywhere]">{named.id}</span>
@@ -179,6 +175,9 @@ export function RecoveryRule({ state, expanded }: {
 											)}
 										</span>
 									</div>
+									{state.remote && !canRecover && observation.signedIn !== false && choice.reading?.firstSetupOpen && (
+										<span className="text-meta text-muted-foreground">{t("settings.accounts.antigravitySetupServer")}</span>
+									)}
 									{observation.usage?.note && (
 										<Titled title={observation.usage.note.hint}>
 											<span className="pl-5 text-meta text-muted-foreground">{observation.usage.note.label}</span>
@@ -193,7 +192,7 @@ export function RecoveryRule({ state, expanded }: {
 										</span>
 									)}
 								</div>
-								{state.options.length > 1 && state.selected.includes(account.id) && (
+								{canRecover && state.options.length > 1 && state.selected.includes(account.id) && (
 									<span className="flex shrink-0 items-center">
 										<Button
 											variant="ghost"
@@ -224,6 +223,17 @@ export function RecoveryRule({ state, expanded }: {
 					})}
 				</div>
 			)}
+		</>
+	);
+	if (!canRecover) return <>{rows}{signIn.dialog}</>;
+	const editor = (hasAccounts || reset) && (
+		<Disclosure
+			label={hasAccounts ? t("settings.recovery.accounts") : `${t("settings.recovery.continueAfterReset")} · ${state.server}`}
+			open={editing}
+			onOpenChange={setEditing}
+			bodyClassName="mt-3 flex flex-col gap-3"
+		>
+			{rows}
 			{hasUnselected && <p className="text-xs text-muted-foreground">{t("settings.recovery.excluded")}</p>}
 			{hasAccounts && <p className="text-xs text-muted-foreground">{t("settings.recovery.orderHint")}</p>}
 			{actions}

@@ -108,41 +108,56 @@ pub fn sign_in_missing(
 /// The launcher's invocation supplies both directories. Neither they nor
 /// the cache may redirect the read to another account.
 #[must_use]
-pub fn first_setup_open(
+pub fn first_setup_open(provider_id: &str, directories: [&Path; 2], owner: Option<u32>) -> bool {
+    first_setup_status(provider_id, directories, owner) == Some(true)
+}
+
+/// Omit the answer when it cannot be read. The launch guard only
+/// refuses a known open setup.
+#[must_use]
+pub fn first_setup_status(
     provider_id: &str,
     [provider, login]: [&Path; 2],
     owner: Option<u32>,
-) -> bool {
+) -> Option<bool> {
     if provider_id != "antigravity" {
-        return false;
+        return None;
     }
     let cache = login.join("cache");
     for directory in [provider, login, &cache] {
         match std::fs::symlink_metadata(directory) {
             Ok(meta) if meta.is_dir() && claude_config::owned_by(&meta, owner) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            _ => return false,
+            _ => return None,
         }
     }
     match claude_config::read(&cache.join("onboarding.json"), owner) {
-        Document::Read(config) => config.get("onboardingComplete") == Some(&Value::Bool(false)),
+        Document::Read(config) => config
+            .get("onboardingComplete")?
+            .as_bool()
+            .map(|done| !done),
+        Document::Unreadable => None,
         Document::Absent => {
+            match std::fs::symlink_metadata(login.join("history.jsonl")) {
+                Ok(meta) if meta.is_file() && claude_config::owned_by(&meta, owner) => {
+                    return Some(false);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return None,
+            }
             // agy creates an empty directory at sign-in. Dure can also
             // link it to conversations shared with other logins.
             let conversations = login.join("conversations");
-            claude_config::is_absent(&login.join("history.jsonl"))
-                && match std::fs::symlink_metadata(&conversations) {
-                    Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-                    Ok(meta) if meta.is_symlink() => true,
-                    Ok(meta) => {
-                        meta.is_dir()
-                            && claude_config::owned_by(&meta, owner)
-                            && std::fs::read_dir(conversations)
-                                .is_ok_and(|mut entries| entries.next().is_none())
-                    }
+            match std::fs::symlink_metadata(&conversations) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(true),
+                Ok(meta) if meta.is_symlink() => Some(true),
+                Ok(meta) if meta.is_dir() && claude_config::owned_by(&meta, owner) => {
+                    let mut entries = std::fs::read_dir(conversations).ok()?;
+                    Some(entries.next().transpose().ok()?.is_none())
                 }
+                _ => None,
+            }
         }
-        Document::Unreadable => false,
     }
 }
 
@@ -151,6 +166,31 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::ffi::OsString;
+
+    #[test]
+    fn first_setup_distinguishes_completion_from_an_unknown_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let login = root.path().join("login");
+        let cache = login.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let read = || first_setup_status("antigravity", [root.path(), &login], None);
+        assert_eq!(read(), Some(true));
+        std::fs::write(login.join("history.jsonl"), "").unwrap();
+        assert_eq!(read(), Some(false));
+        for (value, expected) in [
+            ("true", Some(false)),
+            ("false", Some(true)),
+            ("null", None),
+            ("", None),
+        ] {
+            std::fs::write(
+                cache.join("onboarding.json"),
+                format!(r#"{{"onboardingComplete":{value}}}"#),
+            )
+            .unwrap();
+            assert_eq!(read(), expected);
+        }
+    }
 
     #[test]
     fn first_setup_requires_a_positive_reading_on_the_selected_login() {

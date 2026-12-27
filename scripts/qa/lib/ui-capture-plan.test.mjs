@@ -65,6 +65,16 @@ describe("ui:capture arguments", () => {
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows Antigravity setup in Accounts in both languages, widths and themes", () => {
+    for (const width of [720, 320]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "accounts-setup-narrow" : "accounts-setup"];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["en", "ko"].flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("shows the context ring and its tooltip in wide and narrow Chats", () => {
     for (const width of [760, 320]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 320 ? "chat-context-narrow" : "chat-context"];

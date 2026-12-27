@@ -422,6 +422,9 @@ pub(crate) struct RegisteredLoginObservationV1 {
     /// Whether a launch with this login finds it signed in, as recovery
     /// would find it; `None` when unknown.
     pub(crate) signed_in: Option<bool>,
+    /// Whether the person still needs to answer agy's first terminal questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) first_setup_open: Option<bool>,
     /// The provider confirmed the login, beyond a stored credential.
     #[serde(skip)]
     pub(crate) confirmed: bool,

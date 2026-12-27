@@ -83,6 +83,8 @@ export interface RegisteredLoginReading {
 	 * agent that found it signed out since its last reading outranks a
 	 * stored login that still looks valid. */
 	signedIn: boolean | null;
+	/** Absent when the host could not tell or does not report setup. */
+	firstSetupOpen?: boolean;
 	/** Null when nothing describes the login's use. */
 	usage: RegisteredLoginUsage | null;
 }
@@ -242,6 +244,7 @@ export function registeredLoginReadings(
 		const generation = login?.credentialGeneration;
 		if (!isDureDomainIdV1(generation)) continue;
 		readings.set(generation, {
+			...(typeof login?.firstSetupOpen === "boolean" ? { firstSetupOpen: login.firstSetupOpen } : {}),
 			signedIn: signedOut.has(generation)
 				? false
 				: typeof login?.signedIn === "boolean"

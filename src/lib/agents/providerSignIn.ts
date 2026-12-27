@@ -1,3 +1,4 @@
+import { refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { canSignInDirectory } from "@/lib/agents/backendSignIn";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { clearLoginIdentityCache } from "@/lib/agents/loginIdentity";
@@ -88,6 +89,18 @@ export function providerSignIn(
 			command: providerLoginCmd(provider, account, first),
 		},
 		onSignedIn,
+	};
+}
+
+/** Only the default login runs plain agy. A named login must be resolved
+ * locally by the same account adapter that signs it in. */
+export function antigravitySetup(name: string, account?: AccountProfile) {
+	return {
+		label: `${t("settings.accounts.finishSetup")} · ${name}`,
+		action: account
+			? { kind: "antigravity_setup" as const, directory: account.dir }
+			: { kind: "command" as const, command: providerLoginCmd("antigravity") },
+		onTerminalClose: () => void refreshBackendLogins("local", "antigravity"),
 	};
 }
 

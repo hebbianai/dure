@@ -1,6 +1,6 @@
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ExternalLink, Folder, PenLine, Plus, Trash2, TriangleAlert } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { type AccountMenuItems, useAccountActions } from "@/components/settings/AccountActions";
 import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
@@ -40,7 +40,7 @@ import { refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import { providerSignIn } from "@/lib/agents/providerSignIn";
+import { antigravitySetup, providerSignIn } from "@/lib/agents/providerSignIn";
 import {
 	accountProviders,
 	accountThroughDureFolderName,
@@ -72,6 +72,7 @@ interface AccountLogin {
 	/** Whether a launch on this computer finds the login signed in, as its
 	 * backend observed it; null or absent when that is not known. */
 	signedIn?: boolean | null;
+	setup?: { label: string; open: () => void } | "cli";
 	onSignIn: () => void;
 	first?: boolean;
 }
@@ -82,7 +83,7 @@ interface AccountLogin {
  *  place of the stale usage and its note. The active login says what that
  *  costs, since new agents start on it. */
 function useAccountLoginParts(
-	{ provider, account, name, issue, onIdentity, usage, usageNote, signedIn, onSignIn, first }: AccountLogin,
+	{ provider, account, name, issue, onIdentity, usage, usageNote, signedIn, setup, onSignIn, first }: AccountLogin,
 	active: boolean,
 	items?: AccountMenuItems,
 ): {
@@ -90,8 +91,11 @@ function useAccountLoginParts(
 	trailing: ReactNode;
 	usageNote?: AccountLogin["usageNote"];
 	signInNote?: ReactNode;
+	setupId?: string;
+	hasButton?: boolean;
 	menu?: ReactNode;
 } {
+	const descriptionId = useId();
 	const identity = useLoginIdentity(provider, account?.dir);
 	const home = first ? undefined : codexSignInHome(provider, account?.dir);
 	const refused = identity?.status === "unauthenticated";
@@ -103,18 +107,35 @@ function useAccountLoginParts(
 	const detail = [identity?.email, identity?.plan].filter(Boolean).join(" · ");
 	if (issue) return { ...actions, desc: detail, trailing: <span className="text-xs text-status-warn">{issue}</span> };
 	const reserve = !detail && actions.pending && !actions.signInNote;
-	if (!signedOut)
+	const next = !signedOut && setup && !first && identity !== undefined ? setup : undefined;
+	const finish = next && next !== "cli" ? next : undefined;
+	const setupId = next ? descriptionId : undefined;
+	const description = next && (
+		<span id={setupId}>
+			{t(next === "cli" ? "settings.accounts.antigravitySetupCli" : "settings.accounts.antigravitySetup")}
+		</span>
+	);
+	if (!signedOut && !finish)
 		// On first open, hold the address slot until both reads finish.
 		// A returning warning already reserves its own space.
 		return {
-			desc: reserve ? "\u00a0" : detail,
+			desc: description || (reserve ? "\u00a0" : detail),
+			setupId,
 			trailing: usage,
 			usageNote,
 			...actions,
 		};
 	return {
 		...actions,
-		desc: active ? (
+		setupId,
+		hasButton: true,
+		usageNote: finish && usageNote,
+		desc: finish ? (
+			<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+				{description}
+				{usage}
+			</div>
+		) : active ? (
 			<span className="whitespace-normal font-medium text-status-warn">{t("settings.accounts.activeSignedOut")}</span>
 		) : (
 			<>
@@ -126,16 +147,18 @@ function useAccountLoginParts(
 			<Button
 				type="button"
 				size="xs"
-				variant={active ? "default" : "outline"}
+				variant={active && !finish ? "default" : "outline"}
 				className="shrink-0"
-				aria-label={signInTitle(provider, name)}
+				aria-label={finish?.label ?? signInTitle(provider, name)}
+				aria-describedby={setupId}
 				onClick={(event) => {
 					// The row itself selects the account.
 					event.stopPropagation();
-					onSignIn();
+					if (finish) finish.open();
+					else onSignIn();
 				}}
 			>
-				{t("common.login")}
+				{t(finish ? "settings.accounts.finishSetup" : "common.login")}
 			</Button>
 		),
 	};
@@ -169,14 +192,18 @@ function AccountRow({
 	note?: string;
 	editor?: ReactNode;
 }) {
-	const { desc, trailing, usageNote, signInNote, menu } = useAccountLoginParts(login, active, items);
+	const { desc, trailing, usageNote, signInNote, menu, setupId, hasButton } = useAccountLoginParts(login, active, items);
 	return (
 		<div
 			onClick={onSelect}
-			className="grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 py-1.5 outline-offset-2 @md:grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)_auto]"
+			className={cn(
+				"grid w-full cursor-pointer items-center gap-x-2 gap-y-1 py-1.5 outline-offset-2",
+				hasButton ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto] @md:grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)_auto]",
+			)}
 			role="radio"
 			aria-checked={active}
 			aria-label={login.name}
+			aria-describedby={setupId}
 			tabIndex={0}
 			onKeyDown={(event) => {
 				if (event.target !== event.currentTarget) return;
@@ -203,11 +230,11 @@ function AccountRow({
 			</span>
 			<div className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{editor ?? login.name}</div>
 			{desc && <div className="col-start-2 col-end-[-1] text-xs text-muted-foreground [overflow-wrap:anywhere]">{desc}</div>}
-			<div className="col-start-2 flex min-w-0 justify-start @md:col-start-3 @md:row-start-1 @md:justify-end">{trailing}</div>
+			<div className={hasButton ? "col-start-3 row-start-1" : "col-start-2 flex min-w-0 justify-start @md:col-start-3 @md:row-start-1 @md:justify-end"}>{trailing}</div>
 			{/* Every row keeps the menu's column, so the usage column lines up. */}
 			<span
 				aria-hidden={menu ? undefined : true}
-				className="col-start-3 row-start-1 flex h-5 @md:col-start-4 w-6 items-center justify-center"
+				className="col-start-[-2] row-start-1 flex h-5 w-6 items-center justify-center"
 				onClick={menu ? (e) => e.stopPropagation() : undefined}
 			>
 				{menu}
@@ -381,6 +408,20 @@ export function AccountsPage({
 	const offline = !local && visible.length > 0 && visible.every((provider) => rule.failed.has(provider));
 	function renderProvider(provider: Provider) {
 		const manageable = supportsAccounts(provider);
+		const setupFor = (open: boolean | undefined, name: string, account?: AccountProfile) => {
+			if (!open || !PROVIDERS[provider].accountsThroughDure) return;
+			const status = cli.status(provider).key;
+			if (status === "missing" || status === "unusable" || (status !== "installed" && !cli.installed.includes(provider)))
+				return "cli" as const;
+			const target = antigravitySetup(name, account);
+			return {
+				label: target.label,
+				open: () => {
+					setNewAccountId(undefined);
+					void terminal.open(target);
+				},
+			};
+		};
 		const activeId = activeAccounts[provider];
 		const pool = local && manageable ? accounts.filter((a) => a.provider === provider) : [];
 		const entry = observed.get(provider);
@@ -522,6 +563,7 @@ export function AccountsPage({
 									onIdentity,
 									usage: <AccountUsageSummary use={own} />,
 									usageNote: own?.note,
+									setup: setupFor(entry?.defaultFirstSetupOpen, system),
 									onSignIn: () => signIn(provider, system),
 								}}
 								onSelect={() => setActiveAccount(provider, undefined)}
@@ -573,6 +615,7 @@ export function AccountsPage({
 												onIdentity,
 												first: a.id === newAccountId && !!terminal.dialog,
 												signedIn: reading?.signedIn,
+												setup: setupFor(reading?.firstSetupOpen, a.name, a),
 												usage: <AccountUsageSummary use={use} />,
 												usageNote: use?.note,
 												onSignIn: () => signIn(provider, a.name, a),
@@ -581,7 +624,7 @@ export function AccountsPage({
 											note={
 												old.length
 													? t("settings.agents.readded", { names: old.join(", ") })
-													: withoutAgentRuns.has(a.id)
+													: !reading?.firstSetupOpen && withoutAgentRuns.has(a.id)
 														? t("settings.accounts.noAgentRanYet")
 														: undefined
 											}
