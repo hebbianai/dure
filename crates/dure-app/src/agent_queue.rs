@@ -268,6 +268,18 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         &'a self,
         request: &'a AgentCancelQueuedTurnV1,
         canceled_at_ms: i64,
+    ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
+        // A caller without runtime knowledge must preserve a current reservation.
+        self.cancel_queued_agent_turn_unless(request, canceled_at_ms, &|_| true)
+    }
+
+    /// Check the live provider only for an input reserved on the current
+    /// runtime, inside the same write transaction as withdrawal.
+    fn cancel_queued_agent_turn_unless<'a>(
+        &'a self,
+        request: &'a AgentCancelQueuedTurnV1,
+        canceled_at_ms: i64,
+        awaiting: &'a (dyn Fn(&crate::AgentInteractionBindingV1) -> bool + Sync),
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
 
     fn read_queued_agent_turns<'a>(
@@ -297,6 +309,23 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         session: &'a AgentInteractionSessionIdV1,
         runtime: &'a AgentProviderRuntimeFenceV1,
         dispatched_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>> {
+        self.prepare_queued_agent_turn_with_admission(
+            session,
+            runtime,
+            dispatched_at_ms,
+            false,
+            None,
+        )
+    }
+
+    fn prepare_queued_agent_turn_with_admission<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+        dispatched_at_ms: i64,
+        defer: bool,
+        quiet: Option<&'a crate::AgentTimelineActiveTurnV1>,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
 
     /// Claims the oldest queued input that can join the running turn. One

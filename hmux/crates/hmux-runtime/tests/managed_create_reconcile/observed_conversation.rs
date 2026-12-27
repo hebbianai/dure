@@ -7,7 +7,7 @@ use super::*;
 use crate::fixture_executable::write_fixture_executable;
 use hmux_client::{
     AgentStateReport, AgentStateReportOutcome, ManagedAgentStateReporter, ManagedAttachRequest,
-    ProviderConversationIdentity, SessionDescriptor,
+    ProviderConversationIdentity, ReportWait, SessionDescriptor,
 };
 
 const OBSERVED: &str = "observed-conversation";
@@ -102,19 +102,23 @@ impl FreshFixture {
     /// SessionStart hook or Codex's thread start does.
     fn report_first(&self, source: &SessionDescriptor) -> AgentStateReportOutcome {
         let fence = source.fence().unwrap();
-        ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &self.cwd)
-            .with_discovery_root(&self.discovery_root)
-            .report_agent_state_for_fence(
-                ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
-                AgentStateReport::identity_only(ProviderConversationIdentity {
-                    provider_id: "fixture".into(),
-                    conversation_id: OBSERVED.into(),
-                    previous_conversation_id: None,
-                    expected_fence: Some(fence.clone()),
-                }),
-                fence,
-            )
-            .unwrap()
+        ManagedAgentStateReporter::new(
+            env!("CARGO_BIN_EXE_hmux-runtime"),
+            &self.cwd,
+            ReportWait::Patient,
+        )
+        .with_discovery_root(&self.discovery_root)
+        .report_agent_state_for_fence(
+            ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+            AgentStateReport::identity_only(ProviderConversationIdentity {
+                provider_id: "fixture".into(),
+                conversation_id: OBSERVED.into(),
+                previous_conversation_id: None,
+                expected_fence: Some(fence.clone()),
+            }),
+            fence,
+        )
+        .unwrap()
     }
 
     /// What the Resume button and Refresh send: the same session, resuming

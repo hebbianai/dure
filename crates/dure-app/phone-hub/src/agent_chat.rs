@@ -36,8 +36,8 @@ use dure_app::{
     AgentPendingRequestKindV1, AgentPendingRequestV1, AgentSkippedHooksV1, AgentTimelineItemBodyV1,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
     AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, failed_turn_holds_only_its_message,
-    waiting_prompts, without_cut_notice,
+    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, failed_turn_only_message, waiting_prompts,
+    without_cut_notice,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure,
@@ -929,29 +929,34 @@ fn project(
     // The store's latest failure, by the row the phone shows it as: none
     // while that row stays here. A phone offers to send the message again
     // whenever it is given one, so it gets the message only while that would
-    // repeat nothing the agent did, and never while a copy of it waits in the
-    // queue, whatever failed: sent again, the agent would be given it twice.
+    // repeat nothing the agent did, and never while anything waits in the
+    // queue, whatever failed, as the desktop holds its Retry then: the
+    // message would run after what was queued later, and a copy of the
+    // message itself would give it to the agent twice. The turn is read as
+    // the phone shows it, as the desktop reads its own: a follow-up the
+    // turn's provider refused as a steer is not in it.
     let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
         page.rows
             .iter()
             .find(|row| row.item.item_id == failure.item_id)
             .filter(|row| !once.queued_again.contains(&row.item.item_id))
             .map(|row| {
-                let waits_again = row.item.client_message_id.as_ref().is_some_and(|message| {
-                    let again = dure_app::refused_steer_queue_id(message.as_str());
-                    page.queued_inputs
-                        .inputs
-                        .iter()
-                        .any(|input| input.client_message_id.as_str() == again)
-                });
-                let user_input = failure.user_input.as_deref().filter(|_| {
-                    !waits_again
-                        && failed_turn_holds_only_its_message(
+                // The store says whether a message of the person's began the
+                // turn, and names the newest under the turn's ID, which can
+                // be a follow-up the turn never took. The page names the one
+                // that opened it.
+                let user_input = failure
+                    .user_input
+                    .as_ref()
+                    .filter(|_| page.queued_inputs.inputs.is_empty())
+                    .and_then(|_| {
+                        failed_turn_only_message(
                             &page.rows,
                             &page.live_text,
                             &failure.item_id,
+                            &once,
                         )
-                });
+                    });
                 // Messages that one notice of a cut gave again were sent
                 // apart, each with what Dure wrote around it: they are not
                 // sent again as one.

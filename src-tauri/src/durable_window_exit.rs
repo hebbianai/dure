@@ -1,4 +1,4 @@
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[cfg(any(target_os = "macos", test))]
 #[path = "quit_confirmation.rs"]
@@ -14,6 +14,12 @@ pub(crate) mod quit_request;
 /// no other module of the app: the quit-confirmation example builds it on
 /// its own.
 pub(crate) const QUICK_MESSAGE_LABEL: &str = "quick-message";
+
+/// Told to every window before a quit asks it to close. A window that would
+/// stay open for the person, such as a pane window whose panes could not go
+/// back, then closes all the same (`useDurableWindowClose.ts`): a window
+/// never holds up quitting.
+const APP_QUITTING_EVENT: &str = "dure://app/quitting";
 
 /// Why the app process is ending.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -234,6 +240,7 @@ impl DurableWindowExitCoordinator {
             ExitDecision::Allow => {}
             ExitDecision::CloseWindows => {
                 api.prevent_exit();
+                tell_windows_of_quit(app);
                 for window in windows.into_values() {
                     if let Err(error) = window.close() {
                         eprintln!(
@@ -268,6 +275,13 @@ impl DurableWindowExitCoordinator {
             return;
         }
         reopen_main(app);
+    }
+}
+
+/// Says that the app is quitting, before its windows are asked to close.
+fn tell_windows_of_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Err(error) = app.emit(APP_QUITTING_EVENT, ()) {
+        eprintln!("[durable-window-exit] windows not told of the quit: error={error}");
     }
 }
 
@@ -367,6 +381,24 @@ mod tests {
         assert!(!shown_alone([(QUICK_MESSAGE_LABEL, false)]));
         assert!(!shown_alone([("main", true)]));
         assert!(!shown_alone([]));
+    }
+
+    #[test]
+    fn a_quit_is_told_to_the_windows() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        let told = Arc::new(AtomicUsize::new(0));
+        let heard = Arc::clone(&told);
+        app.listen(APP_QUITTING_EVENT, move |_| {
+            heard.fetch_add(1, Ordering::SeqCst);
+        });
+
+        tell_windows_of_quit(app.handle());
+
+        assert_eq!(told.load(Ordering::SeqCst), 1);
     }
 
     #[test]

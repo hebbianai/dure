@@ -8,7 +8,7 @@ use hmux_client::recovery_journal::{
 };
 use hmux_client::{
     AgentStateReport, AgentStateReportCausality, AgentStateReportOutcome,
-    ManagedAgentStateReporter, ManagedAttachRequest, ProviderConversationIdentity,
+    ManagedAgentStateReporter, ManagedAttachRequest, ProviderConversationIdentity, ReportWait,
     SessionDescriptor,
 };
 use hmux_runtime_contract::{ManagedStopConversationFence, ManagedStopRequest};
@@ -95,21 +95,25 @@ impl RefreshFixture {
             previous_conversation_id: Some(CREATED.into()),
             expected_fence: Some(fence.clone()),
         };
-        let outcome = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &self.cwd)
-            .with_discovery_root(&self.discovery_root)
-            .report_agent_state_for_fence(
-                ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
-                AgentStateReport {
-                    identity_only: false,
-                    causality: Some(AgentStateReportCausality {
-                        sequence: 1,
-                        work_id: None,
-                    }),
-                    ..AgentStateReport::identity_only(continued)
-                },
-                fence,
-            )
-            .unwrap();
+        let outcome = ManagedAgentStateReporter::new(
+            env!("CARGO_BIN_EXE_hmux-runtime"),
+            &self.cwd,
+            ReportWait::Patient,
+        )
+        .with_discovery_root(&self.discovery_root)
+        .report_agent_state_for_fence(
+            ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+            AgentStateReport {
+                identity_only: false,
+                causality: Some(AgentStateReportCausality {
+                    sequence: 1,
+                    work_id: None,
+                }),
+                ..AgentStateReport::identity_only(continued)
+            },
+            fence,
+        )
+        .unwrap();
         assert_eq!(outcome, AgentStateReportOutcome::Applied);
     }
 

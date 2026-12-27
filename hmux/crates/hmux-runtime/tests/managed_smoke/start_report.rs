@@ -174,8 +174,12 @@ fn a_report_that_beats_the_hosts_ready_publication_reaches_the_host() {
 #[test]
 fn a_drivers_readiness_that_beats_the_hosts_ready_publication_reaches_the_host() {
     let session = start_session_that_is_not_ready("codex");
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &session.cwd)
-        .with_discovery_root(&session.discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &session.cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&session.discovery_root);
     let request =
         ManagedAttachRequest::new(session.request.session_id(), session.request.workspace_id())
             .unwrap();

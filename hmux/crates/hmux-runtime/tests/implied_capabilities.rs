@@ -11,7 +11,7 @@ use hmux_client::{
     LocalSessionObserver, ManagedAgentStateReporter, ManagedAttachRequest, ManagedCreateRequest,
     ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest, ObserverAttachOptions,
     PermissionMode, ProviderConversationIdentity, ProviderConversationIdentitySeed,
-    ProviderStateEnvironment, SessionDescriptor, SessionSelector,
+    ProviderStateEnvironment, ReportWait, SessionDescriptor, SessionSelector,
 };
 use hmux_host::local_discovery::SessionClass;
 use hmux_host::local_protocol::{
@@ -192,8 +192,8 @@ fn host_listing_only_agent_state_reports_fixture() {
         );
     }
 
-    let reporter =
-        ManagedAgentStateReporter::new(runtime, &cwd).with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(runtime, &cwd, ReportWait::Patient)
+        .with_discovery_root(&discovery_root);
     let report = |report: AgentStateReport| {
         reporter
             .report_agent_state(

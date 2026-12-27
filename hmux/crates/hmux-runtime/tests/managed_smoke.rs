@@ -101,7 +101,7 @@ use hmux_client::{
     ManagedStopConversationFence, ManagedStopOutcome, ManagedStopQuiescenceFence,
     ManagedStopRequest, ObserverAttachOptions, PermissionMode, PresentationCheckpointPredecessor,
     ProcessDescriptor, ProviderConversationIdentity, ProviderConversationIdentitySeed,
-    ProviderConversationIdentitySource, SessionClass, SessionFence, SessionLifecycle,
+    ProviderConversationIdentitySource, ReportWait, SessionClass, SessionFence, SessionLifecycle,
     SessionSelector, TerminalEnvironment, exact_local_process_generation, inspect_local_session,
     inspect_local_sessions_exact_isolated, prepare_managed_attach_receipt,
     probe_local_process_generation,
@@ -1493,19 +1493,23 @@ fn report_first_conversation(
     conversation_id: &str,
 ) {
     let fence = source.fence().unwrap();
-    let outcome = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), cwd)
-        .with_discovery_root(discovery_root)
-        .report_agent_state_for_fence(
-            ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
-            AgentStateReport::identity_only(ProviderConversationIdentity {
-                provider_id: source.provider_id.clone(),
-                conversation_id: conversation_id.into(),
-                previous_conversation_id: None,
-                expected_fence: Some(fence.clone()),
-            }),
-            fence,
-        )
-        .unwrap();
+    let outcome = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(discovery_root)
+    .report_agent_state_for_fence(
+        ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+        AgentStateReport::identity_only(ProviderConversationIdentity {
+            provider_id: source.provider_id.clone(),
+            conversation_id: conversation_id.into(),
+            previous_conversation_id: None,
+            expected_fence: Some(fence.clone()),
+        }),
+        fence,
+    )
+    .unwrap();
     assert_eq!(outcome, AgentStateReportOutcome::Applied);
     let holder = managed_create_ledger::conversation_writer_holder(
         discovery_root,
@@ -4953,8 +4957,12 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
             .iter()
             .any(|capability| capability == "managed_provider_quiescent_stop_v1")
     );
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     assert!(matches!(
         reporter
             .report_agent_state(
@@ -5134,8 +5142,12 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
         thread::sleep(Duration::from_millis(50));
     }
 
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
 
     let connection = created
         .session()
@@ -5415,7 +5427,7 @@ impl UnixAgentPromptFixture {
 
     fn report(&self, report: AgentStateReport) -> AgentStateReportOutcome {
         let descriptor = self.created.session().descriptor();
-        ManagedAgentStateReporter::new(&self.runtime, &self.cwd)
+        ManagedAgentStateReporter::new(&self.runtime, &self.cwd, ReportWait::Patient)
             .with_discovery_root(&self.discovery_root)
             .report_agent_state(
                 ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
@@ -6089,31 +6101,33 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
     let conversation_id = "conversation-open-prompt";
     fixture.report_waiting(conversation_id);
     let descriptor = fixture.created.session().descriptor();
-    let opened = ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd)
-        .with_discovery_root(&fixture.discovery_root)
-        .report_agent_state(
-            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
-            AgentStateReport {
-                progress: None,
-                identity_only: false,
-                activity: hmux_client::AgentRuntimeActivity::Waiting,
-                attention: hmux_client::AgentRuntimeAttention::ApprovalRequired,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: None,
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                resolved_startup_gate: None,
-                approval_request: None,
-                question_request: None,
-                turn_failure: None,
-            },
-        )
-        .unwrap();
+    let opened =
+        ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd, ReportWait::Patient)
+            .with_discovery_root(&fixture.discovery_root)
+            .report_agent_state(
+                ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
+                    .unwrap(),
+                AgentStateReport {
+                    progress: None,
+                    identity_only: false,
+                    activity: hmux_client::AgentRuntimeActivity::Waiting,
+                    attention: hmux_client::AgentRuntimeAttention::ApprovalRequired,
+                    turn_completed: false,
+                    turn_completion_id: None,
+                    causality: None,
+                    working_ttl_ms: None,
+                    conversation_identity: None,
+                    expected_observation: None,
+                    background_work: false,
+                    scheduled_only: false,
+                    startup_gate: None,
+                    resolved_startup_gate: None,
+                    approval_request: None,
+                    question_request: None,
+                    turn_failure: None,
+                },
+            )
+            .unwrap();
     assert_eq!(opened, AgentStateReportOutcome::Applied);
 
     let mut agent = fixture.writer();
@@ -6205,8 +6219,12 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
         .unwrap();
     wait_for_screen_text(created.session(), &["FOCUS_REPORTING_READY"]);
 
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     assert!(matches!(
         reporter
             .report_agent_state(
@@ -7490,8 +7508,12 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$2"; done"#
             .unwrap_or_else(|_| panic!("wait returned no JSON: {output:?}"));
         (output.status.code(), report)
     };
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let report_activity = |activity| {
         reporter
             .report_agent_state(
@@ -8014,8 +8036,12 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
     // Product adapters use the broker-backed reporter, which mints a fresh
     // grant internally so it never crosses the product boundary. Reporting
     // the existing launch identity is idempotent within one provider epoch.
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let descriptor = session.descriptor();
     let expected_fence = SessionFence {
         workspace_id: descriptor.workspace_id.clone(),
@@ -8435,8 +8461,12 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
         thread::sleep(Duration::from_millis(20));
     };
 
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     assert_eq!(
         reporter
             .report_agent_state(
@@ -8588,8 +8618,12 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
         turn_failure: None,
         resolved_startup_gate: None,
     };
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let mut live_surface = {
         let mut connection = session
             .connect_with_options(TerminalSurfaceAttachment::connection_options(
@@ -8970,41 +9004,45 @@ fn publish_provider_conversation_identity_with_predecessor(
         host_instance_id: descriptor.host_instance_id.clone(),
         terminal_epoch: descriptor.terminal_epoch.clone(),
     };
-    let outcome = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), cwd)
-        .with_discovery_root(discovery_root)
-        .report_agent_state(
-            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
-            AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: previous_conversation_id.is_none(),
-                activity: hmux_client::AgentRuntimeActivity::Waiting,
-                attention: hmux_client::AgentRuntimeAttention::None,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: previous_conversation_id.as_ref().map(|_| {
-                    hmux_host::local_protocol::AgentStateReportCausality {
-                        sequence: 1,
-                        work_id: Some("continued-work".into()),
-                    }
-                }),
-                working_ttl_ms: None,
-                conversation_identity: Some(ProviderConversationIdentity {
-                    provider_id: provider_id.into(),
-                    conversation_id: conversation_id.into(),
-                    previous_conversation_id,
-                    expected_fence: Some(expected_fence),
-                }),
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
-            },
-        )
-        .unwrap();
+    let outcome = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(discovery_root)
+    .report_agent_state(
+        ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
+        AgentStateReport {
+            approval_request: None,
+            question_request: None,
+            progress: None,
+            identity_only: previous_conversation_id.is_none(),
+            activity: hmux_client::AgentRuntimeActivity::Waiting,
+            attention: hmux_client::AgentRuntimeAttention::None,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: previous_conversation_id.as_ref().map(|_| {
+                hmux_host::local_protocol::AgentStateReportCausality {
+                    sequence: 1,
+                    work_id: Some("continued-work".into()),
+                }
+            }),
+            working_ttl_ms: None,
+            conversation_identity: Some(ProviderConversationIdentity {
+                provider_id: provider_id.into(),
+                conversation_id: conversation_id.into(),
+                previous_conversation_id,
+                expected_fence: Some(expected_fence),
+            }),
+            expected_observation: None,
+            background_work: false,
+            scheduled_only: false,
+            startup_gate: None,
+            turn_failure: None,
+            resolved_startup_gate: None,
+        },
+    )
+    .unwrap();
     assert_eq!(outcome, AgentStateReportOutcome::Applied);
 }
 

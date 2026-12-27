@@ -51,7 +51,7 @@ fn existing_conversation_agent_prompt_reaches_a_turn_that_ended_with_background_
     let conversation_id = "conversation-background";
     fixture.report_waiting(conversation_id);
     let descriptor = fixture.created.session().descriptor();
-    let ended = ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd)
+    let ended = ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd, ReportWait::Patient)
         .with_discovery_root(&fixture.discovery_root)
         .report_agent_state(
             ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
@@ -142,7 +142,7 @@ fn an_older_host_receives_background_work_as_the_working_report() {
                 == hmux_client::AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY)
     );
     let runtime = env!("CARGO_BIN_EXE_hmux-runtime");
-    let outcome = ManagedAgentStateReporter::new(runtime, &cwd)
+    let outcome = ManagedAgentStateReporter::new(runtime, &cwd, ReportWait::Patient)
         .with_discovery_root(&discovery_root)
         .report_agent_state(
             ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
