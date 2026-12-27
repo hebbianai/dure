@@ -66,6 +66,7 @@ interface ProviderMovePress {
  * Mounting a conversation never changes its account or sends retained input. */
 export function useUsageLimitHandoff({
 	agentId,
+	backendProfileId,
 	provider,
 	recovery,
 	accountMovesLocked,
@@ -77,6 +78,7 @@ export function useUsageLimitHandoff({
 	moveTo,
 }: {
 	readonly agentId: string;
+	readonly backendProfileId?: string;
 	readonly provider: Provider;
 	readonly recovery?: RecoveryObservation | null;
 	/** Why the backend's recovery keeps the conversation on its own account,
@@ -130,6 +132,7 @@ export function useUsageLimitHandoff({
 	const { credentialFailure, episode, decision, move, clear } =
 		useUsageLimitDecision({
 			agentId,
+			backendProfileId,
 			provider,
 			currentCredentialId,
 			pool,

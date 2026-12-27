@@ -29,6 +29,10 @@ vi.mock("@/lib/ipc", () => ({
 		codex: {},
 	})),
 }));
+const suggestion = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
+	createAccountRecoveryClient: () => ({ suggestion }),
+}));
 afterEach(cleanup);
 let sequence = 0;
 function input(
@@ -83,6 +87,24 @@ it("switches only on an explicit request and stays handled across remount", asyn
 	renderHook(() => useUsageLimitHandoff(props));
 	await act(async () => {});
 	expect(props.performAccountSwitch).toHaveBeenCalledOnce();
+});
+
+it("offers the account the agent's backend takes first, and the one with the lowest use where it can't say", async () => {
+	const other = { id: "account-first", provider: "codex" as const, name: "First", dir: "/fixture/codex-first" };
+	suggestion
+		// The backend may name the login by its folder.
+		.mockResolvedValueOnce({ providerId: "codex", referenceId: "codex-first", credentialGeneration: "generation-1" })
+		.mockResolvedValueOnce(null)
+		.mockRejectedValueOnce(new Error("capability"));
+	for (const targetCredentialId of ["account-first", "account-next", "account-next"]) {
+		const props = input();
+		const pool = [...props.pool, other];
+		const pane = renderHook(() => useUsageLimitHandoff({ ...props, pool, backendProfileId: "local" }));
+		await waitFor(() =>
+			expect(pane.result.current.view).toMatchObject({ kind: "decided", decision: { kind: "handoff", targetCredentialId } }),
+		);
+	}
+	expect(suggestion).toHaveBeenCalledTimes(3);
 });
 
 it("doesn't offer an account that is signed out", async () => {

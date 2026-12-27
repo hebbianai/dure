@@ -4337,6 +4337,18 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
             .cloned()
             .unwrap_or_default()
     };
+    // The person's own move from the chat goes to the same account.
+    let suggested = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_recovery.read",
+        "account_recovery.suggestion.v1",
+        json!({"schemaVersion":1, "agentId":agent, "suggest":true}),
+    )
+    .await;
+    assert_eq!(
+        suggested["result"]["suggestion"],
+        json!(policy.accounts[0].profile)
+    );
     moves.observe_failed_chats(&state, &agents).await;
     assert!(read().await.is_empty(), "no automatic start");
     for id in &agents {

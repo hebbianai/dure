@@ -1,9 +1,9 @@
 //! Recovery configuration and observations shared by desktop and headless clients.
 
 use dure_app::{
-    AgentIdV1, AgentRecoveryStore, DomainStoreErrorV1, ProviderCredentialProfileStore,
-    ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
-    ProviderRecoveryUsageV1,
+    AgentIdV1, AgentRecoveryStore, AgentRuntimeTransitionStore, DomainStoreErrorV1,
+    ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderIdV1,
+    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore, ProviderRecoveryUsageV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -53,6 +53,10 @@ impl Get {
 struct Read {
     schema_version: u16,
     agent_id: AgentIdV1,
+    /// Also name the account a person's move at a limit goes to. That looks at
+    /// every listed login, so only a caller that offers the move asks.
+    #[serde(default)]
+    suggest: bool,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +102,30 @@ fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
         DomainStoreErrorV1::InvalidRecord { .. } => "provider_recovery_request_invalid".into(),
         _ => "provider_recovery_store_failed".into(),
     }
+}
+
+/// The listed account a move of `agent` from its own takes first; none where
+/// Dure may not choose or finds none in time.
+async fn suggested(state: &ServiceState, agent: &AgentIdV1) -> Option<ProviderCredentialProfileV1> {
+    let selection = state
+        .store
+        .agent_runtime_selection(agent)
+        .await
+        .ok()
+        .flatten()?;
+    let lookup = crate::agent_spawn_preview::candidate(
+        state,
+        &selection.provider_id,
+        &selection.execution_profile,
+        selection.model.as_ref().map(|model| model.as_str()),
+        None,
+        now_ms().ok()?,
+        None,
+    );
+    tokio::time::timeout(std::time::Duration::from_millis(650), lookup)
+        .await
+        .ok()?
+        .map(|account| account.profile)
 }
 
 pub(crate) async fn invoke(
@@ -285,6 +313,9 @@ pub(crate) async fn invoke(
             }
             if let Some(held) = held {
                 result["held"] = json!(held);
+            }
+            if request.suggest {
+                result["suggestion"] = json!(suggested(state, &request.agent_id).await);
             }
             Ok(result)
         }

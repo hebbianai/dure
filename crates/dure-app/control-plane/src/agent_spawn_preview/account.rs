@@ -228,7 +228,7 @@ pub(crate) async fn candidate(
     if !policy.enabled || !policy.shares(source) {
         return None;
     }
-    let mut pool = if matching.is_some() {
+    let mut pool = if launch.is_none() {
         // Offering a move must not reconcile or update the recovery journal.
         state
             .credential_profiles
@@ -306,7 +306,7 @@ pub(crate) async fn candidate(
             None => false,
         };
         if signed_in
-            && (matching.is_none()
+            && (launch.is_some()
                 || state
                     .credential_profiles
                     .unshared(provider, [source, &target])

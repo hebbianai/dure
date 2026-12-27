@@ -416,9 +416,10 @@ export function StructuredAgentPanel({
 	const pageRecovery = "page" in session ? session.page?.recovery : undefined;
 	// Why recovery keeps this conversation on its account and every move it
 	// made, read again whenever the conversation's recovery moves on.
+	const backendProfileId = agentRuntimeTransitionBackendProfileId(agent, project);
 	const recoveryRead = useAgentRecoveryRead(
 		agent.id,
-		agentRuntimeTransitionBackendProfileId(agent, project),
+		backendProfileId,
 		recoveryReadRevision(pageRecovery),
 	);
 	const accountName = useAgentAccountName(agent);
@@ -436,6 +437,7 @@ export function StructuredAgentPanel({
 		requestProviderMove,
 	} = useUsageLimitHandoff({
 		agentId: agent.id,
+		backendProfileId,
 		provider: agent.provider,
 		recovery: pageRecovery,
 		held,
