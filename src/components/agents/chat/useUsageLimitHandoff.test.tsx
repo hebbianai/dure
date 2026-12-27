@@ -970,3 +970,39 @@ it("keeps the limits of two agents that stopped on one login, each to its group 
 		shown.unmount();
 	}
 });
+
+it("keeps a stop to the group it was in once the agent goes on with the other group's model (#4621)", async () => {
+	const at = Date.now();
+	const quotaGroups = ["Gemini Models", "Claude and GPT models"];
+	const usage = (credentialId: string, gemini: number, claude: number) => ({
+		credentialId,
+		usage: {
+			capturedAtMs: at - 600_000,
+			groupWindows: quotaGroups.map((group, index) => ({
+				group, window: "5h", usedPercent: index === 0 ? gemini : claude, resetsAtMs: at + 3_600_000, capturedAtMs: at - 600_000,
+			})),
+			quotaGroups,
+		},
+	});
+	vi.mocked(usageRecent).mockResolvedValue({
+		antigravityLogins: [usage("agy-went-on", 10, 60), usage("agy-gemini-full", 100, 10)],
+	} as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = ["agy-went-on", "agy-gemini-full"].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const stopped = {
+		...input(), agentId: "went-on", provider: "antigravity" as const, pool, currentCredentialId: "agy-went-on", model: "claude-opus-5.5",
+		failure: {
+			itemId: "went-on", createdAtMs: at - 60_000, reason: "usage_limit" as const,
+			cause: { error: "model_quota_exhausted", status: null, words: null, requiredRuntimeVersion: null },
+		},
+	};
+	const { result, rerender, unmount } = renderHook((props: typeof stopped) => useUsageLimitHandoff(props), { initialProps: stopped });
+	await waitFor(() => expect(result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-gemini-full" } }));
+	// The same stop, once "Go on with" changed the model.
+	rerender({ ...stopped, model: "gemini-4-neon" });
+	await waitFor(() => expect(result.current.view).toMatchObject({ decision: { kind: "refused" } }));
+	unmount();
+	const other = { ...stopped, agentId: "gemini-stop", currentCredentialId: "agy-gemini-full", model: "gemini-4-neon", failure: { ...stopped.failure, itemId: "gemini-stop" } };
+	const second = renderHook(() => useUsageLimitHandoff(other));
+	await waitFor(() => expect(second.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-went-on" } }));
+	second.unmount();
+});
