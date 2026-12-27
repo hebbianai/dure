@@ -37,7 +37,10 @@ impl Exact {
     }
 
     /// A different generation of this pid, for handover tests.
-    #[cfg(feature = "test-support")]
+    #[cfg(all(
+        feature = "test-support",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     pub fn another_generation(&self) -> Self {
         let mut other = self.clone();
         #[cfg(target_os = "linux")]

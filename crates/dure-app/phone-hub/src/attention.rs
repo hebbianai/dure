@@ -60,7 +60,7 @@ pub struct Reading {
     #[serde(default, deserialize_with = "readable")]
     pub held_prompts: Option<HeldPrompts>,
     /// Why the provider's last turn failed, beside `attention: error` (#4724).
-    /// Unreadable or newer values read as absent so the reading still stands.
+    /// Presentation only (`row_state`); unreadable or newer values read as absent.
     #[serde(default, deserialize_with = "readable")]
     pub turn_failure: Option<AgentTurnFailure>,
 }

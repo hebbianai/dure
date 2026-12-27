@@ -86,7 +86,7 @@ const CLIENT_PROJECT_COMMANDS = Object.freeze({
       name: "add",
       usage: [
         "dure client project add [PATH] [--space ID_OR_NAME | --space-id ID]",
-        "                        [--host local|SSH_HOST_ID] [--register-backend] [--json]",
+        "                        [--host local|SSH_HOST] [--register-backend] [--json]",
       ],
       summary: ["Add an app project, on that host with --host; creates no pane or worktree"],
     },
@@ -129,7 +129,7 @@ const CLIENT_PANE_COMMANDS = Object.freeze({
       name: "create",
       usage: [
         "dure client pane create [--space ID_OR_NAME | --space-id ID]",
-        "                        [--cwd PATH] [--host local|SSH_HOST_ID] [--json]",
+        "                        [--cwd PATH] [--host local|SSH_HOST] [--json]",
       ],
       summary: ["Open a terminal pane in a Space, on this computer or an app SSH host"],
     },
@@ -204,7 +204,7 @@ opens it from Chat.`,
       about: ["create"],
       text: `Pane create uses the invoking pane's Space when known, otherwise the app's active Space.
 Local cwd defaults to the CLI working directory; SSH cwd defaults to the remote home.
-No Git worktree is created. --host selects a registered app SSH host, not a backend profile.
+No Git worktree is created. --host selects a registered app SSH host (by ID, display name or SSH config alias), not a backend profile.
 Local creation reports native attachment; SSH creation reports durable pane mount.
 An uncertain response is not permission to create again; inspect the app first.
 A failed local create sets error.retryable=true only after its pane and session were removed.`,
@@ -287,7 +287,7 @@ export const CLIENT_COMMANDS = Object.freeze({
     {
       name: "observe",
       usage: ["dure client observe [--json]"],
-      summary: ["Discover connected-client Spaces and pane IDs"],
+      summary: ["Discover connected-client Spaces, pane IDs and registered SSH hosts"],
     },
   ],
   notes: [CLIENT_NOTE],

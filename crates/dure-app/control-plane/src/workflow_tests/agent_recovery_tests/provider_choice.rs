@@ -116,7 +116,53 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
         "agent_spawn_request_invalid"
     );
     let preview = async |key: &str| dispatch(state, &start(key)).await.unwrap();
+    // Reading the suggestion does not journal, reserve a login or name
+    // an agent. Unknown launch fields and older clients are rejected.
+    let mut question = start("unused");
+    question.operation = "agent_spawn.suggest_provider".into();
+    question.body = json!({"schemaVersion":1});
+    assert_eq!(
+        dispatch(state, &question).await.unwrap_err().code,
+        "backend_capability_required"
+    );
+    question.expected.required_capabilities = vec!["agent_spawn.suggest_provider.v1".into()];
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let counts = async || {
+        sqlx::query_as::<_,(i64,i64,i64)>("SELECT (SELECT count(*) FROM agent_spawn_receipts), (SELECT count(*) FROM agent_spawn_events), (SELECT count(*) FROM agent_start_names)")
+            .fetch_one(&pool).await.unwrap()
+    };
+    let before = counts().await;
+    for field in [
+        "note",
+        "idempotencyKey",
+        "parent",
+        "worktree",
+        "providerConversationRef",
+        "executionProfile",
+        "providerId",
+    ] {
+        question.body = json!({"schemaVersion":1, (field):"unexpected"});
+        assert_eq!(
+            dispatch(state, &question).await.unwrap_err().code,
+            "agent_spawn_request_invalid"
+        );
+    }
+    question.body = json!({"schemaVersion":1,"hasSetupCommand":false});
+    let suggestion = dispatch(state, &question).await.unwrap();
+    assert_eq!(suggestion["providerId"], "codex");
+    assert!(suggestion.get("receipt").is_none());
+    assert_eq!(counts().await, before);
+    pool.close().await;
     let first = preview("first").await;
+    assert_eq!(suggestion["providerNotice"], first["providerNotice"]);
+    assert_eq!(
+        suggestion["executionProfile"],
+        first["receipt"]["plan"]["request"]["executionProfile"]
+    );
     assert_eq!(first["receipt"]["plan"]["request"]["providerId"], "codex");
     assert_eq!(first["providerNotice"]["leftPercent"], 90);
     assert_eq!(first["providerNotice"]["window"], "weekly");

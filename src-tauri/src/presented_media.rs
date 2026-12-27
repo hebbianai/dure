@@ -9,7 +9,6 @@
 //! answers only the presentation window's own requests.
 
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -208,7 +207,19 @@ fn parse_range(header: Option<&str>, len: u64) -> RangeRequest {
 
 fn read_exact_at(file: &File, offset: u64, len: u64) -> std::io::Result<Vec<u8>> {
     let mut buffer = vec![0; usize::try_from(len).map_err(std::io::Error::other)?];
-    file.read_exact_at(&mut buffer, offset)?;
+    #[cfg(unix)]
+    std::os::unix::fs::FileExt::read_exact_at(file, &mut buffer, offset)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt as _;
+        let mut read = 0;
+        while read < buffer.len() {
+            match file.seek_read(&mut buffer[read..], offset + read as u64)? {
+                0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+                more => read += more,
+            }
+        }
+    }
     Ok(buffer)
 }
 
@@ -329,7 +340,7 @@ pub(crate) fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<t
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Seek as _, SeekFrom, Write as _};
 
     fn fixture(name: &str, bytes: &[u8]) -> (tempfile::TempDir, String) {
         let directory = tempfile::tempdir().unwrap();
@@ -481,7 +492,8 @@ mod tests {
         // A sparse file larger than the old 25 MB inline cap and the whole-response ceiling.
         let len = WHOLE_RESPONSE_MAX_BYTES + 64 * 1024 * 1024;
         file.set_len(len).unwrap();
-        file.write_all_at(b"tail", len - 4).unwrap();
+        (&file).seek(SeekFrom::Start(len - 4)).unwrap();
+        (&file).write_all(b"tail").unwrap();
         let state = PresentedMedia::default();
         state.replace(Some(Grant {
             token: "t".repeat(32),
@@ -593,6 +605,7 @@ mod tests {
         assert_eq!(response.body().as_slice(), b"original");
     }
 
+    #[cfg(unix)]
     #[test]
     fn normalizes_the_presented_path_at_the_boundary() {
         let (directory, path) = fixture("clip.mp4", b"bytes");

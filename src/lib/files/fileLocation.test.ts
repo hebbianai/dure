@@ -3,6 +3,7 @@ import {
 	fileLocationFromHref,
 	locatedFile,
 	resolveFilePath,
+	serverOfPath,
 } from "@/lib/files/fileLocation";
 
 describe("file paths on the machine that names them", () => {
@@ -147,6 +148,27 @@ describe("files a Markdown link names", () => {
 	])("names no file in %j", (href) => {
 		expect(fileLocationFromHref(href)).toBeNull();
 	});
+});
+
+describe("the server a network path names", () => {
+	it.each([
+		["\\\\Files", "Files"],
+		["\\\\files\\team\\a", "files"],
+		["//files.example.com/team", "files.example.com"],
+		["\\\\files@SSL\\team", "files@SSL"],
+		["\\\\?\\UNC\\files\\team", "files"],
+		["\\\\.\\UNC\\files", "files"],
+		["\\??\\UNC\\files\\team", "files"],
+	])("finds it in %s", (path, server) => {
+		expect(serverOfPath(path)).toBe(server);
+	});
+
+	it.each(["", "\\\\", "\\\\?", "\\\\?\\", "\\\\?\\C:\\work", "C:\\work", "/work", "team"])(
+		"finds none in %s",
+		(path) => {
+			expect(serverOfPath(path)).toBeUndefined();
+		},
+	);
 });
 
 describe("files on a network share", () => {

@@ -529,7 +529,7 @@ describe("Dure connected-client SSH host registration", () => {
     const json = await runCli(["client", "host", "add", "ec2-106", "--json"], fixture.environment);
     expect(JSON.parse(json.stdout).registration.trust).toEqual(trust);
     const text = await runCli(["client", "host", "add", "ec2-106"], fixture.environment);
-    expect(text.stdout).toBe(["✓ SSH host registered → host-ec2",
+    expect(text.stdout).toBe(["✓ SSH host registered → ec2-106 (host-ec2)",
       `  Host key unknown (ssh-ed25519 SHA256:shown): ${trust.advice}`,
       "  Ask the person to do this. A fingerprint Dure printed is never taken from --fingerprint.", ""].join("\n"));
   });
@@ -551,7 +551,7 @@ describe("Dure connected-client SSH host registration", () => {
       expect(json.code).toBe(0);
       expect(JSON.parse(json.stdout).registration.trust.ask).toEqual(ask);
       const text = await runCli(["client", "host", "add", "ec2-106"], fixture.environment);
-      expect(text.stdout).toBe(["✓ SSH host registered → host-ec2",
+      expect(text.stdout).toBe(["✓ SSH host registered → ec2-106 (host-ec2)",
         `  Host key unknown (ssh-ed25519 SHA256:shown): ${unknown.advice}`, line, ""].join("\n"));
     }
   });
@@ -577,7 +577,7 @@ describe("Dure connected-client SSH host registration", () => {
     expect(fixture.requests[0].body).toEqual({ sshConfigAlias: "ec2-106", fingerprint: FINGERPRINT });
     expect(JSON.parse(json.stdout).registration.trust).toEqual(trust);
     const text = await runCli(["client", "host", "add", "ec2-106", "--fingerprint", FINGERPRINT], fixture.environment);
-    expect(text.stdout).toBe(["✓ SSH host registered → host-ec2",
+    expect(text.stdout).toBe(["✓ SSH host registered → ec2-106 (host-ec2)",
       `  Its host key is trusted (ssh-ed25519 ${FINGERPRINT}).`,
       "✓ --fingerprint accepted: Dure trusts this key for example.test now.", ""].join("\n"));
   });
@@ -623,7 +623,7 @@ describe("Dure connected-client SSH host registration", () => {
     expect(fixture.requests[0]).toMatchObject({ url: "/ssh/hosts/key", body: { hostId: "host-ec2" } });
     expect(JSON.parse(json.stdout)).toMatchObject({ kind: "dure.client_host.key", host: { id: "host-ec2" }, trust: known });
     const text = await runCli(["client", "host", "key", "host-ec2"], fixture.environment);
-    expect(text.stdout).toBe(["SSH host host-ec2:", `  Its host key is trusted (ssh-ed25519 ${FINGERPRINT}).`, ""].join("\n"));
+    expect(text.stdout).toBe(["SSH host ec2-106 (host-ec2):", `  Its host key is trusted (ssh-ed25519 ${FINGERPRINT}).`, ""].join("\n"));
     await runCli(["client", "host", "key", "host-ec2", "--fingerprint", FINGERPRINT], fixture.environment);
     expect(fixture.requests.at(-1).body).toEqual({ hostId: "host-ec2", fingerprint: FINGERPRINT });
 
@@ -785,7 +785,7 @@ describe("Dure connected-client SSH host registration", () => {
     expect(fixture.requests[0]).toMatchObject({ url: "/ssh/hosts/ports", body: { hostId: "host-ec2" } });
     expect(JSON.parse(json.stdout)).toMatchObject({ kind: "dure.client_host.ports", host: { id: "host-ec2" }, ports });
     const text = await runCli(["client", "host", "ports", "host-ec2"], fixture.environment);
-    expect(text.stdout).toBe(["Ports on SSH host host-ec2:",
+    expect(text.stdout).toBe(["Ports on SSH host ec2 (host-ec2):",
       "   3000  node               → http://localhost:3001/",
       "   8000  python3            http://localhost:8000/",
       "         The last connection failed: nothing on the Host answers at 127.0.0.1:8000",
@@ -817,7 +817,7 @@ describe("Dure connected-client SSH host registration", () => {
       ports: [], listError: "the Host has neither awk nor lsof" } }), ["ssh_hosts.add_v1"], features);
     const failed = await runCli(["client", "host", "ports", "host-ec2"], fixture.environment);
     expect(failed.code).toBe(1);
-    expect(failed.stdout).toBe(["Ports on SSH host host-ec2:", "  Dure couldn't read the ports: the Host has neither awk nor lsof", ""].join("\n"));
+    expect(failed.stdout).toBe(["Ports on SSH host ec2 (host-ec2):", "  Dure couldn't read the ports: the Host has neither awk nor lsof", ""].join("\n"));
     const asked = fixture.requests.length;
     for (const args of [["--forward", "0"], ["--stop", "70000"], ["--forward", "80", "--stop", "80"], ["--forward", "eighty"]]) {
       const result = await runCli(["client", "host", "ports", "host-ec2", ...args, "--json"], fixture.environment);
@@ -858,7 +858,7 @@ describe("Dure connected-client SSH host registration", () => {
     expect(json.code).toBe(1);
     expect(JSON.parse(json.stdout).ports).toEqual([{ port: 3000, process: "no\u202Ede\u200b\u061C\u00AD", forward: row.forward }]);
     const text = await runCli(["client", "host", "ports", "host-ec2"], unread.environment);
-    expect(text.stdout).toBe(["Ports on SSH host host-ec2:", "  Dure couldn't read the ports: lsof  missing",
+    expect(text.stdout).toBe(["Ports on SSH host ec2 (host-ec2):", "  Dure couldn't read the ports: lsof  missing",
       "   3000  node               → http://localhost:3001/", ""].join("\n"));
 
     const kept = await fixtureClient(() => ({ status: 200, body: { ok: true, host: hostEc2, ports: [{ port: 3000, forward: row.forward }],
@@ -892,7 +892,7 @@ describe("Dure connected-client SSH host registration", () => {
       detail: "handshake: timeout (ProxyJump bastion: Permission denied (publickey).\u001b[2J)" };
     const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, registration: { ...registration, trust } } }), ["ssh_hosts.add_v1"]);
     const text = await runCli(["client", "host", "add", "ec2-106"], fixture.environment);
-    expect(text.stdout).toBe(["✓ SSH host registered → host-ec2",
+    expect(text.stdout).toBe(["✓ SSH host registered → ec2-106 (host-ec2)",
       `  Host key unchecked: ${trust.advice}`,
       '  The route said: "handshake: timeout (ProxyJump bastion: Permission denied (publickey). [2J)"', ""].join("\n"));
   });
