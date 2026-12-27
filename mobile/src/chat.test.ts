@@ -252,6 +252,9 @@ describe("attentionNotice", () => {
 
   it("says what the agent raised above the composer, a failed turn included", () => {
     expect(attentionNotice(runtime({ attention: "error" }))).toEqual({ kind: "error" });
+    expect(attentionNotice(runtime({ attention: "error", turnFailure: "usage_limit" }))).toEqual({ kind: "limit" });
+    expect(attentionNotice(runtime({ attention: "error", turnFailure: "rate_limit" }))).toEqual({ kind: "limit" });
+    expect(attentionNotice(runtime({ attention: "error", turnFailure: "provider_error" }))).toEqual({ kind: "error" });
     expect(attentionNotice(runtime({ attention: "error", programStatus: "blocked" }))).toEqual({ kind: "error" });
     expect(attentionNotice(runtime({ attention: "approval_required" }))).toEqual({ kind: "asking" });
     expect(attentionNotice(runtime({ attention: "input_required" }))).toEqual({ kind: "asking" });

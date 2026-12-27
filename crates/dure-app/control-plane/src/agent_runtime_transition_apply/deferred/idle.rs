@@ -850,7 +850,7 @@ pub(crate) async fn refuse_what_recovery_continues(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<(), String> {
-    match crate::agent_recovery::owns_unfinished_attempt(state, agent_id).await {
+    match crate::agent_recovery::holds_turn(state, agent_id).await {
         Ok(false) => Ok(()),
         Ok(true) => Err(RECOVERY_CONTINUES.into()),
         Err(_) => Err("runtime_idle_source_unavailable".into()),

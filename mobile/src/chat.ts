@@ -17,6 +17,7 @@ import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
 import { isShownImageFile, splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
+import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { ProviderToolCall } from "@/lib/agents/chat/transcriptToolCalls";
 import { hostTurnRuns } from "@/lib/agents/agentStateModel";
 import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
@@ -224,12 +225,12 @@ export function agentReadiness(runtime: AgentRuntimeState | undefined): AgentRea
  * (`asking`).
  */
 export type AttentionNotice =
-  | { readonly kind: "asking" | "dialog" | "code_mode" | "start_held" | "error" }
+  | { readonly kind: "asking" | "dialog" | "code_mode" | "start_held" | "error" | "limit" }
   | { readonly kind: "held_prompts"; readonly count: number };
 
 export function attentionNotice(runtime: AgentRuntimeState | undefined): AttentionNotice | undefined {
   if (runtime?.lifecycle !== "running") return undefined;
-  if (runtime.attention === "error") return { kind: "error" };
+  if (runtime.attention === "error") return { kind: stoppedAtLimit(runtime.turnFailure) ? "limit" : "error" };
   if (agentReadiness(runtime) !== "attention") return undefined;
   const wait = hostWaitOf(runtime);
   switch (wait?.reason) {
