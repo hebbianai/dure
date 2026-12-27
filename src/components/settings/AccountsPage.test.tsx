@@ -2,7 +2,7 @@
 // 시안 2496:59514 레이아웃 잠금 — "계정 추가"가 제공업체 헤더 줄로 올라오고,
 // 그 아래에 있던 "계정 / 새 계정은 여기에 추가됩니다." 안내 줄은 사라진다.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { codexLogin, servedLogin } from "@/test/loginUsageFixture";
 
@@ -649,7 +649,7 @@ describe("AccountsPage sign-in state", () => {
 		expect(codexSignInWarning).not.toHaveBeenCalledWith("/accounts/codex-new");
 		expect(screen.queryByText(t("agents.signIn.codexKeyring", { store: t("agents.signIn.systemKeyring") }))).toBeNull();
 		expect(screen.queryByText(t("agents.signIn.codexAuto", { store: t("agents.signIn.systemKeyring") }))).toBeNull();
-		expect(screen.queryByText(/If you sign in again and cancel/)).toBeNull();
+		expect(screen.queryByText(/If you start signing in again and don't finish/)).toBeNull();
 	});
 
 	it.each([
@@ -671,10 +671,10 @@ describe("AccountsPage sign-in state", () => {
 			await waitFor(() => expect(codexSignInWarning).toHaveBeenCalledWith(dir));
 			if (store) {
 				const text = store === "auto"
-					? `Codex may keep this login in ${name}. If you sign in again and cancel, the account may be signed out.`
-					: `Codex keeps this login in ${name}. If you sign in again and cancel, the account is signed out.`;
+					? `Codex may keep this login in ${name}. If you start signing in again and don't finish, the account may be signed out.`
+					: `Codex keeps this login in ${name}. If you start signing in again and don't finish, the account is signed out.`;
 				expect(await screen.findByText(text)).toBeTruthy();
-			} else expect(screen.queryByText(/If you sign in again and cancel/)).toBeNull();
+			} else expect(screen.queryByText(/If you start signing in again and don't finish/)).toBeNull();
 			expect(openStartSignIn).not.toHaveBeenCalled();
 		} finally {
 			setLang("ko");
@@ -727,6 +727,61 @@ describe("AccountsPage sign-in state", () => {
 		}
 	});
 
+	it.each(["identity", "warning"])("keeps the first address slot when the %s arrives first", async (first) => {
+		const dir = `/accounts/codex-cold-${first}`;
+		useStore.setState({ accounts: [{ id: "cold", provider: "codex", name: "Cold", dir }] });
+		let identify!: (identity: AccountLoginIdentity) => void;
+		let warn!: (mode: "keyring") => void;
+		const identity = new Promise<AccountLoginIdentity>((resolve) => { identify = resolve; });
+		const warning = new Promise<"keyring">((resolve) => { warn = resolve; });
+		accountLoginIdentityMock.mockImplementation(async (_, home) => home === dir ? identity : login("authenticated"));
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? warning : null);
+		setDesktopPlatform("linux");
+		try {
+			render(<AccountsPage />);
+			const row = screen.getByRole("radio", { name: /Cold/ });
+			const text = t("agents.signIn.codexKeyring", { store: t("agents.signIn.systemKeyring") });
+			expect(row.textContent).toContain("\u00a0");
+			const readIdentity = () => identify(login("unknown"));
+			const readWarning = () => warn("keyring");
+			await act(first === "identity" ? readIdentity : readWarning);
+			expect(row.textContent).toContain("\u00a0");
+			expect(within(row).queryByText(text)).toBeNull();
+			await act(first === "identity" ? readWarning : readIdentity);
+			expect(within(row).getByText(text)).toBeTruthy();
+			expect(row.textContent).not.toContain("\u00a0");
+		} finally {
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
+	it.each(["Cancel", "Escape"])("returns focus to the account menu after %s", async (dismiss) => {
+		const dir = "/accounts/codex-focus";
+		useStore.setState({ accounts: [
+			{ id: "other", provider: "codex", name: "Other", dir: "/accounts/codex-other" },
+			{ id: "focus", provider: "codex", name: "Studio", dir },
+		] });
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? "auto" : null);
+		setLang("en");
+		try {
+			render(<AccountsPage />);
+			const row = within(screen.getByRole("radio", { name: /Studio/ }));
+			await row.findByText(/Codex may keep this login/);
+			const trigger = row.getByTitle(t("settings.accounts.actionsMenu"));
+			fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+			fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in again" }));
+			const dialog = await screen.findByRole("alertdialog");
+			if (dismiss === "Escape") fireEvent.keyDown(dialog, { key: "Escape" });
+			else fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+			await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+			await waitFor(() => expect(document.activeElement === trigger).toBe(true));
+			expect(openStartSignIn).not.toHaveBeenCalled();
+		} finally {
+			setLang("ko");
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
 	it("leaves no address placeholder above a warning when the identity lookup fails", async () => {
 		const dir = "/accounts/codex-no-address";
 		useStore.setState({ accounts: [{ id: "studio", provider: "codex", name: "Studio", dir }] });
@@ -776,6 +831,7 @@ describe("AccountsPage sign-in state", () => {
 				return within(await screen.findByRole("alertdialog"));
 			};
 			const question = await chooseAgain();
+			expect(question.getByRole("heading", { name: "‘Kept’에 다시 로그인할까요?" })).toBeTruthy();
 			expect(question.getByText(text)).toBeTruthy();
 			const cancel = question.getByRole("button", { name: t("common.cancel") });
 			expect(document.activeElement).toBe(cancel);
@@ -804,6 +860,8 @@ describe("AccountsPage sign-in state", () => {
 			fireEvent.pointerDown(screen.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
 			fireEvent.click(await screen.findByRole("menuitem", { name: "다시 로그인" }));
 			const question = within(await screen.findByRole("alertdialog"));
+			const name = t("common.systemDefault");
+			expect(question.getByRole("heading", { name: `‘${name}’에 다시 로그인할까요?` })).toBeTruthy();
 			expect(question.getByText(text)).toBeTruthy();
 			expect(document.activeElement).toBe(question.getByRole("button", { name: t("common.cancel") }));
 			expect(openStartSignIn).not.toHaveBeenCalled();

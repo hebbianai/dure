@@ -105,8 +105,8 @@ function loginSettings(home, existing, environment, errorOutput, platformHome) {
   // may also depend on the home path, but say nothing about the keyring.
   const name = process.platform === "darwin" ? "Keychain" :
     process.platform === "win32" ? "Windows Credential Manager" : "the system keyring";
-  if (store === "keyring") errorOutput?.(`Codex keeps this login in ${name}. If you sign in again and cancel, the account is signed out.`);
-  if (store === "auto") errorOutput?.(`Codex may keep this login in ${name}. If you sign in again and cancel, the account may be signed out.`);
+  if (store === "keyring") errorOutput?.(`Codex keeps this login in ${name}. If you start signing in again and don't finish, the account is signed out.`);
+  if (store === "auto") errorOutput?.(`Codex may keep this login in ${name}. If you start signing in again and don't finish, the account may be signed out.`);
 }
 
 /** A named, local accounts add can replace a login before the backend's

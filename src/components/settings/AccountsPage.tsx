@@ -225,14 +225,14 @@ function useAccountLoginParts(
 	const identity = useLoginIdentity(provider, account?.dir);
 	const home = first ? undefined : codexSignInHome(provider, account?.dir);
 	const signedOut = identity?.status === "unauthenticated" || signedIn === false;
-	const actions = useAccountActions(home, signedOut ? undefined : onSignIn, identity?.status === "unknown", items);
+	const actions = useAccountActions(home, name, signedOut ? undefined : onSignIn, identity, items);
 	const detail =
 		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
 	if (!signedOut)
-		// Keep the address slot while loading unless it would leave a gap
-		// between the name and a warning, even after a failed identity read.
+		// On first open, hold the address slot until both reads finish.
+		// A returning warning already reserves its own space.
 		return {
-			desc: identity || actions.signInNote ? detail : "\u00a0",
+			desc: detail || (actions.pending && !actions.signInNote ? "\u00a0" : undefined),
 			trailing: usage,
 			usageNote,
 			...actions,

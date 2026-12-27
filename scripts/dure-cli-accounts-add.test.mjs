@@ -125,7 +125,7 @@ test("local add inherits the home store only when the account has none", async (
       if (explicit) assert.deepEqual(events, ["start"]);
       else {
         assert.equal(events.length, 2);
-        assert.match(events[0], /^Codex may keep this login in .+\. If you sign in again and cancel, the account may be signed out\.$/u);
+        assert.match(events[0], /^Codex may keep this login in .+\. If you start signing in again and don't finish, the account may be signed out\.$/u);
         assert.equal(events[1], "start");
       }
     }
@@ -160,7 +160,7 @@ test("add warns only for an existing local Codex account, before start, even wit
       assert.equal(JSON.parse(f.output[0]).stage, "signed_in");
       assert.deepEqual(events, kind === "local" && name === "work" ?
         [`Codex keeps this login in ${process.platform === "darwin" ? "Keychain" :
-          process.platform === "win32" ? "Windows Credential Manager" : "the system keyring"}. If you sign in again and cancel, the account is signed out.`, "start"] :
+          process.platform === "win32" ? "Windows Credential Manager" : "the system keyring"}. If you start signing in again and don't finish, the account is signed out.`, "start"] :
         ["start"]);
     }
   } finally {

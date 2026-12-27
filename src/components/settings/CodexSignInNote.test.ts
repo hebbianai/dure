@@ -31,18 +31,24 @@ it.each([
 			t("agents.signIn.credentialManager"),
 			t("agents.signIn.systemKeyring"),
 		];
+		const title = t("agents.signIn.againQuestion", { account: "Studio" });
+		expect(title).toContain("Studio");
+		if (lang === "en") expect(title).toBe("Sign in to “Studio” again?");
 		if (lang === "ko") {
 			const store = names[1];
 			expect(t("agents.signIn.codexKeyring", { store })).toBe(
-				"Codex가 이 로그인을 Windows 자격 증명 관리자에 저장합니다. 다시 로그인하다가 취소하면 계정에서 로그아웃됩니다.",
+				"Codex가 이 로그인을 Windows 자격 증명 관리자에 저장합니다. 다시 로그인을 시작하고 끝내지 않으면 계정에서 로그아웃됩니다.",
 			);
 			expect(t("agents.signIn.codexAuto", { store })).toBe(
-				"Codex가 이 로그인을 Windows 자격 증명 관리자에 저장할 수 있습니다. 다시 로그인하다가 취소하면 계정에서 로그아웃될 수 있습니다.",
+				"Codex가 이 로그인을 Windows 자격 증명 관리자에 저장할 수 있습니다. 다시 로그인을 시작하고 끝내지 않으면 계정에서 로그아웃될 수 있습니다.",
 			);
 		}
 		for (const [index, store] of names.entries()) {
 			expect(t("agents.signIn.codexKeyring", { store })).toContain(phrases[index]);
 			expect(t("agents.signIn.codexAuto", { store })).toContain(phrases[index]);
+			for (const key of ["agents.signIn.codexKeyring", "agents.signIn.codexAuto"] as const) {
+				expect(t(key, { store })).not.toMatch(/cancel|취소|annul|キャンセル|取消/i);
+			}
 		}
 	} finally {
 		setLang(previous);
