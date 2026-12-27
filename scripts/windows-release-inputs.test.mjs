@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { versionCommitMessage } from "./lib/release-version-floor.mjs";
 import { PROOF_RECIPE, windowsReleaseInputs } from "./windows-release-inputs.mjs";
 
 const repository = "hebbianai/dure";
@@ -9,9 +10,19 @@ const root = new URL("../", import.meta.url);
 const workflow = (file) => parse(readFileSync(new URL(`.github/workflows/${file}`, root), "utf8"));
 const WORKFLOW_SHA = "a".repeat(40);
 const RELEASE_SHA = "b".repeat(40);
+const SOURCE_SHA = "d".repeat(40);
 
-/** A GitHub with one release run (100) of v1.2.3 and the given nights, newest first. */
-function gitHub({ nights = [{ id: 7, recipe: "same" }], run = {}, supply = {}, others = [], tagType = "commit" } = {}) {
+/** A GitHub with one release run (100) of v1.2.3 and the given nights, newest first.
+ * `source` is how main compares with the release's source. */
+function gitHub({
+  nights = [{ id: 7, recipe: "same" }],
+  run = {},
+  supply = {},
+  others = [],
+  tagType = "commit",
+  source = "ahead",
+  published = [],
+} = {}) {
   const linux = { id: 900, name: "linux-packages-v1.2.3-supply", expired: false, workflow_run: { id: 100 }, ...supply };
   const recipes = new Map([[RELEASE_SHA, "same"], ...nights.map(({ id, recipe }) => [`night-${id}`, recipe])]);
   const routes = {
@@ -23,11 +34,20 @@ function gitHub({ nights = [{ id: 7, recipe: "same" }], run = {}, supply = {}, o
       head_sha: "c".repeat(40),
       ...run,
     },
-    "actions/runs/100/artifacts?per_page=100": { artifacts: [{ id: 1, name: "linux-packages-v1.2.3-x86_64" }, linux] },
     "actions/artifacts?name=linux-packages-v1.2.3-supply&per_page=100": { artifacts: [...others, linux] },
     "actions/runs/200": { repository: { full_name: repository }, path: ".github/workflows/linux-desktop.yml", event: "pull_request" },
     [`compare/${"c".repeat(40)}...${WORKFLOW_SHA}`]: { status: "ahead" },
     "git/ref/tags/v1.2.3": { object: { type: tagType, sha: RELEASE_SHA } },
+    "git/matching-refs/tags/v": ["v1.2.2", "v1.2.3"].map((tag) => ({ ref: `refs/tags/${tag}` })),
+    [`commits/${RELEASE_SHA}`]: {
+      parents: [{ sha: SOURCE_SHA }],
+      commit: { message: versionCommitMessage("v1.2.3", "100").trim() },
+    },
+    "git/ref/tags/v1.2.2": { object: { type: "commit", sha: "e".repeat(40) } },
+    [`commits/${"e".repeat(40)}`]: { parents: [{ sha: "f".repeat(40) }], commit: { message: "release: v1.2.2" } },
+    [`compare/${SOURCE_SHA}...main`]: { status: source, base_commit: { sha: SOURCE_SHA } },
+    [`compare/${"f".repeat(40)}...${SOURCE_SHA}`]: { status: "behind", base_commit: { sha: "f".repeat(40) } },
+    "releases?per_page=100&page=1": published.map((tag_name) => ({ tag_name, draft: false })),
     "actions/workflows/windows-desktop.yml/runs?event=schedule&branch=main&per_page=10": {
       workflow_runs: nights.map(({ id }) => ({ id, head_sha: `night-${id}` })),
     },
@@ -90,8 +110,31 @@ describe("the inputs of a release's Windows build", () => {
     expect(find({ others }, { tag: "v1.2.3" })).toEqual(found);
   });
 
+  it("skip a draft that can't be published, also when its files are gone", () => {
+    for (const supply of [{}, { expired: true }]) {
+      expect(find({ source: "diverged", supply })).toEqual({ skip: expect.stringContaining("not in main's history") });
+    }
+    // Its source is older than what people already have.
+    expect(find({ published: ["v1.2.2"] })).toEqual({ skip: expect.stringContaining("the published v1.2.2") });
+    // Whoever names such a tag by hand is told why.
+    expect(() => find({ source: "diverged" }, { tag: "v1.2.3" })).toThrow("not in main's history");
+  });
+
+  it("fail, and skip nothing, when GitHub can't be read or no tag names the run", () => {
+    const api = gitHub();
+    const broken = (route) => {
+      if (route.includes("...main")) throw new Error("HTTP 502");
+      return api(route);
+    };
+    const asked = { repository, workflowSha: WORKFLOW_SHA };
+    expect(() => windowsReleaseInputs({ api: broken, ...asked, releaseRun: "100" })).toThrow("HTTP 502");
+    const garbled = (route) => (route.includes("releases?") ? { message: "?" } : api(route));
+    expect(() => windowsReleaseInputs({ api: garbled, ...asked, releaseRun: "100" })).toThrow("release_listing_invalid");
+    expect(() => windowsReleaseInputs({ api, ...asked, releaseRun: "101" })).toThrow("No release tag names the run 101");
+  });
+
   it("refuse an expired supply, a tag that is no commit, and anything but a run ID or a release tag", () => {
-    expect(() => find({ supply: { expired: true } })).toThrow("No Linux supply of release run 100: none is kept");
+    expect(() => find({ supply: { expired: true } })).toThrow("No Linux supply of the release v1.2.3: none is kept");
     expect(() => find({ supply: { expired: true } }, { tag: "v1.2.3" })).toThrow("No Linux supply of the release v1.2.3: none is kept");
     expect(() => find({ tagType: "tag" })).toThrow("not a tag on a commit");
     for (const asked of [{}, { releaseRun: "" }, { releaseRun: "1/../2" }, { tag: "main" }, { tag: "v1.2.3&x=y" }]) {
@@ -145,6 +188,20 @@ describe("the Windows build of a release", () => {
       expect(starts(finished(changes)), JSON.stringify(changes)).toBe(false);
     }
     expect(starts({ ...finished(), repository: "someone/dure" })).toBe(false);
+  });
+
+  it("builds nothing for a skipped draft, and opens no issue", () => {
+    const { inputs, installer, report } = release.jobs;
+    const found = (tag) => ({ needs: { inputs: { outputs: { tag } } }, steps: { inputs: { outputs: { tag } } } });
+    expect(evaluate(installer.if, found("v1.2.3"))).toBe(true);
+    expect(evaluate(installer.if, found(""))).toBe(false);
+    const after = inputs.steps.slice(inputs.steps.findIndex(({ id }) => id === "inputs") + 1);
+    expect(after.length).toBeGreaterThan(0);
+    for (const step of after) {
+      expect(evaluate(step.if, found("v1.2.3")), step.name ?? step.uses).toBe(true);
+      expect(evaluate(step.if, found("")), step.name ?? step.uses).toBe(false);
+    }
+    expect(evaluate(report.if, { github: finished(), results: ["success", "skipped"] })).toBe(false);
   });
 
   it("stays out of the release: its own group, no Mac, and nothing there waits for it", () => {

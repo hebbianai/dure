@@ -63,26 +63,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_RUN: ${{ github.event.workflow_run.id }}
           TAG: ${{ inputs.tag }}
+        # Names no tag after the run of a draft that can't be published, such as a
+        # test of a branch. Then nothing is built.
         run: node scripts/windows-release-inputs.mjs
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.inputs.outputs.tag != ''
         with:
           artifact-ids: ${{ steps.inputs.outputs.helpers-artifact }}
           run-id: ${{ steps.inputs.outputs.helpers-run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/linux-supply
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.inputs.outputs.tag != ''
         with:
           artifact-ids: ${{ steps.inputs.outputs.proof-artifact }}
           run-id: ${{ steps.inputs.outputs.proof-run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/windows-supply
       - name: Put the release's checkout helpers beside the proof
+        if: steps.inputs.outputs.tag != ''
         # The nightly's own helpers belong to its commit.
         run: |
           mkdir "$RUNNER_TEMP/helpers"
           tar -xzf "$RUNNER_TEMP/linux-supply/linux-supply.tar.gz" -C "$RUNNER_TEMP/helpers" ./remote-git-checkout-helper
           tar -czf "$RUNNER_TEMP/windows-supply/checkout-helper.tar.gz" -C "$RUNNER_TEMP/helpers/remote-git-checkout-helper" .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.inputs.outputs.tag != ''
         with:
           name: windows-desktop-supply-${{ github.run_id }}
           path: ${{ runner.temp }}/windows-supply/*.tar.gz
@@ -92,6 +98,7 @@ jobs:
   installer:
     name: Windows installer
     needs: inputs
+    if: needs.inputs.outputs.tag != ''
     permissions:
       # The update smoke starts from the last nightly installer.
       actions: read
