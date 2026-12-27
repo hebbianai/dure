@@ -386,7 +386,13 @@ fi
     let mut monitor = Monitor::new(journal, cwd, forge, &page.binding);
     monitor.interval = Duration::from_millis(20);
     *provider.monitor.lock().await = monitor;
-    provider.monitor.lock().await.restore().await.unwrap();
+    provider
+        .monitor
+        .lock()
+        .await
+        .restore(&page.binding)
+        .await
+        .unwrap();
     sleep(Duration::from_millis(250)).await;
     assert_eq!(
         turn_boundaries(&newest_page(&service, &binding).await),
@@ -709,7 +715,7 @@ fi
     let journal = Journal::new(service.clone(), &page.binding).await.unwrap();
     let mut monitor = Monitor::new(journal, cwd.clone(), forge.clone(), &page.binding);
     monitor.interval = Duration::from_millis(20);
-    monitor.restore().await.unwrap();
+    monitor.restore(&page.binding).await.unwrap();
     let restored = Arc::new(ClaudeCloud {
         program: program.clone(),
         profiles: Arc::new(ProviderCredentialProfileRegistry::new(
@@ -801,9 +807,9 @@ fi
         .unwrap();
     let mut monitor = Monitor::new(journal, cwd.clone(), forge.clone(), &completed.binding);
     monitor.interval = Duration::from_millis(20);
-    monitor.restore().await.unwrap();
+    monitor.restore(&completed.binding).await.unwrap();
     // Restoring a second time must not duplicate the unconfirmed notice.
-    monitor.restore().await.unwrap();
+    monitor.restore(&completed.binding).await.unwrap();
     let restored_third = Arc::new(ClaudeCloud {
         program: program.clone(),
         profiles: Arc::new(ProviderCredentialProfileRegistry::new(
@@ -886,7 +892,7 @@ async fn interrupted_initial_launch_closes_turn_as_unconfirmed() {
         Forge::at(dir.path().join("unused-gh")),
         &binding,
     );
-    monitor.restore().await.unwrap();
+    monitor.restore(&binding).await.unwrap();
     let commands = Arc::new(ClaudeCloud {
         program: dir.path().join("unused-claude"),
         profiles: Arc::new(ProviderCredentialProfileRegistry::new(

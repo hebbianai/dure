@@ -57,7 +57,6 @@ pub(super) struct Monitor {
     pub(super) forge: Forge,
     pub(super) gate: Arc<Mutex<()>>,
     pub(super) interval: Duration,
-    has_session: bool,
     task: Option<JoinHandle<()>>,
 }
 
@@ -83,15 +82,14 @@ impl Monitor {
             forge,
             gate: Arc::default(),
             interval: Duration::from_secs(15),
-            has_session: binding
-                .provider_conversation_ref
-                .as_deref()
-                .is_some_and(super::valid_session),
             task: None,
         }
     }
 
-    pub(super) async fn restore(&mut self) -> Result<(), CommandError> {
+    pub(super) async fn restore(
+        &mut self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<(), CommandError> {
         let snapshot = self.journal.existing_rows().await?;
         let Some(turn) = snapshot.active_turn else {
             return Ok(());
@@ -117,8 +115,11 @@ impl Monitor {
                 message: super::unconfirmed().detail,
             },
         )?];
-        let watch = self
-            .has_session
+        let has_session = binding
+            .provider_conversation_ref
+            .as_deref()
+            .is_some_and(super::valid_session);
+        let watch = has_session
             .then(|| {
                 snapshot
                     .rows
@@ -229,9 +230,6 @@ impl Monitor {
             changes.push(push_request(&turn, added)?);
         }
         self.journal.commit(changes).await?;
-        if delivery == "sent" {
-            self.has_session = true;
-        }
         self.follow(turn, watch);
         Ok(())
     }
@@ -321,6 +319,8 @@ fn push_request(
     append(turn, "push-request", added.into_body())
 }
 
+/// Reconstructs a baseline watch from prior rows when an interrupted turn start
+/// left no `cloud_watch` row (e.g. upgrading from v0.3.84; removable in 0.4.0).
 fn recover_watch(rows: &[AgentTimelineRowV1], branch: &str) -> Option<Watch> {
     let (watch_seq, mut watch) = rows
         .iter()
