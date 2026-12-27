@@ -83,7 +83,7 @@ export const en: Record<string, string> = {
   "terminal.attach.key_locked": "Dure can’t use an SSH key with a passphrase. Choose another key on the computer.",
   "terminal.attach.key_unusable": "This SSH key only works while Dure is open. Open Dure on the computer.",
   "terminal.attach.untrusted": "The computer doesn’t trust this server yet. Open Dure there to check the host key.",
-  "terminal.attach.revoked": "This server’s host key was revoked. Ask the server administrator for the new key.",
+  "terminal.attach.revoked": "This server’s host key is marked as revoked on the computer. Ask the server’s administrator for the new key.",
   "terminal.attach.route": "The computer couldn’t follow the SSH configuration. Check this server’s SSH settings there.",
   "terminal.attach.other_host_key": "This server showed a different host key. Open Dure on the computer to check it.",
   "terminal.attach.login_refused": "This server refused the computer’s SSH key. Check the sign-in key on the computer.",
