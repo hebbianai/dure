@@ -21,13 +21,20 @@ const STATE_KB = 400;
 
 /** The small lists and how many entries each window adds. Two of them hold 16
  * entries at most. */
-const LISTS = { keptOnTop: 40, followed: 40, quickDispatches: 5, delegations: 5 };
+const LISTS = {
+	keptOnTop: 40,
+	followed: 40,
+	windowFrames: 40,
+	quickDispatches: 5,
+	delegations: 5,
+};
 
 const page = `
 import { beginQuickDispatchIntent, readQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import { beginDelegateOnceIntent, readDelegateOnceIntents } from "@/lib/workflows/delegateOnce";
 import { followSessionWindow } from "@/lib/workspace/window/agentSessionWindowSource";
 import { rememberKeepOnTop } from "@/lib/workspace/window/windowKeepOnTop";
+import { rememberWindowFrame } from "@/lib/workspace/window/windowSavedFrame";
 import { DurableWriteCoordinator, durableWriteCoordinator } from "@/lib/persistence/durableWriteCoordinator";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 window.change = async (store, count, numbered) => {
@@ -56,6 +63,17 @@ const lists = {
 			return durableWriteCoordinator.flush();
 		},
 		kept: () => Object.keys(stored("dure:agent-session-followed-windows")).length,
+	},
+	windowFrames: {
+		add: (id) => rememberWindowFrame(localStorage, id, {
+			position: { x: 40, y: 40 },
+			size: { width: 800, height: 600 },
+			scaleFactor: 1,
+			maximized: false,
+			fullscreen: false,
+			minimized: false,
+		}),
+		kept: () => Object.keys(stored("dure-window-frames")).length,
 	},
 	quickDispatches: {
 		add: () => beginQuickDispatchIntent({ promptText: "Review", attachmentPaths: [], projectId: "project", providerId: "claude", accountId: null, model: null, effort: null, typedName: null }),
