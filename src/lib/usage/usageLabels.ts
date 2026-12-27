@@ -17,7 +17,7 @@ import {
 	type NamedLimitMeter,
 	separateLimitReading,
 } from "@/lib/usage/usageMeter";
-import { PROVIDERS, type Provider } from "@/types";
+import type { Provider } from "@/types";
 
 /** The usage resets the account's check last read (`available`). */
 export function codexResetCreditsLabel(
@@ -285,7 +285,7 @@ export function accountSignedOutText(
 	nowMs?: number,
 ): string {
 	return formatSignedOutDetail(detail, {
-		provider: PROVIDERS[provider].label,
+		provider,
 		locale: currentLang(),
 		nowMs,
 		translate: t,

@@ -774,16 +774,13 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		} else if (active === "account") {
 			choose(inherit(), () => selected({ executionProfile: undefined }, true));
 			const activeProviderId = defaulted("providerId");
-			const provider =
-				offer?.providers.find((item) => item.providerId === activeProviderId)
-					?.label ?? activeProviderId;
 			for (const account of offer?.accounts ?? [])
 				choose(
 					[
 						accountName(account),
 						account.availability === "signed_out"
 							? account.signedOut
-								? signedOutText(account.signedOut, provider)
+								? signedOutText(account.signedOut, activeProviderId)
 								: t("new.account.signed_out")
 							: undefined,
 						account.availability !== "signed_out" ? account.usage : undefined,

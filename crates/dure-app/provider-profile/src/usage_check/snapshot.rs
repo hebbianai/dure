@@ -60,10 +60,10 @@ impl SignedOutObservation {
         match code {
             "claude_usage_login_rejected" => Some(Self::LoginRefused),
             "codex_usage_login_expired" => Some(Self::LoginExpired),
+            "grok_usage_not_signed_in" => Some(Self::NotSignedIn),
             "claude_usage_not_signed_in"
             | "codex_usage_not_signed_in"
-            | "antigravity_usage_not_signed_in"
-            | "grok_usage_not_signed_in" => Some(Self::NoStoredLogin),
+            | "antigravity_usage_not_signed_in" => Some(Self::NoStoredLogin),
             _ => None,
         }
     }

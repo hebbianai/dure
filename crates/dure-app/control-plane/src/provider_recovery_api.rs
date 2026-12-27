@@ -168,42 +168,27 @@ pub(crate) async fn invoke(
                 .map_err(store_error)?;
             // Logins an Agent found signed out since their last usage
             // reading, so an account picker can skip them as recovery does.
-            let mut signed_out = state
+            let signed_out = state
                 .store
                 .provider_recovery_signed_out(&request.provider_id)
                 .await
                 .map_err(store_error)?;
-            let mut logins = match request.observed(&profiles) {
-                Some(observed) => Some(
-                    state
+            let (logins, signed_out) = match request.observed(&profiles) {
+                Some(observed) => {
+                    let (logins, standing) = state
                         .credential_profiles
-                        .observe_registered_logins(
+                        .observe_registered_logins_with_reports(
                             &request.provider_id,
                             &observed,
-                            request.observe_logins.then_some(signed_out.as_slice()),
+                            signed_out,
+                            request.observe_logins,
                             now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
                         )
-                        .await,
-                ),
-                None => None,
-            };
-            // The store learns of a new sign-in only from recovery's own
-            // usage readings; an observed login shows it now.
-            signed_out.retain(|report| {
-                !logins
-                    .iter()
-                    .flatten()
-                    .any(|login| login.supersedes(report))
-            });
-            // Fold standing Agent sign-out reports into each observed login so
-            // every client sees one merged signed-out timestamp and fact.
-            if let Some(logins) = logins.as_mut() {
-                for report in &signed_out {
-                    for login in logins.iter_mut() {
-                        login.apply_signed_out_report(report);
-                    }
+                        .await;
+                    (Some(logins), standing)
                 }
-            }
+                None => (None, signed_out),
+            };
             // Logins Dure ran an Agent on. Clients say which one no Agent ran
             // on yet: it may open on its provider's one-time notices.
             let agent_ran = state

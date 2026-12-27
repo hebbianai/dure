@@ -502,6 +502,7 @@ fn failure_keeps_the_last_success_reading() {
         attempted_at: Some(100),
         error: None,
         renewal: None,
+        signed_out: None,
         reading: reading(30.0),
     };
     apply_check(&mut snapshot, 200, Err("claude_usage_unavailable"));

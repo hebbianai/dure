@@ -71,6 +71,9 @@ describe("signedOutDetail", () => {
 			signedOutFromCheckError("claude_usage_not_signed_in", 5_000),
 		).toEqual({ sinceMs: 5_000, lastSeen: "no_stored_login" });
 		expect(
+			signedOutFromCheckError("grok_usage_not_signed_in", 5_000),
+		).toEqual({ sinceMs: 5_000, lastSeen: "not_signed_in" });
+		expect(
 			signedOutFromCheckError("claude_usage_login_expired", 5_000),
 		).toBeNull();
 		expect(signedOutFromCheckError("claude_usage_rate_limited", 5_000)).toBeNull();

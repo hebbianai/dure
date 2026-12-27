@@ -279,12 +279,18 @@ export function registeredLoginReadings(
 				: typeof login?.signedIn === "boolean"
 					? login.signedIn
 					: null;
+		const backendSignedOut = parseSignedOutDetail(login?.signedOut);
 		const signedOut =
 			signedIn === false
 				? mergeSignedOutDetails(
 						report,
-						parseSignedOutDetail(login?.signedOut),
-						usage?.signedOut,
+						backendSignedOut,
+						// Only fall back to usage.signedOut for backends that predate
+						// login.signedOut so a superseded usage check never overrides a
+						// newer stretch after re-sign-in.
+						backendSignedOut === null && report === undefined
+							? usage?.signedOut
+							: null,
 					)
 				: null;
 		readings.set(generation, {

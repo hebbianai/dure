@@ -199,11 +199,26 @@ async fn offer(
             .provider_recovery_signed_out(&provider)
             .await
             .unwrap_or_default();
+        let chosen: Vec<_> = registered.iter().take(MAX_CHOICES).cloned().collect();
+        let (observed_logins, _) = state
+            .credential_profiles
+            .observe_registered_logins_with_reports(
+                &provider,
+                &chosen,
+                signed_out_reports,
+                true,
+                crate::now_ms().unwrap_or_default(),
+            )
+            .await;
+        let observed_by_generation: BTreeMap<_, _> = observed_logins
+            .into_iter()
+            .map(|login| (login.credential_generation.clone(), login))
+            .collect();
         let mut accounts = vec![
             json!({"label": "Provider default", "executionProfile": {"kind": "provider_default"}}),
         ];
         let mut seen_accounts = BTreeSet::new();
-        for profile in registered.iter().take(MAX_CHOICES) {
+        for profile in &chosen {
             if !seen_accounts.insert(&profile.credential_generation) {
                 continue;
             }
@@ -212,51 +227,15 @@ async fn offer(
                 &profile.reference_id,
                 Some(&profile.credential_generation),
             );
-            let execution = AgentExecutionProfileV1::CredentialReference {
-                reference_id: profile.reference_id.clone(),
-                credential_generation: None,
-            };
-            let observed = state
-                .credential_profiles
-                .observe_profile_login(&provider, &execution, crate::now_ms().unwrap_or_default())
-                .await;
-            let report = signed_out_reports
-                .iter()
-                .filter(|entry| {
-                    entry.profile.credential_generation == profile.credential_generation
-                        && observed
-                            .as_ref()
-                            .and_then(|login| login.usage.captured_at_ms)
-                            .is_none_or(|captured| entry.signed_out_at_ms >= captured)
-                })
-                .map(
-                    |entry| crate::provider_login_observation::LoginSignedOutV1 {
-                        since_ms: Some(entry.signed_out_at_ms),
-                        last_seen: Some(
-                            crate::provider_login_observation::SignedOutObservation::LoginRefused,
-                        ),
-                    },
-                )
-                .reduce(|a, b| {
-                    crate::provider_login_observation::LoginSignedOutV1::merge(Some(a), Some(b))
-                        .unwrap_or(a)
-                });
-            let is_signed_out = report.is_some()
-                || observed
-                    .as_ref()
-                    .is_some_and(|login| login.signed_in == Some(false));
+            let observed = observed_by_generation.get(&profile.credential_generation);
+            let is_signed_out = observed.is_some_and(|login| login.signed_in == Some(false));
             let signed_out_detail = is_signed_out
-                .then(|| {
-                    crate::provider_login_observation::LoginSignedOutV1::merge(
-                        report,
-                        observed.as_ref().and_then(|login| login.signed_out),
-                    )
-                })
+                .then(|| observed.and_then(|login| login.signed_out))
                 .flatten();
             let usage = observed
-                .as_ref()
-                .and_then(|login| login.limit_reading())
-                .and_then(|(used, _)| used);
+                .and_then(|login| login.usage.as_ref())
+                .and_then(|usage| usage.limiting_window())
+                .map(|window| window.used_percent);
             let availability = if is_signed_out {
                 "signed_out"
             } else if usage.is_some_and(|used| used >= 100.0) {

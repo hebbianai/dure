@@ -38,7 +38,6 @@ import { accountLoginUsage, SERVED_LOGINS } from "@/lib/usage/accountUsageSnapsh
 import {
 	type SignedOutDetail,
 	hasSignedOutContext,
-	mergeSignedOutDetails,
 } from "@/lib/usage/signedOutDetail";
 import { accountSignedOutText } from "@/lib/usage/usageLabels";
 import { useOnShown } from "@/components/usage/useOnShown";
@@ -592,7 +591,7 @@ export function AccountsPage({
 												onIdentity,
 												first: a.id === newAccountId && !!terminal.dialog,
 												signedIn: reading?.signedIn,
-												signedOutDetail: mergeSignedOutDetails(reading?.signedOut, localSignedOut(a.id)),
+												signedOutDetail: reading ? reading.signedOut : localSignedOut(a.id),
 												usage: <AccountUsageSummary use={use} />,
 												usageNote: use?.note,
 												onSignIn: () => signIn(provider, a.name, a),

@@ -2292,6 +2292,39 @@ where
     /// An answer already under way will do for it, and so will what the
     /// provider confirmed a moment ago unless such a report still stands. A
     /// caller about to launch passes `None` and gets an answer of its own.
+    /// Single owner for observing registered logins alongside standing Agent
+    /// sign-out reports: observes each login, drops reports superseded by a
+    /// newer sign-in or usage reading, and folds standing reports into each
+    /// login's observation so every surface (`provider_recovery.get`, phone
+    /// hub new-agent offers) reports the same signed-out state.
+    pub(crate) async fn observe_registered_logins_with_reports(
+        &self,
+        provider_id: &ProviderIdV1,
+        registered: &[ProviderCredentialProfileV1],
+        mut signed_out: Vec<ProviderRecoverySignedOutV1>,
+        reuse_listed: bool,
+        observed_at_ms: i64,
+    ) -> (
+        Vec<RegisteredLoginObservationV1>,
+        Vec<ProviderRecoverySignedOutV1>,
+    ) {
+        let mut logins = self
+            .observe_registered_logins(
+                provider_id,
+                registered,
+                reuse_listed.then_some(signed_out.as_slice()),
+                observed_at_ms,
+            )
+            .await;
+        signed_out.retain(|report| !logins.iter().any(|login| login.supersedes(report)));
+        for report in &signed_out {
+            for login in &mut logins {
+                login.apply_signed_out_report(report);
+            }
+        }
+        (logins, signed_out)
+    }
+
     pub(crate) async fn observe_registered_logins(
         &self,
         provider_id: &ProviderIdV1,
@@ -2363,13 +2396,17 @@ where
             let signed_out = (sign_in.signed_in == Some(false))
                 .then(|| LoginSignedOutV1::merge(sign_in.signed_out, check_signed_out))
                 .flatten();
+            let mut usage = login.usage.clone();
+            if sign_in.signed_in == Some(true) || check_signed_out.is_none() {
+                usage.signed_out = None;
+            }
             RegisteredLoginObservationV1 {
                 credential_generation: generation.clone(),
                 signed_in: sign_in.signed_in,
                 signed_out,
                 confirmed: sign_in.confirmed,
                 renewed_at_ms,
-                usage: Some(login.usage.clone()).filter(|usage| !usage.is_unknown()),
+                usage: Some(usage).filter(|usage| !usage.is_unknown()),
                 organization: login.organization.clone(),
             }
         };

@@ -56,10 +56,7 @@ import {
 	accountLoginUsage,
 	SERVED_LOGINS,
 } from "@/lib/usage/accountUsageSnapshots";
-import {
-	type SignedOutDetail,
-	mergeSignedOutDetails,
-} from "@/lib/usage/signedOutDetail";
+import type { SignedOutDetail } from "@/lib/usage/signedOutDetail";
 import { separateLimitReading } from "@/lib/usage/usageMeter";
 import type {
 	AccountChoice,
@@ -260,12 +257,7 @@ export function sessionAccountChoices(
 				: null;
 		const signedOut =
 			choice.reading?.signedIn === false
-				? wireSignedOut(
-						mergeSignedOutDetails(
-							choice.reading.signedOut,
-							localLoginUsage?.signedOut,
-						),
-					)
+				? wireSignedOut(choice.reading.signedOut ?? localLoginUsage?.signedOut)
 				: undefined;
 		return {
 			accountId: choice.id,

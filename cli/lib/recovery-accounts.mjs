@@ -4,6 +4,13 @@ import { join } from "node:path";
 import { appRootDirectory } from "./app-control-location.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import {
+  CHECK_ERROR_SIGNED_OUT,
+  formatSignedOutEnglish,
+  mergeSignedOutDetails,
+  parseSignedOutDetail,
+  signedOutFromCheckError,
+} from "./contracts/signed-out-detail.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
 import { formatPaceRate, windowPace } from "./usage-pace.mjs";
 
@@ -211,51 +218,11 @@ function organizationSummary(organization) {
     kind: ORGANIZATION_KINDS.includes(organization.kind) ? organization.kind : null };
 }
 
-const SIGNED_OUT_PRIORITY = {
-  login_refused: 4,
-  login_expired: 3,
-  not_signed_in: 2,
-  no_stored_login: 1,
-};
-
-const CHECK_ERROR_SIGNED_OUT = {
-  claude_usage_login_rejected: "login_refused",
-  codex_usage_login_expired: "login_expired",
-  claude_usage_not_signed_in: "no_stored_login",
-  codex_usage_not_signed_in: "no_stored_login",
-  antigravity_usage_not_signed_in: "no_stored_login",
-  grok_usage_not_signed_in: "no_stored_login",
-};
-
-function parseSignedOutDetail(value) {
-  if (!value || typeof value !== "object") return null;
-  const sinceMs = Number.isSafeInteger(value.sinceMs) && value.sinceMs > 0 ? value.sinceMs : null;
-  const lastSeen = typeof value.lastSeen === "string" && Object.hasOwn(SIGNED_OUT_PRIORITY, value.lastSeen)
-    ? value.lastSeen : null;
-  return sinceMs === null && lastSeen === null ? null : { sinceMs, lastSeen };
-}
-
-function mergeSignedOutDetails(...details) {
-  let sinceMs = null;
-  let lastSeen = null;
-  for (const detail of details) {
-    if (!detail) continue;
-    if (detail.sinceMs !== null) sinceMs = sinceMs === null ? detail.sinceMs : Math.min(sinceMs, detail.sinceMs);
-    if (detail.lastSeen !== null &&
-        (lastSeen === null || SIGNED_OUT_PRIORITY[detail.lastSeen] >= SIGNED_OUT_PRIORITY[lastSeen])) {
-      lastSeen = detail.lastSeen;
-    }
-  }
-  return sinceMs === null && lastSeen === null ? null : { sinceMs, lastSeen };
-}
-
 function signedOutFromCheck(usage) {
   const check = usage?.lastCheck;
   if (!check?.error) return null;
-  const lastSeen = CHECK_ERROR_SIGNED_OUT[check.error] ?? null;
-  if (!lastSeen) return null;
   if (usage.observedAtMs !== null && check.checkedAtMs < usage.observedAtMs) return null;
-  return { sinceMs: check.checkedAtMs > 0 ? check.checkedAtMs : null, lastSeen };
+  return signedOutFromCheckError(check.error, check.checkedAtMs);
 }
 
 /** Standing Agent sign-out reports by credential generation (`signedOut`),
@@ -369,12 +336,14 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
     const report = signedOut.get(credentialGeneration);
     const signedIn = report !== undefined ? false
       : typeof login?.signedIn === "boolean" ? login.signedIn : null;
+    const backendSignedOut = parseSignedOutDetail(login?.signedOut);
     const signedOutDetail = signedIn === false
       ? mergeSignedOutDetails(
         report,
-        parseSignedOutDetail(login?.signedOut),
-        parseSignedOutDetail(login?.usage?.signedOut),
-        signedOutFromCheck(usage),
+        backendSignedOut,
+        backendSignedOut === null && report === undefined
+          ? mergeSignedOutDetails(parseSignedOutDetail(login?.usage?.signedOut), signedOutFromCheck(usage))
+          : null,
       ) : null;
     return {
       referenceId,
@@ -491,34 +460,6 @@ function formatPace(pace, kind, nowMs) {
   return [formatPaceRate(pace, kind), ...fill];
 }
 
-function formatSignedOutTime(sinceMs, nowMs) {
-  const at = new Date(sinceMs);
-  const now = new Date(nowMs);
-  const sameYear = at.getFullYear() === now.getFullYear();
-  const sameDay = sameYear && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
-  const options = sameDay
-    ? { hour: "numeric", minute: "2-digit" }
-    : sameYear
-      ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
-      : { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
-  return new Intl.DateTimeFormat("en-US", options).format(at);
-}
-
-function formatSignedOutStatus(signedOut, providerId, nowMs) {
-  const provider = (providerId && Object.hasOwn(PROVIDERS, providerId) ? PROVIDERS[providerId].label : null) ??
-    providerId ?? "The provider";
-  const time = signedOut?.sinceMs != null ? formatSignedOutTime(signedOut.sinceMs, nowMs) : null;
-  const observation = signedOut?.lastSeen === "login_refused" ? `${provider} refused the sign-in.`
-    : signedOut?.lastSeen === "login_expired" ? "The sign-in expired."
-    : signedOut?.lastSeen === "not_signed_in" ? `${provider} reported it is not signed in.`
-    : signedOut?.lastSeen === "no_stored_login" ? "No sign-in stored."
-    : null;
-  if (time && observation) return `Signed out since ${time}. ${observation}`;
-  if (time) return `Signed out since ${time}.`;
-  if (observation) return `Signed out. ${observation}`;
-  return "Signed out";
-}
-
 /** Lists the windows the provider currently describes, then those that reset
  * since the last reading; a provider that reports a weekly window alone has
  * no 5h limit to show. When `signedOut` is true, omits redundant "usage
@@ -598,7 +539,7 @@ export function accountRows({ accounts, boundary, providerId }, nowMs) {
   for (const account of accounts) {
     const isSignedOut = account.signedIn === false;
     const summary = [
-      isSignedOut ? formatSignedOutStatus(account.signedOut, providerId, nowMs) : null,
+      isSignedOut ? formatSignedOutEnglish(account.signedOut, providerId, nowMs) : null,
       account.recoveryListed === false ? NOT_LISTED : null,
       boundary ? formatOrganization(account.organization) : null,
       formatUsage(account.usage, nowMs, { signedOut: isSignedOut }),
