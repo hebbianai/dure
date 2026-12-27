@@ -2,12 +2,13 @@ import { backendReleaseCurrency, observeBackendRelease } from "./backend-release
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { readTurnModels } from "./agent-turn-model.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { readAgentNames } from "./listed-agent-names.mjs";
 import { readRecoveryWaits, sessionLimitStop } from "./recovery-waits.mjs";
 import { readRestingAgents, restingAgentOf } from "./resting-agents.mjs";
 import { asksBackendForAgents, listBackendProjections, readBackendProjection } from "./session-backend-projection.mjs";
 import { attachChatRuntimes } from "./session-chat-runtime.mjs";
 import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
-import { namingProjection } from "./session-naming.mjs";
+import { namingProjection, withGivenNames } from "./session-naming.mjs";
 import {
   capabilitiesManifestOf,
   preserveCapabilitiesManifest,
@@ -30,12 +31,15 @@ export function sessionQueryCollector({ alive = false, localBackend = null, clie
   return withBackendRelease(
     withInstalledHostBuild(
       withRecoveryWaits(
-        withTurnModels(
-          withRestingAgents(
-            withFolderQuestions(
-              withBackendProjections(
-                withChatRuntimes(
-                  alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+        withAgentNames(
+          withTurnModels(
+            withRestingAgents(
+              withFolderQuestions(
+                withBackendProjections(
+                  withChatRuntimes(
+                    alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+                    { localBackend },
+                  ),
                   { localBackend },
                 ),
                 { localBackend },
@@ -93,6 +97,32 @@ export function withRecoveryWaits(collect, {
         limitStop: recoveryWaits?.length ? null : sessionLimitStop(session, answer?.limits) };
     };
     return mapReportSessions(report, (sessions) => sessions.map(attach));
+  };
+}
+
+/** Each Agent a row names also says the name the backend that owns the
+ * listing keeps for it (`givenName`), which is what the row calls it (#2690):
+ * the name `dure runs rename` or the app gave it, also while the app's own
+ * list still has an earlier one. The backend is asked once for the Agents of
+ * every row, after they are named, and only within what is left of the
+ * listing's deadline since it began, so one that doesn't answer adds no wait.
+ * Rows stay as they are when it cannot say. */
+export function withAgentNames(collect, {
+  localBackend = null,
+  readNames = readAgentNames,
+} = {}) {
+  return async (query) => {
+    const until = Date.now() + (query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS);
+    const report = await collect(query);
+    const rows = report.sessions ?? (report.session ? [report.session] : []);
+    const agentIds = rows.flatMap((session) => namingProjection(session).agents.map((agent) => agent.id));
+    const deadlineMs = until - Date.now();
+    const read = agentIds.length > 0 && deadlineMs > 0
+      ? await readNames(query.backend ?? localBackend, agentIds, {
+        requestBackend: query.requestBackend, deadlineMs, signal: query.signal,
+      }) : null;
+    const names = read?.names;
+    return names?.size ? mapReportSessions(report, (sessions) => sessions.map((session) => withGivenNames(session, names))) : report;
   };
 }
 

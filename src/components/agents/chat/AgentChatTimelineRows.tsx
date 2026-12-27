@@ -1,5 +1,5 @@
-import { Cloud, Copy, Info } from "lucide-react";
-import { createContext, memo, type ReactNode, useContext, useMemo } from "react";
+import { Info } from "lucide-react";
+import { memo, type ReactNode, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -35,20 +35,12 @@ import { CodeBlock } from "@/components/common/CodeBlock";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { Button } from "@/components/ui/button";
-import {
-	ChatTurnFailureActions,
-	recoveryMoveText,
-	TurnFailureDetailLine,
-	useChatRecoveryMove,
-	useLatestTurnFailure,
-} from "@/components/agents/chat/ChatTurnFailureActions";
+import { TurnFooter } from "@/components/agents/chat/ChatTurnFooter";
 import { ErrorText } from "@/components/ui/error-text";
-import { IconButton } from "@/components/ui/icon-button";
 import {
 	type AgentChatActiveTurnV1,
 	type AgentChatProjectedRow,
 	type AgentChatTranscriptTailFacts,
-	type AgentChatTurnBlock,
 	projectAgentChatTranscript,
 	splitWaitingInputs,
 	transcriptTailFacts,
@@ -63,10 +55,7 @@ import type {
 	AgentTimelinePageV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
-import {
-	formatWorkedDuration,
-	opaqueJsonText,
-} from "@/lib/agents/chat/chatFormat";
+import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import {
 	presentLifecycleRow,
 	sessionExitDetail,
@@ -77,8 +66,6 @@ import {
 	readCloudPushRequest,
 	readCloudResult,
 } from "@/lib/agents/chat/cloudResult";
-import { useCloudStep } from "@/lib/agents/chat/cloudStep";
-import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import { joinUnconfirmedDeliveries } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
@@ -91,7 +78,6 @@ import {
 	turnErrorDetail,
 } from "@/lib/agents/chat/turnFailureReason";
 import { messageLang, resolveText, t } from "@/lib/i18n";
-import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { waitingPrompts } from "../../../../cli/lib/contracts/agent-prompt-take-up.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
@@ -476,127 +462,6 @@ const TRANSCRIPT_GAP = {
 	row: "pb-2 @2xl/chat:pb-2.5",
 	turn: "pb-chat-turn",
 } as const;
-
-/** Whose missing cloud step the conversation asks for (`useCloudStepOwner`). None
- * on a surface that can't ask, or once the cloud has the task: a later failure
- * isn't about its start. */
-export const ChatCloudStepOwner = createContext<string | null>(null);
-
-// A completed turn is the norm and stays quiet: the footer shows a real
-// worked-for duration when the turn ran a minute or longer, and a failed or
-// canceled outcome; success is never announced. A failure leads with Dure's
-// sentence and keeps the provider's own words muted on a line of their own
-// beneath it. The copy action appears on
-// hover or keyboard focus, after any words, so the words stay aligned with
-// the turn's text. With nothing else to show, the footer takes no row: it
-// overlays the turn separation below the turn's last row, so revealing the
-// action never moves the transcript.
-function TurnFooter({
-	turn,
-	actionable,
-}: {
-	turn: AgentChatTurnBlock;
-	/** Whether this turn's failure is the store's latest, which alone offers
-	 * what to do next. */
-	actionable: boolean;
-}) {
-	const failed = turn.state === "failed" ? turn.failure : undefined;
-	const move = useChatRecoveryMove(failed?.itemId);
-	const latest = useLatestTurnFailure(failed);
-	const failure = actionable ? latest : failed;
-	const step = useCloudStep(
-		useContext(ChatCloudStepOwner),
-		actionable ? failure?.asks : undefined,
-	);
-	if (turn.state === "active") return null;
-	// The row after a turn Dure lost contact with says all there is to say.
-	const outcome =
-		turn.state === "completed" || turn.state === "contact_lost"
-			? null
-			: turn.state;
-	const worked =
-		turn.workedMs !== null && turn.workedMs >= 60_000
-			? formatWorkedDuration(turn.workedMs)
-			: null;
-	const facts = outcome !== null || worked !== null;
-	if (!facts && !turn.assistantMarkdown) return null;
-	if (step && failure?.asks) {
-		// An agent the cloud never started can't move to another account.
-		const recoveries = failure.recoveries.filter((kind) => kind !== "switch_account");
-		return (
-			<div
-				data-agent-turn-footer
-				className="flex items-start gap-1.5 text-[0.92em] text-muted-foreground not-first:mt-2 @2xl/chat:not-first:mt-2.5"
-			>
-				<Cloud aria-hidden="true" className="h-[1lh] w-3.5 shrink-0 text-status-warn" />
-				<div className="min-w-0">
-					<p data-selectable className="break-words text-pretty">
-						{t(failure.asks)}
-					</p>
-					<ChatTurnFailureActions failure={{ ...failure, recoveries }}>
-						<Button
-							type="button"
-							size="xs"
-							variant="outline"
-							wrap
-							className={CHAT_QUIET_ACTION}
-							onClick={step.notNow}
-						>
-							{t("agents.chat.cloudQuestion.notNow")}
-						</Button>
-					</ChatTurnFailureActions>
-				</div>
-			</div>
-		);
-	}
-	return (
-		<div
-			data-agent-turn-footer
-			className={`flex flex-wrap items-center gap-x-1.5 text-[0.85em] text-muted-foreground ${
-				facts
-					? "not-first:mt-2 @2xl/chat:not-first:mt-2.5"
-					: "absolute bottom-0 left-0 h-chat-turn"
-			}`}
-		>
-			{worked && (
-				<span>{t("agents.chat.workedFor", { duration: worked })}</span>
-			)}
-			{outcome && (
-				<span
-					className={
-						failure?.atLimit
-							? "text-status-warn"
-							: turn.state === "failed"
-								? "text-destructive"
-								: undefined
-					}
-				>
-					{failure
-						? t(failure.copy, failure.vars)
-						: t(`agents.chat.lifecycle.turn_${outcome}`)}
-				</span>
-			)}
-			{turn.assistantMarkdown && (
-				<IconButton
-					title={t("agents.chat.copyResponse")}
-					className="size-5 opacity-0 transition-opacity duration-150 group-hover/turn:opacity-100 focus-visible:opacity-100"
-					onClick={() => void copyTextToClipboard(turn.assistantMarkdown)}
-				>
-					<Copy aria-hidden="true" />
-				</IconButton>
-			)}
-			{failure && <TurnFailureDetailLine failure={failure} className="text-muted-foreground/80" />}
-			{move && (
-				<span data-recovery-move className="mt-0.5 basis-full">
-					{recoveryMoveText(move)}
-				</span>
-			)}
-			{actionable && failure && (
-				<ChatTurnFailureActions failure={failure} />
-			)}
-		</div>
-	);
-}
 
 function rowAnchors(rows: readonly AgentChatProjectedRow[]): string {
 	return rows.flatMap((row) => row.revision.split("|")).join(" ");

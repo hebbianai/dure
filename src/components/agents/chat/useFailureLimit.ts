@@ -12,10 +12,11 @@ import type { Provider } from "@/types";
  * stopped (#4493). Once known it stays that failure's: the agent may already run on another account or model. */
 export function useFailureLimit({
 	provider,
-	currentCredentialId,
+	currentCredentialId: runsOn,
 	model,
 	pool,
 	failure,
+	fallbackResetAtMs,
 }: {
 	readonly provider: Provider;
 	readonly currentCredentialId: string | undefined;
@@ -23,6 +24,9 @@ export function useFailureLimit({
 	readonly model: string | null | undefined;
 	readonly pool: readonly AccountChoice[];
 	readonly failure: LatestTurnFailure | undefined;
+	/** Reset time the backend already reported for this episode, used when
+	 * the local usage reading lacks one (#4592). */
+	readonly fallbackResetAtMs?: number;
 }): FailureLimit | undefined {
 	const [known, setKnown] = useState<{
 		itemId: string;
@@ -32,6 +36,9 @@ export function useFailureLimit({
 	const stopped = failure && stoppedAtLimit(failure.reason) ? failure : undefined;
 	const itemId = stopped?.itemId;
 	const words = stopped?.cause?.words;
+	// The login the turn failed on, where its backend says so.
+	const login = stopped?.login;
+	const currentCredentialId = !login ? runsOn : login.provider === provider ? login.credentialId : undefined;
 	const current = pool.find((account) => account.id === currentCredentialId);
 	const currentRef = useRef(current);
 	currentRef.current = current;
@@ -76,9 +83,14 @@ export function useFailureLimit({
 			shown = false;
 		};
 	}, [itemId, words, provider, currentCredentialId, model, reading]);
-	const limit = known && known.itemId === itemId ? known.limit : undefined;
-	const resetsAtMs = limit?.resetsAtMs;
+	const knownLimit = known && known.itemId === itemId ? known.limit : undefined;
+	const resetsAtMs =
+		knownLimit?.resetsAtMs ?? (stopped !== undefined ? fallbackResetAtMs : undefined);
 	// A reset that has passed no longer says when the agent can go on.
 	const passed = useClockValue((now) => resetsAtMs !== undefined && now >= resetsAtMs, resetsAtMs !== undefined);
-	return useMemo(() => (limit && passed ? { ...limit, resetsAtMs: undefined } : limit), [limit, passed]);
+	return useMemo(() => {
+		const effectiveReset = passed ? undefined : resetsAtMs;
+		if (!knownLimit && effectiveReset === undefined) return undefined;
+		return { ...knownLimit, resetsAtMs: effectiveReset };
+	}, [knownLimit, resetsAtMs, passed]);
 }

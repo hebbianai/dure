@@ -29,6 +29,10 @@ vi.mock("@/lib/ipc", () => ({
 		codex: {},
 	})),
 }));
+const suggestion = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
+	createAccountRecoveryClient: () => ({ suggestion }),
+}));
 afterEach(cleanup);
 type HandoffInput = Parameters<typeof useUsageLimitHandoff>[0];
 let sequence = 0;
@@ -84,6 +88,24 @@ it("switches only on an explicit request and stays handled across remount", asyn
 	renderHook(() => useUsageLimitHandoff(props));
 	await act(async () => {});
 	expect(props.performAccountSwitch).toHaveBeenCalledOnce();
+});
+
+it("offers the account the agent's backend takes first, and the one with the lowest use where it can't say", async () => {
+	const other = { id: "account-first", provider: "codex" as const, name: "First", dir: "/fixture/codex-first" };
+	suggestion
+		// The backend may name the login by its folder.
+		.mockResolvedValueOnce({ providerId: "codex", referenceId: "codex-first", credentialGeneration: "generation-1" })
+		.mockResolvedValueOnce(null)
+		.mockRejectedValueOnce(new Error("capability"));
+	for (const targetCredentialId of ["account-first", "account-next", "account-next"]) {
+		const props = input();
+		const pool = [...props.pool, other];
+		const pane = renderHook(() => useUsageLimitHandoff({ ...props, pool, backendProfileId: "local" }));
+		await waitFor(() =>
+			expect(pane.result.current.view).toMatchObject({ kind: "decided", decision: { kind: "handoff", targetCredentialId } }),
+		);
+	}
+	expect(suggestion).toHaveBeenCalledTimes(3);
 });
 
 it("doesn't offer an account that is signed out", async () => {
@@ -743,6 +765,25 @@ it("keeps a limit on the login it was seen on once the agent runs on another", a
 	);
 });
 
+// After a reload nothing here saw the failure on its own login, so only its
+// backend can say which one that was (#4493).
+it("credits a limit first seen after the move to the login its backend names", async () => {
+	const props = input();
+	const failure = { ...props.failure, login: { provider: "codex", credentialId: "account-old" } };
+	const moved = renderHook(() =>
+		useUsageLimitHandoff({ ...props, failure, currentCredentialId: "account-next" }),
+	);
+	await waitFor(() => expect(moved.result.current.view.kind).toBe("decided"));
+	moved.unmount();
+	const other = renderHook(() => useUsageLimitHandoff(input()));
+	await waitFor(() =>
+		expect(other.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "handoff", targetCredentialId: "account-next" },
+		}),
+	);
+});
+
 it("offers no other provider where an account of its own has room, or for a sign-in that expired", async () => {
 	const roomHere = {
 		...claudeInput(),
@@ -775,4 +816,136 @@ it("offers no other provider where an account of its own has room, or for a sign
 		}),
 	);
 	expect(expired.result.current.providerMove).toBeUndefined();
+});
+
+/** agy's own sentence for a used-up quota, which speaks of the model that ran. */
+const modelQuota = (): LatestTurnFailure => ({
+	...input().failure,
+	cause: { error: "model_quota_exhausted", status: null, words: null, requiredRuntimeVersion: null },
+});
+
+it("offers an Antigravity account by the quota group of the agent's model (#1925)", async () => {
+	const at = Date.now();
+	const quota = (group: string, usedPercent: number) => ({
+		group,
+		window: "5h",
+		usedPercent,
+		resetsAtMs: at + 3_600_000,
+		capturedAtMs: at - 60_000,
+	});
+	const readings = (gemini: number) =>
+		({
+			antigravityLogins: [
+				{
+					credentialId: "agy-next",
+					usage: {
+						capturedAtMs: at - 60_000,
+						groupWindows: [quota("Gemini Models", gemini), quota("Claude and GPT models", 10)],
+						quotaGroups: ["Gemini Models", "Claude and GPT models"],
+					},
+				},
+			],
+		}) as unknown as Awaited<ReturnType<typeof usageRecent>>;
+	const account = (id: string) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` });
+	const pool = [account("agy-old"), account("agy-next")];
+	const decided = async (currentCredentialId: string, model: string) => {
+		const props = { ...input(), failure: modelQuota(), provider: "antigravity" as const, currentCredentialId, model, pool };
+		const pane = renderHook(() => useUsageLimitHandoff(props));
+		await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+		const { view } = pane.result.current;
+		pane.unmount();
+		return view.kind === "decided" ? view.decision : undefined;
+	};
+	// The other account's Gemini models are used up too, its Claude ones not.
+	vi.mocked(usageRecent).mockResolvedValueOnce(readings(100));
+	expect(await decided("agy-old", "gemini-4-neon")).toMatchObject({ kind: "refused", code: "no_available_account" });
+	vi.mocked(usageRecent).mockResolvedValueOnce(readings(100));
+	expect(await decided("agy-old", "claude-sonnet-5")).toMatchObject({ kind: "handoff", targetCredentialId: "agy-next" });
+	// The first account has now met the limits of both groups, so nothing goes
+	// back there: neither the same model nor another of the same group.
+	for (const model of ["gemini-4-neon", "gemini-3.1-pro", "claude-sonnet-5", "gpt-6"]) {
+		vi.mocked(usageRecent).mockResolvedValueOnce(readings(10));
+		expect(await decided("agy-next", model), model).toMatchObject({ kind: "refused", code: "no_available_account" });
+	}
+});
+
+it("offers an unread Antigravity account after a limit of its other group, and the one with most room first (#1925)", async () => {
+	const at = Date.now();
+	const usage = (credentialId: string, gemini: number) => ({
+		credentialId,
+		usage: {
+			capturedAtMs: at - 60_000,
+			groupWindows: ["Gemini Models", "Claude and GPT models"].map((group) => ({
+				group,
+				window: "5h",
+				usedPercent: group === "Gemini Models" ? gemini : 0,
+				resetsAtMs: at + 3_600_000,
+				capturedAtMs: at - 60_000,
+			})),
+			quotaGroups: ["Gemini Models", "Claude and GPT models"],
+		},
+	});
+	vi.mocked(usageRecent).mockResolvedValue({
+		antigravityLogins: [usage("agy-b", 90), usage("agy-c", 10)],
+	} as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const account = (id: string) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` });
+	const pool = ["agy-a", "agy-b", "agy-c"].map(account);
+	const base = { ...input(), failure: modelQuota(), provider: "antigravity" as const, pool };
+	// The model is learned only after the agent moved on: the limit stays the
+	// first account's.
+	const props: HandoffInput = { ...base, currentCredentialId: "agy-a", model: null };
+	const pane = renderHook((current: HandoffInput) => useUsageLimitHandoff(current), { initialProps: props });
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	pane.rerender({ ...props, currentCredentialId: "agy-b", model: "gemini-4-neon" });
+	await waitFor(() =>
+		expect(pane.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-c" } }),
+	);
+	pane.unmount();
+	const next = async (currentCredentialId: string, model: string, from = pool) => {
+		const other = { ...input(), failure: modelQuota(), provider: "antigravity" as const, pool: from, currentCredentialId, model };
+		const shown = renderHook(() => useUsageLimitHandoff(other));
+		await waitFor(() => expect(shown.result.current.view.kind).toBe("decided"));
+		const { view } = shown.result.current;
+		shown.unmount();
+		return view.kind === "decided" ? view.decision : undefined;
+	};
+	// agy-b was never at its limit; agy-a, unread, was with its Gemini models.
+	const two = [account("agy-a"), account("agy-b")];
+	expect(await next("agy-c", "gemini-4-neon", [account("agy-c"), ...two])).toMatchObject({ targetCredentialId: "agy-b" });
+	expect(await next("agy-b", "gpt-6", two)).toMatchObject({ kind: "handoff", targetCredentialId: "agy-a" });
+	expect(await next("agy-b", "gemini-3.1-pro", two)).toMatchObject({ kind: "refused" });
+});
+
+it("offers no model a way back to an Antigravity account the provider stopped as a whole (#1925)", async () => {
+	vi.mocked(usageRecent).mockResolvedValue({ antigravityLogins: [] } as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = ["agy-whole", "agy-other"].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const at = async (currentCredentialId: string, model: string) => {
+		const props = { ...input(), provider: "antigravity" as const, pool, currentCredentialId, model };
+		const pane = renderHook(() => useUsageLimitHandoff(props));
+		await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+		const { view } = pane.result.current;
+		pane.unmount();
+		return view.kind === "decided" ? view.decision : undefined;
+	};
+	expect(await at("agy-whole", "gemini-4-neon")).toMatchObject({ kind: "handoff", targetCredentialId: "agy-other" });
+	expect(await at("agy-other", "claude-sonnet-5")).toMatchObject({ kind: "refused", code: "no_available_account" });
+});
+
+it("keeps an Antigravity limit to its model group once the failure's cause is read (#1925)", async () => {
+	vi.mocked(usageRecent).mockResolvedValue({ antigravityLogins: [] } as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = ["agy-late", "agy-free"].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const base = { ...input(), provider: "antigravity" as const, pool };
+	// The page with the failure is read before the one with its cause.
+	const props: HandoffInput = { ...base, currentCredentialId: "agy-late", model: "gemini-4-neon" };
+	const pane = renderHook((current: HandoffInput) => useUsageLimitHandoff(current), { initialProps: props });
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	pane.rerender({ ...props, failure: { ...modelQuota(), createdAtMs: props.failure?.createdAtMs ?? 0 } });
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	pane.unmount();
+	const other = { ...base, failure: modelQuota(), currentCredentialId: "agy-free", model: "claude-sonnet-5" };
+	const claude = renderHook(() => useUsageLimitHandoff(other));
+	await waitFor(() =>
+		expect(claude.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-late" } }),
+	);
+	claude.unmount();
 });

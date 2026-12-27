@@ -14,9 +14,12 @@
 //! and the store refuses a file that holds another: a directory renamed or
 //! copied over another organization's is refused, never served as that one.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(unix)]
+use std::fs::OpenOptions;
 use std::io::{self, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use dure_team::id::{ClientId, DeviceId, OrgId, PrincipalId};
@@ -230,7 +233,7 @@ impl TeamHome {
             parent = ensure_owner_subdirectory(&parent, name)?;
         }
         let directory = parent.join(organization.as_str());
-        fs::DirBuilder::new().mode(0o700).create(&directory)?;
+        dure_private_files::create_private_directory(&directory)?;
         assert_owner_directory(&directory)?;
         Ok(directory)
     }
@@ -291,7 +294,7 @@ impl TeamHome {
         let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let tombstone = parent.join(format!("{TOMBSTONE}{organization}-{digits}"));
         fs::rename(directory, &tombstone)?;
-        fs::File::open(parent)?.sync_all()?;
+        private_record::sync_directory(parent)?;
         Ok(tombstone)
     }
 
@@ -369,6 +372,9 @@ impl TeamHome {
         let mut line = serde_json::to_vec(row)
             .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
         line.push(b'\n');
+        #[cfg(windows)]
+        let mut file = crate::owner_append_file(&parent.join(HOME_AUDIT))?;
+        #[cfg(unix)]
         let mut file = OpenOptions::new()
             .append(true)
             .create(true)

@@ -2,11 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dure_provider_adapter::program_files::programs_in;
 use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction, run_async_detailed};
 use serde_json::json;
 
@@ -22,6 +21,17 @@ enum Unavailable {
     NotExecutable,
     LookupFailed,
     PathMissing,
+}
+
+/// The signal that ended a process. Windows has none.
+fn ended_by(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    return std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(windows)]
+    {
+        let _ = status;
+        None
+    }
 }
 
 /// Whether finding a provider's program failed because it is missing or
@@ -74,12 +84,12 @@ impl Unavailable {
 /// directory and delete that directory on upgrade, so the canonical target must
 /// never be recorded in a launch or rehost recipe that outlives this call.
 fn inspect(path: &Path) -> Result<PathBuf, Unavailable> {
-    let canonical = fs::canonicalize(path).map_err(|error| match error.kind() {
+    let canonical = dunce::canonicalize(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Unavailable::NotFound,
         _ => Unavailable::LookupFailed,
     })?;
     let metadata = fs::metadata(&canonical).map_err(|_| Unavailable::LookupFailed)?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+    if !metadata.is_file() || !crate::may_run(&metadata) {
         return Err(Unavailable::NotExecutable);
     }
     // A relative PATH entry has no stable absolute spelling of its own.
@@ -119,14 +129,16 @@ pub(crate) fn resolve_on_path(
     let path = path.ok_or_else(|| Unavailable::PathMissing.error())?;
     let mut reason = Unavailable::NotFound;
     for directory in std::env::split_paths(path) {
-        match inspect(&directory.join(executable)) {
-            Ok(canonical) => return Ok(canonical),
-            Err(Unavailable::NotFound) => {}
-            Err(failure) => {
-                // A failed lookup is unknown, even if another PATH entry is absent
-                // or unusable. Continue searching: a later executable still wins.
-                if !matches!(reason, Unavailable::LookupFailed) {
-                    reason = failure;
+        for program in programs_in(&directory, executable) {
+            match inspect(&program) {
+                Ok(canonical) => return Ok(canonical),
+                Err(Unavailable::NotFound) => {}
+                Err(failure) => {
+                    // A failed lookup is unknown, even if another PATH entry is absent
+                    // or unusable. Continue searching: a later executable still wins.
+                    if !matches!(reason, Unavailable::LookupFailed) {
+                        reason = failure;
+                    }
                 }
             }
         }
@@ -245,7 +257,7 @@ impl MoveProbe {
         if !output.status.success() {
             let (reason, code) = match output.status.code() {
                 Some(code) => (ProbeFailure::Exited, Some(code)),
-                None => (ProbeFailure::Signaled, output.status.signal()),
+                None => (ProbeFailure::Signaled, ended_by(output.status)),
             };
             return Err(ProbeError {
                 step: self,
@@ -349,6 +361,9 @@ fn printed_version(output: &[u8]) -> Option<[u64; 3]> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     /// A provider gets this backend's environment without the backend's own

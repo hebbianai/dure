@@ -30,6 +30,7 @@ const OUTPUT_DRAIN: Duration = Duration::from_millis(500);
 pub(super) struct Supervision {
     program: &'static SignInProgram,
     /// The account folder of a provider whose accounts need an invocation.
+    #[cfg(unix)]
     account: Option<super::SignInAccount>,
     child: Child,
     group: Option<OwnedProcessGroup>,
@@ -60,6 +61,14 @@ impl Supervision {
         caller_lease: Duration,
     ) -> Result<Self, SignInFailureV1> {
         let unavailable = || SignInFailureV1::new("provider_sign_in_unavailable", None);
+        // Nothing there checks yet that only the person can read such a login.
+        #[cfg(windows)]
+        if launch.account.is_some() {
+            return Err(SignInFailureV1::new(
+                "provider_sign_in_unavailable",
+                Some("More than one account of this provider doesn't work on Windows yet.".into()),
+            ));
+        }
         // The provider starts in a folder of its own, so nothing it writes
         // beside its login lands in a person's folder.
         let workspace = tempfile::tempdir().map_err(|_| unavailable())?;
@@ -81,13 +90,14 @@ impl Supervision {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .process_group(0);
+            .kill_on_drop(true);
+        OwnedProcessGroup::lead(&mut command);
         let child = command.spawn().map_err(|_| unavailable())?;
         let group = OwnedProcessGroup::of(&child).ok_or_else(unavailable)?;
         let (control, controls) = mpsc::channel(4);
         Ok(Self {
             program: launch.program,
+            #[cfg(unix)]
             account: launch.account,
             stage,
             child,
@@ -192,21 +202,24 @@ impl Supervision {
                     Ok(()) => (SignInStageV1::SignedIn, None),
                 }
             }
-            // A login kept in the account's folder is left owner-only.
-            (Ending::Exited(Some(status)), None) if status.success() => match self
-                .account
-                .as_ref()
-                .map(|account| account.invocation.secure_login(&account.directory))
-            {
-                Some(Err(refusal)) => (
-                    SignInStageV1::Failed,
+            (Ending::Exited(Some(status)), None) if status.success() => {
+                // A login kept in the account's folder is left owner-only. On
+                // Windows it has the access list of that folder.
+                #[cfg(unix)]
+                let refused = self.account.as_ref().and_then(|account| {
+                    let refusal = account.invocation.secure_login(&account.directory).err()?;
                     Some(SignInFailureV1::new(
                         refusal.code(),
                         Some(refusal.message().to_owned()),
-                    )),
-                ),
-                _ => (SignInStageV1::SignedIn, None),
-            },
+                    ))
+                });
+                #[cfg(windows)]
+                let refused = None;
+                match refused {
+                    Some(refused) => (SignInStageV1::Failed, Some(refused)),
+                    None => (SignInStageV1::SignedIn, None),
+                }
+            }
             (Ending::Exited(_), _) => {
                 let plain = plain_text(&output);
                 let said = answered_at
