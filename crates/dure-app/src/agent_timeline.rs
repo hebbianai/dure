@@ -1706,6 +1706,21 @@ pub struct AgentTimelineFailureV1 {
     pub user_input: Option<String>,
 }
 
+impl AgentTimelineFailureV1 {
+    /// Whether this failure, read now, is the one a recovery holds as
+    /// `held`: the same row. Its message is not compared, because it can be
+    /// another by now. A follow-up still on its way to the provider when the
+    /// turn failed reads as the turn's message until that provider refuses
+    /// it, so a recovery reads the message again when it prepares its turn
+    /// (#4399).
+    #[must_use]
+    pub fn is_still(&self, held: &Self) -> bool {
+        self.item_id == held.item_id
+            && self.created_at_ms == held.created_at_ms
+            && self.reason == held.reason
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentTimelinePageV1 {

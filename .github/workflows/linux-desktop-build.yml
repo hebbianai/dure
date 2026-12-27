@@ -117,9 +117,21 @@ jobs:
       - name: Build the Linux supply
         env:
           DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.temp }}/dure-ghostty-vt
+          DURE_GHOSTTY_VT_ODD_DIR: ${{ runner.temp }}/ghostty-vt-odd
         run: |
           node scripts/linux-desktop-supply.mjs supply "$RUNNER_TEMP/linux-supply"
           tar -C "$RUNNER_TEMP/linux-supply" -czf "$RUNNER_TEMP/linux-supply.tar.gz" .
+      - name: Upload a terminal core library with other bytes
+        # Its build sometimes gives other bytes than the pins (#1598). The proof
+        # script keeps those here, also when its second build has the pinned ones.
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghostty-vt-odd-linux-supply-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ghostty-vt-odd
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.ARTIFACT_PREFIX }}-supply

@@ -217,7 +217,8 @@ impl Host<'_> {
                 Query::Search {
                     conversation: None, ..
                 }
-                | Query::Recent { .. } => {
+                | Query::Recent { .. }
+                | Query::DirectWith { .. } => {
                     (action::CONVERSATION_READ, organization(), Kept::OthersOnce)
                 }
                 // Reading the audit is recorded for everyone who does.

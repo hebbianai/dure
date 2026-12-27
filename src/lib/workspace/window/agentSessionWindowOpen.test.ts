@@ -11,6 +11,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
 	created: [] as Array<{ label: string; options: Record<string, unknown> }>,
+	availableMonitors: vi.fn(),
 	getByLabel: vi.fn(),
 	emitTo: vi.fn(async () => {}),
 	once: vi.fn(),
@@ -44,6 +45,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 	listen: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/window", () => ({
+	availableMonitors: mocks.availableMonitors,
 	getCurrentWindow: () => ({ label: mocks.windowLabel }),
 }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -90,6 +92,7 @@ import { useStore } from "@/store";
 
 beforeEach(() => {
 	mocks.created.length = 0;
+	mocks.availableMonitors.mockReset().mockResolvedValue([]);
 	mocks.getByLabel.mockReset().mockResolvedValue(null);
 	mocks.emitTo.mockReset().mockResolvedValue(undefined);
 	mocks.once.mockReset().mockImplementation(async (event, handler) => {
@@ -412,6 +415,75 @@ describe("a popout window and the keyboard", () => {
 		expect(mocks.created).toHaveLength(0);
 		expect(mocks.show).not.toHaveBeenCalled();
 		expect(mocks.setFocus).not.toHaveBeenCalled();
+	});
+});
+
+describe("a popout window's size and place", () => {
+	const display = {
+		scaleFactor: 1,
+		workArea: { position: { x: 0, y: 0 }, size: { width: 1920, height: 1080 } },
+	};
+	/** A frame as an earlier run of the app left it for this Space's window. */
+	const leftAt = (
+		spaceId: string,
+		frame: { x: number; y: number; width: number; height: number; maximized?: boolean },
+	) =>
+		localStorage.setItem(
+			"dure-window-frames",
+			JSON.stringify({ [popoutWindowLabel(spaceId)]: frame }),
+		);
+
+	it("opens at the default size, where the system puts it, when none were saved", async () => {
+		expect(await openPopoutWindow("new-popout", "chat-a")).toBe(true);
+
+		const { options } = mocks.created[0];
+		expect(options).toMatchObject({ width: 1200, height: 820 });
+		expect(options).not.toHaveProperty("x");
+		expect(options).not.toHaveProperty("y");
+		expect(options).not.toHaveProperty("maximized");
+		expect(mocks.availableMonitors).not.toHaveBeenCalled();
+	});
+
+	it("comes back where it was left, at the size it had, maximized if it was", async () => {
+		const left = { x: 300, y: 200, width: 900, height: 600, maximized: true };
+		leftAt("left-popout", left);
+		mocks.availableMonitors.mockResolvedValue([display]);
+
+		expect(
+			await openPopoutWindow("left-popout", "chat-a", { focus: false }),
+		).toBe(true);
+
+		// Its smallest size stays the popout window's own.
+		expect(mocks.created[0].options).toMatchObject({
+			...left,
+			minWidth: 480,
+			minHeight: 320,
+		});
+	});
+
+	it("keeps its size and lets the system place it when no display shows that place", async () => {
+		leftAt("far-popout", { x: 2900, y: 200, width: 900, height: 600 });
+		mocks.availableMonitors.mockResolvedValue([display]);
+
+		expect(await openPopoutWindow("far-popout", "chat-a")).toBe(true);
+
+		const { options } = mocks.created[0];
+		expect(options).toMatchObject({ width: 900, height: 600 });
+		expect(options).not.toHaveProperty("x");
+		expect(options).not.toHaveProperty("y");
+	});
+
+	it("is left as it is when the window is already there", async () => {
+		leftAt("existing-popout", { x: 300, y: 200, width: 900, height: 600 });
+		mocks.getByLabel.mockResolvedValue({
+			show: mocks.show,
+			unminimize: mocks.unminimize,
+			setFocus: mocks.setFocus,
+		});
+
+		expect(await openPopoutWindow("existing-popout", "chat-a")).toBe(true);
+		expect(mocks.created).toEqual([]);
+		expect(mocks.availableMonitors).not.toHaveBeenCalled();
 	});
 });
 

@@ -48,7 +48,7 @@ fn commands(reads: &[Read]) -> Vec<(u32, &str)> {
         .collect()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn shown(name: &str) -> String {
     format!("({name})")
 }
