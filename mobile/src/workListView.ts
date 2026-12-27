@@ -136,12 +136,18 @@ function time(item: WorkItem, now: number): HTMLElement | undefined {
 	return when;
 }
 
+/** Nobody knows whether the row's agent has a message of the person's
+ * (#4301): the row waits for them and says why, as the desktop's does. */
+function deliveryUnconfirmed(item: WorkItem): boolean {
+	const row = item.talk?.row;
+	return row !== undefined && readerMessageUnconfirmed(row);
+}
+
 /** What the orange mark says, for a screen reader. */
 function unreadText(item: WorkItem): string {
 	const row = item.talk?.row;
-	// A row that waits because nobody knows whether its agent has a message
-	// of the person's asks them nothing (#4301).
-	if (!row || !waitsForPerson(row)) return item.card || (row && readerMessageUnconfirmed(row)) ? t("work.waiting") : t("home.talks.asks");
+	// A row that waits for an unconfirmed message asks the person nothing.
+	if (!row || !waitsForPerson(row)) return item.card || deliveryUnconfirmed(item) ? t("work.waiting") : t("home.talks.asks");
 	if ((row.asking ?? 0) > 0) return t("home.talks.asks");
 	return row.unread === 1 ? t("home.talks.unread.one") : t("home.talks.unread.other", { n: row.unread });
 }
@@ -195,9 +201,11 @@ function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
  * its computer says the agent does. A computer that says none of them gets
  * the row without words. In place of the newest words, as the desktop's row
  * says it (#3407): that its agent isn't running, exited unexpectedly or
- * can't be reached, where that changes what the person should expect. */
+ * can't be reached, where that changes what the person should expect; and
+ * before those, that nobody knows whether it has the person's message. */
 function said(item: WorkItem, away: WorkItemAway | undefined, now: number): Said | undefined {
 	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
+	if (deliveryUnconfirmed(item)) return { text: t("work.conversations.deliveryUnconfirmed") };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
 	if (item.view && workItemWorks(item)) {
 		if (item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
@@ -292,10 +300,11 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const body = element("span", "work-row__body");
 	const head = element("span", "work-row__head");
 	head.append(element("span", "work-row__name", name(item)));
-	// Where its words stay, a screen reader hears its state beside its name,
-	// as the desktop's row says it.
+	// Where its words stay, or say that delivery was not confirmed, a screen
+	// reader hears its state beside its name, as the desktop's row says it.
 	const away = workItemAway(item);
-	if (away && !away.inPlace) head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
+	if (away && (!away.inPlace || (!item.failedStart && deliveryUnconfirmed(item))))
+		head.append(element("span", "work-row__spoken", `, ${awayWords(away)}`));
 	const when = time(item, model.now);
 	if (when) head.append(when);
 	body.append(head);

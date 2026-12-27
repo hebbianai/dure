@@ -67,8 +67,10 @@ function useAgentWords(
 	need: NeedsPerson | undefined,
 ): { words?: string; state?: string; ended?: true; resting?: true } {
 	// A message of which nobody knows whether it arrived waits for nothing:
-	// its row says that instead (`unconfirmed` below).
-	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct) && !readerMessageUnconfirmed(row.direct);
+	// its row says that instead (`unconfirmed` below), and its agent's state
+	// is then for the row's accessible name alone.
+	const unconfirmed = row.direct !== undefined && readerMessageUnconfirmed(row.direct);
+	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct) && !unconfirmed;
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
@@ -104,7 +106,7 @@ function useAgentWords(
 				: resting;
 		const ended = now.kind === "unreached" ? {} : { ended: true as const };
 		return {
-			...(now.inPlace ? { words: said } : { state: said }),
+			...(now.inPlace && !unconfirmed ? { words: said } : { state: said }),
 			...ended,
 			...(resting ? { resting: true as const } : {}),
 		};

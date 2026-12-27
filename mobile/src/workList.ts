@@ -20,6 +20,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import {
 	readerMessageUnanswered,
+	readerMessageUnconfirmed,
 	readerMessageWaits,
 	type RecentListRow,
 	type RecentSource,
@@ -395,7 +396,9 @@ export function workItemAway(item: WorkItem): WorkItemAway | undefined {
 	const view = item.view;
 	const session = view ? sessionOf(view) : "unreached";
 	const restingSinceMs = view?.agent?.restingSinceMs;
-	const messageWaits = readerMessageWaits(talk.row);
+	// A message of which nobody knows whether it arrived waits for nothing:
+	// its row says that instead (#4301).
+	const messageWaits = readerMessageWaits(talk.row) && !readerMessageUnconfirmed(talk.row);
 	// One that rests says so before its words (`rowStateWords`, #3928); while
 	// the person's message waits for it, the row says both at once.
 	if (session === "live" && !(restingSinceMs !== undefined && messageWaits)) return undefined;

@@ -467,8 +467,10 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		expect(words("idle")).toBe(t("work.conversations.deliveryUnconfirmed"));
 		// A message that only waits says so as before.
 		expect(words("waiting")).toBe(t("work.conversations.notRunningMessageWaits"));
-		// An ended agent still offers Resume, and no row says both.
+		// No row says both, and a screen reader still hears that its agent isn't running.
 		expect(said("ended")).not.toContain(t("work.conversations.notRunningMessageWaits"));
+		expect(said("ended")).toContain(`, ${t("work.conversations.notRunning")}`);
+		expect(said("idle")).not.toContain(t("work.conversations.notRunning"));
 	});
 
 	it("says it for a screen reader on a row without its words", () => {

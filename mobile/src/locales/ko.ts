@@ -419,6 +419,7 @@ export const ko: Record<string, string> = {
   "work.row.waitsForLead": "리드의 답을 기다리는 중",
   "work.row.unreachable": "컴퓨터에 연결할 수 없음",
   "work.row.unreachableMessageWaits": "컴퓨터에 연결할 수 없음 · 메시지가 기다리는 중",
+  "work.conversations.deliveryUnconfirmed": "전달 확인 안 됨",
   "work.search": "검색",
   "work.search.clear": "검색어 지우기",
   "work.search.scopes": "검색 범위",

@@ -883,7 +883,7 @@ describe("the Work list", () => {
     expect(mark("asks")?.getAttribute("aria-label")).toBe(t("home.talks.asks"));
   });
 
-  it("lets a row wait while nobody knows whether its agent has the person's message, with the words it had (#4301)", () => {
+  it("lets a row wait while nobody knows whether its agent has the person's message, and says so (#4301)", () => {
     const mine = (id: string, patch: Partial<TeamRecentConversation> = {}) =>
       said(id, "Do it.", 2, { newest: { seq: 4, atMs: NOW - 2 * MINUTE, author: "prn-reader", text: "Do it.", files: 0 }, ...patch });
     const screen = renderHomeScreen(
@@ -894,8 +894,12 @@ describe("the Work list", () => {
       noActions,
     );
     const mark = (id: string) => rowOf(screen, id)?.querySelector<HTMLElement>(".work-row__unread");
+    const words = (id: string) => rowOf(screen, id)?.querySelector(".work-row__words")?.textContent;
     expect(mark("lost")?.getAttribute("aria-label")).toBe(t("work.waiting"));
+    expect(words("lost")).toBe(t("work.conversations.deliveryUnconfirmed"));
+    // A computer that doesn't say so leaves the row as it was.
     expect(mark("waits")).toBeFalsy();
+    expect(words("waits")).toBe("Do it.");
     // It stands before newer words, as everything that waits for the person does.
     const order = [...screen.querySelectorAll("[data-session-id]")].map((row) => row.getAttribute("data-session-id"));
     expect(order.indexOf("lost")).toBeLessThan(order.indexOf("newer"));
@@ -1226,6 +1230,36 @@ describe("a row whose agent isn't running (#3407)", () => {
     for (const [name, value] of Object.entries(agentStatusMarkData("exited"))) expect(mark?.getAttribute(name)).toBe(value);
     for (const id of ["stopped", "done"])
       expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(false);
+  });
+
+  it("says that delivery was not confirmed in place of the person's message and of its wait, running or not (#4301)", () => {
+    const lost = (id: string) => ({ ...mine(id, "Run lint.", 4), messagesUnconfirmed: true as const });
+    const asleep = agent("resting", "exited", 9, { ready: false });
+    const resting = { ...asleep, presentation: { ...asleep.presentation, restingSinceMs: NOW - MINUTE } };
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([
+          agent("stopped", "exited", 9, { ready: false }),
+          resting,
+          agent("crashed", "exited", 9, exit("crashed")),
+          agent("works", "working", 1),
+          agent("waiting", "exited", 9, { ready: false }),
+        ]),
+        said: inbox([lost("stopped"), lost("resting"), lost("crashed"), lost("works"), mine("waiting", "Run lint.", 4)]),
+      }),
+      noActions,
+    );
+    for (const id of ["stopped", "resting", "crashed", "works"]) {
+      expect(words(screen, id)).toBe(t("work.conversations.deliveryUnconfirmed"));
+      expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
+      expect(rowOf(screen, id)?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
+    }
+    // A screen reader still hears that its agent isn't running, beside its name.
+    expect(spoken(rowOf(screen, "stopped"))).toBe(`, ${t("work.row.notRunning")}`);
+    expect(spoken(rowOf(screen, "crashed"))).toBe(`, ${t("home.needsYou.unexpectedExit")}`);
+    expect(spoken(rowOf(screen, "works"))).toBeUndefined();
+    // A message that only waits says so as before.
+    expect(words(screen, "waiting")).toBe(t("work.row.notRunningMessageWaits"));
   });
 
   it("says it can't reach its computer, unless the agent's words wait for the person", () => {
