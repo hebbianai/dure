@@ -680,18 +680,17 @@ async fn prepare_conversation_on(
         Some(input) => Some(input.clone()),
         // Goal continuations deliberately have no human-message row. Retain
         // their original admitted input from the same turn-effect journal.
-        // A steer the turn never took is not that input: it waits, or
-        // waited, again under its second ID, as `FAILED_INPUT_SQL` reads it.
+        // An input the turn's provider refused is not it, as
+        // `FAILED_INPUT_SQL` reads the failure's message.
         None => sqlx::query_scalar::<_, String>("SELECT json_extract(effects.intent_json, '$.input') FROM agent_timeline_rows AS failed \
             JOIN agent_turn_effects AS effects ON effects.interaction_session_id = failed.interaction_session_id \
             AND (effects.client_message_id = failed.client_message_id OR effects.turn_id = failed.turn_id) \
             WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
-            AND (effects.client_message_id IS failed.client_message_id OR NOT EXISTS (\
-                SELECT 1 FROM agent_queued_turns AS again \
-                WHERE again.interaction_session_id = effects.interaction_session_id \
-                AND again.client_message_id = effects.client_message_id || '-queued')) \
+            AND (effects.client_message_id IS failed.client_message_id OR effects.state <> 'failed' \
+                OR json_extract(effects.provider_receipt_json, '$.errorCode') IS ?3) \
             ORDER BY effects.timeline_sequence DESC LIMIT 1")
             .bind(source.interaction_session_id.as_str()).bind(failure.item_id.as_str())
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
             .fetch_optional(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?,
     };
     // A turn with no input of its own, such as one Claude ran on its own to

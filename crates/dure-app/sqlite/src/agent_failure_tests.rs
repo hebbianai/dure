@@ -220,42 +220,80 @@ async fn unknown_failures_and_unrelated_input_never_resurrect_old_recovery() {
     assert_eq!(tail(&store).await.latest_failure, Some(projected));
 }
 
-/// A follow-up of the person's that waited in the queue, was given to the
-/// running turn as a steer and refused by its provider: its row stands under
-/// that turn's ID, and it waits again under its second ID.
-pub(super) async fn refused_follow_up(
-    store: &SqliteDomainStore,
-    at_ms: i64,
-) -> AgentStartTurnIntentV1 {
-    let follow_up = AgentStartTurnIntentV1 {
+/// A follow-up the person sends while the first turn runs.
+pub(super) fn follow_up(at_ms: i64) -> AgentStartTurnIntentV1 {
+    AgentStartTurnIntentV1 {
         turn_id: AgentTurnIdV1::new("follow-up-turn").unwrap(),
         client_message_id: AgentClientMessageIdV1::new("follow-up").unwrap(),
         input: "Also run lint".into(),
         requested_at_ms: at_ms,
         ..start_turn()
-    };
-    store.enqueue_agent_turn(&follow_up, None).await.unwrap();
+    }
+}
+
+/// `follow_up` waits in the queue and is given to the running turn as a
+/// steer: its row stands under that turn's ID.
+pub(super) async fn steer_from_queue(
+    store: &SqliteDomainStore,
+    follow_up: &AgentStartTurnIntentV1,
+) {
+    store
+        .enqueue_agent_turn(follow_up, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
     store
         .prepare_queued_agent_steer(
             &follow_up.interaction_session_id,
             &follow_up.runtime,
-            at_ms + 1,
+            follow_up.requested_at_ms + 1,
         )
         .await
         .unwrap()
         .unwrap();
+}
+
+/// The provider's answer to `message`: `state`, with `receipt`.
+pub(super) async fn answered(
+    store: &SqliteDomainStore,
+    message: &AgentStartTurnIntentV1,
+    state: AgentTurnEffectStateV1,
+    receipt: serde_json::Value,
+) {
     store
         .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
             schema_version: 1,
-            interaction_session_id: follow_up.interaction_session_id.clone(),
-            runtime: follow_up.runtime.clone(),
-            client_message_id: follow_up.client_message_id.clone(),
-            state: AgentTurnEffectStateV1::Failed,
-            provider_receipt: Some(json!({"errorCode": "steer_refused"})),
-            updated_at_ms: at_ms + 2,
+            interaction_session_id: message.interaction_session_id.clone(),
+            runtime: message.runtime.clone(),
+            client_message_id: message.client_message_id.clone(),
+            state,
+            provider_receipt: Some(receipt),
+            updated_at_ms: message.requested_at_ms + 2,
         })
         .await
         .unwrap();
+}
+
+/// The provider refuses `message` as a steer.
+pub(super) async fn refused(store: &SqliteDomainStore, message: &AgentStartTurnIntentV1) {
+    answered(
+        store,
+        message,
+        AgentTurnEffectStateV1::Failed,
+        json!({"errorCode": "steer_refused"}),
+    )
+    .await;
+}
+
+/// A follow-up that waited in the queue, was given to the running turn as a
+/// steer and refused by its provider. The store queues it again under its
+/// second ID.
+pub(super) async fn refused_follow_up(
+    store: &SqliteDomainStore,
+    at_ms: i64,
+) -> AgentStartTurnIntentV1 {
+    let follow_up = follow_up(at_ms);
+    steer_from_queue(store, &follow_up).await;
+    refused(store, &follow_up).await;
     follow_up
 }
 
@@ -278,57 +316,108 @@ pub(super) async fn take_back(store: &SqliteDomainStore, follow_up: &AgentStartT
         .unwrap();
 }
 
+/// The first turn's failure at a usage limit, as a provider writes it that
+/// names the turn, its message, or both.
+fn limit_failure(turn: bool, message: bool) -> AgentTimelineMutationV1 {
+    let AgentTimelineMutationV1::Append { mut item } = failure_row(1, Some("usage_limit")) else {
+        unreachable!()
+    };
+    if !turn {
+        item.turn_id = None;
+    }
+    if !message {
+        item.client_message_id = None;
+    }
+    AgentTimelineMutationV1::Append { item }
+}
+
 /// The failed turn never took a follow-up that its provider refused as a
-/// steer, so the failure's message is the one that opened the turn: while the
-/// follow-up waits again, and once the person has taken it back (#3633).
+/// steer, so the failure's message is the one that opened the turn. That
+/// holds for a follow-up that had waited in the queue, while it waits again
+/// and once the person has taken it back, and for one given to the turn
+/// directly, which the store does not queue again; and whichever of the turn
+/// and its message the failure's row names (#3633).
 #[tokio::test]
 async fn a_failure_names_no_follow_up_its_provider_refused_as_a_steer() {
-    let root = TempDir::new().unwrap();
-    let store = provision(&root.path().join("refused-follow-up.sqlite")).await;
-    let intent = start_turn();
-    store.record_agent_turn_intent(&intent, None).await.unwrap();
-    let follow_up = refused_follow_up(&store, 150).await;
-    store
-        .apply_agent_provider_event(&provider_event(
-            1,
-            vec![failure_row(1, Some("usage_limit"))],
-        ))
-        .await
-        .unwrap();
-    let named = || async { tail(&store).await.latest_failure.unwrap().user_input };
-    assert_eq!(named().await, Some(intent.input.clone()));
-    take_back(&store, &follow_up).await;
-    assert_eq!(named().await, Some(intent.input));
+    for (turn, message) in [(true, true), (true, false), (false, true)] {
+        for queued in [true, false] {
+            let case = format!("turn {turn}, message {message}, queued {queued}");
+            let root = TempDir::new().unwrap();
+            let store = provision(&root.path().join("refused-follow-up.sqlite")).await;
+            let intent = start_turn();
+            store.record_agent_turn_intent(&intent, None).await.unwrap();
+            let follow_up = if queued {
+                refused_follow_up(&store, 150).await
+            } else {
+                let steer = AgentStartTurnIntentV1 {
+                    turn_id: intent.turn_id.clone(),
+                    ..follow_up(150)
+                };
+                store.record_agent_steer_intent(&steer, None).await.unwrap();
+                refused(&store, &steer).await;
+                steer
+            };
+            store
+                .apply_agent_provider_event(&provider_event(1, vec![limit_failure(turn, message)]))
+                .await
+                .unwrap();
+            let named = || async { tail(&store).await.latest_failure.unwrap().user_input };
+            assert_eq!(named().await, Some(intent.input.clone()), "{case}");
+            if queued {
+                take_back(&store, &follow_up).await;
+                assert_eq!(named().await, Some(intent.input.clone()), "{case}");
+            }
+        }
+    }
 }
 
 /// A message steered into the turn that the turn took is the newest it was
-/// given, and the failure names it, as before.
+/// given, and the failure names it, as before. So is one whose answer was
+/// lost: its provider may have taken it.
 #[tokio::test]
 async fn a_failure_names_the_newest_message_its_turn_took() {
-    let root = TempDir::new().unwrap();
-    let store = provision(&root.path().join("taken-follow-up.sqlite")).await;
-    store
-        .record_agent_turn_intent(&start_turn(), None)
-        .await
-        .unwrap();
-    let steer = AgentStartTurnIntentV1 {
-        client_message_id: AgentClientMessageIdV1::new("follow-up").unwrap(),
-        input: "Also run lint".into(),
-        requested_at_ms: 150,
-        ..start_turn()
-    };
-    store.record_agent_steer_intent(&steer, None).await.unwrap();
-    store
-        .apply_agent_provider_event(&provider_event(
-            1,
-            vec![failure_row(1, Some("usage_limit"))],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        tail(&store).await.latest_failure.unwrap().user_input,
-        Some(steer.input)
-    );
+    for unconfirmed in [false, true] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("taken-follow-up.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        let steer = AgentStartTurnIntentV1 {
+            turn_id: start_turn().turn_id,
+            ..follow_up(150)
+        };
+        store.record_agent_steer_intent(&steer, None).await.unwrap();
+        if unconfirmed {
+            answered(
+                &store,
+                &steer,
+                AgentTurnEffectStateV1::Failed,
+                json!({"errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE}),
+            )
+            .await;
+        } else {
+            answered(
+                &store,
+                &steer,
+                AgentTurnEffectStateV1::Accepted,
+                json!({"accepted": true}),
+            )
+            .await;
+        }
+        store
+            .apply_agent_provider_event(&provider_event(
+                1,
+                vec![failure_row(1, Some("usage_limit"))],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            tail(&store).await.latest_failure.unwrap().user_input,
+            Some(steer.input),
+            "unconfirmed {unconfirmed}"
+        );
+    }
 }
 
 /// A provider session start as the Claude bridge writes it: not again while

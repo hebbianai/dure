@@ -3539,6 +3539,7 @@ async fn a_turns_boundary_message_and_end_are_read_by_index() {
         .bind(13_000_i64)
         .bind("turn-long")
         .bind("client-long")
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
         .fetch_optional(&mut *connection)
         .await
         .unwrap();
@@ -3556,8 +3557,8 @@ async fn a_turns_boundary_message_and_end_are_read_by_index() {
             super::agent_timeline::FAILED_INPUT_SQL,
             &[
                 "agent_timeline_rows_user_messages (interaction_session_id=? AND timeline_epoch=? AND sequence<?",
-                // A steered message's copy under its second ID, by its key.
-                "SEARCH again USING",
+                // What became of a message given to the turn, by its key.
+                "sqlite_autoindex_agent_turn_effects_1 (interaction_session_id=? AND client_message_id=?)",
             ][..],
         ),
         (
@@ -3588,7 +3589,7 @@ async fn a_turns_boundary_message_and_end_are_read_by_index() {
                 .iter()
                 .any(|step| step.contains("SCAN agent_timeline_rows")
                     || step.contains("SCAN message")
-                    || step.contains("SCAN again")
+                    || step.contains("SCAN refused")
                     || step.contains("SCAN started")
                     || step.contains("SCAN terminal")
                     || step.contains("TEMP B-TREE")),

@@ -339,6 +339,47 @@ async fn a_recovery_resends_no_follow_up_the_failed_turns_provider_refused() {
     assert_eq!(sent.intent.input, start_turn().input);
 }
 
+/// A follow-up still on its way to the provider when the turn failed reads
+/// as the newest message the turn was given. Where the provider then refuses
+/// it and the person takes it back, the recovery prepared in between holds a
+/// failure the store no longer reads, and stops: the follow-up is not resent.
+#[tokio::test]
+async fn a_recovery_prepared_before_a_follow_up_was_refused_stops() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("late-refusal.sqlite"), policy()).await;
+    let follow_up = super::failure::follow_up(150);
+    super::failure::steer_from_queue(&store, &follow_up).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![super::failure::failure_row(1, Some("usage_limit"))],
+        ))
+        .await
+        .unwrap();
+    let record = prepare(&store).await;
+    assert_eq!(record.input, follow_up.input);
+    super::failure::refused(&store, &follow_up).await;
+    super::failure::take_back(&store, &follow_up).await;
+    switch(&store, &record, &record.attempt_id).await;
+    assert!(
+        store
+            .prepare_agent_recovery_turn(&record.attempt_id, 400)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .agent_recovery(&record.attempt_id)
+            .await
+            .unwrap()
+            .and_then(AgentRecoveryAttemptV1::into_conversation)
+            .unwrap()
+            .stopped,
+        Some(AgentRecoveryStopV1::Superseded)
+    );
+}
+
 #[tokio::test]
 async fn an_intervening_manual_switch_to_the_same_account_does_not_authorize_resend() {
     let root = TempDir::new().unwrap();

@@ -1334,9 +1334,9 @@ fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
         ),
         failure(None)
     );
-    // The store names the newest message under the turn's ID: the follow-up,
-    // where the failure's row carries that ID. The phone is given the message
-    // that opened the turn.
+    // The phone is given the message that opened the turn, whichever of the
+    // turn's messages the store names: here the follow-up, where the
+    // failure's row carries the turn's ID.
     let mut carries = turn(left());
     carries.last_mut().unwrap()["item"]["turnId"] = json!("turn-a");
     assert_eq!(

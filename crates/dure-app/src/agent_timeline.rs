@@ -1698,11 +1698,11 @@ pub struct AgentTimelineFailureV1 {
     pub item_id: AgentTimelineItemIdV1,
     pub created_at_ms: i64,
     pub reason: AgentTurnFailureReasonV1,
-    /// The person's message that the turn took: the one that opened it, or
-    /// the newest steered into it since. A steered message that waits, or
-    /// waited, again under its second ID was never taken, and is not it. None
-    /// when Dure's own notice opened the turn, such as a move's, which nobody
-    /// sends again.
+    /// The message the turn answered: the one the failure's row names, or
+    /// the newest given to its turn since where that row names the turn. A
+    /// message its provider refused was never taken by the turn, and is not
+    /// it. None when Dure's own notice opened the turn, such as a move's,
+    /// which nobody sends again.
     pub user_input: Option<String>,
 }
 
