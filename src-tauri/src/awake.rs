@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Manager, Runtime, Wry};
 
 /// One command asks several things in a row, and waking takes a napping page a
 /// while: the next question finds it awake.
@@ -52,39 +52,45 @@ impl Waiting {
     }
 }
 
-pub(super) struct Awake {
+struct Awake {
     app: AppHandle,
     waiting: Mutex<Waiting>,
-    _activity: system::Activity,
 }
 
 /// One request that waits for its answer.
-pub(super) struct AwakeForRequest(Arc<Awake>);
+pub(crate) struct AwakeForRequest(Arc<Awake>);
+
+/// Called once, when the app starts.
+pub(crate) fn start(app: &AppHandle) {
+    system::never_nap_the_app();
+    let awake = Arc::new(Awake {
+        app: app.clone(),
+        waiting: Mutex::default(),
+    });
+    app.manage(Arc::clone(&awake));
+    // A request can open the window whose page answers it.
+    let told = app.plugin(
+        tauri::plugin::Builder::<Wry>::new("dure-awake")
+            .on_webview_ready(move |webview| {
+                let (awake, label) = (Arc::clone(&awake), webview.label().to_owned());
+                // The main thread, which this is, never waits for the lock.
+                tauri::async_runtime::spawn(async move { awake.page_opened(&label) });
+            })
+            .build(),
+    );
+    if let Err(error) = told {
+        eprintln!("a page opened while a request waits may nap: {error}");
+    }
+}
+
+/// Keeps the pages awake until what it returns is dropped. Every request that a
+/// page answers holds one, from the `dure` command and from a phone.
+pub(crate) fn for_request<R: Runtime>(app: &AppHandle<R>) -> Option<AwakeForRequest> {
+    app.try_state::<Arc<Awake>>()
+        .map(|awake| awake.for_request())
+}
 
 impl Awake {
-    pub(super) fn new(app: AppHandle) -> Arc<Self> {
-        let awake = Arc::new(Self {
-            app,
-            waiting: Mutex::default(),
-            _activity: system::Activity::begin(),
-        });
-        // A request can open the window whose page answers it.
-        let opened = Arc::clone(&awake);
-        let told = awake.app.plugin(
-            tauri::plugin::Builder::<Wry>::new("dure-awake")
-                .on_webview_ready(move |webview| {
-                    let (awake, label) = (Arc::clone(&opened), webview.label().to_owned());
-                    // The main thread, which this is, never waits for the lock.
-                    tauri::async_runtime::spawn(async move { awake.page_opened(&label) });
-                })
-                .build(),
-        );
-        if let Err(error) = told {
-            eprintln!("a page opened while a request waits may nap: {error}");
-        }
-        awake
-    }
-
     fn page_opened(&self, label: &str) {
         let waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         if waiting.awake {
@@ -100,7 +106,7 @@ impl Awake {
         }
     }
 
-    pub(super) fn for_request(self: &Arc<Self>) -> AwakeForRequest {
+    fn for_request(self: &Arc<Self>) -> AwakeForRequest {
         // The pages are told under the lock, so they hear it in order.
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         if waiting.arrive() {
@@ -137,35 +143,19 @@ impl Drop for AwakeForRequest {
 #[cfg(target_os = "macos")]
 mod system {
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+    use objc2::runtime::AnyObject;
     use objc2::{msg_send, sel};
     use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
     use tauri::WebviewWindow;
 
-    /// Keeps the app's own process from napping. The Mac may still sleep.
-    pub(super) struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
-
-    // SAFETY: the token is only handed back to `NSProcessInfo`, which takes it
-    // on any thread, and nothing else reads it.
-    unsafe impl Send for Activity {}
-    unsafe impl Sync for Activity {}
-
-    impl Activity {
-        pub(super) fn begin() -> Self {
-            Self(
-                NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-                    NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
-                    &NSString::from_str("Answering the dure command and agents"),
-                ),
-            )
-        }
-    }
-
-    impl Drop for Activity {
-        fn drop(&mut self) {
-            // SAFETY: `begin` got this token, and it is ended once.
-            unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
-        }
+    /// The Mac itself may still sleep.
+    pub(super) fn never_nap_the_app() {
+        let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &NSString::from_str("Answering the dure command, agents and phones"),
+        );
+        // It lasts until its token is released: as long as the app runs.
+        std::mem::forget(activity);
     }
 
     /// Whether WebKit may nap the page of a window nobody sees. An activity of
@@ -196,13 +186,7 @@ mod system {
 
 #[cfg(not(target_os = "macos"))]
 mod system {
-    pub(super) struct Activity;
-
-    impl Activity {
-        pub(super) fn begin() -> Self {
-            Self
-        }
-    }
+    pub(super) fn never_nap_the_app() {}
 
     pub(super) fn let_page_nap(_: &tauri::WebviewWindow, _: bool) {}
 }

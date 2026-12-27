@@ -15,13 +15,12 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tiny_http::{Header, Method, Response};
 
-mod awake;
 mod frontend_receipt;
 pub(crate) mod launch_queries;
 mod listener;
 mod replayable_request;
 mod request_broker;
-use awake::{Awake, AwakeForRequest};
+use crate::awake::{self, AwakeForRequest};
 use frontend_receipt::{
     dispatch_frontend_receipt, remote_receipt_busy, wait_for_frontend_receipt, waits_on_remote_host,
 };
@@ -649,9 +648,9 @@ fn frontend_route(method: &Method, url: &str) -> Option<&'static FrontendRoute> 
         .find(|route| route.method == *method && route.path == url)
 }
 
-/// Whether a page answers this request, or goes on with it. The other routes,
-/// one of which the CLI asks every second for as long as a person takes to
-/// answer, wake none.
+/// Whether a page may have to answer this request, or goes on with it. The
+/// other routes wake no page: the CLI asks one of them every second, for as
+/// long as a person takes to answer.
 fn asks_a_page(method: &Method, url: &str) -> bool {
     frontend_route(method, url).is_some() || (*method == Method::Post && url == "/spawn/v2")
 }
@@ -881,7 +880,6 @@ pub fn start(
     // is never queued behind a pane request.
     let (control_sender, control_requests) =
         mpsc::channel::<(tiny_http::Request, Option<AwakeForRequest>)>();
-    let awake = Awake::new(app.clone());
     let control_app = app.clone();
     let control_broker = Arc::clone(&broker);
     let control_waiters = Arc::clone(&remote_receipt_waiters);
@@ -1302,7 +1300,9 @@ pub fn start(
             }
 
             if scope == Some(RouteScope::Control) {
-                let awake = asks_a_page(&method, &url).then(|| awake.for_request());
+                let awake = asks_a_page(&method, &url)
+                    .then(|| awake::for_request(&app))
+                    .flatten();
                 if let Err(mpsc::SendError((req, _awake))) = control_sender.send((req, awake)) {
                     let _ = req.respond(json_response(
                         503,
@@ -1341,7 +1341,7 @@ pub fn start(
             if let Some(route) = frontend_route(&method, &url) {
                 serve_frontend_route(
                     req,
-                    Some(awake.for_request()),
+                    awake::for_request(&app),
                     route,
                     &url,
                     &app,
