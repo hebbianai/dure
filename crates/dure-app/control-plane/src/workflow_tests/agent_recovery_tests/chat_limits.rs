@@ -176,6 +176,15 @@ impl Stopped {
     }
 }
 
+impl Stopped {
+    /// As [`Self::at_limit`], at the own limit of `models`.
+    fn at_models_limit(&self, hours: i64, models: &str) -> Value {
+        let mut listed = self.at_limit("limited-failure", hours);
+        listed[0]["models"] = models.into();
+        listed
+    }
+}
+
 fn lifecycle(
     state: AgentTimelineLifecycleStateV1,
     detail: Option<&str>,
@@ -212,7 +221,7 @@ async fn a_chat_agent_at_its_accounts_limit_is_listed_with_the_reset() {
         None,
     )
     .await;
-    assert_eq!(agent.listed().await, agent.at_limit("limited-failure", 90));
+    assert_eq!(agent.listed().await, agent.at_models_limit(90, "Fable"));
     assert_eq!(agent.waits().await["limitsReached"], json!([]));
     assert_eq!(
         crate::chat_limits::resets(&agent.state, agent.now_ms).await,
@@ -235,7 +244,7 @@ async fn a_chat_agent_at_one_models_limit_is_listed_with_that_models_reset() {
         ("modelWeekly", Some("Opus"), 100.0, 40),
     ];
     let agent = Stopped::new(Some("claude-fable-5-2"), &windows, None).await;
-    assert_eq!(agent.listed().await, agent.at_limit("limited-failure", 90));
+    assert_eq!(agent.listed().await, agent.at_models_limit(90, "Fable"));
 
     let agent = Stopped::new(None, &windows, None).await;
     assert_eq!(agent.listed().await, Value::Null, "which model is unknown");

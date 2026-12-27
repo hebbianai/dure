@@ -16,6 +16,7 @@ use crate::agent_conversation_outcome::{
 };
 use crate::agent_recovery::AgentLimitReachedV1;
 use crate::limit_stop::{chat_reading, is_limit};
+use crate::provider_login_observation::LaunchLimit;
 
 /// Each Chat agent whose last turn stopped at a limit that still holds it at
 /// `now_ms`, where something says until when. One that can't be read now is
@@ -65,6 +66,7 @@ async fn limit_of(
         ),
         attention_id: page.latest_failure.as_ref()?.item_id.as_str().to_owned(),
         resets_at_ms: reading.stop.resets_at_ms.filter(|at| *at > now_ms)?,
+        models: reading.window.and_then(LaunchLimit::models),
     })
 }
 
