@@ -143,6 +143,8 @@ export const common: Record<string, string> = {
 	"common.user": "Utilisateur",
 	"common.waiting": "En attente",
 	"common.windowOpenFailed": "Impossible d'ouvrir la fenêtre : {error}",
+	"common.compacting": "Compactage en cours",
+	"common.compactingConversation": "Compactage de la conversation en cours",
 	"common.working": "En cours",
 	"common.workingFolder": "Working folder",
 	"common.worktree": "Worktree",

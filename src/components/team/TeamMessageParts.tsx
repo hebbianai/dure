@@ -32,8 +32,11 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
+import { useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
+import { useAgentNow } from "@/components/team/useAgentNow";
 import { readClipboardFiles } from "@/lib/ipc";
-import { canSendAgain, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
+import { AGENT_STEP, canSendAgain, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
 import { type PrincipalId, principalName, type TeamMessage } from "@/lib/team/teamModel";
@@ -378,6 +381,18 @@ export function ThreadLine({
 	);
 }
 
+function StepWords({ agent }: { agent: string }) {
+	const { snapshot } = useTeamChannels();
+	const principal = snapshot.directory.get(agent);
+	const now = useAgentNow(principal, undefined);
+	const compacting = now?.kind === "responding" && now.compactingSinceMs !== undefined;
+	const app = useIndexedAgent(principal?.kind === "agent" ? principal.agentId ?? "" : "");
+	const title = useAgentTitle(compacting ? app : undefined);
+	return t(compacting ? "team.notDelivered.compacting" : "team.notDelivered.agentStep", {
+		agent: nameInWords(title ?? principalName(snapshot.directory, agent)),
+	});
+}
+
 /** Whom a message did not reach, and why. `onSendAgain` sends it again to an
  * agent that never got it or may not have, where `sendsAgain` offers that. */
 export function NotDeliveredLines({
@@ -405,7 +420,7 @@ export function NotDeliveredLines({
 					<CircleSlash aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
 					<span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
 					<span>
-						{t(notDeliveredKey(each.reason), {
+						{each.reason === AGENT_STEP ? <StepWords agent={each.agent} /> : t(notDeliveredKey(each.reason), {
 							agent: nameInWords(principalName(snapshot.directory, each.agent)),
 						})}
 					</span>

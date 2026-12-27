@@ -1373,6 +1373,7 @@ fn waiting_report(
         scheduled_only: false,
         startup_gate: None,
         resolved_startup_gate: None,
+        compaction: None,
         approval_request: None,
         question_request: None,
         turn_failure: None,

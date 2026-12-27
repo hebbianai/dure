@@ -241,18 +241,16 @@ fn a_session_start_names_its_conversation_and_how_it_began() {
     }
     // Another event, or a subagent's start, says nothing about the
     // conversation the process runs.
-    for input in [
-        with(
-            event("UserPromptSubmit"),
-            serde_json::json!({ "source": "clear" }),
-        ),
-        with(
-            event("SessionStart"),
-            serde_json::json!({ "source": "resume", "agent_id": "fixture-subagent" }),
-        ),
-    ] {
-        assert_eq!(decided(input, None).unwrap().session_start, None);
-    }
+    let prompt = with(
+        event("UserPromptSubmit"),
+        serde_json::json!({ "source": "clear" }),
+    );
+    assert_eq!(decided(prompt, None).unwrap().session_start, None);
+    let child = with(
+        event("SessionStart"),
+        serde_json::json!({ "source": "resume", "agent_id": "fixture-subagent" }),
+    );
+    assert!(decided(child, None).is_none());
 }
 
 #[test]
@@ -506,4 +504,39 @@ fn a_conversation_is_reported_only_once_its_transcript_exists() {
             expected_fence: None,
         })
     );
+}
+
+#[test]
+fn compaction_belongs_only_to_the_main_conversation() {
+    for trigger in ["auto", "manual"] {
+        for (name, began) in [("PreCompact", true), ("SessionStart", false)] {
+            let input = with(
+                event(name),
+                serde_json::json!({"trigger":trigger, "source":"compact"}),
+            );
+            let state = report(input.clone());
+            let phase = match (began, trigger) {
+                (false, _) => AgentCompaction::Ended,
+                (true, "auto") => AgentCompaction::Pending,
+                _ => AgentCompaction::Started,
+            };
+            assert_eq!(state.compaction, Some(phase));
+            assert!(!state.turn_completed);
+            assert!(
+                decided(
+                    with(input, serde_json::json!({"agent_id":"child"})),
+                    Some(43)
+                )
+                .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn child_turn_boundaries_cannot_end_the_parents_compaction() {
+    for name in ["Stop", "StopFailure", "UserPromptSubmit", "SessionStart"] {
+        let child = with(event(name), serde_json::json!({"agent_id":"child"}));
+        assert!(decided(child, Some(55)).is_none(), "{name}");
+    }
 }

@@ -268,6 +268,7 @@ impl HmuxSessionInspection {
     pub(crate) fn is_agent_quiescent(&self) -> bool {
         self.agent_runtime_state.as_ref().is_some_and(|state| {
             state.lifecycle == AgentRuntimeLifecycle::Running
+                && state.compacting_since_unix_ms.is_none()
                 && state.activity == AgentRuntimeActivity::Waiting
                 && state.attention == AgentRuntimeAttention::None
                 && state.attention_id.is_none()
@@ -430,7 +431,8 @@ impl HmuxSessionInspection {
         AgentActivityEvidence {
             attention_required: state.attention != AgentRuntimeAttention::None && !holds_messages,
             background_work: Some(state.background_work),
-            working: state.activity == AgentRuntimeActivity::Working,
+            working: state.activity == AgentRuntimeActivity::Working
+                || state.compacting_since_unix_ms.is_some(),
             input_pending,
         }
         .busy_reason()
@@ -639,6 +641,8 @@ pub(crate) struct AgentRuntimeState {
     /// Older Hosts never say it.
     #[serde(default)]
     attention_since_unix_ms: Option<u64>,
+    /// A manual compaction can hold the session between turns.
+    compacting_since_unix_ms: Option<u64>,
     /// Projected beside `working` by Hosts that negotiate background work:
     /// the turn ended while work the provider started is still running.
     #[serde(default)]
@@ -742,6 +746,7 @@ impl AgentRuntimeState {
         );
         self.is_well_formed(terminal_epoch)
             && self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.compacting_since_unix_ms.is_none()
             && ((self.activity == AgentRuntimeActivity::Waiting
                 && !self.background_work
                 && asks_nothing)
@@ -1228,6 +1233,36 @@ mod tests {
                 Some(AgentBusyReason::StateUnavailable),
                 "{cannot_say}"
             );
+        }
+    }
+
+    #[test]
+    fn compaction_refuses_the_stop_fence_for_switch_when_idle_and_the_rest_clock() {
+        let mut observed = inspection();
+        observed["controllerInputPending"] = json!(false);
+        observed["semanticIdleMs"] = json!("1000");
+        let read = |value: &serde_json::Value| {
+            parse_exact_hmux_session(&serde_json::to_vec(value).unwrap(), &expected()).unwrap()
+        };
+        let idle = read(&observed);
+        assert!(idle.is_agent_quiescent());
+        assert!(idle.managed_stop_quiescence_fence().is_ok());
+        assert_eq!(idle.semantic_idle_age(), Ok(Duration::from_secs(1)));
+        observed["agentRuntimeState"]["compacting_since_unix_ms"] = json!(123);
+        for activity in ["waiting", "working"] {
+            observed["agentRuntimeState"]["activity"] = json!(activity);
+            let busy = read(&observed);
+            assert!(!busy.is_agent_quiescent());
+            assert!(!busy.is_stop_boundary());
+            assert!(!busy.is_agent_at_rest());
+            let runtime = busy.agent_runtime_state.as_ref().unwrap();
+            assert!(!runtime.may_be_at_rest(&runtime.terminal_epoch));
+            assert_eq!(busy.busy_reason(), AgentBusyReason::Working);
+            assert_eq!(
+                busy.managed_stop_quiescence_fence().unwrap_err(),
+                "hmux_agent_runtime_not_quiescent"
+            );
+            assert!(busy.semantic_idle_age().is_err());
         }
     }
 
