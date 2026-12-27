@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { withoutLocalGitOverrides } from "../../lib/git-environment.mjs";
+import { executeAtTerminal } from "./at-terminal.mjs";
 import { startClaudeLoginStandin } from "./claude-login-standin.mjs";
 import { replyClaudeMessage } from "./claude-messages-reply.mjs";
 import { until } from "./until.mjs";
@@ -113,7 +114,7 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
   // Claude waits for the stand-in in this process, so nothing here blocks it.
   const execute = promisify(execFile);
   const cli = path.join(repository, "cli/dure.mjs");
-  const runDure = (args) => execute(process.execPath, [cli, ...args, "--json"],
+  const runDure = (args, runs = execute) => runs(process.execPath, [cli, ...args, "--json"],
     { env: environment, cwd: project, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
   async function dure(...args) {
     const { stdout } = await runDure(args)
@@ -157,6 +158,15 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
     /** A `dure` command that may be refused: its JSON either way. */
     async attempt(...args) {
       return JSON.parse((await runDure(args).catch((error) => error)).stdout);
+    },
+
+    /** The same of a person at a terminal, whose agent may wait for them. */
+    async byPerson(...args) {
+      const { stdout } = await runDure(args, executeAtTerminal).catch((error) => {
+        if (error.stdout) return error;
+        throw error;
+      });
+      return JSON.parse(stdout);
     },
 
     /** Claude itself, on `login`'s account folder. */

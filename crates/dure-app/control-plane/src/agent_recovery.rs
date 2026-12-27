@@ -23,8 +23,8 @@ mod native_scan;
 pub(crate) mod passing_fault;
 mod target_wait;
 
-use limit_episodes::LimitDecisionV1;
 pub(crate) use limit_episodes::LimitEpisodes;
+use limit_episodes::{LimitDecisionV1, ReachedRefreshV1};
 pub(crate) use native_scan::NativeFailures;
 #[cfg(test)]
 pub(crate) use native_scan::scan;
@@ -904,22 +904,29 @@ async fn advance_locked(
     resumes_attempt: bool,
 ) -> Result<AgentRecoveryHoldV1, &'static str> {
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-    let (native, last_turn_finished_at_ms, passes, group_limit) =
+    let (native, last_turn_finished_at_ms, passes, reached, policy_revision) =
         match observe_native_failure(state, agent_id, observed_at_ms).await? {
             NativeObservationV1::Failure {
                 failure,
                 last_turn_finished_at_ms,
                 passes,
-                group,
-            } => (Some(failure), last_turn_finished_at_ms, passes, group),
-            NativeObservationV1::Nothing => (None, None, false, None),
+                reached,
+                policy_revision,
+            } => (
+                Some(*failure),
+                last_turn_finished_at_ms,
+                passes,
+                reached,
+                policy_revision,
+            ),
+            NativeObservationV1::Nothing => (None, None, false, None, None),
             // Nothing new decides the Agent's episode: unless an earlier attempt
             // still owns work, there is nothing to write.
             NativeObservationV1::Unchanged => {
                 if !resumes_attempt {
                     return Ok(AgentRecoveryHoldV1::Released);
                 }
-                (None, None, false, None)
+                (None, None, false, None, None)
             }
         };
     // Only a failure that could prepare work or an existing attempt needs
@@ -950,12 +957,43 @@ async fn advance_locked(
         )
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    if let (Some(failure), Some(group)) = (&native, group_limit) {
-        note_group_limit(state, agent_id, failure, group, prepared.as_ref());
-    }
-    let Some(mut record) = prepared else {
+    let Some(record) = prepared else {
+        if let (Some(failure), Some(reached)) = (&native, reached.as_ref()) {
+            state.native_limits.decide(
+                agent_id,
+                &failure.terminal_epoch,
+                &failure.attention_id,
+                LimitDecisionV1::Reached {
+                    resets_at_ms: reached.resets_at_ms,
+                    refresh: ReachedRefreshV1::OnChange {
+                        read_at_ms: reached.read_at_ms,
+                        policy_revision,
+                    },
+                },
+                reached.stamp.clone(),
+            );
+        }
         return Ok(AgentRecoveryHoldV1::Released);
     };
+    let matches_observed = matches!(
+        (&record, &native),
+        (AgentRecoveryAttemptV1::Native(attempt), Some(failure))
+            if attempt.native_failure.terminal_epoch == failure.terminal_epoch
+                && attempt.native_failure.attention_id == failure.attention_id
+    );
+    let result = advance_attempt(state, agent_id, observed_at_ms, record).await;
+    if let (Some(failure), Some(reached)) = (&native, reached.as_ref()) {
+        reconcile_reached_limit(state, agent_id, failure, reached, matches_observed, &result).await;
+    }
+    result
+}
+
+async fn advance_attempt(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    observed_at_ms: i64,
+    mut record: AgentRecoveryAttemptV1,
+) -> Result<AgentRecoveryHoldV1, &'static str> {
     // Each pass returns or sets one more login aside, so the pool bounds it.
     let operation_id = loop {
         if record.stopped().is_some() {
@@ -1288,20 +1326,25 @@ enum NativeObservationV1 {
     /// account changes it: the Host was not looked at.
     Unchanged,
     /// A failure another account, the reset or a short wait can continue.
-    /// `group` is set when a usage reading made an error with no reason a
-    /// group's limit.
+    /// `reached` is set when a usage reading decided an untyped limit (a
+    /// group's limit or Claude's limit dialog), so it can still be listed if
+    /// recovery does not continue the agent.
     Failure {
-        failure: AgentNativeTurnFailureV1,
+        failure: Box<AgentNativeTurnFailureV1>,
         /// See `AgentNativeFailureObservationV1`.
         last_turn_finished_at_ms: Option<i64>,
         /// See `AgentNativeFailureObservationV1`.
         passes: bool,
-        group: Option<GroupLimitReadV1>,
+        reached: Option<ReachedLimitReadV1>,
+        policy_revision: Option<u64>,
     },
 }
 
-/// The reading that made an error a group's limit.
-struct GroupLimitReadV1 {
+/// The reading that decided an untyped limit (a group's limit or Claude's
+/// limit dialog).
+#[derive(Clone)]
+struct ReachedLimitReadV1 {
+    resets_at_ms: i64,
     read_at_ms: i64,
     stamp: Option<crate::provider_login_observation::UsageCheckStampV1>,
 }
@@ -1367,13 +1410,16 @@ async fn observe_native_failure(
         .map_err(|_| "agent_recovery_store_failed")?
         .filter(|policy| policy.active_at(observed_at_ms));
     let reads_quota_groups = reads_quota_groups(&selection.provider_id);
+    // Claude shows its limit in a dialog no hook reports (#2662, #4592), and
+    // records passing API errors (#4529). Read it with recovery off too so
+    // `agent_recovery.waits` reports the limit while recovery does not
+    // continue it.
     let writes_api_errors = writes_api_errors(selection.provider_id.as_str());
     if policy.is_none() && !reads_quota_groups && !writes_api_errors {
         return Ok(NativeObservationV1::Nothing);
     }
-    // Claude shows its limit in a dialog no hook reports (#2662). Only a
-    // move answers it, so it is read only with recovery on.
-    let reads_limit_dialog = policy.is_some() && writes_api_errors;
+    let policy_revision = policy.as_ref().map(|policy| policy.revision);
+    let reads_limit_dialog = writes_api_errors;
     let reads_usage = reads_quota_groups || reads_limit_dialog;
     let model = selection.model.as_ref().map(|model| model.as_str());
     // The stamp is taken before the reading, so a reading written in between
@@ -1396,14 +1442,15 @@ async fn observe_native_failure(
         (None, None)
     };
     // An episode a reading decided for good, or on the account's latest
-    // reading, needs no look at its Host: the pass forgets the decision as
-    // soon as it sees the episode end.
+    // reading and current policy, needs no look at its Host: the pass
+    // forgets the decision as soon as it sees the episode end.
     if reads_usage
         && state.native_limits.unchanged(
             agent_id,
             reading
                 .as_ref()
                 .and_then(|reading| reading.usage.captured_at_ms),
+            policy_revision,
             stamp.clone(),
         )
     {
@@ -1427,7 +1474,7 @@ async fn observe_native_failure(
     let Some(attention_id) = inspection.attention_id().or(after_dialog.as_deref()) else {
         return Ok(NativeObservationV1::Nothing);
     };
-    let (reason, group, at_dialog) = match inspection.settled_turn_failure() {
+    let (reason, reached, group, at_dialog) = match inspection.settled_turn_failure() {
         Some(AgentTurnFailureReasonV1::ProviderError) if writes_api_errors => {
             return Ok(passing_fault::observe(
                 state,
@@ -1439,10 +1486,19 @@ async fn observe_native_failure(
             )
             .await);
         }
-        Some(reason) => (reason, None, false),
+        Some(reason) => (reason, None, false, false),
         None if reads_quota_groups && inspection.settled_untyped_error() => {
             match group_limit(reading.as_ref(), model, observed_at_ms) {
-                Ok(used_up) => (AgentTurnFailureReasonV1::UsageLimit, Some(used_up), false),
+                Ok(used_up) => (
+                    AgentTurnFailureReasonV1::UsageLimit,
+                    Some(ReachedLimitReadV1 {
+                        resets_at_ms: used_up.resets_at_ms,
+                        read_at_ms: used_up.captured_at_ms,
+                        stamp,
+                    }),
+                    true,
+                    false,
+                ),
                 Err(decision) => {
                     state.native_limits.decide(
                         agent_id,
@@ -1473,19 +1529,29 @@ async fn observe_native_failure(
                 unread_since,
             )
             .await;
-            if let Err(decision) = read {
-                state.native_limits.decide(
-                    agent_id,
-                    &inspection.terminal_epoch,
-                    attention_id,
-                    decision,
+            let (resets_at_ms, read_at_ms) = match read {
+                Ok(found) => found,
+                Err(decision) => {
+                    state.native_limits.decide(
+                        agent_id,
+                        &inspection.terminal_epoch,
+                        attention_id,
+                        decision,
+                        stamp,
+                    );
+                    return Ok(NativeObservationV1::Nothing);
+                }
+            };
+            (
+                AgentTurnFailureReasonV1::UsageLimit,
+                Some(ReachedLimitReadV1 {
+                    resets_at_ms,
+                    read_at_ms,
                     stamp,
-                );
-                return Ok(NativeObservationV1::Nothing);
-            }
-            // The attempt owns the episode now.
-            state.native_limits.forget(agent_id);
-            (AgentTurnFailureReasonV1::UsageLimit, None, true)
+                }),
+                false,
+                true,
+            )
         }
         None => return Ok(NativeObservationV1::Nothing),
     };
@@ -1499,17 +1565,20 @@ async fn observe_native_failure(
     }
     let Some(policy) = policy else {
         // Recovery is off: nothing continues the agent, so its limit is
-        // shown until the group runs again, or a newer reading says when.
-        if let Some(used_up) = group {
+        // shown until it resets, or a newer reading says otherwise.
+        if let Some(reached) = reached {
             state.native_limits.decide(
                 agent_id,
                 &inspection.terminal_epoch,
                 attention_id,
                 LimitDecisionV1::Reached {
-                    resets_at_ms: used_up.resets_at_ms,
-                    read_at_ms: used_up.captured_at_ms,
+                    resets_at_ms: reached.resets_at_ms,
+                    refresh: ReachedRefreshV1::OnChange {
+                        read_at_ms: reached.read_at_ms,
+                        policy_revision: None,
+                    },
                 },
-                stamp,
+                reached.stamp,
             );
         }
         return Ok(NativeObservationV1::Nothing);
@@ -1537,9 +1606,9 @@ async fn observe_native_failure(
         Some(conversation) => last_turn_finished_at(state, &source, &conversation).await,
         None => None,
     };
-    let limit_resets_at_ms = match &group {
-        Some(used_up) => Some(used_up.resets_at_ms),
-        None if continues_after_reset => {
+    let limit_resets_at_ms = match &reached {
+        Some(used_up) if group => Some(used_up.resets_at_ms),
+        _ if continues_after_reset => {
             state
                 .credential_profiles
                 .observe_limit_reset(
@@ -1549,7 +1618,7 @@ async fn observe_native_failure(
                 )
                 .await
         }
-        None => None,
+        _ => None,
     };
     let source_credential_generation = state
         .credential_profiles
@@ -1563,7 +1632,7 @@ async fn observe_native_failure(
     // predates group limits reads it: the gates tell its error apart by the
     // provider (`shows_failure`).
     Ok(NativeObservationV1::Failure {
-        failure: AgentNativeTurnFailureV1 {
+        failure: Box::new(AgentNativeTurnFailureV1 {
             terminal_epoch: inspection.terminal_epoch.clone(),
             attention_id: attention_id.to_owned(),
             reason,
@@ -1571,13 +1640,11 @@ async fn observe_native_failure(
             turn_completed_count,
             limit_resets_at_ms,
             source_credential_generation,
-        },
+        }),
         last_turn_finished_at_ms,
         passes: false,
-        group: group.map(|used_up| GroupLimitReadV1 {
-            read_at_ms: used_up.captured_at_ms,
-            stamp,
-        }),
+        reached,
+        policy_revision: Some(policy.revision),
     })
 }
 
@@ -1614,7 +1681,7 @@ async fn limit_dialog(
     reading: Option<&crate::provider_login_observation::ProviderLoginObservationV1>,
     observed_at_ms: i64,
     unread_since: Option<i64>,
-) -> Result<(), LimitDecisionV1> {
+) -> Result<(i64, i64), LimitDecisionV1> {
     let unread = unread(unread_since, observed_at_ms);
     let conversation =
         agent_runtime_transition_apply::native_source_conversation(authority, inspection)
@@ -1623,7 +1690,7 @@ async fn limit_dialog(
         .await
         .ok_or(unread)?;
     let reading = reading.ok_or(LimitDecisionV1::Undecided { read_at_ms: None })?;
-    if agent_runtime_transition_apply::native::reading_keeps_waiting(
+    if let Some(limit) = agent_runtime_transition_apply::native::waiting_limit(
         state,
         reading,
         source,
@@ -1632,7 +1699,8 @@ async fn limit_dialog(
     )
     .await
     {
-        Ok(())
+        let read_at_ms = reading.usage.captured_at_ms.unwrap_or(observed_at_ms);
+        Ok((limit.resets_at_ms, read_at_ms))
     } else {
         Err(LimitDecisionV1::Undecided {
             read_at_ms: reading.usage.captured_at_ms,
@@ -1664,42 +1732,47 @@ fn group_limit(
         })
 }
 
-/// Keeps what became of a group's limit the owner took to recovery: an
-/// attempt of this episode that has not stopped owns it, and waits for the
-/// reset on the same account; one that stopped, or none, leaves the limit
-/// to show until the group runs again or a newer reading says otherwise. An
-/// attempt of an earlier episode settles first, and the next look decides
-/// this one.
-fn note_group_limit(
+/// Reconciles the display fact for an untyped limit (a group's limit or
+/// Claude's limit dialog) after an attempt ran: if recovery stopped on this
+/// episode without continuing it and the source terminal is still stable at
+/// `failure.terminal_epoch` (never after `RepairRequired` stopped the source
+/// or after a move), keep the limit in `limitsReached` until the episode
+/// ends; otherwise forget it so recovery's own wait or move owns the episode.
+async fn reconcile_reached_limit(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     failure: &AgentNativeTurnFailureV1,
-    group: GroupLimitReadV1,
-    prepared: Option<&AgentRecoveryAttemptV1>,
+    reached: &ReachedLimitReadV1,
+    matches_observed: bool,
+    result: &Result<AgentRecoveryHoldV1, &'static str>,
 ) {
-    let limits = &state.native_limits;
-    let shown = match prepared {
-        Some(AgentRecoveryAttemptV1::Native(record))
-            if record.native_failure.terminal_epoch == failure.terminal_epoch
-                && record.native_failure.attention_id == failure.attention_id =>
-        {
-            record.stopped.is_some()
-        }
-        Some(_) => false,
-        None => true,
-    };
-    match failure.limit_resets_at_ms.filter(|_| shown) {
-        Some(resets_at_ms) => limits.decide(
+    let stopped_on_source = matches_observed
+        && matches!(
+            result,
+            Err("agent_recovery_accounts_exhausted" | "agent_recovery_failed")
+        )
+        && matches!(
+            read_locked(state, agent_id).await,
+            Ok(AgentRuntimeObservedV1::Stable { authority, .. })
+                if matches!(
+                    authority.as_ref(),
+                    AgentRuntimeBindingAuthorityV1::NativeCli { authority }
+                        if authority.terminal_epoch == failure.terminal_epoch
+                )
+        );
+    if stopped_on_source {
+        state.native_limits.decide(
             agent_id,
             &failure.terminal_epoch,
             &failure.attention_id,
             LimitDecisionV1::Reached {
-                resets_at_ms,
-                read_at_ms: group.read_at_ms,
+                resets_at_ms: reached.resets_at_ms,
+                refresh: ReachedRefreshV1::UntilEpisodeEnds,
             },
-            group.stamp,
-        ),
-        None => limits.forget(agent_id),
+            reached.stamp.clone(),
+        );
+    } else {
+        state.native_limits.forget(agent_id);
     }
 }
 

@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { t } from "@/lib/i18n";
 import {
@@ -313,5 +314,83 @@ describe("attachment retry reuse (#1209)", () => {
 		expect(
 			vi.mocked(sendNativeAgentPrompt).mock.calls[1]?.[1],
 		).toContain("/tmp/chat-attachments/native-1/shot.png");
+	});
+});
+
+describe("matched limit dialog reason", () => {
+	afterEach(() => {
+		cleanup();
+		useAgentAttention.setState({ recoveryLimits: {} });
+	});
+
+	it("shows the usage-limit message instead of sending the person to the terminal", () => {
+		const agent = managedAgentFixture({ id: "agent-limit-dialog" });
+		useAgentAttention.setState({
+			recoveryLimits: {
+				[agent.id]: {
+					agentId: agent.id,
+					terminalEpoch: "epoch-limit",
+					attentionId: "att-limit",
+					resetsAtMs: 1_700_003_600_000,
+				},
+			},
+		});
+		const chat = {
+			ownerKey: "owner-limit",
+			pending: [],
+			livePending: [],
+			setPending: vi.fn(),
+			setSendError: vi.fn(),
+			sending: false,
+			setSending: vi.fn(),
+			setRequestAnswer: vi.fn(),
+		} as Partial<NativeAgentChatState> as NativeAgentChatState;
+
+		const runtime = {
+			terminalEpoch: "epoch-limit",
+			revision: "1",
+			observedThroughOutputSeq: "1",
+			source: "provider_event" as const,
+			lifecycle: "running" as const,
+			activity: "waiting" as const,
+			attention: "input_required" as const,
+			inputReason: "terminal_dialog" as const,
+			attentionId: "att-limit",
+			attentionSinceUnixMs: 1_700_000_000_000,
+			turnCompletedCount: "1",
+		};
+
+		const { rerender } = render(
+			<NativeAgentChatComposer
+				agent={agent}
+				runtime={runtime}
+				state="input"
+				chat={chat}
+				onContinueInTerminal={() => {}}
+			/>,
+		);
+		expect(
+			screen.getByText(t("agents.chat.turnFailure.usageLimit")),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.nativeChat.reason.attention")),
+		).toBeNull();
+
+		// A newer non-limit dialog does not inherit the earlier limit reading.
+		rerender(
+			<NativeAgentChatComposer
+				agent={agent}
+				runtime={{ ...runtime, attentionId: "att-other" }}
+				state="input"
+				chat={chat}
+				onContinueInTerminal={() => {}}
+			/>,
+		);
+		expect(
+			screen.getByText(t("agents.nativeChat.reason.attention")),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.chat.turnFailure.usageLimit")),
+		).toBeNull();
 	});
 });

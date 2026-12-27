@@ -288,7 +288,8 @@ pub(super) fn resolve_independent_cli() -> Result<Option<PathBuf>, String> {
     resolve_independent_cli_at(&root)
 }
 
-pub(crate) fn resolve_independent_pairing_cli() -> Result<Option<(PathBuf, bool)>, String> {
+pub(crate) fn resolve_independent_pairing_cli(
+) -> Result<Option<(PathBuf, PairingCapabilities)>, String> {
     resolve_for_pairing_at(&install_root()?, CAPABILITY_PROBE_TIMEOUT)
 }
 
@@ -297,7 +298,7 @@ pub(crate) fn resolve_independent_pairing_cli() -> Result<Option<(PathBuf, bool)
 fn resolve_for_pairing_at(
     root: &Path,
     timeout: Duration,
-) -> Result<Option<(PathBuf, bool)>, String> {
+) -> Result<Option<(PathBuf, PairingCapabilities)>, String> {
     resolve_checked_cli_at(root, timeout, true)
 }
 
@@ -316,7 +317,7 @@ fn resolve_checked_cli_at(
     root: &Path,
     probe_timeout: Duration,
     for_pairing: bool,
-) -> Result<Option<(PathBuf, bool)>, String> {
+) -> Result<Option<(PathBuf, PairingCapabilities)>, String> {
     match fs::symlink_metadata(root.join("current")) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => {
@@ -326,9 +327,11 @@ fn resolve_checked_cli_at(
     }
     let current = resolve_current_at(root)?;
     let (health, pairing) = inspect_independent_install(&current, probe_timeout);
-    let selectable = match health.readiness {
-        IndependentInstallReadiness::Ready => pairing.host_ids,
-        IndependentInstallReadiness::CapabilityUnavailable if for_pairing && pairing.basic => false,
+    let supported = match health.readiness {
+        IndependentInstallReadiness::Ready => pairing,
+        IndependentInstallReadiness::CapabilityUnavailable if for_pairing && pairing.basic => {
+            PairingCapabilities::default()
+        }
         IndependentInstallReadiness::BundledFallback
         | IndependentInstallReadiness::ProvenanceUnknown
         | IndependentInstallReadiness::Unavailable => return Ok(None),
@@ -339,7 +342,7 @@ fn resolve_checked_cli_at(
             ))
         }
     };
-    Ok(version_cli_at(root, &current.build_id)?.map(|path| (path, selectable)))
+    Ok(version_cli_at(root, &current.build_id)?.map(|path| (path, supported)))
 }
 
 pub(super) fn rollback_current() -> Result<InstalledBuild, String> {
@@ -765,10 +768,11 @@ fn independent_install_health_at_with_timeout(
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct PairingCapabilities {
+pub(crate) struct PairingCapabilities {
     basic: bool,
     revoke_inventory: bool,
-    host_ids: bool,
+    pub(crate) host_ids: bool,
+    pub(crate) access: bool,
 }
 
 // The same identity-checked receipt answers both installation health and
@@ -888,16 +892,17 @@ impl CliCapabilityReceipt {
             basic: has("pairing_v1"),
             revoke_inventory: has(PAIRING_CLI_CAPABILITY),
             host_ids: has("pairing_host_ids_v1"),
+            access: has("pairing_access_v1"),
         }
     }
 }
 
 /// Check the actual pairing binary, including a bundle or an explicit override.
 /// Older installations must still be usable to list and revoke existing keys.
-pub(crate) fn supports_pairing_host_ids(cli: &Path) -> Result<bool, String> {
+pub(crate) fn pairing_capabilities(cli: &Path) -> Result<PairingCapabilities, String> {
     let receipt = probe_cli_at(cli, CAPABILITY_PROBE_TIMEOUT)
         .map_err(|failure| format!("Could not check Hmux capabilities ({})", failure.stage()))?;
-    Ok(receipt.pairing().host_ids)
+    Ok(receipt.pairing())
 }
 
 fn probe_cli_at(
@@ -2167,7 +2172,8 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
             let (_, supported) = resolve_for_pairing_at(temp.path(), FIXTURE_OPERATION_TIMEOUT)
                 .unwrap()
                 .unwrap();
-            assert_eq!(supported, selectable);
+            assert_eq!(supported.host_ids, selectable);
+            assert!(!supported.access);
             assert_eq!(fs::read(&count).unwrap(), b"x");
         }
         // A basic invite with an empty inventory never permits an old CLI to revoke keys.
@@ -2196,7 +2202,12 @@ printf '%s' '{"schemaVersion":1,"sessionId":"session-1","workspaceId":"workspace
                 capabilities.push("pairing_host_ids_v1");
             }
             write_fixture_executable(&cli, pairing_capability_script("build", &capabilities));
-            assert_eq!(supports_pairing_host_ids(&cli).unwrap(), supports);
+            let checked = pairing_capabilities(&cli).unwrap();
+            assert_eq!(checked.host_ids, supports);
+            assert!(!checked.access);
+            capabilities.push("pairing_access_v1");
+            write_fixture_executable(&cli, pairing_capability_script("build", &capabilities));
+            assert!(pairing_capabilities(&cli).unwrap().access);
         }
     }
 

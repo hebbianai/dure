@@ -2,7 +2,7 @@ import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfi
 import { describe, expect, it } from "vitest";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { servedLogin } from "@/test/loginUsageFixture";
-import { type PageId, settingsNavigationGroups } from "./settingsNav";
+import { betaSetting, type PageId, settingsNavigationGroups } from "./settingsNav";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
 import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { LANGUAGES } from "@/locales/languages";
@@ -161,4 +161,55 @@ it("keeps search destinations for the old agent labels and every folded section"
   } finally {
     setLang("ko");
   }
+});
+
+describe("N7: Beta-only feature recognition in Settings search", () => {
+  it.each(LANGUAGES)("recognizes Automations, Pinpoint, and VM environments as Beta features in $id", async ({ id }) => {
+    const previous = currentLang();
+    await ensureLangLoaded(id);
+    setLang(id);
+    try {
+      const localizedNav = settingsNavigationGroups(true, true, true);
+      for (const label of [
+        t("settings.appearance.splitter.title"),
+        t("settings.appearance.resourceMonitor.title"),
+        t("settings.appearance.section.statusBar"),
+        t("settings.terminal.finalResponseOnly.title"),
+        t("automations.title"),
+        "Automations",
+        t("settings.shortcuts.group.pinpoint"),
+        "Pinpoint",
+        t("settings.shortcuts.cmd.pinpointSelf"),
+        t("settings.shortcuts.cmd.pinpointBrowser"),
+        t("environments.title"),
+        t("environments.resume"),
+        "VM",
+      ]) {
+        expect(betaSetting(label), `${id}:${label}`).toBe(true);
+      }
+      for (const label of [
+        t("environments.suspend"),
+        t("environments.destroy"),
+        t("settings.recovery.title"),
+      ]) {
+        expect(betaSetting(label), `${id}:${label}`).toBe(false);
+      }
+      for (const [query, expectedTarget] of [
+        [t("automations.title"), "general"],
+        ["Automations", "general"],
+        [t("settings.shortcuts.group.pinpoint"), "shortcuts"],
+        ["Pinpoint", "shortcuts"],
+        [t("environments.title"), "environments"],
+        ["VM", "environments"],
+      ] as const) {
+        const results = filterSettingsNavigation(localizedNav, query).flatMap((g) => g.items);
+        expect(
+          results.some((item) => (item.target ?? item.id) === expectedTarget),
+          `${id}:${query}`,
+        ).toBe(true);
+      }
+    } finally {
+      setLang(previous);
+    }
+  });
 });

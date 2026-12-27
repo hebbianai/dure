@@ -85,7 +85,6 @@ function harness() {
 		events.push("abandon");
 		return { state: "retirement_armed" };
 	});
-	const windowHidden = vi.fn(() => false);
 	const dependencies: CliHmuxCreateDependencies = {
 		claim,
 		routeToSpaceOwner,
@@ -101,7 +100,6 @@ function harness() {
 		waitForActivation,
 		preparePaneRemoval,
 		abandonUnpresentedCreation,
-		windowHidden,
 	};
 	return {
 		dependencies,
@@ -123,7 +121,6 @@ function harness() {
 		removePane,
 		preparePaneRemoval,
 		abandonUnpresentedCreation,
-		windowHidden,
 	};
 }
 
@@ -828,63 +825,6 @@ describe("handleCliHmuxCreate", () => {
 				nextAction: expect.stringContaining(
 					"Cleanup was not confirmed (pane_cleanup_failed)",
 				),
-			},
-		});
-	});
-
-	it("names the hidden window when the active Space could not attach", async () => {
-		const run = harness();
-		run.windowHidden.mockReturnValue(true);
-		const timeout = new HmuxPaneAttachmentTimeoutError({
-			ownerId: attachment.ownerId,
-			sessionId: created.sessionId,
-			workspaceId: created.workspaceId,
-		});
-		run.waitForActivation.mockRejectedValue(timeout);
-
-		await expect(
-			handleCliHmuxCreate(
-				{ spaceId: "space-active" },
-				"request-hidden-window",
-				run.dependencies,
-			),
-		).resolves.toEqual({
-			ok: false,
-			error: {
-				code: "hmux_pane_attachment_timeout",
-				message: timeout.message,
-				retryable: true,
-				nextAction:
-					`${ROLLED_BACK} The Dure window is hidden, and the active Space ` +
-					"attaches a new terminal only while the window is visible. Show " +
-					"the Dure window, then create the terminal again.",
-			},
-		});
-	});
-
-	it("does not blame window visibility for a Space that attaches while hidden", async () => {
-		const run = harness();
-		arrangePlacement(run);
-		run.windowHidden.mockReturnValue(true);
-		run.waitForActivation.mockRejectedValue(
-			new HmuxPaneAttachmentTimeoutError({
-				ownerId: attachment.ownerId,
-				sessionId: created.sessionId,
-				workspaceId: created.workspaceId,
-			}),
-		);
-
-		const result = await handleCliHmuxCreate(
-			{ spaceId: "space-active" },
-			"request-hidden-other-space",
-			run.dependencies,
-		);
-
-		expect(result).toMatchObject({
-			ok: false,
-			error: {
-				retryable: true,
-				nextAction: `${ROLLED_BACK} Creating the terminal again is safe.`,
 			},
 		});
 	});

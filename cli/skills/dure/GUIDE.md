@@ -527,9 +527,11 @@ in `hostWarnings` with `--json`. Tell the user: fixing the host needs them.
 
 A Claude terminal agent you start works without Code Mode while its account hasn't
 agreed to it, even where Dure's setting turns it on: nobody is there to answer Claude's
-question. `dure run` says so the same way. To agree once for the account, the user
-starts a Claude terminal agent on it in the app and answers Yes there; never answer it
-for them.
+question. The same holds for `dure run` in a cron job or script, where none of its
+streams is a terminal. `dure run` says so the same way. If such a script's start
+first waits until the user trusts its folder, it goes on as the user's, and Claude asks.
+To agree once for the account, the user starts a Claude terminal agent on it in the app
+and answers Yes there; never answer it for them.
 
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
@@ -1960,6 +1962,19 @@ EOF
 you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
 it there.
+
+When you send a file again because it changed, say which message it replaces:
+the receipt of a message with files gives its number.
+
+```sh
+dure notify --replaces 41 --file ./plan.png -- "The legend is under the chart now"
+```
+
+The person sees the newest version, with the earlier ones folded under it, so
+your words say what changed. Any version's number will do: the newest one is
+replaced. It is quiet unless the person wrote after the version it replaces.
+Only messages of yours with files are replaced, not a question or your final
+response.
 
 When work on the person's message takes more than a minute, first say what you
 are doing with `dure notify --progress -- "Running the full check, about four

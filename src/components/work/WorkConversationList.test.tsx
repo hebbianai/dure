@@ -153,7 +153,17 @@ describe("the account on a Work row (#3901)", () => {
 
 	it("names it by its label at its usage limit: in the accent when the limit stopped it, quietly while it waits for the reset", () => {
 		listed.rows = [onWork("stopped", "error"), onWork("waits", "error")];
-		useAgentAttention.setState({ recoveryLimits: { stopped: RESET }, recoveryWaits: { waits: RESET } });
+		useAgentAttention.setState({
+			recoveryLimits: {
+				stopped: {
+					agentId: "stopped",
+					terminalEpoch: "terminal-1",
+					attentionId: "attention-1",
+					resetsAtMs: RESET,
+				},
+			},
+			recoveryWaits: { waits: RESET },
+		});
 		render(<WorkConversationList />);
 		expect(account("stopped")?.textContent).toBe("Work");
 		expect(named("stopped").textContent).toContain(`Work · ${agentRecoveryText({ limitResetsAtMs: RESET })}`);
@@ -344,6 +354,30 @@ describe("a Work row whose agent works (#2651)", () => {
 		});
 	}
 
+	it("shows a working dot during manual compaction without starting a turn", () => {
+		runsHere(["manual"], 12 * MINUTE);
+		const runtime = useStore.getState().sessionAgentRuntimeState["session-manual"]!;
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-manual": { ...runtime, activity: "waiting", compactingSinceUnixMs: Date.now() },
+		} });
+		listed.rows = [agentRow("manual", 0, "waiting")];
+		render(<WorkConversationList />);
+		expect(words("manual")).toBe(t("common.compacting"));
+		expect(screen.getByText("manual").closest("button")?.querySelector("[data-agent-tone]")?.getAttribute("data-agent-tone")).toBe("live");
+		expect(useAgentAttention.getState().displayStates.manual).toBe("waiting");
+	});
+
+	it("dates the working row from this compaction", () => {
+		runsHere(["busy"], 12 * MINUTE);
+		const runtime = useStore.getState().sessionAgentRuntimeState["session-busy"]!;
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-busy": { ...runtime, compactingSinceUnixMs: Date.now() - 2 * MINUTE },
+		} });
+		listed.rows = [agentRow("busy", 0, "working")];
+		render(<WorkConversationList />);
+		expect(words("busy")).toBe(`${t("common.compacting")} · ${compactDuration([[2, "minute"]])}`);
+	});
+
 	it("says so in place of its newest words, with how long the person's message waits", () => {
 		runsHere(["busy"], 3 * MINUTE);
 		listed.rows = [{ ...agentRow("busy", 0, "working"), direct: { ...row("busy", 0).direct, ...asked(12 * MINUTE + 5_000) } as DirectConversation }];
@@ -399,7 +433,14 @@ describe("a Work row whose agent works (#2651)", () => {
 			each.key === "asks" ? { ...each, direct: { ...each.direct, asking: 1 } as DirectConversation } : each,
 		);
 		useAgentAttention.setState({
-			recoveryLimits: { limited: now + 60 * MINUTE },
+			recoveryLimits: {
+				limited: {
+					agentId: "limited",
+					terminalEpoch: "terminal-1",
+					attentionId: "attention-1",
+					resetsAtMs: now + 60 * MINUTE,
+				},
+			},
 			recoveryWaits: { continues: now + 60 * MINUTE },
 			switchingAccount: { moves: true },
 		});

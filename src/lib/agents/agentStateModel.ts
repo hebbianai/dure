@@ -93,6 +93,7 @@ export interface HmuxStateInput {
   attentionSinceUnixMs?: number;
   /** Why the provider's last turn failed, beside `error`. */
   turnFailure?: TerminalTurnFailure;
+  compactingSinceUnixMs?: number;
   /** Host-owned observation authority. */
   source?:
     | "provider_event"

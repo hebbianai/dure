@@ -814,6 +814,7 @@ fn nobody_signs_in_a_personal_organization() {
             client_id: ClientId::new(format!("c-{seq}")).expect("valid"),
             ask: None,
             answers: None,
+            replaces: None,
             signed,
         };
         host.run(&policy, &caller(mina), &post).expect("posted");

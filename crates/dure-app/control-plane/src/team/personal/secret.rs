@@ -266,6 +266,7 @@ impl Opened {
                     client_id,
                     ask: None,
                     answers: None,
+                    replaces: None,
                     signed: None,
                 };
                 let Served {
@@ -374,6 +375,7 @@ impl Opened {
             client_id: client_id.clone(),
             ask: None,
             answers: Some(Box::new(given)),
+            replaces: None,
             signed: None,
         };
         let who = Who::Person {

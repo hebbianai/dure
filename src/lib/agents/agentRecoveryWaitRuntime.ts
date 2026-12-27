@@ -13,6 +13,7 @@ import type {
 	RecoveryFault,
 	RecoveryFaultOver,
 	RecoveryHold,
+	RecoveryLimitReached,
 	SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
 import {
@@ -183,7 +184,7 @@ export function mergeRecoveryWaits(
 	} satisfies AgentRecoveryFacts;
 	const held: Record<string, RecoveryHold> = {};
 	const kept: Record<string, boolean> = {};
-	const limitsReached: Record<string, number> = {};
+	const limitsReached: Record<string, RecoveryLimitReached> = {};
 	const faults: Record<string, RecoveryFault> = {};
 	const faultsOver: Record<string, RecoveryFaultOver | null> = {};
 	const restingSince: Record<string, number> = {};
@@ -220,7 +221,7 @@ export function mergeRecoveryWaits(
 		const limit = report.lists.limitsReached?.find(
 			(entry) => entry.agentId === agentId,
 		);
-		if (limit) limitsReached[agentId] = limit.resetsAtMs;
+		if (limit) limitsReached[agentId] = limit;
 	}
 	// A server can offer a group without any of its agents in this window.
 	const limitMoves = recoveryWaitProfiles(state).flatMap((profile) => {

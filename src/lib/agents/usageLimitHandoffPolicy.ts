@@ -20,6 +20,8 @@ export interface AccountUsageObservation {
 	readonly full?: { readonly model?: string; readonly resetsAtMs: number };
 	/** The models the account reports a window of their own for. */
 	readonly modelWindows?: readonly string[];
+	/** The groups of models the account's quotas are for (#1925). */
+	readonly quotaGroups?: readonly string[];
 }
 
 export interface UsageLimitHandoffInput {

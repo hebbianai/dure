@@ -22,6 +22,10 @@ pub const AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1: &str = "turn_failure_cause"
 /// its own words.
 pub const AGENT_PROVIDER_ERROR_CODE_V1: &str = "provider_assistant_error";
 
+/// The cause's `error` when the quota of the model that ran is used up, while
+/// the provider does not say whether its other models have room (#1925).
+pub const AGENT_MODEL_QUOTA_CAUSE_V1: &str = "model_quota_exhausted";
+
 /// Why a turn was cut off by a fault that passes by itself (#4529).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
