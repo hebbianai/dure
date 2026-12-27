@@ -100,6 +100,7 @@ describe("LocationManagerDialog", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mocks.invoke.mockReset();
+		mocks.invoke.mockImplementation(async (command: string) => (command === "kept_values" ? { removed: 0, left: 0 } : undefined));
 		mocks.confirm.mockResolvedValue(false);
 		mocks.executeRemoval.mockResolvedValue(undefined);
 		mocks.listProviderConversations.mockResolvedValue([]);
