@@ -69,7 +69,8 @@ export type TurnFailureRecovery =
 	| "set_up_environment"
 	/** Send the failed turn's message again: the cause may pass by itself. */
 	| "retry"
-	/** Tell the agent to go on from where it stopped (#4550). */
+	/** Tell the agent to go on from where it stopped (#4550), offered only
+	 * where nothing else can be pressed. */
 	| "go_on";
 
 /** How a failed turn reads: Dure's sentence first (an i18n key), the

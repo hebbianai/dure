@@ -202,17 +202,12 @@ function ChatAgentFailedTurn({
 	const reason = presentTurnFailure(failure.reason, failure.cause);
 	const closed = disabled || launchSelection?.presentation.switching === true;
 	const resends = canResendFailedTurn(session, closed || session.liveText.read().length > 0);
-	// Nothing else to press: the pane knows no way on, or the message can't be
-	// sent again, as when the answer broke off midway.
-	const stuck =
-		(reason.recoveries.length === 0 || (!resends && reason.recoveries.every((way) => way === "retry"))) &&
+	// A conversation too long for its model would stop at once again.
+	const goesOn =
+		failure.reason !== "context_window_exceeded" &&
 		failure.itemId !== session.resentFailureItemId &&
 		session.queuedMessages.length === 0;
-	// A conversation too long for its model would stop at once again.
-	const said =
-		stuck && failure.reason !== "context_window_exceeded"
-			? { ...reason, recoveries: [...reason.recoveries, "go_on" as const] }
-			: reason;
+	const said = goesOn ? { ...reason, recoveries: [...reason.recoveries, "go_on" as const] } : reason;
 	return (
 		<FailedTurnCard
 			said={said}
