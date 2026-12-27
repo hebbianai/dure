@@ -760,6 +760,8 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
 		const line = screen.getByText(t("work.conversation.resting", { time: momentLabel(since, Date.now()) }));
 		const box = screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent d" }));
+		act(() => useAgentAttention.setState({ restingAfterFailure: { d: true } }));
+		expect(line.textContent?.startsWith(t("agents.chat.lifecycle.turn_failed"))).toBe(true);
 		expect(line.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
 		fireEvent.change(box, { target: { value: "Continue" } });

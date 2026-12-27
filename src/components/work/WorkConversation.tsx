@@ -14,6 +14,7 @@ import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSessio
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { type AgentLaunchSelectionSurface, presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeRepairStep } from "@/lib/agents/agentRuntimeRepair";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
@@ -566,9 +567,18 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 	const { recovery, signInRequired } = useWorkEndedRecovery(agent, paneId);
 	const fileContext = useWorkAgentFileContext(agent);
 	const { restingSinceMs } = recovery;
-	const line =
-		restingSinceMs !== undefined &&
-		t("work.conversation.resting", { time: momentLabel(restingSinceMs, Date.now()) });
+	const failed = useAgentAttention((facts) => facts.restingAfterFailure[agent.id] === true);
+	const line = restingSinceMs !== undefined && (
+		<span>
+			{failed && (
+				<>
+					<span className="text-status-error">{t("agents.chat.lifecycle.turn_failed")}</span>
+					{" · "}
+				</>
+			)}
+			{t("work.conversation.resting", { time: momentLabel(restingSinceMs, Date.now()) })}
+		</span>
+	);
 	return (
 		<StructuredTerminalRecoveryStatus
 			error="session_exited"

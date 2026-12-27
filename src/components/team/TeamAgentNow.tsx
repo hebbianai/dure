@@ -276,11 +276,19 @@ export function TeamAgentNow({
 	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
 	const state = now.kind === "away" && (
-		<span className="shrink-0">
-			{resting && !crashed
-				? resting
-				: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
-		</span>
+		<>
+			{now.restsAfterFailure && !crashed && (
+				<>
+					<span className="shrink-0 text-status-error">{t("agents.chat.lifecycle.turn_failed")}</span>
+					<Dot />
+				</>
+			)}
+			<span className="shrink-0">
+				{resting && !crashed
+					? resting
+					: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
+			</span>
+		</>
 	);
 	const resumeButton = (second?: boolean) => resume && (
 		<Button
