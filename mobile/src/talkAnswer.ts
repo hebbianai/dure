@@ -37,7 +37,7 @@ export interface Sending extends Said {
 	readonly answer: Answer;
 }
 
-export const idsOf = (items: readonly ComposerItem[]) => items.map(({ id }) => id);
+const idsOf = (items: readonly ComposerItem[]) => items.map(({ id }) => id);
 
 export function named(clientId: string, { text, items }: Said): Sending {
 	const files = items.length > 0 ? { files: idsOf(items) } : {};
