@@ -100,7 +100,7 @@ async fn send_signed<R: tauri::Runtime>(
     let send = |signed| {
         let (machine, body) = (&machine, request(&signed));
         async move {
-            ask::<Value>(machine, operation, body).await?;
+            ask::<Value>(&machine, operation, body).await?;
             Ok(())
         }
     };
