@@ -25,7 +25,7 @@ pub(super) async fn host_says(state: &ServiceState, agent: &AgentIdV1, said: Val
 
 /// The agent runs in another terminal now, as after a move to another
 /// account or a restart.
-async fn runs_elsewhere_now(state: &ServiceState, agent: &AgentIdV1) {
+pub(super) async fn runs_elsewhere_now(state: &ServiceState, agent: &AgentIdV1) {
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
     )

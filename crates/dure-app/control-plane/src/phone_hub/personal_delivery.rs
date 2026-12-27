@@ -31,7 +31,7 @@ use crate::agent_spawn_apply::AskHost;
 use crate::first_prompt::FirstPrompt;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
 use crate::interaction_wake::work;
-use crate::run_links::{ChildRuntime, child_runtime};
+use crate::run_links::{ChildRuntime, child_runtime, observed_child};
 use crate::team::{Opened, PersonalError, UNCONFIRMED};
 use crate::{BackendDispatchError, ServiceState};
 use crate::{agent_spawn_apply, agent_start};
@@ -602,18 +602,35 @@ fn held_by_host(delivery: &Delivery, start: &AgentSpawnJournalReceiptV1) -> bool
         && !agent_spawn_apply::terminal_prompt_taken(start, None)
 }
 
-/// What became of such a prompt, as [`waiting`] reads it under the message,
-/// for the list, which asks no Host: what this backend heard of the start's
-/// Host while it ran, and what the agent's own conversation proves.
+/// What became of such a prompt for a reader that asks no Host: the list
+/// always, and a page whose Host can't be asked. What this backend heard the
+/// start's Host say for good stands. Once that Host is gone, as its agent was
+/// stopped or runs in another terminal, nobody knows more than the agent's
+/// own conversation shows. While the start's own terminal runs, only its
+/// Host can tell the rest, and a watch of it that was lost proves nothing.
 async fn first_prompt_heard(
     state: &ServiceState,
     start: &AgentSpawnJournalReceiptV1,
 ) -> FirstPrompt {
-    match child_runtime(state, &start.plan.agent_id).await {
-        Ok(ChildRuntime::Terminal(selection, authority)) => {
+    let Some(session) = agent_spawn_apply::session_holding_prompt(start) else {
+        return FirstPrompt::NotSaid;
+    };
+    let heard = state.first_prompts.standing(&session.terminal_epoch, None);
+    if heard == FirstPrompt::Written {
+        return heard;
+    }
+    // Another reader can hold the agent's lock: what its records say stands.
+    let Ok((observed, _)) = read_unwaited(state, &start.plan.agent_id).await else {
+        return FirstPrompt::NotSaid;
+    };
+    match observed_child(observed, false) {
+        ChildRuntime::Terminal(selection, authority)
+            if authority.terminal_epoch != session.terminal_epoch =>
+        {
             agent_spawn_apply::first_prompt_on(state, start, &selection, &authority, None).await
         }
-        Ok(ChildRuntime::Stopped { .. }) => {
+        ChildRuntime::Terminal(..) if matches!(heard, FirstPrompt::LetGo(_)) => heard,
+        ChildRuntime::Stopped { .. } => {
             agent_spawn_apply::first_prompt_of_stopped(state, start, AskHost::No).await
         }
         _ => FirstPrompt::NotSaid,
@@ -854,10 +871,14 @@ pub(crate) async fn waiting<'a>(
     };
     // The prompt can be visible while its first turn is still running.
     // Only the reply route settles the delivery. Where the Host can't be
-    // asked, what this backend heard of it stands.
-    let known =
-        agent_spawn_apply::first_prompt_on(state, &receipt, &selection, &authority, host.as_ref())
-            .await;
+    // asked, the page says what the list says.
+    let known = match host.as_ref() {
+        Some(host) => {
+            agent_spawn_apply::first_prompt_on(state, &receipt, &selection, &authority, Some(host))
+                .await
+        }
+        None => first_prompt_heard(state, &receipt).await,
+    };
     if known == FirstPrompt::Written {
         waits.retain(|(item, _)| item.id != delivery.id);
     } else if let Some(reason) = never_got(known) {

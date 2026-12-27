@@ -666,6 +666,17 @@ async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
         if chat {
             children::move_child_to_chat(&start.state, agent).await;
         } else {
+            // A stop keeps the conversation that the agent's Host named.
+            let authority = start.state.store.agent_checkpoint_binding_authority(agent);
+            start
+                .state
+                .store
+                .converge_agent_checkpoint_provider_conversation(
+                    &authority.await.unwrap().unwrap(),
+                    "first-conversation",
+                )
+                .await
+                .unwrap();
             crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
         }
         start.pass().await;
@@ -673,8 +684,9 @@ async fn a_stopped_or_chat_agent_has_no_terminal_wait_or_late_handoff() {
         let page = start.page().await;
         assert_eq!(page.len(), 1);
         assert!(page[0].get("notDelivered").is_none());
-        let row = &kept_notice_tests::recent(&start.state).await["items"][0];
-        assert!(row.get("messagesReceived").is_none(), "{row}");
+        // The stopped agent's own conversation has the note, and the list
+        // reads it there. An agent moved to Chat still reads as waiting.
+        assert_eq!(start.row().await, (!chat, false));
     }
 }
 
@@ -1050,7 +1062,7 @@ async fn a_note_whose_agent_was_stopped_may_not_have_been_received() {
 }
 
 /// The Work list asks no Host. It says of a held note what this backend heard
-/// of the note's Host, as the conversation does under the note.
+/// its Host say for good, as the conversation does under the note.
 #[tokio::test]
 async fn the_work_list_says_what_this_backend_heard_of_a_held_note() {
     use crate::first_prompt::{FirstPrompt, settle_all};
@@ -1058,11 +1070,6 @@ async fn the_work_list_says_what_this_backend_heard_of_a_held_note() {
 
     const WAITS: (bool, bool) = (false, false);
     for (heard, line, row) in [
-        (
-            FirstPrompt::Unknown,
-            json!("delivery.unconfirmed"),
-            (false, true),
-        ),
         (FirstPrompt::Written, Value::Null, (true, false)),
         // Its agent never got it, and nothing sends it again: it waits.
         (
@@ -1085,6 +1092,61 @@ async fn the_work_list_says_what_this_backend_heard_of_a_held_note() {
             assert_eq!(start.line().await, line, "{heard:?} {answers}");
             assert_eq!(start.row().await, row, "{heard:?} {answers}");
         }
+    }
+}
+
+/// While the start's own terminal runs, only its Host can tell the rest, and
+/// the list asks none: the row waits.
+#[tokio::test]
+async fn the_work_list_asks_no_host_of_a_held_note() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+
+    const WAITS: (bool, bool) = (false, false);
+    // The Host typed the note, and this backend has not heard so yet.
+    let start = TerminalStart::held().await;
+    start.host_says(json!({"state": "written"}));
+    assert_eq!(start.line().await, Value::Null);
+    assert_eq!(start.row().await, WAITS);
+
+    // The watch of a Host that still holds the note was lost.
+    let start = TerminalStart::held().await;
+    start.host_says(json!({"state": "held"}));
+    assert_eq!(settle_all(&start.state, FirstPrompt::Unknown).await, 1);
+    assert_eq!(start.line().await, "delivery.waiting");
+    assert_eq!(start.row().await, WAITS);
+}
+
+/// The agent runs in another terminal now, as after a move to another
+/// account: the start's Host is gone, and nobody knows more of a note it held
+/// than that it was typed.
+#[tokio::test]
+async fn the_work_list_says_that_nobody_knows_of_a_held_note_whose_agent_moved() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    use hmux_session_protocol::FreshPromptLetGoReason::PersonPrompt;
+
+    for heard in [
+        None,
+        Some(FirstPrompt::LetGo(PersonPrompt)),
+        Some(FirstPrompt::Written),
+    ] {
+        let start = TerminalStart::held().await;
+        if let Some(heard) = heard {
+            assert_eq!(settle_all(&start.state, heard).await, 1);
+        }
+        let run = recorded(&start.state, "terminal-start").await;
+        crate::workflow_tests::first_prompt_tests::runs_elsewhere_now(
+            &start.state,
+            &run.plan.agent_id,
+        )
+        .await;
+        let written = heard == Some(FirstPrompt::Written);
+        let line = if written {
+            Value::Null
+        } else {
+            json!("delivery.unconfirmed")
+        };
+        assert_eq!(start.line().await, line, "{heard:?}");
+        assert_eq!(start.row().await, (written, !written), "{heard:?}");
     }
 }
 
