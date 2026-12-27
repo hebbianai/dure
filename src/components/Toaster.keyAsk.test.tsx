@@ -90,7 +90,8 @@ afterEach(() => {
 	mocks.folders.mockReturnValue([]);
 	mocks.phones.mockReturnValue([]);
 	mocks.earlier.mockReturnValue([]);
-	useStore.setState({ sshHosts: [], uiPrefs: { ...DEFAULT_UI_PREFS } });
+	useStore.setState({ sshHosts: [], agents: [], uiPrefs: { ...DEFAULT_UI_PREFS } });
+	useBackendCompatibilityStore.setState({ profiles: [] });
 });
 
 describe("Toaster key ask card", () => {
@@ -141,7 +142,9 @@ describe("Toaster key ask card", () => {
 		mocks.folderNames.mockClear();
 		useStore.setState({ sshHosts: [host] });
 		useBackendCompatibilityStore.setState({
-			profiles: [{ id: "ssh-box", kind: "ssh", label: "ssh-box", sshHost: host }] as never,
+			profiles: [
+				{ id: "ssh-box", kind: "ssh", label: "ssh-box", target: { source: "ssh", appHostId: host.id } },
+			] as never,
 		});
 		const waits = (operationId: string, account: string | null, server?: string): FolderQuestion => ({
 			operationId,
@@ -211,7 +214,6 @@ describe("Toaster key ask card", () => {
 			["one", "lead"],
 			["many-1", "agent-1"],
 		]);
-		useStore.setState({ agents: [] });
 	});
 
 	it("names the folders that wait for the person's own phones, and none once none do", async () => {
