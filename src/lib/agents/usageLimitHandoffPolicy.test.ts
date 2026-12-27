@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { en } from "@/locales/en";
 import {
 	type AccountUsageObservation,
 	decideUsageLimitHandoff,
@@ -88,6 +89,8 @@ describe("decideUsageLimitHandoff", () => {
 		expect(decide({ pool: [pool[0]!] })).toMatchObject({
 			kind: "refused",
 			code: "no_other_account",
+			nextAction: "add another account for this provider in " +
+				[en["settings.dialog.title"], en["common.agent"]].join(" › "),
 			retryable: false,
 		});
 	});
@@ -133,6 +136,17 @@ describe("decideUsageLimitHandoff", () => {
 			decide({ observations: [seen("acc-b", 30), seen("acc-c", 30)] }),
 		).toMatchObject({ targetCredentialId: "acc-b" });
 	});
+});
+
+it("passes over an account that is known full until a reset, however old the reading (#4493)", () => {
+	const spare = { ...seen("acc-c", 10, 90 * 60), full: { model: "Opus" } };
+	for (const stopped of [spare, { ...spare, full: {} }]) {
+		expect(decide({ observations: [seen("acc-a", 100), seen("acc-b", 40), stopped] })).toMatchObject({
+			kind: "handoff",
+			targetCredentialId: "acc-b",
+		});
+	}
+	expect(decide({ observations: [seen("acc-a", 100), seen("acc-b", 100), spare] }).kind).not.toBe("handoff");
 });
 
 describe("observationAfterReportedLimit", () => {

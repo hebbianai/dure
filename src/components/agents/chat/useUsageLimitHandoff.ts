@@ -71,6 +71,7 @@ export function useUsageLimitHandoff({
 	recovery,
 	accountMovesLocked,
 	currentCredentialId,
+	model,
 	pool,
 	failure,
 	performAccountSwitch,
@@ -91,6 +92,8 @@ export function useUsageLimitHandoff({
 	 * neither offers nor performs an account move. */
 	readonly accountMovesLocked: boolean;
 	readonly currentCredentialId: string | undefined;
+	/** The model the agent runs, none while it isn't known. */
+	readonly model?: string | null;
 	readonly pool: readonly AccountChoice[];
 	readonly failure: LatestTurnFailure | undefined;
 	readonly performAccountSwitch: (
@@ -135,6 +138,7 @@ export function useUsageLimitHandoff({
 			backendProfileId,
 			provider,
 			currentCredentialId,
+			model,
 			pool,
 			failure,
 			moveTo,

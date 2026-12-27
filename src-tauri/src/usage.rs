@@ -73,6 +73,8 @@ pub struct UsageReport {
     pub codex_logins: Vec<AccountLoginUsage>,
     /// Each Dure Antigravity account's quotas from its account usage check.
     pub antigravity_logins: Vec<AccountLoginUsage>,
+    /// The person's own Grok Build login's plan from its account usage check.
+    pub grok_logins: Vec<AccountLoginUsage>,
     /// 계정별 Codex 사용량 + 미분류 묶음.
     pub codex_accounts: Vec<AccountUsage>,
 }

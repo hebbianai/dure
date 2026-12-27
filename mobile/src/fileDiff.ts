@@ -59,8 +59,9 @@ const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
  * and those four lines would push the first real change below the fold on a
  * phone. A `+++`/`---` line inside a hunk cannot be confused with them because
  * a body line always carries exactly one prefix character.
+ * An approval keeps every line, including file headers and unnumbered changes.
  */
-export function parseUnifiedDiff(patch: string): ParsedDiff {
+export function parseUnifiedDiff(patch: string, mode: "git" | "approval" = "git"): ParsedDiff {
   const rows: DiffRow[] = [];
   let oldLine = 0;
   let newLine = 0;
@@ -85,6 +86,12 @@ export function parseUnifiedDiff(patch: string): ParsedDiff {
     // line can begin with any of the body prefixes ("--- a/x", "+++ b/x"), and
     // reading those as content is how a diff viewer draws two phantom rows at
     // the top of every file.
+    if (mode === "approval" && (!hunked || !/^[ +-]/.test(line))) {
+      if (line.startsWith("+") && !line.startsWith("+++ ")) rows.push({ kind: "added", text: line.slice(1) });
+      else if (line.startsWith("-") && !line.startsWith("--- ")) rows.push({ kind: "removed", text: line.slice(1) });
+      else rows.push({ kind: "note", text: line });
+      continue;
+    }
     if (!hunked) continue;
     if (line.startsWith("\\")) {
       rows.push({ kind: "note", text: line.slice(1).trim() });

@@ -850,6 +850,82 @@ impl TerminalSurfaceAttachment {
         sent
     }
 
+    /// A best-effort key after a confirmed prompt. Reopen the exact generation
+    /// and check its current conversation and program state. Guard the key
+    /// under the Host writer too. Give the provider up to two seconds to
+    /// process the paste and redraw an empty prompt.
+    #[cfg(feature = "local-runtime")]
+    pub fn send_local_working_key(
+        catalog: &LocalSessionCatalog,
+        fence: &SessionFence,
+        expected: &crate::ProviderConversationIdentitySeed,
+        key: (&str, &str, u32),
+        timeout: Duration,
+    ) -> Result<InputReceipt, ClientError> {
+        let session = open_exact_local_managed(
+            catalog,
+            fence,
+            "hmux_managed_key_requires_managed",
+            "guarded key input requires a managed session",
+        )?;
+        let options = Self::connection_options_with_capabilities(
+            TerminalSurfaceAccess::Writer,
+            None,
+            &[hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY],
+        );
+        let mut surface = Self::from_connection(session.connect_with_options(options)?)?;
+        let keys = vec![KeyInputIntent {
+            key: key.0.to_owned(),
+            code: key.1.to_owned(),
+            modifiers: key.2,
+            repeat: false,
+        }];
+        let result = if !surface.working_in(expected) {
+            Err(ClientError::transport(
+                "hmux_managed_key_not_admitted",
+                "the expected conversation is not working",
+            ))
+        } else if !surface.supports_queued_message_key(&keys) {
+            Err(ClientError::MissingCapability {
+                capability: hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY,
+            })
+        } else {
+            surface
+                .send_draft_guarded_keys_confirmed(keys, Duration::from_secs(2), timeout)
+                .map_err(|error| error.source)
+        };
+        let _ = surface.detach();
+        result
+    }
+
+    #[cfg(feature = "local-runtime")]
+    pub(crate) fn supports_queued_message_key(&self, keys: &[KeyInputIntent]) -> bool {
+        self.supports_draft_guarded_keys(keys)
+            && self.selected_capabilities().iter().any(|capability| {
+                capability == hmux_runtime_contract::TERMINAL_QUEUED_MESSAGE_KEY_CAPABILITY
+            })
+    }
+
+    #[cfg(feature = "local-runtime")]
+    fn working_in(&self, expected: &crate::ProviderConversationIdentitySeed) -> bool {
+        self.initial_provider_conversation_identity()
+            .is_some_and(|identity| {
+                identity.source == crate::ProviderConversationIdentitySource::ProviderEvent
+                    && identity.provider_id == expected.provider_id()
+                    && identity.conversation_id == expected.conversation_id()
+            })
+            && self.initial_agent_runtime_state().is_some_and(|runtime| {
+                runtime.lifecycle == crate::AgentRuntimeLifecycle::Running
+                    && runtime.activity == crate::AgentRuntimeActivity::Working
+                    && runtime.attention == crate::AgentRuntimeAttention::None
+                    && runtime.attention_id.is_none()
+                    && !runtime.background_work
+                    && runtime.program_status.as_ref().is_some_and(|program| {
+                        program.state == hmux_session_protocol::ProgramStatusState::Working
+                    })
+            })
+    }
+
     /// Installs the complete viewport frame consumed during the real attach
     /// handshake. Dialing and relay identity remain outside this leaf.
     pub fn from_connection(connection: LocalConnection) -> Result<Self, ClientError> {

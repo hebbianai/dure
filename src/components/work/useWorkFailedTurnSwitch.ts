@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
+import { useFailureModelLimit } from "@/components/agents/chat/useFailureModelLimit";
 import { recoveryAnswers, useUsageLimitDecision } from "@/components/agents/chat/useUsageLimitDecision";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
@@ -17,9 +18,11 @@ export function useWorkFailedTurnSwitch(
 	agent: Agent,
 	failure: LatestTurnFailure | undefined,
 	/** What the backend's own recovery does about the failure. */
-	observed?: RecoveryObservation | null,
+	observed: RecoveryObservation | null | undefined,
+	/** The model the agent runs, none while it isn't known. */
+	model: string | null,
 ): {
-	readonly recovery: Pick<ChatTurnFailureRecovery, "switchAccount" | "answered">;
+	readonly recovery: Pick<ChatTurnFailureRecovery, "switchAccount" | "answered" | "limitedModel">;
 	/** Why the last press didn't move it, or that its switch waits. */
 	readonly note?: string;
 	/** What the switch asks before it goes on. */
@@ -31,11 +34,19 @@ export function useWorkFailedTurnSwitch(
 		failure?.createdAtMs,
 	);
 	const accounts = switcher?.accounts ?? [];
+	const limitedModel = useFailureModelLimit({
+		provider: agent.provider,
+		currentCredentialId: switcher?.currentAccount?.id,
+		model,
+		pool: accounts,
+		failure,
+	});
 	const { decision, episode } = useUsageLimitDecision({
 		agentId: agent.id,
 		backendProfileId: agentManagerBackendProfileId(agent),
 		provider: agent.provider,
 		currentCredentialId: switcher?.currentAccount?.id,
+		model: model ?? limitedModel,
 		pool: accounts,
 		failure,
 	});
@@ -76,6 +87,7 @@ export function useWorkFailedTurnSwitch(
 				},
 			}),
 			...(transitioning && { answered: true }),
+			...(limitedModel && { limitedModel }),
 		},
 		...(note && !confirmation && !transitioning && { note }),
 		confirmation,

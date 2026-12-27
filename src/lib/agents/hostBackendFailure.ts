@@ -35,7 +35,7 @@ export class HostBackendUnavailableError extends Error {
 		reason: HostBackendFailure,
 		readonly cause: unknown,
 	) {
-		super(t(SENTENCES[reason], { host: host.name }));
+		super(t(SENTENCES[reason], { host: host.name, page: t("settings.nav.servers") }));
 		this.name = "HostBackendUnavailableError";
 		const failure = asRecord(cause);
 		this.code = failure?.code;
@@ -45,7 +45,7 @@ export class HostBackendUnavailableError extends Error {
 
 /** Runs `work` on the backend of `host`, which profile `profileId` reaches
  * once that is known. A failure to reach that backend names the Host, and
- * Settings → Backends, where the way out is, reads its state again. Every
+ * Settings → Servers, where the way out is, reads its state again. Every
  * other failure passes through as it is. */
 export async function onHostBackend<T>(
 	host: Pick<SshHostConfig, "name"> | undefined,

@@ -828,6 +828,9 @@ function DirectTimeline({
 					onOpenThread={noThread}
 					onLatestShown={setLatest}
 					rowsAtEnd
+					messageLineHeight={Math.max(lineHeight, 1.65)}
+					// Adjacent rows already contribute 2px each to the 12px gap.
+					groupedMessagePadding={8}
 					extra={steps}
 				/>
 			)}

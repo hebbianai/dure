@@ -28,7 +28,7 @@ fn read_record(account_root: &Path, name: &str) -> Result<Option<Record>, String
     let Some((bytes, version)) = read_file(&account_root.join(name), code)? else {
         return Ok(None);
     };
-    if version.mode & 0o077 != 0 {
+    if !version.owner_only() {
         return Err(error(code, "record is not owner-only"));
     }
     let Ok(Value::Object(record)) = serde_json::from_slice(&bytes) else {
