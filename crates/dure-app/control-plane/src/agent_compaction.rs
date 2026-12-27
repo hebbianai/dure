@@ -803,8 +803,9 @@ pub(super) async fn read(
     let id = &request.agent_id;
     let mut answer = json!({"schemaVersion":1});
     let handover = handover::load(state, id, request.hide_episode.as_deref()).await?;
-    if let Some(progress) = &handover {
-        answer["load"] = progress.clone();
+    if let Some(handover) = &handover {
+        answer["load"] = json!({"handover":handover,"heldUpSeconds":0,
+            "todayCompactionCount":0,"todayHeldUpSeconds":0,"untilMs":0});
     }
     let Some(slot) = bound(state, id, false, false).await else {
         return Ok(answer);
@@ -874,9 +875,8 @@ pub(super) async fn read(
             value["messageCount"] = json!(count);
             value["senders"] = json!(track.messages.breakdown());
         }
-        if let Some(progress) = handover {
-            value["handover"] = progress["handover"].clone();
-            value["episode"] = progress["episode"].clone();
+        if let Some(handover) = handover {
+            value["handover"] = handover;
         } else if line == Some("long")
             && track.live
             && track.chat.as_ref().is_none_or(|b| {

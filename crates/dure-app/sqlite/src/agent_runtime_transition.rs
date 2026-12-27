@@ -261,9 +261,12 @@ pub(crate) async fn advance_on(
         crate::agent_runtime_dispatch::rebind_committed_transition_on(connection, &next).await?;
         crate::agent_runtime_at_rest::settle_committed_on(connection, &next).await?;
         if let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = authority {
-            sqlx::query("UPDATE agent_context_actions SET terminal=?1,record_json=json_set(record_json,'$.terminal',?1) WHERE agent_id=?2 AND terminal IS NOT NULL AND active")
-                .bind(&authority.binding.session_id).bind(target.agent_id.as_str())
-                .execute(&mut *connection).await.map_err(|e|map_sqlx("rebind_context_action",e))?;
+            sqlx::query(crate::agent_queue::context::REBIND_TERMINAL)
+                .bind(&authority.binding.session_id)
+                .bind(target.agent_id.as_str())
+                .execute(&mut *connection)
+                .await
+                .map_err(|e| map_sqlx("rebind_context_action", e))?;
         }
     }
     if next.state == AgentRuntimeTransitionStateV1::SourceRetained {

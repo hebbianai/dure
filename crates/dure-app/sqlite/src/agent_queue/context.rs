@@ -13,6 +13,12 @@ pub(crate) const CREATE: &str = "CREATE TABLE IF NOT EXISTS agent_context_action
     record_json TEXT NOT NULL
 )";
 
+/// Part of the commit of a new terminal, which a damaged record must not stop.
+pub(crate) const REBIND_TERMINAL: &str = "UPDATE agent_context_actions SET terminal=?1,
+    record_json=CASE WHEN json_valid(record_json)
+        THEN json_set(record_json,'$.terminal',?1) ELSE record_json END
+    WHERE agent_id=?2 AND terminal IS NOT NULL AND active";
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub enum ContextStep {
@@ -131,49 +137,91 @@ async fn withdraw_on(
     Ok(original)
 }
 
+/// The messages of a record this version can't read otherwise.
+fn kept_messages(raw: &str) -> std::collections::VecDeque<(String, String)> {
+    let record: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+    record["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| serde_json::from_value(message.clone()).ok())
+        .collect()
+}
+
 impl SqliteDomainStore {
     pub async fn context_action(
         &self,
         id: &AgentIdV1,
     ) -> Result<Option<ContextAction>, DomainStoreErrorV1> {
-        let Some((raw, chat, key)) = sqlx::query_as::<_, (String, Option<String>, String)>(
-            "SELECT record_json,chat,input_id FROM agent_context_actions WHERE agent_id=?1
-             AND (chat IS NOT NULL OR terminal IS NOT NULL)",
-        )
-        .bind(id.as_str())
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(error)?
+        let Some((raw, chat, terminal, key, asked_at_ms)) =
+            sqlx::query_as::<_, (String, Option<String>, Option<String>, String, i64)>(
+                "SELECT record_json,chat,terminal,input_id,asked_at_ms
+                FROM agent_context_actions WHERE agent_id=?1
+                AND (chat IS NOT NULL OR terminal IS NOT NULL)",
+            )
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(error)?
         else {
             return Ok(None);
         };
         if let Ok(action) = serde_json::from_str::<ContextAction>(&raw) {
             return Ok(Some(action));
         }
-        // Leave an unknown record intact for a newer reader. Detach its
-        // queue fence once, even if several readers discover it together.
+        let chat = chat.and_then(|s| AgentInteractionSessionIdV1::new(s).ok());
+        // What a person wrote must still arrive. An unknown record without
+        // messages stays intact for a newer reader. Detach its queue fence
+        // once, even if several readers discover it together.
+        let messages = kept_messages(&raw);
+        let left = (!messages.is_empty()).then(|| ContextAction {
+            asked_at_ms,
+            progress_at_ms: asked_at_ms,
+            attempts: 0,
+            waiting: false,
+            agent: id.clone(),
+            revision: 0,
+            conversation: String::new(),
+            chat: chat.clone(),
+            terminal,
+            key: key.clone(),
+            compact: false,
+            earlier: BTreeSet::new(),
+            messages,
+            step: ContextStep::Draining,
+        });
+        let record = left
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| serialization("agent_context_action", e))?;
         let mut tx = self
             .pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(error)?;
         let changed = sqlx::query(
-            "UPDATE agent_context_actions SET active=0,chat=NULL,terminal=NULL
+            "UPDATE agent_context_actions SET active=0,
+            chat=CASE WHEN ?3 IS NOT NULL THEN chat END,
+            terminal=CASE WHEN ?3 IS NOT NULL THEN terminal END,
+            record_json=COALESCE(?3,record_json)
             WHERE agent_id=?1 AND record_json=?2 AND (chat IS NOT NULL OR terminal IS NOT NULL)",
         )
         .bind(id.as_str())
         .bind(raw)
+        .bind(record)
         .execute(&mut *tx)
         .await
         .map_err(error)?;
-        if changed.rows_affected() > 0 {
-            if let Some(session) = chat.and_then(|s| AgentInteractionSessionIdV1::new(s).ok()) {
-                withdraw_on(&mut tx, &session, &key).await?;
-            }
-            tx.commit().await.map_err(error)?;
-            log::warn!("Set aside an unreadable context action for agent {id}");
+        if changed.rows_affected() == 0 {
+            return Ok(None);
         }
-        Ok(None)
+        if let Some(session) = &chat {
+            withdraw_on(&mut tx, session, &key).await?;
+        }
+        tx.commit().await.map_err(error)?;
+        log::warn!("Set aside an unreadable context action for agent {id}");
+        Ok(left)
     }
 
     /// A cancel racing with the Chat drain may win only before the claim.
@@ -189,7 +237,7 @@ impl SqliteDomainStore {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(error)?;
-        let deleted=sqlx::query("DELETE FROM agent_context_actions WHERE agent_id=?1 AND active AND input_id=?2 AND json_extract(record_json,'$.step')='Waiting'")
+        let deleted=sqlx::query("DELETE FROM agent_context_actions WHERE agent_id=?1 AND active AND input_id=?2 AND CASE WHEN json_valid(record_json) THEN json_extract(record_json,'$.step')='Waiting' END")
             .bind(action.agent.as_str()).bind(&action.key).execute(&mut *tx).await.map_err(error)?;
         if deleted.rows_affected() == 0 {
             return Ok(false);
@@ -227,7 +275,8 @@ impl SqliteDomainStore {
     pub async fn context_queues_input(&self, session: &str) -> Result<bool, DomainStoreErrorV1> {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_context_actions WHERE terminal=?1
-            AND (active OR json_type(record_json,'$.messages') IS NOT NULL))",
+            AND CASE WHEN json_valid(record_json)
+                THEN active OR json_type(record_json,'$.messages') IS NOT NULL END)",
         )
         .bind(session)
         .fetch_one(&self.pool)
@@ -241,7 +290,8 @@ impl SqliteDomainStore {
         receipt: Option<&str>,
     ) -> Result<bool, DomainStoreErrorV1> {
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_context_actions WHERE terminal=?1 AND active
-            AND (?2 IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(record_json,'$.earlier') WHERE value=?2)))")
+            AND CASE WHEN json_valid(record_json)
+                THEN ?2 IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(record_json,'$.earlier') WHERE value=?2) END)")
             .bind(session).bind(receipt).fetch_one(&self.pool).await.map_err(error)
     }
     pub async fn context_has_earlier(

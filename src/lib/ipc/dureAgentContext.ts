@@ -36,6 +36,5 @@ export async function reduceAgentContext(
 	if (episode && result.state === "queued") return { state: "queued" };
 	const status = handover(result);
 	if (episode || !status) throw new Error(invalidResponseCode);
-	if (typeof result.episode === "string") status.episode = result.episode;
 	return status;
 }

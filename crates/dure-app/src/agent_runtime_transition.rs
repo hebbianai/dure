@@ -1844,6 +1844,30 @@ mod tests {
         );
     }
 
+    /// A backend that predates handovers (v0.3.90) holds every target to the
+    /// source's conversation, so it refuses the record of a started handover
+    /// instead of resuming the conversation the agent left.
+    #[test]
+    fn a_backend_before_handovers_refuses_a_started_one() {
+        let mut plan = intent();
+        plan.idempotency_key = "handover-1234".into();
+        plan.target_execution_profile = plan.source.execution_profile.clone();
+        plan.target_interaction_profile = plan.source.interaction_profile;
+        plan.target_launch_selection = None;
+        let target = plan.target_selection_at(130).unwrap();
+        for conversation in [None, Some("conversation-2")] {
+            let started = native_authority_with_conversation(conversation);
+            started
+                .validate_for_transition_target(&target, &plan.target_conversation_plan())
+                .unwrap();
+            assert!(
+                started
+                    .validate_for_transition_target(&target, &plan.provider_conversation_ref)
+                    .is_err()
+            );
+        }
+    }
+
     fn intent() -> AgentRuntimeTransitionIntentV1 {
         AgentRuntimeTransitionIntentV1 {
             schema_version: 1,

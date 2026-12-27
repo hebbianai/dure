@@ -21,6 +21,10 @@ struct Request {
     after: Option<Value>,
     #[serde(default)]
     text: Option<String>,
+    /// The sender reads `kept_in_inbox`. Without it, a text that would wait
+    /// behind a handover is refused, and the sender still has it.
+    #[serde(default)]
+    keep_during_handover: bool,
     retry_schedule_notice_revision: Option<i64>,
     /// An answer: the Host attention identity of the approval or question
     /// being answered.
@@ -96,6 +100,7 @@ fn is_valid_request(operation: Operation, body: &Request) -> bool {
             && revision > 0
             && matches!(operation, Operation::Input)
             && body.text.is_none()
+            && !body.keep_during_handover
             && body.after.is_none()
             && body.attention_id.is_none()
             && body.choice.is_none()
@@ -113,6 +118,7 @@ fn is_valid_request(operation: Operation, body: &Request) -> bool {
             && picks
     };
     fenced
+        && (!body.keep_during_handover || matches!(operation, Operation::Input))
         && body.answers.is_some() == matches!(operation, Operation::AnswerQuestions)
         && match operation {
             Operation::Read => {
@@ -224,6 +230,9 @@ pub(super) async fn dispatch(
                     .await
                     .map_err(|_| "agent_queue_store_failed")?
                 {
+                    if !body.keep_during_handover {
+                        return Err(not_idle());
+                    }
                     return crate::agent_compaction::handover::hold_input(
                         state, &selection, &authority, text,
                     )

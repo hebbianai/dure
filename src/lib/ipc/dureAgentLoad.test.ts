@@ -64,7 +64,14 @@ it.each([undefined, "future"])(
 				"backend-1",
 				"remote-a",
 			),
-			result: { schemaVersion: 1, load: { ...fact, line } },
+			result: {
+				schemaVersion: 1,
+				load: {
+					...fact,
+					line,
+					handover: { state: "waiting", episode: "handover" },
+				},
+			},
 		});
 		expect(
 			await readAgentLoad("remote-a", "remote-child", "one", invoke),
@@ -145,11 +152,15 @@ it("only accepts the local handover receipt for the selected agent", async () =>
 		action: "handover",
 		agentId: "a",
 		state: "waiting",
+		episode: "handover",
 	};
 	const invoke = vi
 		.fn()
 		.mockResolvedValue({ ...agentRuntimeBackendEnvelope(), result });
-	expect(await reduceAgentContext("a", invoke)).toEqual({ state: "waiting" });
+	expect(await reduceAgentContext("a", invoke)).toEqual({
+		state: "waiting",
+		episode: "handover",
+	});
 	expect(invoke.mock.lastCall?.[1]).toMatchObject({
 		operation: "agent_runtime.reduce_context.v1",
 		body: { schemaVersion: 1, action: "handover", agentId: "a" },

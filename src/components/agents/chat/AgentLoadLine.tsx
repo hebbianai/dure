@@ -263,7 +263,7 @@ export function AgentLoadLine({
 		}
 	};
 	if (status) {
-		const key = status.episode ?? fact?.episode;
+		const key = status.episode;
 		const resend = async () => {
 			if (!key || sending) return;
 			setSending(true);
@@ -305,7 +305,7 @@ export function AgentLoadLine({
 					</LineAction>
 				)}
 				{status.state === "waiting" && (
-					<LineAction disabled={sending} onClick={() => hide.current(key)}>
+					<LineAction disabled={sending} onClick={() => key && hide.current(key)}>
 						{t("agents.handover.withdraw")}
 					</LineAction>
 				)}
@@ -327,7 +327,8 @@ export function AgentLoadLine({
 						title={t("agents.compaction.hide")}
 						onClick={() => {
 							// A refused request left nothing in the backend to hide.
-							if (fact?.handover) hide.current(key);
+							const kept = key ?? fact?.handover?.episode;
+							if (kept) hide.current(kept);
 							else setStarted(undefined);
 						}}
 					>

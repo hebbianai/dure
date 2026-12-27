@@ -127,13 +127,15 @@ export function handover(value: unknown): Handover | undefined {
 	const status = asRecord(value);
 	if (!status) return;
 	const { state, reason } = status;
+	const episode =
+		typeof status.episode === "string" ? { episode: status.episode } : {};
 	if (
 		state === "waiting" ||
 		state === "writing" ||
 		state === "starting" ||
 		state === "uncertain"
 	)
-		return { state };
+		return { state, ...episode };
 	if (state === "failed" && typeof reason === "string")
-		return { state, reason };
+		return { state, reason, ...episode };
 }

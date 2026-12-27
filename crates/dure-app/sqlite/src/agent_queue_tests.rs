@@ -740,6 +740,76 @@ async fn handover_unknown_step_or_field_releases_the_queue() {
 }
 
 #[tokio::test]
+async fn an_unreadable_handover_still_hands_on_a_persons_messages() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("messages.sqlite");
+    let store = provision(&path).await;
+    let mut job = handover_job();
+    job.chat = None;
+    job.terminal = Some("terminal-1".into());
+    job.messages = [("one", "First"), ("two", "Second")]
+        .map(|(id, text)| (id.into(), text.into()))
+        .into();
+    store.keep_context_action(&job, None).await.unwrap();
+    sqlx::query(
+        "UPDATE agent_context_actions SET record_json=json_set(record_json,'$.step','Future')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    // The worker starts from this list after a restart.
+    assert_eq!(
+        store.context_actions().await.unwrap(),
+        std::slice::from_ref(&job.agent)
+    );
+    let left = store.context_action(&job.agent).await.unwrap().unwrap();
+    assert_eq!(left.step, crate::ContextStep::Draining);
+    assert_eq!(left.messages, job.messages);
+    assert_eq!(left.terminal, job.terminal);
+    assert_eq!(store.context_action(&job.agent).await.unwrap(), Some(left));
+    assert!(
+        !store
+            .context_holds_terminal("terminal-1", None)
+            .await
+            .unwrap()
+    );
+    assert!(store.context_queues_input("terminal-1").await.unwrap());
+}
+
+#[tokio::test]
+async fn a_damaged_handover_record_stops_nothing() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("damaged.sqlite")).await;
+    let mut job = handover_job();
+    job.chat = None;
+    job.terminal = Some("terminal-1".into());
+    store.keep_context_action(&job, None).await.unwrap();
+    sqlx::query("UPDATE agent_context_actions SET record_json='{'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .context_holds_terminal("terminal-1", Some("receipt"))
+            .await
+            .unwrap()
+    );
+    assert!(!store.context_queues_input("terminal-1").await.unwrap());
+    assert!(!store.cancel_waiting_context_action(&job).await.unwrap());
+    let rebind = crate::agent_queue::context::REBIND_TERMINAL;
+    sqlx::query(rebind)
+        .bind("terminal-2")
+        .bind(job.agent.as_str())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    assert!(store.context_action(&job.agent).await.unwrap().is_none());
+    assert!(store.context_actions().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn handover_failure_withdraws_the_unread_copy_too() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("copy.sqlite")).await;

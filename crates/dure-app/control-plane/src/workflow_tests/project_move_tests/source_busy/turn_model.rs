@@ -235,7 +235,28 @@ async fn agent_load_follows_the_bound_file_and_keeps_the_window_over_local_midni
     assert_eq!(fact["todayCompactionCount"], 1);
     assert_eq!(fact["todayHeldUpSeconds"], 1440);
     assert!(fact["episode"].as_str().is_some_and(|key| !key.is_empty()));
+    // An app that shows no handover sends the line's own ID. That must not
+    // cancel one or delete a kept text.
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    let handover = json!({"schemaVersion":1,"agentId":id,"action":"handover"});
+    crate::agent_compaction::handover::ask(&state, &handover)
+        .await
+        .unwrap();
+    let mut job = state.store.context_action(&id).await.unwrap().unwrap();
     request.body["hideEpisode"] = fact["episode"].clone();
+    for step in [
+        dure_app_sqlite::ContextStep::Waiting,
+        dure_app_sqlite::ContextStep::Uncertain("Work remains.".into()),
+    ] {
+        job.step = step;
+        state.store.keep_context_action(&job, None).await.unwrap();
+        let both = dispatch(&state, &request).await.unwrap();
+        assert_eq!(both["load"]["episode"], fact["episode"]);
+        assert_ne!(both["load"]["handover"]["episode"], fact["episode"]);
+        assert!(both["load"]["handover"]["episode"].is_string());
+        assert!(state.store.context_action(&id).await.unwrap().is_some());
+    }
+    state.store.finish_context_action(&id).await.unwrap();
     let hidden = dispatch(&state, &request).await.unwrap();
     assert!(hidden["load"].get("line").is_none());
     assert_eq!(hidden["load"]["episode"], fact["episode"]);
@@ -660,7 +681,7 @@ async fn handover_native_input_operation_keeps_the_persons_message() {
     let mut request = orchestration_backend_request(&state, "hold-input", "", Value::Null);
     request.operation = "agent_runtime.native.input".into();
     request.expected.required_capabilities.clear();
-    request.body = json!({"schemaVersion":1,"agentId":"coordinator-1","text":"After the handover",
+    request.body = json!({"schemaVersion":1,"agentId":"coordinator-1","text":"After the handover","keepDuringHandover":true,
         "expectedSelectionRevision":1,"expectedTerminalEpoch":"coordinator-terminal"});
     let receipt = dispatch(&state, &request).await.unwrap();
     assert_eq!(receipt["receipt"]["state"], "kept_in_inbox");

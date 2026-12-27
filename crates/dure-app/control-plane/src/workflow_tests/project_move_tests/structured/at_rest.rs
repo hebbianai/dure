@@ -1267,7 +1267,7 @@ async fn first_effect(reattach: Option<bool>) {
     // A late click on the waiting line must not delete a saved answer.
     let stale = json!({"schemaVersion":1,"agentId":agent(),"dayStartMs":now,"hideEpisode":key});
     let load = crate::agent_compaction::read(&state, &stale).await.unwrap();
-    let resend = json!({"schemaVersion":1,"agentId":agent(),"action":"resend","episode":load["load"]["episode"]});
+    let resend = json!({"schemaVersion":1,"agentId":agent(),"action":"resend","episode":load["load"]["handover"]["episode"]});
     assert_eq!(ask(&state, &resend).await.unwrap()["state"], "queued");
     assert!(ask(&state, &resend).await.is_err());
     let inputs = crate::agent_conversation_outcome::read_tail(&state.store, &target, 10)

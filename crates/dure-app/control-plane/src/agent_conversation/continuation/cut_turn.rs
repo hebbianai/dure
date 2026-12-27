@@ -287,18 +287,12 @@ pub(crate) async fn cut_to_tell(
     // person or the agent chose, which this never undoes. Only a turn its
     // recovery cut is told of.
     let (transitions, partial) = store
-        .recent_agent_runtime_transitions()
+        .recent_agent_runtime_transition_times()
         .await
         .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
     let transitions: Vec<_> = transitions
         .iter()
-        .map(|record| {
-            (
-                &record.intent.source.agent_id,
-                record.created_at_ms,
-                record.updated_at_ms,
-            )
-        })
+        .map(|(agent, admitted, moved)| (agent, *admitted, *moved))
         .collect();
     Ok((!transitioned(&transitions, partial, &binding.agent_id, cut.since_ms)).then_some(cut))
 }

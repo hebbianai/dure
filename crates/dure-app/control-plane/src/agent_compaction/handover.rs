@@ -306,10 +306,11 @@ pub(super) async fn load(
             }
         }
     }
-    Ok(Some(
-        json!({"episode":episode(&job),"handover":status(&job),"heldUpSeconds":0,
-        "todayCompactionCount":0,"todayHeldUpSeconds":0,"untilMs":0}),
-    ))
+    // An app that shows no handover hides its line by `load.episode`, so
+    // that one stays the measurement's.
+    let mut handover = status(&job);
+    handover["episode"] = json!(episode(&job));
+    Ok(Some(handover))
 }
 
 async fn changed(state: &ServiceState, job: &Action) {

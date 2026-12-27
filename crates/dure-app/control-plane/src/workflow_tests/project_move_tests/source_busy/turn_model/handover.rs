@@ -65,10 +65,10 @@ async fn startup_dialog(press: bool) {
         TEST_CLOCK.scope(later, advance(&state, &id)).await.unwrap();
     }
     let load = json!({"schemaVersion":1,"agentId":id,"dayStartMs":crate::now_ms().unwrap()});
-    assert_eq!(
-        crate::agent_compaction::read(&state, &load).await.unwrap()["load"]["handover"]["state"],
-        "starting"
-    );
+    let read = crate::agent_compaction::read(&state, &load).await.unwrap();
+    assert_eq!(read["load"]["handover"]["state"], "starting");
+    assert_eq!(read["load"]["handover"]["episode"], job.key);
+    assert!(read["load"].get("episode").is_none());
     assert!(
         state
             .store
@@ -162,17 +162,28 @@ async fn messages_without_a_dispatch_follow_the_handover_once_in_order() {
         let mut request = orchestration_backend_request(&state, text, "", Value::Null);
         request.operation = "agent_runtime.native.input".into();
         request.expected.required_capabilities.clear();
-        request.body = json!({"schemaVersion":1,"agentId":id,"text":text,
+        request.body = json!({"schemaVersion":1,"agentId":id,"text":text,"keepDuringHandover":true,
             "expectedSelectionRevision":2,"expectedTerminalEpoch":"worker-terminal"});
         let receipt = dispatch(&state, &request).await.unwrap();
         assert_eq!(receipt["receipt"]["state"], "kept_in_inbox");
+        // An app that can't read that receipt would send the text again.
+        request.body["text"] = json!("From a released app");
+        request
+            .body
+            .as_object_mut()
+            .unwrap()
+            .remove("keepDuringHandover");
+        assert_eq!(
+            dispatch(&state, &request).await.unwrap_err().code,
+            "agent_runtime_native_not_idle"
+        );
         assert!(deliverer.requests().is_empty());
     }
     for _ in 0..4 {
         advance(&state, &id).await.unwrap();
     }
     let sent = deliverer.requests();
-    assert_eq!(sent.len(), 3);
+    assert_eq!(sent.len(), 3, "a refused text is kept by its sender alone");
     assert_eq!(sent[0].handoff, message);
     assert_eq!(sent[1].handoff, "Message from the person\n\nFirst");
     assert_eq!(sent[2].handoff, "Message from the person\n\nSecond");
@@ -195,7 +206,7 @@ async fn a_message_that_cannot_be_kept_is_refused_and_blocks_none() {
         let mut request = orchestration_backend_request(&state, "message", "", Value::Null);
         request.operation = "agent_runtime.native.input".into();
         request.expected.required_capabilities.clear();
-        request.body = json!({"schemaVersion":1,"agentId":id,"text":text,
+        request.body = json!({"schemaVersion":1,"agentId":id,"text":text,"keepDuringHandover":true,
             "expectedSelectionRevision":2,"expectedTerminalEpoch":"worker-terminal"});
         dispatch(&state, &request).await
     };
@@ -239,7 +250,7 @@ async fn canceling_a_handover_preserves_input_across_a_refusal_and_restart() {
         let mut request = orchestration_backend_request(&state, text, "", Value::Null);
         request.operation = "agent_runtime.native.input".into();
         request.expected.required_capabilities.clear();
-        request.body = json!({"schemaVersion":1,"agentId":id,"text":text,
+        request.body = json!({"schemaVersion":1,"agentId":id,"text":text,"keepDuringHandover":true,
             "expectedSelectionRevision":1,"expectedTerminalEpoch":"coordinator-terminal"});
         let receipt = dispatch(&state, &request).await.unwrap();
         assert_eq!(receipt["receipt"]["state"], "kept_in_inbox");

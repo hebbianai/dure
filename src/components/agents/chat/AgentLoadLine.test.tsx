@@ -533,7 +533,7 @@ it.each([
 ] as const)("restores %s after reopening", async (state, words) => {
 	vi.mocked(readAgentLoad).mockResolvedValue({
 		...facts,
-		handover: { state, reason: "empty" },
+		handover: { state, reason: "empty", episode: "handover" },
 	});
 	render(
 		<ChatComposer
@@ -611,7 +611,7 @@ it.each(["waiting", "failed", "uncertain"] as const)(
 		vi.mocked(readAgentLoad)
 			.mockResolvedValueOnce({
 				...facts,
-				handover: { state, reason: "interleaved" },
+				handover: { state, reason: "interleaved", episode: "handover" },
 			})
 			.mockResolvedValue(facts);
 		showHandover();
@@ -623,14 +623,14 @@ it.each(["waiting", "failed", "uncertain"] as const)(
 			}),
 		);
 		await screen.findByText(button);
-		expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "one");
+		expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "handover");
 	},
 );
 
 it("tries a kept failure again without asking twice, and hides it after a refusal", async () => {
 	const kept = {
 		...facts,
-		handover: { state: "failed", reason: "interleaved" },
+		handover: { state: "failed", reason: "interleaved", episode: "handover" },
 	} as const;
 	vi.mocked(readAgentLoad).mockResolvedValue(kept);
 	vi.mocked(reduceAgentContext)
@@ -640,7 +640,7 @@ it("tries a kept failure again without asking twice, and hides it after a refusa
 	fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
 	await screen.findByText(/the request could not be confirmed/);
 	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
-	expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "one");
+	expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "handover");
 	fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
 	await screen.findByText("Writing a handover…");
 	expect(screen.queryByRole("dialog")).toBeNull();
@@ -651,7 +651,7 @@ it("tries a kept failure again without asking twice, and hides it after a refusa
 it("keeps both actions and explains a failed resend", async () => {
 	vi.mocked(readAgentLoad).mockResolvedValue({
 		...facts,
-		handover: { state: "uncertain" },
+		handover: { state: "uncertain", episode: "handover" },
 	});
 	vi.mocked(reduceAgentContext).mockRejectedValue(new Error("offline"));
 	showHandover();
@@ -671,7 +671,7 @@ it("keeps both actions and explains a failed resend", async () => {
 
 it("does not dismiss the returned actions on the second click of a double-click", async () => {
 	vi.mocked(readAgentLoad)
-		.mockResolvedValueOnce({ ...facts, handover: { state: "uncertain" } })
+		.mockResolvedValueOnce({ ...facts, handover: { state: "uncertain", episode: "handover" } })
 		.mockResolvedValue({ ...facts, canHandover: true, episode: "long" });
 	showHandover();
 	const clock = vi.spyOn(performance, "now").mockReturnValue(100);
@@ -706,7 +706,7 @@ it("queues a retained answer only on request", async () => {
 	vi.mocked(readAgentLoad)
 		.mockResolvedValueOnce({
 			...facts,
-			handover: { state: "uncertain" },
+			handover: { state: "uncertain", episode: "handover" },
 		})
 		.mockResolvedValue(facts);
 	vi.mocked(reduceAgentContext).mockResolvedValue({ state: "queued" });
@@ -720,7 +720,7 @@ it("queues a retained answer only on request", async () => {
 	expect(reduceAgentContext).toHaveBeenCalledExactlyOnceWith(
 		"agent-1",
 		undefined,
-		"one",
+		"handover",
 	);
 });
 
