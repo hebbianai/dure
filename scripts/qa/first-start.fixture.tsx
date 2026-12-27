@@ -19,8 +19,9 @@ import { ensureLangLoaded, langSettingFrom, resolveLang, setLang, t } from "@/li
 import "@/index.css";
 
 const params = new URLSearchParams(location.search);
-const scene = params.get("scene") ?? "new";
-const lang = resolveLang(langSettingFrom(params.get("lang") ?? "en"));
+const asked = params.get("scene") ?? "new";
+const scene = asked.replace(/-ko$/, "");
+const lang = resolveLang(langSettingFrom(params.get("lang") ?? (asked === scene ? "en" : "ko")));
 await ensureLangLoaded(lang);
 setLang(lang);
 document.documentElement.lang = lang;
@@ -81,7 +82,8 @@ useWorkNewStore.setState({ open: scene === "empty", choices: { projectId: null, 
 if (launch) {
  const own = scene.startsWith("account-default");
  const cloud = scene === "account-cloud";
- const switched = scene.endsWith("-switched");
+ const first = scene === "account-first";
+ const switched = first || scene.endsWith("-switched");
  const fixed = scene.endsWith("-picked");
  const selected = own ? null : "work";
  const chosen = switched ? "home" : selected;
@@ -100,7 +102,7 @@ if (launch) {
  useWorkNewStore.getState().setStarted({
   requestId: "start-target", agentId: "target", profile: "local", name: "find-slow-tests",
   conversation: "cnv-target", seq: 1, place: cloud ? cloudProvider("codex")!.name : "cedar",
-  accountNotice: describeLaunchAccount({
+  accountNotice: describeLaunchAccount(first ? { reason: "first", leftPercent: 43, resetsAtMs: Date.now() + 21.5 * 3600_000 } : {
    reason: "limit", limit: { window: switched ? "weekly" : "5h", ...(switched ? { scope: "Fable" } : {}), resetsAtMs: reset.getTime() },
    ...(fixed ? { alternative: "home" } : {}),
   }, selected, chosen, "codex", useStore.getState().accounts, undefined,

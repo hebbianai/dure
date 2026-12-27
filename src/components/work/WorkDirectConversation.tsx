@@ -2,7 +2,8 @@ import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { launchAccountNote } from "@/lib/work/launchAccountNotice";
+import { UncutText } from "./UncutText";
+import { launchAccountNote, launchAccountReset } from "@/lib/work/launchAccountNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
@@ -782,7 +783,7 @@ function DirectTimeline({
 			message.seq > started.seq && (!started.accountNotice || message.author === snapshot.viewer),
 		);
 	const account = startedHere ? started.accountNotice : undefined;
-	const reset = account?.notice.reason === "limit" ? account.notice.limit.resetsAtMs : undefined;
+	const reset = account && launchAccountReset(account);
 	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
 	const notice = startedHere && account && launchAccountNote(
 		account, (messages ?? []).some((message) => message.seq > started.seq), expired,
@@ -846,7 +847,7 @@ function DirectTimeline({
 					{notice && (
 						<div className="mt-1">
 							<span role="status">
-								{notice.text}
+								<UncutText text={notice.text} whole={notice.whole} />
 								{notice.warning && <span className="text-status-warn"> {notice.warning}</span>}
 							</span>{" "}
 							{notice.suggestion && row.agent?.app && (
