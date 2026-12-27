@@ -879,7 +879,7 @@ pub fn start(
     // The accept loop below only authenticates, rate-limits and answers the
     // reporting routes, none of which waits on the WebView, so a liveness check
     // is never queued behind a pane request.
-    let (control_sender, control_requests) = 
+    let (control_sender, control_requests) =
         mpsc::channel::<(tiny_http::Request, Option<AwakeForRequest>)>();
     let awake = Awake::new(app.clone());
     let control_app = app.clone();
