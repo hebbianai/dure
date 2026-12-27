@@ -41,7 +41,6 @@ interface HostReading {
 	readonly startup_gate?: string;
 	readonly turn_failure?: string;
 	readonly input_reason?: string;
-	readonly turn_failure?: string;
 	readonly background_work?: boolean;
 	readonly scheduled_only?: boolean;
 	readonly held_prompts?: {
@@ -145,7 +144,6 @@ function desktopReading(reading: HostReading): HmuxAgentRuntimeState {
 		...(reading.startup_gate ? { startupGate: reading.startup_gate } : {}),
 		...(reading.turn_failure ? { turnFailure: reading.turn_failure } : {}),
 		...(reading.input_reason ? { inputReason: reading.input_reason } : {}),
-		...(reading.turn_failure ? { turnFailure: reading.turn_failure } : {}),
 		// The wire leaves both out while false.
 		...(reading.background_work ? { backgroundWork: true } : {}),
 		...(reading.scheduled_only ? { scheduledOnly: true } : {}),
