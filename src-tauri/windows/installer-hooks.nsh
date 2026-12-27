@@ -13,7 +13,8 @@ Var DureProcesses
 
 ; Does ACTION, "count" or "end", with each process whose program is FILE, and
 ; adds their number to $DureProcesses. The Restart Manager also names processes
-; that only have the file open; those aren't Dure's and are left alone.
+; that only have the file open; their own programs have other names, and they are
+; left alone.
 !macro DureProcessesOf ACTION FILE
   System::Store S
   System::Call 'rstrtmgr::RmStartSession(*i .r0, i 0, w .r1) i .r2'
@@ -39,7 +40,9 @@ Var DureProcesses
           ${If} $9 P<> 0
             StrCpy $R0 ""
             System::Call 'kernel32::QueryFullProcessImageNameW(p r9, i 0, w .R0, *i ${NSIS_MAX_STRLEN})'
-            ${If} $R0 == "${FILE}"
+            ${GetFileName} "$R0" $R0
+            StrCpy $R0 $R0 4
+            ${If} $R0 == "hmux"
               IntOp $DureProcesses $DureProcesses + 1
               !if "${ACTION}" == "end"
                 System::Call 'kernel32::TerminateProcess(p r9, i 1)'
@@ -74,34 +77,21 @@ Var DureProcesses
   Pop $R8
 !macroend
 
-; Moves NAME.exe aside when it runs, so that the new one can take its place.
-!macro DureMoveAside NAME
-  ${If} ${FileExists} "$INSTDIR\${NAME}.exe"
-    Push $0
-    ClearErrors
-    FileOpen $0 "$INSTDIR\${NAME}.exe" a
-    ${If} ${Errors}
-      System::Call 'kernel32::GetTickCount() i .r0'
-      Rename "$INSTDIR\${NAME}.exe" "$INSTDIR\${NAME}.old-$0.exe"
-    ${Else}
-      FileClose $0
-    ${EndIf}
-    ClearErrors
-    Pop $0
-  ${EndIf}
-!macroend
-
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
-  ; Those of earlier updates whose terminals have ended; Windows keeps the rest.
+  Push $0
+  System::Call 'kernel32::GetTickCount() i .r0'
+  Rename "$INSTDIR\hmux-runtime.exe" "$INSTDIR\hmux-runtime.old-$0.exe"
+  Rename "$INSTDIR\hmux.exe" "$INSTDIR\hmux.old-$0.exe"
+  Pop $0
+  ; Those that no terminal runs, earlier updates' too. Windows keeps the rest.
   Delete "$INSTDIR\hmux*.old-*.exe"
-  !insertmacro DureMoveAside "hmux-runtime"
-  !insertmacro DureMoveAside "hmux"
+  ClearErrors
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
-  ; An installer can run the old version's uninstaller first, with /UPDATE.
+  ; As in Tauri's uninstaller, /UPDATE keeps what the next version goes on with.
   ${If} $UpdateMode <> 1
     !insertmacro DureProcessesOfEach count "hmux-runtime*.exe"
     ${If} $DureProcesses > 0
@@ -124,5 +114,15 @@ Var DureProcesses
     ${Next}
     ClearErrors
     Pop $0
+    ${If} ${FileExists} "$INSTDIR\hmux*.exe"
+      ; Nothing is removed yet, so the person can try again.
+      ${If} $PassiveMode <> 1
+        MessageBox MB_OK|MB_ICONSTOP \
+          "Dure is not uninstalled: a terminal or another program still uses its files.$\r$\n$\r$\nClose it and try again. If Dure ran as administrator, uninstall it as administrator." \
+          /SD IDOK
+      ${EndIf}
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
   ${EndIf}
 !macroend

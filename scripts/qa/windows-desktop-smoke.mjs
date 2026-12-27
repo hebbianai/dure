@@ -1,6 +1,7 @@
 // Goes a person's way with the Windows installer, on a hosted Windows machine:
-// installs it without choices, starts the app, opens a terminal, closes the app
-// and opens it again with that terminal still running, and uninstalls it (#1954).
+// installs it without choices, starts the app, opens a terminal, closes the app,
+// installs it again over that terminal and finds it still running, and uninstalls
+// it with terminals open, first cancelling at the warning about them (#1954).
 //
 //   node scripts/qa/windows-desktop-smoke.mjs <folder with one *-setup.exe>
 //
@@ -249,10 +250,6 @@ async function findTerminalAgain({ page, screen, type }) {
   await eventually("the same terminal runs another command", async () =>
     (await screen()).includes("still-on-Windows_NT"),
   );
-  // The pane of an ended shell stays, so its Host process tells.
-  await page.keyboard.type("exit");
-  await page.keyboard.press("Enter");
-  await eventually("the terminal's Host ends with its shell", () => terminalHosts().length === 0);
 }
 
 async function uninstall() {
@@ -301,12 +298,17 @@ try {
   expect(terminalHosts().length === 1, "Closing the app ended the terminal");
   await step("Installed again over the open terminal", installAgain);
   app = await step("Started again", start);
-  await step("Found the terminal running, used it and ended it", () => findTerminalAgain(app));
-  await step("Opened two more terminals", async () => {
+  await step("Found the terminal running and used it", () => findTerminalAgain(app));
+  await step("Opened another terminal, ended it, and opened a third", async () => {
     await newTerminal(app);
+    await app.type("exit");
+    await app.page.keyboard.press("Enter");
+    // The pane of an ended shell stays, so its Host process tells.
+    await eventually("the terminal's Host ends with its shell", () => terminalHosts().length === 1);
     await newTerminal(app);
   });
   await step("Closed again", app.close);
+  // One of the two runs the program that the second installation moved aside.
   await step("Cancelled an uninstall at its warning", cancelUninstall);
   await step("Uninstalled with terminals open, with nothing left behind and the person's data kept", uninstall);
 } catch (error) {
