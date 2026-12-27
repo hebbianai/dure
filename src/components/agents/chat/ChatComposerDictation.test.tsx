@@ -358,12 +358,14 @@ describe("composer dictation", () => {
 		]);
 	});
 
-	it("offers the download again when the model was found damaged", async () => {
-		const { provider, calls } = fakeProvider();
+	it("asks to download again at the next press when the model was found damaged", async () => {
+		const { provider, state, calls } = fakeProvider();
 		render(<Composer provider={{ ...provider, finish: () => Promise.reject("model_missing") }} />);
 		await press();
 		await press();
 		expect(toasts.map((toast) => toast.text)).toEqual([t("agents.chat.dictation.failure.modelGone")]);
+		state.status = { ...state.status, model: "missing", recording: null };
+		await press();
 		await act(async () => {
 			fireEvent.click(screen.getByText(t("agents.chat.dictation.download")));
 		});

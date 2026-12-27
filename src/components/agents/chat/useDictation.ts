@@ -103,10 +103,8 @@ export function useDictation({
 					turn.current = 0;
 					// Another composer is dictating, or the app ended this recording
 					// itself: neither is a failure to tell.
-					if (code === "already_recording" || code === "not_recording") return setPhase("idle");
-					failed(code);
-					// Its file was found damaged and is gone: offer the download again.
-					if (code === "model_missing") setPhase("asking");
+					if (code === "already_recording" || code === "not_recording") setPhase("idle");
+					else failed(code);
 				})
 				.finally(() => {
 					moving.current = false;
