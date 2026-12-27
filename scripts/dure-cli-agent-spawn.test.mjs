@@ -2335,6 +2335,46 @@ describe("dure run and spawn CLI", () => {
     } finally { await new Promise((resolve) => backend.server.close(resolve)); }
   });
 
+  it.each([
+    [{ kind: "cloud", environmentId: "org~asenvcfg_qa" }, { kind: "cloud", environmentId: "org~asenvcfg_qa" }, "Dure chose Codex Cloud."],
+    [{ kind: "here", why: { reason: "unpublished", files: 1, commits: 0 } }, { kind: "project_root" },
+      "Dure chose this computer: 1 changed file isn't pushed, so the cloud wouldn't see it."],
+    [undefined, { kind: "project_root" }, "Dure chose this computer: Dure couldn't check whether the cloud can run it."],
+  ])("starts once where Dure chose, and says it in one line: %j", async (destination, worktree, line) => {
+    const root = temporaryRoot();
+    const { profile, socketPath } = managedLocalCatalog(root, ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1",
+      "agent_spawn.cloud.v1", "agent_spawn.choose_place.v1"], { backendId: "fixture" });
+    const backend = localBackendServer(profile, ({ operation, body }) => {
+      if (operation === "agent_spawn.choose_place") {
+        if (!destination) throw new Error("no answer");
+        return { schemaVersion: 1, destination };
+      }
+      const { note, place, name, prepareOnly, ...settings } = body;
+      const applied = succeededStructuredReceipt({ ...settings, agentName: name, agentNameSupplied: true,
+        projectId: place.projectId, promptDigest: `sha256:${createHash("sha256").update(note).digest("hex")}` });
+      const preview = receipt(applied.plan.request);
+      preview.plan = applied.plan;
+      return { schemaVersion: 1, receipt: prepareOnly ? preview : applied,
+        place: { kind: "project", projectId: place.projectId, path: root },
+        conversation: prepareOnly ? null : { conversation: "personal-start", seq: 1 } };
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const result = await runCliAsync(root, ["run", "--cloud-if-possible", "--provider", "codex", "--project", "dure",
+        "--name", "worker", "--no-parent", "--json", prompt], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stderr.split("\n").filter((text) => text.startsWith("Dure chose"))).toEqual([line]);
+      const asked = backend.requests.filter(({ operation }) => operation === "agent_spawn.choose_place");
+      const starts = backend.requests.filter(({ operation }) => operation === "agent_spawn.start");
+      expect(asked).toHaveLength(1);
+      expect(starts.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
+      for (const { body } of starts) {
+        expect(body.worktree).toStrictEqual(worktree);
+        expect(body.idempotencyKey).toBe(asked[0].body.idempotencyKey);
+      }
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  });
+
   it("never falls back to local when Cloud is unavailable or options conflict", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);

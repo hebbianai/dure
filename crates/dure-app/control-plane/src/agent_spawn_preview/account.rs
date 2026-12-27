@@ -55,6 +55,9 @@ pub(crate) struct Launch<'a> {
     /// Whether the account the request names is weighed too. The choice is
     /// then none when that one comes first or has no recent reading.
     pub(crate) may_stay: bool,
+    /// Passes over a login with less than this left, in percent, in any of its
+    /// windows (`has_included_room`).
+    pub(crate) included_room: Option<f64>,
 }
 
 pub(super) async fn choose(
@@ -196,7 +199,41 @@ async fn chosen(
             request,
             root,
             may_stay,
+            included_room: None,
         }),
+    )
+    .await
+    .map(|account| account.execution_profile())
+}
+
+/// The login another than the request's for a task Dure itself sends to
+/// Claude's cloud: the one to take first while the request's `may_stay`.
+pub(crate) async fn for_cloud(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    now: i64,
+    root: &std::path::Path,
+    may_stay: bool,
+    included_room: f64,
+) -> Option<AgentExecutionProfileV1> {
+    let source = &request.execution_profile;
+    if may_stay && matches!(source, AgentExecutionProfileV1::ProviderDefault) {
+        return None;
+    }
+    let launch = Launch {
+        request,
+        root,
+        may_stay,
+        included_room: Some(included_room),
+    };
+    candidate(
+        state,
+        &request.provider_id,
+        source,
+        None,
+        None,
+        now,
+        Some(launch),
     )
     .await
     .map(|account| account.execution_profile())
@@ -273,6 +310,16 @@ pub(crate) async fn candidate(
             return None;
         }
         let target = account.execution_profile();
+        if let Some(percent) = launch.and_then(|launch| launch.included_room) {
+            let login = state
+                .credential_profiles
+                .observe_profile_login(provider, &target, now)
+                .await;
+            if !login.is_some_and(|login| login.has_included_room(percent)) {
+                excluded.push(account.profile);
+                continue;
+            }
+        }
         if let Some(root) = cloud_root {
             // Read the candidate's own trust before any launch preparation.
             // Preparing a profile synchronizes shared provider state.

@@ -13,7 +13,7 @@ async function choose(flags, destination, { providerId = "codex", backend = back
   const opts = parseOpts(["--project", "dure", "--cloud-if-possible", ...flags, "Do it"], { run: true });
   const requestBackend = vi.fn(async (_profile, { operation }) => ({ result: operation === "agent_spawn.choose_place"
     ? { schemaVersion: 1, destination } : { schemaVersion: 1, projects: [] } }));
-  const choice = await chooseRunPlace(opts, { backend, requestBackend, providerId, executionProfile: work, idempotencyKey: "key-1" });
+  const choice = await chooseRunPlace(opts, { backend, requestBackend, providerId, executionProfile: work, idempotencyKey: "key-1", parentClaim: { agentId: "lead" } });
   const asked = requestBackend.mock.calls.map(([, request]) => request).filter(({ operation }) => operation === "agent_spawn.choose_place");
   return { opts, choice, asked };
 }
@@ -28,7 +28,7 @@ describe("dure run --cloud-if-possible", () => {
     expect(opts).toMatchObject({ cloud: true, environmentId: "org~asenvcfg_qa" });
     expect(asked).toHaveLength(1);
     expect(asked[0].body).toEqual({ schemaVersion: 1, idempotencyKey: "key-1", providerId: "codex", executionProfile: work,
-      accountFixed: false, place: { kind: "project", projectId: "dure" } });
+      accountFixed: false, parentClaim: { agentId: "lead" }, place: { kind: "project", projectId: "dure" } });
     expect(line(choice)).toBe("Dure chose Codex Cloud, account “work”: 82% left this week, resets in 2 days.");
   });
 

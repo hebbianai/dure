@@ -1,6 +1,7 @@
 //! Whether a new task can run in the cloud, for a start that leaves the place
 //! to Dure (#4429). A read: the start that follows is an ordinary one.
 use super::*;
+use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1};
 use crate::claude_structured_runtime::cloud as claude;
 use crate::managed_structured_runtime::cloud;
 use crate::provider_login_observation::ProviderLoginObservationV1;
@@ -27,6 +28,8 @@ struct Request {
     execution_profile: AgentExecutionProfileV1,
     /// The person or agent named the account, so no other may take the task.
     account_fixed: bool,
+    #[serde(default)]
+    parent_claim: Option<AgentSpawnParentClaimV1>,
     place: Place,
 }
 
@@ -37,7 +40,8 @@ enum Destination {
     Cloud {
         #[serde(skip_serializing_if = "Option::is_none")]
         environment_id: Option<String>,
-        /// Another login than the one asked with, for the start to take.
+        /// The login the task was checked for, for the start to take: it may be
+        /// another than the one asked with. None when only that one can.
         #[serde(skip_serializing_if = "Option::is_none")]
         execution_profile: Option<AgentExecutionProfileV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,25 +182,32 @@ async fn choose(
             .map(|code| Why::Setup { code });
     }
     let mut taken = (None, own);
-    if let Some(why) = why {
-        // A Codex environment belongs to its own login.
-        if provider.as_str() != "claude"
-            || request.account_fixed
-            || (taken.1.as_ref()).is_some_and(|own| !own.allows_alternative(login))
+    // A Codex environment belongs to its own login.
+    if provider.as_str() == "claude" && !request.account_fixed {
+        let may_leave = (taken.1.as_ref()).is_none_or(|own| own.allows_alternative(login));
+        let stays = why.is_none();
+        if may_leave
+            && let start = start_as(state, request, &resolved.project.projection().id).await?
+            && let Some(other) = crate::agent_spawn_preview::for_cloud(
+                state,
+                &start,
+                now,
+                &root,
+                stays,
+                ROOM_PERCENT,
+            )
+            .await
         {
-            return Ok(Err(why));
+            let observed = observe(state, provider, &other, now).await;
+            taken = (Some(other), observed);
+            why = None;
+        } else {
+            // Named too, so that the start doesn't choose again by other rules.
+            taken.0 = Some(login.clone());
         }
-        let start = start_as(request, &resolved.project.projection().id)?;
-        let Some(other) =
-            crate::agent_spawn_preview::alternative(state, &start, None, now, &root).await
-        else {
-            return Ok(Err(why));
-        };
-        let observed = observe(state, provider, &other, now).await;
-        if !has_room(observed.as_ref()) {
-            return Ok(Err(why));
-        }
-        taken = (Some(other), observed);
+    }
+    if let Some(why) = why {
+        return Ok(Err(why));
     }
     let (execution_profile, observed) = taken;
     let left = observed.and_then(|login| login.week_left(None, now));
@@ -222,11 +233,12 @@ async fn observe(
 }
 
 /// The start as the account choice of a real one sees it.
-fn start_as(
+async fn start_as(
+    state: &ServiceState,
     request: &Request,
     project: &str,
 ) -> Result<AgentSpawnPreviewIntentV1, BackendDispatchError> {
-    serde_json::from_value(json!({
+    let mut start: AgentSpawnPreviewIntentV1 = serde_json::from_value(json!({
         "schemaVersion": 1,
         "idempotencyKey": request.idempotency_key,
         "projectId": project,
@@ -236,7 +248,13 @@ fn start_as(
         "worktree": { "kind": "cloud" },
         "promptDigest": null,
     }))
-    .map_err(|_| invalid())
+    .map_err(|_| invalid())?;
+    // The lead's own login comes after the others.
+    if let Some(claim) = &request.parent_claim {
+        let lead = agent_spawn_parent_claim::for_preview(state, claim, None).await?;
+        (start.parent, start.parent_agent) = (lead.parent, lead.parent_agent);
+    }
+    Ok(start)
 }
 
 /// Why Claude wouldn't send the folder with this login without asking first.

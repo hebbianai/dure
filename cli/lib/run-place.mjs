@@ -115,7 +115,7 @@ function validDestination(value) {
 /** Asks once, before anything starts, and turns `opts` into the start with
  * --cloud where the cloud can run it. */
 export async function chooseRunPlace(opts, { requestBackend = performBackendProfileRequest, ...context }) {
-  const { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs } = context;
+  const { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim } = context;
   // The login the start takes: another one only where the backend found that this one can't run the task there.
   const choice = (destination) => ({ context, destination, executionProfile: destination.executionProfile ?? executionProfile });
   const asked = COMPUTER_OPTIONS.filter(([, given]) => given(opts)).map(([name]) => name);
@@ -128,7 +128,7 @@ export async function chooseRunPlace(opts, { requestBackend = performBackendProf
   const { result } = await requestBackend(backend.profile, {
     operation: "agent_spawn.choose_place", requiredCapabilities: [CHOOSE_PLACE],
     body: { schemaVersion: 1, idempotencyKey, providerId, executionProfile, accountFixed: opts.account !== undefined || opts.noRecovery === true,
-      place: startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified }) },
+      ...(parentClaim === undefined ? {} : { parentClaim }), place: startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified }) },
   }, { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }) }).catch(() => ({}));
   if (result === undefined) return choice(here({ reason: "unchecked" }));
   const destination = result?.destination;
