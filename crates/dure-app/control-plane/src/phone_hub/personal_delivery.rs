@@ -308,20 +308,23 @@ async fn inbox_wait(
     if let Some(receipts) = work_receipts
         && delivery.sender.author == opened.person
     {
-        if opened
-            .reply_status(delivery.conversation.clone())
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|reply| reply.answered >= delivery.seq)
-        {
-            return None;
-        }
-        receipts.extend(
-            progress
-                .iter()
-                .map(|entry| entry.receipt.receipt_id.to_string()),
-        );
+        // A definite refusal leaves the message waiting even if the
+        // agent has since posted an update about something else.
+        receipts.extend(progress.iter().filter_map(|entry| {
+            let wake = entry.receipt.wake.as_ref()?;
+            let possibly_written = matches!(
+                wake.state,
+                DeliveryWakeState::Triggered | DeliveryWakeState::Uncertain
+            ) || wake.reason_code.as_ref().is_some_and(|reason| {
+                matches!(
+                    reason.as_str(),
+                    dure_app_sqlite::WORK_REBOUND_WAKE_REASON
+                        | work::CHECK_AT_REST
+                        | agent_orchestration::contract::UNCONFIRMED_WAKE_REASON
+                )
+            });
+            possibly_written.then(|| entry.receipt.receipt_id.to_string())
+        }));
         if progress.iter().any(|entry| {
             entry
                 .receipt
@@ -401,7 +404,6 @@ async fn waiting<'a>(
                     let mut receipts = Vec::new();
                     if let Some(reason) =
                         inbox_wait(state, opened, delivery, event, Some(&mut receipts)).await
-                        && !receipts.is_empty()
                     {
                         waits.push((delivery, reason));
                     }
@@ -432,20 +434,29 @@ async fn waiting<'a>(
         .await
         .ok()
         .flatten();
-    if !pending.is_empty()
-        && let Some(conversation) = authority.binding.provider_conversation_id.as_deref()
-        && host
-            .as_ref()
-            .and_then(|host| host.provider_conversation_identity.as_ref())
-            .is_none_or(|identity| identity.conversation_id == conversation)
-        && let Some(inputs) = work::inputs(state, &selection, conversation).await
-    {
+    if !pending.is_empty() {
+        let inputs = match authority.binding.provider_conversation_id.as_deref() {
+            Some(conversation)
+                if host
+                    .as_ref()
+                    .and_then(|host| host.provider_conversation_identity.as_ref())
+                    .is_none_or(|identity| identity.conversation_id == conversation) =>
+            {
+                work::inputs(state, &selection, conversation).await
+            }
+            _ => None,
+        };
         for (delivery, receipts) in pending {
             for receipt in receipts {
-                if inputs.recorded(
-                    crate::interaction_wake::wake_reference(&receipt),
-                    delivery.created_at_ms,
-                ) == Some(true)
+                let evidence = inputs.as_ref().and_then(|inputs| {
+                    inputs.recorded(
+                        crate::interaction_wake::wake_reference(&receipt),
+                        delivery.created_at_ms,
+                    )
+                });
+                if evidence == Some(true)
+                    || (evidence.is_none()
+                        && work::answered(opened, &delivery.conversation, delivery.seq).await)
                 {
                     waits.retain(|(item, _)| item.id != delivery.id);
                     break;

@@ -113,6 +113,7 @@ pub fn find_antigravity_conversation(brain: &Path, conversation_id: &str) -> Opt
 pub struct AntigravityWorkInputs {
     recorded: std::collections::BTreeSet<String>,
     complete_from_ms: Option<i64>,
+    latest_digest_ms: Option<i64>,
 }
 
 struct CachedInputs {
@@ -155,11 +156,14 @@ impl AntigravityWorkInputs {
                 inputs.complete_from_ms = None;
                 continue;
             }
-            if inputs.complete_from_ms.is_none() {
-                inputs.complete_from_ms = step["created_at"]
+            let timestamp = || {
+                step["created_at"]
                     .as_str()
                     .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-                    .map(|time| time.timestamp_millis());
+                    .map(|time| time.timestamp_millis())
+            };
+            if inputs.complete_from_ms.is_none() {
+                inputs.complete_from_ms = timestamp();
             }
             if step["type"] != "USER_INPUT" || antigravity_hidden_input(&step) {
                 continue;
@@ -173,6 +177,10 @@ impl AntigravityWorkInputs {
                 continue;
             };
             if let Some(wake) = crate::InboxWake::read(unwrap_user_request(raw)) {
+                if wake.messages > 1 {
+                    // Legacy digests named a whole backlog with one reference.
+                    inputs.latest_digest_ms = inputs.latest_digest_ms.max(timestamp());
+                }
                 inputs.recorded.insert(wake.reference);
             }
         }
@@ -194,7 +202,9 @@ impl AntigravityWorkInputs {
     /// The reference survives message edits and changed attachment paths.
     #[must_use]
     pub fn recorded(&self, reference: &str, sent_at_ms: i64) -> Option<bool> {
-        if self.recorded.contains(reference) {
+        if self.recorded.contains(reference)
+            || self.latest_digest_ms.is_some_and(|at| at >= sent_at_ms)
+        {
             return Some(true);
         }
         self.complete_from_ms

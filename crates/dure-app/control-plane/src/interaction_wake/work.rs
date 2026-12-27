@@ -37,6 +37,31 @@ pub(crate) async fn inputs(
     .ok()?
 }
 
+/// An agent can post an update before seeing a later message. Its reply
+/// position breaks ties only for ambiguous, possibly written input.
+pub(crate) async fn answered(
+    opened: &crate::team::Opened,
+    conversation: &dure_team::id::ResourceId,
+    seq: u64,
+) -> bool {
+    opened
+        .reply_status(conversation.clone())
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|reply| reply.answered >= seq)
+}
+
+pub(super) async fn answered_on_resume(
+    state: &ServiceState,
+    message: &person::WorkMessage,
+) -> bool {
+    let Ok((opened, _)) = crate::phone_hub::personal_ops::opened(state, None).await else {
+        return false;
+    };
+    answered(&opened, &message.conversation, message.seq).await
+}
+
 /// Resolve the account through the one binding for this exact replacement.
 /// Missing, ambiguous or stale authority never proves an input was lost.
 pub(super) async fn recorded_on_resume(

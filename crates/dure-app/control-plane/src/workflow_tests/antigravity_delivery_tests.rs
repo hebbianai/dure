@@ -142,7 +142,15 @@ async fn a_reply_settles_every_unread_message_even_when_the_log_only_names_a_dig
         "the person",
         DigestReads::OldestFirst,
     );
-    fs::write(transcript(&mentioned), recorded(&digest)).unwrap();
+    assert_eq!(InboxWake::read(&digest).unwrap().messages, 3);
+    let mut step: Value = serde_json::from_str(&recorded(&digest)).unwrap();
+    step["created_at"] = json!(
+        chrono::DateTime::from_timestamp_millis(crate::now_ms().unwrap() + 5)
+            .unwrap()
+            .to_rfc3339()
+    );
+    fs::write(transcript(&mentioned), format!("{step}\n")).unwrap();
+    assert_eq!(waits(&mentioned, &conversation).await, [false; 3]);
     post(
         &mentioned,
         &conversation,
@@ -222,4 +230,90 @@ async fn two_minutes_after_rest_an_ambiguous_first_message_releases_the_next_two
     assert_eq!(all[4].handoff, first[2].handoff);
     let page = messages(&mentioned, &conversation).await;
     assert_eq!(page[0]["notDelivered"][0]["limit"], "delivery.unconfirmed");
+}
+
+#[tokio::test]
+async fn a_reply_to_the_first_request_does_not_consume_a_second_held_by_a_draft() {
+    let mentioned = mentioned_with_provider("antigravity").await;
+    let conversation = direct(&mentioned).await;
+    let turns = Turns::new(counted(1, true));
+    let mut route = Route::default();
+    post(&mentioned, &conversation, None, "one", WORDS[0]).await;
+    assert!(mentioned.pass(&mut route, &turns).await.moved);
+    let first = mentioned.wakes.requests();
+    let log = transcript(&mentioned);
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let mut content = recorded(&first[0].handoff);
+    fs::write(&log, &content).unwrap();
+    mentioned
+        .wakes
+        .outcomes
+        .lock()
+        .unwrap()
+        .push_front(DeliveryOutcome::Fail("hmux_input_draft_pending", false));
+    post(&mentioned, &conversation, None, "two", WORDS[1]).await;
+    assert!(mentioned.pass(&mut route, &turns).await.moved);
+    post(
+        &mentioned,
+        &conversation,
+        Some(AGENT),
+        "said",
+        "First is done",
+    )
+    .await;
+    assert_eq!(waits(&mentioned, &conversation).await, [false, true, false]);
+    let sessions = BTreeSet::from([SessionWatchKey::of_session(&first[0].session)]);
+    let now = crate::now_ms().unwrap();
+    for _ in 0..2 {
+        flush_session_wakes(
+            &mentioned.state,
+            now + 600,
+            &sessions,
+            &mut Default::default(),
+        )
+        .await;
+    }
+    let requests = mentioned.wakes.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].handoff.contains(WORDS[1]));
+    assert_eq!(requests[2].handoff, requests[1].handoff);
+    assert_eq!(waits(&mentioned, &conversation).await, [false, true, false]);
+    content.push_str(&recorded(&requests[2].handoff));
+    fs::write(log, content).unwrap();
+    assert_eq!(waits(&mentioned, &conversation).await, [false; 3]);
+}
+
+#[tokio::test]
+async fn a_later_post_settles_only_ambiguous_inputs_on_resume() {
+    for ambiguous in [false, true] {
+        let (mentioned, conversation) = burst().await;
+        let first = mentioned.wakes.requests();
+        if ambiguous {
+            fs::write(transcript(&mentioned), "incomplete").unwrap();
+        }
+        post(
+            &mentioned,
+            &conversation,
+            Some(AGENT),
+            "said",
+            "Previous task is done",
+        )
+        .await;
+        let expected = [!ambiguous, !ambiguous, !ambiguous, false];
+        assert_eq!(waits(&mentioned, &conversation).await, expected);
+        let now = crate::now_ms().unwrap();
+        let state = &mentioned.state;
+        let resumed =
+            super::super::super::inbox_digest_tests::resume_inbox(state, &first[0].session, now)
+                .await;
+        let sessions = BTreeSet::from([SessionWatchKey::of_session(&resumed)]);
+        flush_session_wakes(state, now + 600, &sessions, &mut Default::default()).await;
+        let all = mentioned.wakes.requests();
+        assert_eq!(all.len(), if ambiguous { 3 } else { 6 });
+        for (before, after) in first.iter().zip(&all[3..]) {
+            assert_eq!(before.handoff, after.handoff);
+            assert_eq!(after.session, resumed);
+        }
+        assert_eq!(waits(&mentioned, &conversation).await, expected);
+    }
 }

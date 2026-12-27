@@ -149,24 +149,23 @@ async fn claim_and_deliver(
             .await;
         }
     };
-    let recorded = if message.is_some_and(|message| message.answered) {
-        true
-    } else if let Some(message) = message.filter(|_| check_record) {
-        let Some(recorded) =
-            work::recorded_on_resume(state, &request, reference, message.sent_at_ms).await
-        else {
-            return record_queued_wake(
-                state,
-                session,
-                context,
-                &claim.delivery,
-                wake_capability,
-                work::ambiguous(state, session, after_window).await,
-                claimed_at_ms,
-            )
-            .await;
-        };
-        recorded
+    let recorded = if let Some(message) = message.filter(|_| check_record) {
+        match work::recorded_on_resume(state, &request, reference, message.sent_at_ms).await {
+            Some(taken) => taken,
+            None if work::answered_on_resume(state, &message).await => true,
+            None => {
+                return record_queued_wake(
+                    state,
+                    session,
+                    context,
+                    &claim.delivery,
+                    wake_capability,
+                    work::ambiguous(state, session, after_window).await,
+                    claimed_at_ms,
+                )
+                .await;
+            }
+        }
     } else {
         false
     };
@@ -242,7 +241,7 @@ async fn prepare_claim(
     } else {
         None
     };
-    let message = single.as_ref().and_then(|(_, message)| *message);
+    let (single, message) = single.map_or((None, None), |(text, message)| (Some(text), message));
     let separate = message.is_some();
     if check_record && !separate {
         return Err(person::UNAVAILABLE);
@@ -276,7 +275,7 @@ async fn prepare_claim(
     }
     let (handoff, through) = match (digest, single) {
         (Some((text, through)), _) => (text, Some(through)),
-        (None, Some((text, _))) => (text, None),
+        (None, Some(text)) => (text, None),
         (None, None) => (
             work::handoff(state, reference)
                 .await
@@ -811,10 +810,11 @@ pub(crate) async fn flush_session_wakes(
     let due = queued
         .iter()
         .filter(|entry| sessions.contains(&SessionWatchKey::of_session(&entry.session)))
+        .filter(|entry| !checking_at_rest(entry, now))
         .take(WAKE_RETRY_ATTEMPTS_PER_TICK);
     for entry in due {
         attempted.insert(entry.delivery.receipt_id.to_string(), now);
-        let _ = retry_queued_wake(state, entry, now).await;
+        let _ = retry_queued_wake(state, entry).await;
     }
 }
 
@@ -869,10 +869,13 @@ pub(crate) async fn retry_queued_wakes(
             });
         checking || now - last_attempt >= retry_interval_ms(now - queued.opened_at_ms)
     });
-    let due: Vec<_> = due.take(WAKE_RETRY_ATTEMPTS_PER_TICK).collect();
+    let due: Vec<_> = due
+        .filter(|entry| !checking_at_rest(entry, now))
+        .take(WAKE_RETRY_ATTEMPTS_PER_TICK)
+        .collect();
     for queued in due {
         attempted.insert(queued.delivery.receipt_id.to_string(), now);
-        let _ = retry_queued_wake(state, queued, now).await;
+        let _ = retry_queued_wake(state, queued).await;
     }
 }
 
@@ -906,19 +909,19 @@ fn remote_profile(queued: &QueuedOrchestrationWakeV1) -> Option<&str> {
     crate::client_link::remote_message_profile_tag(queued.interaction_id.as_deref()?)
 }
 
-async fn retry_queued_wake(
-    state: &ServiceState,
-    queued: &QueuedOrchestrationWakeV1,
-    now: i64,
-) -> Result<(), BackendDispatchError> {
-    if queued.delivery.wake.as_ref().is_some_and(|wake| {
+fn checking_at_rest(queued: &QueuedOrchestrationWakeV1, now: i64) -> bool {
+    queued.delivery.wake.as_ref().is_some_and(|wake| {
         wake.reason_code
             .as_ref()
             .is_some_and(|reason| reason.as_str() == work::CHECK_AT_REST)
             && now - wake.updated_at_ms < work::CHECK_WINDOW_MS
-    }) {
-        return Ok(());
-    }
+    })
+}
+
+async fn retry_queued_wake(
+    state: &ServiceState,
+    queued: &QueuedOrchestrationWakeV1,
+) -> Result<(), BackendDispatchError> {
     // At rest the change its Agent keeps goes first (#3902). A prompt held
     // for the session that change ends follows the Agent to its new one.
     if !crate::agent_runtime_at_rest::before_prompt(state, &queued.session).await {

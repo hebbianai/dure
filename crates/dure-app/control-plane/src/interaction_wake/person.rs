@@ -12,10 +12,10 @@ const MAX_PREVIEW_BYTES: usize = 12 * 1024;
 const MAX_WORD_BYTES: usize = 2048;
 pub(super) const UNAVAILABLE: &str = "provider_wake_person_message_unavailable";
 
-#[derive(Clone, Copy)]
 pub(super) struct WorkMessage {
     pub sent_at_ms: i64,
-    pub answered: bool,
+    pub conversation: ResourceId,
+    pub seq: u64,
 }
 
 pub(super) async fn include(
@@ -106,15 +106,10 @@ pub(super) async fn include(
                 break 'previews;
             }
             if dure_app_sqlite::owner_work_message(&message.interaction) {
-                let answered = through.is_none()
-                    && opened
-                        .reply_status(person.conversation.clone())
-                        .await
-                        .map_err(|_| BackendDispatchError::from(UNAVAILABLE))?
-                        .is_some_and(|status| status.answered >= person.seq);
                 work_message = Some(WorkMessage {
                     sent_at_ms: message.recorded_at_ms,
-                    answered,
+                    conversation: person.conversation.clone(),
+                    seq: person.seq,
                 });
             }
             preview.push_str(&part);
