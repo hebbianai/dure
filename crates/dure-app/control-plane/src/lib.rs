@@ -2385,7 +2385,24 @@ async fn show_session(state: &ServiceState, body: &SessionsShowBody) -> Result<V
     if let Some(workspace_id) = &body.workspace_id {
         arguments.extend(["--workspace".into(), workspace_id.clone()]);
     }
-    let mut session = query_hmux_sessions(&state.hmux_identity, &arguments).await?;
+    let mut session = match query_hmux_sessions(&state.hmux_identity, &arguments).await {
+        Err(error) if error == "hmux_session_query_failed" && body.workspace_id.is_some() => {
+            // A failed show alone proves nothing. Only exact discovery can confirm
+            // that the manifest is gone or the recorded session has exited.
+            use hmux_client::{LocalSessionCatalog, SessionLifecycle, SessionSelector};
+            let catalog = LocalSessionCatalog::new(&state.hmux_identity.discovery_root);
+            let selector = SessionSelector::new(&body.session_id, body.workspace_id.clone());
+            let lookup = tokio::task::spawn_blocking(move || catalog.find(&selector));
+            return Err(match timeout(HMUX_QUERY_TIMEOUT, lookup).await {
+                Ok(Ok(Err(e))) if e.is_session_absent() => "hmux_session_not_found".into(),
+                Ok(Ok(Ok(s))) if s.lifecycle == SessionLifecycle::Exited => {
+                    "hmux_session_exited".into()
+                }
+                _ => error,
+            });
+        }
+        result => result?,
+    };
     if !session.is_object()
         || session["session_id"] != body.session_id
         || body

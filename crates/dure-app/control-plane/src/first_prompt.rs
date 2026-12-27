@@ -216,6 +216,11 @@ impl FirstPrompts {
             host.first_prompt(terminal_epoch)
         });
         match said {
+            // Delivery may still hold the inspection from before the follower heard back.
+            FirstPrompt::Held => self
+                .answer(terminal_epoch)
+                .filter(|answer| answer.is_settled())
+                .unwrap_or(said),
             FirstPrompt::NotSaid | FirstPrompt::Unknown => {
                 self.answer(terminal_epoch).unwrap_or(said)
             }

@@ -758,3 +758,14 @@ test("a Host that already exited cannot keep a held send waiting", async () => {
   const { result } = observe([{ error: { code: "hmux_session_exited" } }], { args: firstArgs });
   expect(await result).toMatchObject({ exitCode: 2, firstPrompt: { state: "unknown" } });
 });
+
+test.each([
+  { error: { code: "backend_transport_remote_error", remoteCode: "hmux_session_not_found" } },
+  { error: { code: "backend_transport_remote_error", remoteCode: "hmux_session_exited" } },
+  snapshot({ session: { lifecycle: "exited", health: "exited", agentRuntimeState: null } }),
+])("a gone Host with no remembered answer settles a held prompt", async ended => {
+  const unread = { error: { code: "backend_transport_remote_error", remoteCode: "hmux_session_query_failed" } };
+  const { result, querySession } = observe([unread, ended], { args: firstArgs });
+  expect(await result).toMatchObject({ exitCode: 2, firstPrompt: { state: "unknown" } });
+  expect(querySession).toHaveBeenCalledTimes(2);
+});

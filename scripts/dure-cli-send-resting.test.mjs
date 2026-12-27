@@ -319,3 +319,24 @@ it("keeps a held send accepted when --track times out", async () => {
     process.exitCode = before;
   }
 });
+
+it("ends tracking when the Host exited without an agent state", async () => {
+  const awake = runtimeOf("agent-term", { ...resting, state: "stable" });
+  awake.receipt.authority.authority.terminalEpoch = "terminal-1";
+  const f = restingBackend({ [WAKE]: ({ body }) => body.message.kind === "follows"
+    ? refusal("agent_runtime_wake_first_prompt_only") : { ...awake, firstPrompt: { state: "held" } },
+    "sessions.show": () => ({ schemaVersion: 1, session: { ...sessionRow("session-new", "workspace-new"),
+      lifecycle: "exited", health: "exited", agentRuntimeState: null } }),
+  });
+  f.backend.profile.expected.capabilities.push("agent_spawn.first_prompt.v1");
+  const before = process.exitCode;
+  try {
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (elapsed += 90_000_000));
+    const c = await command(["worker", "--track", "--json", "hello"], { f });
+    expect(process.exitCode).toBe(2);
+    expect(JSON.parse(c.printed)).toMatchObject({ ok: false, firstPrompt: { state: "unknown" } });
+  } finally {
+    process.exitCode = before;
+  }
+});
