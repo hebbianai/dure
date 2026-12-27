@@ -215,7 +215,7 @@ async fn moved_account(
     login: &AgentExecutionProfileV1,
     observed_at_ms: i64,
 ) -> Result<MovedAccountV1, &'static str> {
-    let name = account_name(state, provider_id, login)
+    let name = account_name(&state.store, provider_id, login)
         .await?
         .unwrap_or_else(|| login.reference_id().unwrap_or("default").to_owned());
     Ok(MovedAccountV1 {
@@ -228,7 +228,7 @@ async fn moved_account(
 }
 
 pub(crate) async fn account_name(
-    state: &ServiceState,
+    store: &dure_app_sqlite::SqliteDomainStore,
     provider_id: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
 ) -> Result<Option<String>, &'static str> {
@@ -236,8 +236,7 @@ pub(crate) async fn account_name(
         credential_generation: Some(generation),
         ..
     } = login
-        && let Some(named) = state
-            .store
+        && let Some(named) = store
             .provider_account_names(provider_id)
             .await
             .map_err(|_| "agent_recovery_store_failed")?
@@ -246,8 +245,7 @@ pub(crate) async fn account_name(
     {
         return Ok(Some(named.name));
     }
-    let policy = state
-        .store
+    let policy = store
         .provider_recovery_policy(provider_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
@@ -416,10 +414,11 @@ pub(crate) async fn observe_pool(
     source: &AgentExecutionProfileV1,
     model: Option<&str>,
     observed_at_ms: i64,
+    terminal: bool,
 ) -> Result<crate::provider_credential_profile::RecoveryPoolObservationV1, &'static str> {
     let pool = state
         .credential_profiles
-        .observe_recovery_pool(source, model, None, policy, observed_at_ms)
+        .observe_recovery_pool(source, model, None, policy, observed_at_ms, terminal)
         .await;
     for usage in &pool.usage {
         state
@@ -463,6 +462,7 @@ async fn check_target(
         &record.source_login(),
         model.as_ref().map(|model| model.as_str()),
         observed_at_ms,
+        record.source_interaction_profile() == AgentInteractionProfileV1::NativeCli,
     )
     .await?;
     let last_turn_finished_at_ms = native_turn_finished_at(state, &record).await?;
@@ -555,6 +555,9 @@ fn kept_for_target_login(transition: &AgentRuntimeTransitionRecordV1) -> bool {
 /// Whether an apply refused before admission because the target's login
 /// itself is unavailable or changed since it was chosen.
 fn login_refused_before_admission(code: &str) -> bool {
+    if code == crate::provider_credential_profile::FIRST_SETUP_OPEN {
+        return true;
+    }
     [
         ProviderCredentialProfileErrorV1::Unavailable,
         ProviderCredentialProfileErrorV1::StaleGeneration,
