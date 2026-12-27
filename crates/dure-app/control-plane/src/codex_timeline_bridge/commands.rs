@@ -4,6 +4,13 @@ impl<S> AgentProviderCommands for CodexTimelineBridge<S>
 where
     S: AgentTimelineStore + 'static,
 {
+    fn compacting_since_ms(&self) -> Option<u64> {
+        self.connected
+            .load(Ordering::SeqCst)
+            .then(|| self.compaction.since())
+            .flatten()
+    }
+
     fn turn_replies(&self) -> Option<(&crate::agent_conversation::TurnReplies, Duration)> {
         Some((&self.replies, self.client.request_timeout()))
     }
@@ -29,6 +36,7 @@ where
                         "Codex already has an active turn",
                     ));
                 }
+                self.compaction.observe(false);
                 *active = Some(ActiveTurn {
                     turn_id: intent.turn_id.clone(),
                     client_message_id: intent.client_message_id.clone(),
@@ -231,6 +239,7 @@ where
             let provider_turn_id = active.provider_turn_id.ok_or_else(|| {
                 AgentProviderCommandErrorV1::new("turn_not_ready", "Codex turn has no provider id")
             })?;
+            self.compaction.observe(false);
             self.client
                 .request_with_timeout(
                     "turn/interrupt",

@@ -361,6 +361,7 @@ impl Script {
                     client_id: self.client(),
                     ask: None,
                     answers: None,
+                    replaces: None,
                     signed: None,
                 }
             }
@@ -429,6 +430,7 @@ impl Script {
                     client_id: self.client(),
                     ask: None,
                     answers: None,
+                    replaces: None,
                     signed: None,
                 },
                 // Only an agent asks, of its own person.
@@ -441,6 +443,7 @@ impl Script {
                     client_id: self.client(),
                     ask: Some(Box::default()),
                     answers: None,
+                    replaces: None,
                     signed: None,
                 },
                 4 => Command::Post {
@@ -455,6 +458,7 @@ impl Script {
                         seq,
                         value: Some(AskAnswer::Secret { given: false }),
                     })),
+                    replaces: None,
                     signed: None,
                 },
                 5 => Command::SetAsk {
@@ -815,6 +819,8 @@ fn odd_records() -> Vec<Change> {
         sent_at_ms: Some(u64::MAX),
         ask: None,
         answers: None,
+        replaces: None,
+        replaced_by: None,
         signed: Some(SignedAs {
             log: LogHead {
                 seq: i64::MAX as u64,

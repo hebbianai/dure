@@ -66,12 +66,12 @@ const AWAY_WORDS = {
  * the newest words (a working one's time in whole minutes), or `state` for
  * the row's accessible name alone. `stopped`: the words say why it
  * stopped, so a compact row, which shows none, says them there too.
- * `failed`: it rests after a turn that failed, so its mark is an error's. */
+ * `mark`: what its mark shows in place of its own session's activity. */
 function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true; resting?: true; stopped?: true; failed?: true } {
+): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error"; stopped?: true } {
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
@@ -96,7 +96,7 @@ function useAgentWords(
 	);
 	const turnStopped = useSyncExternalStore(subscribeSettledWork, () => turnWasStopped(row.key));
 	const time = useWorkedFor(
-		now?.kind === "responding" ? now.sinceMs : undefined,
+		now?.kind === "responding" ? now.compactingSinceMs ?? now.sinceMs : undefined,
 	);
 	const resting = useRestingText(
 		now && "messageWaits" in now ? now.restingSinceMs : undefined,
@@ -110,7 +110,7 @@ function useAgentWords(
 		if (turnStopped && !now.restsAfterFailure) return {
 			words: t("work.conversations.stopped"),
 			stopped: true,
-			...(resting ? { state: resting, resting: true as const } : {}),
+			...(resting ? { state: resting, mark: "waiting" as const } : {}),
 			...(now.kind === "unreached" ? {} : { ended: true as const }),
 		};
 		const said = now.restsAfterFailure
@@ -124,17 +124,17 @@ function useAgentWords(
 		return {
 			...(now.inPlace ? { words: said } : { state: said }),
 			...ended,
-			...(resting ? { resting: true as const } : {}),
-			...(now.restsAfterFailure ? { stopped: true as const, failed: true as const } : {}),
+			mark: !resting ? undefined : now.restsAfterFailure ? "error" : "waiting",
+			...(now.restsAfterFailure ? { stopped: true as const } : {}),
 		};
 	}
 	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
 	const word = t(
-		now.unconfirmed
+		now.compactingSinceMs !== undefined ? "common.compacting" : now.unconfirmed
 			? "agents.progress.unconfirmed"
 			: AGENT_STATUS_MARK[now.display].labelKey,
 	);
-	return { words: time ? `${word} · ${time}` : word };
+	return { words: time ? `${word} · ${time}` : word, mark: now.compactingSinceMs !== undefined ? "working" : undefined };
 }
 
 /** Today's time, else the day. */
@@ -267,7 +267,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							agent
 							size={14}
 							provider={workRowProvider(row)}
-							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? (said.failed ? "error" : "waiting") : waitsForLead ? "waiting" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.mark ?? (waitsForLead ? "waiting" : session))}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">

@@ -11,7 +11,7 @@ export const sessionsEnglishTranslations: Record<string, string> = {
 	"sessions.actions.openInNewPane": "Open in a new pane",
 	"sessions.actions.openPaneInDesktop": "Open pane in {desktop}",
 	"sessions.actions.openWorkingDirectory": "Open working directory",
-	"sessions.credentials.remoteRuntimeUpdateRequired": "The remote Hmux runtime's reconciliation contract could not be confirmed. Update the runtime and try again. Because the outcome is uncertain, the pane remains on its current binding.",
+	"sessions.credentials.remoteRuntimeUpdateRequired": "Could not confirm the remote runtime version. Update Dure on the remote server and try again. Because the outcome is uncertain, the pane stays on its current session.",
 	"sessions.exactResume.conversationPickerLabel": "Exact conversation to recover",
 	"sessions.exactResume.failureReason": "Recovery failure reason",
 	"sessions.exactResume.noRecoverableConversations": "No recoverable conversations were found in this working directory.",

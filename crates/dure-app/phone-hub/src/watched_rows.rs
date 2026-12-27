@@ -632,6 +632,7 @@ impl WatchedRows {
             if presentation.resting_since_ms.is_none() {
                 presentation.display_state = Some(shows.display_state.as_str().to_owned());
             }
+            presentation.compacting_since_ms = chat.reading.compacting_since_unix_ms;
             presentation.signed_out = None;
             presentation.switching_account = None;
             presentation.terminal_dialog = None;
@@ -752,6 +753,7 @@ impl WatchedRows {
             });
             let shows = row_state::shows(&watched.reading, sign_out);
             presentation.display_state = Some(shows.display_state.as_str().to_owned());
+            presentation.compacting_since_ms = watched.reading.compacting_since_unix_ms;
             presentation.signed_out = shows.signed_out.then_some(true);
             presentation.switching_account = shows.switching_account.then_some(true);
             presentation.terminal_dialog = shows.terminal_dialog.then_some(true);

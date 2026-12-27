@@ -414,7 +414,7 @@ pub use session_checkout::{
     SessionCheckoutOwnerV1, SessionCheckoutRecordV1,
 };
 pub use work_claim::*;
-pub use work_message::work_message_preview;
+pub use work_message::{typed_work_message, work_message_preview};
 pub use workflow::{
     DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1, DelegateOncePreparedV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,

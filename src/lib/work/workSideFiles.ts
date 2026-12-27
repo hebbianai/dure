@@ -1,5 +1,6 @@
 // Pure model for the Work conversation's Files tab (#2651): files sent by the
 // agent newest first, plus links to pull requests and issues in its messages.
+import { replacedMessages } from "@/lib/team/messageVersions";
 import type {
 	TeamAttachment,
 	TeamMessage,
@@ -58,12 +59,14 @@ export function extractWorkSideFiles(
 		.filter((message) => isAgentMessage(message, directory, viewer))
 		.sort((left, right) => right.seq - left.seq);
 
+	const replaced = replacedMessages(messages);
 	const files: WorkSideFileItem[] = [];
 	const links: WorkSideLinkItem[] = [];
 	const seenLinks = new Set<string>();
 
 	for (const message of agentMessages) {
-		if (message.attachments && message.attachments.length > 0) {
+		// Of a file sent again, the newest version alone.
+		if (message.attachments && message.attachments.length > 0 && !replaced.has(message.seq)) {
 			for (const attachment of message.attachments) {
 				files.push({
 					key: `${message.seq}:${attachment.id}`,

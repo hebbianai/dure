@@ -34,7 +34,7 @@ function useWorkingAgentCount(provider: Provider) {
 
 /** 활성 계정을 구독으로 읽는다 — activeAccount()는 getState 기반이라 전환에
  *  반응하지 않는다(계정을 바꿔도 숫자가 그대로였던 원인 중 하나). */
-function useActiveAccount(provider: Provider) {
+export function useActiveAccount(provider: Provider) {
 	const activeId = useStore((s) => s.activeAccounts[provider]);
 	const accounts = useStore((s) => s.accounts);
 	return accounts.find((a) => a.provider === provider && a.id === activeId);

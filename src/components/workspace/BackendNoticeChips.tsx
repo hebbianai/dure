@@ -47,18 +47,8 @@ function BackendNoticeChip({ notice }: { notice: BackendNotice }) {
 		"rounded border px-1.5 py-0.5 text-[10px] leading-none font-medium",
 		tone.chip,
 	);
-	const title = (
-		<span className="grid gap-0.5">
-			{notice.detail.map((line) => (
-				<span key={line}>{line}</span>
-			))}
-			{action && (
-				<span className="mt-1 text-primary-foreground/70">{action.hint}</span>
-			)}
-		</span>
-	);
 	return (
-		<Titled title={title}>
+		<Titled title={notice.detail.join("\n")} description={action?.hint}>
 			{action ? (
 				<button
 					type="button"

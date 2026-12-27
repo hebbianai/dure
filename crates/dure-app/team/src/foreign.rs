@@ -53,6 +53,8 @@ impl Foreign<'_> {
             attachments,
             ask,
             answers,
+            replaces: _,
+            replaced_by: _,
             device: _,
             sent_at_ms,
             signed: _,

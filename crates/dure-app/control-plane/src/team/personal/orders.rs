@@ -241,7 +241,9 @@ impl Opened {
                     let Some(newest) = &mut row.newest else {
                         continue;
                     };
-                    row.unread = order.unread(newest.seq, row.last_read_seq);
+                    row.unread -= order
+                        .not_theirs(newest.seq, row.last_read_seq)
+                        .min(row.unread);
                     // Desktop DMs have exactly one other party. Their preview
                     // only distinguishes "You" from that party. The phone
                     // also needs the lead to recognize the timeline speaker.
@@ -260,7 +262,8 @@ impl Opened {
             Answer::Conversations { items, .. } => {
                 for row in items {
                     if let Some(order) = active(&row.conversation.id) {
-                        row.unread = order.unread(row.conversation.last_seq, row.last_read_seq);
+                        let last = row.conversation.last_seq;
+                        row.unread -= order.not_theirs(last, row.last_read_seq).min(row.unread);
                     }
                 }
             }
@@ -288,14 +291,16 @@ impl Opened {
 }
 
 impl Order {
-    /// Only opening the conversation should advance its real read mark.
-    fn unread(&self, last: u64, read: u64) -> u64 {
-        let read = read.max(1);
-        if last <= read {
-            return 0;
+    /// How many messages after `read`, up to `last`, are not for the person
+    /// to read: the lead's order, and each report to it. A notice between
+    /// the two stays unread until they open the conversation, which alone
+    /// advances its real read mark.
+    fn not_theirs(&self, last: u64, read: u64) -> u64 {
+        let order = u64::from(read == 0 && last > 0);
+        let after = read.max(1) + 1;
+        if last < after {
+            return order;
         }
-        // Exclude the lead's reports individually. A notice between the
-        // order and a delayed report stays unread until the person reads it.
-        last - read - self.reports.range(read + 1..=last).count() as u64
+        order + self.reports.range(after..=last).count() as u64
     }
 }

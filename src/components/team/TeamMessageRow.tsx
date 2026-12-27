@@ -18,6 +18,7 @@ import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { SecretCard, TeamAsk } from "@/components/team/TeamAsk";
 import { TeamRefusedChanges, TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
+import { TeamNewerVersion, TeamVersions } from "@/components/team/TeamVersions";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
@@ -26,6 +27,7 @@ import { canSendAgain, sentAgainAs, visibleReceipt } from "@/lib/team/deliveryWa
 import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { messageQuote } from "@/lib/team/messageQuote";
+import type { EarlierVersions } from "@/lib/team/messageVersions";
 import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
 import {
 	type ConversationKey,
@@ -91,6 +93,9 @@ export function TeamMessageRow({
 	message,
 	grouped,
 	thread,
+	versions,
+	newer,
+	asked,
 	granted,
 	inThread,
 	onOpenThread,
@@ -101,6 +106,12 @@ export function TeamMessageRow({
 	message: TeamMessage;
 	grouped: boolean;
 	thread?: ThreadSummary;
+	/** The versions folded under it. */
+	versions?: EarlierVersions;
+	/** The number of its newest version, where that is another. */
+	newer?: number;
+	/** The message the person went to, while its row is marked. */
+	asked?: number;
 	granted: readonly string[];
 	inThread: boolean;
 	onOpenThread(root: number, opener: HTMLElement): void;
@@ -349,6 +360,8 @@ export function TeamMessageRow({
 				{!deleted && (message.ask?.response || message.ask?.permission) && (
 					<TeamAsk conversation={conversation} message={message} />
 				)}
+				{!deleted && versions && <TeamVersions conversation={conversation} versions={versions} asked={asked} />}
+				{!deleted && newer !== undefined && <TeamNewerVersion conversation={conversation} seq={newer} />}
 				{!deleted && (
 					<Reactions
 						message={message}

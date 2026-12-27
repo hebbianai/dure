@@ -15,7 +15,7 @@
 //! are held to that list and to `crates/dure-app/testdata/work-message-v1.json`.
 
 /// Every form of the instructions, one a line, the newest first. `{word}`
-/// stands for what varies ([`after_form`]).
+/// stands for what varies ([`read_form`]).
 const FORMS: &str = include_str!("work_message_forms.txt");
 const KNOWN: &str = " Dure marks a mention by this Message's sender `origin`, never by its label, \
                      which any sender can write.";
@@ -35,7 +35,7 @@ const MAX_ANSWERED: usize = 200;
 /// nothing, and for any other text.
 #[must_use]
 pub fn work_message_preview(text: &str) -> Option<String> {
-    let mut after = after_instructions(text)?;
+    let mut after = instructions(text)?.after;
     let mut words = Vec::new();
     while let Some(quoted) = after.strip_prefix('>') {
         let (line, rest) = quoted.split_once('\n').unwrap_or((quoted, ""));
@@ -66,9 +66,39 @@ pub fn work_message_preview(text: &str) -> Option<String> {
     (!names.is_empty()).then(|| names.join(", "))
 }
 
-/// What follows the instructions in `text`, when they are word for word one
-/// of the forms, with the message a reply answers taken away too.
-fn after_instructions(text: &str) -> Option<&str> {
+/// The number of the message `text` is, when it is word for word what Dure
+/// types into a terminal without an inbox for a message its person wrote in
+/// their direct conversation. The text proves nothing by itself: anyone can
+/// copy it.
+#[must_use]
+pub fn typed_work_message(text: &str) -> Option<u64> {
+    let instructions = instructions(text)?;
+    // A channel counts its own messages.
+    if !instructions.titled || instructions.name.is_some() {
+        return None;
+    }
+    // Nothing but the person's words and files may follow.
+    work_message_preview(text)?;
+    let seq: u64 = instructions.seq.parse().ok()?;
+    (seq > 0 && seq.to_string() == instructions.seq).then_some(seq)
+}
+
+/// The instructions a text starts with, and what follows them.
+struct Instructions<'t> {
+    /// They stand under the title a terminal is typed.
+    titled: bool,
+    /// The channel they name. `None` for a direct conversation.
+    name: Option<&'t str>,
+    /// The number of the message, as written.
+    seq: &'t str,
+    /// Whether they say that the message is a reply.
+    reply: bool,
+    after: &'t str,
+}
+
+/// The instructions in `text`, when they are word for word one of the forms.
+/// The message a reply answers is taken away from what follows too.
+fn instructions(text: &str) -> Option<Instructions<'_>> {
     // Typed into a terminal, it stands under its title, which names the same
     // place, where a backtick needs no care.
     let titled = text
@@ -77,9 +107,9 @@ fn after_instructions(text: &str) -> Option<&str> {
         .and_then(|(title, message)| Some((title.strip_prefix(TITLE)?, message)))
         .filter(|(place, _)| *place == DIRECT || place.starts_with('#'));
     let message = titled.map_or(text, |(_, message)| message);
-    let (name, reply, rest) = FORMS.lines().find_map(|form| after_form(form, message))?;
+    let mut read = FORMS.lines().find_map(|form| read_form(form, message))?;
     if let Some((place, _)) = titled {
-        let same = match name {
+        let same = match read.name {
             Some(name) => place
                 .strip_prefix('#')
                 .is_some_and(|place| place.replace('`', "'") == name),
@@ -89,13 +119,16 @@ fn after_instructions(text: &str) -> Option<&str> {
             return None;
         }
     }
-    Some(if reply { after_answered(rest) } else { rest })
+    read.titled = titled.is_some();
+    if read.reply {
+        read.after = after_answered(read.after);
+    }
+    Some(read)
 }
 
-/// Reads `text` as `form`: the channel it names, whether it says that the
-/// message is a reply, and what follows. A `{word}` that comes twice is the
-/// same both times.
-fn after_form<'t>(form: &str, text: &'t str) -> Option<(Option<&'t str>, bool, &'t str)> {
+/// Reads `text`, without a title, as `form`. A `{word}` that comes twice is
+/// the same both times.
+fn read_form<'t>(form: &str, text: &'t str) -> Option<Instructions<'t>> {
     let mut parts = form.split('{');
     let mut text = text.strip_prefix(parts.next()?)?;
     let mut read: Vec<(&str, &str)> = Vec::new();
@@ -128,10 +161,17 @@ fn after_form<'t>(form: &str, text: &'t str) -> Option<(Option<&'t str>, bool, &
         }
         .strip_prefix(literal)?;
     }
-    let name = read
-        .iter()
-        .find_map(|(word, value)| (*word == "name").then_some(*value));
-    Some((name, reply, text.strip_prefix("\n\n")?))
+    let value = |wanted: &str| {
+        read.iter()
+            .find_map(|(word, value)| (*word == wanted).then_some(*value))
+    };
+    Some(Instructions {
+        titled: false,
+        name: value("name"),
+        seq: value("seq")?,
+        reply,
+        after: text.strip_prefix("\n\n")?,
+    })
 }
 
 /// Whether `char` may stand in what a form's `word` stands for.
@@ -210,7 +250,7 @@ fn is_path(file: &str) -> bool {
 mod tests {
     use serde_json::Value;
 
-    use super::work_message_preview;
+    use super::{DIRECT, FORMS, TITLE, typed_work_message, work_message_preview};
 
     #[test]
     fn previews_follow_the_shared_vectors() {
@@ -234,6 +274,65 @@ mod tests {
                 "{}",
                 other["case"]
             );
+        }
+    }
+
+    /// `message` under the title it is typed with.
+    fn titled(message: &str) -> String {
+        format!("{TITLE}{DIRECT}\n\n{message}")
+    }
+
+    #[test]
+    fn every_direct_form_names_its_message_once_it_is_typed_under_its_title() {
+        let mut direct = 0;
+        for form in FORMS.lines() {
+            let message = form
+                .replace("{seq}", "12")
+                .replace("{known}", "")
+                .replace("{claim}", super::CLAIM)
+                .replace("{name}", "notes")
+                .replace("{id}", "res-1")
+                .replace("{thread}", "7");
+            let message = format!("{message}\n\n> Which one?\n");
+            if form.contains("{name}") {
+                // A channel counts its own messages.
+                let typed = format!("{TITLE}#notes\n\n{message}");
+                assert!(work_message_preview(&typed).is_some(), "{form}");
+                assert_eq!(typed_work_message(&typed), None, "{form}");
+                continue;
+            }
+            direct += 1;
+            let typed = titled(&message);
+            assert_eq!(typed_work_message(&typed), Some(12), "{form}");
+            // A provider may leave out the last line break.
+            assert_eq!(typed_work_message(typed.trim_end()), Some(12), "{form}");
+            assert_eq!(typed_work_message(&message), None, "{form}");
+            assert_eq!(typed_work_message(&format!("{typed}Why?")), None, "{form}");
+        }
+        assert!(direct > 0);
+    }
+
+    #[test]
+    fn only_a_number_as_dure_writes_it_names_a_typed_message() {
+        let vectors: Value =
+            serde_json::from_str(include_str!("../testdata/work-message-v1.json")).unwrap();
+        for other in vectors["whole"].as_array().unwrap() {
+            let text = other["prompt"].as_str().unwrap();
+            for text in [text.to_owned(), titled(text)] {
+                assert_eq!(typed_work_message(&text), None, "{}", other["case"]);
+            }
+        }
+        let message = vectors["messages"][0]["prompt"].as_str().unwrap();
+        for (number, read) in [
+            ("1", Some(1)),
+            ("18446744073709551615", Some(u64::MAX)),
+            ("18446744073709551616", None),
+            ("012", None),
+            ("0", None),
+            ("+1", None),
+        ] {
+            let text = titled(&message.replace("(message 12)", &format!("(message {number})")));
+            assert_eq!(typed_work_message(&text), read, "{number}");
         }
     }
 }
