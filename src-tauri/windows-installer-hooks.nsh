@@ -15,7 +15,7 @@
 
 ; One that still runs stays. That is no error of the installation.
 !macro DURE_DELETE_SET_ASIDE PROGRAM
-  Delete "$INSTDIR\${PROGRAM}.old-*"
+  Delete "$INSTDIR\${PROGRAM}.dure-old-*"
   ClearErrors
 !macroend
 
@@ -27,14 +27,20 @@
       FileClose $R8
     ${Else}
       StrCpy $R8 1
-      ${While} ${FileExists} "$INSTDIR\${PROGRAM}.old-$R8"
+      ${While} ${FileExists} "$INSTDIR\${PROGRAM}.dure-old-$R8"
         IntOp $R8 $R8 + 1
       ${EndWhile}
       ClearErrors
-      Rename "$INSTDIR\${PROGRAM}" "$INSTDIR\${PROGRAM}.old-$R8"
+      Rename "$INSTDIR\${PROGRAM}" "$INSTDIR\${PROGRAM}.dure-old-$R8"
       ${IfNot} ${Errors}
         ; The person can still cancel. What was installed then works as before.
-        CopyFiles /SILENT "$INSTDIR\${PROGRAM}.old-$R8" "$INSTDIR\${PROGRAM}"
+        CopyFiles /SILENT "$INSTDIR\${PROGRAM}.dure-old-$R8" "$INSTDIR\${PROGRAM}"
+        ${If} ${Errors}
+          ; No room for the copy, say: put the program itself back.
+          ClearErrors
+          Delete "$INSTDIR\${PROGRAM}"
+          Rename "$INSTDIR\${PROGRAM}.dure-old-$R8" "$INSTDIR\${PROGRAM}"
+        ${EndIf}
       ${EndIf}
     ${EndIf}
     ClearErrors
