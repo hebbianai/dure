@@ -215,6 +215,7 @@ interface AgentChatSessionActions {
 	 * could not confirm its delivery: only while it is the one the session
 	 * can send again, and at most once (`unconfirmedToSendAgain`). */
 	sendUnconfirmedAgain(clientMessageId: string): Promise<void>;
+	queueMessage?(input: string): Promise<void>;
 	/** Answers whether to bring a turn's changes from the cloud, while
 	 * `itemId`'s is the open question: `message` asks the agent for them,
 	 * none is Not now. */

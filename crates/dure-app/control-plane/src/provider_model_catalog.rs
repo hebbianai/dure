@@ -148,10 +148,19 @@ impl Drop for CatalogProcess {
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static CATALOG_FAILURE: &'static str;
+}
+
 pub(crate) async fn read(
     body: Value,
     chat_runtimes: &StructuredProviderRuntimeRegistry,
 ) -> Result<Value, BackendDispatchError> {
+    #[cfg(test)]
+    if let Ok(code) = CATALOG_FAILURE.try_with(|code| *code) {
+        return Err(code.into());
+    }
     read_in(
         body,
         chat_runtimes,
@@ -277,7 +286,7 @@ async fn read_in(
     ))
 }
 
-fn catalog_response(models: Vec<Value>, chat_runtime_version: Option<String>) -> Value {
+pub(crate) fn catalog_response(models: Vec<Value>, chat_runtime_version: Option<String>) -> Value {
     let mut response = json!({"schemaVersion": 1, "models": models});
     if let Some(version) = chat_runtime_version.filter(|version| exact_version(version)) {
         response["chatRuntimeVersion"] = version.into();
@@ -324,8 +333,6 @@ async fn discover(
     }
     let mut reader = BufReader::new(stdout.take(MAX_OUTPUT + 1));
     let mut remaining = MAX_OUTPUT;
-    let mut models = Vec::new();
-    let mut cursors = std::collections::BTreeSet::new();
     let mut initialized = false;
     if matches!(source, CatalogSource::CodexAppServer) {
         send(
@@ -401,8 +408,41 @@ async fn discover(
                 return Err("provider_catalog_initialize_failed");
             }
             send(&mut stdin, json!({"method": "initialized"})).await?;
-            send(&mut stdin, json!({"id": 2, "method": "model/list", "params": {"includeHidden": false, "limit": 100}})).await?;
-        } else if response["id"] == 2 {
+            return codex_models(&mut stdin, &mut reader, remaining, 2).await;
+        }
+    }
+}
+
+/// A listing on an initialized server. A launch can ask the same process
+/// that just confirmed the login and its home.
+pub(crate) async fn codex_models(
+    stdin: &mut ChildStdin,
+    reader: &mut (impl AsyncBufReadExt + Unpin),
+    mut remaining: u64,
+    id: u8,
+) -> Result<Vec<Value>, &'static str> {
+    let mut models = Vec::new();
+    let mut cursors = std::collections::BTreeSet::new();
+    send(
+        stdin,
+        json!({"id":id, "method":"model/list", "params":{"includeHidden":false,"limit":100}}),
+    )
+    .await?;
+    loop {
+        let mut line = Vec::new();
+        let size = reader
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|_| "provider_catalog_read_failed")?;
+        if size == 0 {
+            return Err("provider_catalog_closed");
+        }
+        remaining = remaining
+            .checked_sub(size as u64)
+            .ok_or("provider_catalog_output_limit")?;
+        let response: Value =
+            serde_json::from_slice(&line).map_err(|_| "provider_catalog_protocol_invalid")?;
+        if response["id"] == id {
             if response.get("error").is_some() {
                 return Err("provider_catalog_unavailable");
             }
@@ -420,7 +460,7 @@ async fn discover(
                 .filter(|cursor| !cursor.is_empty())
             {
                 Some(cursor) if cursors.insert(cursor.to_owned()) => {
-                    send(&mut stdin, json!({"id": 2, "method": "model/list", "params": {"includeHidden": false, "limit": 100, "cursor": cursor}})).await?;
+                    send(stdin, json!({"id": id, "method": "model/list", "params": {"includeHidden": false, "limit": 100, "cursor": cursor}})).await?;
                 }
                 Some(_) => return Err("provider_catalog_cursor_repeated"),
                 None => return Ok(models),

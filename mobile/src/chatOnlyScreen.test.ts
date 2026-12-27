@@ -4,6 +4,8 @@ import { RESTING, workFixture } from "../qa/workFixture";
 import { hubSessionOrigin } from "./allSessions";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
 import type { agentWay } from "./homeListing";
+import { t } from "./i18n";
+import type { HubProbeSession } from "./ipc";
 import type { TalkController } from "./talkView";
 
 const made = vi.hoisted(() => ({
@@ -75,6 +77,42 @@ describe("the conversation on screen", () => {
 		reachable = false;
 		screens.listed();
 		expect(button()).toBeNull();
+		screens.dispose();
+	});
+
+	it("opens a chat agent that ended with its cloud turn unconfirmed for reading only (#4607)", () => {
+		const listing = workFixture(false, Date.now(), RESTING);
+		const hub = listing.hubs.find((each) => each.sessions.length > 0)!;
+		const drawn = (screens: ReturnType<typeof open>, presentation: NonNullable<HubProbeSession["presentation"]>) => {
+			// A chat row is always `ready`: only what it shows says that it ended.
+			const session = { ...hub.sessions[0]!, ready: true, lifecycle: "ready", agent_chat: true, presentation };
+			const source = hubSessionOrigin({ kind: "hub", hubId: hub.hubId, hubLabel: hub.hubLabel, reachable: true, session });
+			const page = screens.render({ source, session }, vi.fn());
+			return { composer: page.querySelector(".chat__composer") !== null, closed: page.querySelector(".chat__closed")?.textContent };
+		};
+		const composer = (presentation: NonNullable<HubProbeSession["presentation"]>) => {
+			const screens = open();
+			const shown = drawn(screens, presentation);
+			screens.dispose();
+			return shown;
+		};
+		// As the hub sends it.
+		expect(composer({ displayState: "exited", cloudTurnUnconfirmed: true, removable: true }))
+			.toEqual({ composer: false, closed: t("chat.ended") });
+		// A message still wakes one that rests, and reaches one that runs.
+		for (const takes of [
+			{ displayState: "exited", restingSinceMs: 1, cloudTurnUnconfirmed: true },
+			{ displayState: "working", cloudTurnUnconfirmed: true },
+			{ displayState: "exited" },
+		] as const) expect(composer(takes)).toEqual({ composer: true, closed: undefined });
+		// Opened again from the list, the chat of an agent that was started again
+		// takes messages. One that is stopped while its chat is open keeps what
+		// the person typed.
+		const screens = open();
+		const ended = { displayState: "exited", cloudTurnUnconfirmed: true } as const;
+		expect(drawn(screens, ended).composer).toBe(false);
+		expect(drawn(screens, { displayState: "working" })).toEqual({ composer: true, closed: undefined });
+		expect(drawn(screens, ended).composer).toBe(true);
 		screens.dispose();
 	});
 

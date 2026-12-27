@@ -10,8 +10,9 @@
 //! puts each where the desktop puts an agent it has not opened, so a phone
 //! already in use lists it.
 //!
-//! No removed row comes back this way: removing an agent stops it, and only
-//! an agent that runs, or rests until a message wakes it (#3928), is named.
+//! No removed row comes back this way: only an agent that runs, or rests until
+//! a message wakes it (#3928), or that was stopped, not removed, with its last
+//! turn in a cloud unconfirmed (#4607), is named.
 
 use super::layout::{SessionPlacement, SidebarLayout};
 use dure_hub_protocol::catalog::SessionPresentation;
@@ -29,7 +30,7 @@ pub struct SessionKey {
     pub workspace_id: String,
 }
 
-/// A running or resting agent of this box that its host names for a seat.
+/// An agent of this box that its host lists and names for a seat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnplacedAgent {
     /// The key its row is listed under: its current Hmux session's id, or a

@@ -45,6 +45,14 @@ const launchAccount = {
     "account-default-switched", "account-default-picked", "account-cloud"],
 };
 
+const paneHealthHover = {
+  page: "scripts/qa/pane-health-hover.fixture.html",
+  scenes: ["", "-ko"].flatMap((lang) =>
+    ["stopped-known", "stopped-unknown", "error-known", "error-unknown", "recovering-known", "stopped-nothing"].map(
+      (scene) => `${scene}${lang}`,
+    )),
+};
+
 /**
  * The pages a capture can show. `app` is the whole app over the canned
  * backend; the others are QA browser fixtures that render their components
@@ -96,6 +104,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 360 },
     scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "changed", "changed-here", "chat", "branch", "late"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
+  },
+  "pane-health-hover": {
+    ...paneHealthHover,
+    viewport: { width: 560, height: 380 },
+    about: "The open hover of a pane's health chip: stopped answering, not connected or recovering, with a reason Dure knows, one it doesn't, or nothing known",
+  },
+  "pane-health-hover-narrow": {
+    ...paneHealthHover,
+    viewport: { width: 320, height: 380 },
+    about: "The same hover in a 320px window",
   },
   "backend-commands": {
     ...backendCommands,

@@ -406,3 +406,63 @@ async fn schema_seventy_seven_gains_person_inputs_and_drops_them_with_the_conver
         .unwrap();
     assert!(marks(&store).await.is_empty());
 }
+
+#[tokio::test]
+async fn delivery_tail_counts_acceptance_once_even_if_opened_while_prepared() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("store.sqlite")).await;
+    let binding = interaction_binding();
+    store
+        .record_agent_turn_intent(&input("test"), PERSON)
+        .await
+        .unwrap();
+    let (cursor, pending) = store.delivered_inputs(&binding, 0, 0).await.unwrap();
+    assert!(pending.is_empty());
+    started(&store, "test", AgentTurnEffectStateV1::Accepted).await;
+    let (after, accepted) = store.delivered_inputs(&binding, cursor, 0).await.unwrap();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].at_ms, 150);
+    assert!(accepted[0].person);
+    assert!(
+        store
+            .delivered_inputs(&binding, after, 0)
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    assert!(
+        store
+            .delivered_inputs(&binding, 0, 151)
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn compaction_finds_the_latest_effect_by_session_and_literal_prefix() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("store.sqlite")).await;
+    let session = interaction_binding().interaction_session_id;
+    new_turn(&store, "notice-1", None, 1).await;
+    new_turn(&store, "unrelated", None, 2).await;
+    let keys = || store.latest_inputs_with_prefix(&session, "input-notice-");
+    assert_eq!(keys().await.unwrap(), ["input-notice-1"]);
+    assert!(
+        store
+            .latest_inputs_with_prefix(&session, "input-missing-")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .record_agent_turn_intent(&input("notice-2"), None)
+        .await
+        .unwrap();
+    started(&store, "notice-2", AgentTurnEffectStateV1::Failed).await;
+    let mut both = keys().await.unwrap();
+    both.sort();
+    assert_eq!(both, ["input-notice-1", "input-notice-2"]);
+}
