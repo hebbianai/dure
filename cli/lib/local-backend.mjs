@@ -752,11 +752,9 @@ function startService({
   // The hub keeps this reason in its run record (`dure diagnostics` shows it)
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
-  const started = spawnService(executable, argv, {
+  return noteAppStart(root, environment, spawnService(executable, argv, {
     cwd: localBackendServiceWorkingDirectory(environment), env: serviceEnvironment,
-  });
-  noteAppStart(root, started.processId, environment);
-  return started;
+  }));
 }
 
 // The exact service that `read` describes (at `generation`, when given), once
@@ -1069,12 +1067,7 @@ async function ensureService(options) {
     // an open app also replaces the owner that an app now gone has started.
     if (
       observation &&
-      currentServiceAuthority(
-        existingDescriptor,
-        observation,
-        controlPlaneIdentity,
-        hmuxIdentity,
-      ) &&
+      currentServiceAuthority(existingDescriptor, observation, controlPlaneIdentity, hmuxIdentity) &&
       !appThatStartedItIsGone(root, existingDescriptor.processId, options.environment)
     ) {
       return profileForDescriptor(existingDescriptor);

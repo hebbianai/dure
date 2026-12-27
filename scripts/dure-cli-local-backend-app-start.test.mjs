@@ -35,7 +35,7 @@ const quit = (child) =>
     child.once("exit", resolve);
     child.kill("SIGKILL");
   });
-const note = (backend, app) => noteAppStart(root, backend.pid, environmentOf(app.pid), "darwin");
+const note = (backend, app) => noteAppStart(root, environmentOf(app.pid), { processId: backend.pid }, "darwin");
 const isGone = (backend, environment = thisApp, platform = "darwin") =>
   appThatStartedItIsGone(root, backend.pid, environment, platform);
 const noteFile = (backend) => join(root, "cache", "backend-app", `${backend.pid}.json`);
@@ -69,7 +69,7 @@ describe.skipIf(process.platform === "win32")("the app process that started the 
 
   it("is not asked about a backend that no app started", async () => {
     const [backend, app] = [start(), start()];
-    noteAppStart(root, backend.pid, {}, "darwin");
+    noteAppStart(root, {}, { processId: backend.pid }, "darwin");
     expect(isGone(backend)).toBe(false);
     // Nor about one that got the process ID of an earlier backend.
     note(backend, app);

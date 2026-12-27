@@ -40,14 +40,15 @@ function callingApp(environment, platform) {
   return platform === "darwin" ? processId(Number(environment[APP_PROCESS_ENVIRONMENT])) : null;
 }
 
-/** Notes that the app behind this CLI started the backend process `backend`.
- * That is done at its start: the app may quit, or another CLI may put this
- * backend in place, before it is ready. */
-export function noteAppStart(root, backend, environment, platform = process.platform) {
+/** Notes that the app behind this CLI started the backend `started` (from
+ * `spawnService`), and returns that. It is done at its start: the app may quit,
+ * or another CLI may put this backend in place, before it is ready. */
+export function noteAppStart(root, environment, started, platform = process.platform) {
   const app = callingApp(environment, platform);
-  if (app === null || processId(backend) === null) return;
+  const backend = processId(started.processId);
+  if (app === null || backend === null) return started;
   const [backendStartedAt, appStartedAt] = [startOf(backend), startOf(app)];
-  if (!backendStartedAt || appStartedAt === undefined) return;
+  if (!backendStartedAt || appStartedAt === undefined) return started;
   try {
     const path = notePath(root, backend);
     writeOwnerCacheJson(path, { schemaVersion: 1, backendStartedAt, app, appStartedAt }, MAX_NOTE_BYTES);
@@ -58,6 +59,7 @@ export function noteAppStart(root, backend, environment, platform = process.plat
   } catch {
     // Without the note this backend stays when the app opens again, as before.
   }
+  return started;
 }
 
 /** Whether an open app asks, and the app process that started the backend
