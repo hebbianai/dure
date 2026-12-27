@@ -367,7 +367,7 @@ impl LimitNotices {
 }
 
 async fn limit_account(state: &ServiceState, reading: &LimitReading) -> Option<String> {
-    let name = account_name(state, &reading.provider, &reading.login)
+    let name = account_name(&state.store, &reading.provider, &reading.login)
         .await
         .ok()?;
     Some(

@@ -12,6 +12,7 @@ pub(crate) async fn drive_locked(
     drive_prepared(state, transition, None, cause)
         .await
         .map_err(|error| match error {
+            DriveError::FirstSetup(error) => error.code,
             DriveError::Failed(error) => error,
             // As it answered before: the registry's code.
             DriveError::Login(failure) => failure.error.code().to_string(),
@@ -22,6 +23,7 @@ pub(crate) async fn drive_locked(
 /// target login its preparation refused, kept whole so that a request which
 /// drives an admitted change says which check it waits on (#2662).
 pub(super) enum DriveError {
+    FirstSetup(Box<crate::BackendDispatchError>),
     Failed(String),
     Login(Box<crate::provider_credential_profile::ProviderCredentialLaunchFailureV1>),
 }
@@ -46,6 +48,7 @@ impl From<&str> for DriveError {
 impl From<DriveError> for crate::BackendDispatchError {
     fn from(error: DriveError) -> Self {
         match error {
+            DriveError::FirstSetup(error) => *error,
             DriveError::Failed(error) => error.into(),
             DriveError::Login(failure) => {
                 let refused = Self::from(failure.error.code());
@@ -72,6 +75,18 @@ pub(super) async fn drive_prepared(
     cause: Option<AgentStartCauseV1>,
 ) -> Result<TransitionDriveOutcome, DriveError> {
     let agent_id = transition.intent.source.agent_id.clone();
+    // A previous backend may have admitted this change before it could
+    // check first setup. Recheck before replay can stop the source.
+    let intent = &transition.intent;
+    if prepared_profile.is_none()
+        && transition.state == AgentRuntimeTransitionStateV1::Admitted
+        && let Some(error) = state
+            .first_setup_on_resume(intent, false)
+            .await
+            .map_err(store_error)?
+    {
+        return Err(DriveError::FirstSetup(Box::new(error)));
+    }
     // The stop or wake the target launched after, when launched here.
     let mut launched_at_ms = None;
 
@@ -293,11 +308,16 @@ async fn start_target(
     prepared: Option<PreparedProviderCredentialLaunchV1>,
 ) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
     let intent = &transition.intent;
+    let source = &intent.source;
+    let provider = intent.target_provider_id();
+    let login = &intent.target_execution_profile;
+    let mode = intent.target_interaction_profile;
+    let waking = transition.deferred_target.is_some();
     let profile = match prepared {
         Some(profile) => profile,
         None if state
             .store
-            .agent_runs_in_cloud(&intent.source.agent_id)
+            .agent_runs_in_cloud(&source.agent_id)
             .await
             .map_err(|error| TargetStartFailure::retryable(store_error(error)))? =>
         {
@@ -306,12 +326,21 @@ async fn start_target(
                 .map_err(structured_target_failure)?;
             return record_structured_target(state, transition, binding, None).await;
         }
+        None if state
+            .first_setup_blocks(source, provider, login, mode, waking)
+            .await =>
+        {
+            return Err(TargetStartFailure::repair(
+                AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+                crate::provider_credential_profile::FIRST_SETUP_OPEN,
+            ));
+        }
         None => prepare_target(state, intent)
             .await
             .map_err(|error| credential_failure(&error))?,
     };
     account_conversations::share(state, transition).await?;
-    match intent.target_interaction_profile {
+    match mode {
         AgentInteractionProfileV1::NativeCli => {
             native::start_target(state, transition, profile).await
         }

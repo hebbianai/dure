@@ -12,6 +12,7 @@ pub(crate) static HMUX_TEST_QUERY_LOCK: QueryLock = QueryLock(Mutex::const_new((
 pub(crate) struct QueryLock(Mutex<()>);
 
 tokio::task_local! {
+    pub(crate) static QUERY_TIMEOUT: Duration;
     static QUERIES: RefCell<Vec<(&'static Location<'static>, oneshot::Sender<()>)>>;
 }
 
