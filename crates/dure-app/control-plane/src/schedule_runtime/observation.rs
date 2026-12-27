@@ -214,14 +214,20 @@ async fn prompted_agent_runtime(
 ) -> Result<Value, &'static str> {
     let _guard = state.agent_operations.acquire(agent).await;
     let observed = read(state, agent).await?;
-    if let AgentRuntimeObservedV1::Transitioning { transition, .. } = &observed
-        && let MessageWake::WaitsUntil(resets_at_ms) = message_wake(state, transition).await
-    {
-        return Ok(json!({
-            "state": "unavailable",
-            "errorCode": SLEEPING,
-            "limitResetsAtMs": resets_at_ms,
-        }));
+    if let AgentRuntimeObservedV1::Transitioning { transition, .. } = &observed {
+        let wake = message_wake(state, transition).await;
+        if let MessageWake::WaitsUntil(resets_at_ms) = wake {
+            return Ok(json!({
+                "state": "unavailable",
+                "errorCode": SLEEPING,
+                "limitResetsAtMs": resets_at_ms,
+            }));
+        }
+        if matches!(wake, MessageWake::Wakes)
+            && let Ok(Some(_)) = state.first_setup_on_resume(&transition.intent, true).await
+        {
+            return Err(crate::provider_credential_profile::FIRST_SETUP_OPEN);
+        }
     }
     Ok(stands(state, observed).await?.0)
 }

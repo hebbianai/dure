@@ -33,6 +33,6 @@ export function isScheduleRuntime(value: unknown): value is ScheduleRuntime;
 export function isScheduleChatRuntime(runtime: ScheduleRuntime | undefined): boolean;
 export function scheduleRuntimeStatus(runtime: ScheduleRuntime | undefined): "runtimeUnavailable" | "chatIdle" | "turnFailed" | "asleep" | "stopped" | "folderWaits" | "exitedWithoutReport" | "inputRequired" | "signedOut" | "approvalRequired" | "providerError" | "providerStarting" | "providerWorking" | "providerWaiting" | undefined;
 /** Why a schedule's prompt for an agent that exists waits: its runtime's status, or a reason only such a prompt has. */
-export function schedulePromptWait(runtime: ScheduleRuntime | undefined): ReturnType<typeof scheduleRuntimeStatus> | "loginAtLimit" | "couldNotStart";
+export function schedulePromptWait(runtime: ScheduleRuntime | undefined): ReturnType<typeof scheduleRuntimeStatus> | "loginAtLimit" | "couldNotStart" | "antigravitySetup";
 /** A Run that holds its runtime but runs no turn: stuck, waiting on a person, or done without a report. */
 export function isScheduleRuntimeIdle(runtime: ScheduleRuntime | undefined): boolean;

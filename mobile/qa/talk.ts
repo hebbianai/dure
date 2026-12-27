@@ -46,7 +46,10 @@
  *   `&limit=<minutes>`; `asks-failed-cloud`: in Codex Cloud,
  *   with its sentence; `asks-failed-unknown`: for a reason nobody knows;
  *   `asks-failed-resting`: the agent rests since; `asks-failed-terminal`: a
- *   terminal agent's.
+ *   terminal agent's; `asks-failed-model`: on the limit of a group of models,
+ *   with the model its computer offers (#4621), `&name=` for another name;
+ *   `asks-failed-model-moving`: while it changes; `asks-failed-model-failed`,
+ *   `asks-failed-model-untold`: after a press that came to that.
  * - `goes-on`: it goes on by itself after a passing fault (#4529);
  *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
  *   cause its computer doesn't know. With `&choice` its computer takes the
@@ -76,6 +79,7 @@ import type { FaultChoiceState } from "../src/faultChoices";
 import { createHomeChatRequests } from "../src/homeChatRequests";
 import { homeRows, openRequests } from "../src/homeProjection";
 import { t } from "../src/i18n";
+import { createModelOfferPresses } from "../src/modelOfferPresses";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
 import { turnClock } from "../src/computerClock";
 import { createTalkView } from "../src/talkView";
@@ -83,6 +87,7 @@ import { talkAskCard } from "../src/talkAsk";
 import type { HubProbeSession } from "../src/ipc";
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import type { HubModelOffer } from "@/lib/hub/agentSettingWire";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
 import { fixtureText } from "@/qa/teamChannelsTexts";
@@ -484,10 +489,22 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-unknown": ["error", true],
 	"asks-failed-resting": ["error", true],
 	"asks-failed-terminal": ["error", true],
+	"asks-failed-model": ["error", true],
+	"asks-failed-model-moving": ["error", true],
+	"asks-failed-model-failed": ["error", true],
+	"asks-failed-model-untold": ["error", true],
 	"goes-on": ["waiting", true],
 	"goes-on-unreached": ["waiting", true],
 	"goes-on-unknown": ["waiting", true],
 };
+/** The model the computer offers in the `asks-failed-model` scenes. */
+const modelOffer: HubModelOffer | undefined = scene.startsWith("asks-failed-model") ? {
+	group: "Claude and GPT models", stop: "4", model: "gemini-4-neon", name: query.get("name") ?? "Gemini 4 Neon",
+	...(scene.endsWith("-moving") ? { moving: true } : {}),
+	...(scene.endsWith("-failed") ? { failed: "unchanged" } : {}),
+	...(scene.endsWith("-untold") ? { failed: "untold" } : {}),
+} : undefined;
+const LIMITED = { reason: "usage_limit", words: "Individual quota reached." };
 /** How the turn of each `asks-failed` scene ended, as its timeline says. */
 const FAILED: Record<string, { readonly reason: string; readonly error?: string; readonly code?: string; readonly words: string }> = {
 	"asks-failed": { reason: "provider_error", error: "server_error", words: "socket hang up" },
@@ -497,6 +514,10 @@ const FAILED: Record<string, { readonly reason: string; readonly error?: string;
 	"asks-failed-cloud": { reason: "provider_error", code: "cloud_sign_in", words: "Sign in to Codex." },
 	"asks-failed-unknown": { reason: "provider_error", error: "unknown", words: "exit 1" },
 	"asks-failed-resting": { reason: "usage_limit", words: "You've hit your limit" },
+	"asks-failed-model": LIMITED,
+	"asks-failed-model-moving": LIMITED,
+	"asks-failed-model-failed": LIMITED,
+	"asks-failed-model-untold": LIMITED,
 };
 const failedTurn = FAILED[scene];
 const asking = scene in ASKING ? ASKING[scene] : undefined;
@@ -532,6 +553,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		} } : {}),
 		...(scene === "goes-on" || scene === "goes-on-unknown" ? { continuesAtMs: now + MINUTE } : {}),
 		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
+		...(modelOffer ? { goOnWithModel: modelOffer } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
 		question: {
 			attentionId: "attention-2",
@@ -594,7 +616,13 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
-				...(scene === "asks-failed-limit" ? { switchAccount: () => () => {} } : {}),
+				...(scene === "asks-failed-limit" || modelOffer ? { switchAccount: () => () => {} } : {}),
+				modelOffer: createModelOfferPresses({
+					apply: async () => ({ applied: true, code: null }),
+					hubs: () => listing().hubs,
+					refresh: async () => {},
+					changed: () => view.asked(),
+				}),
 				faultChoices: () => ({ of: () => (query.get("choice") || undefined) as FaultChoiceState | undefined, choose: async () => {} }),
 			},
 			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
