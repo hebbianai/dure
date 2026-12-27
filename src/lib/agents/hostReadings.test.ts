@@ -40,6 +40,7 @@ interface HostReading {
 	readonly turn_completed_count?: string;
 	readonly startup_gate?: string;
 	readonly input_reason?: string;
+	readonly turn_failure?: string;
 	readonly background_work?: boolean;
 	readonly scheduled_only?: boolean;
 	readonly held_prompts?: {
@@ -52,6 +53,7 @@ interface HostReading {
 interface Shows {
 	readonly displayState: string;
 	readonly signedOut?: true;
+	readonly atLimit?: true;
 	readonly switchingAccount?: true;
 	readonly terminalDialog?: true;
 	readonly heldPrompts?: number;
@@ -136,6 +138,7 @@ function desktopReading(reading: HostReading): HmuxAgentRuntimeState {
 			: {}),
 		...(reading.startup_gate ? { startupGate: reading.startup_gate } : {}),
 		...(reading.input_reason ? { inputReason: reading.input_reason } : {}),
+		...(reading.turn_failure ? { turnFailure: reading.turn_failure } : {}),
 		// The wire leaves both out while false.
 		...(reading.background_work ? { backgroundWork: true } : {}),
 		...(reading.scheduled_only ? { scheduledOnly: true } : {}),
@@ -197,6 +200,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 		const shows: Shows = {
 			displayState: presentation.displayState ?? "",
 			...(presentation.signedOut ? { signedOut: true as const } : {}),
+			...(presentation.atLimit ? { atLimit: true as const } : {}),
 			...(presentation.switchingAccount
 				? { switchingAccount: true as const }
 				: {}),
@@ -257,8 +261,15 @@ describe("the shared table of Host readings", () => {
 							"signedOut" | "limit"
 						>,
 						...(step.shows.signedOut ? { signedOut: true } : {}),
+						...(step.shows.atLimit ? { atLimit: true } : {}),
 					}),
-				).toBe(step.shows.signedOut ? "signedOut" : word);
+				).toBe(
+					step.shows.signedOut
+						? "signedOut"
+						: step.shows.atLimit
+							? "limit"
+							: word,
+				);
 			}
 		}
 	});

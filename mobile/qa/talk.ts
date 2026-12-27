@@ -479,6 +479,7 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-unknown": ["error", true],
 	"asks-failed-resting": ["error", true],
 	"asks-failed-terminal": ["error", true],
+	"asks-failed-terminal-limit": ["error", true],
 };
 /** How the turn of each `asks-failed` scene ended, as its timeline says. */
 const FAILED: Record<string, { readonly reason: string; readonly error?: string; readonly code?: string; readonly words: string }> = {
@@ -513,6 +514,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 	...(scene === "asks-options" ? { question_answer: true } : {}),
 	presentation: {
 		displayState: displayState as never,
+		...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" ? { atLimit: true as const } : {}),
 		activityAt: now - 2 * MINUTE,
 		projectName: "dure",
 		kind: "agent",
@@ -581,7 +583,7 @@ const asks =
 				open: () => {},
 				answer: async () => {},
 				retryTurn: (card) => chatRequests.retry(card),
-				...(scene === "asks-failed-limit" ? { switchAccount: () => () => {} } : {}),
+				...(scene === "asks-failed-limit" || scene === "asks-failed-terminal-limit" ? { switchAccount: () => () => {} } : {}),
 			},
 			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
 		));

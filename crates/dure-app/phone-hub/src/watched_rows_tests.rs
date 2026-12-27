@@ -1492,6 +1492,7 @@ fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
         attention_id: (attention != "none").then(|| "request-1".into()),
         turn_completed_sequence: "0".into(),
         cloud_turn_unconfirmed: false,
+        at_limit: false,
     }
 }
 
@@ -1521,7 +1522,7 @@ impl Rows {
 #[test]
 fn a_row_says_since_when_its_agent_rests_with_no_reading_of_it() {
     let rows = Rows::new();
-    let resting = |after_failure| Recovery {
+    let resting = |after_failure, at_limit| Recovery {
         resting_sessions: [(
             crate::seats::SessionKey {
                 session_id: "a".into(),
@@ -1530,6 +1531,7 @@ fn a_row_says_since_when_its_agent_rests_with_no_reading_of_it() {
             Rest {
                 since_ms: T0,
                 after_failure,
+                at_limit,
             },
         )]
         .into(),
@@ -1552,17 +1554,24 @@ fn a_row_says_since_when_its_agent_rests_with_no_reading_of_it() {
         let shown = rows_served.remove(0).presentation?;
         let state = shown.display_state?;
         assert_eq!(shown.settled_at_ms, (state != "error").then_some(T0 - 1));
-        Some((state, shown.resting_since_ms?))
+        Some((state, shown.at_limit, shown.resting_since_ms?))
     };
-    let shows = |state: &str| Some((state.to_owned(), T0));
-    assert_eq!(terminal(&resting(false), true), shows("exited"));
-    // Its last turn had failed, and the row still says so.
-    assert_eq!(terminal(&resting(true), true), shows("error"));
-    assert_eq!(terminal(&resting(true), false), None);
+    let shows = |state: &str, at_limit| Some((state.to_owned(), at_limit, T0));
+    assert_eq!(
+        terminal(&resting(false, false), true),
+        shows("exited", None)
+    );
+    // Its last turn had failed, and the row still says so — including when a limit stopped it.
+    assert_eq!(terminal(&resting(true, false), true), shows("error", None));
+    assert_eq!(
+        terminal(&resting(true, true), true),
+        shows("error", Some(true))
+    );
+    assert_eq!(terminal(&resting(true, false), false), None);
     assert_eq!(terminal(&Recovery::default(), true), None);
 
     rows.layout.publish(seating(&["a"]));
-    assert_eq!(terminal(&resting(true), true), None);
+    assert_eq!(terminal(&resting(true, false), true), None);
 }
 
 /// A resting chat agent's feed says that it exited; its listing knows more.
@@ -1575,6 +1584,7 @@ fn a_chat_that_rests_after_a_failure_still_shows_it() {
     let mut listed = vec![chat_session("chat-a")];
     listed[0].presentation = Some(SessionPresentation {
         display_state: Some("error".into()),
+        at_limit: Some(true),
         resting_since_ms: Some(T0),
         ..SessionPresentation::default()
     });
@@ -1583,7 +1593,76 @@ fn a_chat_that_rests_after_a_failure_still_shows_it() {
         .serve_chats(&mut listed, &screen, true, &Recovery::default(), None);
     let shown = listed.remove(0).presentation.unwrap();
     assert_eq!(shown.display_state.as_deref(), Some("error"));
+    assert_eq!(shown.at_limit, Some(true));
     assert_eq!(shown.activity_at, Some(T0));
+}
+
+/// Terminal and chat rows stopped by a usage or rate limit carry `at_limit`
+/// beside `error`, and clear it once the agent is no longer at a limit (#4724).
+#[test]
+fn rows_carry_at_limit_beside_error_for_terminal_and_chat_agents() {
+    let rows = Rows::new();
+    let limited: Reading = serde_json::from_value(json!({
+        "terminal_epoch": EPOCH,
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "error",
+        "attention_id": "attention-limit",
+        "turn_failure": "usage_limit",
+    }))
+    .unwrap();
+    rows.read("a", 1, limited, T0);
+    let served = rows.served("a", T0).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("error"));
+    assert_eq!(served.at_limit, Some(true));
+
+    rows.read("a", 2, working(0), T0 + 1_000);
+    let served = rows.served("a", T0 + 1_000).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("working"));
+    assert_eq!(served.at_limit, None);
+
+    rows.rows.chat_joins(Writer::Rows);
+    let mut chat_limit = chat_activity("waiting", "error");
+    chat_limit.at_limit = true;
+    rows.rows.chat_read("chat-a", &chat_limit, Some(T0));
+    let served = rows
+        .chat_served("chat-a", true, &Recovery::default())
+        .unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("error"));
+    assert_eq!(served.at_limit, Some(true));
+
+    rows.rows.chat_read(
+        "chat-a",
+        &chat_activity("waiting", "error"),
+        Some(T0 + 1_000),
+    );
+    let served = rows
+        .chat_served("chat-a", true, &Recovery::default())
+        .unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("error"));
+    assert_eq!(served.at_limit, None);
+
+    // Even while the desktop screen holds a local Chat row and publishes plain
+    // `"error"`, the hub fills `at_limit` from this backend's own chat reading.
+    rows.layout.publish(seating(&["chat-held"]));
+    let mut held_limit = chat_activity("waiting", "error");
+    held_limit.at_limit = true;
+    rows.rows.chat_read("chat-held", &held_limit, Some(T0));
+    let serve_held = |display_state: &str, runs_on: Option<&str>| {
+        let mut listed = vec![chat_session("chat-held")];
+        listed[0].runs_on = runs_on.map(str::to_owned);
+        listed[0].presentation = Some(SessionPresentation {
+            display_state: Some(display_state.into()),
+            ..SessionPresentation::default()
+        });
+        let screen = rows.layout.get_with_screen().1;
+        rows.rows
+            .serve_chats(&mut listed, &screen, true, &Recovery::default(), None);
+        listed.remove(0).presentation.unwrap()
+    };
+    assert_eq!(serve_held("error", None).at_limit, Some(true));
+    assert_eq!(serve_held("working", None).at_limit, None);
+    assert_eq!(serve_held("error", Some("build")).at_limit, None);
 }
 
 /// A chat agent's row shows what its feed told: the state by the rule a

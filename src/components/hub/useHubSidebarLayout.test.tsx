@@ -837,6 +837,10 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(sent()).toBeUndefined();
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
 		expect(sent()).toBe(resetsAtMs);
+		// Resting or active limit-reached states still carry the Chat reset time and atLimit (#4724).
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		expect(sent()).toBe(resetsAtMs);
+		expect(lastSent(send).placements["hmux-1"].presentation?.atLimit).toBe(true);
 		act(() => useAgentAttention.getState().setRecoveryFacts(facts));
 		expect(sent()).toBeUndefined();
 	});

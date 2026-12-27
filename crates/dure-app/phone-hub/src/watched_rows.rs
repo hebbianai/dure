@@ -158,6 +158,8 @@ pub struct Rest {
     pub since_ms: u64,
     /// Its last turn had failed, which its row goes on saying.
     pub after_failure: bool,
+    /// Beside `after_failure`: a usage or rate limit stopped that turn (#4724).
+    pub at_limit: bool,
 }
 
 impl Rest {
@@ -165,6 +167,7 @@ impl Rest {
     pub(crate) fn present(self, shown: &mut SessionPresentation) {
         shown.resting_since_ms = Some(self.since_ms);
         shown.display_state = Some(self.display_state().to_owned());
+        shown.at_limit = (self.after_failure && self.at_limit).then_some(true);
         if self.after_failure {
             shown.settled_at_ms = None;
             shown.stopped_at_ms = None;
@@ -661,6 +664,21 @@ impl WatchedRows {
                 }
             }
             if screen.holds(&row.agent_id) {
+                // Until the desktop's activity feed carries typed turn failures
+                // (#4720), a screen-held local Chat row stopped at a limit
+                // publishes `display_state: "error"` without `at_limit`. Fill
+                // `at_limit` from this backend's own chat reading (#4724).
+                if row.runs_on.is_none()
+                    && let Some(presentation) = &mut row.presentation
+                    && presentation.display_state.as_deref() == Some("error")
+                    && presentation.at_limit.is_none()
+                    && held
+                        .chats
+                        .get(&row.agent_id)
+                        .is_some_and(|chat| row_state::shows(&chat.reading, None).at_limit)
+                {
+                    presentation.at_limit = Some(true);
+                }
                 continue;
             }
             if let Some(chat) = held.chats.get(&row.agent_id) {
@@ -671,6 +689,7 @@ impl WatchedRows {
                 // One that rests after a failure still says so (`Rest`).
                 if presentation.resting_since_ms.is_none() {
                     presentation.display_state = Some(shows.display_state.as_str().to_owned());
+                    presentation.at_limit = shows.at_limit.then_some(true);
                 }
                 presentation.compacting_since_ms = chat.reading.compacting_since_unix_ms;
                 presentation.signed_out = None;
@@ -802,6 +821,7 @@ impl WatchedRows {
             presentation.display_state = Some(shows.display_state.as_str().to_owned());
             presentation.compacting_since_ms = watched.reading.compacting_since_unix_ms;
             presentation.signed_out = shows.signed_out.then_some(true);
+            presentation.at_limit = shows.at_limit.then_some(true);
             presentation.switching_account = shows.switching_account.then_some(true);
             presentation.terminal_dialog = shows.terminal_dialog.then_some(true);
             presentation.held_prompts = shows.held_prompts;

@@ -1192,6 +1192,30 @@ describe("a row whose agent stopped (#4550)", () => {
     expect(words(screen, "named")).toBe(t("agents.chat.lifecycle.turn_failed"));
   });
 
+  it("says Limit reached for an atLimit stop without a reset time, and keeps one reset time when present (#4724)", () => {
+    const ended = { ready: false, lifecycle: "exited" };
+    const screen = draw(
+      [
+        failed("limit-only", { atLimit: true }),
+        failed("limit-past", { atLimit: true, limitResetsAtMs: NOW - MINUTE }),
+        failed("limit-timed", { atLimit: true, limitResetsAtMs: NOW + 60 * MINUTE }),
+        failed("limit-continues", { atLimit: true, continuesAtMs: NOW + 60 * MINUTE }),
+        { ...failed("limit-rests", { atLimit: true, restingSinceMs: NOW - 60 * MINUTE }), ...ended },
+      ],
+      ["limit-only", "limit-past", "limit-timed", "limit-continues", "limit-rests"].map((id) =>
+        said(id, "Halfway there.", 4),
+      ),
+    );
+    expect(words(screen, "limit-only")).toBe(t("agents.status.limitReached"));
+    expect(words(screen, "limit-past")).toBe(t("agents.status.limitReached"));
+    expect(words(screen, "limit-timed")).toMatch(/^Limit reached · resets at /);
+    expect(words(screen, "limit-timed")).not.toContain("Halfway");
+    expect(words(screen, "limit-continues")).toMatch(/^Continues at /);
+    expect(rowOf(screen, "limit-continues")?.classList.contains("work-row--waits")).toBe(false);
+    expect(words(screen, "limit-rests")).toContain(t("agents.status.limitReached"));
+    expect(words(screen, "limit-rests")).not.toContain(t("agents.chat.lifecycle.turn_failed"));
+  });
+
   it("clears once the agent works again, and never calls one it can't reach failed", () => {
     expect(words(draw([agent("back", "working", 1)], [said("back", "Halfway there.", 4)]), "back")).toBe(t(AGENT_STATUS_MARK.working.labelKey));
     const away = draw([failed("away")], [said("away", "Halfway there.", 4)], false);

@@ -1508,6 +1508,49 @@
           }
         }
       ]
+    },
+    {
+      "name": "a turn stopped by a usage limit carries atLimit beside error",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "due": null,
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-limit",
+            "turn_failure": "usage_limit"
+          },
+          "due": {
+            "kind": "failure",
+            "id": "attention:attention-limit"
+          },
+          "shows": {
+            "displayState": "error",
+            "atLimit": true,
+            "dated": false
+          }
+        }
+      ]
     }
   ],
   "chatCases": [

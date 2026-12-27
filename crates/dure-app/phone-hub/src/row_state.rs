@@ -14,7 +14,7 @@
 use crate::attention::Reading;
 use hmux_session_protocol::{
     AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentStartupGate,
+    AgentStartupGate, AgentTurnFailure,
 };
 use serde::Deserialize;
 
@@ -37,7 +37,8 @@ pub struct SignOutMove {
 }
 
 /// A row's state word, as the catalog spells it. Only words every phone
-/// knows: a sign-out travels as `input` with [`Shows::signed_out`].
+/// knows: a sign-out travels as `input` with [`Shows::signed_out`], and a
+/// usage-limit stop travels as `error` with [`Shows::at_limit`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowState {
     Working,
@@ -70,6 +71,8 @@ pub struct Shows {
     pub display_state: RowState,
     /// Beside `input`: the wait is the provider's sign-in.
     pub signed_out: bool,
+    /// Beside `error`: a usage or rate limit stopped the last turn (#4724).
+    pub at_limit: bool,
     /// Beside `connecting`: recovery is moving the expired sign-in to
     /// another account, so nobody is called.
     pub switching_account: bool,
@@ -97,11 +100,12 @@ pub fn shows(reading: &Reading, sign_out: Option<(&SignOutMove, u64)>) -> Shows 
             State::Waiting => RowState::Waiting,
             State::Connecting => RowState::Connecting,
             State::Exited => RowState::Exited,
-            State::Error => RowState::Error,
+            State::Error | State::Limit => RowState::Error,
             State::Input | State::SignedOut => RowState::Input,
             State::Blocked => RowState::Blocked,
         },
         signed_out: state == State::SignedOut,
+        at_limit: state == State::Limit,
         switching_account: moving,
         terminal_dialog: held == Some(HostWait::TerminalDialog),
         held_prompts: match held {
@@ -161,6 +165,10 @@ pub struct ChatActivity {
     /// ended (#4607), where the reader reads it.
     #[serde(default)]
     pub cloud_turn_unconfirmed: bool,
+    /// Beside `attention: "error"`: a usage or rate limit stopped the last
+    /// turn (#4724).
+    #[serde(default)]
+    pub at_limit: bool,
 }
 
 /// The name of a chat agent's turn count, as the desktop gives it
@@ -177,15 +185,16 @@ pub fn chat_count(interaction_session_id: &str, timeline_epoch: &str) -> String 
 /// chat agent has no sign-in gate, Host reason or held messages.
 #[must_use]
 pub fn chat_reading(activity: &ChatActivity) -> Reading {
+    let attention = match activity.attention.as_str() {
+        "approval_required" => AgentRuntimeAttention::ApprovalRequired,
+        "input_required" => AgentRuntimeAttention::InputRequired,
+        "error" => AgentRuntimeAttention::Error,
+        _ => AgentRuntimeAttention::None,
+    };
     Reading {
         terminal_epoch: chat_count(&activity.interaction_session_id, &activity.timeline_epoch),
         lifecycle: activity.lifecycle,
-        attention: match activity.attention.as_str() {
-            "approval_required" => AgentRuntimeAttention::ApprovalRequired,
-            "input_required" => AgentRuntimeAttention::InputRequired,
-            "error" => AgentRuntimeAttention::Error,
-            _ => AgentRuntimeAttention::None,
-        },
+        attention,
         attention_id: activity.attention_id.clone(),
         attention_since_unix_ms: activity.attention_since_ms,
         compacting_since_unix_ms: activity.compacting_since_ms,
@@ -198,6 +207,8 @@ pub fn chat_reading(activity: &ChatActivity) -> Reading {
         background_work: false,
         input_reason: None,
         held_prompts: None,
+        turn_failure: (activity.at_limit && attention == AgentRuntimeAttention::Error)
+            .then_some(AgentTurnFailure::UsageLimit),
     }
 }
 
@@ -246,6 +257,7 @@ enum State {
     Connecting,
     Exited,
     Error,
+    Limit,
     Input,
     SignedOut,
     Blocked,
@@ -255,6 +267,13 @@ enum State {
 /// (`hostActivityDisplayState`). A wait for a person outranks activity.
 fn activity_state(reading: &Reading) -> State {
     match reading.attention {
+        AgentRuntimeAttention::Error
+            if reading
+                .turn_failure
+                .is_some_and(AgentTurnFailure::is_provider_limit) =>
+        {
+            State::Limit
+        }
         AgentRuntimeAttention::Error => State::Error,
         AgentRuntimeAttention::InputRequired
             if reading.startup_gate == Some(AgentStartupGate::Login) =>
@@ -310,7 +329,10 @@ pub fn takes_no_message(reading: &Reading) -> bool {
         AgentRuntimeLifecycle::Exited => true,
         AgentRuntimeLifecycle::Starting => false,
         AgentRuntimeLifecycle::Running => {
-            matches!(activity_state(reading), State::Error | State::SignedOut)
+            matches!(
+                activity_state(reading),
+                State::Error | State::Limit | State::SignedOut
+            )
         }
     }
 }

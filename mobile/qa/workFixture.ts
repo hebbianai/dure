@@ -25,6 +25,8 @@ interface Agent {
 	readonly project: string;
 	readonly pinned?: boolean;
 	readonly manager?: string;
+	/** Its usage limit stopped it, with or without a reset time (#4724). */
+	readonly atLimit?: true;
 	/** Its usage limit stopped it, and resets in this many minutes. */
 	readonly resetsIn?: number;
 	/** Its computer continues it by itself in this many minutes. */
@@ -281,6 +283,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			activityAt: now - agent.minutes * MINUTE,
 			...(agent.settled ? { settledAtMs: now - agent.minutes * MINUTE } : {}),
 			displayState: agent.state,
+			...(agent.atLimit ? { atLimit: true } : {}),
 			...(agent.workingMinutes ? { workingSinceMs: now - agent.workingMinutes * MINUTE } : {}),
 			...(agent.unconfirmed ? { progressUnconfirmed: true } : {}),
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
@@ -349,17 +352,18 @@ export const WORKING: Readonly<Record<string, Partial<Agent>>> = {
  * limit resets on another day, one that said nothing, and one whose limit has
  * reset since. */
 export const LIMITED: Readonly<Record<string, Partial<Agent>>> = {
-	"login-fix": { state: "error", resetsIn: 5000 },
-	"token-tests": { state: "error", resetsIn: 95 },
-	"search-index": { state: "error", resetsIn: -5 },
+	"login-fix": { state: "error", atLimit: true, resetsIn: 5000 },
+	"token-tests": { state: "error", atLimit: true, resetsIn: 95 },
+	"search-index": { state: "error", atLimit: true, resetsIn: -5 },
 };
 
-/** Agents that stopped (#4550): on a fault, on one with unread words, at a
- * limit under a long name, one its computer continues, and one it moves. */
+/** Agents that stopped (#4550, #4724): on a fault, at a limit without a reset
+ * time, at a limit with a reset time under a long name, one its computer
+ * continues, and one it moves. */
 export const STOPPED: Readonly<Record<string, Partial<Agent>>> = {
 	"login-fix": { state: "error" },
-	"release-notes": { state: "error" },
-	"docs-lead": { state: "error", resetsIn: 95, name: "release-review-and-publishing-assistant" },
+	"release-notes": { state: "error", atLimit: true },
+	"docs-lead": { state: "error", atLimit: true, resetsIn: 95, name: "release-review-and-publishing-assistant" },
 	"help-ko": { state: "waiting", continuesIn: 70 },
 	"certificate-check": { state: "connecting", switching: true },
 };

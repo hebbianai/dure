@@ -309,6 +309,7 @@ pub(super) fn chat_activity(activity: &AgentActivityV1) -> ChatActivity {
         compacting_since_ms: activity.compacting_since_ms,
         turn_completed_sequence: activity.turn_completed_sequence.clone(),
         cloud_turn_unconfirmed: activity.cloud_turn_unconfirmed,
+        at_limit: activity.at_limit,
     }
 }
 

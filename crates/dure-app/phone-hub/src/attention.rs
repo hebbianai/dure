@@ -11,7 +11,7 @@
 
 use hmux_session_protocol::{
     AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentStartupGate,
+    AgentStartupGate, AgentTurnFailure,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -59,6 +59,10 @@ pub struct Reading {
     /// (`parseHeldPrompts`), so it never costs the reading.
     #[serde(default, deserialize_with = "readable")]
     pub held_prompts: Option<HeldPrompts>,
+    /// Why the provider's last turn failed, beside `attention: error` (#4724).
+    /// Unreadable or newer values read as absent so the reading still stands.
+    #[serde(default, deserialize_with = "readable")]
+    pub turn_failure: Option<AgentTurnFailure>,
 }
 
 /// The field when it reads, otherwise absent.

@@ -12,6 +12,7 @@
  * elsewhere the row says why and opens the terminal (#3078).
  */
 
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
@@ -199,16 +200,28 @@ function terminalWaitText(card: NeedsYouCard): string | undefined {
 		: t("home.needsYou.heldPrompts.other", { n: heldPrompts });
 }
 
+/** Whether a failed-turn card stopped on a usage or rate limit (#4724): the
+ * timeline's own classification wins when present; otherwise the catalog's
+ * `atLimit` presentation covers terminal agents and unloaded timelines. */
+function cardAtLimit(card: NeedsYouCard): boolean {
+	return card.failure ? card.failure.atLimit === true : card.view.displayState === "limit";
+}
+
 /** What the row says its agent waits for, where it has no words of its own:
- * an answer, an error, an exit. */
+ * an answer, an error, a limit, an exit. */
 export function waitParts(card: NeedsYouCard): readonly TextPart[] {
 	const said = terminalWaitText(card);
-	return said === undefined ? needsPersonParts(card.status, card.server) : [{ text: said }];
+	if (said !== undefined) return [{ text: said }];
+	if (card.status.kind === "error" && cardAtLimit(card)) {
+		return [{ text: t(AGENT_STATUS_MARK.limit.labelKey) }];
+	}
+	return needsPersonParts(card.status, card.server);
 }
 
 /** What stopped an agent in error, in its own chat's sentences: Dure's own
  * second sentence too, such as a cloud's, and never a provider's raw words,
- * which that chat shows. A terminal agent's computer sends no reason. */
+ * which that chat shows. A terminal agent's computer sends `atLimit` when a
+ * limit stopped it (#4724), and no other reason. */
 function failureSentences({ failure, view }: NeedsYouCard): readonly string[] {
 	if (failure) {
 		const { copy, detail, atLimit } = failure;
@@ -218,6 +231,10 @@ function failureSentences({ failure, view }: NeedsYouCard): readonly string[] {
 			...(resets ? [resets] : []),
 			...(detail && typeof detail !== "string" ? [t(detail.key, detail.vars)] : []),
 		];
+	}
+	if (view.displayState === "limit") {
+		const resets = limitResetsText(view.limitResetsAtMs);
+		return [t(AGENT_STATUS_MARK.limit.labelKey), ...(resets ? [resets] : [])];
 	}
 	const chat = view.row.source.kind === "hub" && view.row.source.session.agent_chat === true;
 	return [t(chat ? "home.needsYou.error" : presentTurnFailure("provider_error").copy)];
@@ -236,7 +253,7 @@ export function renderFailureRow(
 ): HTMLElement {
 	const key = needsYouKey(card);
 	const answer = chatAnswers[key];
-	const atLimit = card.failure?.atLimit === true;
+	const atLimit = cardAtLimit(card);
 	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : "failed"}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);
