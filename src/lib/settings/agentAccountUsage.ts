@@ -1,7 +1,7 @@
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { currentLang, t } from "@/lib/i18n";
-import { accountLoginUsage, SERVED_LOGINS, USAGE_OBSERVATION_FRESH_FOR_SECONDS } from "@/lib/usage/accountUsageSnapshots";
+import { accountLoginUsage, accountUsageCheck, uncheckedUsage, SERVED_LOGINS, USAGE_OBSERVATION_FRESH_FOR_SECONDS } from "@/lib/usage/accountUsageSnapshots";
 import { isCheckedProvider, readsDefaultLogin } from "@/lib/usage/accountUsageProfiles";
 import {
 	providerAccountMeter,
@@ -81,14 +81,17 @@ export function agentAccountUsage(
 	}
 	const captured = usage?.capturedAtMs && usage.capturedAtMs / 1000;
 	const ago = captured && now - captured > USAGE_OBSERVATION_FRESH_FOR_SECONDS ? usageDurationLabel(fmtAgo(captured, now)) : null;
-	const note = meter?.unchecked
-		? uncheckedUsageNote(meter.unchecked, now, currentLang())
+	const unchecked = meter?.unchecked ?? uncheckedUsage(accountUsageCheck(usage ?? null), captured ?? null);
+	const expired = !!unchecked;
+	const note = unchecked
+		? uncheckedUsageNote(unchecked, now, currentLang())
 		: ago && lines.length
 			? { label: t("settings.agents.readAgo", { ago }), hint: "" }
 			: undefined;
 	if (!lines.length && !usage && report === undefined) return;
 	if (
 		!lines.length &&
+		!expired &&
 		usage &&
 		!usage.fiveHour &&
 		!usage.weekly &&
@@ -103,13 +106,33 @@ export function agentAccountUsage(
 		usage &&
 		((usage.fiveHour && general?.usedPercent == null) || (usage.weekly && general?.usedPercentWeekly == null))
 	)
-		return { lines: [], note, used: -1, full: false };
+		return { lines: [], note, expired, used: -1, full: false };
 	const highest = full ? 100 : Math.max(five ?? -1, week ?? -1);
 	const used = highest >= 0 ? highest : Math.max(-1, ...lines.map((line) => line.pct ?? -1));
-	return { lines, note, used, full: !!full };
+	return { lines, note, expired, used, full: !!full };
 }
 
 export type AccountUse = ReturnType<typeof agentAccountUsage>;
+
+/** A missing folder or a signed-out login supersedes a failed check of its old credentials. */
+export function accountAttention(
+	rows: readonly { blocked: boolean; missing?: boolean; use: AccountUse }[],
+	system?: { blocked: boolean; use: AccountUse },
+) {
+	let signedOut = system?.blocked ? 1 : 0;
+	let expired = !system?.blocked && system?.use?.expired ? 1 : 0;
+	let missing = 0;
+	for (const row of rows) {
+		if (row.missing) missing++;
+		else if (row.blocked) signedOut++;
+		else if (row.use?.expired) expired++;
+	}
+	return [
+		signedOut && t("settings.agents.signedOut", { count: signedOut }),
+		expired && t(expired === 1 ? "settings.agents.expiredOne" : "settings.agents.expired", { count: expired }),
+		missing && t(missing === 1 ? "settings.agents.folderOne" : "settings.agents.folders", { count: missing }),
+	].filter(Boolean).join(" · ");
+}
 
 export function accountUsageSummary(
 	rows: readonly { blocked: boolean; use: AccountUse }[],
@@ -118,7 +141,7 @@ export function accountUsageSummary(
 ) {
 	if (rows.length > 1) {
 		const known = rows.filter((row) => row.use && row.use.used >= 0);
-		const unread = rows.filter((row) => !row.blocked && row.use && row.use.used < 0).length;
+		const unread = rows.filter(({ blocked, use }) => !blocked && use && !use.expired && use.used < 0).length;
 		if (!known.length && !unread) return;
 		const count = known.filter((row) => !row.blocked && !row.use?.full).length;
 		if (unread) return t("settings.agents.roomUnread", { count, unread });

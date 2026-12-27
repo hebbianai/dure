@@ -359,6 +359,7 @@ it("selects a server, reports failed registries and ignores late local answers",
 });
 
 it.each([
+  ["settings.agents.installed", "[data-part=installed]"],
   ["settings.nav.keyword.agentPane", "[data-part=pane]"],
   ["settings.nav.keyword.permissionPrompts", "[data-part=permissions]"],
   ["settings.nav.keyword.activeAccount", "[data-part=next]"],
@@ -377,4 +378,15 @@ it.each([
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() => expect(document.activeElement?.closest(selector)).toBeTruthy());
   expect(document.activeElement?.closest("details:not([open])")).toBeNull();
+});
+
+it("keeps matching section labels on a server and explains where its launch defaults are set", async () => {
+  render(<SettingsDialog initialPage="accounts" initialServer="work-server" initialProvider="codex" onClose={vi.fn()} />);
+  const heading = screen.getByRole("heading", { name: t("settings.agents.new") });
+  const installed = await screen.findByRole("heading", { name: t("settings.agents.installed") });
+  expect(installed.className).toBe(heading.className);
+  const picker = screen.getByRole("combobox", { name: t("settings.recovery.server") });
+  expect(installed.closest("[data-part=installed]")?.contains(picker)).toBe(true);
+  expect(await screen.findByText(t("settings.agents.remoteDefaults", { computer: "work-server" }))).toBeTruthy();
+  expect(document.querySelector("[data-part=permissions]")).toBeNull();
 });

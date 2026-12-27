@@ -49,7 +49,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           ...at("permissions", t("settings.agents.permissions"), t("settings.nav.keyword.permissionPrompts"), t("agents.chat.permissionDefault"), t("agents.chat.permissionSkip"), t("settings.providers.capability.skipPermissions"),
             ...providers.filter(p => PROVIDERS[p].skipPermFlag).map(p => t("settings.general.providerSkipPermissions",{ label: PROVIDERS[p].label }))),
           ...at("trusted", t("settings.trustedFolders.title")), ...features],
-        accounts: [...at("installed", t("common.installed")), t("settings.accounts.title"), ...at("add", t("settings.accounts.add")),
+        accounts: [...at("installed", t("settings.agents.installed"), t("common.installed")), t("settings.accounts.title"), ...at("add", t("settings.accounts.add")),
           ...at("actions", t("settings.accounts.rename"), t("settings.accounts.removeAccount")),
           ...at("next", t("settings.nav.keyword.activeAccount"), t("common.systemDefault"), t("agents.account.defaultCli"), t("settings.agents.next"), t("common.login")),
           ...at("rule", t("settings.recovery.title")), ...at("reset", t("settings.recovery.continueAfterReset")), ...providers.map(provider => ({ label: PROVIDERS[provider].label, provider }))],

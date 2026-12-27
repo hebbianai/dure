@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { accountUsageSummary, agentAccountUsage } from "./agentAccountUsage";
+import { accountAttention, accountUsageSummary, agentAccountUsage } from "./agentAccountUsage";
 import { servedLogin } from "@/test/loginUsageFixture";
 import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import { setLang } from "@/lib/i18n";
@@ -40,4 +40,23 @@ it("does not infer remaining room from a weekly reading after its short window r
 		weekly: { usedPercent: 10, resetsAt: now + 600 },
 	});
 	expect(agentAccountUsage("claude", "desk", now, null, mixed)?.used).toBeLessThan(0);
+});
+
+it("reports an expired sign-in with no windows until the next successful read, including on another computer", () => {
+	const lastCheck = { checkedAt: now - 60, error: "claude_usage_login_expired" };
+	const login = (capturedAt: number | null) =>
+		agentAccountUsage("claude", "desk", now, null, reading({ capturedAt, lastCheck }));
+	expect(login(null)?.expired).toBe(true);
+	expect(login(now - 120)?.expired).toBe(true);
+	expect(login(now)?.expired).toBeFalsy();
+});
+
+it("names expired sign-ins with no usage windows once without also saying not read yet", () => {
+	setLang("en");
+	const expired = agentAccountUsage("claude", "desk", now, null, reading({
+		capturedAt: null, lastCheck: { checkedAt: now - 10, error: "claude_usage_login_expired" },
+	}));
+	const rows = [{ blocked: false, use: expired }, { blocked: false, use: expired }];
+	expect(accountAttention(rows)).toBe("2 sign-ins expired");
+	expect(accountUsageSummary(rows, undefined)).toBeUndefined();
 });

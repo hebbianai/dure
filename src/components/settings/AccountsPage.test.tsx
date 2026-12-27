@@ -278,7 +278,8 @@ describe("AccountsPage", () => {
 		render(<AccountsPage />);
 		const providers = listedAccountProviders();
 		expect(screen.getAllByText(t("agents.account.defaultCli"))).toHaveLength(providers.length);
-		expect(screen.getAllByText("활성")).toHaveLength(providers.length);
+		expect(screen.getAllByRole("radio", { name: t("agents.account.defaultCli"), checked: true })).toHaveLength(providers.length);
+		expect(screen.queryByText(t("common.active"))).toBeNull();
 	});
 
 	it("각 계정 행에서 provider가 관측한 사용률과 reset을 바로 보여준다", () => {
@@ -1333,7 +1334,8 @@ describe("AccountsPage 제공업체 열거", () => {
 			.getByText(PROVIDERS[accountProviders()[0]].label)
 			.closest("section") as HTMLElement;
 		expect(within(section).getByRole("button", { name: /계정 추가/ })).toBeTruthy();
-		expect(within(section).getByText("활성")).toBeTruthy();
+		expect(within(section).getByRole("radio", { name: t("agents.account.defaultCli"), checked: true })).toBeTruthy();
+		expect(within(section).queryByText(t("common.active"))).toBeNull();
 	});
 });
 
@@ -1386,6 +1388,7 @@ it("orders ten logins by their fullest window, excludes unusable logins and show
 		const summary = await screen.findByText("7 of 10 have room");
 		const section = summary.closest("section")!;
 		expect(summary.closest("summary")?.textContent).toContain("Desk 2");
+		expect(summary.closest("summary")?.querySelector(".text-status-warn")?.textContent).toBe("1 signed out");
 		fireEvent.click(summary);
 		const rows = Array.from(section.querySelectorAll<HTMLElement>('[role="radio"]')).slice(1);
 		expect(rows.map(row => row.textContent?.match(/Desk \d/)?.[0])).toEqual(
@@ -1393,6 +1396,8 @@ it("orders ten logins by their fullest window, excludes unusable logins and show
 		);
 		expect(rows[3].textContent).toContain("Read 3 hr ago");
 		expect(rows[2].textContent).not.toContain("reset");
+		expect(rows[2].getAttribute("aria-checked")).toBe("true");
+		expect(within(rows[2]).queryByText(t("common.active"))).toBeNull();
 		expect(rows[7].textContent).not.toContain("%");
 		expect(within(rows[7]).getByRole("button", { name: /Sign in/ })).toBeTruthy();
 		expect(rows[9].textContent).toMatch(/5-hour limit.*resets in 5 min/i);
@@ -1415,6 +1420,7 @@ it("shows a missing folder in place of usage and keeps keyboard selection availa
 	useStore.setState({accounts});
 	render(<AccountsPage embedded />);
 	const missing = await screen.findByText(t("settings.agents.missing"));
+	expect(missing.closest("section")?.querySelector("summary")?.textContent).toContain(t("settings.agents.folderOne"));
 	expect(missing.closest('[role=radio]')?.textContent).not.toContain(t("settings.agents.unread"));
 	expect(within(missing.closest<HTMLElement>('[role=radio]')!).getByRole("button",{name:t("settings.accounts.removeFromApp")})).toBeTruthy();
 	const row = screen.getByRole("radio", {name:"Birch"});
@@ -1424,7 +1430,9 @@ it("shows a missing folder in place of usage and keeps keyboard selection availa
 });
 
 it("changes only the computer's accounts and rule and reveals Save when the rule changes", async () => {
-	const saved = [{ id: "birch", name: "Birch", dir: "/tmp/birch", provider: "claude" as const }];
+	const saved = ["Birch", "Cedar"].map((name) => ({
+		id: name.toLowerCase(), name, dir: `/tmp/${name.toLowerCase()}`, provider: "claude" as const,
+	}));
 	useStore.setState({ accounts: saved, activeAccounts: { claude: "birch" } });
 	recoveryGet.mockImplementation(async (providerId) => ({
 		providerId,
@@ -1472,6 +1480,8 @@ it("changes only the computer's accounts and rule and reveals Save when the rule
 	};
 	expect(screen.getByRole("radio", { name: "Birch" })).toBeTruthy();
 	await choose("studio");
+	expect(screen.getByRole("heading", { name: t("settings.agents.installed") })).toBeTruthy();
+	expect(screen.getByText(t("settings.agents.remoteDefaults", { computer: "studio" }))).toBeTruthy();
 	await waitFor(() => expect(screen.queryByText("Birch")).toBeNull());
 	expect(screen.queryByText(t("settings.agents.permissions"))).toBeNull();
 	expect(screen.getByText(t("settings.agents.room", { count: 1, total: 2 })).closest("summary")?.textContent).toContain(
@@ -1486,6 +1496,7 @@ it("changes only the computer's accounts and rule and reveals Save when the rule
 		policy: null,
 	}));
 	await choose(t("common.backend.thisComputer"));
+	expect(screen.queryByText(t("settings.agents.remoteDefaults", { computer: "studio" }))).toBeNull();
 	Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 	await screen.findByRole("radio", { name: "Birch" });
 	const rule = await screen.findByRole("switch", { name: t("settings.recovery.title") });
@@ -1519,6 +1530,9 @@ it("names the single login's window and flags an unusable system login before ex
 	});
 	render(<AccountsPage embedded />);
 	expect(screen.getByText(PROVIDERS.claude.label).closest("summary")?.textContent).toContain("37%");
+	const selected = screen.getByRole("radio", { name: "Desk" });
+	expect(selected.getAttribute("aria-checked")).toBe("true");
+	expect(selected.textContent).not.toContain(t("common.active"));
 	await waitFor(() =>
 		expect(screen.getByText(PROVIDERS.codex.label).closest("summary")?.textContent).toContain(t("agents.status.signedOut")),
 	);
@@ -1573,7 +1587,11 @@ it.each(["claude", "codex", "antigravity"] as const)(
 			schemaVersion: 1,
 		}));
 		seedRegistry([{ providerId: provider, agentRan: null, profiles }]);
-		useStore.setState({ installedAgents: [provider], accounts: [{ id, provider, name: "Office", dir: `/tmp/${dir}` }] });
+		// Keep recovery editable before and after the removal to catch a resurrected alias.
+		const remaining = recoveryMovesAccounts(provider)
+			? ["East", "West"].map((name) => ({ id: name, name, provider, dir: `/tmp/${provider}-${name}` }))
+			: [];
+		useStore.setState({ installedAgents: [provider], accounts: [{ id, provider, name: "Office", dir: `/tmp/${dir}` }, ...remaining] });
 		recoveryGet.mockResolvedValue({ providerId: provider, policy: null, profiles });
 		useBackendLoginRegistriesMock.mockReturnValue(
 			new Map([[provider, { providerId: provider, routeAuthority: { profileId: "local" }, policy: null, profiles }]]),
@@ -1582,7 +1600,8 @@ it.each(["claude", "codex", "antigravity"] as const)(
 		const area = within(view.container.querySelector<HTMLElement>(`section[data-provider=${provider}]`)!);
 		if (recoveryMovesAccounts(provider)) await area.findByRole("checkbox", { name: "Office", hidden: true });
 		else expect(area.queryByRole("checkbox", { hidden: true })).toBeNull();
-		fireEvent.pointerDown(area.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+		const office = within(area.getByRole("radio", { name: "Office" }));
+		fireEvent.pointerDown(office.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
 		fireEvent.click(
 			await screen.findByRole("menuitem", {
 				name: t(
@@ -1591,9 +1610,97 @@ it.each(["claude", "codex", "antigravity"] as const)(
 			}),
 		);
 		fireEvent.click(await screen.findByRole("button", { name: t("settings.accounts.removeConfirmLabel") }));
-		await waitFor(() => expect(useStore.getState().accounts).toEqual([]));
+		await waitFor(() => expect(useStore.getState().accounts).toEqual(remaining));
 		expect(area.queryByRole("radio", { name: "work" })).toBeNull();
-		expect(area.queryAllByRole("checkbox", { hidden: true })).toHaveLength(0);
+		expect(area.queryByRole("radio", { name: "Office" })).toBeNull();
+		expect(area.queryAllByRole("checkbox", { hidden: true })).toHaveLength(remaining.length);
+		for (const { name } of remaining) expect(area.getByRole("checkbox", { name, hidden: true })).toBeTruthy();
 		expect(recoveryGet.mock.calls.filter(([id]) => id === provider).length).toBeGreaterThanOrEqual(2);
 	},
 );
+
+it("shows the second-account offer instead of automatic recovery and keeps reset continuation in Details", async () => {
+	const account = { id: "desk", name: "Desk", provider: "claude" as const, dir: "/tmp/desk" };
+	useStore.setState({ accounts: [account], activeAccounts: { claude: "desk" } });
+	useBackendLoginRegistriesMock.mockReturnValue(new Map([
+		["claude", { providerId: "claude", routeAuthority: { profileId: "local" }, profiles: [], policy: null }],
+	]));
+	render(<AccountsPage embedded target={{ route: "accounts", provider: "claude" }} />);
+	const section = screen.getByText(PROVIDERS.claude.label).closest("section")!;
+	const usual = within(section);
+	expect(usual.queryByRole("switch", { name: t("settings.recovery.title") })).toBeNull();
+	expect(usual.getByText(t("settings.recovery.secondAccount"))).toBeTruthy();
+	const reset = usual.getByRole("switch", { name: t("settings.recovery.continueAfterReset") });
+	expect(reset.closest("[data-provider-details]")).toBeTruthy();
+	fireEvent.click(usual.getByText(t("settings.accounts.add")));
+	expect(usual.getByPlaceholderText(t("settings.accounts.namePlaceholder"))).toBeTruthy();
+	expect(recoveryPut).not.toHaveBeenCalled();
+});
+
+it("names signed-out and expired logins once each and leaves limits and renewed logins out of attention", async () => {
+	setLang("en");
+	try {
+		const now = Math.floor(Date.now() / 1000);
+		const accounts = ["Oak", "Fir", "Alder", "Pine"].map((name) => ({
+			id: name, name, provider: "claude" as const, dir: `/tmp/attention-${name}`,
+		}));
+		useStore.setState({ accounts, activeAccounts: { claude: "Pine" } });
+		signOut("claude|/tmp/attention-Oak");
+		useRecentUsageMock.mockReturnValue({
+			u5: { claude: emptyUsage(), codex: emptyUsage(), codexAccounts: [],
+				claudeLogins: accounts.map(({ id }) => servedLogin(id, {
+					capturedAt: id === "Alder" ? now : now - 90,
+					fiveHour: { usedPercent: id === "Pine" ? 100 : 20, resetsAt: now + 300 },
+					lastCheck: id === "Pine" ? undefined : { checkedAt: now - 60, error: "claude_usage_login_expired" },
+				})),
+			}, u24: null, collector: null, setCollector: vi.fn(),
+		});
+		render(<AccountsPage embedded />);
+		const summary = screen.getByText(PROVIDERS.claude.label).closest("summary")!;
+		await waitFor(() => expect(summary.textContent).toContain("1 signed out · 1 sign-in expired"));
+		expect(summary.querySelector(".text-status-warn")?.textContent).toBe("1 signed out · 1 sign-in expired");
+	} finally {
+		setLang("ko");
+	}
+});
+
+it("leaves a self-resetting limit out of attention and explains recovery before opening its options", async () => {
+	setLang("en");
+	try {
+		const now = Math.floor(Date.now() / 1000);
+		const accounts = ["West", "South"].map((name) => ({
+			id: name, name, provider: "claude" as const, dir: `/tmp/${name}`,
+		}));
+		useStore.setState({ accounts, activeAccounts: { claude: "West" } });
+		useRecentUsageMock.mockReturnValue({
+			u5: { claude: emptyUsage(), codex: emptyUsage(), codexAccounts: [],
+				claudeLogins: accounts.map(({ id }) => servedLogin(id, {
+					capturedAt: now, fiveHour: { usedPercent: id === "West" ? 100 : 42, resetsAt: now + 300 },
+				})),
+			}, u24: null, collector: null, setCollector: vi.fn(),
+		});
+		render(<AccountsPage embedded target={{ route: "accounts", provider: "claude" }} />);
+		const summary = screen.getByText(PROVIDERS.claude.label).closest("summary")!;
+		expect(summary.textContent).toContain("1 of 2 have room");
+		expect(summary.querySelector(".text-status-warn")).toBeNull();
+		const explanation = screen.getByText("When an agent reaches its limit, Dure moves it to another allowed account.");
+		expect(explanation.closest("details")).toBe(summary.parentElement);
+	} finally {
+		setLang("ko");
+	}
+});
+
+it("keeps a remote computer's only login and Add account without offering to switch to itself", async () => {
+	const profile = { providerId: "codex", referenceId: "codex-Office", credentialGeneration: "north" };
+	useBackendLoginRegistriesMock.mockReturnValue(new Map([
+		["codex", { providerId: "codex", routeAuthority: { profileId: "studio" }, profiles: [profile], policy: null }],
+	]));
+	render(<AccountsPage embedded target={{ route: "accounts", server: "studio", provider: "codex" }} />);
+	const section = screen.getByText(PROVIDERS.codex.label).closest("section")!;
+	const remote = within(section);
+	expect(await remote.findByText("Office")).toBeTruthy();
+	expect(await remote.findByRole("button", { name: t("agents.account.add") })).toBeTruthy();
+	expect(remote.queryByRole("switch", { name: t("settings.recovery.title") })).toBeNull();
+	expect(remote.queryByRole("checkbox")).toBeNull();
+	expect(remote.getByText(t("settings.recovery.secondAccount"))).toBeTruthy();
+});

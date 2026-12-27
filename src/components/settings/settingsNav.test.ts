@@ -73,7 +73,7 @@ it("keeps search destinations for the old agent labels and every folded section"
       agents: ["New agents", "Default agent", "Auto", "New agents open in", "Default agent pane", "Chat",
         "Permissions for new agents", "Permission prompts skipped", "Provider rules", "Don't ask", "Skip approvals",
         "Run Claude Code without permission prompts", "Run Codex without permission prompts", "Code Mode (experimental)", "Folders you trusted"],
-      accounts: ["Active account", "Claude Code", "Codex", "AI provider accounts", "Installed", "System default", "System login",
+      accounts: ["Active account", "Claude Code", "Codex", "AI provider accounts", "Installed agents", "Installed", "System default", "System login",
         "Add account", "Remove account", "Rename", "Next start", "Sign in", "Automatic account recovery · Beta", "Continue when the limit resets"],
       providers: ["CLI", "Raw files", "Agent CLI", "Install another agent", "Other agents", "Completion notification source",
         "Details", "Wiring", "Version", "Provider", "Update", "notify", "provider"],

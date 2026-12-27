@@ -13,13 +13,13 @@ import { ProviderLaunchFeatures } from "./ProviderLaunchFeatures";
 import { RecoveryRule } from "./AccountRecoverySettings";
 import { useAccountRecoverySettings } from "./useAccountRecoverySettings";
 import { AccountUsageSummary } from "./AccountUse";
-import { agentAccountUsage, accountUsageSummary } from "@/lib/settings/agentAccountUsage";
+import { accountAttention, agentAccountUsage, accountUsageSummary } from "@/lib/settings/agentAccountUsage";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { AccountServersRow } from "@/components/settings/AccountServersRow";
 import { useAccountsPageState, useAccountFolders } from "@/components/settings/useAccountsPageState";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Alert } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { SectionTitle } from "./SettingsSection";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -201,14 +201,7 @@ function AccountRow({
 			>
 				{active && <span className="size-2 rounded-full bg-primary" />}
 			</span>
-			<div className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm font-medium [overflow-wrap:anywhere]">
-				{editor ?? <span>{login.name}</span>}
-				{active && !editor && (
-					<Badge size="sm" variant="secondary">
-						{t("common.active")}
-					</Badge>
-				)}
-			</div>
+			<div className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{editor ?? login.name}</div>
 			{desc && <div className="col-start-2 col-end-[-1] text-xs text-muted-foreground [overflow-wrap:anywhere]">{desc}</div>}
 			<div className="col-start-2 flex min-w-0 justify-start @md:col-start-3 @md:row-start-1 @md:justify-end">{trailing}</div>
 			{/* Every row keeps the menu's column, so the usage column lines up. */}
@@ -439,7 +432,7 @@ export function AccountsPage({
 					</>
 				);
 				const blocked = !!missing || signedOut.has(a.id) || reading?.signedIn === false;
-				return { a, reading, use, issue, remove, old, blocked, group: blocked ? 1 : use?.full ? 2 : 0 };
+				return { a, reading, use, issue, remove, old, blocked, missing, group: blocked ? 1 : use?.full ? 2 : 0 };
 			})
 			.sort((a, b) => a.group - b.group || (a.use?.used ?? -1) - (b.use?.used ?? -1));
 		const system = t("agents.account.defaultCli");
@@ -454,9 +447,13 @@ export function AccountsPage({
 					}))
 				: rows;
 		const systemOut = local && !active && signedOut.has(`system:${provider}`);
-		const attention = logins.filter((r) => r.blocked).length;
+		const attention = accountAttention(logins, local && !active ? { blocked: systemOut, use: own } : undefined);
 		const shown = !embedded || opened === provider;
 		const selected = rule.supportedProviders.includes(provider) && opened === provider;
+		const single = selected && logins.length === 1;
+		const recoveryRule = embedded && selected && (
+			<RecoveryRule state={rule} single={single} expanded={!local || !!target?.server || target?.part === "reset"} />
+		);
 		const summary = accountUsageSummary(logins, systemOut ? undefined : own, local && !active);
 		return (
 			<section
@@ -492,10 +489,7 @@ export function AccountsPage({
 											</Titled>
 										</span>
 									)}
-									{systemOut && <span className="text-status-warn">{t("agents.status.signedOut")}</span>}
-									{attention > 0 && (
-										<span className="text-status-warn">{t("settings.agents.attention", { count: attention })}</span>
-									)}
+									{attention && <span className="text-status-warn">{attention}</span>}
 									{local && mixed && skip[provider] && <span>{t("agents.chat.permissionSkip")}</span>}
 									{local &&
 										cli.attention(provider).map((text) => (
@@ -655,11 +649,14 @@ export function AccountsPage({
 								: t("settings.accounts.separationUnsupported")}
 						</span>
 					)}
-					{embedded && selected && (
-						<RecoveryRule state={rule} expanded={!local || !!target?.server || target?.part === "reset"} />
-					)}
+					{(!local || !single) && recoveryRule}
 					{local && manageable && (
 						<>
+							{single && embedded && (
+								<p className="text-xs text-muted-foreground" data-slot="account-recovery-settings">
+									{t("settings.recovery.secondAccount")}
+								</p>
+							)}
 							<Button
 								data-part="add"
 								variant="outline"
@@ -722,7 +719,7 @@ export function AccountsPage({
 										))}
 								</Disclosure>
 							)}
-							{cli.details(provider)}
+							{cli.details(provider, single && recoveryRule)}
 						</>
 					)}
 				</Disclosure>
@@ -736,9 +733,9 @@ export function AccountsPage({
 			<div className="flex min-w-0 flex-col gap-4" data-section="accounts">
 				{embedded && (
 					<>
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<h3 className="text-sm font-medium">{local ? t("common.installed") : t("settings.accounts.title")}</h3>
-							<div className="flex items-end gap-2">
+						<div data-part="installed" className="flex flex-wrap items-center justify-between gap-2">
+							<SectionTitle title={t("settings.agents.installed")} />
+							<div className="flex items-center gap-2 [&_label]:sr-only">
 								{rule.profiles.some((p) => p.kind !== "local") ? (
 									<BackendServerSelect
 										profiles={rule.profiles}
@@ -755,11 +752,15 @@ export function AccountsPage({
 							</div>
 						</div>
 						{!opened && rule.error && <Alert>{rule.error}</Alert>}
-						{local && (
+						{local ? (
 							<>
 								<LaunchPermissions />
 								<ProviderLaunchFeatures />
 							</>
+						) : (
+							<p className="text-meta text-muted-foreground [overflow-wrap:anywhere]">
+								{t("settings.agents.remoteDefaults", { computer: rule.server })}
+							</p>
 						)}
 					</>
 				)}

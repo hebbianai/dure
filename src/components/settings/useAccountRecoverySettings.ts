@@ -208,14 +208,16 @@ export function useAccountRecoverySettings(initial?: AccountRecoveryInitialTarge
 		}
 	}
 	const profile = profiles.find((candidate) => candidate.id === backendId);
+	const server = profile ? profileLabel(profile) : backendId && backendId !== "local" ? backendId : t("common.backend.thisComputer");
 	return {
+		server,
 		/** The viewed server when it is not this computer: its accounts are
 		 * signed in there. */
 		remote:
 			profile && !local && snapshot
 				? {
 						profileId: profile.id,
-						name: profileLabel(profile),
+						name: server,
 						loginDirectory: (id: string) => loginDirectoryAmong(provider, id, snapshot.profiles),
 					}
 				: undefined,

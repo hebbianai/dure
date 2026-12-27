@@ -26,7 +26,11 @@ function formatRunningAgentNames(agents: readonly Agent[]): string {
 	return remaining > 0 ? `${shown} +${remaining}` : shown;
 }
 
-export function RecoveryRule({ state, expanded }: { state: ReturnType<typeof useAccountRecoverySettings>; expanded?: boolean }) {
+export function RecoveryRule({ state, expanded, single }: {
+	state: ReturnType<typeof useAccountRecoverySettings>;
+	expanded?: boolean;
+	single?: boolean;
+}) {
 	const [editing, setEditing] = useState(!!expanded);
 	const busy = state.loading || state.saving;
 	const signIn = useBackendSignIn({
@@ -36,13 +40,7 @@ export function RecoveryRule({ state, expanded }: { state: ReturnType<typeof use
 		accounts: state.options,
 		onSignedIn: () => void state.reloadAccounts(),
 	});
-	const profile = state.profiles.find((p) => p.id === state.backendId);
-	const server = profile
-		? state.profileLabel(profile)
-		: state.backendId === "local"
-			? t("common.backend.thisComputer")
-			: state.backendId;
-	const scope = [PROVIDERS[state.provider].label, server].filter(Boolean).join(" · ");
+	const scope = [PROVIDERS[state.provider].label, state.server].filter(Boolean).join(" · ");
 	const allowed =
 		state.selected.length && state.selected.length === state.options.length
 			? t("settings.agents.any")
@@ -74,42 +72,58 @@ export function RecoveryRule({ state, expanded }: { state: ReturnType<typeof use
 		});
 	}
 	const defaultAgentsProtected = state.enabled && state.selected.length > 0;
+	const reset = supportsLimitResetContinuation(state.provider) && (
+		<SettingRow
+			title={t("settings.recovery.continueAfterReset")}
+			shownTitle={<span data-part="reset">{t("settings.recovery.continueAfterReset")}</span>}
+			desc={t("settings.recovery.continueAfterResetDescription")}
+		>
+			<Switch
+				checked={state.ready && state.continueAfterReset}
+				disabled={busy || !state.ready}
+				onCheckedChange={state.setContinueAfterReset}
+				aria-label={t("settings.recovery.continueAfterReset")}
+			/>
+		</SettingRow>
+	);
+	const actions = (
+		<div className="flex gap-2">
+			<Button size="sm" disabled={busy || !state.ready} onClick={() => void state.save()}>
+				{t("common.save")}
+			</Button>
+			<Button size="sm" variant="ghost" disabled={busy} onClick={state.refresh}>
+				{t("common.refresh")}
+			</Button>
+		</div>
+	);
+	// Waiting for a reset is independent of moving to another account.
+	const error = state.error && <Alert>{state.error}</Alert>;
+	if (single && state.backendId === "local") return <>{error}{reset}{actions}</>;
 	return (
 		<div className="space-y-3" data-slot="account-recovery-settings">
-			<SettingRow title={t("settings.recovery.title")} desc={state.ready && state.enabled ? `${scope} · ${allowed}` : scope}>
-				<Switch
-					checked={state.ready && state.enabled}
-					disabled={busy || !state.ready}
-					onCheckedChange={(enabled) => {
-						state.setEnabled(enabled);
-						setEditing(true);
-					}}
-					aria-label={t("settings.recovery.title")}
-				/>
-			</SettingRow>
-			{state.error && <Alert>{state.error}</Alert>}
+			{!single && (
+				<SettingRow title={t("settings.recovery.title")} desc={state.ready && state.enabled ? `${scope} · ${allowed}` : scope}>
+					<Switch
+						checked={state.ready && state.enabled}
+						disabled={busy || !state.ready}
+						onCheckedChange={(enabled) => {
+							state.setEnabled(enabled);
+							setEditing(true);
+						}}
+						aria-label={t("settings.recovery.title")}
+					/>
+				</SettingRow>
+			)}
+			{!single && <p className="text-xs text-muted-foreground">{t("settings.recovery.description")}</p>}
+			{error}
 			<Disclosure
-				label={t("settings.recovery.accounts")}
+				label={t(single ? "settings.accounts.title" : "settings.recovery.accounts")}
 				open={editing}
 				onOpenChange={setEditing}
 				bodyClassName="mt-3 flex flex-col gap-3"
 			>
-				<p className="text-xs text-muted-foreground">{t("settings.recovery.description")}</p>
-				{supportsLimitResetContinuation(state.provider) && (
-					<SettingRow
-						title={t("settings.recovery.continueAfterReset")}
-						shownTitle={<span data-part="reset">{t("settings.recovery.continueAfterReset")}</span>}
-						desc={t("settings.recovery.continueAfterResetDescription")}
-					>
-						<Switch
-							checked={state.ready && state.continueAfterReset}
-							disabled={busy || !state.ready}
-							onCheckedChange={state.setContinueAfterReset}
-							aria-label={t("settings.recovery.continueAfterReset")}
-						/>
-					</SettingRow>
-				)}
-				{state.ready && state.defaultLoginAgents.length > 0 && (
+				{!single && reset}
+				{!single && state.ready && state.defaultLoginAgents.length > 0 && (
 					<p
 						data-slot="recovery-default-login-agents"
 						className={cn("text-xs", defaultAgentsProtected ? "text-muted-foreground" : "text-status-warn")}
@@ -122,21 +136,20 @@ export function RecoveryRule({ state, expanded }: { state: ReturnType<typeof use
 				)}
 				{state.ready && (
 					<div className="space-y-2">
-						<div className="flex items-center justify-between gap-2">
-							<div className="flex shrink-0 items-center gap-1">
-								{hasUnselected && observations.length > 1 && (
-									<Button size="xs" variant="ghost" disabled={busy} onClick={state.allowAll}>
-										{t("settings.recovery.allowAll")}
-									</Button>
-								)}
-								{signIn.actions && (
-									<Button size="xs" variant="outline" disabled={busy} onClick={signIn.actions.add}>
-										<Plus />
-										{t("agents.account.add")}
-									</Button>
-								)}
-							</div>
+						<div className="flex shrink-0 items-center gap-1">
+							{hasUnselected && observations.length > 1 && (
+								<Button size="xs" variant="ghost" disabled={busy} onClick={state.allowAll}>
+									{t("settings.recovery.allowAll")}
+								</Button>
+							)}
+							{signIn.actions && (
+								<Button size="xs" variant="outline" disabled={busy} onClick={signIn.actions.add}>
+									<Plus />
+									{t("agents.account.add")}
+								</Button>
+							)}
 						</div>
+						{single && signIn.actions && <p className="text-xs text-muted-foreground">{t("settings.recovery.secondAccount")}</p>}
 						{observations.length === 0 && <p className="text-xs text-muted-foreground">{t("settings.recovery.empty")}</p>}
 						{observations.map((observation) => {
 							const { choice, runningAgents } = observation;
@@ -157,16 +170,18 @@ export function RecoveryRule({ state, expanded }: { state: ReturnType<typeof use
 									<div className="flex min-w-0 flex-1 flex-col gap-0.5">
 										<div className="flex min-w-0 flex-wrap items-baseline justify-between gap-3">
 											<label className="flex min-w-0 items-center gap-2">
-												<input
-													type="checkbox"
-													checked={state.selected.includes(account.id)}
-													disabled={busy}
-													onChange={(event) =>
-														state.setSelected((current) =>
-															event.target.checked ? [...current, account.id] : current.filter((id) => id !== account.id),
-														)
-													}
-												/>
+												{!single && (
+													<input
+														type="checkbox"
+														checked={state.selected.includes(account.id)}
+														disabled={busy}
+														onChange={(event) =>
+															state.setSelected((current) =>
+																event.target.checked ? [...current, account.id] : current.filter((id) => id !== account.id),
+															)
+														}
+													/>
+												)}
 												<span className="[overflow-wrap:anywhere]">{account.name}</span>
 												{named.id && (
 													<span className="font-mono text-meta text-muted-foreground [overflow-wrap:anywhere]">{named.id}</span>
@@ -206,7 +221,7 @@ export function RecoveryRule({ state, expanded }: { state: ReturnType<typeof use
 											</span>
 										)}
 									</div>
-									{state.selected.includes(account.id) && (
+									{!single && state.selected.includes(account.id) && (
 										<span className="flex shrink-0 items-center">
 											<Button
 												variant="ghost"
@@ -237,15 +252,14 @@ export function RecoveryRule({ state, expanded }: { state: ReturnType<typeof use
 						})}
 					</div>
 				)}
-				<p className="text-xs text-muted-foreground">{t("settings.recovery.orderHint")}</p>
-				<div className="flex gap-2">
-					<Button size="sm" disabled={busy || !state.ready} onClick={() => void state.save()}>
-						{t("common.save")}
-					</Button>
-					<Button size="sm" variant="ghost" disabled={busy} onClick={state.refresh}>
-						{t("common.refresh")}
-					</Button>
-				</div>
+				{!single && hasUnselected && <p className="text-xs text-muted-foreground">{t("settings.recovery.excluded")}</p>}
+				{!single && <p className="text-xs text-muted-foreground">{t("settings.recovery.orderHint")}</p>}
+				{single ? (
+					<Disclosure label={t("common.details")} bodyClassName="space-y-3">
+						{reset}
+						{actions}
+					</Disclosure>
+				) : actions}
 			</Disclosure>
 			{signIn.dialog}
 		</div>
