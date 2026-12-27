@@ -1250,7 +1250,10 @@ describe("a row whose agent isn't running (#3407)", () => {
       noActions,
     );
     for (const id of ["stopped", "resting", "crashed", "works"]) {
-      expect(words(screen, id)).toBe(t("work.conversations.deliveryUnconfirmed"));
+      // One that rests says so before it, as before its other words (#3928).
+      const line = rowOf(screen, id)?.querySelector(".work-row__words");
+      expect(id === "resting" ? line?.lastChild?.textContent : line?.textContent).toBe(t("work.conversations.deliveryUnconfirmed"));
+      expect(line?.textContent).not.toContain("Run lint.");
       expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
       expect(rowOf(screen, id)?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
     }
