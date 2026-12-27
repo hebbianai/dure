@@ -889,3 +889,22 @@ it("offers no model a way back to an Antigravity account the provider stopped as
 	expect(await at("agy-whole", "gemini-4-neon")).toMatchObject({ kind: "handoff", targetCredentialId: "agy-other" });
 	expect(await at("agy-other", "claude-sonnet-5")).toMatchObject({ kind: "refused", code: "no_available_account" });
 });
+
+it("keeps an Antigravity limit to its model group once the failure's cause is read (#1925)", async () => {
+	vi.mocked(usageRecent).mockResolvedValue({ antigravityLogins: [] } as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = ["agy-late", "agy-free"].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const base = { ...input(), provider: "antigravity" as const, pool };
+	// The page with the failure is read before the one with its cause.
+	const props: HandoffInput = { ...base, currentCredentialId: "agy-late", model: "gemini-4-neon" };
+	const pane = renderHook((current: HandoffInput) => useUsageLimitHandoff(current), { initialProps: props });
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	pane.rerender({ ...props, failure: { ...modelQuota(), createdAtMs: props.failure?.createdAtMs ?? 0 } });
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	pane.unmount();
+	const other = { ...base, failure: modelQuota(), currentCredentialId: "agy-free", model: "claude-sonnet-5" };
+	const claude = renderHook(() => useUsageLimitHandoff(other));
+	await waitFor(() =>
+		expect(claude.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-late" } }),
+	);
+	claude.unmount();
+});
