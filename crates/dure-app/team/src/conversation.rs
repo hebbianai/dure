@@ -162,7 +162,8 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<Replaces>,
     /// The next version of it, once its author sent one. The message stays
-    /// as it was: a client folds it under the newest version.
+    /// as it was: a client folds it under the newest version. The one named
+    /// may have been deleted since, when a later version replaced it in turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<u64>,
     /// The device its author posted it with. Beside the author and the
@@ -192,7 +193,8 @@ pub struct Replaces {
     pub seq: u64,
     /// The first version, which names them all.
     pub first: u64,
-    /// How many versions came before it.
+    /// How many versions came before it, ones deleted since included: a
+    /// client that says how many there are counts those still there.
     pub earlier: u32,
 }
 

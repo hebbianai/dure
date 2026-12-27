@@ -89,6 +89,49 @@ async fn a_file_of_the_same_name_is_told_of_and_replaces_nothing() {
     );
     assert_eq!(kept.get("replaced"), None, "{second}");
     assert_eq!(recent(&state).await["items"][0]["unread"], 2);
+
+    // A question is replaced by nothing: the file before it is meant.
+    let file = upload_as(&state, Some(LEAD), None, "plan.png", PLAN, "asks").await;
+    let question = json!({
+        "do": "post", "conversation": first["conversation"], "body": "This one?",
+        "mentions": [], "attachments": [file], "clientId": "c-asks", "ask": {},
+    });
+    let asked = json!({
+        "schemaVersion": 1, "agent": { "agentId": LEAD }, "command": question,
+    });
+    let asked = personal(&state, "team.personal_command", asked)
+        .await
+        .unwrap();
+    assert_eq!(asked["reply"]["reply"], "posted", "{asked}");
+    let third = send_plan(&state, "three", None).await;
+    assert_eq!(
+        third["result"]["kept"]["sameName"]["seq"], kept["seq"],
+        "{third}"
+    );
+}
+
+/// An open client counts what is unread from the messages it is told of. A
+/// newer version leaves one fewer, so the watch has it read the list again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watcher_reads_its_counts_again_after_a_newer_version() {
+    let (_root, state) = with_lead().await;
+    let watch = async |cursor: Option<&Value>| {
+        let mut body = json!({ "schemaVersion": 1, "limit": 50 });
+        if let Some(cursor) = cursor {
+            body["cursor"] = cursor.clone();
+        }
+        let told = personal(&state, "team.personal_watch", body).await.unwrap();
+        told["answer"]["with"].clone()
+    };
+    let first = send_plan(&state, "one", None).await;
+    let start = watch(None).await;
+    send_plan(&state, "two", None).await;
+    let plain = watch(Some(&start["cursor"])).await;
+    assert_eq!(plain["gap"], false, "{plain}");
+    let replaces = &first["result"]["kept"]["seq"];
+    send_plan(&state, "three", Some(replaces)).await;
+    let told = watch(Some(&plain["cursor"])).await;
+    assert_eq!(told["gap"], true, "{told}");
 }
 
 /// Only a client that says it reads versions is sent which message replaces
@@ -129,6 +172,46 @@ async fn only_a_reader_of_versions_is_sent_them() {
         json!({ "seq": first["seq"], "first": first["seq"], "earlier": 1 }),
         "{read}"
     );
+}
+
+/// A final response is never folded away, whichever way the agent sends the
+/// newer version: with `dure notify` or as a post of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_final_response_is_replaced_on_neither_path() {
+    let (_root, state) = with_lead().await;
+    let first = send_plan(&state, "one", None).await;
+    let conversation = &first["result"]["kept"]["conversation"];
+    let post = async |client_id: &str, file: &str, replaces: Option<&Value>| {
+        let file = upload_as(&state, Some(LEAD), None, "plan.png", PLAN, file).await;
+        let mut body = json!({
+            "schemaVersion": 1,
+            "agent": { "agentId": LEAD },
+            "command": {
+                "do": "post", "conversation": conversation, "body": "The plan",
+                "mentions": [], "attachments": [file], "clientId": client_id,
+            },
+        });
+        if let Some(replaces) = replaces {
+            body["command"]["replaces"] = replaces.clone();
+        }
+        personal(&state, "team.personal_command", body)
+            .await
+            .unwrap()
+    };
+    // Named as this backend names a final response.
+    let response = post(&format!("reply-{}-1", "a".repeat(64)), "two", None).await;
+    let response = &response["reply"]["seq"];
+    assert!(response.is_u64(), "{response}");
+
+    let refusal = json!({ "refused": "invalid_replacement", "why": "a_response" });
+    let posted = post("c-three", "three", Some(response)).await;
+    assert_eq!(posted["refused"], refusal, "{posted}");
+    let notified = send_plan(&state, "four", Some(response)).await;
+    assert_eq!(notified["result"]["refusal"], refusal, "{notified}");
+    // The same post replaces a message that is none.
+    let first = &first["result"]["kept"]["seq"];
+    let posted = post("c-five", "five", Some(first)).await;
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
 }
 
 /// What cannot be replaced shows the person nothing, and the receipt says

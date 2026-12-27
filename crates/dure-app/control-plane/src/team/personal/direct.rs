@@ -120,12 +120,17 @@ impl Placed {
 /// `name`, where a newer version may replace it.
 fn same_name(facts: &dyn HostFacts, message: &Message, name: &str) -> Option<SameName> {
     let place = &message.conversation;
-    let seq = facts.file_sent_before(place, &message.author, name, message.seq)?;
-    let sent = facts.message(place, seq)?;
-    (sent.ask.is_none() && !is_response(&sent)).then(|| SameName {
-        seq,
-        name: name.to_string(),
-    })
+    let mut before = message.seq;
+    loop {
+        before = facts.file_sent_before(place, &message.author, name, before)?;
+        let sent = facts.message(place, before)?;
+        if sent.ask.is_none() && !is_response(&sent) {
+            return Some(SameName {
+                seq: before,
+                name: name.to_string(),
+            });
+        }
+    }
 }
 
 /// Whether `message` is an agent's final response, which this backend sent.
@@ -332,7 +337,7 @@ impl Opened {
                     answer,
                     changes,
                     effects,
-                } = serve_post(host, ids, &caller, &post, held);
+                } = serve_sent(host, ids, &caller, &post, held);
                 match answer {
                     Ok(Reply::Posted { seq, .. }) => {
                         let placed = posted(host.facts, &changes, &conversation, seq)
@@ -404,7 +409,7 @@ impl Opened {
                         answer,
                         changes,
                         effects,
-                    } = serve_post(host, ids, caller, &post, held);
+                    } = serve_sent(host, ids, caller, &post, held);
                     let answer = answer.map(|reply| match reply {
                         Reply::Posted { seq, .. } => posted(host.facts, &changes, &target, seq)
                             .map(|message| Placed::of(host.facts, &person, &message))
@@ -644,22 +649,29 @@ impl Opened {
     }
 }
 
-/// An agent's post, as the host serves it: one that asks for a secret only
-/// from this backend, which holds the value ([`Said::held`]), and none
-/// replaces a final response ([`is_response`]), which only this backend
-/// tells from another message.
-fn serve_post(
+/// A command as the host serves it, whichever way it was sent here: a post
+/// that asks for a secret only from this backend, which holds the value
+/// ([`Said::held`]), and none that replaces a final response
+/// ([`is_response`]), which only this backend tells from another message.
+pub(super) fn serve_sent(
     host: &Host<'_>,
     ids: &mut dyn IdSource,
     caller: &Caller,
-    post: &Command,
+    command: &Command,
     held: bool,
 ) -> Served<Reply> {
-    if let Command::Post {
-        conversation,
-        replaces: Some(replaced),
-        ..
-    } = post
+    let served = if held {
+        serve_held_command(host, ids, caller, command)
+    } else {
+        serve_command(host, ids, caller, command)
+    };
+    // Asked last: whoever may not read the message is told nothing of it.
+    if served.answer.is_ok()
+        && let Command::Post {
+            conversation,
+            replaces: Some(replaced),
+            ..
+        } = command
         && host
             .facts
             .message(conversation, *replaced)
@@ -671,11 +683,7 @@ fn serve_post(
             effects: Vec::new(),
         };
     }
-    if held {
-        serve_held_command(host, ids, caller, post)
-    } else {
-        serve_command(host, ids, caller, post)
-    }
+    served
 }
 
 pub(super) fn unexpected(reply: &Reply) -> PersonalError {
