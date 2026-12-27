@@ -768,6 +768,9 @@ impl StoreState {
             self.deliveries[delivery_index].receipt.state != DeliveryState::Acknowledged;
         let current = self.deliveries[delivery_index].receipt.wake.as_ref();
         let claim = matches!(request.transition, DeliveryWakeTransition::Claim);
+        let rebound = current
+            .and_then(|wake| wake.reason_code.as_ref())
+            .is_some_and(|reason| reason.as_str() == crate::contract::SESSION_REBOUND_WAKE_REASON);
         let digest = match &request.transition {
             DeliveryWakeTransition::TriggeredDigest {
                 effect_ref,
@@ -891,7 +894,7 @@ impl StoreState {
         Ok(TransitionDeliveryWakeReceipt {
             delivery: self.deliveries[delivery_index].receipt.clone(),
             applied,
-            backlog: (claim && applied).then(|| self.inbox_backlog(delivery_index)),
+            backlog: (claim && applied).then(|| self.inbox_backlog(delivery_index, rebound)),
         })
     }
 
@@ -1198,15 +1201,11 @@ fn authority_operation_key(
 
 /// The key an `open`'s idempotency entry is recorded under.
 pub fn open_key(request: &OpenInteractionRequest) -> String {
-    open_key_for(
+    scoped_operation_key(
+        "open",
         &request.interaction.common().target,
         &request.idempotency_key,
     )
-}
-
-/// The same lookup for a backend that knows a Message's original open key.
-pub fn open_key_for(target: &InteractionTarget, idempotency_key: &str) -> String {
-    scoped_operation_key("open", target, idempotency_key)
 }
 
 /// The key an `answer`'s idempotency entry is recorded under.

@@ -17,8 +17,26 @@ use super::*;
 use crate::contract::superseded_wake_reason;
 use crate::domain::Supersession;
 
+impl InteractionRecord {
+    /// A keyed Message opens at revision one. Each settlement and reopening
+    /// advances it once, keeping previously settled revision two readable.
+    pub fn is_settled_message(&self) -> bool {
+        matches!(self, Self::Message { common, .. } if keyed(common) && common.revision.get() % 2 == 0)
+    }
+}
+
 impl StoreState {
-    /// Settle a single-recipient Message once. The observed record fences
+    /// Restore an unread request that its sender still sees open.
+    pub fn reopen_unread_message(
+        &mut self,
+        expected: &InteractionRecord,
+        title: String,
+        markdown: String,
+    ) -> Result<bool, StoreError> {
+        self.revise_unread_message(expected, title, markdown, None)
+    }
+
+    /// Settle an open single-recipient Message. The observed record fences
     /// its identity, sender, replace key and revision. The wake and read
     /// state, unlike the record, must come from this transaction.
     pub fn settle_unread_message(
@@ -28,6 +46,19 @@ impl StoreState {
         markdown: String,
         at_ms: i64,
     ) -> Result<bool, StoreError> {
+        self.revise_unread_message(expected, title, markdown, Some(at_ms))
+    }
+
+    fn revise_unread_message(
+        &mut self,
+        expected: &InteractionRecord,
+        title: String,
+        markdown: String,
+        settled_at: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        if expected.is_settled_message() == settled_at.is_some() {
+            return Ok(false);
+        }
         let Some(InteractionRecord::Message { common, .. }) = self
             .interactions
             .iter_mut()
@@ -35,10 +66,7 @@ impl StoreState {
         else {
             return Ok(false);
         };
-        if common.revision != Revision::INITIAL
-            || common.audience.grants.len() != 1
-            || !keyed(common)
-        {
+        if common.audience.grants.len() != 1 || !keyed(common) {
             return Ok(false);
         }
         let Some(event) = self.events.iter().find(|event| {
@@ -58,32 +86,26 @@ impl StoreState {
         common.revision = next_revision(common.revision)?;
         common.title = title;
         common.description_markdown = markdown;
-        // Claim moves Pending to Uncertain before any write. Leave that
-        // attempt its result, and preserve evidence of a completed write.
+        // An in-flight claim records its own outcome. A completed write
+        // stays on settlement. A reopened request needs its own attempt.
         let wake = &mut entry.receipt.wake;
-        if !wake.as_ref().is_some_and(|wake| {
-            matches!(
-                wake.state,
-                DeliveryWakeState::Triggered | DeliveryWakeState::Uncertain
-            )
-        }) {
-            *wake = Some(superseded(wake.as_ref(), Supersession::Replacement, at_ms));
+        match (wake.as_ref().map(|wake| wake.state), settled_at) {
+            (Some(DeliveryWakeState::Uncertain), _)
+            | (Some(DeliveryWakeState::Triggered), Some(_)) => {}
+            (_, None) => *wake = None,
+            (_, Some(at)) => *wake = Some(superseded(wake.as_ref(), Supersession::Replacement, at)),
         }
         Ok(true)
     }
 
-    /// Settlement is the only revision of a keyed Message. Its Event stays
-    /// unread, but neither a Session move nor a late refusal can revive it.
+    /// A settled Message stays unread, but neither a Session move nor a late
+    /// refusal can revive it.
     pub fn settled_message_cursors(&self) -> BTreeSet<EventCursor> {
         let settled: BTreeSet<_> = self
             .interactions
             .iter()
-            .filter_map(|record| {
-                let InteractionRecord::Message { common, .. } = record else {
-                    return None;
-                };
-                (common.revision != Revision::INITIAL && keyed(common)).then_some(&common.id)
-            })
+            .filter(|record| record.is_settled_message())
+            .map(|record| &record.common().id)
             .collect();
         self.events
             .iter()

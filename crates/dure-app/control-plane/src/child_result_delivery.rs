@@ -87,9 +87,7 @@ use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake}
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::agent_spawn_parents::session_lead;
 use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
-use crate::hmux_session_inspection::{
-    AgentRuntimeAttention, HmuxSessionInspection, HmuxSessionInspectionFailure,
-};
+use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
 use crate::runtime_login_failures::{PersonWait, WaitsFor};
@@ -98,6 +96,8 @@ use crate::{BackendDispatchError, ServiceState, now_ms};
 
 mod host_reads;
 mod requests;
+#[cfg(test)]
+pub(crate) use requests::REQUEST_READS;
 mod stops;
 pub(crate) use host_reads::ChildHosts;
 use host_reads::Due;
@@ -351,7 +351,8 @@ struct LinkedChild {
     /// The marker of the last outcome the parent received, or that waits
     /// for it in a Chat parent's notice.
     delivered: Option<String>,
-    /// Discover an older backend's requests once, then only after a send.
+    /// Check for keyed requests on startup and after a send. Released
+    /// backends sent unkeyed requests, which we cannot identify or settle.
     check_requests: bool,
     /// The marker of the last finished turn the parent received, which a
     /// dialog the child's program opens after it does not replace.
@@ -532,11 +533,29 @@ async fn deliver_outcomes(
     let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
     // The leads found unable to receive in this pass, and until when.
     let mut away: BTreeMap<AgentIdV1, i64> = BTreeMap::new();
+    let mut requests = if deliveries
+        .children
+        .values()
+        .any(|child| child.check_requests)
+    {
+        requests::unread(state).await.ok()
+    } else {
+        None
+    };
     for (operation_id, child) in &mut deliveries.children {
-        if !child.finished && child.retry_at_ms <= now {
+        let unread = requests
+            .as_mut()
+            .map(|batch| {
+                let unread = batch.remove(operation_id.as_str()).unwrap_or_default();
+                child.check_requests = !unread.is_empty();
+                unread
+            })
+            .unwrap_or_default();
+        if !child.finished && (child.retry_at_ms <= now || (child.paused && !unread.is_empty())) {
             // A lead is looked at once for all its paused children, and while
             // its runtime changes not at all: the change's end is announced.
             if child.paused
+                && child.retry_at_ms <= now
                 && let Some(lead) = &child.lead
             {
                 if !away.contains_key(lead)
@@ -546,11 +565,13 @@ async fn deliver_outcomes(
                 }
                 if let Some(until) = away.get(lead) {
                     child.retry_at_ms = *until;
-                    continue;
+                    if unread.is_empty() {
+                        continue;
+                    }
                 }
             }
-            child.paused = false;
-            match deliver_outcome(state, operation_id, child).await {
+            child.paused = child.retry_at_ms > now;
+            match deliver_outcome(state, operation_id, child, unread).await {
                 Ok(None) if child.paused => {}
                 Ok(None) => child.failures = 0,
                 Ok(Some(notice)) => notices
@@ -768,6 +789,8 @@ struct ObservedOutcome {
     interface: AgentInterface,
     /// Distinguishes this outcome from every earlier one of the same Run.
     marker: String,
+    /// A permission can be reported ahead of a question that is still open.
+    open_requests: Vec<String>,
     /// Where a finished turn's answer is kept.
     result: Option<AnswerSource>,
     /// The local client's exit reason or the provider's cleaned failure.
@@ -791,6 +814,7 @@ impl ObservedOutcome {
             outcome: ChildOutcomeV1::SessionEnded,
             interface: AgentInterface::Chat,
             marker: format!("exited:{session}:{id}"),
+            open_requests: Vec::new(),
             result: None,
             diagnostic: Some(reason.clone()),
             cloud_result: None,
@@ -818,6 +842,7 @@ async fn deliver_outcome(
     state: &ServiceState,
     operation_id: &OperationIdV1,
     child: &mut LinkedChild,
+    unread: Vec<requests::Request>,
 ) -> Result<Option<ChildNotice>, BackendDispatchError> {
     let nothing = |child: &LinkedChild| {
         child.waiting_in.as_ref().map(|conversation| ChildNotice {
@@ -830,8 +855,6 @@ async fn deliver_outcome(
         })
     };
     let notify = crate::child_result_policy::notify(state, operation_id).await?;
-    let unread = requests::unread(state, operation_id, child).await?;
-    child.check_requests = !unread.is_empty();
     // Turning off future notices must not orphan a held request.
     if notify == ChildResultNotifyV1::None && unread.is_empty() {
         child.settled = true;
@@ -843,13 +866,16 @@ async fn deliver_outcome(
     let mut pending = None;
     if !matches!(observation, Observation::Unknown) {
         child.settled = false;
-        for request in &unread {
-            if let Some(delivery) =
-                requests::settle(state, operation_id, child, request, &observation).await?
-            {
-                pending = Some(delivery);
+        for request in unread {
+            if requests::settle(state, operation_id, child, &request, &observation).await? {
+                pending = Some(request);
             }
         }
+    }
+    // A paused parent need not be contacted to retire its stale requests.
+    if child.paused {
+        child.terminal = None;
+        return Ok(None);
     }
     let observed = match observation {
         Observation::Outcome(observed) => observed,
@@ -1033,7 +1059,16 @@ async fn deliver_outcome(
             return Ok(None);
         }
         inbox => {
-            if let (AgentInbox::Session(session), Some(delivery)) = (&inbox, pending) {
+            if let (AgentInbox::Session(session), Some((record, delivery))) = (&inbox, pending) {
+                if record.is_settled_message()
+                    && !state
+                        .store
+                        .revise_child_request(&record, &delivery, title, markdown, None)
+                        .await
+                        .map_err(crate::orchestration_store_error)?
+                {
+                    return Ok(None);
+                }
                 let context = crate::exact_orchestration_context(state, session).await?;
                 crate::interaction_wake::wake_exact_session_delivery(
                     state,
@@ -1219,6 +1254,7 @@ async fn observe_child(
                 outcome: ChildOutcomeV1::Stopped,
                 interface,
                 marker: stopped_marker(&operation_id),
+                open_requests: Vec::new(),
                 result: None,
                 diagnostic: None,
                 cloud_result: None,
@@ -1245,6 +1281,7 @@ async fn observe_child(
             outcome: ChildOutcomeV1::Exited,
             interface: AgentInterface::Terminal,
             marker: format!("exited:{}", authority.terminal_epoch),
+            open_requests: Vec::new(),
             result,
             diagnostic: None,
             cloud_result: None,
@@ -1253,14 +1290,7 @@ async fn observe_child(
     }
     let inspection = match held.filter(|held| held.authority == authority) {
         Some(held) => held.inspection,
-        None => match tokio::time::timeout(
-            settlement_timeout(),
-            inspect_terminal(state, &selection, &authority),
-        )
-        .await
-        .map_err(|_| {
-            BackendDispatchError::from(HmuxSessionInspectionFailure::DescriptorTimeout.code())
-        })?? {
+        None => match inspect_terminal(state, &selection, &authority).await? {
             Some(inspection) => inspection,
             None => return Ok(Observation::Unknown),
         },
@@ -1280,6 +1310,13 @@ async fn observe_child(
             Observation::Unknown
         });
     };
+    let open_requests = matches!(
+        outcome,
+        ChildOutcomeV1::InputRequired | ChildOutcomeV1::ApprovalRequired
+    )
+    .then(|| outcome_marker(outcome, &authority.terminal_epoch, inspection))
+    .into_iter()
+    .collect();
     let outcome = heard_first(
         outcome,
         &authority.terminal_epoch,
@@ -1302,6 +1339,7 @@ async fn observe_child(
         outcome,
         interface: AgentInterface::Terminal,
         marker,
+        open_requests,
         result,
         diagnostic: None,
         cloud_result: None,
@@ -1346,7 +1384,29 @@ async fn observe_chat_child(
             return Ok(Observation::Outcome(lost));
         }
     }
-    let observation = outcome.map_or(Observation::Working, Observation::Outcome);
+    let observation = outcome.map_or(Observation::Working, |mut observed| {
+        if !observed.outcome.ends_run() {
+            observed.open_requests = page
+                .pending_requests
+                .iter()
+                .map(|pending| {
+                    let kind = if pending.request.kind
+                        == dure_app::AgentPendingRequestKindV1::Permission
+                    {
+                        ChildOutcomeV1::ApprovalRequired
+                    } else {
+                        ChildOutcomeV1::InputRequired
+                    };
+                    chat_marker(
+                        kind,
+                        &binding.interaction_session_id,
+                        pending.request.request_id.as_str(),
+                    )
+                })
+                .collect();
+        }
+        Observation::Outcome(observed)
+    });
     child.conversation = (!held).then(|| ConversationReading {
         interaction_session_id: binding.interaction_session_id.clone(),
         observation: observation.clone(),
@@ -1551,6 +1611,10 @@ async fn read_settlement(
     })
 }
 
+fn chat_marker(outcome: ChildOutcomeV1, session: &AgentInteractionSessionIdV1, id: &str) -> String {
+    format!("{}:{session}:{id}", outcome.code())
+}
+
 /// The outcome a chat conversation reports, if any. An ended provider is
 /// known by its exit, and outranks everything the conversation read before
 /// it, since nothing runs it now; like a terminal's exit, it carries the
@@ -1612,11 +1676,8 @@ fn chat_outcome(
     Some(ObservedOutcome {
         outcome,
         interface: AgentInterface::Chat,
-        marker: format!(
-            "{}:{}:{id}",
-            outcome.code(),
-            interaction_session_id.as_str()
-        ),
+        marker: chat_marker(outcome, interaction_session_id, &id),
+        open_requests: Vec::new(),
         result,
         diagnostic: None,
         cloud_result: reading

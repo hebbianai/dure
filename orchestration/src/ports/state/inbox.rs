@@ -134,7 +134,7 @@ impl StoreState {
         .then_some(wake.updated_at_ms)
     }
 
-    pub(super) fn inbox_backlog(&self, delivery_index: usize) -> InboxBacklog {
+    pub(super) fn inbox_backlog(&self, delivery_index: usize, rebound: bool) -> InboxBacklog {
         let senders = Senders::new(self);
         let backlog = self.backlog_of(&senders, delivery_index);
         let cursors: Vec<_> = backlog
@@ -176,8 +176,16 @@ impl StoreState {
         // unread (`wake_held`), so one already read never waits.
         let unread_wake_at_ms =
             if self.deliveries[delivery_index].receipt.state == DeliveryState::Queued {
+                // A preserved write for a settled Message reached only the
+                // previous Session. It cannot cover this reannouncement.
+                let settled = rebound.then(|| self.settled_message_cursors());
                 others
                     .iter()
+                    .filter(|&&index| {
+                        !settled.as_ref().is_some_and(|cursors| {
+                            cursors.contains(&self.deliveries[index].receipt.event_cursor)
+                        })
+                    })
                     .filter_map(|&index| self.unread_wake_at(index))
                     .max()
             } else {

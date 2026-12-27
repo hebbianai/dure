@@ -313,3 +313,69 @@ fn settlement_requires_the_same_unread_message_sender_key_and_revision() {
     assert_eq!(state.interactions[0], original);
     assert!(state.deliveries[0].receipt.wake.is_none());
 }
+
+#[test]
+fn a_reopened_request_can_be_claimed_and_settled_again() {
+    use DeliveryWakeTransition::*;
+    let mut state = request_state();
+    let original = state.interactions[0].clone();
+    assert!(settle(&mut state, &original));
+    let closed = state.interactions[0].clone();
+    let reopen = |state: &mut StoreState| {
+        state
+            .reopen_unread_message(
+                &closed,
+                original.common().title.clone(),
+                original.common().description_markdown.clone(),
+            )
+            .unwrap()
+    };
+    let mut read = state.clone();
+    read.read_events(Inbox::new().worker_read(None), None)
+        .unwrap();
+    assert!(!reopen(&mut read));
+    assert_eq!(read.interactions[0], closed);
+    assert!(reopen(&mut state));
+    assert!(!reopen(&mut state));
+    let open = state.interactions[0].clone();
+    assert_eq!(open.common().revision.get(), 3);
+    assert!(state.settled_message_cursors().is_empty());
+    assert!(transition(&mut state, Request));
+    assert!(transition(&mut state, Claim));
+    assert!(!settle(&mut state, &original));
+    assert!(settle(&mut state, &open));
+    assert_eq!(state.interactions[0].common().revision.get(), 4);
+    assert_eq!(state.settled_message_cursors().len(), 1);
+    assert!(transition(
+        &mut state,
+        QueuedUntilNextTurn {
+            reason_code: reference("hmux_input_draft_pending", WakeReasonCode::new)
+        }
+    ));
+    assert!(!transition(&mut state, Claim));
+    state.validate().unwrap();
+}
+
+#[tokio::test]
+async fn opening_a_sibling_request_leaves_the_first_wake_in_place() {
+    let inbox = Inbox::new();
+    let from = keyed(Some("agent-child"), None, "dure.child-request.run");
+    let q = inbox
+        .send("message.child-result.q", from.clone(), "Question", 1_000)
+        .await;
+    inbox.hold(&q, 1_010).await;
+    let p = inbox
+        .send("message.child-result.p", from, "Permission", 2_000)
+        .await;
+    assert!(p.wake.is_none());
+    assert_eq!(
+        inbox.wake_reason("message.child-result.q").await.as_deref(),
+        Some("hmux_input_draft_pending")
+    );
+    assert!(
+        inbox
+            .wake(&q, DeliveryWakeTransition::Claim, 2_010)
+            .await
+            .applied
+    );
+}

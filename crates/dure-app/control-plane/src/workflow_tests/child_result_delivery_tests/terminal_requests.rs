@@ -79,6 +79,24 @@ impl Lead {
             .await;
     }
 
+    fn delay_host(&mut self, delay: &str) {
+        let host = self.root.path().join("hmux-fixture");
+        let script = fs::read_to_string(&host).unwrap();
+        write_fixture_executable(
+            &host,
+            format!(
+                "#!/bin/sh\nif [ \"$6\" = '{}' ]; then {delay}; fi\n{script}",
+                self.host.binding.session_id
+            ),
+        );
+        self.state.hmux_identity = resolve_hmux_toolchain_identity(
+            &host,
+            &self.state.hmux_identity.runtime_executable_path,
+            &self.state.hmux_identity.discovery_root,
+        )
+        .unwrap();
+    }
+
     async fn db(&self) -> sqlx::SqlitePool {
         sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new()
@@ -202,7 +220,7 @@ async fn unread_requests_follow_each_child_across_restarts() {
         [
             "beta needs approval",
             "fix-12 needs input",
-            "fix-12 request answered"
+            "fix-12 no longer waits for an answer"
         ]
     );
     // A lead moving into Chat checks the terminal read by outcome key.
@@ -319,7 +337,7 @@ async fn an_unread_request_never_replaces_a_turn_failure_or_exit() {
     }
     assert_eq!(
         read.iter()
-            .filter(|m| m["title"] == "fix-12 request answered")
+            .filter(|m| m["title"] == "fix-12 no longer waits for an answer")
             .count(),
         2
     );
@@ -343,7 +361,7 @@ async fn five_requests_answered_before_the_lead_reads_leave_one_wake_and_no_wait
         let read = lead.read().await;
         assert_eq!(read.len(), 5);
         for message in read {
-            assert_eq!(message["title"], "fix-12 request answered");
+            assert_eq!(message["title"], "fix-12 no longer waits for an answer");
             let body = message["descriptionMarkdown"].as_str().unwrap();
             assert!(!body.contains("waiting"));
         }
@@ -368,7 +386,7 @@ async fn a_new_request_wakes_after_the_first_unread_wake_window() {
     lead.retry().await;
     assert_eq!(lead.prompts.requests().len(), 2);
     let read = lead.read().await;
-    assert_eq!(read[0]["title"], "fix-12 request answered");
+    assert_eq!(read[0]["title"], "fix-12 no longer waits for an answer");
     assert_eq!(read[1]["title"], "fix-12 needs approval");
     lead.observe(("input_required", Some("third"))).await;
     assert_eq!(
@@ -452,7 +470,10 @@ async fn an_answer_while_notifications_are_off_retires_the_held_wake() {
         lead.retry().await;
         assert_eq!(lead.prompts.requests().len(), 1, "{notify}");
     }
-    assert_eq!(lead.read().await[0]["title"], "fix-12 request answered");
+    assert_eq!(
+        lead.read().await[0]["title"],
+        "fix-12 no longer waits for an answer"
+    );
 }
 
 #[tokio::test]
@@ -510,7 +531,7 @@ async fn an_answer_during_a_write_keeps_the_one_written_wake() {
     });
     lead.retry().await;
     let message = &lead.read().await[0];
-    assert_eq!(message["title"], "fix-12 request answered");
+    assert_eq!(message["title"], "fix-12 no longer waits for an answer");
     let progress = lead
         .state
         .store
@@ -532,7 +553,7 @@ async fn a_failed_request_read_or_settlement_leaves_the_other_child_its_turn() {
         "UPDATE workflow_interactions SET record_json=json_set(record_json, '$.common.title', 42)
          WHERE json_extract(record_json, '$.common.title')='fix-12 needs approval'",
         "CREATE TRIGGER refuse_settlement BEFORE UPDATE ON workflow_interactions
-         WHEN json_extract(NEW.record_json, '$.common.title')='fix-12 request answered'
+         WHEN json_extract(NEW.record_json, '$.common.title')='fix-12 no longer waits for an answer'
          BEGIN SELECT RAISE(ABORT, 'cannot settle'); END",
     ] {
         let lead = Lead::new(vec![DeliveryOutcome::Succeed; 2]).await;
@@ -558,7 +579,7 @@ async fn a_failed_request_read_or_settlement_leaves_the_other_child_its_turn() {
         .fetch_all(&db)
         .await
         .unwrap();
-        assert_eq!(answered, ["beta request answered"]);
+        assert_eq!(answered, ["beta no longer waits for an answer"]);
     }
 }
 
@@ -576,25 +597,12 @@ async fn a_silent_host_does_not_hold_up_another_child_or_settle_its_own_request(
         ("approval_required", Some("other")),
         "0",
     );
-    let host = lead.root.path().join("hmux-fixture");
-    let script = fs::read_to_string(&host).unwrap();
-    write_fixture_executable(
-        &host,
-        format!(
-            "#!/bin/sh\nif [ \"$6\" = '{}' ]; then exec sleep 6; fi\n{script}",
-            lead.host.binding.session_id
-        ),
-    );
-    lead.state.hmux_identity = resolve_hmux_toolchain_identity(
-        &host,
-        &state.hmux_identity.runtime_executable_path,
-        &state.hmux_identity.discovery_root,
-    )
-    .unwrap();
+    lead.delay_host("exec sleep 6");
     let pass = lead.observe(("none", None));
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        child_result_delivery::with_settlement_timeout(std::time::Duration::from_millis(500), pass),
+        crate::workflow_tests::hmux_query::QUERY_TIMEOUT
+            .scope(std::time::Duration::from_millis(500), pass),
     )
     .await
     .expect("a silent Host only costs its child's turn");
@@ -634,7 +642,10 @@ async fn a_restart_between_request_and_claim_only_wakes_an_open_request() {
         }
         let messages = lead.read().await;
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0]["title"] == "fix-12 request answered", answered);
+        assert_eq!(
+            messages[0]["title"] == "fix-12 no longer waits for an answer",
+            answered
+        );
     }
 }
 
@@ -662,4 +673,194 @@ async fn a_restart_observes_requests_before_retrying_an_old_held_wake() {
         lead.retry().await;
         assert_eq!(lead.prompts.requests().len(), if answered { 1 } else { 2 });
     }
+}
+
+#[tokio::test]
+async fn a_question_keeps_its_message_and_wake_while_a_permission_takes_priority() {
+    for first in [DRAFT, DeliveryOutcome::Succeed] {
+        let lead = Lead::new(vec![first, DRAFT, DeliveryOutcome::Succeed]).await;
+        let state = &lead.state;
+        let mut chat = ChatConversation {
+            binding: move_child_to_chat(state, &lead.child.plan.agent_id).await,
+            sequence: 0,
+        };
+        chat.commit(
+            state,
+            vec![
+                chat.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted),
+                chat.ask("q", AgentPendingRequestKindV1::Question),
+            ],
+        )
+        .await;
+        pass(state, &mut ChildResultDeliveries::new(state)).await;
+        let id = lead.message_id(&format!(
+            "input_required:{}:q",
+            chat.binding.interaction_session_id
+        ));
+        let db = lead.db().await;
+        let get = || {
+            sqlx::query_scalar::<_, String>(
+                "SELECT record_json FROM workflow_interactions WHERE interaction_id=?",
+            )
+            .bind(&id)
+            .fetch_one(&db)
+        };
+        let original = get().await.unwrap();
+        let wake = || state.store.orchestration_message_progress(&id);
+        let before = wake().await.unwrap()[0].receipt.clone();
+        chat.commit(
+            state,
+            vec![chat.ask("p", AgentPendingRequestKindV1::Permission)],
+        )
+        .await;
+        pass(state, &mut ChildResultDeliveries::new(state)).await;
+        assert_eq!(get().await.unwrap(), original);
+        assert_eq!(wake().await.unwrap()[0].receipt, before);
+        chat.commit(state, vec![chat.answer("p")]).await;
+        pass(state, &mut ChildResultDeliveries::new(state)).await;
+        assert_eq!(get().await.unwrap(), original);
+        assert_eq!(wake().await.unwrap()[0].receipt, before);
+        lead.retry().await;
+        let messages = lead.read().await;
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["title"], "fix-12 needs input");
+        assert_eq!(messages[1]["title"], "fix-12 no longer waits for an answer");
+        let attempts = lead.prompts.requests();
+        if before.wake.unwrap().state == agent_orchestration::contract::DeliveryWakeState::Triggered
+        {
+            assert_eq!(attempts.len(), 1);
+        } else {
+            assert_eq!(attempts.len(), 3);
+            assert_eq!(attempts[0].handoff, attempts[2].handoff);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_settled_marker_that_is_open_again_regains_its_text_and_wake() {
+    let mut lead = Lead::new(vec![DRAFT, DeliveryOutcome::Succeed]).await;
+    let question = ("input_required", Some("same"));
+    lead.observe(question).await;
+    lead.observe(("none", None)).await;
+    lead.restart().await;
+    lead.observe(question).await;
+    lead.observe(question).await;
+    lead.retry().await;
+    assert_eq!(lead.prompts.requests().len(), 2);
+    let messages = lead.read().await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["title"], "fix-12 needs input");
+    assert!(
+        messages[0]["descriptionMarkdown"]
+            .as_str()
+            .unwrap()
+            .contains("is waiting for input")
+    );
+    assert_eq!(messages[0]["revision"], 3);
+}
+
+#[tokio::test]
+async fn a_session_move_promotes_the_open_request_behind_a_settled_one() {
+    for old in [false, true] {
+        let lead = Lead::new(vec![DeliveryOutcome::Succeed; 2]).await;
+        lead.observe(("input_required", Some("one"))).await;
+        lead.observe(("approval_required", Some("two"))).await;
+        assert_eq!(lead.prompts.requests().len(), 1);
+        if old {
+            let aged=sqlx::query("UPDATE workflow_interaction_events SET event_json=json_set(event_json, '$.recordedAtMs', 1)
+                WHERE json_extract(event_json, '$.kind.kind')='interaction_opened'").execute(&lead.db().await).await.unwrap();
+            assert_eq!(aged.rows_affected(), 2);
+        }
+        let now = crate::now_ms().unwrap();
+        let source = lead.prompts.requests()[0].session.clone();
+        let target =
+            crate::workflow_tests::inbox_digest_tests::resume_inbox(&lead.state, &source, now)
+                .await;
+        let rebound = lead
+            .state
+            .store
+            .queued_orchestration_wakes(
+                &[dure_app_sqlite::SESSION_REBOUND_WAKE_REASON],
+                i64::MAX,
+                now - 86_400_000,
+                16,
+            )
+            .await
+            .unwrap();
+        assert_eq!(rebound.len(), 1);
+        let id = lead.message_id(&format!(
+            "approval_required:{}:0:two",
+            lead.host.terminal_epoch
+        ));
+        assert_eq!(rebound[0].interaction_id.as_deref(), Some(id.as_str()));
+        crate::interaction_wake::flush_session_wakes(
+            &lead.state,
+            now + 600,
+            &std::collections::BTreeSet::from([
+                crate::interaction_wake::SessionWatchKey::of_session(&target),
+            ]),
+            &mut Default::default(),
+        )
+        .await;
+        assert_eq!(lead.prompts.requests().len(), 2);
+        assert_eq!(lead.prompts.requests()[1].session, target);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_while_delivery_is_paused_for_an_away_lead_retires_the_request() {
+    let lead = Lead::new(vec![DRAFT, DeliveryOutcome::Succeed]).await;
+    let state = &lead.state;
+    lead.observe(("input_required", Some("first"))).await;
+    let path = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{PARENT_SESSION}.json"));
+    fs::write(&path, exited_parent_session().to_string()).unwrap();
+    let mut deliveries = ChildResultDeliveries::new(state);
+    pass(state, &mut deliveries).await;
+    report_child(state, &lead.host, "ready", "working", ("none", None), "0");
+    pass(state, &mut deliveries).await;
+    fs::remove_file(path).unwrap();
+    lead.retry().await;
+    assert_eq!(lead.prompts.requests().len(), 1);
+    assert_eq!(
+        lead.read().await[0]["title"],
+        "fix-12 no longer waits for an answer"
+    );
+}
+
+#[tokio::test]
+async fn the_first_pass_reads_requests_once_for_many_runs() {
+    let (_root, state, _, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed; 6], Vec::new()).await;
+    let _lead = BusyLead::start(&state, &["alpha", "beta", "gamma", "delta", "epsilon"]).await;
+    let reads = &child_result_delivery::REQUEST_READS;
+    reads
+        .scope(Default::default(), async {
+            let mut deliveries = ChildResultDeliveries::new(&state);
+            pass(&state, &mut deliveries).await;
+            assert_eq!(reads.with(std::cell::Cell::get), 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_finished_turn_has_the_full_host_query_budget() {
+    let mut lead = Lead::new(vec![DeliveryOutcome::Succeed]).await;
+    lead.delay_host("sleep 0.3");
+    report_child(
+        &lead.state,
+        &lead.host,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
+    child_result_delivery::with_settlement_timeout(
+        std::time::Duration::from_millis(100),
+        pass(&lead.state, &mut ChildResultDeliveries::new(&lead.state)),
+    )
+    .await;
+    assert_eq!(lead.prompts.requests().len(), 1);
 }

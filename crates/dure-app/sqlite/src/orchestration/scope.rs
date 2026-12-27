@@ -203,7 +203,7 @@ impl Keys {
         if request
             .sender
             .as_ref()
-            .is_some_and(|sender| sender.agent.is_some())
+            .is_some_and(|sender| sender.replaces_on_open(&common.id))
         {
             for grant in &common.audience.grants {
                 for held in

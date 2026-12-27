@@ -2,13 +2,13 @@
 //! together, but replacement leaves the old text readable. Only the
 //! delivery pass knows when that text is out of date.
 use agent_orchestration::contract::{DeliveryReceipt, DeliveryWakeState};
+use agent_orchestration::domain::CHILD_REQUEST_KEY_PREFIX as REQUEST;
 use agent_orchestration::domain::{InteractionRecord, InteractionSender, SenderAgentRef};
 use dure_app::{AgentIdV1, ChildOutcomeV1, OperationIdV1};
+use std::collections::BTreeMap;
 
 use super::{LinkedChild, LinkedParent, Observation, interaction_id};
 use crate::{BackendDispatchError, ServiceState, now_ms, orchestration_store_error};
-
-const REQUEST: &str = "dure.child-request.";
 
 /// The retry task can start before delivery after a crash. Give delivery
 /// one chance to settle old requests first, without charging a retry or
@@ -39,45 +39,75 @@ pub(crate) async fn awaiting_first_pass(
 
 pub(super) type Request = (InteractionRecord, DeliveryReceipt);
 
-pub(super) async fn unread(
-    state: &ServiceState,
-    run: &OperationIdV1,
-    child: &LinkedChild,
-) -> Result<Vec<Request>, BackendDispatchError> {
-    if !child.check_requests || !matches!(child.parent, LinkedParent::Here(_)) {
-        return Ok(Vec::new());
-    }
-    state
-        .store
-        .unread_child_requests(&child.agent_id, &format!("{REQUEST}{run}"))
-        .await
-        .map_err(orchestration_store_error)
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static REQUEST_READS: std::cell::Cell<usize>;
 }
 
-/// Return only a wake the backend can have missed between committing
-/// the Message and claiming its delivery. Held wakes have their own retry.
+pub(super) async fn unread(
+    state: &ServiceState,
+) -> Result<BTreeMap<String, Vec<Request>>, BackendDispatchError> {
+    #[cfg(test)]
+    let _ = REQUEST_READS.try_with(|n| n.set(n.get() + 1));
+    let mut batch = BTreeMap::<String, Vec<Request>>::new();
+    for request in state
+        .store
+        .unread_child_requests()
+        .await
+        .map_err(orchestration_store_error)?
+    {
+        if let Some(run) = request
+            .0
+            .common()
+            .sender
+            .as_ref()
+            .and_then(|from| from.replace_key.as_deref())
+            .and_then(|key| key.strip_prefix(REQUEST))
+        {
+            batch.entry(run.to_owned()).or_default().push(request);
+        }
+    }
+    Ok(batch)
+}
+
+/// True if the current request needs its original wake resumed or reopened.
 pub(super) async fn settle(
     state: &ServiceState,
     run: &OperationIdV1,
     child: &LinkedChild,
     (record, delivery): &Request,
     observation: &Observation,
-) -> Result<Option<DeliveryReceipt>, BackendDispatchError> {
+) -> Result<bool, BackendDispatchError> {
     let LinkedParent::Here(parent) = &child.parent else {
-        return Ok(None);
+        return Ok(false);
     };
     let common = record.common();
-    if let Observation::Outcome(current) = observation
-        && common.id.as_str() == interaction_id(run, parent, &current.marker)
+    if common
+        .sender
+        .as_ref()
+        .and_then(|from| from.agent.as_ref())
+        .is_none_or(|agent| agent.as_str() != child.agent_id.as_str())
     {
-        return Ok(delivery
-            .wake
-            .as_ref()
-            .is_none_or(|wake| wake.state == DeliveryWakeState::Pending)
-            .then(|| delivery.clone()));
+        return Ok(false);
+    }
+    if let Observation::Outcome(current) = observation {
+        let matches = |marker: &str| common.id.as_str() == interaction_id(run, parent, marker);
+        if matches(&current.marker) {
+            return Ok(record.is_settled_message()
+                || delivery
+                    .wake
+                    .as_ref()
+                    .is_none_or(|wake| wake.state == DeliveryWakeState::Pending));
+        }
+        if current.open_requests.iter().any(|marker| matches(marker)) {
+            return Ok(false);
+        }
+    }
+    if record.is_settled_message() {
+        return Ok(false);
     }
     let name = &child.name;
-    let title = format!("{name} request answered");
+    let title = format!("{name} no longer waits for an answer");
     let body = format!(
         "The request from your child Run **{name}** is no longer pending.\n\nAgent `{}` · Run `{run}`.\n",
         child.agent_id
@@ -85,10 +115,10 @@ pub(super) async fn settle(
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     state
         .store
-        .settle_child_request(record, delivery, title, body, now)
+        .revise_child_request(record, delivery, title, body, Some(now))
         .await
         .map_err(orchestration_store_error)?;
-    Ok(None)
+    Ok(false)
 }
 
 pub(super) fn sender(
