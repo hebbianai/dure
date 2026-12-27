@@ -21,6 +21,7 @@ mod ghostty_state_projection;
 mod held_brief;
 mod held_prompts;
 mod history_find;
+mod left_message;
 mod line_reading;
 mod osc_scanner;
 mod person_enter;
@@ -641,6 +642,9 @@ pub struct TerminalReplay {
     // fresh brief's Enter that came before it rested may never have been
     // read. See `turnless_submit` and `brief_submit`.
     submit_note: Option<turnless_submit::SubmitNote>,
+    // The last message a sender submitted, while its Enter may have left it on
+    // the line. See `left_message`.
+    sent_message: Option<left_message::SentMessage>,
     person_enter: Option<person_enter::PersonEnter>,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
@@ -1049,6 +1053,7 @@ impl TerminalReplay {
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
             submit_note: None,
+            sent_message: None,
             person_enter: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
@@ -1218,6 +1223,7 @@ impl TerminalReplay {
         if presentation_changed {
             self.line_view.program_drew();
         }
+        self.read_sent_message_line(received_at);
         self.follow_startup_editor();
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
@@ -2100,7 +2106,8 @@ impl TerminalReplay {
         // may end a draft whose keys put nothing there, or whose text the
         // program took off the line; the program back at its empty prompt
         // may end a person's hold on the keys after their Enter, and the wait
-        // of an Enter that started no turn. A dialog the program reports open,
+        // of an Enter that started no turn, and shows that it took a sender's
+        // message. A dialog the program reports open,
         // or prompts the person's input holds, is raised once its grace is up. A
         // prompt the provider dropped at its limit leaves the agent there, and
         // a turn whose end it never reports ends as its program rests.
@@ -2108,6 +2115,7 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
+        self.settle_sent_message(now);
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
         }
@@ -2529,6 +2537,7 @@ impl TerminalReplay {
         if observation.lifecycle == AgentRuntimeLifecycle::Exited {
             self.program_status.clear();
             self.line_view.agent_exited();
+            self.sent_message = None;
             self.forget_queued_prompts();
         } else if agent_started {
             self.program_status.agent_started(now);

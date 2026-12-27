@@ -24,6 +24,7 @@ mod codex_trust;
 mod conv;
 mod conversation_commands;
 mod design_mode;
+mod dictation;
 mod mobile_simulator;
 mod screen_capture;
 mod webview_storage;
@@ -1430,20 +1431,29 @@ async fn usage_stats(days: u64) -> Result<usage::UsageStats, String> {
         .map_err(|error| format!("usage stats task failed: {error}"))
 }
 
+#[derive(Serialize)]
+struct AccountDirectory {
+    dir: String,
+    created: bool,
+}
+
 /// 프로바이더 계정 프로필용 설정 디렉토리 생성.
 /// Claude/Codex overlay는 accounts 모듈의 검토된 allowlist만 canonical과
 /// 공유한다. Kimi는 기존 whole-directory alias를 유지한다.
 #[tauri::command(async)]
-fn create_account_dir(provider: String, name: String) -> Result<String, String> {
+fn create_account_dir(provider: String, name: String) -> Result<AccountDirectory, String> {
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let (app_root, _) = app_home::app_root_resolution()?;
-    let dir = accounts::create_account_profile_directory_at_app_root(
+    let (dir, created) = accounts::create_account_profile_directory_with_status(
         &provider,
         &app_root,
         std::path::Path::new(&home),
         &name,
     )?;
-    Ok(dir.to_string_lossy().into_owned())
+    Ok(AccountDirectory {
+        dir: dir.to_string_lossy().into_owned(),
+        created,
+    })
 }
 
 // ---------- macOS 권한 (설정 창) ----------
@@ -1811,8 +1821,12 @@ mod tests {
 
         let profile = create_account_dir("codex".into(), "work".into()).unwrap();
 
+        assert!(profile.created);
+        let kept = create_account_dir("codex".into(), "work".into()).unwrap();
+        assert!(!kept.created);
+        assert_eq!(kept.dir, profile.dir);
         assert_eq!(
-            std::path::PathBuf::from(profile),
+            std::path::PathBuf::from(profile.dir),
             std::fs::canonicalize(dure_home.join("accounts/codex-work")).unwrap(),
         );
         assert!(home.join(".codex").is_dir());
@@ -2266,6 +2280,7 @@ pub fn run() {
     let builder = builder.plugin(team::commands::plugin());
     let builder = presented_media::configure(builder);
     let builder = full_window::configure(builder);
+    let builder = dictation::configure(builder);
     let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
     let builder = webview_recovery::configure(builder);
@@ -2546,6 +2561,11 @@ pub fn run() {
             home_dir,
             ssh_copy_account,
             read_clipboard_image,
+            dictation::dictation_status,
+            dictation::dictation_model_download,
+            dictation::dictation_start,
+            dictation::dictation_cancel,
+            dictation::dictation_finish,
             save_temp_image,
             dropped_files::save_temp_file,
             dropped_files::save_file_as,
@@ -2614,6 +2634,7 @@ pub fn run() {
             telemetry::telemetry_track,
             claude_collector::claude_collector_install,
             login_identity::account_login_identity,
+            accounts::codex_sign_in_warning,
             create_account_dir,
             provider_wiring::provider_wiring_status,
             provider_wiring::provider_wiring_file,
@@ -2692,6 +2713,7 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Exit) {
             app_run.end(durable_exit.exit_cause());
             hub::commands::stop_open_invites(app);
+            dictation::end(app);
             app.state::<telemetry::TelemetryRuntime>().shutdown();
             // The process ends without dropping the backend connections it
             // was still opening.

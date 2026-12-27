@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS pull_request_events (
 pub(crate) const CREATE_PULL_REQUEST_EVENTS_RUN_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
     pull_request_events_run_idx ON pull_request_events(run_operation_id, sequence)";
 
+pub(crate) const CREATE_PULL_REQUEST_EVENTS_URL_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    pull_request_events_url_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'))";
+
+pub(crate) const CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    pull_request_events_agent_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId'))";
+
 /// The observer reads only the Runs that changed since it last looked, so it
 /// never scans every Run the store has kept.
 pub(crate) const CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
@@ -82,7 +88,8 @@ impl SqliteDomainStore {
         finish_transaction(&mut connection, "record_pull_request_events", result).await
     }
 
-    /// The events recorded for these Runs, in append order. At most
+    /// All events of the URLs observed for these Runs, in append order.
+    /// Other Runs' events keep their original subjects. At most
     /// [`MAX_RUNS_PER_READ`] Runs are asked about; the rest are ignored.
     pub async fn pull_request_events_of_runs(
         &self,
@@ -98,14 +105,45 @@ impl SqliteDomainStore {
             .collect();
         let runs = serde_json::to_string(&runs)
             .map_err(|error| serialization("pull request event runs", error))?;
-        let rows = sqlx::query(
-            "SELECT sequence, event_json FROM pull_request_events \
-             WHERE run_operation_id IN (SELECT value FROM json_each(?1)) ORDER BY sequence",
+        self.pull_request_history(
+            "run_operation_id IN (SELECT value FROM json_each(?1))",
+            &runs,
         )
-        .bind(runs)
-        .fetch_all(&self.pool)
         .await
-        .map_err(|error| map_sqlx("read_pull_request_events", error))?;
+    }
+
+    /// All events of the URLs observed for this Agent, across Runs.
+    pub async fn pull_request_events_of_agent(
+        &self,
+        agent_id: &AgentIdV1,
+    ) -> Result<Vec<PullRequestEventRecordV1>, DomainStoreErrorV1> {
+        self.pull_request_history(
+            "json_extract(event_json, '$.subject.agentId') = ?1",
+            agent_id.as_str(),
+        )
+        .await
+    }
+
+    /// Resolve the bounded set of subjects to URLs once, then look up their
+    /// histories by URL. A page can omit the Run that observed a later event.
+    async fn pull_request_history(
+        &self,
+        subject: &'static str,
+        value: &str,
+    ) -> Result<Vec<PullRequestEventRecordV1>, DomainStoreErrorV1> {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT sequence, event_json FROM pull_request_events \
+             WHERE json_extract(event_json, '$.pullRequest.url') IN (\
+                 SELECT json_extract(event_json, '$.pullRequest.url') FROM pull_request_events \
+                 WHERE ",
+        );
+        query.push(subject).push(") ORDER BY sequence");
+        let rows = query
+            .build()
+            .bind(value)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_pull_request_events", error))?;
         rows.iter()
             .map(|row| {
                 let event = serde_json::from_str(&row.get::<String, _>("event_json"))
@@ -503,6 +541,74 @@ mod tests {
             ["spawn-b"]
         );
         assert_eq!(changed.through_ms, Some(1250));
+    }
+
+    #[tokio::test]
+    async fn a_v103_store_keeps_old_events_and_gates_readers_before_new_kinds() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let opened = event(PullRequestEventKindV1::Opened, 12, "spawn-1");
+        store
+            .record_pull_request_events(std::slice::from_ref(&opened))
+            .await
+            .unwrap();
+        for statement in [
+            "DROP INDEX IF EXISTS pull_request_events_url_idx",
+            "DROP INDEX IF EXISTS pull_request_events_agent_idx",
+        ] {
+            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        sqlx::query("UPDATE store_metadata SET schema_version = 104")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        store.close().await;
+
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert!(migrated.schema_info().schema_version > 104);
+        let records = migrated
+            .pull_request_events_of_runs(&[run("spawn-1")])
+            .await
+            .unwrap();
+        assert_eq!(records[0].event, opened);
+        let indexes: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name IN \
+             ('pull_request_events_url_idx', 'pull_request_events_agent_idx')",
+        )
+        .fetch_one(&migrated.pool)
+        .await
+        .unwrap();
+        assert_eq!(indexes, 2);
+        let closed = event(PullRequestEventKindV1::Closed, 12, "spawn-2");
+        let unrelated = event(PullRequestEventKindV1::Opened, 13, "spawn-2");
+        migrated
+            .record_pull_request_events(&[closed.clone(), unrelated])
+            .await
+            .unwrap();
+        let history = migrated
+            .pull_request_events_of_runs(&[run("spawn-1")])
+            .await
+            .unwrap();
+        assert_eq!(
+            history.into_iter().map(|row| row.event).collect::<Vec<_>>(),
+            [opened, closed]
+        );
+
+        // Simulate an older backend opening an otherwise identical newer store.
+        sqlx::query("UPDATE store_metadata SET schema_version = ?1")
+            .bind(CURRENT_STORE_SCHEMA_VERSION + 1)
+            .execute(&migrated.pool)
+            .await
+            .unwrap();
+        migrated.close().await;
+        assert!(matches!(
+            SqliteDomainStore::open(&path).await,
+            Err(DomainStoreErrorV1::Compatibility {
+                code: "schema_from_newer_host",
+                ..
+            })
+        ));
     }
 
     #[tokio::test]

@@ -39,11 +39,10 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   `send`, `send-keys`, `wait`, `logs` and `enter`, whether or not a window has
   mounted the pane; `client pane state` opens its Space behind what is on screen.
 
-Showing the person a result needs no identifier: present the file you made
-with `dure client pane open file PATH --window` (MCP: `app_file_present`). It
-opens one large window in front of them instead of leaving a path to find. On a
-server without the app (`client_unavailable`), link the file in your answer:
-`[/path/report.csv](/path/report.csv)` opens from Chat.
+Showing the person a result needs no identifier: `dure notify --file PATH -- "what
+it shows"` puts the file in your conversation with them, on the computer and the
+phone, also from a server. To open it large in front of them at this computer,
+use `dure client pane open file PATH --window` (MCP: `app_file_present`).
 
 ```sh
 dure ls   # SESSION WORKSPACE PROVIDER PID LIVE CWD AGENTS ACCOUNT FAILURE

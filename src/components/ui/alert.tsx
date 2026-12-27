@@ -226,25 +226,29 @@ function Alert({
 					<Glyph className={scale === "text" ? "size-3.5" : "size-3"} />
 				</span>
 			)}
-			<div className="flex min-w-0 flex-1 flex-col gap-1 break-words">
-				{title !== undefined && title !== null && (
-					<p data-slot="alert-title" className="truncate font-medium leading-[18px]">
-						{title}
-					</p>
-				)}
-				{children !== undefined && children !== null && (
-					<div
-						data-slot="alert-description"
-						className={scale === "text" ? "leading-4" : "leading-[15px]"}
-					>
-						{children}
-					</div>
-				)}
+			{/* In a narrow column of notices (`@container/notices`) an action that
+			    doesn't fit beside its text goes below it, at the right (#4198). */}
+			<div className="flex min-w-0 flex-1 gap-[inherit] @max-sm/notices:flex-wrap">
+				<div className="flex min-w-0 flex-1 flex-col gap-1 break-words @max-sm/notices:flex-auto">
+					{title !== undefined && title !== null && (
+						<p data-slot="alert-title" className="truncate font-medium leading-[18px]">
+							{title}
+						</p>
+					)}
+					{children !== undefined && children !== null && (
+						<div
+							data-slot="alert-description"
+							className={scale === "text" ? "leading-4" : "leading-[15px]"}
+						>
+							{children}
+						</div>
+					)}
+				</div>
+				{/* -my-1 like the dismiss: a 24px control must not set the row's
+				    height, or a one-line message sits 4px above it (owner, 2026-09-13).
+				    Centred, so on a wrapped message it still floats mid-band. */}
+				{action && <div className="-my-1 ml-auto shrink-0 self-center">{action}</div>}
 			</div>
-			{/* -my-1 like the dismiss: a 24px control must not set the row's
-			    height, or a one-line message sits 4px above it (owner, 2026-09-13).
-			    Centred, so on a wrapped message it still floats mid-band. */}
-			{action && <div className="-my-1 shrink-0 self-center">{action}</div>}
 			{/* A control, not copy: the tone lives in the glyph and the message
 			    (shadcn), and the close is the same neutral IconButton as the
 			    action slot's copy button (owner, 2026-09-13 — it was text-current

@@ -1,0 +1,16 @@
+[package]
+name = "dure-code-signature"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "Which program a running process or a bundle on disk is, by its macOS code signature"
+
+# Empty on other systems, so a crate for every platform can depend on it.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+tempfile = "3"
