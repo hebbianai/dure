@@ -566,7 +566,7 @@ it("counts one chosen account and explains that excluded accounts stay put", asy
 	expect(screen.getByText(/an account you leave out stays on that account/i)).toBeTruthy();
 });
 
-it("offers sign-in on the server for an expired login instead of its current window", async () => {
+it("keeps a resting server account’s current window and explains when it was last checked", async () => {
 	const now = Date.now() / 1000;
 	const usage = parseLoginUsage(servedLogin("one", {
 		capturedAt: now - 120,
@@ -579,8 +579,11 @@ it("offers sign-in on the server for an expired login instead of its current win
 		logins: new Map([["generation-one", { signedIn: true, usage }]]),
 	});
 	render(<TestRule initialBackendId="team" provider="claude" />);
-	expect(await screen.findByText("Sign-in expired")).toBeTruthy();
-	expect(screen.queryByText(/36%|Not checked since/)).toBeNull();
-	fireEvent.click(screen.getByRole("button", { name: "Sign in to “one” again…" }));
-	expect(mocks.signIn.mock.calls[0][0]).toMatchObject({ profileId: "team", directory: "claude-one", again: true });
+	expect(await screen.findByText("36%")).toBeTruthy();
+	const note = screen.getByText(/Not checked since/);
+	expect(note.classList.contains("text-muted-foreground")).toBe(true);
+	expect(screen.queryByRole("button", { name: "Sign in to “one” again…" })).toBeNull();
+	fireEvent.pointerMove(note, { pointerType: "mouse" });
+	expect((await screen.findByRole("tooltip")).textContent).toContain("Claude Code renew this login");
+	expect(mocks.signIn).not.toHaveBeenCalled();
 });

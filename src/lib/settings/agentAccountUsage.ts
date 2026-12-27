@@ -13,6 +13,7 @@ import {
 	accountLimitLines,
 	withInlineReset,
 	separateLimitView,
+	uncheckedUsageNote,
 	usageDurationLabel,
 	usageWindowLabel,
 } from "@/lib/usage/usageLabels";
@@ -40,8 +41,7 @@ export function agentAccountUsage(
 			? providerAccountMeter(provider, report, id, undefined, now, model)
 			: registeredLoginMeter(usage ?? null, now, model);
 	const captured = usage?.capturedAtMs && usage.capturedAtMs / 1000;
-	const expired = !!(meter?.unchecked ?? uncheckedUsage(accountUsageCheck(usage ?? null), captured ?? null));
-	if (expired) return { lines: [], expired, used: -1, full: false };
+	const unchecked = meter?.unchecked ?? uncheckedUsage(accountUsageCheck(usage ?? null), captured ?? null);
 	const general = usage && loginGeneralLimits(usage, now);
 	const five = general?.usedPercent ?? (meter?.window === "5h" ? meter.pct : null);
 	const week =
@@ -82,10 +82,15 @@ export function agentAccountUsage(
 		}
 	}
 	const ago = captured && now - captured > USAGE_OBSERVATION_FRESH_FOR_SECONDS ? usageDurationLabel(fmtAgo(captured, now)) : null;
-	const note = ago && lines.length ? { label: t("settings.agents.readAgo", { ago }), hint: "" } : undefined;
+	const note = unchecked
+		? uncheckedUsageNote(unchecked, now, currentLang())
+		: ago && lines.length
+			? { label: t("settings.agents.readAgo", { ago }), hint: "" }
+			: undefined;
 	if (!lines.length && !usage && report === undefined) return;
 	if (
 		!lines.length &&
+		!unchecked &&
 		usage &&
 		!usage.fiveHour &&
 		!usage.weekly &&
@@ -97,33 +102,27 @@ export function agentAccountUsage(
 	// A surviving weekly reading cannot establish room in a window that has reset.
 	if (
 		!full &&
+		!unchecked &&
 		usage &&
 		((usage.fiveHour && general?.usedPercent == null) || (usage.weekly && general?.usedPercentWeekly == null))
 	)
-		return { lines: [], note, expired, used: -1, full: false };
+		return { lines: [], note, unchecked, used: -1, full: false };
 	const highest = full ? 100 : Math.max(five ?? -1, week ?? -1);
 	const used = highest >= 0 ? highest : Math.max(-1, ...lines.map((line) => line.pct ?? -1));
-	return { lines, note, expired, used, full: !!full };
+	return { lines, note, unchecked, used, full: !!full };
 }
 
 export type AccountUse = ReturnType<typeof agentAccountUsage>;
 
-/** A missing folder or a signed-out login supersedes a failed check of its old credentials. */
-export function accountAttention(
-	rows: readonly { blocked: boolean; missing?: boolean; use: AccountUse }[],
-	system?: { blocked: boolean; use: AccountUse },
-) {
-	let signedOut = system?.blocked ? 1 : 0;
-	let expired = !system?.blocked && system?.use?.expired ? 1 : 0;
+export function accountAttention(rows: readonly { blocked: boolean; missing?: boolean }[], systemOut = false) {
+	let signedOut = systemOut ? 1 : 0;
 	let missing = 0;
 	for (const row of rows) {
 		if (row.missing) missing++;
 		else if (row.blocked) signedOut++;
-		else if (row.use?.expired) expired++;
 	}
 	return [
 		signedOut && t("settings.agents.signedOut", { count: signedOut }),
-		expired && t(expired === 1 ? "settings.agents.expiredOne" : "settings.agents.expired", { count: expired }),
 		missing && t(missing === 1 ? "settings.agents.folderOne" : "settings.agents.folders", { count: missing }),
 	].filter(Boolean);
 }
@@ -134,8 +133,9 @@ export function accountUsageSummary(
 	systemNext = false,
 ) {
 	if (rows.length > 1) {
-		const known = rows.filter((row) => row.use && row.use.used >= 0);
-		const unread = rows.filter(({ blocked, use }) => !blocked && use && !use.expired && use.used < 0).length;
+		// An idle login can still show its last numbers, but they cannot establish room.
+		const known = rows.filter(({ use }) => use && !use.unchecked && use.used >= 0);
+		const unread = rows.filter(({ blocked, use }) => !blocked && use && (use.unchecked || use.used < 0)).length;
 		if (!known.length && !unread) return;
 		const count = known.filter((row) => !row.blocked && !row.use?.full).length;
 		if (unread) return t("settings.agents.roomUnread", { count, unread });
@@ -143,6 +143,8 @@ export function accountUsageSummary(
 	}
 	const row = systemNext ? undefined : rows[0];
 	const single = row ? row.use : system;
-	if (row?.blocked || !single || single.used < 0) return;
+	if (row?.blocked || !single) return;
+	if (single.unchecked) return t("settings.agents.unread");
+	if (single.used < 0) return;
 	return single.lines.map((line) => (line.pct === null ? line.label : `${line.label} ${Math.round(line.pct)}%`)).join(" · ");
 }

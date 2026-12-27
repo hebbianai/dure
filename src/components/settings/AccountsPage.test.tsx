@@ -470,7 +470,7 @@ describe("AccountsPage", () => {
 		expect(within(claudeSection as HTMLElement).getByText("31%")).toBeTruthy();
 	});
 
-	it("offers sign-in instead of stale usage or reset times for expired credentials", async () => {
+	it("shows reset times and the renewal hint for an idle account without asking for sign-in", async () => {
 		const nowSec = Math.floor(Date.now() / 1000);
 		const capturedAt = nowSec - 5 * 86_400;
 		const resetAt = nowSec - 7_200;
@@ -510,16 +510,24 @@ describe("AccountsPage", () => {
 		render(<AccountsPage />);
 		const at = (sec: number) => momentLabel(sec * 1000, Date.now());
 		const row = screen.getByText("idle").closest('[role="radio"]') as HTMLElement;
-		expect(row.querySelector('[data-slot="account-usage-summary"]')).toBeNull();
+		// The weekly windows reset together, so one line says when.
+		expect(
+			row.querySelector('[data-slot="account-usage-summary"]')?.textContent,
+		).toBe(t("usage.reset.weeklyLimitsAt", { time: at(resetAt) }));
 		expect(row.querySelector('[data-slot="account-usage-separate-limit"]')).toBeNull();
 		expect(row.textContent).not.toContain("%");
 		expect(row.textContent).not.toContain(t("usage.status.noneObserved"));
-		expect(row.textContent).not.toContain(t("usage.account.notCheckedSince", { time: at(capturedAt) }));
-		expect(row.querySelector('[data-slot="account-usage-note"]')).toBeNull();
-		expect(within(row).getByText(t("settings.agents.signInExpired")).classList.contains("text-status-warn")).toBe(true);
-		fireEvent.click(within(row).getByRole("button", { name: signInTitle("claude", "idle") }));
-		expect(await screen.findByRole("dialog", { name: signInTitle("claude", "idle") })).toBeTruthy();
+		expect(
+			(await within(row).findByText(
+				t("usage.account.notCheckedSince", { time: at(capturedAt) }),
+			)).dataset.slot,
+		).toBe("account-usage-note");
+		// What renews it is said once, as the note's tooltip.
 		expect(row.textContent).not.toContain(t("usage.account.notCheckedHint"));
+		expect(within(row).queryByRole("button", { name: signInTitle("claude", "idle") })).toBeNull();
+		expect(row.querySelector(".text-status-warn")).toBeNull();
+		fireEvent.pointerMove(row.querySelector('[data-slot="account-usage-note"]')!, { pointerType: "mouse" });
+		expect((await screen.findByRole("tooltip")).textContent).toContain(t("usage.account.notCheckedHint"));
 	});
 
 	it("계정 추가를 누르면 이름 입력이 같은 섹션에서 열린다", () => {
@@ -1643,7 +1651,7 @@ it("lets a person see and disable automatic recovery from System login to their 
 	expect(recoveryPut).toHaveBeenCalledTimes(1);
 });
 
-it("names signed-out and expired logins once each and leaves limits and renewed logins out of attention", async () => {
+it("warns only for a signed-out login and counts an idle account as unread", async () => {
 	setLang("en");
 	try {
 		const now = Math.floor(Date.now() / 1000);
@@ -1663,8 +1671,9 @@ it("names signed-out and expired logins once each and leaves limits and renewed 
 		});
 		render(<AccountsPage embedded />);
 		const summary = screen.getByText(PROVIDERS.claude.label).closest("summary")!;
-		await waitFor(() => expect(summary.textContent).toContain("1 signed out · 1 sign-in expired"));
-		expect(summary.querySelector(".text-status-warn")?.textContent).toBe("1 signed out · 1 sign-in expired");
+		await waitFor(() => expect(summary.textContent).toContain("1 signed out"));
+		expect(summary.querySelector(".text-status-warn")?.textContent).toBe("1 signed out");
+		expect(summary.textContent).toContain("1 have room, 1 not read yet");
 	} finally {
 		setLang("ko");
 	}
@@ -1725,4 +1734,30 @@ it.each([
 	expect(area.queryByRole("switch", { name: t("settings.recovery.title") })).toBeNull();
 	expect(area.getByRole("button", { name: t("settings.accounts.add") })).toBeTruthy();
 	expect(area.queryAllByText(t("settings.recovery.continueAfterReset"), { exact: false }).length > 0).toBe(offersReset);
+});
+
+it("keeps an idle account out of closed-row warnings and sorts its current numbers with the other accounts", async () => {
+	const now = Math.floor(Date.now() / 1000);
+	const accounts = ["Birch", "Oak"].map((name) => ({ id: name, name, provider: "claude" as const, dir: `/tmp/${name}` }));
+	useStore.setState({ accounts, activeAccounts: { claude: "Oak" } });
+	useRecentUsageMock.mockReturnValue({
+		u5: {
+			claude: emptyUsage(), codex: emptyUsage(), codexAccounts: [],
+			claudeLogins: accounts.map(({ id }) => servedLogin(id, {
+				capturedAt: now - 120,
+				fiveHour: { usedPercent: id === "Oak" ? 22 : 63, resetsAt: now + 300 },
+				lastCheck: id === "Oak" ? { checkedAt: now - 60, error: "claude_usage_login_expired" } : undefined,
+			})),
+		},
+		u24: null, collector: null, setCollector: vi.fn(),
+	});
+	render(<AccountsPage embedded />);
+	const summary = screen.getByText(PROVIDERS.claude.label).closest("summary")!;
+	expect(summary.querySelector(".text-status-warn")).toBeNull();
+	expect(summary.textContent).toContain(t("settings.agents.roomUnread", { count: 1, unread: 1 }));
+	fireEvent.click(summary);
+	const rows = await within(summary.parentElement!).findAllByRole("radio");
+	expect(rows[1].textContent).toContain("Oak");
+	expect(rows[1].textContent).toContain("22%");
+	expect(within(rows[1]).queryByRole("button", { name: signInTitle("claude", "Oak") })).toBeNull();
 });

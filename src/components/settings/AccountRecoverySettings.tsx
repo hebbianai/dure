@@ -9,6 +9,7 @@ import type { useAccountRecoverySettings } from "@/components/settings/useAccoun
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { Titled } from "@/components/ui/tooltip";
 import { accountChoiceLabel, accountChoiceName } from "@/lib/agents/agentAccountChoices";
 import { supportsLimitResetContinuation } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
@@ -124,8 +125,7 @@ export function RecoveryRule({ state, expanded }: {
 					)}
 					{observations.map((observation) => {
 						const { choice, runningAgents } = observation;
-						const expired = observation.usage?.expired;
-						const signInAgain = signIn.actions?.again(choice, expired);
+						const signInAgain = signIn.actions?.again(choice);
 						const named = accountChoiceName(choice);
 						// Unnamed logins differ by their IDs, also to a screen reader.
 						const account = {
@@ -159,8 +159,8 @@ export function RecoveryRule({ state, expanded }: {
 										</label>
 										<span className="flex min-w-0 flex-wrap items-center gap-2">
 											{state.remote &&
-												(observation.signedIn === false || expired ? (
-													<span className="text-status-warn">{t(expired ? "settings.agents.signInExpired" : "agents.status.signedOut")}</span>
+												(observation.signedIn === false ? (
+													<span className="text-status-warn">{t("agents.status.signedOut")}</span>
 												) : (
 													<AccountUsageSummary use={observation.usage} />
 												))}
@@ -180,7 +180,9 @@ export function RecoveryRule({ state, expanded }: {
 										</span>
 									</div>
 									{observation.usage?.note && (
-										<span className="pl-5 text-meta text-muted-foreground">{observation.usage.note.label}</span>
+										<Titled title={observation.usage.note.hint}>
+											<span className="pl-5 text-meta text-muted-foreground">{observation.usage.note.label}</span>
+										</Titled>
 									)}
 									{runningAgents.length > 0 && (
 										<span data-slot="recovery-account-running" className="pl-5 text-meta text-muted-foreground">

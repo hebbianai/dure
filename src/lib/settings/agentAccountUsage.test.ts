@@ -42,34 +42,48 @@ it("does not infer remaining room from a weekly reading after its short window r
 	expect(agentAccountUsage("claude", "desk", now, null, mixed)?.used).toBeLessThan(0);
 });
 
-it("reports an expired sign-in with no windows until the next successful read, including on another computer", () => {
+it("marks idle usage unchecked until a new reading arrives, even with no windows", () => {
+	setLang("en");
 	const lastCheck = { checkedAt: now - 60, error: "claude_usage_login_expired" };
 	const login = (capturedAt: number | null) =>
 		agentAccountUsage("claude", "desk", now, null, reading({ capturedAt, lastCheck }));
-	expect(login(null)?.expired).toBe(true);
-	expect(login(now - 120)?.expired).toBe(true);
-	expect(login(now)?.expired).toBeFalsy();
+	expect(login(null)?.note?.label).toBe("Not checked yet");
+	expect(login(now - 120)?.note?.label).toMatch(/^Not checked since /);
+	expect(login(now)?.note).toBeUndefined();
 });
 
-it("names expired sign-ins with no usage windows once without also saying not read yet", () => {
+it("counts idle accounts without windows as unread without requesting attention", () => {
 	setLang("en");
-	const expired = agentAccountUsage("claude", "desk", now, null, reading({
+	const use = agentAccountUsage("claude", "desk", now, null, reading({
 		capturedAt: null, lastCheck: { checkedAt: now - 10, error: "claude_usage_login_expired" },
 	}));
-	const rows = [{ blocked: false, use: expired }, { blocked: false, use: expired }];
-	expect(accountAttention(rows)).toEqual(["2 sign-ins expired"]);
-	expect(accountUsageSummary(rows, undefined)).toBeUndefined();
+	const rows = [{ blocked: false, use }, { blocked: false, use }];
+	expect(accountAttention(rows)).toEqual([]);
+	expect(accountUsageSummary(rows, undefined)).toBe("0 have room, 2 not read yet");
 });
 
-it("never counts expired credentials as room even while their window is current", () => {
+it("retains live numbers for an idle account but reports unread usage in the closed row", () => {
 	setLang("en");
 	const window = { capturedAt: now - 90, fiveHour: { usedPercent: 20, resetsAt: now + 600 } };
 	const good = agentAccountUsage("claude", "desk", now, null, reading(window));
-	const expired = agentAccountUsage("claude", "desk", now, null, reading({
+	const idle = agentAccountUsage("claude", "desk", now, null, reading({
 		...window, lastCheck: { checkedAt: now - 30, error: "claude_usage_login_expired" },
 	}));
-	const rows = [good, expired].map((use) => ({ blocked: false, use }));
-	expect(accountUsageSummary(rows, undefined)).toBe("1 of 2 have room");
-	expect(accountUsageSummary([rows[1]], undefined)).toBeUndefined();
-	expect(accountUsageSummary([], expired)).toBeUndefined();
+	const rows = [good, idle].map((use) => ({ blocked: false, use }));
+	expect(idle?.lines.map((line) => line.pct)).toEqual([20]);
+	expect(accountUsageSummary(rows, undefined)).toBe("1 have room, 1 not read yet");
+	expect(accountUsageSummary([rows[1]], undefined)).toBe("Not read yet");
+	expect(accountUsageSummary([], idle)).toBe("Not read yet");
+	expect(accountUsageSummary([{ blocked: true, use: idle }], undefined)).toBeUndefined();
+});
+
+it("keeps only the still-running weekly window when the idle account's short window resets", () => {
+	const idle = agentAccountUsage("claude", "desk", now, null, reading({
+		capturedAt: now - 300,
+		fiveHour: { usedPercent: 100, resetsAt: now - 30 },
+		weekly: { usedPercent: 23, resetsAt: now + 600 },
+		lastCheck: { checkedAt: now - 60, error: "claude_usage_login_expired" },
+	}));
+	expect(idle?.lines.map((line) => line.pct)).toEqual([23]);
+	expect(idle?.full).toBe(false);
 });
