@@ -140,7 +140,6 @@ export const workspace: Record<string, string> = {
 	"workspace.statusCard.enlargeForConversation": "Agranda este panel para ver su conversación",
 	"workspace.desktopClose.terminatesSessions": "Termina {n} sesiones de terminal/SSH normales. Las sesiones de agentes registrados se mantienen.",
 	"workspace.desktopClose.terminateFailed": "No se pudieron terminar algunas sesiones, así que el escritorio se mantuvo.\n{error}",
-	"workspace.rehost.failed": "Error al rehospedar: {error}",
 	"workspace.health.staleTransport": "Transporte estancado",
 	"workspace.health.healthy": "Correcto",
 	"workspace.paneInfo.field.title": "Título",

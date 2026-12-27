@@ -2354,7 +2354,7 @@ describe("PaneChrome", () => {
       errors.filter(
         (text) =>
           text.includes(t("agents.update.state.working")) ||
-          text.startsWith(t("workspace.rehost.failed", { error: "" })),
+          text.startsWith(t("agents.restart.finishFailed", { error: "" })),
       ),
     ).toEqual([]);
     expect(paneSignalMocks.requestManagedRecovery).not.toHaveBeenCalled();
