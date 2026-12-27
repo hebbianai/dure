@@ -371,7 +371,12 @@ pub(crate) async fn stop_reads_limit(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
 ) -> bool {
-    transition.intent.continues_turn_stopped_by.is_some()
+    transition
+        .intent
+        .continues_turn_stopped_by
+        .is_some_and(|reason| {
+            reason.account_recovery_cause() == Some(dure_app::AccountRecoveryCauseV1::Limit)
+        })
         && limit_read_goes_over(
             state,
             &transition.intent.source_stop_policy,

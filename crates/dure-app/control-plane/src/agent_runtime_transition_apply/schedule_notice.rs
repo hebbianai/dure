@@ -163,6 +163,7 @@ pub(crate) async fn retry(
             prompts,
             source_background_work::RestartGap::of(state, &transition).await,
             None,
+            &[],
             0,
         ) + &left_work.text(),
         start_wait: None,

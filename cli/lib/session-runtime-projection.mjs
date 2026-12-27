@@ -278,6 +278,8 @@ function chatRuntime(value) {
     // it names one this client words.
     reasonCheck: failed && resumeLoginFailure(value.reasonCode) ? preparationCheck(value.reasonCheck) ?? null : null,
     limitResetsAtMs: failed && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 ? resetsAtMs : null,
+    // The model or group of models that limit is for.
+    limitModels: failed && boundedString(value.limitModels) ? value.limitModels : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
     ...compaction(value, value.compactingSinceMs),

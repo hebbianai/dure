@@ -31,6 +31,8 @@ pub(crate) use native_scan::scan;
 pub(crate) use target_wait::TargetWatches;
 use target_wait::{TargetFacts, TargetStep};
 
+use crate::provider_login_observation::shown_limit_scope;
+
 use dure_app::{
     AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
@@ -51,7 +53,8 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_stop_boundary::KeptCause;
 use crate::agent_runtime_transition_apply::left_work;
 use crate::agent_runtime_transition_apply::source_background_work::{
-    dropped_wakeup, last_turn_finished_at, only_scheduled_turns_since, wakeup_notice,
+    RestartGap, cut_off_workflows, dropped_wakeup, last_turn_finished_at,
+    only_scheduled_turns_since, session_continuation_addons,
 };
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::hmux_session_inspection::{HmuxSessionInspection, HmuxSessionInspectionFailure};
@@ -60,23 +63,23 @@ use crate::{ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_t
 
 /// The one prompt a native Agent receives after its conversation moved to
 /// another account: why it moved, which account and organization it left and
-/// which it runs on now, then what did not carry over, naming the wakeup it
-/// dropped (#2662). Fixed text around the person's names for the accounts
-/// and the provider's for the organizations, each on one quoted line, and
-/// the wakeup's own call, so it never carries other provider output.
+/// which it runs on now, then what did not carry over, the restart gap, any
+/// cut-off workflows, and any dropped wakeup (#2662, #4645). Fixed text around
+/// the person's names for the accounts and the provider's for the
+/// organizations, each on one quoted line, and the wakeup's own call, so it
+/// never carries other provider output.
 fn native_continuation(
     cause: Option<AccountRecoveryCauseV1>,
     moved: &AccountMoveV1,
-    dropped: Option<String>,
+    addons: &str,
     shares_parent_account: bool,
 ) -> String {
     let mut prompt = format!(
         "{} Dure moved this conversation from {} to {}; continue where you left off. \
-        {ACCOUNT_MOVE_ENDED}{}",
+        {ACCOUNT_MOVE_ENDED}{addons}",
         dure_app::turn_stopped_by(cause),
         moved.from,
         moved.to,
-        dropped.unwrap_or_default()
     );
     if shares_parent_account {
         prompt.push(' ');
@@ -260,19 +263,30 @@ pub(crate) async fn account_name(
     Ok(name)
 }
 
-/// What a move to another account doesn't carry over, so the resumed
+/// What a move or restart on a new sign-in doesn't carry over, so the resumed
 /// conversation neither waits for work of the last session nor assumes a
 /// setting that did not carry. A script among that work may run on by itself,
-/// which the notice's end says ([`left_work::LeftWork`], #4681). The
-/// account profiles share the provider's session records, so the paths the
+/// which the notice's end says ([`left_work::LeftWork`], #4681). The account
+/// profiles share the provider's session records, so the paths the
 /// conversation was given stay valid. Claude Code brings scheduled prompts
 /// back on resume but not a pending wakeup (#1387).
-pub(crate) const ACCOUNT_MOVE_ENDED: &str = "The move started a new session, which does not \
-    take over what the previous one still ran in the background (background commands, subagents, \
-    workflows). A wakeup it had set for itself is gone, and settings switched on for that \
-    session alone are off. Its files, including transcripts, stay readable at the paths you were \
-    given; check what that work finished before you start the rest again. Prompts you had \
-    scheduled for later may have come back: list them before you schedule any again.";
+macro_rules! session_ended_sentence {
+    ($noun:literal) => {
+        concat!(
+            "The ",
+            $noun,
+            " started a new session, which does not take over what the previous one still ran \
+            in the background (background commands, subagents, workflows). A wakeup it had set for \
+            itself is gone, and settings switched on for that session alone are off. Its files, \
+            including transcripts, stay readable at the paths you were given; check what that work \
+            finished before you start the rest again. Prompts you had scheduled for later may \
+            have come back: list them before you schedule any again."
+        )
+    };
+}
+
+pub(crate) const ACCOUNT_MOVE_ENDED: &str = session_ended_sentence!("move");
+pub(crate) const SESSION_RESTART_ENDED: &str = session_ended_sentence!("restart");
 
 /// The one prompt a native Agent receives in the same terminal once the limit
 /// that stopped it has reset.
@@ -961,6 +975,7 @@ async fn advance_locked(
                 &failure.terminal_epoch,
                 &failure.attention_id,
                 LimitDecisionV1::Reached {
+                    models: reached.models.clone(),
                     resets_at_ms: reached.resets_at_ms,
                     refresh: ReachedRefreshV1::OnChange {
                         read_at_ms: reached.read_at_ms,
@@ -1329,6 +1344,7 @@ enum NativeObservationV1 {
 /// limit dialog).
 #[derive(Clone)]
 struct ReachedLimitReadV1 {
+    models: Option<String>,
     resets_at_ms: i64,
     read_at_ms: i64,
     stamp: Option<crate::provider_login_observation::UsageCheckStampV1>,
@@ -1477,6 +1493,7 @@ async fn observe_native_failure(
                 Ok(used_up) => (
                     AgentTurnFailureReasonV1::UsageLimit,
                     Some(ReachedLimitReadV1 {
+                        models: shown_limit_scope(used_up.group),
                         resets_at_ms: used_up.resets_at_ms,
                         read_at_ms: used_up.captured_at_ms,
                         stamp,
@@ -1514,7 +1531,7 @@ async fn observe_native_failure(
                 unread_since,
             )
             .await;
-            let (resets_at_ms, read_at_ms) = match read {
+            let (limit, read_at_ms) = match read {
                 Ok(found) => found,
                 Err(decision) => {
                     state.native_limits.decide(
@@ -1530,7 +1547,8 @@ async fn observe_native_failure(
             (
                 AgentTurnFailureReasonV1::UsageLimit,
                 Some(ReachedLimitReadV1 {
-                    resets_at_ms,
+                    resets_at_ms: limit.resets_at_ms,
+                    models: limit.models(),
                     read_at_ms,
                     stamp,
                 }),
@@ -1557,6 +1575,7 @@ async fn observe_native_failure(
                 &inspection.terminal_epoch,
                 attention_id,
                 LimitDecisionV1::Reached {
+                    models: reached.models,
                     resets_at_ms: reached.resets_at_ms,
                     refresh: ReachedRefreshV1::OnChange {
                         read_at_ms: reached.read_at_ms,
@@ -1666,11 +1685,11 @@ async fn limit_dialog(
     reading: Option<&crate::provider_login_observation::ProviderLoginObservationV1>,
     observed_at_ms: i64,
     unread_since: Option<i64>,
-) -> Result<(i64, i64), LimitDecisionV1> {
+) -> Result<(crate::provider_login_observation::LaunchLimit, i64), LimitDecisionV1> {
     let unread = unread(unread_since, observed_at_ms);
     let conversation =
         agent_runtime_transition_apply::native_source_conversation(authority, inspection)
-            .ok_or(unread)?;
+            .ok_or_else(|| unread.clone())?;
     agent_runtime_transition_apply::limit_message(state, source, &conversation)
         .await
         .ok_or(unread)?;
@@ -1685,7 +1704,7 @@ async fn limit_dialog(
     .await
     {
         let read_at_ms = reading.usage.captured_at_ms.unwrap_or(observed_at_ms);
-        Ok((limit.resets_at_ms, read_at_ms))
+        Ok((limit, read_at_ms))
     } else {
         Err(LimitDecisionV1::Undecided {
             read_at_ms: reading.usage.captured_at_ms,
@@ -1751,6 +1770,7 @@ async fn reconcile_reached_limit(
             &failure.terminal_epoch,
             &failure.attention_id,
             LimitDecisionV1::Reached {
+                models: reached.models.clone(),
                 resets_at_ms: reached.resets_at_ms,
                 refresh: ReachedRefreshV1::UntilEpisodeEnds,
             },
@@ -1841,7 +1861,7 @@ async fn continue_native(
         AgentNativeRecoveryContinuationV1::NotStarted => {}
     }
     let after_reset = record.target.is_none() && record.resume_at_ms.is_some();
-    let committed = if after_reset {
+    let committed_transition = if after_reset {
         None
     } else {
         let Some(transition) = state
@@ -1856,7 +1876,7 @@ async fn continue_native(
         };
         Some(transition)
     };
-    let committed_at_ms = committed
+    let committed_at_ms = committed_transition
         .as_ref()
         .map(|transition| transition.updated_at_ms);
     // The switch's runtime is the next revision, selected by this attempt;
@@ -1926,22 +1946,47 @@ async fn continue_native(
         return Ok(AgentRecoveryHoldV1::Owned);
     };
     // Claude Code drops a pending wakeup as it resumes the conversation on
-    // the account it moved to; the old account's records name it, as of the
-    // failure that moved it (#2662).
-    let wakeup = if record.target.is_some() && !after_reset {
+    // the account it moved to, and any workflows in flight were cut off; the
+    // old account's records name both (#2662, #4645).
+    let (gap, wakeup, workflows) = if record.target.is_some() && !after_reset {
         let source = AgentRuntimeSelectionV1 {
             execution_profile: record.source_execution_profile.clone(),
             ..selection.clone()
         };
+        let gap = match committed_transition.as_ref() {
+            Some(transition) => RestartGap::of(state, transition).await,
+            None => None,
+        };
         let as_of = u64::try_from(record.native_failure.observed_at_ms).unwrap_or_default();
-        dropped_wakeup(state, &source, &provider_conversation_id, as_of).await
+        let cut_off_from = gap.map_or(record.native_failure.observed_at_ms, |gap| {
+            gap.from_unix_ms.min(record.native_failure.observed_at_ms)
+        });
+        let started_at = committed_at_ms.unwrap_or(record.native_failure.observed_at_ms);
+        let wakeup = dropped_wakeup(
+            state,
+            &source,
+            Some(&selection),
+            &provider_conversation_id,
+            as_of,
+        )
+        .await;
+        let workflows = cut_off_workflows(
+            state,
+            &source,
+            Some(&selection),
+            &provider_conversation_id,
+            u64::try_from(cut_off_from).unwrap_or_default(),
+            u64::try_from(started_at).unwrap_or_default(),
+        )
+        .await;
+        (gap, wakeup, workflows)
     } else {
-        None
+        (None, None, Vec::new())
     };
-    let left_work = match &committed {
-        Some(transition) if record.target.is_some() => left_work::look_again(state, transition)
-            .await
-            .text(),
+    let left_work = match &committed_transition {
+        Some(transition) if record.target.is_some() => {
+            left_work::look_again(state, transition).await.text()
+        }
         _ => String::new(),
     };
     let session =
@@ -1981,13 +2026,17 @@ async fn continue_native(
                     to: moved_account(state, &record.provider_id, &target.execution_profile(), now)
                         .await?,
                 };
-                let dropped = wakeup
-                    .map(|wakeup| wakeup_notice(&wakeup, u64::try_from(now).unwrap_or_default()));
+                let addons = session_continuation_addons(
+                    gap,
+                    &workflows,
+                    wakeup.as_ref(),
+                    u64::try_from(now).unwrap_or_default(),
+                );
                 let shared = state
                     .store
                     .shares_parent_account(&record.agent_id, &target.profile)
                     .await;
-                native_continuation(attempt.cause(), &moved, dropped, shared) + &left_work
+                native_continuation(attempt.cause(), &moved, &addons, shared) + &left_work
             }
             _ if attempt.repairs_passing_fault() => passing_fault::CONTINUATION.to_owned(),
             _ => NATIVE_RESET_CONTINUATION.to_owned(),
@@ -2039,8 +2088,8 @@ mod tests {
             },
         };
         let cause = Some(AccountRecoveryCauseV1::Limit);
-        let plain = native_continuation(cause, &moved, None, false);
-        let shared = native_continuation(cause, &moved, None, true);
+        let plain = native_continuation(cause, &moved, "", false);
+        let shared = native_continuation(cause, &moved, "", true);
         assert!(!plain.contains("lead"));
         assert_eq!(
             shared,
@@ -2050,10 +2099,11 @@ mod tests {
         );
     }
 
-    /// Recovery's move continues the turn with the wakeup Claude Code dropped
-    /// on resume, once, and adds nothing when none was pending (#2662).
+    /// Recovery's move continues the turn with the restart gap, cut-off
+    /// workflows, and the wakeup Claude Code dropped on resume, once, and adds
+    /// nothing when none was present (#2662, #4645).
     #[test]
-    fn a_moved_conversation_is_told_the_wakeup_it_dropped() {
+    fn a_moved_conversation_is_told_the_gap_workflows_and_wakeup_it_dropped() {
         let account = |name: &str| MovedAccountV1 {
             name: name.into(),
             organization: None,
@@ -2062,17 +2112,39 @@ mod tests {
             from: account("work"),
             to: account("spare"),
         };
-        let cause = Some(AccountRecoveryCauseV1::Limit);
-        let plain = native_continuation(cause, &moved, None, false);
+        let cause = Some(AccountRecoveryCauseV1::SignedOut);
+        let plain = native_continuation(cause, &moved, "", false);
         assert!(plain.ends_with(ACCOUNT_MOVE_ENDED), "{plain}");
+        let gap = Some(RestartGap {
+            from_unix_ms: 0,
+            to_unix_ms: 11_000,
+        });
+        let workflows = [dure_provider_profile::background_work::CutOffWorkflow {
+            id: "wf_abc-123".into(),
+            label: Some("review-all".into()),
+        }];
         let wakeup = dure_provider_profile::background_work::PendingWakeup {
             prompt: "check the deploy".into(),
             reason: None,
             due_unix_ms: 600_000,
         };
-        let dropped = wakeup_notice(&wakeup, 0);
-        let told = native_continuation(cause, &moved, Some(dropped.clone()), false);
-        assert_eq!(told, plain + &dropped);
+        let addons = session_continuation_addons(gap, &workflows, Some(&wakeup), 0);
+        let told = native_continuation(cause, &moved, &addons, false);
+        assert_eq!(told, plain + &addons);
+        assert!(
+            told.contains(
+                " The restart was asked for at 1970-01-01T00:00:00Z and this session started at \
+                1970-01-01T00:00:11Z, 11 seconds later: a cron job due in between may not have fired."
+            ),
+            "{told}"
+        );
+        assert!(
+            told.contains(
+                " These workflows were cut off: wf_abc-123 (review-all). Their journals are kept; \
+                check what is done before you run them again."
+            ),
+            "{told}"
+        );
         assert_eq!(told.matches("did not carry over").count(), 1);
         assert!(told.contains("check the deploy"), "{told}");
     }
