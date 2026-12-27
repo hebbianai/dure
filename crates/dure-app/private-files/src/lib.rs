@@ -164,8 +164,8 @@ pub fn create_unique_directory(root: &Path, prefix: &str) -> Result<PathBuf, Str
 
 /// As [`create_unique_directory`], to prepare files that then take their place
 /// in `root` itself. On Windows a file's access list comes from the folder it
-/// is made in and stays with it, so this folder has the one of `root`, not a
-/// private one.
+/// is made in and stays with it, so this folder has what `root` hands on to
+/// new folders, not a private one.
 ///
 /// # Errors
 /// When no new directory could be created.

@@ -32,11 +32,14 @@ pub fn read_owned_file(path: &Path, maximum_bytes: u64) -> io::Result<Vec<u8>> {
     if !before.is_file() {
         return Err(refused("the path names no plain file"));
     }
+    if let Some(why) = entry.drive_way_out() {
+        return Err(refused(why));
+    }
     if !entry.is_this_accounts() {
         return Err(refused("another account owns the file"));
     }
-    if let Some(why) = open_to_others(&entry) {
-        return Err(refused(why));
+    if open_to_others(&entry) {
+        return Err(refused("another account may write the file"));
     }
     if before.len() > maximum_bytes {
         return Err(unusable("the file is too large"));
@@ -52,20 +55,16 @@ pub fn read_owned_file(path: &Path, maximum_bytes: u64) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(unix)]
-fn open_to_others(entry: &Entry) -> Option<&'static str> {
+fn open_to_others(entry: &Entry) -> bool {
     use std::os::unix::fs::MetadataExt as _;
-    (entry.metadata().mode() & 0o022 != 0).then_some("another account may write the file")
+    entry.metadata().mode() & 0o022 != 0
 }
 
-/// On Windows a file others may open at all is refused, also where they could
-/// only read it: nothing Dure reads this way is meant for them.
+/// On Windows a file others may open at all counts, also where they could only
+/// read it: nothing Dure reads this way is meant for them.
 #[cfg(windows)]
-fn open_to_others(entry: &Entry) -> Option<&'static str> {
-    (!entry.kept_from_others()).then(|| {
-        entry
-            .way_out()
-            .unwrap_or("another account may open the file")
-    })
+fn open_to_others(entry: &Entry) -> bool {
+    !entry.kept_from_others()
 }
 
 fn unchanged(file: &File, before: &Metadata, read: usize) -> io::Result<bool> {

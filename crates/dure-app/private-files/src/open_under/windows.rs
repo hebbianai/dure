@@ -47,7 +47,8 @@ fn folder(entry: &Entry) -> io::Result<()> {
     Ok(())
 }
 
-/// Windows takes a name in any case and answers with the stored one.
+/// Windows takes a name in any case and answers with the stored one. A short
+/// name (`PICTUR~1.PNG`) is answered with the long one, so it is refused.
 pub(crate) fn same_path(one: &PathBuf, other: &PathBuf) -> bool {
     match (one.to_str(), other.to_str()) {
         (Some(one), Some(other)) => one.to_lowercase() == other.to_lowercase(),

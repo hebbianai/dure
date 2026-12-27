@@ -185,16 +185,26 @@ impl Entry {
         return None;
         #[cfg(windows)]
         {
-            use hmux_local_platform::private_storage::{EntryAccess, PathOwner};
-            match (self.facts.access, self.facts.owner) {
-                (EntryAccess::NoAccessLists, _) => Some(
-                    "its drive can't keep other accounts out; use a folder on a drive formatted with NTFS",
-                ),
-                (_, PathOwner::Administrators) => Some(
+            use hmux_local_platform::private_storage::PathOwner;
+            self.drive_way_out().or_else(|| {
+                (self.facts.owner == PathOwner::Administrators && self.kept_from_others()).then_some(
                     "it belongs to the Administrators group, because a program running as administrator made it; make your account its owner under Properties, Security, Advanced",
-                ),
-                _ => None,
-            }
+                )
+            })
+        }
+    }
+
+    /// [`Self::way_out`] where the drive is the reason. Such a drive names no
+    /// real owner either, so this comes before the owner is looked at.
+    pub(crate) fn drive_way_out(&self) -> Option<&'static str> {
+        #[cfg(unix)]
+        return None;
+        #[cfg(windows)]
+        {
+            use hmux_local_platform::private_storage::EntryAccess;
+            (self.facts.access == EntryAccess::NoAccessLists).then_some(
+                "its drive can't keep other accounts out; use a folder on a drive formatted with NTFS",
+            )
         }
     }
 }

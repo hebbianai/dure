@@ -408,6 +408,7 @@ fn a_drive_without_access_lists_is_refused_with_the_way_out() {
     let folder = create_private_directory(&mount.join("account"));
     fs::write(mount.join("copied.json"), "{}").unwrap();
     let copied = assert_owner_regular_file(&mount.join("copied.json"));
+    let read = read_owned_file(&mount.join("copied.json"), 16);
     let left: Vec<_> = fs::read_dir(&mount)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -433,5 +434,7 @@ fn a_drive_without_access_lists_is_refused_with_the_way_out() {
         assert!(error.to_string().contains("NTFS"), "{error}");
     }
     assert!(refusal(copied).contains("NTFS"));
+    let read = read.unwrap_err().to_string();
+    assert!(read.contains("NTFS"), "{read}");
     assert_eq!(left, ["copied.json"]);
 }
