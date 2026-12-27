@@ -276,9 +276,11 @@ function workList(
 		}
 		const talk = direct && talks.get(direct.key);
 		// A lifecycle alone can look idle. A request for a lead and a
-		// recovering error also wear a waiting mark on the phone.
+		// recovering error also wear a waiting mark on the phone. A cloud turn
+		// can outlive its agent's client.
 		const at = view?.settledAtMs;
-		if (view && (view.asksLead || view.switchingAccount || view.heldPrompts || view.terminalDialog)) {
+		if (view && (view.asksLead || view.switchingAccount || view.heldPrompts || view.terminalDialog ||
+			view.cloudTurnUnconfirmed === true)) {
 			settled.set(row.key, false);
 		} else if (agent?.session === "live" && view && (!talk || (talk.source.reachable && talk.key !== first)) &&
 			moment(at) && at > 0 && at === quietSince(row) && !view.need &&

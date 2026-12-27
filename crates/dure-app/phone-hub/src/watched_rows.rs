@@ -32,7 +32,9 @@
 //! what each does ([`WatchedRows::chat_read`]), and their rows are served
 //! while a feed tells them, by the same rule, dated by their timeline's
 //! newest committed row (`row_state::chat_activity_at`), the time the
-//! desktop dates them by.
+//! desktop dates them by. That the backend doesn't know how an agent's last
+//! turn in a cloud ended is the one thing said of a row the screen holds and
+//! of an agent that ended too (#4607): the screen doesn't publish it.
 
 use crate::agent_read::{Marks, read_of};
 use crate::attention::{self, Reading};
@@ -258,6 +260,9 @@ struct Held {
     asked_at_ms: Option<u64>,
     /// The chat agents' rows, by Agent id, while a feed writes them.
     chats: HashMap<String, ChatRow>,
+    /// The chat agents, ended ones too, whose last turn in a cloud ended in a
+    /// way the backend doesn't know, while a feed writes them.
+    unconfirmed: HashSet<String>,
     /// The feeds that write the chat agents' rows now ([`Writer::bit`]).
     chat_writers: u8,
 }
@@ -509,6 +514,7 @@ impl WatchedRows {
         held.chat_writers &= !writer.bit();
         if held.chat_writers == 0 {
             held.chats.clear();
+            held.unconfirmed.clear();
         }
     }
 
@@ -528,7 +534,8 @@ impl WatchedRows {
     /// when its row was last active, if that could be read. Within one
     /// timeline the time never goes back, as on the desktop: a read that
     /// failed keeps the time read before. An agent whose provider exited is
-    /// let go: no row lists it.
+    /// let go, except for an unconfirmed cloud turn: its row shows nothing
+    /// else of it.
     pub fn chat_read(
         &self,
         agent_id: &str,
@@ -537,6 +544,11 @@ impl WatchedRows {
     ) {
         let reading = row_state::chat_reading(activity);
         let mut held = self.held();
+        if !activity.cloud_turn_unconfirmed {
+            held.unconfirmed.remove(agent_id);
+        } else if held.unconfirmed.len() < MAX_CHATS {
+            held.unconfirmed.insert(agent_id.to_owned());
+        }
         if reading.lifecycle == AgentRuntimeLifecycle::Exited {
             held.chats.remove(agent_id);
             return;
@@ -570,12 +582,16 @@ impl WatchedRows {
 
     /// The chat agent `agent_id` is on the chat runtime no more.
     pub fn chat_left(&self, agent_id: &str) {
-        self.held().chats.remove(agent_id);
+        let mut held = self.held();
+        held.chats.remove(agent_id);
+        held.unconfirmed.remove(agent_id);
     }
 
     /// A feed's complete list names only the chat agents `agents`.
     pub fn chat_listed(&self, agents: &BTreeSet<String>) {
-        self.held().chats.retain(|agent, _| agents.contains(agent));
+        let mut held = self.held();
+        held.chats.retain(|agent, _| agents.contains(agent));
+        held.unconfirmed.retain(|agent| agents.contains(agent));
     }
 
     /// The agents whose rows the hub may serve now: those of the readings
@@ -600,7 +616,9 @@ impl WatchedRows {
     /// continues it. A chat agent's row carries no approval, as on the
     /// desktop. With the backend's `marks`, it says how far it was read in
     /// the count the feed told ([`read_of`]). Without a feed, or a row a
-    /// feed did not tell, it is as the hub keeps it.
+    /// feed did not tell, it is as the hub keeps it. Each row of this
+    /// backend, one the screen holds too, says when its agent's last cloud
+    /// turn is unconfirmed.
     pub fn serve_chats(
         &self,
         rows: &mut [HubChatSession],
@@ -617,6 +635,11 @@ impl WatchedRows {
             return;
         }
         for row in rows {
+            if row.runs_on.is_none() && held.unconfirmed.contains(&row.agent_id) {
+                row.presentation
+                    .get_or_insert_with(SessionPresentation::default)
+                    .cloud_turn_unconfirmed = Some(true);
+            }
             if screen.holds(&row.agent_id) {
                 continue;
             }

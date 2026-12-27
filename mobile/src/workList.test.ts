@@ -1072,6 +1072,46 @@ describe("Finished on the phone", () => {
 		expect(finished(team("exited"))).toEqual(["Agent lead", "Agent worker"]);
 	});
 
+	it("keeps an agent that ended with an unconfirmed cloud turn, and its lead, until the turn is settled (#4607)", () => {
+		const team = (told: Record<string, unknown>) => {
+			const gone = { ready: false, lifecycle: "exited" };
+			return project(
+				[
+					agent("lead", "exited", { patch: gone }),
+					agent("worker", "exited", { manager: "lead", patch: { ...gone, agent_chat: true, presentation: told } }),
+					agent("other", "exited", { patch: gone }),
+				],
+				[talk("lead", 5, "Done"), talk("worker", 6, "On it"), talk("other", 7, "Done")],
+			);
+		};
+		const unconfirmed = team({ cloudTurnUnconfirmed: true });
+		expect(finished(unconfirmed)).toEqual(["Agent other"]);
+		expect(grouped(unconfirmed)[0]).toEqual(["Atlas", "Agent lead", "Agent worker"]);
+		// The answer came, or the computer is older: nothing is said of it.
+		const settled = team({});
+		expect(finished(settled)).toEqual(["Agent lead", "Agent worker", "Agent other"]);
+		for (const odd of [undefined, null, false, "true", 1, {}, []])
+			expect(finished(team({ cloudTurnUnconfirmed: odd }))).toEqual(finished(settled));
+	});
+
+	it("leaves pinned, asking and unread rows with an unconfirmed cloud turn where they were", () => {
+		const places = (told: Record<string, unknown>) => {
+			const patch = { ready: false, lifecycle: "exited", presentation: told };
+			const list = project(
+				[
+					agent("pinned", "exited", { pinned: true, patch }),
+					agent("asking", "exited", { patch }),
+					agent("unread", "exited", { patch }),
+					agent("resting", "exited", { patch: { ...patch, presentation: { ...told, restingSinceMs: now } } }),
+				],
+				[talk("pinned", 5, "Done"), talk("asking", 6, "Which?", { asking: 1 }), talk("unread", 7, "Done", { unread: 1 }), talk("resting", 8, "Done")],
+			);
+			return { top: names(list.top), groups: grouped(list) };
+		};
+		expect(places({ cloudTurnUnconfirmed: true })).toEqual(places({}));
+		expect(places({}).top).toEqual(["Agent asking", "Agent unread"]);
+	});
+
 	it("never takes a count, an old computer's missing state or a cached inbox for confirmation", () => {
 		const read = { terminalEpoch: "epoch-lead", turns: 2, readThrough: 2 };
 		for (const agent_chat of [true, false]) {

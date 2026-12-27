@@ -336,6 +336,50 @@ async fn a_lost_turn_reads_as_working_until_its_answer_arrives() {
     hear_the_answer(&chat).await;
 }
 
+/// The phone hub's feed reads a lost turn as unconfirmed until its answer is
+/// there, also of an agent that ended meanwhile (#4607). The app's reads
+/// nothing of it.
+#[tokio::test]
+async fn the_phones_feed_says_a_lost_turn_is_unconfirmed_until_its_answer_arrives() {
+    use crate::agent_conversation_activity::{ActivityFeed, ActivityLifecycle};
+    async fn read(chat: &Cloud) -> (ActivityLifecycle, bool) {
+        let (_, mut agents) = ActivityFeed::open_with_cloud_turns(
+            &chat.state.store,
+            Arc::clone(&chat.state.agent_conversation_runtimes),
+            chat.state.agent_conversations.notifications(),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        agents.retain(|agent| agent.agent_id == chat.binding.agent_id);
+        let read = agents.pop().unwrap();
+        let (_, app) = ActivityFeed::open(&chat.state).await.unwrap();
+        assert!(app.iter().all(|agent| !agent.cloud_turn_unconfirmed));
+        (read.lifecycle, read.cloud_turn_unconfirmed)
+    }
+
+    let chat = Cloud::new().await;
+    assert_eq!(read(&chat).await, (ActivityLifecycle::Running, true));
+    chat.lose().await;
+    assert_eq!(read(&chat).await, (ActivityLifecycle::Running, true));
+    hear_the_answer(&chat).await;
+    assert_eq!(read(&chat).await, (ActivityLifecycle::Running, false));
+
+    let ended = Cloud::new().await;
+    ended.lose().await;
+    crate::agent_runtime_close_apply::apply(
+        &ended.state,
+        "cloud-stop",
+        crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: ended.binding.agent_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(read(&ended).await, (ActivityLifecycle::Exited, true));
+}
+
 #[tokio::test]
 async fn a_turn_a_restart_cut_off_brings_its_answer() {
     let mut chat = Cloud::new().await;

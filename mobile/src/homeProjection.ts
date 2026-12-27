@@ -68,6 +68,9 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	 * wakes it. */
 	readonly restingSinceMs?: number;
 	readonly settledAtMs?: SessionPresentation["settledAtMs"];
+	/** Nobody knows yet how the agent's last turn in a cloud ended, as its
+	 * computer says: one that ended keeps its place (#4607). */
+	readonly cloudTurnUnconfirmed?: true;
 	/** Why the computer's recovery keeps that waiting agent on its own
 	 * account, and the account it waits for. A reason this phone does not
 	 * know reads as a plain wait. */

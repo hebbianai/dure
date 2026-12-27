@@ -104,6 +104,11 @@ export interface SessionPresentation
 	 * the earlier of its `activityAt` and `restingSinceMs`.
 	 * Work must be open after 24 hours to confirm it, and a desktop restart clears all confirmations. */
 	readonly settledAtMs?: number;
+	/** The computer's backend doesn't know how the last turn of this agent in a
+	 * cloud ended (`observedCloudTurnUnconfirmed`, #4607): the hub says it, not
+	 * this desktop's sidebar. Absent once the turn is settled, for an agent
+	 * that isn't in a cloud and from older computers. */
+	readonly cloudTurnUnconfirmed?: true;
 	/** The Agent's open approval or question is still its lead's to answer
 	 * (`leadAnswersUntil`, #4149): the person isn't needed yet. Its
 	 * `displayState` still says the request. Absent otherwise and from older

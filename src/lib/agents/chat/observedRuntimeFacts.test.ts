@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
+	observedCloudTurnUnconfirmed,
 	observedConversationActivity,
 	observedConversationTitle,
 	observedProviderCatalog,
@@ -9,6 +10,7 @@ import {
 	observedTurnCompleted,
 	observedTurnSettings,
 } from "@/lib/agents/chat/observedRuntimeFacts";
+import cloudTurnVectors from "../../../../crates/dure-app/testdata/cloud-turn-unconfirmed-v1.json";
 
 describe("observedProviderExit", () => {
 	const lifecycle = (
@@ -110,6 +112,20 @@ describe("observedProviderExit", () => {
 			observedProviderExit(page([lifecycle("failed", 1, "turn_failed")])),
 		).toBeUndefined();
 		expect(observedProviderExit(undefined)).toBeUndefined();
+	});
+});
+
+describe("observedCloudTurnUnconfirmed", () => {
+	it.each(cloudTurnVectors.cases)("reads the shared case: $case", (test) => {
+		const snapshot = page(test.rows.map((row, index) => ({
+			cursor: { epoch: "timeline-1", sequence: index + 1 },
+			item: { ...row, itemId: `item-${index + 1}`, providerMessageId: null, createdAtMs: index + 1 },
+		})) as AgentTimelinePageV1["rows"]);
+		if (test.cloud) snapshot.place = { kind: "cloud" };
+		snapshot.binding.providerId = test.providerId;
+		snapshot.binding.providerConversationRef = test.providerConversationRef;
+		snapshot.activeTurn = test.activeTurn;
+		expect(observedCloudTurnUnconfirmed(snapshot)).toBe(test.unconfirmed);
 	});
 });
 
