@@ -10,7 +10,9 @@ import {
 	agentsWorkingIn,
 	chosenCheckout,
 	newAgentFolder,
+	separateStartedWorktreePath,
 	startWorktree,
+	usesIsolatedWorktree,
 	validCheckouts,
 	withCheckout,
 	worktreeName,
@@ -156,5 +158,42 @@ describe("where a new agent works", () => {
 		})).toBe(true);
 		for (const bad of [null, [], { a: null }, { a: { kind: "new", baseBranch: "" } }, { a: { kind: "existing", path: 1 } }])
 			expect(validCheckouts(bad)).toBe(false);
+	});
+	it("detects when a Git repository launch uses a fresh isolated worktree", () => {
+		expect(usesIsolatedWorktree(true, { kind: "new" }, false)).toBe(true);
+		expect(usesIsolatedWorktree(true, { kind: "new", baseBranch: "dev" }, false)).toBe(true);
+		expect(usesIsolatedWorktree(false, { kind: "new" }, false)).toBe(false);
+		expect(usesIsolatedWorktree(true, { kind: "own" }, false)).toBe(false);
+		expect(
+			usesIsolatedWorktree(true, { kind: "existing", path: "/w/a", branch: "a" }, false),
+		).toBe(false);
+		expect(usesIsolatedWorktree(true, { kind: "new" }, true)).toBe(false);
+	});
+	it("returns a separate worktree path only when distinct from launch place and not cloud", () => {
+		expect(
+			separateStartedWorktreePath({
+				place: "/work/cedar",
+				worktreePath: "/work/cedar/.worktrees/agent-1",
+			}),
+		).toBe("/work/cedar/.worktrees/agent-1");
+		expect(
+			separateStartedWorktreePath({
+				place: "/work/cedar/",
+				agentWorktreePath: "/work/cedar/.worktrees/agent-2",
+			}),
+		).toBe("/work/cedar/.worktrees/agent-2");
+		expect(
+			separateStartedWorktreePath({
+				place: "/work/cedar",
+				agentWorktreePath: "/work/cedar/",
+			}),
+		).toBeUndefined();
+		expect(
+			separateStartedWorktreePath({
+				place: "Claude Cloud",
+				agentWorktreePath: "/work/cedar",
+				cloud: true,
+			}),
+		).toBeUndefined();
 	});
 });

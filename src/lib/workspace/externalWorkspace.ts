@@ -254,9 +254,8 @@ function resolveWorkspace(
 		};
 	}
 
-	const projectId = ["github", "diff"].includes(component ?? "")
-		? stringMember(params, "projectId")
-		: undefined;
+	const projectId =
+		component === "diff" ? stringMember(params, "projectId") : undefined;
 	if (projectId) {
 		const project = state.projects.find(
 			(candidate) => candidate.id === projectId,

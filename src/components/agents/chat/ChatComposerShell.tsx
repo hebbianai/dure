@@ -70,6 +70,7 @@ export function ChatComposerShell({
 	to,
 	input,
 	controls,
+	besideAction,
 	action,
 	below,
 	layout = "centered",
@@ -87,6 +88,7 @@ export function ChatComposerShell({
 	to?: ReactNode;
 	input: ChatComposerInputProps;
 	controls?: ReactNode;
+	besideAction?: ReactNode;
 	action: ReactNode;
 	/** A quiet line under the box. */
 	below?: ReactNode;
@@ -188,6 +190,7 @@ export function ChatComposerShell({
 								{controls}
 							</div>
 							<div className="flex shrink-0 items-center gap-1 self-end pl-2">
+								{besideAction}
 								<ChatComposerDictationButton dictation={dictation} disabled={locked} />
 								{action}
 							</div>

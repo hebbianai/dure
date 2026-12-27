@@ -500,3 +500,10 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 		);
 	});
 });
+
+it("explains an Antigravity setup refusal in a scheduled run", () => {
+	const failed = parseOccurrence({ ...occurrence, launchState: "failed", operationId: undefined,
+		errorCode: "antigravity_first_setup_open" });
+	expect(saysWhyNotStarted(failed)).toBe(true);
+	expect(occurrenceStatus(failed)).toContain("Antigravity");
+});

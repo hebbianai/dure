@@ -136,7 +136,7 @@ impl LimitMoves {
             if let Some(offer) = &previous
                 && offer.until > now
                 && let Ok(Some(name)) =
-                    account_name(state, provider, &offer.target.execution_profile()).await
+                    account_name(&state.store, provider, &offer.target.execution_profile()).await
                 && name == offer.target.name
             {
                 offers.insert(key.clone(), offer.clone());
@@ -321,14 +321,19 @@ async fn target(
         &reading.provider,
         &reading.login,
         models.first()?.as_deref(),
-        Some((reading.window.as_ref()?, &models)),
+        Some((
+            (reading.window.as_ref()?, &models),
+            members
+                .iter()
+                .any(|m| m.interaction == dure_app::AgentInteractionProfileV1::NativeCli),
+        )),
         now,
         None,
     );
     let mut target = tokio::time::timeout(std::time::Duration::from_millis(650), lookup)
         .await
         .ok()??;
-    target.name = account_name(state, &reading.provider, &target.execution_profile())
+    target.name = account_name(&state.store, &reading.provider, &target.execution_profile())
         .await
         .ok()??;
     Some(target)

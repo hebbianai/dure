@@ -1,6 +1,9 @@
 export const ipcEnglishTranslations: Record<string, string> = {
 	"ipc.dureRun.antigravityFirstSetup":
-		"Antigravity's first setup is still open for {account}. Open it once in a terminal, answer its questions, then start the agent again.",
+		"Antigravity's first setup is still open for {account}. Start an agent on it without a task and answer its questions in its terminal, or start this one as a Chat. Then try again.",
+	"ipc.dureRun.antigravityUnchanged":
+		"Nothing changed. Antigravity's first setup is still open for {account}. Start an agent on it without a task and answer its questions in its terminal. Then try again.",
+	"ipc.dureRun.antigravitySchedule": "Antigravity's first setup is still open.",
 	"ipc.dureRun.antigravitySetupInTerminal":
 		"Antigravity's first setup is still open for {account}. Answer its questions in the agent's terminal. Do not send the task again.",
 	"ipc.dureRun.providerNotFound":

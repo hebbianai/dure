@@ -1,6 +1,5 @@
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
-import { accountRefusal, firstSetupMessage } from "./spawn-credential-refusal.mjs";
+import { accountRefusal } from "./spawn-credential-refusal.mjs";
 import { cloudStep } from "./cloud-steps.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 
@@ -42,11 +41,6 @@ export function spawnFailureDetail(detail, request) {
       "--path selects a containing registered project; it does not register one.";
   }
   Object.assign(detail, projectRootRefusal(detail.remoteCode), accountRefusal(detail.remoteCode, detail.message));
-  if (detail.remoteCode === "antigravity_first_setup_open" && request?.providerId === "antigravity") {
-    const account = request.executionProfile?.reference_id;
-    detail.message = firstSetupMessage(account) + " Open it once in a terminal, answer its questions, then start the agent again." +
-      (account ? "" : "\n" + PROVIDERS.antigravity.cmd);
-  }
   if (detail.remoteCode === "agent_spawn_worktree_branch_exists") {
     detail.disposition = "terminal";
     detail.message =

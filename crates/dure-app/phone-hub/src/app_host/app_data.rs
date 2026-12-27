@@ -55,7 +55,7 @@ impl AppData {
         let mut marker = fs::File::create(&path)?;
         marker.write_all(MARKER_TEXT.as_bytes())?;
         marker.sync_all()?;
-        fs::File::open(&self.0)?.sync_all()
+        dure_private_files::sync_folder(&self.0)
     }
 
     /// Make the identity whole before it moves. One from before there was a

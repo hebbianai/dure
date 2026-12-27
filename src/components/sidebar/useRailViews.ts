@@ -9,7 +9,6 @@ import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection"
 import { usePluginsEnabled } from "@/lib/plugins/usePluginPermissionWorkspace";
 import { pluginWorkspaceContext } from "@/lib/plugins/pluginWorkspace";
 import {
-	GITHUB_PLUGIN_ID,
 	RAIL_VIEWS_EXPLICIT_VERSION,
 	type RailViewId,
 	type RailViewPlace,
@@ -36,9 +35,9 @@ function markRailView(key: string, mark: "shown" | "hidden") {
 	});
 }
 
-/** The plugin views a person can see here: GitHub's, which needs no turning
- * on, and any other once its plugin is turned on for this local workspace.
- * The rail, "More" and search read this one gate; it grants no access. */
+/** The plugin views a person can see here: any contributed plugin view once its
+ * plugin is turned on for this local workspace. The rail, "More" and search
+ * read this one gate; it grants no access. */
 export function usePluginViewsShown(
 	containers: readonly DurePluginViewContainer[],
 ): DurePluginViewContainer[] {
@@ -49,17 +48,12 @@ export function usePluginViewsShown(
 		return workspace?.source === "local" ? workspace.root : null;
 	}, [focus, projects]);
 	const enabled = usePluginsEnabled(
-		containers
-			.map((contribution) => contribution.plugin.manifest.id)
-			.filter((id) => id !== GITHUB_PLUGIN_ID),
+		containers.map((contribution) => contribution.plugin.manifest.id),
 		workspaceRoot,
 	);
 	return useMemo(
 		() =>
-			containers.filter(
-				({ plugin }) =>
-					plugin.manifest.id === GITHUB_PLUGIN_ID || enabled.has(plugin.manifest.id),
-			),
+			containers.filter(({ plugin }) => enabled.has(plugin.manifest.id)),
 		[containers, enabled],
 	);
 }

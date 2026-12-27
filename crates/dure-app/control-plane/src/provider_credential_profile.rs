@@ -302,6 +302,8 @@ pub(crate) struct RecoveryPoolObservationV1 {
     pub(crate) usage: Vec<ProviderRecoveryUsageV1>,
     /// Per-model readings that only rank accounts, never written to the store.
     pub(crate) rooms: Vec<ProviderAccountRoomV1>,
+    /// Listed accounts the source is signed in to itself, by any login.
+    pub(crate) own: Vec<ProviderCredentialProfileV1>,
     /// Accounts known to be signed out or to be the source's own login, and
     /// accounts outside the source's organization the policy does not group
     /// with it.
@@ -1427,7 +1429,8 @@ where
         provider: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,
     ) -> bool {
-        if provider.as_str() != "antigravity" {
+        let agy = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
+        if provider.as_str() != agy.provider() {
             return false;
         }
         let Ok(registration) = self
@@ -1438,12 +1441,16 @@ where
         };
         let home = match &registration {
             Some(registered) => registered.directory.canonical_path.as_path(),
+            // The inherited launcher variable can redirect the default login.
+            None if std::env::var_os(agy.state_variable()).is_some_and(|dir| !dir.is_empty()) => {
+                return false;
+            }
             None => match self.launch_preparer.platform_home() {
                 Some(home) => home,
                 None => return false,
             },
         };
-        let [folder, login] = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_directories(home);
+        let [folder, login] = agy.login_directories(home);
         tokio::task::spawn_blocking(move || {
             // SAFETY: geteuid only reads the process's effective user ID.
             let owner = unsafe { libc::geteuid() };
@@ -2027,6 +2034,7 @@ where
         matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
         policy: &ProviderRecoveryPolicyV1,
         observed_at_ms: i64,
+        terminal: bool,
     ) -> RecoveryPoolObservationV1 {
         let provider_id = &policy.provider_id;
         let registered = self.store.provider_credential_profiles(provider_id).await;
@@ -2057,7 +2065,7 @@ where
                 continue;
             }
             let target = account.execution_profile();
-            if self.first_setup_open(provider_id, &target).await {
+            if terminal && self.first_setup_open(provider_id, &target).await {
                 pool.set_aside.unusable.push(account.profile.clone());
                 continue;
             }
@@ -2106,10 +2114,11 @@ where
                     week: login.week(&models, observed_at_ms),
                 });
             }
-            if login.signed_in == Some(false)
-                || login.exhausted_for_model(model)
-                || (login.account.is_some() && login.account == source_login.account)
-            {
+            let own = login.account.is_some() && login.account == source_login.account;
+            if own {
+                pool.own.push(account.profile.clone());
+            }
+            if own || login.signed_in == Some(false) || login.exhausted_for_model(model) {
                 pool.set_aside.unusable.push(account.profile.clone());
             }
         }

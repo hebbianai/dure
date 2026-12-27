@@ -126,9 +126,22 @@ pub fn first_setup_open(
     }
     match claude_config::read(&cache.join("onboarding.json"), owner) {
         Document::Read(config) => config.get("onboardingComplete") == Some(&Value::Bool(false)),
-        Document::Absent => ["history.jsonl", "conversations"]
-            .iter()
-            .all(|name| claude_config::is_absent(&login.join(name))),
+        Document::Absent => {
+            // agy creates an empty directory at sign-in. Dure can also
+            // link it to conversations shared with other logins.
+            let conversations = login.join("conversations");
+            claude_config::is_absent(&login.join("history.jsonl"))
+                && match std::fs::symlink_metadata(&conversations) {
+                    Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                    Ok(meta) if meta.is_symlink() => true,
+                    Ok(meta) => {
+                        meta.is_dir()
+                            && claude_config::owned_by(&meta, owner)
+                            && std::fs::read_dir(conversations)
+                                .is_ok_and(|mut entries| entries.next().is_none())
+                    }
+                }
+        }
         Document::Unreadable => false,
     }
 }
@@ -160,6 +173,19 @@ mod tests {
         }
         std::fs::create_dir(&cache).unwrap();
         std::fs::create_dir(login.join("conversations")).unwrap();
+        let conversations = login.join("conversations");
+        assert!(agy(), "agy creates empty conversations before sign-in");
+        std::fs::write(conversations.join("used"), "").unwrap();
+        assert!(!agy());
+        #[cfg(unix)]
+        {
+            let shared = root.path().join("shared");
+            std::fs::rename(&conversations, &shared).unwrap();
+            std::os::unix::fs::symlink(shared, &conversations).unwrap();
+            assert!(agy(), "a shared transcript belongs to another login");
+            std::fs::write(login.join("history.jsonl"), "").unwrap();
+            assert!(!agy());
+        }
         let unfinished = r#"{"onboardingComplete":false,"consumerOnboardingComplete":true}"#;
         std::fs::write(&file, unfinished).unwrap();
         assert!(agy(), "the flag outranks earlier use");

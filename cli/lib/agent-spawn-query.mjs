@@ -1258,7 +1258,6 @@ export async function collectAgentSpawnQuery({
   idempotencyKey,
   backend,
   deadlineMs,
-  plannedRequest,
   previewWait = createPreviewWait({ deadlineMs }),
   requestBackend = performBackendProfileRequest,
   verbose = false,
@@ -1332,7 +1331,7 @@ export async function collectAgentSpawnQuery({
   }
   const profile = backend?.profile;
   const failure = (error) => backendFailureReport(action, error, profile, startedAt, effectiveDeadlineMs,
-    (detail) => spawnFailureDetail(detail, plannedRequest ?? request));
+    (detail) => spawnFailureDetail(detail, request));
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
   const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile) : {};

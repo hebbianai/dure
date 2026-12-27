@@ -1,4 +1,5 @@
-//! What `dure diagnostics` can count of a start that a check stopped (#2891).
+//! What `dure diagnostics` can count of a start or a message that a check
+//! stopped (#2891).
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::new_agent_tests::{backend_launching, start};
 use super::*;
-use crate::refusal_record::AskedStart;
+use crate::refusal_record::{Asked, AskedStart};
 
 async fn ask(state: &Arc<ServiceState>, body: Value) -> Result<Value, BackendDispatchError> {
     let asked = AskedStart::of(agent_start::OPERATION, &body).unwrap();
@@ -17,7 +18,7 @@ async fn ask(state: &Arc<ServiceState>, body: Value) -> Result<Value, BackendDis
 }
 
 /// The refusals written down, once there are `count`.
-async fn written(state: &ServiceState, count: usize) -> Vec<Value> {
+pub(super) async fn written(state: &ServiceState, count: usize) -> Vec<Value> {
     let root = state.canonical_descriptor_path.parent().unwrap();
     let path = root.join("logs/refusals.jsonl");
     for _ in 0..200 {
@@ -113,4 +114,36 @@ async fn a_start_stopped_in_a_stage_without_a_journaled_failure_is_written_down(
         "provider_credential_profile_unavailable"
     );
     assert_eq!(lines[1]["askedBy"], "unknown");
+}
+
+/// The composer's text for a terminal: a refusal counts by itself, a lost
+/// answer doesn't, and an answer to a question is no message.
+#[tokio::test]
+async fn a_message_refused_in_a_terminal_is_written_down_without_its_text() {
+    let (_root, state, _, _) = backend_launching(vec![LaunchOutcome::Succeed]).await;
+    let state = Arc::new(state);
+    let mut body = json!({"agentId": "secret-agent"});
+    let asked = |body: &Value| Asked::of("agent_runtime.native.input", body, None);
+    assert!(asked(&body).is_none());
+    body["text"] = json!("Secret words");
+    for code in [
+        "agent_runtime_native_input_unconfirmed",
+        "agent_runtime_native_not_idle",
+        "hmux_input_draft_pending",
+    ] {
+        let refused = Err(BackendDispatchError::from(code));
+        asked(&body).unwrap().answered(&state, &refused);
+    }
+    let mut lines = written(&state, 2).await;
+    lines.sort_by_key(|line| line["reason"].to_string());
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["reason"], "agent_runtime_native_not_idle");
+    assert_eq!(lines[1]["reason"], "hmux_input_draft_pending");
+    for line in &lines {
+        assert_eq!(line["operation"], "send");
+        assert_eq!(line["askedBy"], "person");
+        assert!(line.get("link").is_none());
+    }
+    let text = format!("{lines:?}").to_lowercase();
+    assert!(!text.contains("secret"), "{text}");
 }

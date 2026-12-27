@@ -486,6 +486,24 @@ fn agent_runtime_state_projection_says_when_the_attention_began() {
 }
 
 #[test]
+fn agent_runtime_state_projection_says_why_the_turn_failed() {
+    let projected = |turn_failure| {
+        serde_json::to_value(project_agent_runtime_state(AgentRuntimeStateDescriptor {
+            attention_id: Some("attention-9".into()),
+            turn_failure,
+            ..runtime_state(AgentRuntimeAttention::Error)
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        projected(Some(hmux_session_protocol::AgentTurnFailure::RateLimit))["turnFailure"],
+        "rate_limit"
+    );
+    // An older Host doesn't say.
+    assert!(projected(None).get("turnFailure").is_none());
+}
+
+#[test]
 fn agent_runtime_state_projection_carries_the_sign_in_gate() {
     let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
         attention_id: Some("attention-9".into()),

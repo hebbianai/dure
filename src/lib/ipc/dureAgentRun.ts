@@ -26,6 +26,7 @@ import {
 import { asRecord as record } from "@/lib/payloadGuards";
 import { isGitCheckoutInstanceV1 } from "@/lib/scm/worktrees/gitCheckoutInstance";
 import type { HmuxManagedStopFenceV1, Provider } from "@/types";
+import { firstSetupLogin } from "../../../cli/lib/contracts/account-preparation-check.mjs";
 import { hasRequiredRuntimeFields as requiredFields } from "../../../cli/lib/contracts/agent-runtime.mjs";
 import { validBranch } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 import {
@@ -1059,7 +1060,7 @@ function runReceiptError(
 		const message = setup
 			? t("ipc.dureRun.antigravitySetupInTerminal", {
 					account: login.kind === "credential_reference"
-						? login.reference_id
+						? firstSetupLogin({ detail: receipt.recovery.detail, accountId: login.reference_id }) ?? t("agents.account.unnamedLogin")
 						: t("work.new.defaultAccount"),
 				})
 			: t("ipc.dureRun.promptUncertain");

@@ -936,20 +936,42 @@ struct ServiceState {
 }
 
 impl ServiceState {
-    /// An existing Agent can resume on this host or in the cloud. Only the
-    /// local runtime uses the account's interactive CLI setup.
     async fn first_setup_on_resume(
         &self,
-        agent: &AgentIdV1,
-        provider: &ProviderIdV1,
-        profile: &AgentExecutionProfileV1,
-    ) -> Result<bool, DomainStoreErrorV1> {
-        Ok(provider.as_str() == "antigravity"
+        intent: &dure_app::AgentRuntimeTransitionIntentV1,
+    ) -> Result<Option<BackendDispatchError>, DomainStoreErrorV1> {
+        let provider = intent.target_provider_id();
+        let profile = &intent.target_execution_profile;
+        let profiles = &self.credential_profiles;
+        let agent = &intent.source.agent_id;
+        if intent.target_interaction_profile == dure_app::AgentInteractionProfileV1::NativeCli
+            && provider.as_str() == "antigravity"
             && !self.store.agent_runs_in_cloud(agent).await?
-            && self
-                .credential_profiles
-                .first_setup_open(provider, profile)
-                .await)
+            && profiles.first_setup_open(provider, profile).await
+        {
+            return Ok(Some(self.first_setup_refusal(profile, true).await));
+        }
+        Ok(None)
+    }
+
+    async fn first_setup_refusal(
+        &self,
+        profile: &AgentExecutionProfileV1,
+        unchanged: bool,
+    ) -> BackendDispatchError {
+        let provider = ProviderIdV1::new("antigravity").expect("valid provider");
+        let account = profile.reference_id();
+        let name = agent_recovery::account_name(&self.store, &provider, profile)
+            .await
+            .unwrap_or_default();
+        let login = name.as_deref().or(account).unwrap_or("the default account");
+        let (prefix, choice) = match unchanged {
+            true => ("Nothing changed. ", ""),
+            false => ("", ", or start this one as a Chat"),
+        };
+        BackendDispatchError::terminal(provider_credential_profile::FIRST_SETUP_OPEN)
+            .with_message(&format!("{prefix}Antigravity's first setup is still open for {login}. Start an agent on it without a task and answer its questions in its terminal{choice}. Then try again."))
+            .with_details(json!({ "accountId": account, "accountName": name, "unchanged": unchanged }))
     }
 
     /// A provider refused to plan a launch. When the refused check is the
@@ -1130,13 +1152,6 @@ impl BackendDispatchError {
 
     fn terminal(code: &str) -> Self {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
-    }
-
-    fn first_setup(account: Option<&str>) -> Self {
-        let login = account.unwrap_or("the default account");
-        Self::terminal(provider_credential_profile::FIRST_SETUP_OPEN)
-            .with_message(&format!("Antigravity's first setup is still open for {login}. Open it once in a terminal, answer its questions, then start the agent again."))
-            .with_details(json!({ "accountId": account }))
     }
 
     fn with_message(mut self, message: &str) -> Self {
@@ -2527,16 +2542,15 @@ fn provider_launch_defaults_error(error: DomainStoreErrorV1) -> BackendDispatchE
     }
 }
 
-fn agent_spawn_preview_failure(
+async fn agent_spawn_preview_failure(
     state: &ServiceState,
     body: &Value,
     code: String,
 ) -> BackendDispatchError {
     if code == provider_credential_profile::FIRST_SETUP_OPEN {
-        return BackendDispatchError::first_setup(
-            body.pointer("/executionProfile/reference_id")
-                .and_then(Value::as_str),
-        );
+        let profile = serde_json::from_value(body["executionProfile"].clone())
+            .unwrap_or(AgentExecutionProfileV1::ProviderDefault);
+        return state.first_setup_refusal(&profile, false).await;
     }
     if let Some(detail) = crate::managed_structured_runtime::cloud::diagnostic(&code) {
         return BackendDispatchError::terminal(&code).with_message(detail);
@@ -2784,17 +2798,19 @@ async fn apply_agent_spawn_once(
         // account before that stage, without interfering with later replays.
         if receipt.completed.is_empty() {
             let request = &receipt.plan.request;
-            if !matches!(
-                request.worktree,
-                dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
-            ) && state
-                .credential_profiles
-                .first_setup_open(&request.provider_id, &request.execution_profile)
-                .await
+            if request.prompt_digest.is_some()
+                && matches!(
+                    receipt.plan.launch,
+                    AgentSpawnLaunchPlanV1::NativeCli { .. }
+                )
+                && state
+                    .credential_profiles
+                    .first_setup_open(&request.provider_id, &request.execution_profile)
+                    .await
             {
-                return Err(BackendDispatchError::first_setup(
-                    request.execution_profile.reference_id(),
-                ));
+                return Err(state
+                    .first_setup_refusal(&request.execution_profile, false)
+                    .await);
             }
             state
                 .credential_profiles
@@ -4709,9 +4725,10 @@ async fn dispatch_authorized(
             }
         }
         "agent_spawn.preview" => {
-            boxed_operation(|| preview_agent_spawn(state, &authority, &request.body))
-                .await
-                .map_err(|code| agent_spawn_preview_failure(state, &request.body, code))
+            match boxed_operation(|| preview_agent_spawn(state, &authority, &request.body)).await {
+                Ok(value) => Ok(value),
+                Err(code) => Err(agent_spawn_preview_failure(state, &request.body, code).await),
+            }
         }
         "agent_spawn.apply" => {
             let body: agent_spawn_apply::AgentSpawnApplyBody =
@@ -5013,9 +5030,6 @@ fn agent_conversation_api_error(
 ) -> BackendDispatchError {
     use agent_conversation_api::AgentConversationApiErrorV1;
 
-    if let AgentConversationApiErrorV1::FirstSetupOpen(account) = &error {
-        return BackendDispatchError::first_setup(account.as_deref());
-    }
     let disposition = agent_conversation_disposition(&error);
     BackendDispatchError {
         code: error.code().into(),
@@ -5051,7 +5065,6 @@ fn agent_conversation_disposition(
 
     match error {
         AgentConversationApiErrorV1::RequestInvalid
-        | AgentConversationApiErrorV1::FirstSetupOpen(_)
         | AgentConversationApiErrorV1::WorkspaceUnavailable
         | AgentConversationApiErrorV1::NotFound
         | AgentConversationApiErrorV1::SteerUnsupported
@@ -5439,7 +5452,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();
-        let asked_start = refusal_record::AskedStart::of(&request_operation, &request.body);
+        let asked = refusal_record::Asked::of(
+            &request_operation,
+            &request.body,
+            request.input_origin.as_ref(),
+        );
         let request_persistent = requests_persistent_connection(&request);
         if persistent && !request_persistent {
             return Ok(());
@@ -5490,8 +5507,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         execution_result(&request_operation, started.elapsed(), outcome)
                     }
                 };
-                if let Some(start) = asked_start {
-                    start.answered(&state, &dispatched);
+                if let Some(asked) = asked {
+                    asked.answered(&state, &dispatched);
                 }
                 backend_request_response(&state.descriptor, &request_id, dispatched)
             }

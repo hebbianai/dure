@@ -38,22 +38,6 @@ pub(super) async fn recover(
     if current != expected {
         return Err(AgentConversationApiErrorV1::Conflict);
     }
-    if state
-        .first_setup_on_resume(
-            &expected.agent_id,
-            &selection.provider_id,
-            &selection.execution_profile,
-        )
-        .await
-        .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?
-    {
-        return Err(AgentConversationApiErrorV1::FirstSetupOpen(
-            selection
-                .execution_profile
-                .reference_id()
-                .map(str::to_owned),
-        ));
-    }
     let runtime = state
         .structured_runtimes
         .resolve(&selection.provider_id)

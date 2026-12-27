@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { occurrenceStatus } from "../cli/lib/schedule-client.mjs";
 import { startSupport } from "../cli/lib/agent-start-query.mjs";
 import {
   chmodSync,
@@ -312,7 +313,7 @@ describe("agent spawn query contract", () => {
     expect(JSON.stringify(refused)).not.toContain("private path");
   });
 
-  it.each(["work", null])("names the Antigravity login with its first setup open (%s)", async (id) => {
+  it.each(["acc-work", null])("names the Antigravity login with its first setup open (%s)", async (id) => {
     const executionProfile = id ? { kind: "credential_reference", reference_id: id, credential_generation: "generation-1" }
       : { kind: "provider_default" };
     const report = await collectAgentSpawnQuery({
@@ -322,15 +323,24 @@ describe("agent spawn query contract", () => {
       requestBackend: async () => {
         throw new BackendTransportError("backend_transport_remote_error", {
           details: remoteRefusalDetails(profile(), { code: "antigravity_first_setup_open",
-            message: "/private/other@example.com", details: { disposition: "terminal" } }),
+            message: "/private/other@example.com", details: { disposition: "terminal", ...(id && { accountId: id, accountName: "Work login" }) } }),
         });
       },
     });
-    const words = "Antigravity's first setup is still open for " + (id ?? "the default account") +
-      ". Open it once in a terminal, answer its questions, then start the agent again." + (id ? "" : "\nagy");
+    const words = "Antigravity's first setup is still open for " + (id ? "Work login" : "the default account") +
+      ". Start this one as a Chat.";
     expect(report.error.message).toBe(words);
     expect(formatAgentSpawnQuery(report)).toContain(words);
     expect(JSON.stringify(report)).not.toContain("other@example.com");
+  });
+
+  it("explains first setup for a schedule and a refused move", () => {
+    const code = "antigravity_first_setup_open";
+    const message = "Nothing changed. Antigravity's first setup is still open for Work login. Start an agent on it without a task and answer its questions in its terminal. Then try again.";
+    expect(remoteRefusalDetails(profile(), { code, message,
+      details: { disposition: "terminal", accountName: "Work login", accountId: "acc-work", unchanged: true },
+    }).remoteMessage).toBe(message);
+    expect(occurrenceStatus({ launchState: "failed", errorCode: code })).toContain("Antigravity's first setup");
   });
 
   it("names the planned login when first setup opens between preview and apply", async () => {
@@ -341,12 +351,13 @@ describe("agent spawn query contract", () => {
       requestBackend: async (_, { operation, body }) => {
         if (operation === "agent_spawn.preview") return backendResult({ schemaVersion: 1, receipt: receipt(body) });
         throw new BackendTransportError("backend_transport_remote_error", {
-          details: { code: "antigravity_first_setup_open", disposition: "terminal" },
+          details: remoteRefusalDetails(profile(), { code: "antigravity_first_setup_open",
+            details: { disposition: "terminal", accountId: "work", accountName: "Work login" } }),
         });
       },
     });
     expect(report.action).toBe("apply");
-    expect(formatAgentRun(report)).toContain("Antigravity's first setup is still open for work.");
+    expect(formatAgentRun(report)).toContain("Antigravity's first setup is still open for Work login.");
   });
 
   it("says what a refused account login means instead of a bare backend refusal", () => {
@@ -624,11 +635,11 @@ describe("agent spawn query contract", () => {
       value.plan.request.providerId = "antigravity";
       value.plan.request.executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "g" };
       value.recovery.error_code = "antigravity_first_setup_open";
-      value.recovery.error_detail = "Antigravity has the task.";
+      value.recovery.error_detail = "Antigravity's first setup is still open for Work login. Answer its questions in the agent's terminal. The prompt was sent with the launch command and must not be sent again.";
       const report = await stopped(value);
       expect(agentRunExitCode({ ...report, action: "apply" })).toBe(4);
       const text = formatAgentRun(report, { presentation: headless });
-      expect(text).toContain("Antigravity's first setup is still open for work.");
+      expect(text).toContain("Antigravity's first setup is still open for Work login.");
       expect(text).toContain("do not send the task again");
       expect(text).not.toContain("trust this folder");
     });

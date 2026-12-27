@@ -1084,16 +1084,17 @@ async fn execute_prepared_stage(
                     // Code 2.1.346 and later report their folder-trust dialog
                     // themselves, and the Host raises its own wait for a
                     // question the launch named.
-                    if launch_prompt_carried {
-                        if provider_state_preparer
-                            .first_setup_open(&receipt.plan.request)
-                            .await
-                        {
-                            // Like hook review, only delivery names this stop. Older
-                            // readers must still understand the launch evidence.
-                            startup_gate = None;
-                            delivery_only = true;
-                        } else if let Some(gate) = &startup_gate {
+                    if provider_state_preparer
+                        .first_setup_open(&receipt.plan.request)
+                        .await
+                    {
+                        // Only delivery names the stop. Even a taskless terminal
+                        // needs the Host to tell the person it is waiting.
+                        startup_gate = None;
+                        delivery_only = true;
+                        let _ = launcher.report_startup_gate(session.clone(), None).await;
+                    } else if launch_prompt_carried {
+                        if let Some(gate) = &startup_gate {
                             // The Host owns what the agent is doing. Without
                             // this report it shows a merely waiting agent
                             // while the provider sits on a question only a
@@ -1101,7 +1102,7 @@ async fn execute_prepared_stage(
                             // report leaves the spawn receipt as the only
                             // evidence.
                             let _ = launcher
-                                .report_startup_gate(session.clone(), gate.kind)
+                                .report_startup_gate(session.clone(), Some(gate.kind))
                                 .await;
                         } else {
                             match stop_ahead_of_prompt(*launcher, &receipt, &session, true).await {
@@ -1218,9 +1219,16 @@ async fn execute_prepared_stage(
             if startup_gate.is_none() && launch_carries_prompt(*prompt_target, &prompt) {
                 let request = &receipt.plan.request;
                 let (code, detail) = if request.provider_id.as_str() == "antigravity" {
-                    let login = request
-                        .execution_profile
-                        .reference_id()
+                    let name = crate::agent_recovery::account_name(
+                        store,
+                        &request.provider_id,
+                        &request.execution_profile,
+                    )
+                    .await
+                    .unwrap_or_default();
+                    let login = name
+                        .as_deref()
+                        .or(request.execution_profile.reference_id())
                         .unwrap_or("the default account");
                     (
                         crate::provider_credential_profile::FIRST_SETUP_OPEN,
@@ -2170,7 +2178,7 @@ async fn amp_login_confirmed(
         .cloned()
         .collect();
     let Some(executable) =
-        dure_provider_adapter::managed_environment::unix_managed_launch_program(&command)
+        dure_provider_adapter::managed_environment::managed_launch_program(&command)
             .map(PathBuf::from)
             .filter(|program| {
                 program.is_absolute() && program.file_name().is_some_and(|name| name == "amp")

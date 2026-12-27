@@ -3,10 +3,6 @@
 import { hostSignInCommand } from "./accounts-by-hand.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 
-export function firstSetupMessage(account) {
-  return "Antigravity's first setup is still open for " + (account ?? "the default account") + ".";
-}
-
 /** Codex's answer that it has no login it can use for a chat: none is stored,
  * or Codex can no longer renew the stored one. */
 export const CODEX_LOGIN_UNAVAILABLE = "codex_app_server_credential_unavailable";

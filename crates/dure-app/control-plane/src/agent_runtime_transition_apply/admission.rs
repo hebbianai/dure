@@ -482,6 +482,25 @@ pub(super) async fn load_or_admit_with_activation(
             source_already_stopped || activation.defers_target(),
         )?;
 
+        let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
+        let changes_login = target_provider.is_some()
+            || source.execution_profile.reference_id() != target_execution_profile.reference_id();
+        let starts_terminal = matches!(kind, TransitionKind::NativeTarget)
+            && (changes_login
+                || source_already_stopped
+                || activation.wakes_after_stop()
+                || source.interaction_profile != body.target_interaction_profile);
+        if starts_terminal
+            && state
+                .credential_profiles
+                .first_setup_open(provider, &target_execution_profile)
+                .await
+        {
+            return Err(state
+                .first_setup_refusal(&target_execution_profile, true)
+                .await);
+        }
+
         // Only into a terminal session, whose first prompt says what became
         // of them (`successor_prompt`). A Chat is told nothing, so a move
         // into Chat waits for them, and what its row holds besides goes
@@ -1282,14 +1301,6 @@ pub(super) async fn preflight_transition_target(
         }
     }
     .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?;
-    if profiles
-        .first_setup_open(target_provider, target_execution_profile)
-        .await
-    {
-        return Err(crate::BackendDispatchError::first_setup(
-            target_execution_profile.reference_id(),
-        ));
-    }
     match runtime_workspace(state, source).await.map_err(String::from) {
         Ok(_) => {}
         // A target start, terminal or chat, restores a checkout the schedule

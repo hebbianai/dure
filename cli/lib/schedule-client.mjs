@@ -661,6 +661,7 @@ function inspectRun({ operationId }) {
 function runStatus(occurrence, runtimeStatus) {
   if (occurrence.run?.blockedBy) return "Awaiting decision";
   if (occurrence.launchState === "failed") {
+    if (occurrence.errorCode === "antigravity_first_setup_open") return "Not started: Antigravity's first setup is still open";
     if (occurrence.errorCode === "schedule_claude_project_trust_required") return "Not started: Claude doesn't trust its folder. Run it again while Dure is open there, and Dure asks the person";
     if (occurrence.errorCode === "agent_spawn_folder_not_trusted") return "Not started: the person didn't trust its folder in Dure";
     if (occurrence.errorCode === "schedule_skipped_folder_question") return "Skipped: an earlier run was waiting for the person's answer about its folder";

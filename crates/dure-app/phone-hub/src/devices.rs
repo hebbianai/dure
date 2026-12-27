@@ -24,7 +24,7 @@ use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use dure_hub_protocol::redemption::KnownAs;
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -722,14 +722,16 @@ impl DeviceRegistry {
 
     fn lock_file(&self) -> Result<std::fs::File, IdentityError> {
         std::fs::create_dir_all(self.root())?;
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(self.root().join(WRITER_LOCK_FILE))?;
-        Ok(lock)
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        // On Windows it has the access list of the hub's folder. It holds
+        // nothing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        Ok(options.open(self.root().join(WRITER_LOCK_FILE))?)
     }
 
     /// Every writer saves the list it loaded under the writer lock, removals
@@ -749,13 +751,12 @@ impl DeviceRegistry {
         })
         .map_err(|error| IdentityError::Generate(error.to_string()))?;
         // Readers keep a complete snapshot while token or consent changes.
-        // Reuse the private writer, then publish the new file atomically.
-        let temporary = tempfile::NamedTempFile::new_in(self.root())?;
-        identity::write_private(temporary.path(), &body)?;
+        let mut temporary = tempfile::Builder::new()
+            .make_in(self.root(), dure_private_files::create_private_file)?;
+        temporary.write_all(&body)?;
         temporary.as_file().sync_all()?;
-        temporary
-            .persist(&self.path)
-            .map_err(|error| IdentityError::Io(error.error))?;
+        // Not `persist`: on Windows it can't replace a file somebody reads.
+        std::fs::rename(temporary.into_temp_path(), &self.path)?;
         // `list` was read without them.
         self.unsaved().retain(|token| !list.removed.contains(token));
         Ok(())

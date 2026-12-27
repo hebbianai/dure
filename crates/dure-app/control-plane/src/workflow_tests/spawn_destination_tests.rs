@@ -63,11 +63,14 @@ async fn provider_preflight_preview_failure_names_the_refused_check_on_the_wire(
     state.provider_runtime_integrations =
         provider_extension::test_provider_runtime_integrations("stable", root.path().join("app"));
     let body = json!({ "providerId": "claude" });
-    let wire = backend_error_body(agent_spawn_preview_failure(
-        &state,
-        &body,
-        "agent_spawn_provider_preflight_failed:provider_runtime_integration_unavailable".into(),
-    ));
+    let wire = backend_error_body(
+        agent_spawn_preview_failure(
+            &state,
+            &body,
+            "agent_spawn_provider_preflight_failed:provider_runtime_integration_unavailable".into(),
+        )
+        .await,
+    );
     assert_eq!(wire["code"], "agent_spawn_provider_preflight_failed");
     assert_eq!(
         wire["details"]["reasonCode"],
@@ -92,11 +95,14 @@ async fn provider_preflight_preview_failure_names_the_refused_check_on_the_wire(
         root.path().join("left-out"),
         root.path().join(".codex"),
     );
-    let left_out = backend_error_body(agent_spawn_preview_failure(
-        &state,
-        &json!({ "providerId": "codex" }),
-        "agent_spawn_provider_preflight_failed:provider_runtime_integration_unavailable".into(),
-    ));
+    let left_out = backend_error_body(
+        agent_spawn_preview_failure(
+            &state,
+            &json!({ "providerId": "codex" }),
+            "agent_spawn_provider_preflight_failed:provider_runtime_integration_unavailable".into(),
+        )
+        .await,
+    );
     assert_eq!(
         left_out["details"]["requirement"],
         "integration_provider_unpublished"
@@ -108,11 +114,14 @@ async fn provider_preflight_preview_failure_names_the_refused_check_on_the_wire(
     assert!(!left_out.to_string().contains(root.path().to_str().unwrap()));
 
     // Other provider checks carry no integration detail.
-    let executable = backend_error_body(agent_spawn_preview_failure(
-        &state,
-        &body,
-        "agent_spawn_provider_preflight_failed:provider_executable_unavailable".into(),
-    ));
+    let executable = backend_error_body(
+        agent_spawn_preview_failure(
+            &state,
+            &body,
+            "agent_spawn_provider_preflight_failed:provider_executable_unavailable".into(),
+        )
+        .await,
+    );
     assert_eq!(
         executable["details"]["reasonCode"],
         "provider_executable_unavailable"
@@ -120,15 +129,13 @@ async fn provider_preflight_preview_failure_names_the_refused_check_on_the_wire(
     assert!(executable["details"].get("requirement").is_none());
 
     // Other preview failures keep their existing projection.
-    let bare = backend_error_body(agent_spawn_preview_failure(
-        &state,
-        &body,
-        "agent_spawn_runtime_unavailable".into(),
-    ));
+    let bare = backend_error_body(
+        agent_spawn_preview_failure(&state, &body, "agent_spawn_runtime_unavailable".into()).await,
+    );
     assert_eq!(bare["code"], "agent_spawn_runtime_unavailable");
     assert!(bare["details"].get("reasonCode").is_none());
     let missing =
-        agent_spawn_preview_failure(&state, &body, "agent_spawn_project_not_found".into());
+        agent_spawn_preview_failure(&state, &body, "agent_spawn_project_not_found".into()).await;
     assert_eq!(missing.disposition, BackendFailureDispositionV1::Terminal);
 }
 
@@ -659,7 +666,8 @@ async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
             preview_agent_spawn(&state, &authority, &request)
                 .await
                 .unwrap_err(),
-        );
+        )
+        .await;
         assert_eq!(blocked.code, "credential_overlay_wrong_type");
         assert_eq!(blocked.disposition, BackendFailureDispositionV1::Terminal);
         assert!(blocked.message.contains("sessions"));
@@ -833,6 +841,15 @@ async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_st
         )
         .await
         .unwrap();
+    state
+        .store
+        .rename_provider_account(
+            &registered.provider_id,
+            "work",
+            &dure_app::ProviderAccountNameInputV1::new("Work login").unwrap(),
+        )
+        .await
+        .unwrap();
     let key = "first-setup";
     let mut wire = orchestration_backend_request(&state, "setup-preview", "", Value::Null);
     wire.operation = "agent_spawn.preview".into();
@@ -841,13 +858,21 @@ async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_st
         "schemaVersion":1, "idempotencyKey":key, "projectId":"setup",
         "providerId":"antigravity", "agentName":"worker", "interactionPreference":"native_cli",
         "executionProfile":{"kind":"credential_reference", "reference_id":"work", "credential_generation":registered.credential_generation},
-        "worktree":{"kind":"dedicated", "branch":"agent/setup"}, "promptDigest":null,
+        "worktree":{"kind":"dedicated", "branch":"agent/setup"}, "promptDigest":dure_app::AgentSpawnPromptDigestV1::sha256("task"),
     });
+    // A real task also requires the repository's independent folder trust.
+    fs::write(
+        folder.parent().unwrap().join("settings.json"),
+        json!({"trustedWorkspaces":[project]}).to_string(),
+    )
+    .unwrap();
     let file = folder.join("onboarding.json");
     let refused = dispatch(&state, &wire).await.unwrap_err();
     assert_eq!(refused.code, "antigravity_first_setup_open");
     assert_eq!(refused.disposition, BackendFailureDispositionV1::Terminal);
-    assert_eq!(refused.details.unwrap()["accountId"], "work");
+    assert_eq!(refused.details.as_ref().unwrap()["accountId"], "work");
+    assert_eq!(refused.details.unwrap()["accountName"], "Work login");
+    assert!(refused.message.contains("for Work login."));
     assert!(!file.exists());
     assert!(
         state
@@ -860,6 +885,13 @@ async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_st
     assert!(launcher.requests().is_empty());
     assert!(!project.join(".worktrees/setup").exists());
     assert!(!project.join(".git/refs/heads/agent/setup").exists());
+
+    let mut empty = wire.clone();
+    empty.body["promptDigest"] = Value::Null;
+    empty.body["idempotencyKey"] = json!("without-task");
+    empty.body["agentName"] = json!("setup-terminal");
+    empty.body["worktree"] = json!({"kind":"project_root"});
+    dispatch(&state, &empty).await.unwrap();
 
     fs::write(&file, r#"{"onboardingComplete":true}"#).unwrap();
     let preview = dispatch(&state, &wire).await.unwrap();
@@ -878,7 +910,7 @@ async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_st
                 operation_id: planned.operation_id.clone(),
                 plan_token: planned.plan.plan_token.clone(),
                 expected_last_sequence: planned.last_sequence,
-                prompt: None,
+                prompt: Some("task".into()),
             },
         )
     };
@@ -900,4 +932,54 @@ async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_st
     assert_eq!(applied["receipt"]["state"], "succeeded", "{applied}");
     assert!(project.join(".worktrees/setup/.git").is_file());
     assert_eq!(launcher.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn first_setup_checks_the_actual_shared_account_and_its_default_login() {
+    let (root, _, _, _) = fixture(vec![]).await;
+    let home = root.path();
+    let account = dure_provider_profile::create_account_profile_directory(
+        "antigravity",
+        home.to_str().unwrap(),
+        "new",
+    )
+    .unwrap();
+    let open = |home: &Path| {
+        let [folder, login] = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_directories(home);
+        dure_provider_hooks::start::first_setup_open("antigravity", [&folder, &login], None)
+    };
+    let [_, login] = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_directories(home);
+    assert!(open(home), "adding a login leaves the default unused");
+    fs::write(login.join("conversations/previous"), "").unwrap();
+    assert!(!open(home));
+    assert!(
+        open(&account),
+        "a link to the default history proves no use"
+    );
+}
+
+#[tokio::test]
+async fn first_setup_does_not_guess_the_default_when_the_launcher_selects_another_home() {
+    let variable = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.state_variable();
+    if std::env::var_os(variable).as_deref() != Some(std::ffi::OsStr::new("test-override")) {
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("first_setup_does_not_guess_the_default")
+                .env(variable, "test-override")
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    let (_root, state, _, _) = fixture(vec![]).await;
+    assert!(
+        !state
+            .credential_profiles
+            .first_setup_open(
+                &ProviderIdV1::new("antigravity").unwrap(),
+                &AgentExecutionProfileV1::ProviderDefault
+            )
+            .await
+    );
 }

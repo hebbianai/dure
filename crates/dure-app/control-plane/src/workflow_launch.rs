@@ -98,7 +98,7 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
     fn report_startup_gate(
         &self,
         _session: WorkflowSessionGenerationV1,
-        _gate: AgentSpawnStartupGateKindV1,
+        _gate: Option<AgentSpawnStartupGateKindV1>,
     ) -> StartupGateReportFuture<'_> {
         Box::pin(async { Ok(()) })
     }
@@ -323,7 +323,7 @@ impl CredentialAwareWorkflowSessionLauncher for HmuxWorkflowSessionLauncher {
     fn report_startup_gate(
         &self,
         session: WorkflowSessionGenerationV1,
-        _gate: AgentSpawnStartupGateKindV1,
+        _gate: Option<AgentSpawnStartupGateKindV1>,
     ) -> StartupGateReportFuture<'_> {
         let runtime_executable = self.runtime_executable.clone();
         let discovery_root = self.discovery_root.clone();
@@ -2623,7 +2623,7 @@ mod late_host_tests {
         };
 
         HmuxWorkflowSessionLauncher::new(host.runtime(), host.path().join("discovery"))
-            .report_startup_gate(session, AgentSpawnStartupGateKindV1::WorkspaceTrust)
+            .report_startup_gate(session, Some(AgentSpawnStartupGateKindV1::WorkspaceTrust))
             .await
             .unwrap();
 

@@ -3,7 +3,7 @@
 // Antigravity, Codex's sign-in screen and its question about hooks that are new
 // or changed, and Claude's one-time question whether to turn on Code Mode.
 import { ownLoginWords, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
-import { firstSetupMessage } from "./spawn-credential-refusal.mjs";
+import { firstSetupLogin } from "./contracts/account-preparation-check.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
 const FIRST_SETUP_OPEN = "antigravity_first_setup_open";
@@ -116,7 +116,8 @@ export function startupGateGuidance({ receipt, source, startWait }, presentation
     const session = launchEvidence(receipt)?.session;
     const show = waitingTerminalCommands({ agentId, sessionId: session?.sessionId, workspaceId: session?.workspaceId,
       backendProfileId: source?.profileId });
-    return firstSetupMessage(request.executionProfile?.reference_id) +
+    const login = firstSetupLogin({ detail: receipt.recovery.error_detail }) ?? request.executionProfile?.reference_id ?? "the default account";
+    return "Antigravity's first setup is still open for " + login + "." +
       " Answer its questions in the agent's terminal (" + show + ") and do not send the task again.";
   }
   if (holdsPrompt(receipt)) {

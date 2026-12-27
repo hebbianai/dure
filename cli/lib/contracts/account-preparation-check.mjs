@@ -41,3 +41,12 @@ export function accountFolderSentence({ code, message } = {}) {
   const listed = REFUSALS.has(code) && typeof message === "string" ? OWN_ENTRIES.exec(message)?.[1] : undefined;
   return listed && `The ${OWN.slice(4)}${listed}${WHERE}.`;
 }
+
+// Prompt delivery carries a sentence, without the structured details of
+// preflight. Take only the login from that known sentence.
+export function firstSetupLogin({ accountName, accountId, detail } = {}) {
+  const name = typeof detail === "string"
+    ? /^Antigravity's first setup is still open for (.{1,128})\. Answer its questions in the agent's terminal\./u.exec(detail)?.[1]
+    : accountName;
+  return typeof name === "string" && name !== accountId && /^[^/\\@\p{Cc}]{1,128}$/u.test(name) ? name : undefined;
+}

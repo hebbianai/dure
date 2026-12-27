@@ -617,65 +617,8 @@ pub(super) async fn hibernated_native(
     AgentRuntimeTransitionRecordV1,
     PathBuf,
 ) {
-    let agent_id = AgentIdV1::new(agent).unwrap();
-    let (root, state, launcher, _, _) = fixture_with_source_launch_authority(
-        vec![LaunchOutcome::Succeed],
-        vec![DeliveryOutcome::Succeed],
-        vec![ActivityOutcome::Observed("9")],
-        HmuxPermissionMode::Default,
-        "coordinator-terminal",
-        SourceLaunchAuthorityFixture {
-            agent_id: agent_id.clone(),
-            conversation_id: Some("conversation-asleep".into()),
-            agent_provider_id: ProviderIdV1::new(provider).unwrap(),
-            ..SourceLaunchAuthorityFixture::default()
-        },
-    )
-    .await;
-    let checkout = root.path().join("project-checkout");
-    let worktree = checkout.join(".worktrees").join(agent);
-    fs::create_dir_all(&worktree).unwrap();
-    state
-        .store
-        .upsert_project(&ProjectRecordV1 {
-            project_id: ProjectIdV1::new("project-1").unwrap(),
-            root_path: checkout.to_string_lossy().into_owned(),
-            display_name: "Fixture project".into(),
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
-    state
-        .store
-        .upsert_workspace(&WorkspaceRecordV1 {
-            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
-            project_id: ProjectIdV1::new("project-1").unwrap(),
-            root_path: worktree.to_string_lossy().into_owned(),
-            base_commit_sha: None,
-            created_at_ms: 1,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
-    let source = AgentRuntimeSelectionV1 {
-        schema_version: 1,
-        agent_id: agent_id.clone(),
-        provider_id: ProviderIdV1::new(provider).unwrap(),
-        interaction_profile: AgentInteractionProfileV1::NativeCli,
-        execution_profile: AgentExecutionProfileV1::ProviderDefault,
-        permission_mode: ProviderPermissionModeV1::Default,
-        model: None,
-        effort: None,
-        revision: 1,
-        selected_by_operation_id: None,
-        updated_at_ms: 10,
-    };
-    state
-        .store
-        .initialize_agent_runtime_selection(&source)
-        .await
-        .unwrap();
+    let (root, state, launcher, source, worktree) = native_before_sleep(agent, provider).await;
+    let agent_id = source.agent_id.clone();
     let authority = state
         .store
         .agent_checkpoint_binding_authority(&agent_id)
@@ -834,4 +777,171 @@ async fn a_woken_native_agent_retries_while_its_project_checkout_is_out_of_reach
     );
     assert!(launcher.requests().is_empty());
     assert!(is_recovery_candidate(&state, &agent_id).await);
+}
+
+async fn native_before_sleep(
+    agent: &str,
+    provider: &str,
+) -> (
+    TempDir,
+    ServiceState,
+    FakeLauncher,
+    AgentRuntimeSelectionV1,
+    PathBuf,
+) {
+    let agent_id = AgentIdV1::new(agent).unwrap();
+    let (root, state, launcher, _, _) = fixture_with_source_launch_authority(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed],
+        vec![ActivityOutcome::Observed("9")],
+        HmuxPermissionMode::Default,
+        "coordinator-terminal",
+        SourceLaunchAuthorityFixture {
+            agent_id: agent_id.clone(),
+            conversation_id: Some("conversation-asleep".into()),
+            agent_provider_id: ProviderIdV1::new(provider).unwrap(),
+            ..SourceLaunchAuthorityFixture::default()
+        },
+    )
+    .await;
+    let checkout = root.path().join("project-checkout");
+    let worktree = checkout.join(".worktrees").join(agent);
+    fs::create_dir_all(&worktree).unwrap();
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: checkout.to_string_lossy().into_owned(),
+            display_name: "Fixture project".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            project_id: ProjectIdV1::new("project-1").unwrap(),
+            root_path: worktree.to_string_lossy().into_owned(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let source = AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        provider_id: ProviderIdV1::new(provider).unwrap(),
+        interaction_profile: AgentInteractionProfileV1::NativeCli,
+        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 10,
+    };
+    state
+        .store
+        .initialize_agent_runtime_selection(&source)
+        .await
+        .unwrap();
+    (root, state, launcher, source, worktree)
+}
+
+#[tokio::test]
+async fn first_setup_refuses_a_terminal_switch_and_recovery_before_stopping_the_source() {
+    let (root, mut state, launcher, source, _) =
+        native_before_sleep("agy-move", "antigravity").await;
+    make_fixture_mutation_authority(&mut state);
+    let home = root.path();
+    let profile = dure_provider_profile::create_account_profile_directory_at_app_root(
+        "antigravity",
+        home,
+        home,
+        "work",
+    )
+    .unwrap();
+    let registered = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "antigravity".into(),
+                reference_id: "acc-work".into(),
+                profile_directory_name: profile.file_name().unwrap().to_str().unwrap().into(),
+            },
+        )
+        .await
+        .unwrap();
+    let agent = &source.agent_id;
+    let body = || {
+        crate::agent_recovery::switch_body(
+            agent,
+            source.interaction_profile,
+            1,
+            AgentExecutionProfileV1::CredentialReference {
+                reference_id: "acc-work".into(),
+                credential_generation: Some(registered.credential_generation.clone()),
+            },
+        )
+    };
+    let switch = agent_runtime_transition_apply::apply(&state, "switch", body())
+        .await
+        .unwrap_err();
+    assert_eq!(switch.code, "antigravity_first_setup_open", "{switch:?}");
+    let _guard = state.agent_operations.acquire(agent).await;
+    let recovery =
+        agent_runtime_transition_apply::apply_recovery_locked(&state, "recover", body(), false)
+            .await
+            .unwrap_err();
+    assert_eq!(recovery.code, switch.code);
+    assert!(recovery.message.starts_with("Nothing changed."));
+    assert!(launcher.requests().is_empty());
+    assert_eq!(
+        state.store.agent_runtime_selection(agent).await.unwrap(),
+        Some(source.clone())
+    );
+}
+
+#[tokio::test]
+async fn first_setup_keeps_a_terminal_asleep_on_a_message_and_a_wake() {
+    use agent_runtime_transition_apply::deferred::{WakeBodyV1, wake, wake_for_kept_message};
+    let (_root, mut state, launcher, before, _) =
+        hibernated_native("agy-rest", "antigravity").await;
+    make_fixture_mutation_authority(&mut state);
+    let agent = &before.intent.source.agent_id;
+    let operation = &before.intent.operation_id;
+    let kept = wake_for_kept_message(&state, agent, dure_app::AgentStartCauseV1::Schedule)
+        .await
+        .unwrap_err();
+    assert_eq!(kept.code, "antigravity_first_setup_open");
+    assert!(kept.message.starts_with("Nothing changed."), "{kept:?}");
+    let refusal = wake(
+        &state,
+        "wake",
+        WakeBodyV1 {
+            schema_version: 1,
+            agent_id: agent.clone(),
+            operation_id: operation.clone(),
+            expected_journal_revision: before.journal_revision,
+            expected_provider_conversation_ref: None,
+            message: None,
+        },
+    )
+    .await
+    .expect_err("wake must refuse setup");
+    assert_eq!(refusal.code, kept.code);
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_transition(operation)
+            .await
+            .unwrap()
+            .unwrap(),
+        before
+    );
+    assert!(launcher.requests().is_empty());
 }

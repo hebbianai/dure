@@ -857,18 +857,12 @@ async fn authorize_wake_locked(
 ) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, crate::BackendDispatchError> {
     let intent = &current.intent;
     if current.is_dormant()
-        && state
-            .first_setup_on_resume(
-                &intent.source.agent_id,
-                intent.target_provider_id(),
-                &intent.target_execution_profile,
-            )
+        && let Some(error) = state
+            .first_setup_on_resume(intent)
             .await
             .map_err(store_error)?
     {
-        return Err(crate::BackendDispatchError::first_setup(
-            intent.target_execution_profile.reference_id(),
-        ));
+        return Err(error);
     }
     if current.dormant_conversation().is_some() {
         state

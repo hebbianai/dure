@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	isWorkSideRowTab,
 	resolveWorkSideTab,
 	stepWorkSideTab,
 	workSideTabs,
@@ -81,5 +82,13 @@ describe("workSideState", () => {
 		expect(stepWorkSideTab("work", tabs, "End")).toBe("about");
 		expect(stepWorkSideTab("work", tabs, "Enter")).toBeUndefined();
 		expect(stepWorkSideTab("work", [], "ArrowRight")).toBeUndefined();
+	});
+
+	it("promotes Details (about) into the visible tab strip while keeping personal Shell in More", () => {
+		expect(isWorkSideRowTab("work")).toBe(true);
+		expect(isWorkSideRowTab("team")).toBe(true);
+		expect(isWorkSideRowTab("files")).toBe(true);
+		expect(isWorkSideRowTab("about")).toBe(true);
+		expect(isWorkSideRowTab("terminal")).toBe(false);
 	});
 });

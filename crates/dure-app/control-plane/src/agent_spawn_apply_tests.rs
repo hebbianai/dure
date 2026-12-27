@@ -966,6 +966,8 @@ struct FixtureLauncher {
     calls: Arc<AtomicUsize>,
 }
 
+type GateReport = (String, Option<AgentSpawnStartupGateKindV1>);
+
 #[derive(Clone, Default)]
 struct RecordingLauncher {
     calls: Arc<AtomicUsize>,
@@ -975,7 +977,7 @@ struct RecordingLauncher {
     setup_commands: Arc<Mutex<Vec<Option<String>>>>,
     provider_state_environments: Arc<Mutex<Vec<ProviderStateEnvironment>>>,
     provider_conversations: Arc<Mutex<Vec<Option<String>>>>,
-    startup_gates: Arc<Mutex<Vec<(String, AgentSpawnStartupGateKindV1)>>>,
+    startup_gates: Arc<Mutex<Vec<GateReport>>>,
     first_run_prompts: Arc<Mutex<Vec<Vec<ProviderLaunchFeatureIdV1>>>>,
     /// What the Host shows about the launch prompt; `None` is a Host that
     /// showed nothing in time.
@@ -1009,7 +1011,7 @@ impl crate::workflow_launch::CredentialAwareWorkflowSessionLauncher for Recordin
     fn report_startup_gate(
         &self,
         session: WorkflowSessionGenerationV1,
-        gate: AgentSpawnStartupGateKindV1,
+        gate: Option<AgentSpawnStartupGateKindV1>,
     ) -> crate::workflow_launch::StartupGateReportFuture<'_> {
         self.startup_gates
             .lock()
@@ -2939,7 +2941,7 @@ async fn claude_spawn_into_an_untrusted_folder_reports_the_trust_prompt_to_the_h
         *launcher.startup_gates.lock().unwrap(),
         vec![(
             session_id.to_string(),
-            AgentSpawnStartupGateKindV1::WorkspaceTrust
+            Some(AgentSpawnStartupGateKindV1::WorkspaceTrust)
         )]
     );
     assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
@@ -4110,6 +4112,15 @@ fn a_refused_account_login_names_its_check() {
 
 #[tokio::test]
 async fn a_late_first_setup_is_named_only_by_prompt_delivery() {
+    launch_at_first_setup(true).await;
+}
+
+#[tokio::test]
+async fn first_setup_without_a_task_reports_input_required_to_the_host() {
+    launch_at_first_setup(false).await;
+}
+
+async fn launch_at_first_setup(task: bool) {
     let root = tempfile::tempdir().unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
@@ -4131,6 +4142,9 @@ async fn a_late_first_setup_is_named_only_by_prompt_delivery() {
     let mut request = request();
     request.provider_id = ProviderIdV1::new("antigravity").unwrap();
     request.interaction_preference = Some(AgentSpawnInteractionPreferenceV1::NativeCli);
+    if !task {
+        request.prompt_digest = None;
+    }
     let planned = agent_spawn_api::preview(
         &store,
         &providers,
@@ -4142,7 +4156,10 @@ async fn a_late_first_setup_is_named_only_by_prompt_delivery() {
     )
     .await
     .unwrap();
-    let body = apply_body(&planned, "private prompt");
+    let mut body = apply_body(&planned, "private prompt");
+    if !task {
+        body.prompt = None;
+    }
     let launcher = RecordingLauncher::default();
     let deliverer = FixturePromptDeliverer {
         calls: Arc::new(AtomicUsize::new(0)),
@@ -4163,13 +4180,20 @@ async fn a_late_first_setup_is_named_only_by_prompt_delivery() {
     )
     .await
     .unwrap();
-    assert!(
-        matches!(&applied.recovery, AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
-        error_code: Some(code), ..
-    } if code == "antigravity_first_setup_open"),
-        "{:?}",
-        applied.recovery
-    );
+    if task {
+        assert!(
+            matches!(
+                &applied.recovery,
+                AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
+                    error_code: Some(code), ..
+                } if code == "antigravity_first_setup_open"
+            ),
+            "{:?}",
+            applied.recovery
+        );
+    } else {
+        assert_eq!(applied.state, AgentSpawnJournalStateV1::Succeeded);
+    }
     assert!(applied.completed.iter().any(|stage| matches!(
         &stage.evidence,
         AgentSpawnStageEvidenceV1::RuntimeLaunch {
@@ -4178,6 +4202,7 @@ async fn a_late_first_setup_is_named_only_by_prompt_delivery() {
             ..
         }
     )));
-    assert!(launcher.startup_gates.lock().unwrap().is_empty());
+    let reports = launcher.startup_gates.lock().unwrap();
+    assert!(matches!(reports.as_slice(), [(_, None)]));
     assert_eq!(deliverer.calls.load(Ordering::SeqCst), 0);
 }

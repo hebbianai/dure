@@ -140,7 +140,6 @@ impl ReadForm {
 
 #[derive(Clone, Debug)]
 pub enum AgentConversationApiErrorV1 {
-    FirstSetupOpen(Option<String>),
     RequestInvalid,
     /// Resume could not find the original directory on this host.
     WorkspaceUnavailable,
@@ -198,7 +197,6 @@ impl AgentConversationApiErrorV1 {
             Self::ProviderFailed(_) => "agent_conversation_provider_failed",
             Self::StoreFailed => "agent_conversation_store_failed",
             Self::HistoryUnavailable => "agent_conversation_history_unavailable",
-            Self::FirstSetupOpen(_) => crate::provider_credential_profile::FIRST_SETUP_OPEN,
             Self::OwnLogin { failure, .. } => failure.answers_as().code(),
         }
     }

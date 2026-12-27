@@ -4154,13 +4154,13 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
         // The short window is the fuller one, and the line is about the week.
         let reading = |id: &str, weekly: f64, hours: i64| {
             json!({"credentialId":id, "capturedAt":now-60, "attemptedAt":now-60, "error":null,
-                "rateLimits":[{"limitId":"codex", "usedPercent":60.0, "resetsAt":now+600,
+                "rateLimits":[{"limitId":"codex", "usedPercent":30.0, "resetsAt":now+600,
                     "usedPercentWeekly":weekly, "weeklyResetsAt":now+hours*3600}]})
         };
         fs::write(
             home.join("codex-usage-snapshots.json"),
             json!({"schemaVersion":1, "snapshots":[
-                reading("work", 5.0, 160), reading("home", 57.0, 22)
+                reading("work", 5.0, 160), reading("home", 20.0, 22)
             ]})
             .to_string(),
         )
@@ -4211,7 +4211,7 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
         preview("unpicked", "work", "automatic").await,
         (
             login("home"),
-            json!({"reason":"first", "leftPercent":43, "resetsAtMs":(now+22*3600)*1000})
+            json!({"reason":"first", "leftPercent":80, "resetsAtMs":(now+22*3600)*1000})
         )
     );
     assert_eq!(
@@ -4226,6 +4226,49 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
             (login(id), Value::Null)
         );
     }
+    // A start from the phone that names no account has none to weigh against
+    // the list, and one that names the system login keeps it.
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let system = json!({"kind":"provider_default"});
+    let from_phone = async |key: &str, named: Option<&Value>| {
+        let mut body = json!({"schemaVersion":1, "idempotencyKey":key, "providerId":"codex",
+            "note":"Describe the changes", "worktree":{"kind":"project_root"}, "prepareOnly":true,
+            "place":{"kind":"project", "projectId":"child-result-project"}});
+        if let Some(named) = named {
+            body["executionProfile"] = named.clone();
+        }
+        let phone = crate::agent_start::Source::Phone;
+        let result = crate::agent_start::start(&state, &authority, phone, &body)
+            .await
+            .unwrap();
+        (
+            result["receipt"]["plan"]["request"]["executionProfile"].clone(),
+            result["accountNotice"]["reason"].clone(),
+            result["accountNotice"]["name"].clone(),
+        )
+    };
+    assert_eq!(
+        from_phone("phone", None).await,
+        (login("home"), json!("first"), json!("home"))
+    );
+    assert_eq!(
+        from_phone("phone", None).await,
+        (login("home"), json!("planned"), json!("home"))
+    );
+    // Signed in to the account that comes first, the system login is it.
+    let home = state.descriptor.database_path.parent().unwrap();
+    write_provider_login(home, "codex", None, "personal-home", "plus");
+    assert_eq!(
+        from_phone("phone-own", None).await,
+        (system.clone(), Value::Null, Value::Null)
+    );
+    assert_eq!(
+        from_phone("phone-system", Some(&system)).await,
+        (system.clone(), Value::Null, Value::Null)
+    );
     // An account taken off the list is never used, nor left by itself.
     state
         .store
@@ -4525,6 +4568,79 @@ async fn launch_account_default_requires_a_known_boundary_and_cloud_destination(
         preview("automatic", "app_selected", local).await,
         (chosen, json!({"reason":"planned"}))
     );
+}
+
+/// A group that names the default login doesn't say whose login that is. While
+/// it has room, a start from the phone leaves it only when its plan is known.
+#[tokio::test]
+async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
+    let now = now_ms().unwrap() / 1000;
+    let (_root, state, _, _) = recovery_pool_fixture(&["home"], &[], |state, home| {
+        logins_signed_in(state, home);
+        fs::write(
+            home.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion":1, "snapshots":[{
+                "credentialId":"home", "capturedAt":now-60, "attemptedAt":now-60, "error":null,
+                "rateLimits":[{"limitId":"codex", "usedPercent":10.0, "resetsAt":now+600,
+                    "usedPercentWeekly":20.0, "weeklyResetsAt":now+22*3600}]
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        false
+    })
+    .await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider,
+                expected_revision: policy.revision,
+                idempotency_key: "group-default-and-home".into(),
+                enabled: true,
+                accounts: policy.accounts,
+                continue_after_reset: false,
+                groups: vec![dure_app::ProviderRecoveryGroupV1 {
+                    name: "Both".into(),
+                    accounts: vec!["default".into(), "home".into()],
+                }],
+            },
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let home = state.descriptor.database_path.parent().unwrap();
+    for (plan, kind, reason) in [
+        ("unrecognized", "provider_default", Value::Null),
+        ("plus", "credential_reference", json!("first")),
+    ] {
+        write_provider_login(home, "codex", None, "personal-source", plan);
+        let body = json!({"schemaVersion":1, "idempotencyKey":plan, "providerId":"codex",
+            "note":"Describe the changes", "worktree":{"kind":"project_root"}, "prepareOnly":true,
+            "place":{"kind":"project", "projectId":"child-result-project"}});
+        let phone = crate::agent_start::Source::Phone;
+        let result = crate::agent_start::start(&state, &authority, phone, &body)
+            .await
+            .unwrap();
+        assert_eq!(
+            result["receipt"]["plan"]["request"]["executionProfile"]["kind"], kind,
+            "{plan}"
+        );
+        assert_eq!(result["accountNotice"]["reason"], reason, "{plan}");
+    }
 }
 
 #[tokio::test]
@@ -5092,7 +5208,7 @@ async fn agent_usage_waits_for_a_concurrent_scan_and_prefers_the_bound_claude_co
 }
 
 #[tokio::test]
-async fn first_setup_keeps_the_source_on_a_switch_and_at_a_limit() {
+async fn first_setup_keeps_chat_when_moving_to_a_terminal() {
     let (_root, state, runtime, agent) = recovery_pool_fixture_on(
         "antigravity",
         None,
@@ -5119,7 +5235,7 @@ async fn first_setup_keeps_the_source_on_a_switch_and_at_a_limit() {
         .unwrap();
     let body = crate::agent_recovery::switch_body(
         &agent,
-        AgentInteractionProfileV1::StructuredProtocol,
+        AgentInteractionProfileV1::NativeCli,
         1,
         policy.accounts[0].execution_profile(),
     );
@@ -5128,12 +5244,19 @@ async fn first_setup_keeps_the_source_on_a_switch_and_at_a_limit() {
         .unwrap_err();
     assert_eq!(refusal.code, "antigravity_first_setup_open", "{refusal:?}");
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+    assert!(
+        refusal.message.starts_with(
+            "Nothing changed. Antigravity's first setup is still open for Shared account new."
+        ),
+        "{refusal:?}"
+    );
     let pool = crate::agent_recovery::observe_pool(
         &state,
         &policy,
         &AgentExecutionProfileV1::ProviderDefault,
         None,
         now_ms().unwrap(),
+        true,
     )
     .await
     .unwrap();
@@ -5151,7 +5274,7 @@ async fn first_setup_keeps_the_source_on_a_switch_and_at_a_limit() {
 }
 
 #[tokio::test]
-async fn first_setup_is_skipped_for_the_next_account() {
+async fn first_setup_allows_chat_recovery_on_an_unfinished_login() {
     let (_root, state, runtime, agent) = recovery_pool_fixture_on(
         "antigravity",
         None,
@@ -5165,7 +5288,7 @@ async fn first_setup_is_skipped_for_the_next_account() {
     )
     .await;
     // agy's quota groups disable spontaneous account moves in the store.
-    // Exercise the recovery switch itself with the first target, then the next.
+    // A recovery target already chosen for a Chat needs no terminal setup.
     let provider = ProviderIdV1::new("antigravity").unwrap();
     let policy = state
         .store
@@ -5182,32 +5305,26 @@ async fn first_setup_is_skipped_for_the_next_account() {
         )
     };
     let _guard = state.agent_operations.acquire(&agent).await;
-    let refused =
-        agent_runtime_transition_apply::apply_recovery_locked(&state, "limit-one", body(0), false)
-            .await
-            .unwrap_err();
-    assert_eq!(refused.code, "antigravity_first_setup_open");
-    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
-    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
     let pool = crate::agent_recovery::observe_pool(
         &state,
         &policy,
         &AgentExecutionProfileV1::ProviderDefault,
         None,
         now_ms().unwrap(),
+        false,
     )
     .await
     .unwrap();
-    assert_eq!(reference_ids(&pool.set_aside.unusable), ["new"]);
-    agent_runtime_transition_apply::apply_recovery_locked(&state, "limit-two", body(1), false)
+    assert!(!reference_ids(&pool.set_aside.unusable).contains(&"new"));
+    agent_runtime_transition_apply::apply_recovery_locked(&state, "limit-one", body(0), false)
         .await
         .unwrap();
-    assert_eq!(selected_reference(&state, &agent).await, "ready");
+    assert_eq!(selected_reference(&state, &agent).await, "new");
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
-async fn first_setup_on_the_default_login_refuses_resume() {
+async fn first_setup_on_the_default_login_allows_chat_resume() {
     let (_root, state, runtime, agent) = recovery_pool_fixture_on(
         "antigravity",
         None,
@@ -5236,9 +5353,8 @@ async fn first_setup_on_the_default_login_refuses_resume() {
     wire.operation = "agent_conversation.recover".into();
     wire.expected.required_capabilities.clear();
     wire.body = json!({"schemaVersion":1, "expectedBinding":binding});
-    let refusal = dispatch(&state, &wire).await.unwrap_err();
-    assert_eq!(refusal.code, "antigravity_first_setup_open");
-    assert_eq!(runtime.attaches.load(Ordering::SeqCst), 0);
+    dispatch(&state, &wire).await.unwrap();
+    assert_eq!(runtime.attaches.load(Ordering::SeqCst), 1);
     assert_eq!(
         state
             .store
@@ -5261,22 +5377,28 @@ async fn first_setup_excludes_even_the_login_with_the_most_room() {
             json!({"schemaVersion":1, "snapshots":[reading("new", 1.0), reading("ready", 40.0)]}).to_string()).unwrap();
         false
     }, None).await;
-    let best = crate::agent_spawn_preview::candidate(
-        &state,
-        &ProviderIdV1::new("antigravity").unwrap(),
-        &AgentExecutionProfileV1::ProviderDefault,
-        Some("gemini-3-pro"),
-        None,
-        now,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(best.profile.reference_id, "ready");
+    for (mode, expected) in [(Some("native_cli"), "ready"), (None, "new")] {
+        let request = serde_json::from_value(json!({
+            "schemaVersion":1, "idempotencyKey":"choice", "projectId":"project-a",
+            "providerId":"antigravity", "agentName":"choice", "worktree":{"kind":"project_root"},
+            "interactionPreference": mode,
+        }))
+        .unwrap();
+        let best = crate::agent_spawn_preview::alternative(
+            &state,
+            &request,
+            Some("gemini-3-pro"),
+            now,
+            _root.path(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(best.reference_id(), Some(expected), "{mode:?}");
+    }
 }
 
 #[tokio::test]
-async fn first_setup_refuses_a_wake_without_consuming_it() {
+async fn first_setup_allows_chat_to_sleep_and_wake() {
     use agent_runtime_transition_apply::deferred::{HibernateBodyV1, WakeBodyV1, hibernate, wake};
     let (_root, state, runtime, agent) = recovery_pool_fixture_on(
         "antigravity",
@@ -5288,7 +5410,7 @@ async fn first_setup_refuses_a_wake_without_consuming_it() {
             fs::create_dir_all(&cache).unwrap();
             fs::write(
                 cache.join("onboarding.json"),
-                r#"{"onboardingComplete":true}"#,
+                r#"{"onboardingComplete":false}"#,
             )
             .unwrap();
             false
@@ -5323,14 +5445,7 @@ async fn first_setup_refuses_a_wake_without_consuming_it() {
         .unwrap()
         .unwrap();
     assert!(before.is_dormant());
-    let file = state
-        .descriptor
-        .database_path
-        .parent()
-        .unwrap()
-        .join(".gemini/antigravity-cli/cache/onboarding.json");
-    fs::write(file, r#"{"onboardingComplete":false}"#).unwrap();
-    let refusal = wake(
+    wake(
         &state,
         "wake",
         WakeBodyV1 {
@@ -5343,16 +5458,6 @@ async fn first_setup_refuses_a_wake_without_consuming_it() {
         },
     )
     .await
-    .expect_err("wake must refuse setup");
-    assert_eq!(refusal.code, "antigravity_first_setup_open");
-    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        state
-            .store
-            .agent_runtime_transition(&operation)
-            .await
-            .unwrap()
-            .unwrap(),
-        before
-    );
+    .unwrap();
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
 }
