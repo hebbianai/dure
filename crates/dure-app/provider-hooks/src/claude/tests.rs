@@ -515,9 +515,12 @@ fn compaction_belongs_only_to_the_main_conversation() {
                 serde_json::json!({"trigger":trigger, "source":"compact"}),
             );
             let state = report(input.clone());
-            let possible = began && trigger == "auto";
-            assert_eq!(state.compacting, (!possible).then_some(began));
-            assert_eq!(state.compaction_pending, possible);
+            let phase = match (began, trigger) {
+                (false, _) => AgentCompaction::Ended,
+                (true, "auto") => AgentCompaction::Pending,
+                _ => AgentCompaction::Started,
+            };
+            assert_eq!(state.compaction, Some(phase));
             assert!(!state.turn_completed);
             assert!(
                 decided(

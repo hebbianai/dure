@@ -530,7 +530,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.resumeLoginChanged": "{reason} Choose that account again in the account menu to resume with it.",
 	"agents.chat.retrySend": "Retry same send",
 	"agents.chat.send": "Send",
-	"agents.chat.compacting": "Compacting…",
 	"agents.chat.dictation.start": "Dictate",
 	"agents.chat.dictation.stop": "Stop dictating and insert the text",
 	"agents.chat.dictation.opening": "Opening the microphone…",

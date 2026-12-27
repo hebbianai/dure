@@ -797,7 +797,7 @@ impl TerminalReplay {
                 .zip(self.report_causality.as_ref())
                 .is_some_and(|(incoming, current)| incoming.sequence > current.sequence)
         {
-            self.compaction = None;
+            self.finish_compaction();
             return self.publish_compaction(now);
         }
         let overtaken = report

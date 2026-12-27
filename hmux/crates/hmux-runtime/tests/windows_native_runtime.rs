@@ -536,8 +536,7 @@ fn managed_windows_native_runtime_is_idempotent_attachable_and_stoppable() {
         question_request: None,
         turn_failure: None,
         resolved_startup_gate: None,
-        compacting: None,
-        compaction_pending: false,
+        compaction: None,
     };
     assert!(matches!(
         reporter
@@ -851,8 +850,7 @@ impl WindowsAgentPromptFixture {
                     question_request: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
-                    compacting: None,
-                    compaction_pending: false,
+                    compaction: None,
                 },
             )
             .unwrap();

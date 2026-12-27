@@ -597,10 +597,8 @@ pub struct TerminalReplay {
     synchronized_update: synchronized_update::SynchronizedUpdate,
     /// When the Host last read output of the program.
     last_output_at: Option<Instant>,
-    // Presentation only. A manual compaction has no turn to finish, so
-    // keep the underlying provider state, including its work identity.
-    compaction: Option<(Instant, Option<u64>)>,
-    compaction_checked_seq: Option<u64>,
+    // A compaction keeps the underlying turn and prevents idle stops.
+    compaction: Option<agent_runtime::Compaction>,
     working_deadline: Option<WorkingDeadline>,
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
@@ -1044,7 +1042,6 @@ impl TerminalReplay {
             synchronized_update: Default::default(),
             last_output_at: None,
             compaction: None,
-            compaction_checked_seq: None,
             working_deadline: None,
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
@@ -1482,7 +1479,7 @@ impl TerminalReplay {
             source: observation.source,
         };
         if self.provider_conversation_identity.is_some() {
-            self.compaction = None;
+            self.finish_compaction();
         }
         self.provider_conversation_identity = Some(projection.clone());
         Ok(Some(projection))
@@ -1775,23 +1772,12 @@ impl TerminalReplay {
         {
             return Ok(AgentStateReportFold::NoOp);
         }
-        if report.compacting.is_some() || report.compaction_pending {
-            self.observe_compaction(&report, now);
-            // Hook boundaries carry no turn evidence. Retain the previous
-            // work id and the original working lease, even for SessionStart.
-            if report.activity == AgentRuntimeActivity::Waiting {
-                self.remember_report_causality(&report);
-                if self
-                    .agent_runtime_state
-                    .as_ref()
-                    .is_some_and(|s| s.activity == AgentRuntimeActivity::Waiting)
-                {
-                    self.acknowledge_provider_report(false, true);
-                }
-                return self.publish_compaction(now);
-            }
-        } else if !report.reports_only_background_work() || report.ends_foreground_turn() {
-            self.compaction = None;
+        self.observe_compaction(&report, now);
+        if report.compaction.is_some() && report.activity == AgentRuntimeActivity::Waiting {
+            // Hook boundaries carry no turn evidence. Retain the original
+            // work id and working lease, even for SessionStart.
+            self.remember_report_causality(&report);
+            return self.publish_compaction(now);
         }
         // Taken as delivered: the program says the same within milliseconds,
         // long before an identified completion settles.

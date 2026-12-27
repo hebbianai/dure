@@ -20,8 +20,7 @@ fn turn_ended_with_background_work() -> AgentStateReport {
         scheduled_only: false,
         startup_gate: None,
         resolved_startup_gate: None,
-        compacting: None,
-        compaction_pending: false,
+        compaction: None,
         turn_failure: None,
     }
 }

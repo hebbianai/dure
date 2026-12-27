@@ -10,6 +10,25 @@ pub(super) fn report(
     report_conversation(hmux, source, activity, attention, completed, None);
 }
 
+pub(super) fn compaction(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    phase: hmux_client::AgentCompaction,
+) {
+    report_state(
+        hmux,
+        source,
+        hmux_client::AgentRuntimeActivity::Waiting,
+        hmux_client::AgentRuntimeAttention::None,
+        false,
+        None,
+        Detail {
+            compaction: Some(phase),
+            ..Detail::default()
+        },
+    );
+}
+
 /// Report state with the conversation identity a real provider tells its Host.
 pub(super) fn report_conversation(
     hmux: &RealHmux,
@@ -325,6 +344,7 @@ pub(super) fn await_agent_state(
 /// What a report says beyond activity and attention.
 #[derive(Default)]
 struct Detail {
+    compaction: Option<hmux_client::AgentCompaction>,
     turn_failure: Option<hmux_client::AgentTurnFailure>,
     startup_gate: Option<hmux_client::AgentStartupGate>,
     approval_request: Option<hmux_client::AgentApprovalRequest>,
@@ -344,6 +364,7 @@ fn report_state(
     conversation: Option<&str>,
     Detail {
         turn_failure,
+        compaction,
         startup_gate,
         approval_request,
         question_request,
@@ -399,8 +420,7 @@ fn report_state(
             startup_gate,
             turn_failure,
             resolved_startup_gate: None,
-            compacting: None,
-            compaction_pending: false,
+            compaction,
         },
         fence,
     )

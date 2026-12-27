@@ -277,17 +277,12 @@ fn process_existence_cannot_authorize_idle_stop() {
     );
 }
 
-/// A turn that settled on a typed API failure admits the exact fenced stop
-/// a managed account switch needs, and nothing later: new output or a new
-/// runtime revision refuses the same fence.
-#[test]
-fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
-    use crate::local_protocol::{
-        AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure,
-        ManagedProviderStopQuiescenceFence,
-    };
-    use crate::terminal_replay::AgentStateReportObservation;
-    let report = |activity, attention, turn_failure| AgentStateReportObservation {
+fn report(
+    activity: crate::local_protocol::AgentRuntimeActivity,
+    attention: crate::local_protocol::AgentRuntimeAttention,
+    turn_failure: Option<crate::local_protocol::AgentTurnFailure>,
+) -> crate::terminal_replay::AgentStateReportObservation {
+    crate::terminal_replay::AgentStateReportObservation {
         progress: None,
         activity,
         attention,
@@ -303,8 +298,83 @@ fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
         question_request: None,
         turn_failure,
         resolved_startup_gate: None,
-        compacting: None,
-        compaction_pending: false,
+        compaction: None,
+    }
+}
+
+#[test]
+fn a_fresh_stop_fence_cannot_cut_off_an_idle_compaction() {
+    use crate::local_protocol::{
+        AgentCompaction, AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None as Quiet,
+        AgentRuntimeStateSource, ManagedProviderStopQuiescenceFence,
+    };
+    for manual in [true, false] {
+        let mut host = host();
+        let current = fence("runner-1", 1, "terminal-1");
+        host.observe_agent_runtime_state(
+            &current,
+            AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+        )
+        .unwrap();
+        if manual {
+            host.record_controller_input(&current).unwrap();
+            host.record_controller_submit(
+                &current,
+                SubmitWrite::OrdinaryEnter,
+                ProgramStatusRead::Settled,
+            )
+            .unwrap();
+        }
+        let mut edge = report(Waiting, Quiet, None);
+        edge.compaction = Some(if manual {
+            AgentCompaction::Started
+        } else {
+            AgentCompaction::Pending
+        });
+        host.apply_agent_state_report(&current, edge).unwrap();
+        if !manual {
+            let rule = "─".repeat(80);
+            host.ingest_output(
+                &current,
+                format!("✻ Compacting conversation… (2s)\r\n{rule}\r\n❯ \r\n{rule}").as_bytes(),
+            )
+            .unwrap();
+            host.expire_agent_runtime_state(&current, Instant::now())
+                .unwrap();
+        }
+        for ended in [false, true] {
+            if ended {
+                let mut edge = report(Waiting, Quiet, None);
+                edge.compaction = Some(AgentCompaction::Ended);
+                host.apply_agent_state_report(&current, edge).unwrap();
+            }
+            let snapshot = host.current_snapshot(ScreenSnapshotProfile::Full).unwrap();
+            let state = snapshot.agent_runtime_state.unwrap();
+            assert_eq!(state.compacting_since_unix_ms.is_some(), !ended);
+            assert_eq!(state.turn_completed_count, 0);
+            let stop = ManagedProviderStopQuiescenceFence {
+                terminal_epoch: state.terminal_epoch,
+                runtime_revision: state.revision,
+                observed_through_output_seq: snapshot.sequence_through,
+                ends_scheduled_work: false,
+            };
+            assert_eq!(
+                host.matches_agent_runtime_quiescence(&current, &stop)
+                    .unwrap(),
+                ended
+            );
+        }
+    }
+}
+
+/// A turn that settled on a typed API failure admits the exact fenced stop
+/// a managed account switch needs, and nothing later: new output or a new
+/// runtime revision refuses the same fence.
+#[test]
+fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
+    use crate::local_protocol::{
+        AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure,
+        ManagedProviderStopQuiescenceFence,
     };
     let mut host = host();
     let current = fence("runner-1", 1, "terminal-1");
@@ -421,8 +491,7 @@ fn a_settled_sign_in_gate_admits_its_exact_stop_fence_and_a_question_does_not() 
         question_request: None,
         turn_failure: None,
         resolved_startup_gate: None,
-        compacting: None,
-        compaction_pending: false,
+        compaction: None,
     };
     let current = fence("runner-1", 1, "terminal-1");
     for (startup_gate, admitted) in [(Some(AgentStartupGate::Login), true), (None, false)] {
@@ -484,8 +553,7 @@ fn only_scheduled_work_admits_a_stop_that_accepts_ending_it() {
                 question_request: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
-                compacting: None,
-                compaction_pending: false,
+                compaction: None,
             },
         )
         .unwrap()

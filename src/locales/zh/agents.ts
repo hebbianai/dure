@@ -529,7 +529,6 @@ export const agents: Record<string, string> = {
 	"agents.chat.resumeLoginChanged": "{reason} 在账户菜单中再次选择该账户，即可用它恢复。",
 	"agents.chat.retrySend": "重试同一发送",
 	"agents.chat.send": "发送",
-	"agents.chat.compacting": "正在压缩…",
 	"agents.chat.dictation.start": "听写",
 	"agents.chat.dictation.stop": "结束听写并插入文字",
 	"agents.chat.dictation.opening": "正在打开麦克风…",

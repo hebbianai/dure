@@ -528,7 +528,6 @@ export const agents: Record<string, string> = {
 	"agents.chat.resumeLoginChanged": "{reason} 계정 메뉴에서 그 계정을 다시 선택하면 그 계정으로 재개합니다.",
 	"agents.chat.retrySend": "같은 요청 다시 보내기",
 	"agents.chat.send": "보내기",
-	"agents.chat.compacting": "압축 중…",
 	"agents.chat.dictation.start": "받아쓰기",
 	"agents.chat.dictation.stop": "받아쓰기를 끝내고 글로 넣기",
 	"agents.chat.dictation.opening": "마이크를 여는 중…",

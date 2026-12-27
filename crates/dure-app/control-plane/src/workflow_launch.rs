@@ -189,8 +189,7 @@ fn startup_gate_report() -> hmux_client::AgentStateReport {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
-        compacting: None,
-        compaction_pending: false,
+        compaction: None,
     }
 }
 

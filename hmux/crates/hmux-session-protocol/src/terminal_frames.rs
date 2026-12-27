@@ -946,6 +946,7 @@ impl AgentRuntimeStateProjection {
     pub fn is_semantically_quiescent(&self) -> bool {
         self.lifecycle == AgentRuntimeLifecycle::Running
             && self.activity == AgentRuntimeActivity::Waiting
+            && self.compacting_since_unix_ms.is_none()
             && self.attention == AgentRuntimeAttention::None
             && self.attention_id.is_none()
             && !self.background_work
@@ -1518,6 +1519,22 @@ impl fmt::Debug for ManagedAuthorizationGrantReceipt {
 /// establish task completion on semantic-quiescent-stop Hosts.
 pub const AGENT_STATE_REPORT_MAX_WORKING_TTL_MS: u64 = 86_400_000;
 
+/// A pending summary may be prepared while the agent keeps working.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentCompaction {
+    Pending,
+    Started,
+    Ended,
+}
+
+// A newer signal must not cost an older reader the rest of the report.
+fn read_compaction<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<AgentCompaction>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).ok())
+}
+
 /// One externally observed, provider-neutral agent state report. The reporter
 /// never names a provider or client surface: activity, attention, and the
 /// completion fact are the entire semantic vocabulary. Lifecycle is
@@ -1619,13 +1636,13 @@ pub struct AgentStateReport {
     /// report, which changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_startup_gate: Option<AgentStartupGate>,
-    /// A compaction boundary, independent of any turn boundary. True
-    /// begins it, false ends it. Absent on ordinary activity reports.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compacting: Option<bool>,
-    /// Background preparation. Wait for Claude's status line before showing it.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub compaction_pending: bool,
+    /// An optional compaction signal, independent of turn completion.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_compaction"
+    )]
+    pub compaction: Option<AgentCompaction>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1866,12 +1883,21 @@ fn compaction_is_optional_in_both_directions() {
     let old = serde_json::json!({"activity":"working","attention":"none","request_id":"one","turn_completed":false});
     let mut report: AgentStateReport = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(serde_json::to_value(&report).unwrap(), old);
-    report.compacting = Some(true);
+    for phase in ["pending", "started", "ended", "future"] {
+        let mut wire = old.clone();
+        wire["compaction"] = serde_json::json!(phase);
+        let report: AgentStateReport = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(report).unwrap(),
+            if phase == "future" { old.clone() } else { wire }
+        );
+    }
+    report.compaction = Some(AgentCompaction::Started);
     let old_reader: Old = serde_json::from_value(serde_json::to_value(report).unwrap()).unwrap();
     assert_eq!(old_reader.activity, AgentRuntimeActivity::Working);
     let mut pending = old.clone();
     pending["activity"] = serde_json::json!("waiting");
-    pending["compaction_pending"] = serde_json::json!(true);
+    pending["compaction"] = serde_json::json!("pending");
     let current: AgentStateReport = serde_json::from_value(pending.clone()).unwrap();
     assert_eq!(serde_json::to_value(&current).unwrap(), pending);
     assert_eq!(

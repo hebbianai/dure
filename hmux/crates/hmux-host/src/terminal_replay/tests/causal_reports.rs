@@ -1,4 +1,5 @@
 use super::*;
+use crate::local_protocol::AgentCompaction;
 use crate::local_protocol::{AgentStartupGate, AgentStateReportCausality, AgentTurnFailure};
 
 #[test]
@@ -1621,7 +1622,11 @@ fn compacting(began: bool) -> AgentStateReportObservation {
     report.causality.as_mut().unwrap().work_id = None;
     report.activity = AgentRuntimeActivity::Waiting;
     report.working_ttl_ms = None;
-    report.compacting = Some(began);
+    report.compaction = Some(if began {
+        AgentCompaction::Started
+    } else {
+        AgentCompaction::Ended
+    });
     report
 }
 
@@ -1714,11 +1719,8 @@ fn compaction_survives_reattach_and_a_repeated_begin_but_never_completes_a_turn(
             );
             assert_eq!(snapshot.compacting_since_unix_ms, Some(began));
         }
-        assert_eq!(
-            session.replay.is_semantically_quiescent(),
-            !in_turn,
-            "rest follows the underlying turn"
-        );
+        assert!(!session.replay.is_semantically_quiescent());
+        assert!(!session.replay.is_stop_boundary());
         // A repeated SessionStart with source compact is harmless.
         session.report(compacting(false)).report(compacting(false));
         assert_eq!(session.compacting_since(), None);
@@ -1787,71 +1789,162 @@ fn a_missing_compaction_end_cannot_outlive_the_next_foreground_fact_or_its_bound
     }
 }
 
+// Claude Code 2.1.358, successive frames recorded 400 ms apart.
+const CLAUDE_FRAMES: [&str; 6] = [
+    "✽ Compacting conversation… (0s)",
+    "✳ Compacting conversation… (0s · ↓ 3 tokens)",
+    "· Compacting conversation… (1s · ↓ 28 tokens)",
+    "✻ Compacting conversation… (2s · ↓ 220 tokens)",
+    "✢ Compacting conversation… (3s · ↓ 279 tokens)",
+    "✶ Compacting conversation… (4s · ↓ 517 tokens)",
+];
+
+fn preparing() -> AgentStateReportObservation {
+    let mut report = compacting(true);
+    report.compaction = Some(AgentCompaction::Pending);
+    report
+}
+
+impl Session {
+    fn claude() -> Self {
+        let mut s = Self::new();
+        s.replay = TerminalReplay::new(fence(), 18, 110, TerminalReplayLimits::default()).unwrap();
+        s.replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        s
+    }
+
+    fn screen(&mut self, line: &str) -> &mut Self {
+        let rule = "─".repeat(110);
+        let frame = format!(
+            "\x1b[2J\x1b[H  something the river continually shapes, and its form reflects the accumulated decisions of water moving\r\n  downhill over thousands of years.\r\n\r\n✻ Worked for 13s · done 8:13 PM\r\n\r\n❯ /compact\r\n\r\n{line}\r\n  ⎿ \u{a0}Tip: Run /doctor prompt-audit to tune CLAUDE.md and skills for Haiku 5.5\r\n\r\n{rule}\r\n❯\u{a0}\r\n{rule}\r\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt"
+        );
+        self.now += Duration::from_millis(400);
+        self.replay
+            .ingest_output_at(frame.as_bytes(), self.now)
+            .unwrap();
+        self.settles()
+    }
+}
+
 #[test]
-fn automatic_compaction_needs_the_live_claude_line_and_an_open_turn() {
-    let possible = || {
-        let mut report = compacting(true);
-        report.compacting = None;
-        report.compaction_pending = true;
-        report
-    };
-    for event in ["tool", "post", "stop", "session", "child", "none"] {
-        let mut s = Session::new();
-        s.replay = TerminalReplay::new(fence(), 8, 80, TerminalReplayLimits::default()).unwrap();
-        s.works("turn").report(possible()).settles();
-        assert_eq!(s.compacting_since(), None);
-        match event {
-            "tool" => {
-                s.works("turn");
-            }
-            "post" => {
-                s.report(compacting(false));
-            }
-            "stop" => {
-                s.stops("turn");
-            }
-            "session" => {
-                let mut start = compacting(false);
-                start.compacting = None;
-                s.report(start);
-            }
-            "child" => {
-                s.subagent_works("turn");
-            }
-            _ => {}
+fn compaction_protects_the_submit_and_restarts_idle_time_only_at_the_end() {
+    for manual in [true, false] {
+        let mut s = Session::claude();
+        if manual {
+            s.enter(SubmitWrite::OrdinaryEnter).report(compacting(true));
+            assert!(s.replay.has_pending_controller_input());
+        } else {
+            s.report(preparing());
+            assert!(s.replay.is_semantically_quiescent());
         }
+        s.screen(CLAUDE_FRAMES[2]);
+        assert!(s.compacting_since().is_some());
+        assert!(!s.replay.is_semantically_quiescent());
+        assert!(!s.replay.is_stop_boundary());
+        assert_eq!(s.replay.semantic_idle_ms_at(s.now), None);
+        assert_eq!(s.replay.has_pending_controller_input(), manual);
+        s.report(compacting(false));
+        s.assert_at_rest_after(0);
+        assert!(s.replay.is_stop_boundary());
+        assert_eq!(s.replay.semantic_idle_ms_at(s.now), Some(0));
+    }
+}
+
+#[test]
+fn automatic_compaction_waits_through_tools_for_the_live_claude_line() {
+    for frame in CLAUDE_FRAMES
+        .into_iter()
+        .chain(["✽ Compacting conversation…"])
+    {
+        let mut s = Session::claude();
+        s.works("turn")
+            .report(preparing())
+            .works("turn")
+            .subagent_works("turn");
         s.now += Duration::from_secs(12);
         s.settles();
-        assert_eq!(s.compacting_since(), None, "silence during {event}");
-        s.replay
-            .ingest_output_at("❯ quote Compacting conversation…\r\n".as_bytes(), s.now)
-            .unwrap();
-        s.settles();
         assert_eq!(s.compacting_since(), None);
-        s.replay
-            .ingest_output_at("✻ Compacting conversation… (14m 56s)\r\n".as_bytes(), s.now)
-            .unwrap();
-        s.settles();
-        assert_eq!(
-            s.compacting_since().is_some(),
-            matches!(event, "child" | "none"),
-            "{event}"
-        );
-        if event == "stop" {
-            s.assert_at_rest_after(1);
-            continue;
-        }
+        s.screen(frame);
+        assert!(s.compacting_since().is_some(), "{frame}");
         s.assert_working_after(0);
-        s.report(compacting(false));
+        s.works("turn");
         assert_eq!(s.compacting_since(), None);
         s.stops("turn").assert_at_rest_after(1);
     }
-    let mut idle = Session::new();
-    idle.replay = provider_ready_for_agent_prompt().0;
-    idle.report(possible());
-    idle.now += Duration::from_secs(12);
-    idle.settles().assert_at_rest_after(0);
-    assert_eq!(idle.compacting_since(), None);
+}
+
+#[test]
+fn a_quotation_file_or_bullet_cannot_confirm_compaction() {
+    for line in [
+        "❯ quote ✻ Compacting conversation…",
+        "> ✻ Compacting conversation…",
+        " ✻ Compacting conversation…",
+        "* Compacting conversation…",
+        "✻ Compacting conversation... (1s)",
+        "✻ Compacting conversation… in a file",
+        "✻ Compacting conversation…\r\nanother file line\r\nmore output\r\nand another line",
+    ] {
+        let mut s = Session::claude();
+        s.works("turn").report(preparing()).screen(line);
+        assert_eq!(s.compacting_since(), None, "{line}");
+    }
+}
+
+#[test]
+fn pending_compaction_ends_at_a_turn_or_session_boundary_or_the_bound() {
+    for event in ["end", "stop", "session", "prompt", "lost"] {
+        let mut s = Session::claude();
+        s.works("turn").report(preparing());
+        match event {
+            "end" => {
+                s.report(compacting(false));
+            }
+            "stop" => {
+                s.stops("turn").assert_at_rest_after(1);
+            }
+            "session" => {
+                let mut start = compacting(false);
+                start.compaction = None;
+                s.report(start);
+            }
+            "prompt" => {
+                s.works("next");
+            }
+            _ => {
+                s.now += Duration::from_secs(45 * 60);
+            }
+        }
+        s.screen(CLAUDE_FRAMES[0]);
+        assert_eq!(s.compacting_since(), None, "{event}");
+    }
+}
+
+#[test]
+fn compaction_survives_a_message_and_a_partial_draw_and_returns_after_escape() {
+    let mut s = Session::claude();
+    s.works("turn").report(preparing()).screen(CLAUDE_FRAMES[0]);
+    let began = s.compacting_since().unwrap();
+    s.enter(SubmitWrite::Admitted);
+    assert_eq!(s.compacting_since(), Some(began));
+    s.replay.record_controller_interrupt_request().unwrap();
+    assert_eq!(s.compacting_since(), None);
+    s.settles();
+    assert!(s.compacting_since().is_some());
+    s.replay.ingest_output_at(b"\x1b[2J", s.now).unwrap();
+    s.settles().settles();
+    assert!(s.compacting_since().is_some());
+    s.screen("");
+    assert!(s.compacting_since().is_some());
+    s.screen(CLAUDE_FRAMES[1]);
+    s.screen("  ⎿  Compacted (ctrl+o to see full summary)");
+    assert!(s.compacting_since().is_some());
+    s.settles();
+    assert_eq!(s.compacting_since(), None);
+    s.assert_working_after(0);
 }
 
 #[test]

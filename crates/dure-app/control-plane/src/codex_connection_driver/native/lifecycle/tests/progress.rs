@@ -77,10 +77,13 @@ fn a_main_thread_compaction_reports_both_edges_without_completing_a_turn() {
             &fence(),
         )
         .unwrap();
-    for (method, starts) in [("item/started", true), ("item/completed", false)] {
+    for (method, phase) in [
+        ("item/started", hmux_client::AgentCompaction::Started),
+        ("item/completed", hmux_client::AgentCompaction::Ended),
+    ] {
         let item = json!({"method":method,"params":{"threadId":"thread-main","turnId":"turn-main","item":{"id":"compact-1","type":"contextCompaction"}}});
         let report = projection.provider(1, &item, &fence()).unwrap().unwrap();
-        assert_eq!(report.compacting, Some(starts));
+        assert_eq!(report.compaction, Some(phase));
         assert!(!report.turn_completed);
     }
 }

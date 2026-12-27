@@ -8461,8 +8461,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
-                compacting: None,
-                compaction_pending: false,
+                compaction: None,
             },
             None,
         )
@@ -8500,8 +8499,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
-        compacting: None,
-        compaction_pending: false,
+        compaction: None,
     };
     let completed = session
         .report_agent_state(completion.clone(), None)
@@ -8539,8 +8537,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
-                compacting: None,
-                compaction_pending: false,
+                compaction: None,
             },
             None,
         )
@@ -8586,8 +8583,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
-                    compacting: None,
-                    compaction_pending: false,
+                    compaction: None,
                 },
                 None,
             )
@@ -8616,8 +8612,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
-                    compacting: None,
-                    compaction_pending: false,
+                    compaction: None,
                 },
                 None,
             )
@@ -8669,8 +8664,7 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
-                    compacting: None,
-                    compaction_pending: false,
+                    compaction: None,
                 },
                 None,
             )
@@ -8737,8 +8731,7 @@ fn bounded_working_report_retains_work_until_a_typed_provider_report() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
-                    compacting: None,
-                    compaction_pending: false,
+                    compaction: None,
                 },
                 None,
             )
@@ -8794,8 +8787,7 @@ fn bounded_working_report_retains_work_until_a_typed_provider_report() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
-                    compacting: None,
-                    compaction_pending: false,
+                    compaction: None,
                 },
                 None,
             )
@@ -8859,8 +8851,7 @@ fn structured_surface_carries_initial_and_live_agent_runtime_state() {
                     scheduled_only: false,
                     startup_gate: None,
                     resolved_startup_gate: None,
-                    compacting: None,
-                    compaction_pending: false,
+                    compaction: None,
                     turn_failure: None,
                 },
                 None,
@@ -8905,8 +8896,7 @@ fn structured_surface_carries_initial_and_live_agent_runtime_state() {
                     scheduled_only: false,
                     startup_gate: None,
                     resolved_startup_gate: None,
-                    compacting: None,
-                    compaction_pending: false,
+                    compaction: None,
                     turn_failure: None,
                 },
                 None,
@@ -8996,8 +8986,7 @@ fn a_turn_end_after_a_submit_that_started_no_turn_publishes_waiting() {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
-        compacting: None,
-        compaction_pending: false,
+        compaction: None,
     };
 
     assert_eq!(
@@ -10571,8 +10560,7 @@ fn agent_progress_native_deadline_survives_observer_reconnect() {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
-        compacting: None,
-        compaction_pending: false,
+        compaction: None,
     };
     assert_eq!(
         session.report_agent_state(report.clone(), None).unwrap(),

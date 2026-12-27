@@ -148,11 +148,8 @@ pub struct AgentStateReportObservation {
     /// The startup gate the provider moved past without a turn; see
     /// `AgentStateReport::resolved_startup_gate`.
     pub resolved_startup_gate: Option<AgentStartupGate>,
-    /// A compaction boundary, independent of any turn boundary. True
-    /// begins it, false ends it. Absent on ordinary activity reports.
-    pub compacting: Option<bool>,
-    /// Background preparation. Wait for Claude's status line before showing it.
-    pub compaction_pending: bool,
+    /// An optional compaction signal, independent of turn completion.
+    pub compaction: Option<crate::local_protocol::AgentCompaction>,
 }
 
 impl AgentStateReportObservation {
@@ -231,6 +228,24 @@ pub enum AgentStateReportFold {
     Applied(Box<AgentRuntimeStateProjection>),
     NoOp,
     DroppedExited,
+}
+
+/// The edge belongs to the same provider as the turn, but can arrive at rest.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Compaction {
+    began: Instant,
+    since_ms: Option<u64>,
+    line: CompactionLine,
+    checked: Option<u64>,
+    holds_submit: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CompactionLine {
+    Unseen,
+    Visible,
+    MissingOnce,
+    Escaped,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -958,69 +973,147 @@ impl TerminalReplay {
             pending.state_revision = Some(revision);
         }
         self.agent_runtime_state = Some(projection);
-        if wait_changes {
+        if wait_changes || self.compaction_changed() {
             self.agent_runtime_changed_at = Some(now);
         }
         Ok(self.publish_agent_runtime_state(now))
     }
 
-    /// A manual request or an explicit driver start is immediately visible.
-    /// Claude may prepare an automatic summary in parallel. Only promote it
-    /// on seeing its status line in a foreground turn, timing from that point.
+    pub(super) fn compacting_since(&self) -> Option<u64> {
+        let active = self.compaction?;
+        (active.line != CompactionLine::Escaped)
+            .then_some(active.since_ms)
+            .flatten()
+    }
+
     pub(super) fn observe_compaction(
         &mut self,
         report: &AgentStateReportObservation,
         now: Instant,
     ) {
-        if report.compaction_pending {
-            if self.agent_runtime_state.as_ref().is_some_and(|state| {
-                state.activity == AgentRuntimeActivity::Working
-                    && !state.background_work
-                    && state.attention == AgentRuntimeAttention::None
-            }) && self.pending_turn_completion.is_none()
-            {
-                self.compaction.get_or_insert((now, None));
+        use crate::local_protocol::AgentCompaction;
+        match report.compaction {
+            Some(AgentCompaction::Pending | AgentCompaction::Started) => {
+                let active = self.compaction.get_or_insert(Compaction {
+                    began: now,
+                    since_ms: None,
+                    line: CompactionLine::Unseen,
+                    checked: None,
+                    holds_submit: false,
+                });
+                if report.compaction == Some(AgentCompaction::Started) && active.since_ms.is_none()
+                {
+                    active.began = now;
+                    active.since_ms = Some(super::unix_ms_now());
+                    active.holds_submit = report.activity == AgentRuntimeActivity::Waiting
+                        && self
+                            .pending_controller_input
+                            .unacknowledged_submit()
+                            .is_some();
+                }
             }
-        } else if report.compacting == Some(true) {
-            if self.compaction.is_none_or(|(_, since)| since.is_none()) {
-                self.compaction = Some((now, Some(super::unix_ms_now())));
-            }
-        } else {
-            self.compaction = None;
+            Some(AgentCompaction::Ended) => self.finish_compaction(),
+            // Preparation spans tool calls. A new turn, its end or a provider
+            // wait supersedes it. A child tool speaks only for the child.
+            None if report.reports_only_background_work() && !report.ends_foreground_turn() => {}
+            None if report.reports_own_turn_work()
+                && !self.begins_turn(report)
+                && self.compacting_since().is_none() => {}
+            None => self.finish_compaction(),
+        }
+    }
+
+    pub(super) fn finish_compaction(&mut self) {
+        if self
+            .compaction
+            .take()
+            .is_some_and(|active| active.holds_submit)
+        {
+            self.acknowledge_provider_report(false, true);
         }
     }
 
     pub(super) fn advance_compaction(&mut self, now: Instant) {
-        let Some((start, since)) = self.compaction else {
+        use CompactionLine::*;
+        let Some(mut active) = self.compaction else {
             return;
         };
-        if now.saturating_duration_since(start) >= Duration::from_secs(45 * 60) {
-            self.compaction = None;
-        } else if since.is_none() && self.compaction_checked_seq != Some(self.output_seq) {
-            // PreCompact can be background preparation. Only Claude's live
-            // status line confirms a pause, never silence or a quoted phrase.
-            self.compaction_checked_seq = Some(self.output_seq);
-            if (0..self.terminal.size().0).rev().any(|row| {
-                self.terminal.row_cells(row).is_ok_and(|cells| {
-                    let text = super::approval_dialog::text_of(&cells);
-                    let status = text
-                        .trim()
-                        .trim_start_matches(['✻', '✽', '✶', '✳', '✢', '·', '*'])
-                        .trim_start();
-                    status
-                        .strip_prefix("Compacting conversation")
-                        .is_some_and(|rest| {
-                            rest.is_empty() || rest.starts_with('…') || rest.starts_with("...")
-                        })
-                })
-            }) {
-                self.compaction = Some((now, Some(super::unix_ms_now())));
+        if now.saturating_duration_since(active.began) >= Duration::from_secs(45 * 60) {
+            self.finish_compaction();
+            return;
+        }
+        if active.checked == Some(self.output_seq) && !matches!(active.line, MissingOnce | Escaped)
+        {
+            return;
+        }
+        if self.synchronized_update.is_open() {
+            return;
+        }
+        active.checked = Some(self.output_seq);
+        match self.claude_compaction_line() {
+            Some(true) => {
+                if active.since_ms.is_none() {
+                    active.began = now;
+                    active.since_ms = Some(super::unix_ms_now());
+                }
+                active.line = Visible;
+            }
+            // Claude may redraw the prompt before the spinner. Require
+            // two looks at a complete box after actually seeing the line.
+            Some(false) if active.line == Visible => active.line = MissingOnce,
+            Some(false) if active.line == MissingOnce => return self.finish_compaction(),
+            None if active.line == MissingOnce => active.line = Visible,
+            _ if active.line == Escaped => return self.finish_compaction(),
+            _ => {}
+        }
+        self.compaction = Some(active);
+    }
+
+    /// Claude Code 2.1.358 draws the status immediately above its input
+    /// box, sometimes with a tip and a blank line. Never scan the transcript.
+    fn claude_compaction_line(&self) -> Option<bool> {
+        let mut rows = (0..self.terminal.size().0).rev().map(|row| {
+            self.terminal
+                .row_cells(row)
+                .ok()
+                .map(|cells| super::approval_dialog::text_of(&cells))
+        });
+        let rule =
+            |line: &str| line.starts_with("───") && line.trim_end().chars().all(|c| c == '─');
+        // Skip trailing space and up to two status rows below the box.
+        let mut footer = 0;
+        loop {
+            let row = rows.next()??;
+            if rule(&row) {
+                break;
+            }
+            if !row.trim().is_empty() {
+                footer += 1;
+                if footer > 2 {
+                    return None;
+                }
             }
         }
+        if !rows.next()??.starts_with('❯') || !rule(&rows.next()??) {
+            return None;
+        }
+        for row in rows.take(3) {
+            let row = row?;
+            let text = row.trim_end();
+            if text.is_empty() || text.trim_start().starts_with('⎿') {
+                continue;
+            }
+            return Some(
+                text.strip_prefix(['·', '✢', '✳', '✶', '✻', '✽'])
+                    .and_then(|s| s.strip_prefix(" Compacting conversation…"))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(" (")),
+            );
+        }
+        Some(false)
     }
 
     pub(super) fn compaction_changed(&self) -> bool {
-        self.compaction.and_then(|(_, since)| since)
+        self.compacting_since()
             != self
                 .agent_runtime_state()
                 .and_then(|state| state.compacting_since_unix_ms)
@@ -1112,7 +1205,15 @@ impl TerminalReplay {
             self.interrupt_requested = true;
             self.queued_turn_interrupted();
         }
-        self.compaction = None;
+        // Escape is an immediate end. If Claude still draws the line at
+        // the next tick, keep the original start for that same pause.
+        let interrupted = self.compaction;
+        self.finish_compaction();
+        if let Some(mut active) = interrupted.filter(|active| active.since_ms.is_some()) {
+            active.holds_submit = false;
+            active.line = CompactionLine::Escaped;
+            self.compaction = Some(active);
+        }
         self.count_key(|keys| keys.escapes = keys.escapes.saturating_add(1));
         let now = Instant::now();
         self.person_answered_dialog(now);
@@ -1471,7 +1572,10 @@ impl TerminalReplay {
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
-        self.compaction = None;
+        // A message sent meanwhile waits for its own acknowledgement.
+        if let Some(active) = self.compaction.as_mut() {
+            active.holds_submit = false;
+        }
         self.launch_conversation_in_doubt |= submitted != SubmittedInput::DialogAnswer;
         self.person_answered_dialog(now);
         self.program_status.forget_turn();

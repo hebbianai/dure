@@ -1,5 +1,5 @@
 pub use hmux_session_protocol::{
-    AgentIdentitySource, AgentInputReason, AgentMessageTurn, AgentProgressPhase,
+    AgentCompaction, AgentIdentitySource, AgentInputReason, AgentMessageTurn, AgentProgressPhase,
     AgentProgressProjection, AgentProgressReport, AgentProvider, AgentRuntimeActivity,
     AgentRuntimeAttention, AgentRuntimeLifecycle, ExecutionLocation, ExecutionLocationSource,
     FreshPromptLetGoReason, FreshPromptProjection, FreshPromptState, HeldMessageSender,

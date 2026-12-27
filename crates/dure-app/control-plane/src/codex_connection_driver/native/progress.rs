@@ -1,6 +1,6 @@
 //! Bounded provider evidence, never terminal output or a status-poll heartbeat.
 use dure_provider_profile::transcript::inbox_wake::InboxWake;
-use hmux_client::{AgentMessageTurn, AgentProgressPhase, AgentProgressReport};
+use hmux_client::{AgentCompaction, AgentMessageTurn, AgentProgressPhase, AgentProgressReport};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -23,7 +23,7 @@ pub(super) fn wake_message(message: &Value) -> Option<String> {
 }
 
 pub(super) struct Progress {
-    pub(super) compaction_edge: Option<bool>,
+    pub(super) compaction_edge: Option<AgentCompaction>,
     source: String,
     sequence: u64,
     turn: Option<String>,
@@ -136,7 +136,11 @@ impl Progress {
                 };
                 let kind = message.pointer("/params/item/type").and_then(Value::as_str);
                 if kind == Some("contextCompaction") {
-                    self.compaction_edge = Some(method == "item/started");
+                    self.compaction_edge = Some(if method == "item/started" {
+                        AgentCompaction::Started
+                    } else {
+                        AgentCompaction::Ended
+                    });
                     self.advance();
                     return true;
                 }

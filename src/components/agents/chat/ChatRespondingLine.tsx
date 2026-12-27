@@ -38,7 +38,7 @@ export function ChatRespondingLine({
 }) {
 	return (
 		<div className="flex min-w-0 items-baseline gap-2 text-[0.85em]">
-			{(responding || compacting) && <TextShimmer className="shrink-0">{t(compacting ? "agents.chat.compacting" : "agents.chat.streaming")}</TextShimmer>}
+			{(responding || compacting) && <TextShimmer className="shrink-0">{compacting ? `${t("common.compacting")}…` : t("agents.chat.streaming")}</TextShimmer>}
 			{children}
 			{sinceMs !== null && <LiveElapsed startedAtMs={sinceMs} />}
 		</div>

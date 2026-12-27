@@ -106,7 +106,7 @@ impl TerminalReplay {
         {
             return Ok(false);
         }
-        if report.compacting.is_some() || report.compaction_pending {
+        if report.compaction.is_some() {
             // A new boundary can update presentation, never settle a turn.
             return Ok(true);
         }

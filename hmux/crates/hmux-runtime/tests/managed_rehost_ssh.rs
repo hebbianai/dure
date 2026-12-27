@@ -1257,8 +1257,7 @@ fn remote_waiting_fence(
                 scheduled_only: false,
                 startup_gate: None,
                 resolved_startup_gate: None,
-                compacting: None,
-                compaction_pending: false,
+                compaction: None,
                 turn_failure: None,
             },
         )

@@ -243,9 +243,7 @@ impl TerminalReplay {
         {
             self.compaction = None;
         }
-        if let Some((_, Some(since))) = self.compaction {
-            published.compacting_since_unix_ms = Some(since);
-        }
+        published.compacting_since_unix_ms = self.compacting_since();
         published.attention_since_unix_ms = self.attention_since(&published);
         self.published_agent_runtime_state = Some(published.clone());
         Some(published)
