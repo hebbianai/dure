@@ -17,6 +17,7 @@ import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
 const calls = vi.hoisted(() => ({
@@ -24,6 +25,10 @@ const calls = vi.hoisted(() => ({
 	place: vi.fn(async () => true),
 	move: vi.fn<AccountMove>(),
 	logins: vi.fn<(profileId?: string) => unknown>(),
+	launch: vi.fn<() => unknown>(),
+}));
+vi.mock("@/components/work/useWorkLaunchSelection", () => ({
+	useWorkLaunchSelection: () => ({ launch: calls.launch(), busy: false }),
 }));
 vi.mock("@/lib/agents/backendLoginRegistry", async (original) => ({
 	...(await original<typeof import("@/lib/agents/backendLoginRegistry")>()),
@@ -84,6 +89,7 @@ function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionVie
 		...fixture,
 		page: fixture.page && { ...fixture.page, latestFailure },
 		resendFailedTurn: resend,
+		sendUnconfirmedAgain: vi.fn(async () => {}),
 		...session,
 	});
 	useAgentAttention.setState({ displayStates: { chatty: "error" } });
@@ -394,4 +400,75 @@ it("keeps the line while the session holds no reason, or works again", () => {
 	cleanup();
 	failed("usage_limit", { activeTurn: { turnId: "turn-2" } as never });
 	expect(screen.getByText("the line")).toBeTruthy();
+});
+
+/** The week of one model full, with room left for the others. */
+const modelFull = (credentialId: string, usedPercent = 100) => {
+	const { usage: windows } = read(credentialId, 20);
+	return {
+		credentialId,
+		usage: {
+			...windows,
+			modelWeekly: [{ model: "Opus", usedPercent, resetsAtMs: Date.now() + 3_600_000, capturedAtMs: Date.now() }],
+		},
+	};
+};
+const opusLimit = t("agents.chat.turnFailure.modelLimit", { model: "Opus" });
+
+it.each([
+	{ beside: false, failedAtMs: 12_001 },
+	{ beside: true, failedAtMs: 12_002 },
+])("says a limit of one model, and offers another model beside the account, with the work beside: $beside", async ({ beside, failedAtMs }) => {
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, model: "claude-opus-4-1" }));
+	anotherAccount();
+	usage = [modelFull("acc-team"), modelFull("acc-spare", 10)];
+	failed("usage_limit", {}, agent, beside, failedAtMs);
+	expect(await screen.findByText(opusLimit)).toBeTruthy();
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+		toSpare,
+		t("agents.chat.recovery.chooseModel"),
+		...(beside ? [] : [t("work.conversation.showWork")]),
+	]);
+	await press(t("agents.chat.recovery.chooseModel"));
+	expect(useWorkSideStore.getState().byRow.get("row")).toMatchObject({ open: true, tab: "about" });
+});
+
+it("offers no account whose own limit of that model is full", async () => {
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, model: "claude-opus-4-1" }));
+	anotherAccount();
+	usage = [modelFull("acc-team"), modelFull("acc-spare")];
+	failed("usage_limit", {}, agent, true, 12_003);
+	expect(await screen.findByText(opusLimit)).toBeTruthy();
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+		t("agents.chat.recovery.chooseAccount"),
+		t("agents.chat.recovery.chooseModel"),
+	]);
+});
+
+it("keeps the account's sentence where every model is stopped", async () => {
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, model: "claude-opus-4-1" }));
+	anotherAccount();
+	failed("usage_limit", {}, agent, true, 12_004);
+	await screen.findByRole("button", { name: toSpare });
+	expect(screen.getByText(t("agents.chat.turnFailure.usageLimit"))).toBeTruthy();
+	expect(screen.queryByRole("button", { name: t("agents.chat.recovery.chooseModel") })).toBeNull();
+});
+
+it("knows the model of an agent on the provider's default from what its session reported", async () => {
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, model: null }));
+	anotherAccount();
+	usage = [modelFull("acc-team"), modelFull("acc-spare")];
+	const fixture = chatComposerSessionFixture("claude");
+	const row = fixture.page?.rows[0];
+	if (!fixture.page || !row) throw new Error("the fixture has a row");
+	const init = { type: "provider_evidence", namespace: "provider.claude", kind: "provider_session_initialized", value: { model: "claude-opus-4-1" } };
+	failed("usage_limit", {
+		page: {
+			...fixture.page,
+			latestFailure: { itemId: "failed-1", createdAtMs: 12_005, reason: "usage_limit", userInput: "Review the login" },
+			rows: [{ ...row, item: { ...row.item, itemId: "init", body: init as never } }, ...fixture.page.rows],
+		},
+	}, agent, true);
+	expect(await screen.findByText(opusLimit)).toBeTruthy();
+	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
 });

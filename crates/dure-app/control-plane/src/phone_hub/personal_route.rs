@@ -820,8 +820,10 @@ pub(crate) async fn pass(
         };
         if here && busy {
             route.live.insert(agent.clone());
-        } else {
-            route.live.remove(agent);
+        } else if route.live.remove(agent) {
+            // Its turn on what it was given ended, or the agent did. The
+            // Work list reads again whether it has the person's message.
+            state.phone_hub.personal_progress.invalidate();
         }
     }
     for (delivery, agent) in pending {

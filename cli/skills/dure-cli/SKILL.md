@@ -37,7 +37,7 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   `dure run --space`, `dure run --project` and `dure client`, all in the `dure` skill.
   The id of a pane that shows an agent also selects that agent for `read`,
   `send`, `send-keys`, `wait`, `logs` and `enter`, whether or not a window has
-  mounted the pane; `client pane state` answers only mounted panes.
+  mounted the pane; `client pane state` opens its Space behind what is on screen.
 
 Showing the person a result needs no identifier: `dure notify --file PATH -- "what
 it shows"` puts the file in your conversation with them, on the computer and the
@@ -107,6 +107,9 @@ to push its changes to a branch that Dure names, `codex/dure-…` or `claude/dur
 unless the task says not to publish. Otherwise, also when Dure can't tell, it asks for a
 push only if the task does. For Codex, the person choosing Always for a repository in the
 app counts as private does.
+When a cloud start is missing a step that only your person can do, such as a sign-in or a
+published environment, `dure run` names it with what it means for them. Ask them once,
+and don't take the step yourself.
 `--push` adds a request to push to the task, `--no-push` one not to publish. A push to a
 public repository can't be taken back, so pass `--push` there only when your own task calls for it. Dure brings the pushed branch into the
 project when the turn ends, without changing its checkout. Otherwise the changes stay
@@ -160,7 +163,8 @@ names the backend and its `capabilityCount`; pass `--verbose` when you need the
 full `capabilities` list (also on `dure projects … --json`).
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
-the person in its window, or on their paired phone. The receipt's error is
+the person in its main window, for a server in the app on the computer that added
+it. On their own computer, their paired phone asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run

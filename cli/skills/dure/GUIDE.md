@@ -405,7 +405,8 @@ The CLI previews and then applies one durable backend plan, so retries reuse
 the same operation instead of creating a second agent.
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
-the person in its window, or on their paired phone. The receipt's error is
+the person in its main window, for a server in the app on the computer that added
+it. On their own computer, their paired phone asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -988,6 +989,14 @@ To pause a schedule, use `schedule set --disabled`, and resume it with
 is kept, and the schedule keeps its ID and revision history. Read the revision
 from `schedule show`. The backend refuses a stale revision.
 
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
+folder trust or an answer before its first turn, and a sign-in or usage limit still counts
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
+
 With no `--project` or `--path`, the backend resolves the current directory.
 Schedules use an isolated Git worktree by default. For operational tasks, pass
 `--no-worktree` to run in the registered project root, including a non-Git folder:
@@ -1387,11 +1396,12 @@ dure client project add /repo --space <space-id-or-name>
 ```
 
 To tidy a Space, `dure spaces show <space-id>` lists every saved pane with its
-session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, including
-panes no window has mounted; `client pane state` answers only mounted panes and
-returns `pane_not_found` for the rest. Status `detached` is a mounted pane that
-shows no terminal now: it is too small and shows a status card, it is hidden
-behind another tab or window, or its large window has the terminal. That
+session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, without
+opening anything. `client pane state` and `pane act` open the Space of a pane no
+window has opened yet, and `pane create` opens the Space it names; none of them
+brings it to the front. Status `detached` is a pane that shows no terminal
+now: it is too small and shows a status card, it is hidden behind another tab or
+window, its Space is not on screen, or its large window has the terminal. That
 says nothing about the session (`dure ls` does), and the actions the pane lists
 need no terminal. `terminal.input` is one of them: without a terminal it takes
 one line at a time and goes through the session's Host. A Space behind another

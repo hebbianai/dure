@@ -98,6 +98,7 @@ function session(): AgentChatSessionView {
 		readProviderHistory: vi.fn(async () => null),
 		send: vi.fn(async () => {}),
 		resendFailedTurn: vi.fn(async () => {}),
+		sendUnconfirmedAgain: vi.fn(async () => {}),
 		answerCloudQuestion: vi.fn(async () => {}),
 		retryTurn: vi.fn(async () => {}),
 		editRetryableTurn: vi.fn(async () => undefined),
@@ -1220,9 +1221,10 @@ describe("AgentChatSurface", () => {
 	});
 
 	it.each([
-		[true, "check", "startNew"],
-		[false, "startNew", "check"],
-	] as const)("says calmly that contact with a cloud turn was lost, resumable %s", (resumable, next, other) => {
+		[true, undefined, "check", "startNew"],
+		[true, true, "followed", "check"],
+		[false, undefined, "startNew", "check"],
+	] as const)("says calmly that contact with a cloud turn was lost, resumable %s, followed %s", (resumable, followed, next, other) => {
 		const value = session();
 		const page = value.page!;
 		page.binding.providerId = "codex";
@@ -1236,6 +1238,7 @@ describe("AgentChatSurface", () => {
 					reason: "The whole reason in English",
 					cause,
 					resumable,
+					followed,
 				}),
 			],
 			["session_ready", null],

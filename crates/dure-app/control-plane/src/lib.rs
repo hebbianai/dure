@@ -879,6 +879,8 @@ struct ServiceState {
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
+    /// Progress probes run at most once a minute, independently of admissions.
+    schedule_review: Mutex<schedule_runtime::Review>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
@@ -4953,6 +4955,9 @@ fn agent_conversation_api_error(
             _ => error.code().into(),
         },
         details: match error {
+            AgentConversationApiErrorV1::WorkspaceUnavailable => Some(json!({
+                "reasonCode": agent_conversation_recover::WORKSPACE_UNAVAILABLE
+            })),
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
             }
@@ -4977,6 +4982,7 @@ fn agent_conversation_disposition(
 
     match error {
         AgentConversationApiErrorV1::RequestInvalid
+        | AgentConversationApiErrorV1::WorkspaceUnavailable
         | AgentConversationApiErrorV1::NotFound
         | AgentConversationApiErrorV1::SteerUnsupported
         | AgentConversationApiErrorV1::ProviderFailed(_)

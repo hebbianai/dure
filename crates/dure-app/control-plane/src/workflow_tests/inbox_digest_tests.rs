@@ -72,6 +72,75 @@ async fn retry_at(state: &ServiceState, now: i64, attempted: &mut HashMap<String
 }
 
 #[tokio::test]
+async fn eight_work_wakes_for_an_exited_session_leave_the_retry_round_to_a_live_agent() {
+    let reasons = [
+        dure_app_sqlite::WORK_REBOUND_WAKE_REASON,
+        crate::interaction_wake::work::CHECK_AT_REST,
+    ];
+    let outcomes = reasons
+        .into_iter()
+        .cycle()
+        .take(8)
+        .map(|reason| DeliveryOutcome::Fail(reason, false))
+        .chain([held(), DeliveryOutcome::Succeed]);
+    let (_root, state, _launcher, deliverer) =
+        fixture_with_delivery(Vec::new(), outcomes.collect()).await;
+    let (_, opened) = send_backlog(&state, vec![Value::Null; 8]).await;
+    let descriptor = |session: &WorkflowSessionGenerationV1, exited: bool| {
+        fs::write(
+            state.hmux_identity.discovery_root.join(format!("session-{}.json", session.session_id)),
+            serde_json::to_vec(&json!({
+                "schema_version": 1, "session_id": session.session_id,
+                "workspace_id": session.workspace_id, "session_class": "managed",
+                "lifecycle": if exited { "exited" } else { "ready" },
+                "provider_id": session.provider_id, "runner_principal": session.runner_principal,
+                "runner_instance": session.runner_instance, "channel_epoch": session.channel_epoch,
+                "host_instance_id": session.host_instance_id, "terminal_epoch": session.terminal_epoch,
+                "output_seq": "7", "health": if exited { "exited" } else { "healthy" },
+            })).unwrap(),
+        ).unwrap();
+    };
+    descriptor(&deliverer.requests()[0].session, true);
+    let lead = state
+        .store
+        .agent_checkpoint_binding_authority(&AgentIdV1::new("lead-agent").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let live = WorkflowSessionGenerationV1::from_checkpoint_authority(
+        &lead,
+        &ProviderIdV1::new("claude").unwrap(),
+    );
+    descriptor(&live, false);
+    let mut run = existing_session_run_body();
+    run["session"] = json!(live);
+    run["idempotencyKey"] = json!("live-agent-run");
+    let created = invoke_orchestration(&state, "live-run", "run.create", run).await;
+    let body = json!({
+        "schemaVersion": 1, "session": live, "title": "Next task",
+        "expectedEndpointRef": created["receipt"]["context"]["endpointFence"]["endpointRef"]
+    });
+    send_update(&state, &body, 8, Value::Null, opened + 1_000).await;
+    let waiting = state
+        .store
+        .queued_orchestration_wakes(&reasons, i64::MAX, 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 8);
+    let mut attempted = HashMap::new();
+    let now = opened + HOUR_MS;
+    retry_at(&state, now, &mut attempted).await;
+    let requests = deliverer.requests();
+    assert_eq!(requests.len(), 10);
+    assert_eq!(requests[9].session, live);
+    assert_eq!(requests[9].handoff, requests[8].handoff);
+    retry_at(&state, now + 15_000, &mut attempted).await;
+    for entry in waiting {
+        assert_eq!(attempted[entry.delivery.receipt_id.as_str()], now);
+    }
+}
+
+#[tokio::test]
 async fn a_backlog_held_by_unsent_text_reaches_the_worker_as_one_digest() {
     // Five opens and two retries are held; the third retry is written. The
     // fake deliverer panics on any prompt after that.
@@ -423,27 +492,12 @@ async fn a_wake_no_delivery_has_stands_for_nothing_here() {
     }
 }
 
-/// Moving a worker's inbox to a new Session re-queues unread Messages once
-/// (`session_rebound`) so the new Session is woken once for the backlog,
-/// while already-read Messages are not re-announced (#2429).
-#[tokio::test]
-async fn rebind_reannounces_unread_messages_once_and_skips_read_messages() {
-    let (_root, state, _launcher, deliverer) =
-        fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed; 3]).await;
-    let (context, body) = prepare_exact_session_message(&state).await;
-    let source: WorkflowSessionGenerationV1 =
-        serde_json::from_value(body["session"].clone()).unwrap();
-    let opened_at = crate::now_ms().unwrap();
-
-    // Two unread Messages arrive on `source`: the first writes a wake, the
-    // second rides behind it (`earlier_wake_unread`). Neither is read.
-    send_update(&state, &body, 0, Value::Null, opened_at).await;
-    send_update(&state, &body, 1, Value::Null, opened_at + 100).await;
-    assert_eq!(deliverer.requests().len(), 1);
-    assert_eq!(deliverer.requests()[0].session, source);
-
-    // The Agent moves to a new Session (restart, account switch, or live
-    // switch at idle) without having read its inbox.
+/// Move the existing inbox and its unread deliveries to the resumed Host.
+pub(super) async fn resume_inbox(
+    state: &ServiceState,
+    source: &WorkflowSessionGenerationV1,
+    opened_at: i64,
+) -> WorkflowSessionGenerationV1 {
     let target = WorkflowSessionGenerationV1 {
         session_id: "worker-session-rebound-2429".into(),
         runner_instance: "worker-instance-rebound-2429".into(),
@@ -512,6 +566,30 @@ async fn rebind_reannounces_unread_messages_once_and_skips_read_messages() {
         serde_json::to_value(receipt.outcome).unwrap(),
         json!("rebound")
     );
+
+    target
+}
+
+/// Moving a worker's inbox to a new Session re-queues unread Messages once
+/// (`session_rebound`) so the new Session is woken once for the backlog,
+/// while already-read Messages are not re-announced (#2429).
+#[tokio::test]
+async fn rebind_reannounces_unread_messages_once_and_skips_read_messages() {
+    let (_root, state, _launcher, deliverer) =
+        fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed; 3]).await;
+    let (context, body) = prepare_exact_session_message(&state).await;
+    let source: WorkflowSessionGenerationV1 =
+        serde_json::from_value(body["session"].clone()).unwrap();
+    let opened_at = crate::now_ms().unwrap();
+
+    // Two unread Messages arrive on `source`: the first writes a wake, the
+    // second rides behind it (`earlier_wake_unread`). Neither is read.
+    send_update(&state, &body, 0, Value::Null, opened_at).await;
+    send_update(&state, &body, 1, Value::Null, opened_at + 100).await;
+    assert_eq!(deliverer.requests().len(), 1);
+    assert_eq!(deliverer.requests()[0].session, source);
+
+    let target = resume_inbox(&state, &source, opened_at).await;
 
     // Exactly one unread delivery carries `session_rebound`, and flushing
     // `target` writes one wake for the whole backlog.

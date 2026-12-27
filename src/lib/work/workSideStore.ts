@@ -11,6 +11,7 @@ import type { ConversationKey, TeamAttachment } from "@/lib/team/teamModel";
 import { WORK_SIDE_TABS, type WorkSideTab } from "@/lib/work/workSideState";
 
 const STORAGE_KEY = "dure-main-window-work-side";
+const WIDTHS_KEY = `${STORAGE_KEY}-widths`;
 
 export interface WorkSidePreviewTarget {
 	readonly conversation: ConversationKey;
@@ -26,6 +27,8 @@ interface WorkSideSelection {
 
 interface WorkSideState {
 	byRow: ReadonlyMap<string, WorkSideSelection>;
+	widthByRow: ReadonlyMap<string, number>;
+	setWidth(key: string, width: number | undefined): void;
 	previewByRow: ReadonlyMap<string, WorkSidePreviewTarget>;
 	/** Rows whose agent's terminal the person opened in the column itself, and
 	 * whether the keyboard was in it when that column went away. It outlives
@@ -38,25 +41,37 @@ interface WorkSideState {
 	close(key: string, dialog?: string): void;
 }
 
-function restoredPanels(storage?: Storage) {
-	const panels = new Map<string, WorkSideSelection>();
-	const raw = readPresentationItem(storage, STORAGE_KEY);
-	if (!raw) return panels;
+function savedEntries(storage: Storage | undefined, key: string) {
+	const raw = readPresentationItem(storage, key);
 	try {
-		const tabs = asRecord(JSON.parse(raw));
-		for (const [key, value] of Object.entries(tabs ?? {})) {
-			const tab = WORK_SIDE_TABS.find((candidate) => candidate === value);
-			if (tab) panels.set(key, { open: true, tab });
-		}
+		return raw ? Object.entries(asRecord(JSON.parse(raw)) ?? {}) : [];
 	} catch {
-		// A damaged preference leaves the panels closed.
+		return [];
 	}
-	return panels;
 }
 
 export function createWorkSideStore(storage?: Storage) {
+	const panels = new Map<string, WorkSideSelection>();
+	for (const [key, value] of savedEntries(storage, STORAGE_KEY)) {
+		const tab = WORK_SIDE_TABS.find((candidate) => candidate === value);
+		if (tab) panels.set(key, { open: true, tab });
+	}
+	// A closed panel retains its chosen width, independently of which tabs reopen.
+	const widths = new Map<string, number>();
+	for (const [key, value] of savedEntries(storage, WIDTHS_KEY)) {
+		if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) widths.set(key, value);
+	}
 	const store = create<WorkSideState>()((set) => ({
-		byRow: restoredPanels(storage),
+		byRow: panels,
+		widthByRow: widths,
+		setWidth: (key, width) =>
+			set((state) => {
+				if (state.widthByRow.get(key) === width) return state;
+				const widthByRow = new Map(state.widthByRow);
+				if (width === undefined) widthByRow.delete(key);
+				else widthByRow.set(key, width);
+				return { widthByRow };
+			}),
 		previewByRow: new Map(),
 		columnTerminals: new Map(),
 		setColumnTerminal: (key, keyboard) =>
@@ -105,7 +120,11 @@ export function createWorkSideStore(storage?: Storage) {
 			}),
 	}));
 	if (storage) {
-		store.subscribe(({ byRow }) => {
+		store.subscribe(({ byRow, widthByRow }, previous) => {
+			if (widthByRow !== previous.widthByRow) {
+				writePresentationItem(storage, WIDTHS_KEY, JSON.stringify(Object.fromEntries(widthByRow)));
+			}
+			if (byRow === previous.byRow) return;
 			// Only open panels need restoring. Closing removes the saved entry.
 			const tabs = [...byRow]
 				.filter(([, panel]) => panel.open)

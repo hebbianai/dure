@@ -114,6 +114,9 @@ impl StoreState {
         receipt.wake.as_ref().is_some_and(|wake| {
             wake.state == DeliveryWakeState::QueuedUntilNextTurn
                 && !wake.superseded()
+                && !wake.reason_code.as_ref().is_some_and(|reason| {
+                    reason.as_str() == crate::contract::UNCONFIRMED_WAKE_REASON
+                })
                 && (receipt.state == DeliveryState::Queued || !wake.rides_with_earlier_wake())
         })
     }
