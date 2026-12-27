@@ -76,6 +76,9 @@ pub struct ProcessTreeUsage {
 pub struct ProcessRecord {
     pub pid: u32,
     pub parent_pid: u32,
+    /// 0 for every process on Windows, which has no such sessions: a caller
+    /// there must tell programs apart another way.
+    ///
     /// POSIX process-session id (`sid`), sampled on the Host that owns the
     /// process. A remote client must never infer this from its local process
     /// table.

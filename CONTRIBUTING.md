@@ -34,8 +34,8 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Phone native crate | `pnpm verify:push:mobile-rust` | Untested | Untested | CI | Untested |
 | Phone native crate for Android | `pnpm mobile-rust:android` | Untested | Untested | CI | Untested |
 | Phone native crate for iOS | `pnpm mobile-rust:ios` | CI | Untested | No | No |
-| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | No |
-| Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | No |
+| Process sampler | `pnpm sampler:verify` | Yes | Untested | CI | CI |
+| Process sampler tests and lints | `pnpm sampler:test`, `pnpm sampler:clippy` | CI | Untested | CI | CI |
 | Hmux and desktop lints | `pnpm verify:push:rust-linux` | In the two rows below | No | CI | No |
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | [One crate at a time](#hmux-tests-on-linux), x86_64 | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |

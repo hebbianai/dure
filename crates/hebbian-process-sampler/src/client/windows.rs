@@ -99,17 +99,7 @@ impl SharedProcessSampler {
 mod tests {
     use super::*;
     use crate::AgentProvider;
-    use std::process::{Command, Stdio};
-
-    const WAITS: &str = "ZZ_WINDOWS_CLIENT_CHILD_WAITS";
-
-    /// Not a test of its own: the program the next test starts.
-    #[test]
-    fn a_child_waits_for_its_input() {
-        if std::env::var_os(WAITS).is_some() {
-            let _ = std::io::stdin().read_line(&mut String::new());
-        }
-    }
+    use crate::os::windows::tests::waiting;
 
     #[test]
     fn an_agent_a_program_here_started_is_found_under_it() {
@@ -119,13 +109,7 @@ mod tests {
             .unwrap();
         let program = folder.path().join("claude.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-        let mut child = Command::new(&program)
-            .args(["a_child_waits_for_its_input", "--nocapture"])
-            .env(WAITS, "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        let child = waiting(&program);
         // Of this test alone: the shared one may have listed before the child
         // was there.
         let sampler = SharedProcessSampler {
@@ -137,13 +121,14 @@ mod tests {
         let found = sampler.agent_process(std::process::id());
         let foreground = sampler.foreground_process(std::process::id());
         let usage = sampler.process_tree_usage(std::process::id());
-        let started = crate::process_start_time(child.id());
-        child.kill().unwrap();
-        child.wait().unwrap();
+        let pid = child.0.id();
+        let started = crate::process_start_time(pid);
+        // Ended first: a folder with a running program can't be removed.
+        drop(child);
         assert_eq!(
             found.unwrap(),
             Some(AgentProcess {
-                pid: child.id(),
+                pid,
                 provider: AgentProvider::Claude,
                 start_time: started.unwrap(),
             })

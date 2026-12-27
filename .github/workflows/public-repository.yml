@@ -1133,8 +1133,8 @@ jobs:
             exit 1
           fi
       - name: Test and lint the process sampler on macOS
-        # The sampler checks run on Linux; its census code differs here, and
-        # Linux clippy never compiles the macOS code. A step of this job, which
+        # The sampler checks run on Linux and Windows; its census code differs
+        # here, and their clippy never compiles the macOS code. A step of this job, which
         # runs on a hosted Mac anyway, instead of a job that takes another. A
         # change to the sampler waits for this job.
         if: needs.plan.outputs.run_sampler_checks == 'true'

@@ -6,7 +6,7 @@ pub(crate) mod listing;
 pub(crate) mod naming;
 pub(crate) mod programs;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(windows)]
 pub use windows::{
     process_argv, process_cpu_time, process_resources, process_start_time, process_start_unix_ms,

@@ -204,11 +204,12 @@ fn split(mut line: Vec<u16>) -> Option<Vec<String>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::path::Path;
     use std::process::{Child, Command, Stdio};
 
-    struct Running(Child);
+    pub(crate) struct Running(pub(crate) Child);
 
     impl Drop for Running {
         fn drop(&mut self) {
@@ -217,11 +218,22 @@ mod tests {
         }
     }
 
-    /// `more.com` waits for its input, which stays open.
-    fn waiting(arguments: &[&str]) -> Running {
+    const WAITS: &str = "ZZ_WINDOWS_CHILD_WAITS";
+
+    /// Not a test of its own: what [`waiting`] starts.
+    #[test]
+    fn a_child_waits_for_its_input() {
+        if std::env::var_os(WAITS).is_some() {
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+    }
+
+    /// `program`, this test program or a copy of it, until it is dropped.
+    pub(crate) fn waiting(program: &Path) -> Running {
         Running(
-            Command::new("more.com")
-                .args(arguments)
+            Command::new(program)
+                .args(["a_child_waits_for_its_input", "two words"])
+                .env(WAITS, "1")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .spawn()
@@ -235,14 +247,17 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis();
-        let child = waiting(&["/E", "two words"]);
+        let child = waiting(&std::env::current_exe().unwrap());
         let pid = child.0.id();
         let started = process_start_time(pid).unwrap();
         assert_eq!(process_start_time(pid), Some(started));
         let started = u128::from(process_start_unix_ms(started).unwrap());
         // The clock steps by up to 16 ms.
         assert!(started + 50 >= before && started < before + 60_000);
-        assert_eq!(process_argv(pid).unwrap()[1..], ["/E", "two words"]);
+        assert_eq!(
+            process_argv(pid).unwrap()[1..],
+            ["a_child_waits_for_its_input", "two words"]
+        );
         assert!(process_cpu_time(pid).is_some());
         assert!(process_resources(pid).open_descriptors.unwrap() > 0);
         assert!(!process_has_ended(pid));
@@ -250,7 +265,7 @@ mod tests {
 
     #[test]
     fn a_process_that_ended_is_no_longer_read_while_its_handle_is_open() {
-        let mut child = waiting(&[]);
+        let mut child = waiting(&std::env::current_exe().unwrap());
         let pid = child.0.id();
         child.0.kill().unwrap();
         child.0.wait().unwrap();
