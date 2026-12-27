@@ -32,11 +32,12 @@ async function terminalFailure({ observation, ...request }) {
   return settledStopReason(shown.session && sessionAgentState(shown.session));
 }
 
-/** Whether the terminal session `observation` shows has ended. False also
- * for a Chat, and when nothing could say. */
+/** Whether the terminal session `observation` shows has ended for good. False
+ * also for a Chat, while a restart of it is under way, and when nothing could
+ * say. */
 export async function terminalSessionEnded({ observation, ...request }) {
   const session = agentRuntimeTerminalSession(observation);
-  if (!session) return false;
+  if (!session || observation.pendingNativeRehost) return false;
   try {
     const shown = await collectSessionQuery({ action: "show", ...session, ...request, deadlineMs: READ_DEADLINE_MS });
     return shown.session?.liveness?.state === "exited";

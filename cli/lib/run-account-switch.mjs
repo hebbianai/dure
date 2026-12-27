@@ -454,8 +454,7 @@ export async function collectRunAccountSwitch({
       undone = await failedTurn();
       // A backend starts no Agent for a change that waits: nobody may be there
       // (#3902). Here its person is, so the command starts over and asks (#2961).
-      const ended = latest && !seen.pendingNativeRehost &&
-        await terminalSessionEnded({ observation: seen, backend, requestBackend, signal });
+      const ended = await terminalSessionEnded({ observation: seen, backend, requestBackend, signal });
       if (ended && !stillRuns && !late()) return { startOver: seen };
       stillRuns &&= ended;
       const hold = await readHold(backend);
