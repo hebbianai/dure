@@ -482,6 +482,17 @@ pub(super) async fn load_or_admit_with_activation(
             source_already_stopped || activation.defers_target(),
         )?;
 
+        let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
+        let profile = &target_execution_profile;
+        let mode = body.target_interaction_profile;
+        let wake = source_already_stopped || activation.wakes_after_stop();
+        if state
+            .first_setup_blocks(&source, provider, profile, mode, wake)
+            .await
+        {
+            return Err(state.first_setup_refusal(profile, true).await);
+        }
+
         // Only into a terminal session, whose first prompt says what became
         // of them (`successor_prompt`). A Chat is told nothing, so a move
         // into Chat waits for them, and what its row holds besides goes
