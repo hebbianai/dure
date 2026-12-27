@@ -188,6 +188,10 @@ dure run "implement user authentication"
 dure run --prompt-file brief.md
 dure run --prompt-file - < brief.md
 
+# Check this local repository for a live owner and record a new Run's claim.
+# A warning leaves the start in place. Numbers in the brief have no effect.
+dure run --issue 245 --prompt-file brief.md
+
 # Select a registered project by stable ID or a directory within its root.
 dure run --project project-id --provider codex "implement feature X"
 dure run --path /workspace/project "run the full test suite"

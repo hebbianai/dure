@@ -911,7 +911,7 @@ async function sendExactSession(sessionId, text, opts) {
   const guarded = managedInputDirectCompatible(compatibility, opts.draftGuard);
   const direct = sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
   if (direct.kind !== "success") throw direct.failure;
-  return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
+  return { ...direct.input, ...(guarded ? {} : { unguardedReason: "hmux" }), backgroundWork: binding.backgroundWork };
 }
 
 /** Input to a registered Agent, terminal or chat, as `dure send` and
@@ -2007,7 +2007,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
-    newAgent: !legacySpawn, appSelected: opts.account === undefined,
+    newAgent: !legacySpawn, appSelected: opts.account === undefined, issue: opts.issue,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,

@@ -1,0 +1,107 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempDisposableSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { parseLaunchArgs } from "../cli/lib/cli-options.mjs";
+import { issueOwners, missingTargetHint } from "../cli/lib/handoff.mjs";
+import { prepareIssue } from "../cli/lib/run-issue.mjs";
+import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+
+const backend = { profile: { id: "local", transport: { kind: "local" } } };
+const state = { lifecycle: "running", activity: "waiting", attention: "none" };
+function row(id, extra = {}) {
+  return {
+    sessionId: "session-" + id, workspaceId: "workspace-" + id,
+    clientProjection: { state: "current", agents: [{ id: "agent-" + id, name: id }] },
+    liveness: { state: "alive" }, runtime: { agentRuntimeState: state }, ...extra,
+  };
+}
+function scope(sessions, complete = true) {
+  return { environment: {}, backend, collect: async () => ({ kind: "dure.sessions.list", sessions, complete }) };
+}
+const held = (holder, more) => ({ claim: { holder, issue: "91", ...more } });
+
+describe("a missing send target", () => {
+  it("shows up to five real idle agents on the selected backend by exact ID", async () => {
+    const advice = await missingTargetHint({ ...scope(["a", "b", "c", "d", "e", "f"].map((id) => row(id))),
+      backend: { profile: { id: "office", transport: { kind: "ssh" } } }, backendSpecified: true });
+    expect(advice.match(/dure send --backend office agent-[a-e] --file brief.md/g)).toHaveLength(5);
+    expect(advice).not.toContain("agent-f");
+  });
+
+  it("leaves the caller, held inputs, background work and unavailable sessions out", async () => {
+    const busy = (id, changes) => row(id, { runtime: { agentRuntimeState: { ...state, ...changes } } });
+    const advice = await missingTargetHint({ ...scope([
+      row("self"), row("gone", { liveness: { state: "exited" } }),
+      row("unknown", { liveness: { state: "unknown" } }), busy("busy", { activity: "working" }),
+      busy("background", { backgroundWork: true }), busy("gate", { attention: "approval_required" }),
+      row("held", { heldPrompts: { count: 1 } }), row("first"),
+    ]), environment: { DURE_AGENT_ID: "agent-self" } });
+    expect(advice.trim().split("\n").slice(1)).toEqual(["  first  dure send agent-first --file brief.md"]);
+  });
+
+  it("offers a Run only after a complete empty lookup", async () => {
+    expect(await missingTargetHint(scope([]))).toContain("dure run --prompt-file brief.md");
+    expect(await missingTargetHint({ ...scope([]), source: "part 2.md" })).toContain("dure run --prompt-file 'part 2.md'");
+    expect(await missingTargetHint(scope([row("lost", { liveness: { state: "unknown" } })]))).toBe("");
+    expect(await missingTargetHint(scope([], false))).toBe("");
+    expect(await missingTargetHint({ collect: async () => { throw Error("slow host"); } })).toBe("");
+  });
+});
+
+describe("dure run --issue", () => {
+  it("accepts an explicit issue and never reads numbers from a brief", () => {
+    expect(parseLaunchArgs("run", ["--issue", "91", "Check #92"]).opts.issue).toBe("91");
+    expect(parseLaunchArgs("run", ["Check #92"]).opts.issue).toBeUndefined();
+    expect(parseLaunchArgs("run", ["--", "--issue", "92"]).opts.issue).toBeUndefined();
+    for (const args of [["--issue"], ["--issue", "0"], ["--issue", "x"], ["--issue", "1", "--issue", "2"]]) {
+      expect(parseLaunchArgs("run", args).error).toMatch(/issue/i);
+    }
+    expect(parseLaunchArgs("spawn", ["--issue", "91", "Work"]).error).toMatch(/issue/);
+  });
+
+  it("matches the bound session, drops stale and ambiguous claims and reports idle only from the live row", async () => {
+    const same = row("dup").clientProjection;
+    const list = scope([row("kept"), row("one", { clientProjection: same }),
+      row("two", { clientProjection: { state: "current", agents: [{ id: "other", name: "dup" }] } }),
+      row("closed", { liveness: { state: "exited" } }), row("new")]);
+    expect(await issueOwners(list, [
+      held("dup"), held("closed"), held("gone"), held("new", { sessionId: "old" }),
+      held("new", { sessionId: "session-new", workspaceId: "another" }),
+      held("new", { issue: "92" }), held("session-kept", { sessionId: "session-kept" }), held("agent-kept"),
+    ], "91")).toEqual([{ agentId: "agent-kept", name: "kept", idle: true }]);
+  });
+
+  it("records a successful new start only, never a replay or a failed start", async () => {
+    using repository = mkdtempDisposableSync(join(tmpdir(), "handoff-test-"));
+    execFileSync("git", ["init", "-q", repository.path]);
+    const requestBackend = vi.fn(async (_backend, request) => ({ result: request.operation === "work_claim.list"
+      ? { claims: [], complete: true } : { recorded: true } }));
+    const finish = await prepareIssue({ backend, requestBackend, issue: "91", root: repository.path, warn: vi.fn() });
+    const report = { receipt: succeededNativeReceipt() };
+    await finish(report, false);
+    await finish({ receipt: { state: "failed" } }, true);
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+    expect(await finish(report, true)).toEqual({ number: "91", owners: [], recorded: true });
+    expect(requestBackend.mock.calls[2][1]).toMatchObject({
+      operation: "work_claim.put", body: { claim: {
+        issue: "91", holder: report.receipt.plan.launch.sessionId,
+        repository: realpathSync(join(repository.path, ".git")),
+      } },
+    });
+    requestBackend.mockResolvedValueOnce({ result: {
+      claims: [held(report.receipt.plan.launch.sessionId, { issue: "92", paths: ["src/"] })], complete: true,
+    } });
+    expect(await finish(report, true)).toMatchObject({ recorded: false });
+    expect(requestBackend).toHaveBeenCalledTimes(4);
+  });
+
+  it("never reads another computer's checkout, and leaves unavailable claim storage advisory", async () => {
+    const requestBackend = vi.fn().mockRejectedValue(new Error("unsupported"));
+    const options = { root: process.cwd(), requestBackend, issue: "91", warn: vi.fn() };
+    expect(await prepareIssue({ ...options, backend: { profile: { transport: { kind: "ssh" } } } })).toBeNull();
+    expect(requestBackend).not.toHaveBeenCalled();
+    expect(await prepareIssue({ ...options, backend })).toBeNull();
+  });
+});

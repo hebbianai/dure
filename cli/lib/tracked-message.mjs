@@ -7,7 +7,7 @@ import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts/orchestration-envelope.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
-import { notAgentNorSession } from "./exact-session-input.mjs";
+import { backgroundAtSend, notAgentNorSession } from "./exact-session-input.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, sendTargetUnavailable } from "./send-failure.mjs";
 import { sessionExitedError } from "./send-target-session.mjs";
@@ -151,7 +151,7 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   if (!query.readCapability || !context.endpointFence?.endpointRef) throw new SendFailure(CONTEXT_UNAVAILABLE, "Exact message context unavailable. Nothing was sent.");
   const receiptPath = writeMessageTracking({ environment, name: interactionId,
     value: { apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query } });
-  const accepted = (deliveries) => ({ sessionId: session.sessionId, workspaceId: session.workspaceId,
+  const accepted = (deliveries) => ({ sessionId: session.sessionId, workspaceId: session.workspaceId, ...backgroundAtSend(live),
     receipt: { kind: "durable_message", interactionId, receiptPath, delivery: "accepted", deliveries } });
   const claim = senderClaim(backend, sender);
   let failure;
