@@ -160,7 +160,7 @@ pub use exited_retirement::{
 };
 #[cfg(feature = "local-runtime")]
 #[doc(hidden)]
-pub use managed_attach::prepare_managed_attach_receipt;
+pub use managed_attach::{managed_attach_refusal_code, prepare_managed_attach_receipt};
 #[cfg(feature = "local-runtime")]
 pub use session_builds::{SessionBuildUse, SessionBuilds, SessionBuildsError, safe_build_id};
 pub use session_liveness::{
@@ -318,12 +318,12 @@ pub use observer::{
     project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,
     project_working_directory_projection,
 };
-#[cfg(feature = "local-runtime")]
-pub use report_agent_state::ManagedAgentStateReporter;
 pub use report_agent_state::{
     AgentStateReport, AgentStateReportObservationFence, AgentStateReportOutcome,
     ProviderConversationIdentity,
 };
+#[cfg(feature = "local-runtime")]
+pub use report_agent_state::{ManagedAgentStateReporter, ReportWait};
 pub use session::{
     EndpointDescriptor, EndpointKind, ExitDescriptor, ProcessDescriptor, ProtocolVersion,
     SessionClass, SessionDescriptor, SessionFailureDescriptor, SessionLifecycle, SessionSelector,

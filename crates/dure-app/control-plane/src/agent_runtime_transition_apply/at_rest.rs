@@ -27,6 +27,10 @@ pub(super) struct AtRest {
     /// body with the field, so the same ID with another field is another
     /// request.
     fingerprint: Option<String>,
+    /// The change it replaces or ends holds its person's agreement, for the
+    /// account this request names too, that the accounts share the
+    /// conversation's folder.
+    agreed: bool,
 }
 
 impl AtRest {
@@ -40,6 +44,7 @@ impl AtRest {
         Self {
             end: Some(AgentRuntimeAtRestEndV1 { change_id, kind }),
             fingerprint: None,
+            agreed: false,
         }
     }
 
@@ -50,15 +55,19 @@ impl AtRest {
     /// stays, and nothing reads it.
     pub(super) async fn ended_by_a_person(
         state: &ServiceState,
-        agent_id: &AgentIdV1,
+        body: &AgentRuntimeTransitionApplyBodyV1,
     ) -> Result<Self, String> {
         let row = state
             .store
-            .agent_runtime_at_rest_row(agent_id)
+            .agent_runtime_at_rest_row(&body.agent_id)
             .await
             .map_err(store_error)?;
+        let now = clock_at_least(0)?;
         Ok(row
-            .map(|row| Self::of(Kind::Immediate, Some(row.change_id().to_owned())))
+            .map(|row| Self {
+                agreed: agreed_for(&row, body, now),
+                ..Self::of(Kind::Immediate, Some(row.change_id().to_owned()))
+            })
             .filter(|ends| ends.end.as_ref().is_some_and(|end| end.validate().is_ok()))
             .unwrap_or_default())
     }
@@ -89,6 +98,33 @@ impl AtRest {
             .as_ref()
             .is_some_and(AgentRuntimeAtRestEndV1::never_ends_work)
     }
+
+    /// Whether the accounts may share the conversation's folder for `body`:
+    /// its person agreed in this request, or for the same account in the
+    /// change it replaces or ends.
+    pub(super) fn shares_conversations(&self, body: &AgentRuntimeTransitionApplyBodyV1) -> bool {
+        body.share_conversations || self.agreed
+    }
+}
+
+/// Whether the change `row` holds has its person's agreement, for the
+/// account `body` names, that the accounts share the conversation's folder.
+/// It was given for that account. A request that names it again, to choose
+/// something beside it or to apply it at once, stands on it: no client is
+/// shown the agreement, so none could send it again. Only a change that
+/// still waits at `now_ms` lends it. One that ended, by its cause or its
+/// deadline, only shows why: its person agrees again for the next.
+fn agreed_for(row: &Row, body: &AgentRuntimeTransitionApplyBodyV1, now_ms: i64) -> bool {
+    let Row::Change(held) = row else {
+        return false;
+    };
+    held.waits_at(now_ms)
+        && held.shares_conversations
+        && held.choice.account.as_ref().is_some_and(|pick| {
+            body.target_execution_profile
+                .as_ref()
+                .is_some_and(|target| pick.id.as_deref() == target.reference_id())
+        })
 }
 
 /// What a change waits on: a running turn, work the turn left, a question or
@@ -349,11 +385,18 @@ pub(crate) async fn ask(
     // waiting change it was built on, or none. One that already ran is
     // answered as it was. A row no client can read is none a request has to
     // name: this request replaces it.
-    let (held, unread) = match store
+    let row = store
         .agent_runtime_at_rest_row(&body.agent_id)
         .await
-        .map_err(store_error)?
-    {
+        .map_err(store_error)?;
+    let asked_at = clock_at_least(0)?;
+    let at_rest = AtRest {
+        agreed: row
+            .as_ref()
+            .is_some_and(|row| agreed_for(row, &body, asked_at)),
+        ..at_rest
+    };
+    let (held, unread) = match row {
         Some(Row::Change(held)) => (Some(held.change_id), None),
         Some(Row::Unread { change_id, .. }) => (None, Some(change_id)),
         None => (None, None),
@@ -362,7 +405,7 @@ pub(crate) async fn ask(
         return Err(CONFLICT.into());
     }
     let agent_id = body.agent_id.clone();
-    let shares_conversations = body.share_conversations;
+    let shares_conversations = at_rest.shares_conversations(&body);
     let kept = match apply_marked(
         state,
         attempt_id,
@@ -808,14 +851,27 @@ async fn journal_of_try(
 /// The request the change makes of `source`, what its Agent runs on now:
 /// only what the person chose changes, so a pick made meanwhile is not
 /// undone. An account is taken with the login it has now, and an Agent that
-/// became a Chat meanwhile stays one.
+/// became a Chat meanwhile stays one. An account that can't be named any
+/// more is the error: the change ends with it.
 async fn body_over(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     change: &AgentRuntimeAtRestChangeV1,
 ) -> Result<AgentRuntimeTransitionApplyBodyV1, String> {
     let target_execution_profile = match &change.choice.account {
-        None => None,
+        // The request names no login and runs on the one its Agent has. One
+        // known by its ID alone must still be registered to start again:
+        // forgotten meanwhile, the change can never apply, so it ends with
+        // that cause, as a chosen account's does, instead of waiting out
+        // its day.
+        None => {
+            state
+                .credential_profiles
+                .with_generation(&source.provider_id, &source.execution_profile)
+                .await
+                .map_err(|error| error.code().to_string())?;
+            None
+        }
         Some(pick) => Some(match &pick.id {
             None => AgentExecutionProfileV1::ProviderDefault,
             Some(reference_id) => {
@@ -885,7 +941,9 @@ async fn end(
 /// way back is asked for at every look until it is admitted, so a backend
 /// that quit in between, or a store that failed, does not leave the Agent
 /// stopped. A way back whose own start fails leaves the Agent as any change
-/// whose target failed, for its person.
+/// whose target failed, for its person. The way back names no login: that
+/// is the one the Agent ran on, with the generation it has now where nobody
+/// claimed one, since no successor starts on a login nobody claimed.
 async fn go_back(
     state: &ServiceState,
     change: &AgentRuntimeAtRestChangeV1,
@@ -912,7 +970,7 @@ async fn go_back(
         source_stop_policy: failed.intent.source_stop_policy,
         only_if_ended: false,
         share_conversations: false,
-        target_execution_profile: Some(source.execution_profile.clone()),
+        target_execution_profile: None,
         target_provider_id: None,
         target_launch_selection: Some(AgentRuntimeLaunchSelectionV1 {
             model: source.model.clone(),
@@ -937,4 +995,93 @@ async fn go_back(
         );
     }
     Ok(if first { Tried::Ended } else { Tried::Nothing })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_app::AgentRuntimeAtRestPickV1;
+
+    const ASKED_AT: i64 = 1_000;
+
+    /// A change that waits for `account`, with or without its person's
+    /// agreement that the accounts share the conversation's folder.
+    fn held(account: Option<&str>, agreed: bool) -> AgentRuntimeAtRestChangeV1 {
+        AgentRuntimeAtRestChangeV1 {
+            agent_id: AgentIdV1::new("agent-1").unwrap(),
+            change_id: agent_runtime_at_rest_change_id("request-1"),
+            asked_revision: 1,
+            choice: AgentRuntimeAtRestChoiceV1 {
+                account: account.map(|id| AgentRuntimeAtRestPickV1 {
+                    id: Some(id.to_owned()),
+                }),
+                ..AgentRuntimeAtRestChoiceV1::default()
+            },
+            shares_conversations: agreed,
+            asked_at_ms: ASKED_AT,
+            deadline_ms: ASKED_AT + AGENT_RUNTIME_AT_REST_MAX_WAIT_MS,
+            cause: None,
+            tries: 0,
+        }
+    }
+
+    /// A request for `account` that carries no agreement.
+    fn to(account: Option<&str>) -> AgentRuntimeTransitionApplyBodyV1 {
+        AgentRuntimeTransitionApplyBodyV1 {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            agent_id: AgentIdV1::new("agent-1").unwrap(),
+            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+            expected_source_revision: Some(1),
+            expected_operation_id: None,
+            expected_journal_revision: None,
+            source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
+            share_conversations: false,
+            target_execution_profile: account.map(|id| {
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: id.to_owned(),
+                    credential_generation: None,
+                }
+            }),
+            target_provider_id: None,
+            target_launch_selection: None,
+        }
+    }
+
+    #[test]
+    fn an_agreement_holds_for_the_account_that_waits_and_for_no_other() {
+        let now = ASKED_AT + 1;
+        let row = Row::Change(held(Some("home"), true));
+        assert!(agreed_for(&row, &to(Some("home")), now));
+        // Nobody agreed to another account, or to a request that names none.
+        assert!(!agreed_for(&row, &to(Some("work")), now));
+        assert!(!agreed_for(&row, &to(None), now));
+        // Nobody agreed at all, or the change names no account.
+        let not_agreed = Row::Change(held(Some("home"), false));
+        assert!(!agreed_for(&not_agreed, &to(Some("home")), now));
+        let no_account = Row::Change(held(None, true));
+        assert!(!agreed_for(&no_account, &to(Some("home")), now));
+    }
+
+    #[test]
+    fn a_change_that_ended_lends_no_agreement() {
+        let mut ended = held(Some("home"), true);
+        let deadline = ended.deadline_ms;
+        assert!(agreed_for(
+            &Row::Change(ended.clone()),
+            &to(Some("home")),
+            deadline - 1
+        ));
+        assert!(!agreed_for(
+            &Row::Change(ended.clone()),
+            &to(Some("home")),
+            deadline
+        ));
+        ended.cause = Some("qa_target_rejected".to_owned());
+        assert!(!agreed_for(
+            &Row::Change(ended),
+            &to(Some("home")),
+            ASKED_AT + 1
+        ));
+    }
 }

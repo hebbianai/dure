@@ -243,7 +243,7 @@ mod tests {
             "workspace-1",
             "codex",
             hmux_runtime_contract::PermissionMode::Default,
-            "/tmp",
+            std::env::temp_dir(),
             vec!["codex".into()],
             24,
             80,
@@ -271,7 +271,7 @@ mod tests {
             "workspace-removal",
             "codex",
             hmux_runtime_contract::PermissionMode::Default,
-            "/tmp",
+            std::env::temp_dir(),
             vec!["codex".into()],
             24,
             80,
@@ -281,7 +281,10 @@ mod tests {
             hmux_runtime_contract::ProviderStateEnvironment::from_mutations(
                 std::collections::BTreeMap::from([(
                     "CODEX_HOME".into(),
-                    "/tmp/codex-profile".into(),
+                    std::env::temp_dir()
+                        .join("codex-profile")
+                        .to_string_lossy()
+                        .into_owned(),
                 )]),
                 std::collections::BTreeSet::from(["OPENAI_API_KEY".into()]),
             )

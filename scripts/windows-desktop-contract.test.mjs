@@ -288,22 +288,23 @@ describe("Windows desktop build gate", () => {
     expect(smoke).toContain('"structured-terminal-v1"');
   });
 
-  // The step skips itself where its test is missing, for builds of commits from
-  // before it, and cargo passes when a filter matches no test. On this commit
-  // neither may happen unseen.
-  test("hands files to a terminal that runs ssh.exe, with a test that is there", () => {
+  // Nothing else runs these tests on Windows, so the step names no test: a
+  // filter would leave the others out unseen, as it once did (#4365).
+  test("tests the whole Windows Host, a terminal that runs ssh.exe included", () => {
     const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
     const step = steps.find(
-      ({ name }) => name === "Hand files to a terminal that runs ssh.exe",
+      ({ name }) => name === "Test the Hmux runtime on Windows",
     );
     const target = "hmux/crates/hmux-runtime/tests/windows_native_runtime";
-    const guarded = `${target}/session_files.rs`;
+    const sshTest = `${target}/session_files.rs`;
 
-    expect(step.run).toMatch(/--test windows_native_runtime session_files$/);
-    expect(step.if).toContain(`hashFiles('${guarded}')`);
+    expect(step.run).toMatch(
+      /--bin hmux-runtime --test windows_native_runtime -- --test-threads=1$/,
+    );
+    expect(step.if).toBe("${{ inputs.ref == '' }}");
     expect(step["timeout-minutes"]).toBe(15);
     expect(read(`${target}.rs`)).toMatch(/^mod session_files;$/m);
-    expect(read(guarded)).toMatch(/^#\[test\]$/m);
+    expect(read(sshTest)).toMatch(/^#\[test\]$/m);
   });
 
   // `pnpm app:windows:verify` runs these on a Windows machine, and no check
