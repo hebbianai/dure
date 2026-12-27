@@ -86,6 +86,7 @@ function doctor(root, args) {
     ...process.env,
     HOME: root,
     DURE_HOME: path.join(root, ".dure"),
+    CODEX_HOME: path.join(root, ".codex"),
     DURE_APP_CHANNEL: "stable",
     DURE_CONTROL_PLANE_BIN: path.join(root, "no-control-plane"),
   };
@@ -123,18 +124,18 @@ describe("dure doctor", () => {
     );
   });
 
-  it("says so once this computer's backend lists more capabilities than an older reader accepts", () => {
+  it("says so once this computer's backend lists more capabilities than an older reader accepts", async () => {
     const root = home({ version: "0.2.93", catalogBytes: 0 });
-    const notices = (advertisedCapabilities) =>
-      orchestrationIntegrationDependency({
+    const notices = async (advertisedCapabilities) =>
+      (await orchestrationIntegrationDependency({
         cliScriptPath: CLI,
         channel: "stable",
         homeDirectory: root,
         environment: { DURE_HOME: path.join(root, ".dure") },
         advertisedCapabilities,
-      }).details.find((detail) => detail.provider === "claude").notices;
-    expect(notices(OLDER_READER_LIMITS.capabilities)).toEqual([]);
-    expect(notices(OLDER_READER_LIMITS.capabilities + 1)).toEqual([OLDER_READER_NOTICES.capabilities]);
+      })).details.find((detail) => detail.provider === "claude").notices;
+    expect(await notices(OLDER_READER_LIMITS.capabilities)).toEqual([]);
+    expect(await notices(OLDER_READER_LIMITS.capabilities + 1)).toEqual([OLDER_READER_NOTICES.capabilities]);
   });
 
   it("says only the limits of an older reader this computer passes", () => {

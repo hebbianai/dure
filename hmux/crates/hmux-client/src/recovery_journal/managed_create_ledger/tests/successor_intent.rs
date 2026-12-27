@@ -1,4 +1,5 @@
 use super::*;
+use crate::state_wait::STATE_WAIT;
 
 fn reserve_terminal_successor_with_interleave<F, G>(
     discovery_root: &Path,
@@ -282,7 +283,7 @@ fn unproven_v3_root_successor_intent_recovers_before_source_lock() {
 
     assert_eq!(
         result_rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(STATE_WAIT)
             .expect("Root proof recovery must not reacquire the held source lock")
             .unwrap(),
         ManagedCreateSuccessorLedgerState::Created(target),
@@ -318,7 +319,7 @@ fn unproven_v3_root_terminal_successor_recovers_before_source_lock() {
 
     assert_eq!(
         result_rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(STATE_WAIT)
             .expect("Root proof recovery must not reacquire the held source lock")
             .unwrap(),
         ManagedCreateSuccessorLedgerState::Created(target),

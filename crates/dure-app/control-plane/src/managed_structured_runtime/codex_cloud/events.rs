@@ -9,7 +9,7 @@ pub(super) enum Event<'a> {
     Commentary(&'a str),
     Answer(&'a str),
     Completed,
-    Error(Failure),
+    Error(&'a str),
     Failed(Failure),
 }
 
@@ -19,16 +19,88 @@ pub(super) struct Failure {
     pub error: CommandError,
 }
 
+const ACTIVE_TURN: &str = "remote thread already has an active turn";
+
+fn busy_line(line: &str) -> bool {
+    let line = line.trim();
+    line.eq_ignore_ascii_case(ACTIVE_TURN)
+        || line.eq_ignore_ascii_case("Error: remote thread already has an active turn")
+}
+
+/// Bound the retained diagnostics as before, but check complete lines
+/// across read boundaries, including after the diagnostic buffer fills.
+#[derive(Default)]
+pub(super) struct Diagnostics {
+    prefix: Vec<u8>,
+    line: Vec<u8>,
+    busy: bool,
+}
+
+impl Diagnostics {
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.prefix
+            .extend_from_slice(&bytes[..bytes.len().min(8192 - self.prefix.len())]);
+        for chunk in bytes.split_inclusive(|c| *c == b'\n') {
+            let n = chunk.len().min(256 - self.line.len());
+            self.line.extend_from_slice(&chunk[..n]);
+            if chunk.ends_with(b"\n") {
+                self.busy |= self.is_busy_line();
+                self.line.clear();
+            }
+        }
+    }
+
+    fn is_busy_line(&self) -> bool {
+        self.line.len() < 256 && std::str::from_utf8(&self.line).is_ok_and(busy_line)
+    }
+
+    pub fn failure(&self, before_start: bool) -> Failure {
+        if before_start && (self.busy || self.is_busy_line()) {
+            Failure::from_message(ACTIVE_TURN, true)
+        } else {
+            Failure::from_message(&String::from_utf8_lossy(&self.prefix), false)
+        }
+    }
+
+    pub fn is_ambiguous(&self) -> bool {
+        !connection_failed(&String::from_utf8_lossy(&self.prefix))
+    }
+}
+
+// An unclassified transport error can follow submission. Retry only when
+// the client could not establish a connection.
+pub(super) fn connection_failed(message: &str) -> bool {
+    let text = message.to_ascii_lowercase();
+    [
+        "failed to connect",
+        "could not connect",
+        "connection refused",
+        "network is unreachable",
+        "network is down",
+        "network unavailable",
+        "offline",
+        "dns error",
+        "failed to lookup address",
+        "client error (connect)",
+        "error trying to connect",
+        "no route to host",
+    ]
+    .iter()
+    .any(|reason| text.contains(reason))
+}
+
 impl Failure {
     // The fallback says the turn failed. Only a terminal event can say that.
     pub fn classified(self) -> Option<Self> {
         (self.error.code != "cloud_turn_failed").then_some(self)
     }
 
-    pub fn from_message(message: &str) -> Self {
+    pub fn from_message(message: &str, before_start: bool) -> Self {
         let lower = message.to_ascii_lowercase();
         let contains = |terms: &[&str]| terms.iter().any(|term| lower.contains(term));
-        let (reason, code, detail) = if contains(&[
+        let (reason, code, detail) = if before_start && message.lines().any(busy_line) {
+            (Reason::ProviderError, "cloud_thread_busy", ACTIVE_TURN)
+        } else if contains(&[
             "usage limit",
             "usage_limit",
             "usagelimit",
@@ -97,14 +169,12 @@ impl Failure {
     }
 }
 
-pub(super) fn event(value: &Value) -> Option<Event<'_>> {
-    let failure = || {
-        Failure::from_message(
-            value["error"]["message"]
-                .as_str()
-                .or_else(|| value["message"].as_str())
-                .unwrap_or_default(),
-        )
+pub(super) fn event(value: &Value, before_start: bool) -> Option<Event<'_>> {
+    let message = || {
+        value["error"]["message"]
+            .as_str()
+            .or_else(|| value["message"].as_str())
+            .unwrap_or_default()
     };
     Some(match value["type"].as_str()? {
         "thread.started" => Event::Thread(
@@ -123,8 +193,8 @@ pub(super) fn event(value: &Value) -> Option<Event<'_>> {
             }
         }
         "turn.completed" => Event::Completed,
-        "turn.failed" => Event::Failed(failure()),
-        "error" => Event::Error(failure()),
+        "turn.failed" => Event::Failed(Failure::from_message(message(), before_start)),
+        "error" => Event::Error(message()),
         _ => return None,
     })
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::state_wait::STATE_WAIT;
 
 struct ConversationSuccessorFixture {
     conversation: ProviderConversationIdentitySeed,
@@ -324,7 +325,7 @@ fn successor_publish_holds_the_conversation_claim_against_a_racing_root() {
         )
     });
     allocation_started_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(STATE_WAIT)
         .expect("advance must reach allocation while owning its admission locks");
 
     let (root_result_tx, root_result_rx) = mpsc::channel();
@@ -351,7 +352,7 @@ fn successor_publish_holds_the_conversation_claim_against_a_racing_root() {
         root_result_tx.send(result).unwrap();
     });
     root_lock_attempt_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(STATE_WAIT)
         .expect("Root contender must reach the conversation lock attempt");
     assert!(
         matches!(
@@ -365,7 +366,7 @@ fn successor_publish_holds_the_conversation_claim_against_a_racing_root() {
         advance.join().unwrap().unwrap(),
         ManagedCreateSuccessorLedgerState::Created(target),
     );
-    let competing_result = root_result_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let competing_result = root_result_rx.recv_timeout(STATE_WAIT).unwrap();
     let conflict = admission_error(competing_result);
     assert_eq!(
         conflict.code(),
@@ -421,7 +422,7 @@ fn successor_publish_refuses_a_root_claim_that_won_the_conversation_shard() {
         )
     });
     root_published_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(STATE_WAIT)
         .expect("Root must pause after publishing while its claim lock remains held");
 
     let (conversation_lock_attempt_tx, conversation_lock_attempt_rx) = mpsc::channel();
@@ -443,7 +444,7 @@ fn successor_publish_refuses_a_root_claim_that_won_the_conversation_shard() {
         )
     });
     conversation_lock_attempt_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(STATE_WAIT)
         .expect("advance contender must reach the conversation lock attempt");
     let advanced_while_root_held = allocation_started_rx
         .recv_timeout(Duration::from_millis(250))
