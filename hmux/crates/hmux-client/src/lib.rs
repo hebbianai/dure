@@ -93,6 +93,8 @@ mod standalone_retirement;
 mod standalone_terminate;
 #[cfg(feature = "local-runtime")]
 mod state_gc;
+#[cfg(test)]
+mod state_wait;
 #[cfg(feature = "terminal-state-stream")]
 mod terminal_surface;
 #[cfg(feature = "terminal-state-stream")]
