@@ -1292,6 +1292,23 @@ describe("a row whose agent isn't running (#3407)", () => {
       expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(false);
   });
 
+  it("says that its agent's last turn was stopped, in place of the newest words (#4436)", () => {
+    const atMs = NOW - 5 * MINUTE;
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([
+          agent("stopped", "waiting", 9, { presentation: { stoppedAtMs: atMs } }),
+          agent("rests", "exited", 9, { presentation: { stoppedAtMs: atMs, restingSinceMs: atMs } }),
+        ]),
+        said: inbox(["stopped", "rests"].map((id) => ({ ...mine(id, "Ship it?", 5), messagesReceived: true }))),
+      }),
+      noActions,
+      NOW,
+    );
+    // Also at rest it says only that, as the desktop's row does.
+    for (const id of ["stopped", "rests"]) expect(words(screen, id)).toBe(t("work.row.stopped"));
+  });
+
   it("says it can't reach its computer, unless the agent's words wait for the person", () => {
     const screen = renderHomeScreen(
       model({
