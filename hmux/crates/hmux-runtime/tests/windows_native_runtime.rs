@@ -1106,6 +1106,30 @@ fn send_or_hold(
     delivery
 }
 
+/// The state of the session's agent, as the Host gives it to a new observer.
+/// A terminal surface gets none of its own on Windows.
+fn published_state(
+    fixture: &WindowsAgentPromptFixture,
+) -> Option<Box<hmux_client::AgentRuntimeStateDescriptor>> {
+    let descriptor = fixture.created.session().descriptor();
+    let observer = LocalSessionObserver::connect(
+        &LocalSessionCatalog::new(&fixture.discovery_root),
+        &SessionSelector::new(
+            descriptor.session_id.clone(),
+            Some(descriptor.workspace_id.clone()),
+        ),
+        ObserverAttachOptions::default(),
+    )
+    .unwrap();
+    let state = observer
+        .attachment()
+        .initial_snapshot
+        .agent_runtime_state
+        .clone();
+    observer.detach().unwrap();
+    state
+}
+
 /// Waits until the Host tells a new reader `expected` of the brief left with
 /// it.
 fn wait_for_fresh_prompt(
@@ -1114,11 +1138,7 @@ fn wait_for_fresh_prompt(
 ) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let surface = fixture.surface();
-        let said = surface
-            .initial_agent_runtime_state()
-            .and_then(|state| state.fresh_prompt);
-        surface.detach().unwrap();
+        let said = published_state(fixture).and_then(|state| state.fresh_prompt);
         if said == Some(expected) {
             return;
         }
@@ -1252,25 +1272,10 @@ fn a_programs_own_dialog_report_reaches_the_host_through_conpty() {
         WindowsAgentPromptFixture::running("program-status", "program_status_fixture_provider");
     wait_for_snapshot(fixture.created.session(), PROGRAM_STATUS_WRITTEN, (24, 80));
 
-    let descriptor = fixture.created.session().descriptor();
     let deadline = Instant::now() + Duration::from_secs(2);
     let reported = loop {
-        let observer = LocalSessionObserver::connect(
-            &LocalSessionCatalog::new(&fixture.discovery_root),
-            &SessionSelector::new(
-                descriptor.session_id.clone(),
-                Some(descriptor.workspace_id.clone()),
-            ),
-            ObserverAttachOptions::default(),
-        )
-        .unwrap();
-        let runtime = observer
-            .attachment()
-            .initial_snapshot
-            .agent_runtime_state
-            .clone()
+        let runtime = published_state(&fixture)
             .expect("the Host publishes the state of the agent it launched");
-        observer.detach().unwrap();
         let reported = runtime.program_status.map(|status| status.state);
         if reported.is_some() || Instant::now() >= deadline {
             break reported;

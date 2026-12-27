@@ -885,10 +885,11 @@ impl TerminalReplay {
     }
 
     /// Republishes the agent projection after a fact from the terminal side
-    /// changed: the program's own status, the prompts the person's input holds,
-    /// what became of a brief left with the Host, a person-wait the Host raises (see `person_wait`) coming due or ending,
-    /// or whether a raised approval's or question's dialog takes an answer
-    /// from outside the terminal (`answerable`). Only those and the ordering
+    /// changed: the program's own status, the prompts the person's input
+    /// holds, what became of a brief left with the Host, a person-wait the
+    /// Host raises (see `person_wait`) coming due or ending, or whether a
+    /// raised approval's or question's dialog takes an answer from outside
+    /// the terminal (`answerable`). Only those and the ordering
     /// fields move. Nothing the provider reported about the turn has changed,
     /// so every revision-fenced decision (a settling turn completion, a
     /// working lease) moves to the new revision instead of being superseded
