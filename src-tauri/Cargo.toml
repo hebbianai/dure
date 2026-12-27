@@ -207,10 +207,6 @@ objc2-app-kit = { version = "0.3", features = [
   # 타이틀바 accessory로 타이틀바 높이를 키워 버튼이 따라 내려오게 한다.
   "NSWindow",
   "NSResponder",
-  "NSPasteboard",
-  "NSPasteboardItem",
-  "NSImageRep",
-  "NSBitmapImageRep",
   # The app the quick message box comes forward over gets the front back
   # when the box hides (quick_message/panel/system.rs).
   "NSRunningApplication",

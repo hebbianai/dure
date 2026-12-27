@@ -37,9 +37,20 @@ describe("observedProviderExit", () => {
 		snapshot.place = { kind: "cloud" };
 		snapshot.binding.providerId = "codex";
 		expect(observedTurnCompleted(snapshot)).toBe(true);
-		for (const state of ["turn_failed", "turn_canceled", "turn_started"] as const) {
+		for (const state of ["turn_failed", "turn_started"] as const) {
 			expect(observedTurnCompleted(page([completed, lifecycle("next", 2, state)]))).toBe(false);
 		}
+		expect(observedTurnCompleted(page([completed, lifecycle("next", 2, "turn_canceled")]))).toBe("stopped");
+		// Also in a cloud that reports itself: only what it confirms counts.
+		const sent = lifecycle("sent", 1, "turn_started");
+		sent.item.body = { type: "provider_evidence", namespace: "antigravity", kind: "cloud_delivery", value: { delivery: "stop_requested" } };
+		const cloud = page([sent, lifecycle("end", 2, "turn_canceled")]
+			.map((row) => ({ ...row, item: { ...row.item, turnId: "turn" } })));
+		cloud.place = { kind: "cloud" };
+		cloud.binding.providerId = "antigravity";
+		expect(observedTurnCompleted(cloud)).toBe(false);
+		cloud.binding.providerConversationRef = "conversation";
+		expect(observedTurnCompleted(cloud)).toBe("stopped");
 		const ready = lifecycle("ready", 3, "session_ready");
 		const exit = lifecycle("exit", 2, "session_exited");
 		expect(observedTurnCompleted(page([completed, exit, ready]))).toBe(true);

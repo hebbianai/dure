@@ -290,7 +290,7 @@ Treat the Message like a risen turn count: a reason to look, not proof that the
 item is done. For a worker that finishes many turns you don't need to see,
 start it with `--notify attention`, or run `dure runs notify AGENT_ID attention`
 later. You then hear only when it needs input or approval, fails, exits or is
-stopped. Keep the default `all` for ordinary workers, because their finished
+stopped before it rests. Keep the default `all` for ordinary workers, because their finished
 turn is how you learn that a pull request is ready.
 
 **Completion is a GitHub fact, not a session state.** A worker is done when

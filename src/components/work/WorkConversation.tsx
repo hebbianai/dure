@@ -35,7 +35,7 @@ import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import { OpenWorkAccount, useWorkLimitedModel, useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
+import { OpenWorkAccount, useWorkFailureLimit, useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { WorkFirstDraftOnWake, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
@@ -74,6 +74,7 @@ export function WorkConversation({
 	onOpenLargeWindow,
 	composerPlaceholder,
 	composerLabel,
+	composerHint,
 	forceTerminal = false,
 	onShowTerminal,
 	hideRequestCards = false,
@@ -93,6 +94,9 @@ export function WorkConversation({
 	/** Optional accessible name override when the session composer sits beside
 	 * a Work conversation box, so screen readers distinguish the two boxes. */
 	composerLabel?: string;
+	/** Optional quiet helper line above the session composer explaining that
+	 * input goes straight to the live agent session rather than the thread. */
+	composerHint?: string;
 	/** When true for a live native terminal agent, show the terminal in place
 	 * instead of its observer Conversation transcript. */
 	forceTerminal?: boolean;
@@ -124,6 +128,7 @@ export function WorkConversation({
 						profile={target.profile}
 						composerPlaceholder={composerPlaceholder}
 						composerLabel={composerLabel}
+						composerHint={composerHint}
 						hideRequestCards={hideRequestCards}
 					/>
 				) : (
@@ -134,6 +139,7 @@ export function WorkConversation({
 						onOpenLargeWindow={onOpenLargeWindow}
 						composerPlaceholder={composerPlaceholder}
 						composerLabel={composerLabel}
+						composerHint={composerHint}
 						forceTerminal={forceTerminal}
 						onShowTerminal={onShowTerminal}
 						hideRequestCards={hideRequestCards}
@@ -151,12 +157,14 @@ function WorkChatConversation({
 	profile,
 	composerPlaceholder,
 	composerLabel,
+	composerHint,
 	hideRequestCards,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	composerPlaceholder?: string;
 	composerLabel?: string;
+	composerHint?: string;
 	hideRequestCards: boolean;
 }) {
 	// The window's shared lease on the session: the pane, its large window
@@ -188,10 +196,10 @@ function WorkChatConversation({
 	const latestFailure = session.page?.latestFailure;
 	const rows = session.page?.rows;
 	const failure = useMemo(() => latestTurnFailure(latestFailure, rows), [latestFailure, rows]);
-	const limitedModel = useWorkLimitedModel(agent, failure, presentedModel(launchSelection?.presentation));
+	const limit = useWorkFailureLimit(agent, failure, presentedModel(launchSelection?.presentation));
 	const recovery = {
 		...useWorkTurnRecovery(agent, failure?.createdAtMs),
-		...(limitedModel && { limitedModel }),
+		...(limit && { limit }),
 	};
 	const repair = useAgentRuntimeRepair(agent.id, {
 		canSignIn: signIn !== undefined,
@@ -272,6 +280,7 @@ function WorkChatConversation({
 				{...composer}
 				placeholder={composerPlaceholder}
 				ariaLabel={composerLabel}
+				hint={composerHint}
 			/>
 		</AgentChatTranscript>
 	);
@@ -284,6 +293,7 @@ function WorkNativeConversation({
 	onOpenLargeWindow,
 	composerPlaceholder,
 	composerLabel,
+	composerHint,
 	forceTerminal,
 	onShowTerminal,
 	hideRequestCards,
@@ -296,6 +306,7 @@ function WorkNativeConversation({
 	onOpenLargeWindow?: () => void;
 	composerPlaceholder?: string;
 	composerLabel?: string;
+	composerHint?: string;
 	forceTerminal: boolean;
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
@@ -354,6 +365,7 @@ function WorkNativeConversation({
 			onOpenLargeWindow={onOpenLargeWindow}
 			composerPlaceholder={composerPlaceholder}
 			composerLabel={composerLabel}
+			composerHint={composerHint}
 			onShowTerminal={onShowTerminal}
 			hideRequestCards={hideRequestCards}
 			focusTerminalToken={focusTerminalToken}
@@ -391,6 +403,7 @@ function WorkNativeTranscript({
 	onOpenLargeWindow,
 	composerPlaceholder,
 	composerLabel,
+	composerHint,
 	onShowTerminal,
 	hideRequestCards,
 	focusTerminalToken,
@@ -411,6 +424,7 @@ function WorkNativeTranscript({
 	onOpenLargeWindow?: () => void;
 	composerPlaceholder?: string;
 	composerLabel?: string;
+	composerHint?: string;
 	onShowTerminal?: () => void;
 	hideRequestCards: boolean;
 	focusTerminalToken?: number;
@@ -490,6 +504,7 @@ function WorkNativeTranscript({
 						onContinueInTerminal={onShowTerminal ?? onOpenLargeWindow}
 						placeholder={composerPlaceholder}
 						ariaLabel={composerLabel}
+						hint={composerHint}
 						hideRequestCards={hideRequestCards}
 					/>
 				))}

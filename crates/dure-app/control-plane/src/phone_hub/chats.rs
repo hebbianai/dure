@@ -11,6 +11,7 @@
 use crate::agent_conversation_activity::ended_cloud_turn_unconfirmed;
 use crate::agent_conversation_api::{AgentConversationApiErrorV1, ReadForm};
 use crate::agent_conversation_outcome::{ChatRuntime, chat_runtime};
+use crate::refusal_record::Asked;
 use crate::{
     BackendDispatchError, REQUEST_DEADLINE, ServiceState, WORKFLOW_REQUEST_DEADLINE,
     agent_conversation_api_error, child_result_notices, execution_result, request_execution,
@@ -375,10 +376,16 @@ impl ChatBackend for BackendChats {
             // each kind it doesn't know by its summary; an older phone draws
             // each as the message it was. Its own sends are the person's
             // (#2239), which the hub says.
-            child_result_notices::serve(&backend, &asked, &body, ReadForm::V10, origin)
-                .await
-                .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
-                .map_err(agent_conversation_api_error)
+            let send = Asked::of(&asked, &body, origin.as_ref());
+            let answer =
+                child_result_notices::serve(&backend, &asked, &body, ReadForm::V10, origin)
+                    .await
+                    .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
+                    .map_err(agent_conversation_api_error);
+            if let Some(send) = send {
+                send.answered(&backend, &answer);
+            }
+            answer
         })
     }
 

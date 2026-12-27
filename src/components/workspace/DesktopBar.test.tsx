@@ -134,7 +134,7 @@ describe("DesktopBar outside the Spaces deck", () => {
 
 		act(() => useWindowSidebarStore.getState().setTab("work"));
 		expect(screen.queryByRole("tablist")).toBeNull();
-		act(() => useWindowSidebarStore.getState().setTab("recovery"));
+		act(() => useWindowSidebarStore.getState().setTab("files"));
 		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
 			"1First1First",
 			"2Second2Second",

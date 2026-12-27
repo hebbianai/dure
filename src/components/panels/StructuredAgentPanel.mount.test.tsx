@@ -2187,7 +2187,7 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 				switchToNativeTerminal={vi.fn()}
 			/>,
 		);
-		await waitFor(() => expect(mocks.chatProps?.recovery).toMatchObject({ limitedModel: "Sol" }));
+		await waitFor(() => expect(mocks.chatProps?.recovery).toMatchObject({ limit: { model: "Sol" } }));
 	});
 
     it.each(["prepared", "accepted", "uncertain"] as const)("reads a shared %s delivery as answered, offering nothing more", async (outcome) => {

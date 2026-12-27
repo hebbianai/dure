@@ -92,7 +92,7 @@ const KEYBOARD_ONLY = "keyboard-only" as const;
 
 const SHORTCUT_COMMANDS = {
 	"native-search": {
-		keywords: ["palette", "command", "find"],
+		keywords: ["palette", "command", "quick open", "search", "find"],
 		unavailable: "already-open",
 	},
 	"quick-dispatch": { keywords: ["agent", "request", "new", "dispatch"] },
