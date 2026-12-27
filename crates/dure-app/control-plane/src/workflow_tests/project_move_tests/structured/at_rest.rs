@@ -142,6 +142,35 @@ async fn row_id(state: &ServiceState) -> Option<String> {
     id
 }
 
+/// The answer names the work its Agent's turn left, as the refusal of a
+/// request without the wait does (#2961). It is what the records said then,
+/// so the same request read again names none.
+#[tokio::test]
+async fn a_change_that_waits_for_background_work_is_answered_with_its_names() {
+    let left_work = AgentActivityEvidence {
+        background_work: Some(true),
+        ..Default::default()
+    };
+    let (root, _destination, state, _runtime) = chat("claude", false, left_work).await;
+    record_running_background_shell(root.path());
+
+    let body = chat_account_switch();
+    let refused = request(&state, "refused", &body, None).await.unwrap_err();
+    let waits = request(&state, "waits", &body, Some(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(waits["reasonCode"], "agent_background_work", "{waits}");
+    let work = &waits["backgroundWork"];
+    assert_eq!(work["items"][0]["label"], "Run the release checks", "{waits}");
+    assert_eq!(work, &refused.details.unwrap()["backgroundWork"]);
+
+    let again = request(&state, "waits", &body, Some(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(again["atRest"], waits["atRest"]);
+    assert!(again.get("backgroundWork").is_none(), "{again}");
+}
+
 #[tokio::test]
 async fn a_busy_chat_keeps_an_account_change_and_takes_it_as_its_turn_ends() {
     for provider in ["claude", "codex"] {
