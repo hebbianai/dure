@@ -197,8 +197,12 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
     /// with its newest history; later ones read only what Pi appended.
     async fn sync(&self, projection: &mut Projection) -> Result<ProjectedHistory, Error> {
         let state = self.client.state().await?;
-        self.compaction
-            .observe(state.is_compacting && state.pending_ui.is_empty());
+        if self
+            .compaction
+            .observe(state.is_compacting && state.pending_ui.is_empty())
+        {
+            let _ = self.service.invalidate_runtime(&self.binding).await;
+        }
         let mut entries = match projection.entries.take() {
             Some(mut entries) => {
                 self.client.read_newer(&mut entries).await?;
@@ -367,6 +371,9 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                 }
             }
             bridge.connected.store(false, Ordering::SeqCst);
+            if bridge.compaction.observe(false) {
+                let _ = bridge.service.invalidate_runtime(&bridge.binding).await;
+            }
         })
     }
 
@@ -414,7 +421,7 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for PiTimelineBr
 impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge<S> {
     fn compacting_since_ms(&self) -> crate::agent_conversation::CompactionFuture<'_> {
         Box::pin(async move {
-            // Pi can change isCompacting without appending a message.
+            // The pi/changed handler already sampled this session.
             let projection = self.projection.lock().await;
             if !self.connected.load(Ordering::SeqCst)
                 || projection
@@ -424,10 +431,6 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
             {
                 return None;
             }
-            drop(projection);
-            let state = self.client.state().await.ok()?;
-            self.compaction
-                .observe(state.is_compacting && state.pending_ui.is_empty());
             self.compaction.since()
         })
     }
@@ -573,7 +576,9 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                 .request("abort", json!({}))
                 .await
                 .map_err(store_error)?;
-            self.compaction.observe(false);
+            if self.compaction.observe(false) {
+                let _ = self.service.invalidate_runtime(&self.binding).await;
+            }
             projection.stopped = Some(request.client_message_id.clone());
             Ok(receipt)
         })

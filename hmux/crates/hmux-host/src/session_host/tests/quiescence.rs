@@ -304,6 +304,7 @@ fn a_settled_turn_failure_admits_only_its_exact_stop_fence() {
         turn_failure,
         resolved_startup_gate: None,
         compacting: None,
+        compaction_pending: false,
     };
     let mut host = host();
     let current = fence("runner-1", 1, "terminal-1");
@@ -421,6 +422,7 @@ fn a_settled_sign_in_gate_admits_its_exact_stop_fence_and_a_question_does_not() 
         turn_failure: None,
         resolved_startup_gate: None,
         compacting: None,
+        compaction_pending: false,
     };
     let current = fence("runner-1", 1, "terminal-1");
     for (startup_gate, admitted) in [(Some(AgentStartupGate::Login), true), (None, false)] {
@@ -483,6 +485,7 @@ fn only_scheduled_work_admits_a_stop_that_accepts_ending_it() {
                 turn_failure: None,
                 resolved_startup_gate: None,
                 compacting: None,
+                compaction_pending: false,
             },
         )
         .unwrap()

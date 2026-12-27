@@ -154,6 +154,9 @@ pub fn claude_managed_hook_settings_v1(hook_command: &str) -> serde_json::Value 
             "UserPromptSubmit": hook_group(),
             "PreCompact": hook_group(),
             "PostCompact": hook_group(),
+            "PostToolUse": hook_group(),
+            "Interrupt": hook_group(),
+            "SessionEnd": hook_group(),
             "PreToolUse": hook_group(),
             // The permission prompt's content: tool, input and offered
             // answers. It only reports; it never answers the prompt.
@@ -326,11 +329,14 @@ mod tests {
         assert_eq!(
             hooks.keys().map(String::as_str).collect::<Vec<_>>(),
             [
+                "Interrupt",
                 "Notification",
                 "PermissionRequest",
                 "PostCompact",
+                "PostToolUse",
                 "PreCompact",
                 "PreToolUse",
+                "SessionEnd",
                 "SessionStart",
                 "Stop",
                 "StopFailure",

@@ -1519,6 +1519,9 @@ pub struct AgentStateReport {
     /// begins it, false ends it. Absent on ordinary activity reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<bool>,
+    /// A summary may be preparing in parallel. Only a quiet open turn can show it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub compaction_pending: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1762,6 +1765,15 @@ fn compaction_is_optional_in_both_directions() {
     report.compacting = Some(true);
     let old_reader: Old = serde_json::from_value(serde_json::to_value(report).unwrap()).unwrap();
     assert_eq!(old_reader.activity, AgentRuntimeActivity::Working);
+    let mut pending = old.clone();
+    pending["activity"] = serde_json::json!("waiting");
+    pending["compaction_pending"] = serde_json::json!(true);
+    let current: AgentStateReport = serde_json::from_value(pending.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&current).unwrap(), pending);
+    assert_eq!(
+        serde_json::from_value::<Old>(pending).unwrap().activity,
+        AgentRuntimeActivity::Waiting
+    );
     let old = serde_json::json!({"activity":"working","attention":"none","terminal_epoch":"terminal",
         "revision":"1","observed_through_output_seq":"1","source":"provider_event","lifecycle":"running"});
     let mut state: AgentRuntimeStateProjection = serde_json::from_value(old.clone()).unwrap();

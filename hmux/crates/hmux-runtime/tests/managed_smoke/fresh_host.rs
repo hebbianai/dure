@@ -68,6 +68,7 @@ fn refused_fresh_switch_keeps_source_available_for_a_new_operation() {
                 turn_failure: None,
                 resolved_startup_gate: None,
                 compacting: None,
+                compaction_pending: false,
             },
         )
         .unwrap();

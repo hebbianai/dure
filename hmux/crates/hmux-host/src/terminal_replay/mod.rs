@@ -598,7 +598,7 @@ pub struct TerminalReplay {
     last_output_at: Option<Instant>,
     // Presentation only. A manual compaction has no turn to finish, so
     // keep the underlying provider state, including its work identity.
-    compaction: Option<(Instant, u64)>,
+    compaction: Option<(Instant, Option<u64>)>,
     working_deadline: Option<WorkingDeadline>,
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
@@ -1763,12 +1763,8 @@ impl TerminalReplay {
         {
             return Ok(AgentStateReportFold::NoOp);
         }
-        if let Some(began) = report.compacting {
-            if began {
-                self.compaction.get_or_insert_with(|| (now, unix_ms_now()));
-            } else {
-                self.compaction = None;
-            }
+        if report.compacting.is_some() || report.compaction_pending {
+            self.observe_compaction(&report, now);
             // Hook boundaries carry no turn evidence. Retain the previous
             // work id and the original working lease, even for SessionStart.
             if report.activity == AgentRuntimeActivity::Waiting {
@@ -2108,11 +2104,7 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.refresh_start_obstacle(now);
         // Bound a lost end, without expiring the turn or its working lease.
-        if self.compaction.is_some_and(|(start, _)| {
-            now.saturating_duration_since(start) >= Duration::from_secs(45 * 60)
-        }) {
-            self.compaction = None;
-        }
+        self.advance_compaction(now);
         // A held end waits for the program (`queued_turn`), while the rest of
         // the Host's time-based steps go on.
         if let Some(pending) = self

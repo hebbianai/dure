@@ -148,6 +148,8 @@ pub struct AgentStateReport {
     /// A compaction boundary, independent of any turn boundary. True
     /// begins it, false ends it. Absent on ordinary activity reports.
     pub compacting: Option<bool>,
+    /// A summary may be preparing in parallel. Only a quiet open turn can show it.
+    pub compaction_pending: bool,
 }
 
 impl AgentStateReport {
@@ -175,6 +177,7 @@ impl AgentStateReport {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         }
     }
 
@@ -813,6 +816,7 @@ impl LocalSession {
                 startup_gate: report.startup_gate,
                 resolved_startup_gate: report.resolved_startup_gate,
                 compacting: report.compacting,
+                compaction_pending: report.compaction_pending,
                 approval_request: report.approval_request,
                 question_request: report.question_request,
                 turn_failure: report.turn_failure,
@@ -1000,6 +1004,7 @@ pub(crate) mod tests {
                 turn_failure: None,
                 resolved_startup_gate: None,
                 compacting: None,
+                compaction_pending: false,
             },
             None,
         );
@@ -1033,6 +1038,7 @@ pub(crate) mod tests {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         };
         let older = ended.clone().without_background_work();
         assert_eq!(older.activity, AgentRuntimeActivity::Working);
@@ -1077,6 +1083,7 @@ pub(crate) mod tests {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         };
         let reports = [
             AgentStateReport {
@@ -1230,6 +1237,7 @@ pub(crate) mod tests {
                 turn_failure: None,
                 resolved_startup_gate: None,
                 compacting: None,
+                compaction_pending: false,
             },
             None,
         );
@@ -1296,6 +1304,7 @@ pub(crate) mod tests {
                 turn_failure: None,
                 resolved_startup_gate: None,
                 compacting: None,
+                compaction_pending: false,
             },
             None,
         );
@@ -1349,6 +1358,7 @@ pub(crate) mod tests {
             turn_failure: Some(AgentTurnFailure::RateLimit),
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         }
     }
 
@@ -1524,6 +1534,7 @@ pub(crate) mod tests {
             turn_failure: None,
             resolved_startup_gate: Some(AgentStartupGate::Login),
             compacting: None,
+            compaction_pending: false,
             ..failed_turn_report()
         }
     }
@@ -1544,6 +1555,7 @@ pub(crate) mod tests {
             AgentStateReport {
                 resolved_startup_gate: None,
                 compacting: None,
+                compaction_pending: false,
                 ..report
             }
         );
@@ -1604,6 +1616,7 @@ pub(crate) mod tests {
                 turn_failure: None,
                 resolved_startup_gate: None,
                 compacting: None,
+                compaction_pending: false,
             },
             None,
         );

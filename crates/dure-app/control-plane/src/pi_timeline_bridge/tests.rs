@@ -780,6 +780,8 @@ async fn a_compaction_pi_goes_on_after_is_in_the_turn() {
             sync(&bridge).await;
             assert_eq!(bridge.compacting_since_ms().await, Some(since));
             pi.session().compacting = false;
+            // Activity reads use only the last pushed state.
+            assert_eq!(bridge.compacting_since_ms().await, Some(since));
         }
         push_compaction(&pi, "compaction-0");
         pi.session().answer("stop");

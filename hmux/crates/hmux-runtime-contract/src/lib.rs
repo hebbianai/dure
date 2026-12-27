@@ -6504,6 +6504,7 @@ mod tests {
                 turn_failure: None,
                 resolved_startup_gate: None,
                 compacting: None,
+                compaction_pending: false,
             },
         )
         .unwrap();
@@ -6627,6 +6628,7 @@ mod tests {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         };
         let plain = ManagedAgentStateReportRequest::new(fence.clone(), report.clone()).unwrap();
         assert!(

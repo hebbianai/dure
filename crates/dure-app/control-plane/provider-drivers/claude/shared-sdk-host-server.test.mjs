@@ -156,6 +156,52 @@ test("a refused bind tells why in the host's own words, and only then", async ()
 	}
 });
 
+test("only controllers that opt in receive compaction edges, outside replay", async () => {
+	const boundary = createBoundary();
+	let announce;
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary,
+		hostGeneration,
+		createQuery(options) {
+			announce = options.onCompaction;
+			return createQueryFactory()(options);
+		},
+	});
+	let socket;
+	try {
+		const { client } = await connection(boundary.endpoint, "old-backend");
+		await client.bind({
+			identity: queryIdentity,
+			cwd: "/workspace/server-test",
+			env: { CLAUDE_CONFIG_DIR: "/credentials/server-test" },
+		});
+		announce(123);
+		announce(null);
+		assert.equal((await client.replay(queryIdentity, 0)).latestSequence, 1);
+		await client.detach();
+		const decoder = new HostFrameDecoder();
+		const frames = [];
+		socket = net.createConnection(boundary.endpoint);
+		socket.on("data", (bytes) => frames.push(...decoder.push(bytes)));
+		await once(socket, "connect");
+		socket.write(encodeHostFrame({
+			kind: "attach", capability, hostGeneration, clientGeneration: "new-backend",
+			requestSequence: 1, compactionEvents: true,
+		}));
+		await waitForCondition(() => frames.length > 0);
+		assert.equal(frames[0].ok, true);
+		announce(456);
+		announce(null);
+		await waitForCondition(() => frames.length === 3);
+		assert.deepEqual(frames.slice(1).map((f) => [f.kind, f.identity, f.compactingSinceMs]),
+			[["compaction", queryIdentity, 456], ["compaction", queryIdentity, null]]);
+	} finally {
+		socket?.destroy();
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
 test("owner-only host survives detach and reconnects with uncommitted replay", async () => {
 	const boundary = createBoundary();
 	const server = await startSharedClaudeSdkHostServer({

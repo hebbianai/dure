@@ -1806,3 +1806,87 @@ fn a_missing_compaction_end_cannot_outlive_the_next_foreground_fact_or_its_bound
         );
     }
 }
+
+#[test]
+fn preparing_a_summary_needs_a_quiet_open_turn_and_only_main_activity_cancels_it() {
+    let possible = || {
+        let mut report = compacting(true);
+        report.compacting = None;
+        report.compaction_pending = true;
+        report
+    };
+    let visible = |s: &Session| {
+        s.replay
+            .agent_runtime_state()
+            .unwrap()
+            .compacting_since_unix_ms
+    };
+    for event in ["tool", "post", "stop", "session", "child", "none"] {
+        let mut s = Session::new();
+        s.works("turn").report(possible()).settles();
+        assert_eq!(visible(&s), None);
+        match event {
+            "tool" => {
+                s.works("turn");
+            }
+            "post" => {
+                s.report(compacting(false));
+            }
+            "stop" => {
+                s.stops("turn");
+            }
+            "session" => {
+                let mut start = compacting(false);
+                start.compacting = None;
+                s.report(start);
+            }
+            "child" => {
+                s.subagent_works("turn");
+            }
+            _ => {}
+        }
+        s.now += Duration::from_secs(12);
+        s.settles();
+        assert_eq!(
+            visible(&s).is_some(),
+            matches!(event, "child" | "none"),
+            "{event}"
+        );
+        if event == "stop" {
+            s.assert_at_rest_after(1);
+            continue;
+        }
+        s.assert_working_after(0);
+        s.report(compacting(false));
+        assert_eq!(visible(&s), None);
+        s.stops("turn").assert_at_rest_after(1);
+    }
+    let mut idle = Session::new();
+    idle.replay = provider_ready_for_agent_prompt().0;
+    idle.report(possible());
+    idle.now += Duration::from_secs(12);
+    idle.settles().assert_at_rest_after(0);
+    assert_eq!(visible(&idle), None);
+}
+
+#[test]
+fn a_new_report_of_rest_after_manual_compaction_clears_the_line_without_a_turn() {
+    let mut s = Session::new();
+    s.replay = provider_ready_for_agent_prompt().0;
+    s.program("working").report(compacting(true));
+    assert!(
+        s.replay
+            .agent_runtime_state()
+            .unwrap()
+            .compacting_since_unix_ms
+            .is_some()
+    );
+    s.program("idle").settles().assert_at_rest_after(0);
+    assert_eq!(
+        s.replay
+            .agent_runtime_state()
+            .unwrap()
+            .compacting_since_unix_ms,
+        None
+    );
+}

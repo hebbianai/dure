@@ -400,6 +400,7 @@ fn report_state(
             turn_failure,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         },
         fence,
     )

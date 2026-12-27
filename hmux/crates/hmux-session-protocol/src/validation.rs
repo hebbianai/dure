@@ -743,8 +743,10 @@ fn validate_agent_state_report(
         AGENT_STATE_REPORT_MAX_WORKING_TTL_MS, AgentRuntimeActivity, AgentRuntimeAttention,
     };
 
-    if frame.compacting.is_some()
-        && (frame.turn_completed
+    if (frame.compacting.is_some() || frame.compaction_pending)
+        && (frame.compaction_pending
+            && (frame.compacting.is_some() || frame.activity != AgentRuntimeActivity::Waiting)
+            || frame.turn_completed
             || frame.identity_only
             || frame.background_work
             || frame.attention != AgentRuntimeAttention::None
@@ -2515,6 +2517,7 @@ mod tests {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
@@ -2575,6 +2578,7 @@ mod tests {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
@@ -2750,6 +2754,7 @@ mod tests {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2830,6 +2835,7 @@ mod tests {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -2949,6 +2955,7 @@ mod tests {
             turn_failure: Some(AgentTurnFailure::RateLimit),
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -3127,6 +3134,7 @@ mod tests {
             turn_failure: None,
             resolved_startup_gate: Some(AgentStartupGate::Login),
             compacting: None,
+            compaction_pending: false,
         };
         assert!(
             frame(FrameBody::AgentStateReport(resolved.clone()))
@@ -3171,6 +3179,7 @@ mod tests {
         let plain = AgentStateReport {
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
             ..resolved
         };
         assert!(
@@ -3603,6 +3612,7 @@ mod tests {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         };
         let wire = frame(FrameBody::AgentStateReport(valid.clone()));
         let encoded = codec.encode(&wire).unwrap();
@@ -3724,6 +3734,7 @@ mod tests {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         };
         for report in [
             valid.clone(),

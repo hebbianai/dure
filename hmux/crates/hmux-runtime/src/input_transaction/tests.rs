@@ -1375,6 +1375,7 @@ fn waiting_report(
         startup_gate: None,
         resolved_startup_gate: None,
         compacting: None,
+        compaction_pending: false,
         approval_request: None,
         question_request: None,
         turn_failure: None,

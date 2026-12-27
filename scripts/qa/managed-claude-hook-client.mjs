@@ -26,7 +26,7 @@ assert(contents, "App did not publish the managed Claude settings");
 const runtime = await realpath(path.join(root, "home", ".local", "share", "hebbian-ide-cli", "channels", channel, "current", "bin", "dure-control-plane"));
 assert(runtime.startsWith(`${canonicalRoot}/home/`) && runtime.includes("/versions/"));
 const parsed = JSON.parse(contents);
-for (const event of ["SessionStart", "UserPromptSubmit", "PreCompact", "PostCompact", "PreToolUse", "Stop", "Notification"]) {
+for (const event of ["SessionStart", "UserPromptSubmit", "PreCompact", "PostCompact", "PostToolUse", "Interrupt", "SessionEnd", "PreToolUse", "Stop", "Notification"]) {
   const groups = parsed.hooks[event];
   assert.equal(groups.length, 1);
   assert.equal(groups[0].hooks.length, 1);

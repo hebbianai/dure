@@ -151,6 +151,8 @@ pub struct AgentStateReportObservation {
     /// A compaction boundary, independent of any turn boundary. True
     /// begins it, false ends it. Absent on ordinary activity reports.
     pub compacting: Option<bool>,
+    /// A summary may be preparing in parallel. Only a quiet open turn can show it.
+    pub compaction_pending: bool,
 }
 
 impl AgentStateReportObservation {
@@ -952,8 +954,45 @@ impl TerminalReplay {
         Ok(self.publish_agent_runtime_state(now))
     }
 
+    /// A manual request or an explicit driver start is immediately visible.
+    /// Claude may prepare an automatic summary in parallel. Only promote it
+    /// after ten quiet seconds in a foreground turn, timing from that point.
+    pub(super) fn observe_compaction(
+        &mut self,
+        report: &AgentStateReportObservation,
+        now: Instant,
+    ) {
+        if report.compaction_pending {
+            if self.agent_runtime_state.as_ref().is_some_and(|state| {
+                state.activity == AgentRuntimeActivity::Working
+                    && !state.background_work
+                    && state.attention == AgentRuntimeAttention::None
+            }) && self.pending_turn_completion.is_none()
+            {
+                self.compaction.get_or_insert((now, None));
+            }
+        } else if report.compacting == Some(true) {
+            if self.compaction.is_none_or(|(_, since)| since.is_none()) {
+                self.compaction = Some((now, Some(super::unix_ms_now())));
+            }
+        } else {
+            self.compaction = None;
+        }
+    }
+
+    pub(super) fn advance_compaction(&mut self, now: Instant) {
+        if let Some((start, since)) = &mut self.compaction {
+            let elapsed = now.saturating_duration_since(*start);
+            if elapsed >= Duration::from_secs(45 * 60) {
+                self.compaction = None;
+            } else if since.is_none() && elapsed >= Duration::from_secs(10) {
+                *since = Some(super::unix_ms_now());
+            }
+        }
+    }
+
     pub(super) fn compaction_changed(&self) -> bool {
-        self.compaction.map(|(_, since)| since)
+        self.compaction.and_then(|(_, since)| since)
             != self
                 .agent_runtime_state()
                 .and_then(|state| state.compacting_since_unix_ms)

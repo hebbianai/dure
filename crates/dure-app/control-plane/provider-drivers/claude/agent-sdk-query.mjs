@@ -783,7 +783,7 @@ export function createClaudeAgentSdkQueryFactory({
 	// `ownTurn` hears of each turn Claude begins by itself, with its ID and
 	// the promise of its end, as `startTurn` returns a host turn's; Claude's
 	// stream goes on once the promise `ownTurn` returns settles.
-	return async ({ binding: rawBinding, emit, ownTurn, signal, terminal }) => {
+	return async ({ binding: rawBinding, emit, onCompaction, ownTurn, signal, terminal }) => {
 		const binding = queryBinding(rawBinding);
 		const runtime = attestClaudeRuntimeArtifact(runtimeArtifact);
 		if (
@@ -811,6 +811,11 @@ export function createClaudeAgentSdkQueryFactory({
 		// The turn Claude runs now: one the host started, or one Claude began
 		// by itself.
 		let activeTurn;
+		const setCompacting = (began) => {
+			if (!activeTurn || began === (activeTurn.compactingSinceMs !== undefined)) return;
+			activeTurn.compactingSinceMs = began ? Date.now() : undefined;
+			onCompaction?.(activeTurn.compactingSinceMs ?? null);
+		};
 		// Claude begins no turn of its own before a prompt has reached it.
 		let promptSent = false;
 		// Why the host closes the session, once it does: "planned", or the
@@ -827,7 +832,7 @@ export function createClaudeAgentSdkQueryFactory({
 		const interactions = createClaudeQueryInteractionBroker({
 			activeTurn: () => activeTurn,
 			emit: (kind, payload) => {
-				if (kind === "interaction_requested" && activeTurn) delete activeTurn.compactingSinceMs;
+				if (kind === "interaction_requested" && activeTurn) setCompacting(false);
 				return emit(kind, payload);
 			},
 			identity: binding.identity,
@@ -882,6 +887,7 @@ export function createClaudeAgentSdkQueryFactory({
 		const rejectActiveTurn = (error) => {
 			if (!activeTurn) return;
 			const turn = activeTurn;
+			setCompacting(false);
 			activeTurn = undefined;
 			turn.prompts.close();
 			turn.reject(error);
@@ -1156,11 +1162,10 @@ export function createClaudeAgentSdkQueryFactory({
 			// forget it with this turn, even if no compact boundary arrives.
 			if (activeTurn && message.parent_tool_use_id == null) {
 				if (message.type === "system" && message.subtype === "status" && "status" in message) {
-					if (message.status === "compacting" && !message.compact_result) activeTurn.compactingSinceMs ??= Date.now();
-					else delete activeTurn.compactingSinceMs;
+					setCompacting(message.status === "compacting" && !message.compact_result);
 				} else if (message.subtype === "compact_boundary" ||
 					["assistant", "stream_event", "user", "result", "tool_progress"].includes(message.type)) {
-					delete activeTurn.compactingSinceMs;
+					setCompacting(false);
 				}
 			}
 			if (message.type === "system" && message.subtype === "init") {
@@ -1468,6 +1473,7 @@ export function createClaudeAgentSdkQueryFactory({
 					emit("provider_event", { subtype: summary.subtype, type: "result" });
 					return;
 				}
+				setCompacting(false);
 				activeTurn = undefined;
 				if (reportedTask !== undefined) holdReportedTask();
 				emit("provider_turn_result", summary);
@@ -1670,7 +1676,7 @@ export function createClaudeAgentSdkQueryFactory({
 					throw adapterError("stale_turn_identity");
 				}
 				if (!turn.interruptPromise) {
-					delete turn.compactingSinceMs;
+					setCompacting(false);
 					turn.interruptPromise = (async () => {
 						// Dispatch in the same JS turn as the identity check. The host
 						// owns successor admission until this control request settles.

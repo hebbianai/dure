@@ -471,6 +471,16 @@ impl TerminalReplay {
         }
         self.program_reported_past_start();
         self.held_brief_start_moved(now);
+        // A manual /compact may be cancelled without a provider hook.
+        // Use a fresh program report, never an idle record from before it.
+        if self.program_rests()
+            && self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|state| state.activity == super::AgentRuntimeActivity::Waiting)
+        {
+            self.compaction = None;
+        }
         self.program_rest_ends_queue(now);
         // The fold that raises a prompt or ends its episode publishes the
         // program's records with it.

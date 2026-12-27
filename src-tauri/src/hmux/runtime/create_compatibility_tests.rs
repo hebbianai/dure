@@ -426,6 +426,7 @@ fn create_managed_with_current_grammar(root: &Path, discovery: &Path, cwd: &Path
         turn_failure: None,
         resolved_startup_gate: None,
         compacting: None,
+        compaction_pending: false,
     };
     let applied = ManagedAgentStateReporter::new(&selected.runtime, cwd, ReportWait::Patient)
         .with_discovery_root(discovery)

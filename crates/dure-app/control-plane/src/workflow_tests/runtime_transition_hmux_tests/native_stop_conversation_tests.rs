@@ -64,6 +64,7 @@ async fn close_after_conversation_report(bound_conversation: Option<&str>) {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         },
         fence,
     )

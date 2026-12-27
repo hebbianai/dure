@@ -50,6 +50,7 @@ async fn native_binding_follows_a_continued_conversation_uses_real_hmux() {
         turn_failure: None,
         resolved_startup_gate: None,
         compacting: None,
+        compaction_pending: false,
         causality: Some(hmux_client::AgentStateReportCausality {
             sequence,
             work_id: turn_completed.then(|| "continued-turn".into()),
@@ -233,6 +234,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         },
         fence.clone(),
     )
@@ -374,6 +376,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         },
         fence,
     )

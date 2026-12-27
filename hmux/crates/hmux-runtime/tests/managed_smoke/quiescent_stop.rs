@@ -55,6 +55,7 @@ fn quiescent_managed_stop_refuses_after_a_reserved_crash_and_controller_input() 
         turn_failure: None,
         resolved_startup_gate: None,
         compacting: None,
+        compaction_pending: false,
     };
     assert!(matches!(
         reporter
@@ -297,6 +298,7 @@ fn a_stop_that_accepts_ending_scheduled_work_never_ends_running_work() {
                     turn_failure: None,
                     resolved_startup_gate: None,
                     compacting: None,
+                    compaction_pending: false,
                 },
             )
             .unwrap();

@@ -157,6 +157,10 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 						hostGeneration: frame.hostGeneration,
 						clientGeneration: frame.clientGeneration,
 						cursors: frame.cursors,
+						// Older controllers reject unknown frame kinds.
+						onCompaction: frame.compactionEvents === true
+							? (identity, compactingSinceMs) => send({ kind: "compaction", identity, compactingSinceMs })
+							: undefined,
 					});
 					unsubscribe = connection.onEvent((identity, event) => {
 						send({ kind: "event", identity, event });

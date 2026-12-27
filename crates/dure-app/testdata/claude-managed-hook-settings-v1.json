@@ -1,5 +1,21 @@
 {
   "hooks": {
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/managed/hook.sh",
+            "args": [
+              "claude",
+              "--managed-direct",
+              "--terminal-events"
+            ],
+            "timeout": 3
+          }
+        ]
+      }
+    ],
     "Notification": [
       {
         "hooks": [
@@ -48,6 +64,22 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/managed/hook.sh",
+            "args": [
+              "claude",
+              "--managed-direct",
+              "--terminal-events"
+            ],
+            "timeout": 3
+          }
+        ]
+      }
+    ],
     "PreCompact": [
       {
         "hooks": [
@@ -65,6 +97,22 @@
       }
     ],
     "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/managed/hook.sh",
+            "args": [
+              "claude",
+              "--managed-direct",
+              "--terminal-events"
+            ],
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
       {
         "hooks": [
           {

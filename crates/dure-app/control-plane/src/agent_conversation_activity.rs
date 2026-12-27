@@ -190,7 +190,6 @@ pub(crate) struct ActivityFeed {
     complete: bool,
     /// The conversations that could not be read as they changed.
     unread: BTreeSet<AgentInteractionSessionIdV1>,
-    refresh: Instant,
     coalesce: Duration,
 }
 
@@ -218,7 +217,6 @@ impl ActivityFeed {
             runtimes,
             agents: BTreeMap::new(),
             sent: BTreeMap::new(),
-            refresh: Instant::now() + Duration::from_secs(2),
             complete: false,
             unread: BTreeSet::new(),
             coalesce,
@@ -288,46 +286,29 @@ impl ActivityFeed {
         loop {
             let mut changed = BTreeSet::new();
             let mut lagged = false;
-            // A Claude SDK status changes the live Query without writing
-            // anything to the timeline. Refresh working providers only,
-            // without re-reading the store or changing readiness.
-            let working = self.sent.values().any(|agent| agent.activity == "working");
-            if working && Instant::now() >= self.refresh {
-                let runtimes = &self.runtimes;
-                let readings = self
-                    .sent
-                    .values_mut()
-                    .filter(|agent| agent.activity == "working")
-                    .map(|agent| async move {
-                        let commands = runtimes.activity_commands(
-                            &agent.interaction_session_id,
-                            &agent.timeline_epoch,
-                        );
-                        let since = live_compaction(commands).await;
-                        (agent, since)
-                    });
-                // One unavailable provider cannot delay the others' reads.
+            // Only a visible compaction needs a deadline. Expire lost
+            // ends once, without asking any provider for a status update.
+            let now = unix_ms();
+            let expiry = compaction_delay(self.sent.values(), now);
+            if expiry == Some(Duration::ZERO) {
                 let mut changes = Vec::new();
-                for (agent, since) in futures_util::future::join_all(readings).await {
-                    if since != agent.compacting_since_ms {
-                        agent.compacting_since_ms = since;
+                for agent in self.sent.values_mut() {
+                    if agent
+                        .compacting_since_ms
+                        .is_some_and(|since| now.saturating_sub(since) >= MAX_COMPACTION_MS)
+                    {
+                        agent.compacting_since_ms = None;
                         changes.push(agent.clone());
                     }
                 }
-                self.refresh = Instant::now() + Duration::from_secs(2);
-                if !changes.is_empty() {
-                    return Ok(ActivityEvent::Changes {
-                        changes,
-                        removed: vec![],
-                    });
-                }
+                return Ok(ActivityEvent::Changes {
+                    changes,
+                    removed: vec![],
+                });
             }
-            let announced = if !self.unread.is_empty() {
-                tokio::time::timeout(READ_AGAIN, self.notifications.recv())
-                    .await
-                    .ok()
-            } else if working {
-                tokio::time::timeout_at(self.refresh, self.notifications.recv())
+            let retry = (!self.unread.is_empty()).then_some(READ_AGAIN);
+            let announced = if let Some(delay) = expiry.into_iter().chain(retry).min() {
+                tokio::time::timeout(delay, self.notifications.recv())
                     .await
                     .ok()
             } else {
@@ -456,17 +437,23 @@ pub(crate) async fn observe(
         .map(Some)
 }
 
-async fn live_compaction(
-    commands: Option<Arc<dyn crate::agent_conversation::AgentProviderCommands>>,
-) -> Option<u64> {
-    let since = tokio::time::timeout(Duration::from_millis(250), commands?.compacting_since_ms())
-        .await
-        .ok()??;
-    let now = std::time::SystemTime::now()
+const MAX_COMPACTION_MS: u64 = 45 * 60_000;
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_millis() as u64;
-    (now.saturating_sub(since) < 45 * 60_000).then_some(since)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn compaction_delay<'a>(
+    agents: impl Iterator<Item = &'a AgentActivityV1>,
+    now: u64,
+) -> Option<Duration> {
+    let since = agents.filter_map(|a| a.compacting_since_ms).min()?;
+    Some(Duration::from_millis(
+        MAX_COMPACTION_MS.saturating_sub(now.saturating_sub(since)),
+    ))
 }
 
 async fn activity(
@@ -514,7 +501,13 @@ async fn activity(
         .map_err(unavailable)?
         .unwrap_or(0);
     let compacting_since_ms = if working && attention == ConversationAttention::None {
-        live_compaction(runtimes.for_stop(&binding).ok()).await
+        match runtimes.for_stop(&binding) {
+            Ok(commands) => commands
+                .compacting_since_ms()
+                .await
+                .filter(|since| unix_ms().saturating_sub(*since) < MAX_COMPACTION_MS),
+            Err(_) => None,
+        }
     } else {
         None
     };
@@ -954,6 +947,15 @@ mod tests {
                 .get("compactingSinceUnixMs")
                 .is_none()
         );
+        assert_eq!(
+            compaction_delay([&working].into_iter(), 1234),
+            Some(Duration::from_secs(45 * 60))
+        );
+        let ordinary = AgentActivityV1 {
+            compacting_since_ms: None,
+            ..working.clone()
+        };
+        assert_eq!(compaction_delay([&ordinary].into_iter(), 1234), None);
         let settled = AgentActivityV1 {
             attention_since_ms: None,
             compacting_since_ms: None,

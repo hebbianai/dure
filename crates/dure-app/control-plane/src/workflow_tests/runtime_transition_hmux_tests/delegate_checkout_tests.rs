@@ -646,6 +646,7 @@ fn report_worker_state(
             turn_failure: None,
             resolved_startup_gate: None,
             compacting: None,
+            compaction_pending: false,
         },
         fence,
     )

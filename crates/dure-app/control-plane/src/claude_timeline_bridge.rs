@@ -99,10 +99,18 @@ pub type ClaudeDch1TransportFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Value, ClaudeTimelineBridgeError>> + Send + 'a>>;
 
 pub trait ClaudeDch1Transport: Send + Sync {
+    fn compacting_since(&self, _identity: &ClaudeDch1QueryIdentity) -> Option<u64> {
+        None
+    }
+
     fn call<'a>(&'a self, action: &'a str, payload: Value) -> ClaudeDch1TransportFuture<'a>;
 }
 
 impl ClaudeDch1Transport for ClaudeDch1Client {
+    fn compacting_since(&self, identity: &ClaudeDch1QueryIdentity) -> Option<u64> {
+        ClaudeDch1Client::compacting_since(self, identity)
+    }
+
     fn call<'a>(&'a self, action: &'a str, payload: Value) -> ClaudeDch1TransportFuture<'a> {
         Box::pin(async move {
             self.request(action, payload)
@@ -822,16 +830,7 @@ where
     T: ClaudeDch1Transport,
 {
     fn compacting_since_ms(&self) -> crate::agent_conversation::CompactionFuture<'_> {
-        Box::pin(async move {
-            let snapshot = self.transport.call("snapshot", json!({})).await.ok()?;
-            let identity = json!(self.identity);
-            snapshot["queries"]
-                .as_array()?
-                .iter()
-                .find(|query| query["identity"] == identity)?
-                .get("compactingSinceMs")?
-                .as_u64()
-        })
+        Box::pin(async move { self.transport.compacting_since(&self.identity) })
     }
 
     fn start_turn<'a>(

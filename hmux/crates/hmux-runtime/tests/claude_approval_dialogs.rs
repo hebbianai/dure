@@ -54,6 +54,7 @@ fn reported(report: &AgentStateReport, sequence: u64) -> AgentStateReportObserva
         startup_gate: None,
         resolved_startup_gate: None,
         compacting: None,
+        compaction_pending: false,
         approval_request: report.approval_request.clone(),
         question_request: report.question_request.clone(),
         turn_failure: None,

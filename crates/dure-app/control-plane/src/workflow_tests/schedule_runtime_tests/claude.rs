@@ -136,6 +136,7 @@ async fn claude_schedule_run_uses_real_hmux() {
                 turn_failure: None,
                 resolved_startup_gate: None,
                 compacting: None,
+                compaction_pending: false,
             },
             real_hmux::fence(&session),
         )

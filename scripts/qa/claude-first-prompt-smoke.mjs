@@ -97,7 +97,7 @@ fs.writeFileSync(hook, fs.readFileSync(path.join(repository, "src-tauri/resource
   .replace('"__DURE_HMUX_RUNTIME_EXECUTABLE__"', JSON.stringify(runtime)), { mode: 0o600 });
 const settings = path.join(channel, "qa-managed-claude-settings.json");
 fs.writeFileSync(settings, JSON.stringify({ hooks: Object.fromEntries(
-  ["SessionStart", "UserPromptSubmit", "PreCompact", "PostCompact", "PreToolUse", "PermissionRequest", "Stop", "StopFailure", "Notification"].map((event) =>
+  ["SessionStart", "UserPromptSubmit", "PreCompact", "PostCompact", "PostToolUse", "Interrupt", "SessionEnd", "PreToolUse", "PermissionRequest", "Stop", "StopFailure", "Notification"].map((event) =>
     [event, [{ hooks: [{ type: "command", timeout: 4,
       command: `python3 ${quote(hook)} claude --managed-direct --terminal-events` }] }]])) }), { mode: 0o600 });
 fs.writeFileSync(path.join(channel, "managed-provider-integrations-v1.json"), JSON.stringify({ schemaVersion: 1,

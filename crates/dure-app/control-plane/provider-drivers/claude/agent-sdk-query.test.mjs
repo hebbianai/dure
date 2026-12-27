@@ -885,6 +885,7 @@ async function createController(prepared, observed, query, factoryOptions = {}) 
 		binding: prepared,
 		emit: (kind, payload) => observed.events.push({ kind, payload }),
 		ownTurn: ownTurnRecorder(observed),
+		onCompaction: observed.onCompaction,
 		signal: new AbortController().signal,
 		terminal: (value) => observed.terminals.push(value),
 	});
@@ -1806,6 +1807,8 @@ test("a live status times just one compaction without adding a timeline event", 
 	const prepared = binding();
 	const observed = observations(prepared);
 	let output;
+	const changes = [];
+	observed.onCompaction = (since) => changes.push(since);
 	const status = (status) => ({ type: "system", subtype: "status", status, session_id: SESSION_ID });
 	const controller = await createController(prepared, observed, steeredQuery(observed, (stream) => {
 		output = stream;
@@ -1828,6 +1831,7 @@ test("a live status times just one compaction without adding a timeline event", 
 	await waitForCondition(() => controller.compactingSinceMs() === undefined);
 	answerPrompt(output, observed.inputs.at(-1).uuid, "done", "message-1");
 	await turn;
+	assert.deepEqual(changes.map((since) => since === null ? null : since > 0), [true, null, true, null, true, null]);
 	assert.equal(observed.events.some(({ payload }) => payload?.status === "compacting"), false);
 	await controller.close();
 });

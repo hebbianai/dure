@@ -71,14 +71,19 @@ enum HookState {
     Waiting,
     /// Its own context is being compacted, or just finished compacting.
     Compaction(bool),
+    PreparingSummary,
     /// A turn runs. `background` work is a subagent's, which starts no turn
     /// of the provider's own.
-    Working { background: bool },
+    Working {
+        background: bool,
+    },
     /// The provider's turn ended while background work it started is still
     /// pending, so its prompt accepts input. `scheduled_only` when the
     /// provider lists nothing in flight, so only prompts it submits later can
     /// be pending.
-    TurnEndedWithBackgroundWork { scheduled_only: bool },
+    TurnEndedWithBackgroundWork {
+        scheduled_only: bool,
+    },
     /// The turn ended and nothing else runs.
     Done,
     /// At an approval a person answers, with what it asks when it is a
@@ -175,12 +180,14 @@ pub fn claude_hook_report(
         turn_failure: None,
         resolved_startup_gate: None,
         compacting: None,
+        compaction_pending: false,
     };
     match state {
         HookState::Waiting => {}
         // An ordered waiting report cannot settle another turn on older
         // Hosts. In particular, keep SessionStart's identity announcement.
         HookState::Compaction(began) => report.compacting = Some(began),
+        HookState::PreparingSummary => report.compaction_pending = true,
         // A turn ends at a complete semantic boundary, never at a timer, so
         // working reports hold the lease for the protocol maximum, like the
         // Codex and Pi reporters: a single long tool call, or a long think
@@ -251,13 +258,19 @@ fn hook_state(
     stop_may_complete: bool,
 ) -> Result<Option<HookState>, ClaudeHookError> {
     Ok(Some(match name {
-        "PreCompact" | "PostCompact" if subagent => return Ok(None),
-        "PreCompact" => HookState::Compaction(true),
-        "PostCompact" => HookState::Compaction(false),
+        "PreCompact" | "PostCompact" | "PostToolUse" | "Stop" | "StopFailure" | "Interrupt"
+        | "SessionStart" | "SessionEnd" | "UserPromptSubmit"
+            if subagent =>
+        {
+            return Ok(None);
+        }
+        "PreCompact" => match object.get("trigger").and_then(Value::as_str) {
+            Some("manual") => HookState::Compaction(true),
+            Some("auto") => HookState::PreparingSummary,
+            _ => return Ok(None),
+        },
+        "PostCompact" | "PostToolUse" | "Interrupt" | "SessionEnd" => HookState::Compaction(false),
         "SessionStart" if object.get("source").and_then(Value::as_str) == Some("compact") => {
-            if subagent {
-                return Ok(None);
-            }
             HookState::Compaction(false)
         }
         "SessionStart" => HookState::Waiting,
@@ -302,7 +315,6 @@ fn hook_state(
         // and Claude does not retry it: nothing runs until someone sends
         // input again. A subagent's failure ends only its own work; the
         // parent's turn reports its own end.
-        "StopFailure" if subagent => return Ok(None),
         "StopFailure" => match object.get("error").and_then(Value::as_str) {
             // A missing or expired login stops Claude at its sign-in until a
             // person signs in.

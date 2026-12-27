@@ -242,7 +242,11 @@ pub struct ClaudeDch1Client {
     inner: Arc<ClientInner>,
 }
 
+pub(crate) type LiveCompactions = BTreeMap<ClaudeDch1QueryIdentity, u64>;
+
 struct ClientInner {
+    // Updated in socket order. Unlike a replay cursor this dies with the connection.
+    compactions: watch::Sender<LiveCompactions>,
     events: broadcast::Sender<ClaudeDch1EventFrame>,
     host_generation: String,
     pending: Mutex<PendingRequests>,
@@ -290,6 +294,7 @@ impl ClaudeDch1Client {
             "cursors".into(),
             serde_json::to_value(cursors).map_err(|_| ClaudeDch1Error::new("cursors_invalid"))?,
         );
+        fields.insert("compactionEvents".into(), Value::Bool(true));
         let snapshot = client.send("attach", fields).await?;
         Ok(AttachedClaudeDch1Client {
             client,
@@ -311,6 +316,7 @@ impl ClaudeDch1Client {
         let (events, event_receiver) = broadcast::channel(EVENT_CAPACITY);
         let (terminal, terminal_receiver) = watch::channel(None);
         let inner = Arc::new(ClientInner {
+            compactions: watch::Sender::new(BTreeMap::new()),
             events,
             host_generation: host_generation.into(),
             pending: Mutex::new(BTreeMap::new()),
@@ -323,6 +329,14 @@ impl ClaudeDch1Client {
         tokio::spawn(read_loop(reader, Arc::downgrade(&inner)));
         let client = Self { inner };
         (client, event_receiver, terminal_receiver)
+    }
+
+    pub(crate) fn compactions(&self) -> watch::Receiver<LiveCompactions> {
+        self.inner.compactions.subscribe()
+    }
+
+    pub(crate) fn compacting_since(&self, identity: &ClaudeDch1QueryIdentity) -> Option<u64> {
+        self.inner.compactions.borrow().get(identity).copied()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ClaudeDch1EventFrame> {
@@ -393,6 +407,7 @@ async fn read_loop(mut reader: OwnedReadHalf, inner: Weak<ClientInner>) {
     let error = result
         .err()
         .unwrap_or_else(|| ClaudeDch1Error::new("transport_closed"));
+    inner.compactions.send_replace(BTreeMap::new());
     inner.terminal.send_replace(Some(error.clone()));
     let pending = std::mem::take(&mut *inner.pending.lock().await);
     for sender in pending.into_values() {
@@ -429,6 +444,23 @@ async fn read_frames(
             return Err(ClaudeDch1Error::new("server_sequence_unordered"));
         }
         match object.get("kind").and_then(Value::as_str) {
+            Some("compaction") => {
+                // Optional presentation data must never cost the controller
+                // its connection or the other Queries their replay.
+                let Some(identity) = object
+                    .get("identity")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<ClaudeDch1QueryIdentity>(v).ok())
+                    .filter(|id| id.validate().is_ok())
+                else {
+                    continue;
+                };
+                let since = object.get("compactingSinceMs").and_then(Value::as_u64);
+                inner.compactions.send_if_modified(|live| match since {
+                    Some(ms) => live.insert(identity, ms) != Some(ms),
+                    None => live.remove(&identity).is_some(),
+                });
+            }
             Some("event") => {
                 let identity: ClaudeDch1QueryIdentity = serde_json::from_value(
                     object
@@ -446,6 +478,11 @@ async fn read_frames(
                 )
                 .map_err(|_| ClaudeDch1Error::new("provider_event_invalid"))?;
                 event.validate()?;
+                if event.kind == "query_exited" {
+                    inner
+                        .compactions
+                        .send_if_modified(|live| live.remove(&identity).is_some());
+                }
                 let _ = inner.events.send(ClaudeDch1EventFrame { identity, event });
             }
             Some("response") => {
@@ -470,6 +507,23 @@ async fn read_frames(
                     }
                     None => return Err(ClaudeDch1Error::new("response_invalid")),
                 };
+                // Attach is request one. Seed here so an immediate push after
+                // the response cannot be overwritten by the attaching task.
+                if request_sequence == 1
+                    && let Ok(snapshot) = &response
+                    && let Some(queries) = snapshot["queries"].as_array()
+                {
+                    let live = queries
+                        .iter()
+                        .filter_map(|query| {
+                            let since = query["compactingSinceMs"].as_u64()?;
+                            let identity =
+                                serde_json::from_value(query["identity"].clone()).ok()?;
+                            Some((identity, since))
+                        })
+                        .collect();
+                    inner.compactions.send_replace(live);
+                }
                 let _ = sender.send(response);
             }
             _ => return Err(ClaudeDch1Error::new("server_frame_kind_invalid")),
@@ -545,6 +599,44 @@ fn safe_reason(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn live_compaction_frames_neither_use_nor_advance_replay() {
+        let (client_stream, mut server) = UnixStream::pair().unwrap();
+        let (client, mut events, _) = ClaudeDch1Client::from_stream(client_stream, "host-1");
+        let mut live = client.compactions();
+        let identity = ClaudeDch1QueryIdentity {
+            query_epoch: "query-1".into(),
+            runtime_generation: "runtime-1".into(),
+            relay_id: "relay-1".into(),
+        };
+        for (sequence, since) in [
+            (1, serde_json::json!(123)),
+            (2, Value::Null),
+            (3, serde_json::json!(456)),
+            (4, serde_json::json!("invalid")),
+        ] {
+            server
+                .write_all(
+                    &encode_frame(serde_json::json!({
+                        "hostGeneration":"host-1","serverSequence":sequence,"kind":"compaction",
+                        "identity":identity,"compactingSinceMs":since
+                    }))
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), live.changed())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(live.borrow().get(&identity).copied(), since.as_u64());
+            assert!(matches!(
+                events.try_recv(),
+                Err(broadcast::error::TryRecvError::Empty)
+            ));
+        }
+    }
 
     #[tokio::test]
     async fn shared_client_demultiplexes_ordered_responses_and_push_events() {

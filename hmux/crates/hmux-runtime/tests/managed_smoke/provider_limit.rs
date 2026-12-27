@@ -165,6 +165,7 @@ fn a_sign_in_at_a_limit_shows_its_confirmation_until_it_is_answered() {
         fixture.report(AgentStateReport {
             resolved_startup_gate: Some(hmux_client::AgentStartupGate::Login),
             compacting: None,
+            compaction_pending: false,
             ..fixture.waiting_report(Some(conversation_id))
         }),
         AgentStateReportOutcome::Applied

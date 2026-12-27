@@ -786,6 +786,20 @@ impl TerminalReplay {
         report: AgentStateReportObservation,
         now: Instant,
     ) -> Result<AgentStateReportFold, TerminalReplayError> {
+        // An ordered SessionStart can be too weak to settle an open turn
+        // even when newer than it. It still ends the live summary.
+        if self.compaction.is_some()
+            && report.activity == AgentRuntimeActivity::Waiting
+            && !report.background_work
+            && report
+                .causality
+                .as_ref()
+                .zip(self.report_causality.as_ref())
+                .is_some_and(|(incoming, current)| incoming.sequence > current.sequence)
+        {
+            self.compaction = None;
+            return self.publish_compaction(now);
+        }
         let overtaken = report
             .causality
             .as_ref()

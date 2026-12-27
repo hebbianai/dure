@@ -242,7 +242,7 @@ impl TerminalReplay {
         {
             self.compaction = None;
         }
-        if let Some((_, since)) = self.compaction {
+        if let Some((_, Some(since))) = self.compaction {
             published.activity = AgentRuntimeActivity::Working;
             published.background_work = false;
             published.scheduled_only = false;

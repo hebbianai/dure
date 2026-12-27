@@ -262,6 +262,7 @@ fn into_client_report(
         // The reporter drops it for a Host that does not negotiate it.
         resolved_startup_gate: report.resolved_startup_gate,
         compacting: report.compacting,
+        compaction_pending: report.compaction_pending,
     }
 }
 
