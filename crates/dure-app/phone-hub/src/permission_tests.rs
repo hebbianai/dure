@@ -422,6 +422,7 @@ fn folder_answer() -> FolderAnswer {
         folder: "/Users/dev/outside".into(),
         provider_id: "claude".into(),
         account: None,
+        server: None,
         trust: true,
     }
 }
@@ -723,6 +724,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         asked_by: None,
         schedule: None,
         account_gone: false,
+        server: None,
     }]);
     let mut sessions = sessions_reaching(Arc::new(RowsOnly));
     sessions.local = Arc::new(crate::session_file::OneSession("standalone_abc"));

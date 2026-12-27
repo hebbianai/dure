@@ -80,6 +80,49 @@ async fn antigravity_work_burst_keeps_each_persons_words_in_order_until_recorded
     }
 }
 
+/// Whether the list says that the agent has all the person wrote.
+async fn listed_as_received(mentioned: &Mentioned) -> bool {
+    let recent = super::super::super::kept_notice_tests::recent(&mentioned.state).await;
+    recent["items"][0]["messagesReceived"] == true
+}
+
+#[tokio::test]
+async fn the_list_and_the_conversation_wait_for_a_written_message_until_it_is_recorded() {
+    let (mentioned, conversation) = burst().await;
+    let requests = mentioned.wakes.requests();
+    assert_eq!(waits(&mentioned, &conversation).await, [true; 3]);
+    assert!(!listed_as_received(&mentioned).await);
+
+    let mut content = recorded(&requests[0].handoff) + &recorded(&requests[1].handoff);
+    fs::write(transcript(&mentioned), &content).unwrap();
+    assert_eq!(waits(&mentioned, &conversation).await, [false, false, true]);
+    assert!(!listed_as_received(&mentioned).await);
+
+    content.push_str(&recorded(&requests[2].handoff));
+    fs::write(transcript(&mentioned), content).unwrap();
+    assert_eq!(waits(&mentioned, &conversation).await, [false; 3]);
+    assert!(listed_as_received(&mentioned).await);
+}
+
+#[tokio::test]
+async fn a_stopped_agent_keeps_what_its_conversation_recorded() {
+    for taken in [2, 3] {
+        let (mentioned, conversation) = burst().await;
+        let content: String = mentioned.wakes.requests()[..taken]
+            .iter()
+            .map(|request| recorded(&request.handoff))
+            .collect();
+        fs::write(transcript(&mentioned), content).unwrap();
+        let agent = AgentIdV1::new(AGENT).unwrap();
+        super::super::super::agent_stake_tests::stop_and_keep(&mentioned.state, &agent).await;
+        assert_eq!(
+            waits(&mentioned, &conversation).await,
+            [false, false, taken == 2]
+        );
+        assert_eq!(listed_as_received(&mentioned).await, taken == 3);
+    }
+}
+
 #[tokio::test]
 async fn resume_gives_only_unrecorded_work_messages_again_in_their_original_order() {
     for taken in 0..=3 {

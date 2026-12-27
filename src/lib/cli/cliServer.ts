@@ -17,7 +17,7 @@ import {
   spaceNotMountedError,
 } from "@/lib/workspace/pane/paneCommandError";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
-import { openMobileSimulatorPanel } from "@/lib/workspace/dock/openMobileSimulatorPanel";
+import { openMobileSimulatorPanelInSpace } from "@/lib/workspace/dock/openMobileSimulatorPanel";
 import { openHmuxTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { publishedClientPaneBinding } from "@/lib/persistence/registry";
@@ -71,7 +71,7 @@ import {
   handleCliHostPorts,
   handleCliHostRegistration,
 } from "@/lib/cli/cliHostRegistration";
-import { installCliSpaceOwnerReporter, routeCliRequestToSpaceOwner } from "@/lib/cli/cliSpaceOwnerRouting";
+import { installCliSpaceOwnerReporter, openSpaceOwnWindow, routeCliRequestToSpaceOwner } from "@/lib/cli/cliSpaceOwnerRouting";
 import { startCliServerObservers } from "@/lib/cli/cliServerObservers";
 import { handleCliManagedRunPresentation } from "@/lib/cli/cliManagedRunPresentation";
 import { handleCliStructuredRunPresentation } from "@/lib/cli/cliStructuredRunPresentation";
@@ -87,21 +87,14 @@ const cliDesktopPaneDependencies = {
   openFile: openLocalFilePane,
   ownsFilePresentation: () => getCurrentWebviewWindow().label === "main",
   presentFile: presentLocalFile,
-  openMobile: async (spaceId: string) => {
-    const state = useStore.getState();
-    if (!state.spaces.some((space) => space.id === spaceId))
-      throw new Error(`Space ${spaceId} does not exist`);
-    state.setActiveSpace(spaceId, "reveal");
-    const api = await waitForDesktopDockview(spaceId);
-    if (!api) throw new Error(`Space ${spaceId} is not mounted`);
-    return openMobileSimulatorPanel(api);
-  },
+  openMobile: openMobileSimulatorPanelInSpace,
   routeToSpaceOwner: routeCliRequestToSpaceOwner,
   claim: claimCliRequest,
   complete: completeCliRequest,
   closePanel: closePanelById,
   publishedPaneBinding: publishedClientPaneBinding,
   movePanel: movePaneToSpace,
+  showSpace: openSpaceOwnWindow,
   addSpace: (name?: string, select = true) => useStore.getState().addSpace({ name, activate: select }),
   waitForSpace: waitForDesktopDockview,
   removeSpace: (spaceId: string) => useStore.getState().removeSpace(spaceId),

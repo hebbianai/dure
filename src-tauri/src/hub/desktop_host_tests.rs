@@ -8,6 +8,42 @@ use dure_hub_protocol::catalog::SessionFailureSummary;
 use hmux_ssh_transport::RemoteCatalogSession;
 use hmux_session_protocol::ErrorCode;
 
+#[test]
+fn the_open_app_never_asks_to_open_the_app_for_a_key_or_an_address() {
+    use dure_hub_protocol::frame;
+    use dure_phone_hub::screen_link::{remote_boxes, wire};
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    let without_address = RemoteHost {
+        id: "gate".into(),
+        name: "Gate".into(),
+        ssh: None,
+    };
+    let no_address = crate::remote_hmux::hub_remote_gateway_config(&without_address, true)
+        .expect_err("a server without an SSH address");
+    for (refusal, code) in [
+        (desktop_refusal(Unreached::KeyUnusable), "no_key_file"),
+        (desktop_refusal(Unreached::KeyLocked), "key_locked"),
+        (desktop_refusal(Unreached::LoginRefused), "login_refused"),
+        (no_address.into(), "route"),
+    ] {
+        let (mut hub, app) = UnixStream::pair().unwrap();
+        let request = wire::RemoteAttachRequest {
+            host_id: "gate".into(),
+            writable: true,
+            within_ms: 1000,
+        };
+        hub.write_all(&frame::encode(&request, wire::MAX_REQUEST_BYTES).unwrap())
+            .unwrap();
+        remote_boxes::answer_attach(app, |_, _, _, _| Err(refusal));
+        assert_eq!(
+            frame::read_bytes(&mut hub, wire::MAX_REQUEST_BYTES).unwrap(),
+            format!(r#"{{"type":"refused","detail":"","code":"{code}"}}"#).as_bytes()
+        );
+    }
+}
+
 pub(in crate::hub) fn stopped_at_jump_host(
 ) -> crate::dure_backend_transport::DureBackendTransportError {
     crate::dure_backend_transport::DureBackendTransportError::with_details(

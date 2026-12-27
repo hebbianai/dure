@@ -135,6 +135,14 @@ pub struct ProviderAccountWeekV1 {
     pub spares_other_model: bool,
 }
 
+impl ProviderRecoveryUsageV1 {
+    /// Whether a reading from `observed_at_ms` still says what room there is.
+    #[must_use]
+    pub const fn is_recent(observed_at_ms: i64, now: i64) -> bool {
+        observed_at_ms <= now && now - observed_at_ms <= 30 * 60 * 1000
+    }
+}
+
 impl ProviderAccountWeekV1 {
     pub const LENGTH_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 }

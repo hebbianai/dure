@@ -43,6 +43,11 @@ export const SKILLS_COMMANDS = Object.freeze({
       ],
     },
     {
+      name: "refresh",
+      usage: ["dure skills refresh --global"],
+      summary: ["Update only the skills an older Dure installed and nobody changed, as the app does after an update"],
+    },
+    {
       name: "remove",
       usage: ["dure skills remove <name> [--provider claude|codex|all]"],
       summary: ["Remove an installed skill and its receipt from your home folder"],
@@ -58,7 +63,7 @@ export const SKILLS_COMMANDS = Object.freeze({
       about: ["status", "update"],
       text: `Each bundled skill has one of these states for each provider. A provider without a
 folder (~/.claude, ~/.codex) is skipped.
-  current     the installed file is the one this CLI ships
+  current     the installed file is the one this CLI ships, or a newer Dure installed it
   outdated    this CLI ships another version than the one installed
   modified    the installed file was changed after Dure installed it
   unmanaged   the file is there, but Dure has no receipt for it
@@ -76,7 +81,8 @@ folder it runs in, writes no receipt and ignores --provider.`,
     },
     {
       about: ["install"],
-      text: `With --global, a provider without a folder (~/.claude, ~/.codex) is skipped, unless
+      text: `With --global, a skill that a newer Dure installed stays; remove it first to install
+this CLI's. A provider without a folder (~/.claude, ~/.codex) is skipped, unless
 --provider names it: then install creates the folder. --all is the same as no name.`,
     },
     {

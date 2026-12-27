@@ -60,6 +60,7 @@ mod boot_clock;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 use folder_questions::UntrustedFolder;
+use start_attendance::Attendance;
 mod agent_goal;
 mod agent_inbox;
 mod agent_lifecycle;
@@ -180,6 +181,7 @@ mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
 mod signed_folder_trust;
+mod start_attendance;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
@@ -879,6 +881,8 @@ struct ServiceState {
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
     agent_start_names: tokio::sync::Mutex<()>,
+    /// Progress probes run at most once a minute, independently of admissions.
+    schedule_review: Mutex<schedule_runtime::Review>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
@@ -2565,16 +2569,19 @@ async fn show_agent_spawn(
     Ok(shown)
 }
 
-/// Applies a start. `cause` is what starts the Agent (#3249).
+/// Applies a start. `cause` is what starts the Agent (#3249), and
+/// `attendance` who is there to answer it.
 async fn apply_agent_spawn_in(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
+    attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     let operation_id = body.operation_id.clone();
-    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder, cause).await;
+    let applied =
+        apply_agent_spawn_once(state, authority, body, untrusted_folder, cause, attendance).await;
     if applied.is_err() {
         folder_questions::broke_off(state, &operation_id).await;
     }
@@ -2587,6 +2594,7 @@ async fn apply_agent_spawn_once(
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
+    attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
@@ -2729,6 +2737,12 @@ async fn apply_agent_spawn_once(
             },
             keep_folder: &keep_folder,
             start_cause: Some(cause),
+            unattended: match attendance {
+                Attendance::Nobody => true,
+                Attendance::Recorded => {
+                    start_attendance::unattended(state, &receipt.plan.request).await?
+                }
+            },
             launch,
         })
     } else {
@@ -3024,6 +3038,8 @@ async fn workflow_launch_request(
             .into(),
         prelaunch_command: None,
         first_run_prompts: plan.first_run_prompts,
+        // `delegate_once` says so on the launch it makes.
+        unattended: false,
     };
     launch
         .validate()
@@ -3109,11 +3125,13 @@ async fn delegate_once(
     let active = if receipt.status == WorkflowDispatchStateV1::Starting {
         let (launch, provider_state_environment) = launch
             .ok_or_else(|| BackendDispatchError::terminal("workflow_launch_state_inconsistent"))?;
-        let launch = state
+        let mut launch = state
             .store
             .prepare_delegate_once_launch(&request, &launch)
             .await
             .map_err(workflow_store_error)?;
+        // An agent coordinates it, and the prepared launch doesn't keep this.
+        launch.unattended = true;
         drop(binding_guard);
         // The worker runs on the person's own login, also when the coordinator
         // doesn't. Where the trust can't be carried, the provider asks.
@@ -4659,7 +4677,15 @@ async fn dispatch_authorized(
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
             let cause = AgentStartCauseV1::Request;
             boxed_operation(|| {
-                apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask, cause)
+                let attendance = Attendance::Recorded;
+                apply_agent_spawn_in(
+                    state,
+                    &authority,
+                    body,
+                    UntrustedFolder::Ask,
+                    cause,
+                    attendance,
+                )
             })
             .await
         }
@@ -4780,6 +4806,7 @@ async fn dispatch_authorized(
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
+        | "agent_runtime.at_rest.inspect"
         | "agent_runtime.conversation_account.inspect"
         | "agent_runtime.native_session.resolve.v1"
         | agent_runtime_session_lookup::LIST_OPERATION
