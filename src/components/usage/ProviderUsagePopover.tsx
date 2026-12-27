@@ -66,6 +66,7 @@ export function ProviderUsagePopover({
 			triggerRef={trigger}
 			restoreFocusOnClose={!addingAccount}
 			pct={view.pct}
+			partialLimitReached={view.partialLimitReached}
 			tip={view.tip}
 			dataSlot={`${provider}-usage-popover`}
 		>

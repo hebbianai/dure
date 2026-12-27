@@ -24,6 +24,7 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 	["agent.step", "talk.delivery.step"],
 	["agent.approval", "talk.delivery.approval"],
 	["agent.question", "talk.delivery.question"],
+	["delivery.failed", "team.notDelivered.other"],
 	["delivery.unconfirmed", "talk.delivery.unconfirmed"],
 	// A first prompt its agent never got (#4363).
 	["delivery.person_prompt", "team.notDelivered.personPrompt"],
@@ -126,9 +127,11 @@ export function createTalkDelivery(options: TalkDeliveryOptions) {
 
 	/** Whether `message`, held for `reason`, may go again as the person's own
 	 * words. A chosen answer and a secret stand once, and a phone's post can't
-	 * quote: without its quote the message would say something else. */
+	 * quote: without its quote the message would say something else. What the
+	 * agent's provider refused for good it would refuse again. */
 	const offers = (message: TeamMessage, reason: string): boolean =>
 		canSendAgain(reason) &&
+		reason !== "delivery.failed" &&
 		options.mayWrite(message) &&
 		message.deletedAtMs === undefined &&
 		!message.ask &&

@@ -62,11 +62,20 @@ describe("Settings by subject", () => {
     })) expect(settingsPageFor(nav, route as PageId)).toBe(page);
   });
 
-  it("keeps VM cleanup when there are no SSH hosts, and omits unavailable subjects", () => {
+  it("keeps VM cleanup and SSH hosts when Backends is hidden, and omits unavailable subjects", () => {
     const local = settingsNavigationGroups(false, false, false);
     for (const route of ["macos", "backends", "workspaces"] as const)
       expect(settingsPageFor(local, route)).toBeUndefined();
     expect(settingsPageFor(local, "environments")).toBe("servers");
+    for (const query of [
+      "SSH",
+      "port forwarding",
+      t("settings.nav.keyword.portForwarding"),
+      t("common.addSshHost"),
+    ]) {
+      const results = filterSettingsNavigation(local, query).flatMap((g) => g.items);
+      expect(results.some((r) => (r.target ?? r.id) === "servers"), query).toBe(true);
+    }
   });
 
   it("finds every ring that can be shown for these accounts", () => {
@@ -98,4 +107,31 @@ describe("Settings by subject", () => {
       expect(results.some(r => (r.target ?? r.id) === id), label).toBe(true);
     }
   });
+});
+
+it("keeps search destinations for the old agent labels and every folded section", () => {
+  setLang("en");
+  try {
+    const nav = settingsNavigationGroups(true, true, true, true, ["claude","codex"]);
+    const expected = {
+      agents: ["New agents", "Default agent", "Auto", "New agents open in", "Default agent pane", "Chat",
+        "Permissions for new agents", "Permission prompts skipped", "Provider rules", "Don't ask", "Skip approvals",
+        "Run Claude Code without permission prompts", "Run Codex without permission prompts", "Code Mode (experimental)", "Folders you trusted"],
+      accounts: ["Active account", "Claude Code", "Codex", "AI provider accounts", "Installed agents", "Installed", "System default", "System login",
+        "Add account", "Remove account", "Rename", "Next start", "Sign in", "Automatic account recovery · Beta", "Continue when the limit resets"],
+      providers: ["CLI", "Raw files", "Agent CLI", "Install another agent", "Other agents", "Completion notification source",
+        "Details", "Wiring", "Version", "Provider", "Update", "notify", "provider"],
+      agentTooling: ["Agent tooling", "Dure CLI", "Installation status", "Checkpoint", "Skills", "Hooks", "hooks", "Install"],
+      usage: ["Stats and usage", "Scan period", "Daily Intensity", "Aggregation scope", "Providers", "Claude usage", "Codex usage",
+        "Usage rings", "Agent Work Time", "Agents Started", "PR compose page opened", "Usage Overview", "Token Composition"],
+    };
+    for (const [target, labels] of Object.entries(expected)) {
+      for (const label of labels) {
+        const results = filterSettingsNavigation(nav, label).flatMap(group => group.items);
+        expect(results.some(row => row.id === "agents" && (row.target ?? row.id) === target && row.label === label), label).toBe(true);
+      }
+    }
+  } finally {
+    setLang("ko");
+  }
 });

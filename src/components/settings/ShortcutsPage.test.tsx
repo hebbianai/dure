@@ -24,16 +24,26 @@ describe("ShortcutsPage", () => {
 		expect(screen.getByText("터미널 · 표시")).toBeTruthy();
 	});
 
-	it("언어 리마운트에서 현재 카탈로그로 그룹 이름을 다시 해석한다", () => {
+	it("언어 리마운트에서 현재 카탈로그로 그룹 이름과 필터 라벨을 다시 해석한다", () => {
 		const view = render(<ShortcutsPage />);
+		expect(screen.getByText("전역")).toBeTruthy();
 		expect(screen.getByText("터미널 · 표시")).toBeTruthy();
+		expect(screen.getByText("요소 짚기")).toBeTruthy();
 		expect(screen.getByText("터미널 글자 크게")).toBeTruthy();
+		expect(screen.queryByText("Global")).toBeNull();
+		expect(screen.queryByText("Pinpoint")).toBeNull();
+		expect(screen.queryByRole("button", { name: /^All/ })).toBeNull();
 		view.unmount();
 
 		setLang("en");
 		render(<ShortcutsPage />);
+		expect(screen.getByText("Global")).toBeTruthy();
 		expect(screen.getByText("Terminal · Display")).toBeTruthy();
+		expect(screen.getByText("Pinpoint")).toBeTruthy();
 		expect(screen.getByText("Increase terminal font")).toBeTruthy();
+		for (const label of ["All", "Modified", "Unassigned", "Conflicts"]) {
+			expect(screen.getByRole("button", { name: new RegExp(`^${label}`) })).toBeTruthy();
+		}
 		fireEvent.change(screen.getByPlaceholderText("Search command or key"), {
 			target: { value: "Native" },
 		});
@@ -43,7 +53,7 @@ describe("ShortcutsPage", () => {
 
 	it("상태 필터가 설정 사이드바와 같은 목록 어휘를 쓴다", () => {
 		render(<ShortcutsPage />);
-		for (const label of ["All", "Modified", "Unassigned", "Conflicts"]) {
+		for (const label of ["전체", "수정됨", "미지정", "충돌"]) {
 			const button = screen.getByRole("button", { name: new RegExp(`^${label}`) });
 			expect(button.className).toContain("h-8");
 			expect(button.className).toContain("rounded-md");
@@ -53,9 +63,9 @@ describe("ShortcutsPage", () => {
 	it("상태 필터가 실제로 목록을 거른다", () => {
 		render(<ShortcutsPage />);
 		// 기본 상태에서는 재지정된 항목이 없다.
-		fireEvent.click(screen.getByRole("button", { name: /^Modified/ }));
+		fireEvent.click(screen.getByRole("button", { name: /^수정됨/ }));
 		expect(screen.getByText("일치하는 단축키가 없습니다")).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: /^All/ }));
+		fireEvent.click(screen.getByRole("button", { name: /^전체/ }));
 		expect(screen.queryByText("일치하는 단축키가 없습니다")).toBeNull();
 	});
 

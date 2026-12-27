@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityRail } from "@/components/sidebar/ActivityRail";
 import type { DurePluginPermissionSnapshot } from "@/lib/ipc/plugins";
 import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
+import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { resetPluginPermissionWorkspaceResourcesForTests } from "@/lib/plugins/usePluginPermissionWorkspace";
 import { useStore } from "@/store";
 import { pluginPermissionSnapshotFixture } from "@/test/pluginPermissionFixtures";
@@ -49,13 +50,20 @@ afterEach(() => {
 describe("ActivityRail plugin permission", () => {
 	it("updates contributed rail buttons from native permission events without a reload", async () => {
 		const initialFocus = useStore.getState().focusCtx;
-		useStore.setState({ focusCtx: { cwd: input.workspaceRoot, source: "local", label: "repo" } });
-		mocks.get.mockResolvedValue({ ...permission("1"), enabled: false });
+		const initialUiPrefs = useStore.getState().uiPrefs;
 		const contribution = {
 			plugin: { manifest: { id: input.pluginId } },
 			contributionId: "dure.beads.views",
 			container: { id: "issues", title: { default: "Beads" }, icon: "list_todo" },
 		} as DurePluginViewContainer;
+		useStore.setState({
+			focusCtx: { cwd: input.workspaceRoot, source: "local", label: "repo" },
+			uiPrefs: {
+				...initialUiPrefs,
+				railViews: { [pluginSidebarContainerKey(contribution)]: "shown" },
+			},
+		});
+		mocks.get.mockResolvedValue({ ...permission("1"), enabled: false });
 		const view = render(<ActivityRail onOpenSettings={vi.fn()} pluginContainers={[contribution]} />);
 		try {
 			await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
@@ -67,7 +75,7 @@ describe("ActivityRail plugin permission", () => {
 			expect(mocks.get).toHaveBeenCalledTimes(1);
 		} finally {
 			view.unmount();
-			useStore.setState({ focusCtx: initialFocus });
+			useStore.setState({ focusCtx: initialFocus, uiPrefs: initialUiPrefs });
 		}
 	});
 

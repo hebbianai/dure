@@ -20,21 +20,21 @@ use super::*;
 use crate::agent_recovery::{self, AgentRecoveryHoldV1};
 use crate::host_pass::tests::{FakeHosts, resting};
 
-const CLAUDE: &str = "claude";
+pub(super) const CLAUDE: &str = "claude";
 
-struct Claude {
-    hosts: FakeHosts,
-    agent_id: AgentIdV1,
-    login: ProviderCredentialProfileV1,
-    prompts: FakePromptDeliverer,
+pub(super) struct Claude {
+    pub(super) hosts: FakeHosts,
+    pub(super) agent_id: AgentIdV1,
+    pub(super) login: ProviderCredentialProfileV1,
+    pub(super) prompts: FakePromptDeliverer,
     home: std::path::PathBuf,
     /// Account A's records of the Agent's conversation.
-    transcript: std::path::PathBuf,
+    pub(super) transcript: std::path::PathBuf,
 }
 
 /// A Claude terminal Agent `g` on its Dure account A, which ran its turns on
 /// Fable, and whose usage the app reads into the application home.
-async fn claude() -> Claude {
+pub(super) async fn claude() -> Claude {
     let mut hosts = FakeHosts::new().await;
     let home = hosts
         .state
@@ -136,18 +136,18 @@ fn limit_message(name: &str) -> Value {
 }
 
 impl Claude {
-    fn state(&self) -> &ServiceState {
+    pub(super) fn state(&self) -> &ServiceState {
         &self.hosts.state
     }
 
     /// The Host of `g` shows `runtime`, to the pass and to an exact look.
-    fn show(&mut self, runtime: Value) {
+    pub(super) fn show(&mut self, runtime: Value) {
         self.hosts.inspect("g", CLAUDE, &runtime);
         self.hosts.show("g", runtime);
     }
 
     /// Claude writes `records` to the conversation, after what it wrote.
-    fn record(&self, records: &[Value]) {
+    pub(super) fn record(&self, records: &[Value]) {
         use std::io::Write as _;
         let mut file = fs::OpenOptions::new()
             .create(true)
@@ -262,11 +262,11 @@ impl Claude {
             .collect()
     }
 
-    async fn advance(&self) -> Result<AgentRecoveryHoldV1, &'static str> {
+    pub(super) async fn advance(&self) -> Result<AgentRecoveryHoldV1, &'static str> {
         agent_recovery::advance(self.state(), &self.agent_id).await
     }
 
-    async fn attempts(&self) -> Vec<AgentNativeRecoveryRecordV1> {
+    pub(super) async fn attempts(&self) -> Vec<AgentNativeRecoveryRecordV1> {
         self.state()
             .store
             .agent_recovery_attempts(&self.agent_id)
@@ -536,6 +536,7 @@ async fn with_recovery_off_a_limit_dialog_is_listed_until_its_episode_ends() {
         1
     );
     claude.recover(true, false).await;
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
     assert_eq!(
         claude.advance().await,
         Err("agent_recovery_accounts_exhausted")
@@ -543,9 +544,9 @@ async fn with_recovery_off_a_limit_dialog_is_listed_until_its_episode_ends() {
     assert_eq!(claude.attempts().await.len(), 1);
 }
 
-/// With recovery on for Claude, an agent pinned to its account is not moved,
-/// and its open limit dialog is still listed in `limitsReached` until the
-/// episode ends.
+/// With recovery on for Claude, an agent pinned to its account is not moved
+/// (its attempt stops `Exhausted` with `pinned: true`), and its open limit
+/// dialog stays listed in `limitsReached` until the episode ends.
 #[tokio::test]
 async fn a_pinned_claude_agent_at_its_limit_dialog_is_listed_in_limits_reached() {
     let mut claude = claude().await;
@@ -561,13 +562,20 @@ async fn a_pinned_claude_agent_at_its_limit_dialog_is_listed_in_limits_reached()
     claude.show(dialog("dialog-1"));
     let mut sent = BTreeSet::new();
     assert_eq!(claude.scan(&mut sent).await, ["g"]);
-    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
-    assert!(claude.attempts().await.is_empty());
+    assert_eq!(
+        claude.advance().await,
+        Err("agent_recovery_accounts_exhausted")
+    );
+    let [attempt] = claude.attempts().await.try_into().unwrap();
+    assert!(attempt.pinned);
+    assert_eq!(attempt.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    assert!(claude.prompts.requests().is_empty());
     assert_eq!(
         claude.waits().await["limitsReached"],
         json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "dialog-1",
             "resetsAtMs": resets_at_ms}])
     );
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
     claude.show(resting(5));
     assert_eq!(claude.scan(&mut sent).await, NOBODY);
     assert_eq!(claude.waits().await["limitsReached"], json!([]));

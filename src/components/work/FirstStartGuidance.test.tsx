@@ -64,6 +64,7 @@ import { useStore } from "@/store";
 
 const initial = useStore.getState();
 let width = 248;
+let height = 776;
 let measure: (() => void) | undefined;
 function Fixture({ blocked = false }: { blocked?: boolean }) {
 	const container = useRef<HTMLDivElement>(null);
@@ -74,7 +75,7 @@ function Fixture({ blocked = false }: { blocked?: boolean }) {
 				if (element)
 					Object.defineProperties(element, {
 						clientWidth: { configurable: true, get: () => width },
-						clientHeight: { configurable: true, value: 776 },
+						clientHeight: { configurable: true, get: () => height },
 					});
 			}}
 		>
@@ -117,6 +118,7 @@ beforeEach(() => {
 	state.openConversation.mockClear();
 	state.settings.mockClear();
 	width = 248;
+	height = 776;
 	vi.spyOn(document, "hasFocus").mockReturnValue(true);
 	vi.stubGlobal(
 		"ResizeObserver",
@@ -222,8 +224,97 @@ describe("one nonblocking first-start card", () => {
 		render(<Fixture />);
 		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual([]);
 	});
-	it("dismisses with Not now or Escape without advancing to a different unfinished action", async () => {
+	it("does not retire a hint on render, surviving focus loss, Settings, resize, and remount until dismissed or acted on", async () => {
 		const mounted = render(<Fixture />);
+		expect(
+			await screen.findByRole("button", {
+				name: t("onboarding.firstSteps.new.action"),
+			}),
+		).toBeTruthy();
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual([]);
+
+		// Transient focus loss does not retire the hint.
+		vi.mocked(document.hasFocus).mockReturnValue(false);
+		fireEvent(window, new Event("blur"));
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual([]);
+
+		// Opening Settings hides the card without retiring it; closing Settings restores it.
+		mounted.rerender(<Fixture blocked />);
+		expect(
+			screen.queryByRole("button", {
+				name: t("onboarding.firstSteps.new.action"),
+			}),
+		).toBeNull();
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual([]);
+
+		vi.mocked(document.hasFocus).mockReturnValue(true);
+		fireEvent(window, new Event("focus"));
+		mounted.rerender(<Fixture blocked={false} />);
+		expect(
+			await screen.findByRole("button", {
+				name: t("onboarding.firstSteps.new.action"),
+			}),
+		).toBeTruthy();
+
+		// Unmounting and remounting before dismissal still shows the unread hint.
+		mounted.unmount();
+		render(<Fixture />);
+		expect(
+			await screen.findByRole("button", {
+				name: t("onboarding.firstSteps.new.action"),
+			}),
+		).toBeTruthy();
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual([]);
+	});
+
+	it("keeps the card visible without the animated scene on shorter sidebars, and hides below the compact floor without retiring", async () => {
+		height = 520;
+		render(<Fixture />);
+		expect(
+			await screen.findByRole("button", {
+				name: t("onboarding.firstSteps.new.action"),
+			}),
+		).toBeTruthy();
+		expect(document.querySelector(".first-start-scene")).toBeNull();
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual([]);
+
+		// Growing to >= 640px shows the animated scene.
+		await act(async () => {
+			height = 640;
+			measure?.();
+		});
+		expect(document.querySelector(".first-start-scene")).not.toBeNull();
+
+		// Shrinking below the compact floor hides the card without retiring it.
+		await act(async () => {
+			height = 400;
+			measure?.();
+		});
+		expect(
+			screen.queryByRole("button", {
+				name: t("onboarding.firstSteps.new.action"),
+			}),
+		).toBeNull();
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual([]);
+
+		// Growing back into the compact range restores the card without the scene.
+		await act(async () => {
+			height = 440;
+			measure?.();
+		});
+		expect(
+			await screen.findByRole("button", {
+				name: t("onboarding.firstSteps.new.action"),
+			}),
+		).toBeTruthy();
+		expect(document.querySelector(".first-start-scene")).toBeNull();
+	});
+
+	it("dismisses with Not now or Escape, retiring the hint without advancing to a different unfinished action", async () => {
+		const mounted = render(<Fixture />);
+		await screen.findByRole("button", {
+			name: t("onboarding.firstSteps.new.action"),
+		});
 		fireEvent.keyDown(window, { key: "Escape" });
 		await waitFor(() =>
 			expect(
@@ -232,7 +323,17 @@ describe("one nonblocking first-start card", () => {
 				}),
 			).toBeNull(),
 		);
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual(["new"]);
 		mounted.unmount();
+		// Remounting after Escape does not bring the dismissed card back.
+		const afterEscape = render(<Fixture />);
+		expect(
+			screen.queryByRole("button", {
+				name: t("onboarding.firstSteps.new.action"),
+			}),
+		).toBeNull();
+		afterEscape.unmount();
+
 		act(() =>
 			useStore.setState({
 				uiPrefs: {
@@ -242,15 +343,23 @@ describe("one nonblocking first-start card", () => {
 				},
 			}),
 		);
-		render(<Fixture />);
+		const second = render(<Fixture />);
 		fireEvent.click(
 			await screen.findByRole("button", {
 				name: t("onboarding.firstSteps.notNow"),
 			}),
 		);
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual(["new"]);
 		expect(
 			screen.queryByRole("button", {
 				name: t("onboarding.firstSteps.phone.action", { page: t("settings.nav.phone") }),
+			}),
+		).toBeNull();
+		second.unmount();
+		render(<Fixture />);
+		expect(
+			screen.queryByRole("button", {
+				name: t("onboarding.firstSteps.new.action"),
 			}),
 		).toBeNull();
 	});
@@ -341,7 +450,7 @@ describe("one nonblocking first-start card", () => {
 			}),
 		).not.toBeNull();
 	});
-	it("keeps the Phone card visible after recording its exposure, then opens the existing settings page", async () => {
+	it("keeps the Phone card unretired while visible, then retires it and opens the settings page on click", async () => {
 		state.facts = {
 			read: true,
 			started: true,
@@ -356,10 +465,14 @@ describe("one nonblocking first-start card", () => {
 		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual([
 			"new",
 			"reply",
-			"phone",
 		]);
 		expect(screen.getByText(t("onboarding.firstSteps.phone.body", { page: t("settings.nav.phone") }))).toBeTruthy();
 		fireEvent.click(action);
 		expect(state.settings).toHaveBeenCalledWith("mobile");
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toEqual([
+			"new",
+			"reply",
+			"phone",
+		]);
 	});
 });

@@ -131,7 +131,8 @@ erases every typed character with Backspace; input Dure cannot count (completion
 recall, a word erase) stays a draft until Enter. The message sent before yours holds the
 guard as well, until the agent has taken it: mostly at once, at most some seconds. If the
 agent dropped its Enter, as Claude Code does while it reads pictures the message names, a
-current session presses Enter for it again. The guard also holds while the agent
+current session presses Enter for it again. A message that stands there even then shows in
+dure ls as waiting, and after five minutes the agent's lead hears of it. The guard also holds while the agent
 reports a question or approval prompt it has not moved past, shows a dialog its program
 reports open or a first-run question it asks before it starts, has not got past its start
 (as when its account is not signed in), or has not taken the brief it was started with, so a message never becomes the answer only the user should give and

@@ -61,6 +61,9 @@ vi.mock(
 	},
 );
 
+vi.mock("@/components/workspace/UnopenedSpaceWatches", () => ({
+	UnopenedSpaceWatches: () => null,
+}));
 vi.mock("@/components/workspace/Workspace", () => ({
 	Workspace: ({
 		desktopId,

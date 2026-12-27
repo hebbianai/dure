@@ -2530,6 +2530,76 @@ mod native {
         );
     }
 
+    async fn prepare_passing_fault(
+        store: &SqliteDomainStore,
+        attention: &str,
+        observed_at_ms: i64,
+        last_turn_finished_at_ms: Option<i64>,
+    ) -> AgentNativeRecoveryRecordV1 {
+        let failure = AgentNativeTurnFailureV1 {
+            observed_at_ms,
+            ..failure(AgentTurnFailureReasonV1::ProviderError, attention)
+        };
+        prepare_observed(
+            store,
+            AgentNativeFailureObservationV1 {
+                failure: &failure,
+                last_turn_finished_at_ms,
+                passes: true,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A Host with a cron job scheduled counts no turn as completed; the
+    /// conversation's records still say that one finished between two faults.
+    #[tokio::test]
+    async fn a_finished_turn_ends_the_row_of_passing_faults() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("faults.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            continue_policy(),
+        )
+        .await;
+        let first = prepare_passing_fault(&store, "cut-1", 1_000, None).await;
+        let resumed_at_ms = first.resume_at_ms.unwrap();
+        assert!((16_000..=26_000).contains(&resumed_at_ms), "{first:?}");
+        deliver(&store, &first.attempt_id).await;
+        let second = prepare_passing_fault(&store, "cut-2", 100_000, Some(resumed_at_ms)).await;
+        let resumed_at_ms = second.resume_at_ms.unwrap();
+        assert!((160_000..=170_000).contains(&resumed_at_ms), "{second:?}");
+        deliver(&store, &second.attempt_id).await;
+        let after_finished =
+            prepare_passing_fault(&store, "cut-3", 300_000, Some(resumed_at_ms + 1)).await;
+        let resumed_at_ms = after_finished.resume_at_ms.unwrap();
+        assert!(
+            (315_000..=325_000).contains(&resumed_at_ms),
+            "{after_finished:?}"
+        );
+    }
+
+    /// Going on after a passing fault waited for no reset: a limit the same
+    /// turn meets then still has its one wait.
+    #[tokio::test]
+    async fn a_limit_after_a_passing_fault_still_waits_for_its_reset() {
+        let root = TempDir::new().unwrap();
+        let store = native_store(
+            &root.path().join("fault-then-limit.sqlite"),
+            AgentInteractionProfileV1::NativeCli,
+            continue_policy(),
+        )
+        .await;
+        let fault = prepare_passing_fault(&store, "cut-1", 1_000, None).await;
+        deliver(&store, &fault.attempt_id).await;
+        let limited = prepare_native(&store, &reset_failure("attention-4", 400_000))
+            .await
+            .unwrap();
+        assert_eq!(limited.stopped, None);
+        assert!(limited.resume_at_ms.is_some_and(|at| at > 400_000));
+    }
+
     #[tokio::test]
     async fn a_native_limit_with_a_recorded_reset_waits_once_in_its_terminal() {
         let root = TempDir::new().unwrap();
@@ -2622,6 +2692,7 @@ mod native {
             AgentNativeFailureObservationV1 {
                 failure: &reset_failure("attention-6", 400_000),
                 last_turn_finished_at_ms: Some(resume_at_ms),
+                passes: false,
             },
         )
         .await
@@ -2635,6 +2706,7 @@ mod native {
             AgentNativeFailureObservationV1 {
                 failure: &reset_failure("attention-7", 400_000),
                 last_turn_finished_at_ms: Some(resume_at_ms + 1),
+                passes: false,
             },
         )
         .await

@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkNewComposer } from "./WorkNewComposer";
+import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import {
 	useComposerDrafts,
@@ -21,13 +22,19 @@ import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 import { conversationKey } from "@/lib/team/teamModel";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
-import { PROVIDERS } from "@/types";
+import { PROVIDERS, type Provider } from "@/types";
 
 const fixture = vi.hoisted(() => ({
 	lead: undefined as unknown,
 	limited: false,
 	offline: false,
 	isRepo: true,
+	hosts: [] as { id: string; name: string }[],
+	providers: ["claude", "codex", "kimi"] as Provider[],
+	installed: [] as Provider[],
+	installedDetected: false,
+	firstLocalChatNoticeKey: undefined as string | undefined,
+	runInstall: vi.fn(),
 	opened: vi.fn(async () => ({})),
 }));
 vi.mock("./useWorkNew", async () => {
@@ -36,7 +43,12 @@ vi.mock("./useWorkNew", async () => {
 		useWorkNew: () => ({
 			...useWorkNewStore(),
 			projects: [],
-			hosts: [],
+			hosts: fixture.hosts,
+			providers: fixture.providers,
+			installed: fixture.installed,
+			installedDetected: fixture.installedDetected,
+			firstLocalChatNoticeKey: fixture.firstLocalChatNoticeKey,
+			activeSpaceId: "space-1",
 			conversations: { rows: [] },
 			lead: fixture.lead,
 			limited: fixture.limited,
@@ -46,6 +58,13 @@ vi.mock("./useWorkNew", async () => {
 		}),
 	};
 });
+vi.mock("./useWorkProviderInstall", () => ({
+	useWorkProviderInstall: () => fixture.runInstall,
+}));
+vi.mock("@/lib/workspace/desktop/desktopPlatform", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
+	detectDesktopPlatform: () => "macos",
+}));
 vi.mock("@/components/ssh/SshHostDialogs", () => ({
 	AddSshHostDialog: () => null,
 	AddRemoteProjectDialog: () => null,
@@ -94,8 +113,15 @@ beforeEach(() => {
 	fixture.limited = false;
 	fixture.offline = false;
 	fixture.isRepo = true;
+	fixture.hosts = [];
+	fixture.providers = ["claude", "codex", "kimi"];
+	fixture.installed = [];
+	fixture.installedDetected = false;
+	fixture.firstLocalChatNoticeKey = undefined;
+	fixture.runInstall.mockReset();
 	fixture.opened.mockClear();
 	useComposerDrafts.setState({ drafts: new Map() });
+	useWorkImportSessionStore.setState({ open: false, initialQuery: "", nonce: 0 });
 	useWorkNewStore.setState({
 		open: true,
 		attempt: null,
@@ -486,4 +512,143 @@ it("shows the greeting for each empty draft and leaves the composer focused", ()
 			})),
 	);
 	expect(screen.queryByText(t("work.new.greeting"))).toBeNull();
+});
+
+it("opens Work's past CLI session importer from the empty-list History shortcut (#4620)", () => {
+	render(<WorkNewComposer />);
+	expect(useWorkImportSessionStore.getState().open).toBe(false);
+	fireEvent.click(screen.getByRole("button", { name: t("work.new.history") }));
+	expect(useWorkImportSessionStore.getState().open).toBe(true);
+});
+
+describe("N1: launch progress feedback and send button tooltip", () => {
+	it("shows inline starting status, spinner button, and never shows Try again while actively launching", async () => {
+		let fail!: (error: Error) => void;
+		const launch = vi.fn<StartNewAgent>(
+			() =>
+				new Promise((_, reject) => {
+					fail = reject;
+				}),
+		);
+		render(<WorkNewComposer launch={launch} />);
+		write("Investigate flaky test");
+		fireEvent.submit(box().closest("form")!);
+
+		const status = document.querySelector('[data-slot="work-new-starting"]');
+		expect(status).not.toBeNull();
+		expect(status?.textContent).toContain(
+			t("agents.quickDispatch.progress.starting"),
+		);
+		expect(status?.querySelector(".dure-loader")).not.toBeNull();
+
+		const sendButton = screen.getByRole("button", {
+			name: t("agents.quickDispatch.progress.starting"),
+		});
+		expect(sendButton.getAttribute("aria-busy")).toBe("true");
+		expect(sendButton.getAttribute("title")).not.toBe(t("common.retry"));
+		expect(
+			screen.queryByRole("button", { name: t("common.retry") }),
+		).toBeNull();
+
+		await act(async () => fail(new Error("Offline")));
+		expect(document.querySelector('[data-slot="work-new-starting"]')).toBeNull();
+		const retryButton = screen.getByRole("button", {
+			name: t("common.retry"),
+		});
+		expect(retryButton.getAttribute("aria-busy")).toBeNull();
+	});
+
+	it("shows the first Claude chat download notice when useWorkNew reports one", () => {
+		fixture.firstLocalChatNoticeKey =
+			"agents.quickDispatch.progress.firstClaudeChat";
+		useWorkNewStore.getState().change({ provider: "claude", hostId: null });
+		render(<WorkNewComposer launch={vi.fn<StartNewAgent>(() => new Promise(() => {}))} />);
+		write("Draft a design doc");
+		fireEvent.submit(box().closest("form")!);
+
+		const status = document.querySelector('[data-slot="work-new-starting"]');
+		expect(status?.textContent).toContain(
+			t("agents.quickDispatch.progress.firstClaudeChat"),
+		);
+	});
+
+	it("omits the first Claude chat notice when none applies", () => {
+		fixture.firstLocalChatNoticeKey = undefined;
+		useWorkNewStore.getState().change({ provider: "claude", hostId: null });
+		render(<WorkNewComposer launch={vi.fn<StartNewAgent>(() => new Promise(() => {}))} />);
+		write("Draft a design doc");
+		fireEvent.submit(box().closest("form")!);
+
+		const status = document.querySelector('[data-slot="work-new-starting"]');
+		expect(status?.textContent).toContain(
+			t("agents.quickDispatch.progress.starting"),
+		);
+		expect(status?.textContent).not.toContain(
+			t("agents.quickDispatch.progress.firstClaudeChat"),
+		);
+	});
+});
+
+describe("N4: pre-send missing-CLI setup banner", () => {
+	it("never flashes before local provider detection resolves", () => {
+		fixture.installedDetected = false;
+		fixture.installed = [];
+		render(<WorkNewComposer />);
+		expect(
+			document.querySelector('[data-slot="work-new-missing-provider"]'),
+		).toBeNull();
+	});
+
+	it("renders a calm inline banner with 1-click install and installed provider switch", () => {
+		fixture.installedDetected = true;
+		fixture.installed = ["claude"];
+		useWorkNewStore.getState().change({ provider: "codex", hostId: null });
+		render(<WorkNewComposer />);
+
+		const banner = document.querySelector(
+			'[data-slot="work-new-missing-provider"]',
+		);
+		expect(banner).not.toBeNull();
+		expect(banner?.textContent).toContain(
+			t("work.new.providerNotInstalled", { provider: PROVIDERS.codex.label }),
+		);
+
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.install.action", { provider: PROVIDERS.codex.label }),
+			}),
+		);
+		expect(fixture.runInstall).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ provider: "codex" }),
+			expect.objectContaining({ onComplete: expect.any(Function) }),
+		);
+
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("work.new.useProvider", { provider: PROVIDERS.claude.label }),
+			}),
+		);
+		expect(useWorkNewStore.getState().choices?.provider).toBe("claude");
+	});
+
+	it("never fires for a remote SSH host or cloud destination", () => {
+		fixture.installedDetected = true;
+		fixture.installed = [];
+		fixture.hosts = [{ id: "host-1", name: "Build box" }];
+		useWorkNewStore.getState().change({ provider: "codex", hostId: "host-1" });
+		const view = render(<WorkNewComposer />);
+		expect(
+			document.querySelector('[data-slot="work-new-missing-provider"]'),
+		).toBeNull();
+
+		act(() =>
+			useWorkNewStore
+				.getState()
+				.change({ provider: "claude", hostId: null, cloud: { kind: "cloud" } }),
+		);
+		view.rerender(<WorkNewComposer />);
+		expect(
+			document.querySelector('[data-slot="work-new-missing-provider"]'),
+		).toBeNull();
+	});
 });

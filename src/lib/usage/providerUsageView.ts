@@ -49,6 +49,7 @@ import {
 	fmtReset,
 	fmtTokens,
 	highestPct,
+	independentPoolUsage,
 	limitReached,
 	type NamedLimitMeter,
 	type ProviderUsage,
@@ -77,6 +78,10 @@ export interface UsageMetricRow {
 export interface ProviderUsageView {
 	/** The fullest limit, for the badge ring; null without a reading. */
 	pct: number | null;
+	/** Another independent quota pool is exhausted while at least one pool
+	 *  still has room: surface the available pool in warning tone instead of a
+	 *  solid 100% danger ring. */
+	partialLimitReached?: boolean;
 	/** The badge tooltip. */
 	tip: string;
 	limits: UsageLimitRow[];
@@ -270,10 +275,12 @@ function claudeTip(facts: ClaudeFacts): string {
 	].join("\n");
 }
 
-function weekdayResetLabel(
+/** `inline` is the form that stands after another text on the same line. */
+export function weekdayResetLabel(
 	resetAt: number | null,
 	nowSec: number,
 	language: Lang,
+	inline = false,
 ): string | null {
 	if (!resetAt || resetAt <= nowSec) return null;
 	const date = new Date(resetAt * 1000);
@@ -284,7 +291,7 @@ function weekdayResetLabel(
 		hour: "numeric",
 		minute: "2-digit",
 	}).format(date);
-	return t("usage.reset.atWeekdayTime", { weekday, time });
+	return t(inline ? "usage.reset.inlineWeekdayTime" : "usage.reset.atWeekdayTime", { weekday, time });
 }
 
 /** The check's windows that reset since its last reading, beside the
@@ -590,6 +597,7 @@ function antigravityUsageView({
 	const quotas =
 		providerAccountMeter("antigravity", u5, account?.id, account?.dir, nowSec)
 			?.separate ?? [];
+	const { pct, partialLimitReached } = independentPoolUsage(quotas);
 	const check = accountUsageCheck(
 		accountLoginUsage(u5.antigravityLogins, account?.id),
 	);
@@ -601,7 +609,8 @@ function antigravityUsageView({
 			});
 	const fallbackName = t("usage.limit.another");
 	return {
-		pct: highestPct(quotas),
+		pct,
+		partialLimitReached,
 		tip:
 			quotas.length > 0
 				? separateLimitTipLines(quotas, fallbackName).join("\n")

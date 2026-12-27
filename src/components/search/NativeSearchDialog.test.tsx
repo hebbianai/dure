@@ -244,6 +244,7 @@ describe("NativeSearchDialog", () => {
 			proInterface: true,
 			views: [],
 			shownView: null,
+			sshHosts: [],
 		};
 
 		it("shows every shortcut on the Shortcuts page with its keys", async () => {
@@ -322,6 +323,43 @@ describe("NativeSearchDialog", () => {
 					expect.objectContaining({
 						command: "switch-desktop",
 						spaceId: "desk-2",
+					}),
+				),
+			);
+			expect(closedWhenRun).toEqual([true]);
+		});
+
+		it("opens an SSH host terminal command once the palette has closed (#4620)", async () => {
+			mocks.readAppCommandContext.mockReturnValue({
+				...EVERYTHING,
+				sshHosts: [
+					{
+						id: "host-prod",
+						name: "prod",
+						address: "ubuntu@prod.example.com:22",
+					},
+				],
+			});
+			const closedWhenRun: boolean[] = [];
+			mocks.runAppCommand.mockImplementation(() => {
+				closedWhenRun.push(screen.queryByRole("dialog") === null);
+			});
+			render(<NativeSearchDialog request={{ revision: 1, initialQuery: "" }} />);
+			const input = await screen.findByRole("combobox");
+			fireEvent.change(input, { target: { value: "> ssh prod" } });
+			await screen.findByRole("option", {
+				selected: true,
+				name: containing(
+					t("search.appCommand.openSshTerminal", { name: "prod" }),
+				),
+			});
+			fireEvent.keyDown(input, { key: "Enter" });
+
+			await waitFor(() =>
+				expect(mocks.runAppCommand).toHaveBeenCalledWith(
+					expect.objectContaining({
+						command: "open-ssh-terminal",
+						hostId: "host-prod",
 					}),
 				),
 			);

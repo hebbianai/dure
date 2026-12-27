@@ -30,6 +30,20 @@ import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 import { validAnswer } from "../../../cli/lib/contracts/provider-sign-in.mjs";
 
+const LOCAL_FAILURE_COPY: Readonly<Record<BackendSignInFailure, string>> = {
+	unreachable: "agents.signIn.local.failed.unreachable",
+	outdated: "agents.signIn.local.failed.outdated",
+	restarted: "agents.signIn.local.failed.restarted",
+	busy: "agents.signIn.local.failed.busy",
+	name_taken: "agents.signIn.local.failed.refused",
+	expired: "agents.signIn.failed.expired",
+	canceled: "agents.signIn.failed.canceled",
+	abandoned: "agents.signIn.local.failed.abandoned",
+	cli_missing: "agents.signIn.local.failed.cliMissing",
+	not_added: "agents.signIn.local.failed.notAdded",
+	refused: "agents.signIn.local.failed.refused",
+};
+
 const FAILURE_COPY: Readonly<Record<BackendSignInFailure, string>> = {
 	unreachable: "agents.signIn.failed.unreachable",
 	outdated: "agents.signIn.failed.outdated",
@@ -169,7 +183,8 @@ function Progress({ children }: { children: ReactNode }) {
 
 export interface BackendSignInDialogTarget {
 	readonly profileId: string;
-	readonly server: string;
+	/** The remote backend's display name; omitted when signing in on this computer. */
+	readonly server?: string;
 	readonly provider: Provider;
 	/** The registered account to sign in again; a new one is added without. */
 	readonly account?: { readonly name: string; readonly directory: string };
@@ -177,17 +192,19 @@ export interface BackendSignInDialogTarget {
 	readonly accounts: readonly { readonly id: string; readonly name: string }[];
 }
 
-/** Adds an account on a remote backend, or signs one in again (#2298): the
- * provider's own sign-in runs on that server, and this shows its page and
+/** Adds an account on a backend, or signs one in again (#2298): the
+ * provider's own sign-in runs on that backend, and this shows its page and
  * codes. Closing the dialog cancels a sign-in that is still going. */
 export function BackendSignInDialog({
 	target: { profileId, server, provider, account, accounts },
 	onSignedIn,
 	onClose,
+	onCloseAutoFocus,
 }: {
 	target: BackendSignInDialogTarget;
 	onSignedIn?: () => void;
 	onClose: () => void;
+	onCloseAutoFocus?: (event: Event) => void;
 }) {
 	const [name, setName] = useState("");
 	const [problem, setProblem] = useState<"invalid" | "taken">();
@@ -220,11 +237,13 @@ export function BackendSignInDialog({
 		};
 	}, [attempt, profileId, provider, again]);
 
+	const local = profileId === "local";
+	const serverName = server ?? profileId;
 	const label = PROVIDERS[provider].label;
 	const whole = (key: string, values: Record<string, string> = {}) => (
 		<KeepWhole
-			text={t(key, { server, provider: label, ...values })}
-			name={server}
+			text={t(key, { server: serverName, provider: label, ...values })}
+			name={serverName}
 		/>
 	);
 	const begin = () => {
@@ -249,14 +268,24 @@ export function BackendSignInDialog({
 					event.preventDefault();
 					(event.currentTarget as HTMLElement).focus();
 				}}
+				onCloseAutoFocus={onCloseAutoFocus}
 			>
 				<DialogHeader>
 					<DialogTitle className="pr-6 leading-snug">
 						{account
-							? whole("agents.signIn.againTitle", { account: account.name })
+							? local
+								? t("common.loginWithName", {
+										provider: label,
+										name: account.name,
+									})
+								: whole("agents.signIn.againTitle", { account: account.name })
 							: whole("agents.signIn.addTitle")}
 					</DialogTitle>
-					<DialogDescription>{whole("agents.signIn.intro")}</DialogDescription>
+					<DialogDescription>
+						{local
+							? t("agents.signIn.local.intro", { provider: label })
+							: whole("agents.signIn.intro")}
+					</DialogDescription>
 				</DialogHeader>
 
 				{naming && (
@@ -293,11 +322,19 @@ export function BackendSignInDialog({
 				)}
 
 				{!naming && state.kind === "starting" && (
-					<Progress>{whole("agents.signIn.starting")}</Progress>
+					<Progress>
+						{local
+							? t("agents.signIn.local.starting")
+							: whole("agents.signIn.starting")}
+					</Progress>
 				)}
 
 				{!naming && state.kind === "finishing" && (
-					<Progress>{whole("agents.signIn.finishing")}</Progress>
+					<Progress>
+						{local
+							? t("agents.signIn.local.finishing")
+							: whole("agents.signIn.finishing")}
+					</Progress>
 				)}
 
 				{waiting && (
@@ -335,12 +372,21 @@ export function BackendSignInDialog({
 				{failure && (
 					<div role="alert">
 						<FailureLine
-							text={whole(
-								// An account signed in again takes no other name.
-								account && failure.reason === "name_taken"
-									? FAILURE_COPY.refused
-									: FAILURE_COPY[failure.reason],
-							)}
+							text={
+								local
+									? t(
+											account && failure.reason === "name_taken"
+												? LOCAL_FAILURE_COPY.refused
+												: LOCAL_FAILURE_COPY[failure.reason],
+											{ provider: label },
+										)
+									: whole(
+											// An account signed in again takes no other name.
+											account && failure.reason === "name_taken"
+												? FAILURE_COPY.refused
+												: FAILURE_COPY[failure.reason],
+										)
+							}
 							details={failure.detail}
 						/>
 					</div>
@@ -348,9 +394,13 @@ export function BackendSignInDialog({
 
 				{done && (
 					<p role="status">
-						{whole("agents.signIn.done", {
-							account: account?.name ?? done.name,
-						})}
+						{local
+							? t("agents.signIn.local.done", {
+									account: account?.name ?? done.name,
+								})
+							: whole("agents.signIn.done", {
+									account: account?.name ?? done.name,
+								})}
 					</p>
 				)}
 

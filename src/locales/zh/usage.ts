@@ -71,6 +71,7 @@ export const usage: Record<string, string> = {
 	"usage.limit.tipNamedPct": "{model} — 限额 {pct}%",
 	"usage.meter.viewDetails": "查看 {provider} 用量详情",
 	"usage.reset.atWeekdayTime": "({weekday}) {time} 重置",
+	"usage.reset.inlineWeekdayTime": "({weekday}) {time} 重置",
 	"usage.reset.inlineDotted": "· {reset} 后重置",
 	"usage.reset.inlineShort": "{reset} 后重置",
 	"usage.reset.passed": "已于 {time} 重置",

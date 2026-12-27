@@ -24,6 +24,21 @@ use crate::provider_login_observation::UsageCheckStampV1;
 /// One Host error episode: the Agent, its terminal epoch and attention.
 pub(crate) type Episode = (AgentIdV1, String, String);
 
+/// How a reached limit refreshes while recovery does not continue its agent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReachedRefreshV1 {
+    /// Re-check on a newer usage reading (`read_at_ms`) or a change in active
+    /// recovery policy (`policy_revision`), as when recovery is off or did
+    /// not take the episode.
+    OnChange {
+        read_at_ms: i64,
+        policy_revision: Option<u64>,
+    },
+    /// A stopped recovery attempt already closed this episode; keep the
+    /// display fact until the episode ends without re-waking the pass.
+    UntilEpisodeEnds,
+}
+
 /// What the readings decided about one error episode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LimitDecisionV1 {
@@ -31,24 +46,21 @@ pub(crate) enum LimitDecisionV1 {
     /// (`None`: there was none) said nothing, and only a newer one decides
     /// again.
     Undecided { read_at_ms: Option<i64> },
-    /// Claude's dialog showed, but no look since `first_looked_at_ms` found
-    /// its limit message, or could read its records: Claude writes the
-    /// message apart from the dialog, so each pass asks the owner again
+    /// Claude's dialog, or a provider error, showed, but no look since `first_looked_at_ms` found
+    /// its message about it, or could read its records: Claude writes the
+    /// message apart from what its Host shows, so each pass asks the owner again
     /// until a look long enough after the first decides.
     Unread { first_looked_at_ms: i64 },
     /// No reading makes the episode a limit: agy's model has no family word,
     /// so it belongs to no group, or Claude's dialog follows no limit
-    /// message of its own (#2662).
+    /// message of its own (#2662), or its provider error does not pass by
+    /// itself (#4529).
     NeverALimit,
-    /// A limit ran out and recovery does not continue the agent: the reading
-    /// captured at `read_at_ms` says it resets at `resets_at_ms`, until a
-    /// newer reading or a policy change (`policy_revision`) says otherwise.
-    /// `read_at_ms` is `None` once a stopped recovery attempt already closed
-    /// the episode and only the display fact stays until the episode ends.
+    /// A limit ran out and recovery does not continue the agent: it resets at
+    /// `resets_at_ms`, refreshed according to `refresh`.
     Reached {
         resets_at_ms: i64,
-        read_at_ms: Option<i64>,
-        policy_revision: Option<u64>,
+        refresh: ReachedRefreshV1,
     },
 }
 
@@ -59,11 +71,12 @@ impl LimitDecisionV1 {
         match self {
             Self::Undecided { read_at_ms } => Some(read_at_ms),
             Self::Reached {
-                read_at_ms: Some(read_at_ms),
+                refresh: ReachedRefreshV1::OnChange { read_at_ms, .. },
                 ..
             } => Some(Some(read_at_ms)),
             Self::Reached {
-                read_at_ms: None, ..
+                refresh: ReachedRefreshV1::UntilEpisodeEnds,
+                ..
             }
             | Self::NeverALimit
             | Self::Unread { .. } => None,
@@ -221,16 +234,21 @@ impl LimitEpisodes {
         let unchanged = match decided.decision {
             LimitDecisionV1::Unread { .. }
             | LimitDecisionV1::Reached {
-                read_at_ms: None, ..
+                refresh: ReachedRefreshV1::UntilEpisodeEnds,
+                ..
             } => false,
             LimitDecisionV1::Reached {
-                policy_revision: decided_policy,
-                read_at_ms: Some(decided_on),
+                refresh:
+                    ReachedRefreshV1::OnChange {
+                        read_at_ms: decided_on,
+                        policy_revision: decided_policy,
+                    },
                 ..
             } => decided_policy == policy_revision && Some(decided_on) == read_at_ms,
-            decision => decision
-                .read_at_ms()
-                .is_none_or(|decided_on| decided_on == read_at_ms),
+            LimitDecisionV1::Undecided {
+                read_at_ms: decided_on,
+            } => decided_on == read_at_ms,
+            LimitDecisionV1::NeverALimit => true,
         };
         if unchanged {
             decided.stamp = stamp;
@@ -355,8 +373,10 @@ mod tests {
     fn reached(resets_at_ms: i64) -> LimitDecisionV1 {
         LimitDecisionV1::Reached {
             resets_at_ms,
-            read_at_ms: Some(1_000),
-            policy_revision: None,
+            refresh: ReachedRefreshV1::OnChange {
+                read_at_ms: 1_000,
+                policy_revision: None,
+            },
         }
     }
 
@@ -388,8 +408,7 @@ mod tests {
             "attention-1",
             LimitDecisionV1::Reached {
                 resets_at_ms: 9_000,
-                read_at_ms: None,
-                policy_revision: Some(1),
+                refresh: ReachedRefreshV1::UntilEpisodeEnds,
             },
             None,
         );
