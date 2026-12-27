@@ -713,10 +713,17 @@ pub(crate) async fn conclude(
         return Ok(TurnAnswer::Posted);
     }
     if let Some(sender) = super::notices::resolve(state, &claim).await {
+        // An answer that is only files is announced by their names.
+        let names = said.attachments.iter().map(|file| file.name.as_str());
+        let alert = if said.text.trim().is_empty() {
+            names.collect::<Vec<_>>().join(", ")
+        } else {
+            said.text.clone()
+        };
         super::notices::alert_kept(
             state,
             &sender,
-            &said.text,
+            &alert,
             KeptAt {
                 organization: opened.organization.clone(),
                 conversation,
