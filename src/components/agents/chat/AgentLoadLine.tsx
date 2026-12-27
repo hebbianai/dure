@@ -8,6 +8,7 @@ import type { Agent } from "@/types";
 import { X } from "lucide-react";
 import {
 	createContext,
+	type MouseEventHandler,
 	useContext,
 	useEffect,
 	useLayoutEffect,
@@ -184,7 +185,7 @@ function handoverReason(reason?: string) {
 function LineAction(props: {
 	children: string;
 	disabled?: boolean;
-	onClick: () => void;
+	onClick: MouseEventHandler;
 }) {
 	return (
 		<Button
@@ -230,8 +231,12 @@ export function AgentLoadLine({
 	const [sending, setSending] = useState(false);
 	const [failed, setFailed] = useState(false);
 	const [resendFailed, setResendFailed] = useState<string>();
-	const hadHandover = useRef(false);
-	const returnedAt = useRef(-Infinity);
+	const lastState = useRef<Handover["state"]>(undefined);
+	const replacedAt = useRef(-Infinity);
+	// The second click of a double-click can land on the button that took the
+	// first one's place, which restarts the browser's click count.
+	const meant = (event: { detail: number }) =>
+		event.detail < 2 && performance.now() - replacedAt.current >= 500;
 	useEffect(() => {
 		if (!busy) setWaiting(undefined);
 	}, [busy]);
@@ -239,8 +244,9 @@ export function AgentLoadLine({
 		started && started.fact === fact ? started.status : fact?.handover;
 	useLayoutEffect(() => {
 		if (status) setAsking(undefined);
-		else if (hadHandover.current) returnedAt.current = performance.now();
-		hadHandover.current = !!status;
+		if (lastState.current && lastState.current !== status?.state)
+			replacedAt.current = performance.now();
+		lastState.current = status?.state;
 	}, [status]);
 	const startFresh = async () => {
 		if (!fact || sending || disabled) return;
@@ -305,7 +311,12 @@ export function AgentLoadLine({
 					</LineAction>
 				)}
 				{status.state === "waiting" && (
-					<LineAction disabled={sending} onClick={() => key && hide.current(key)}>
+					<LineAction
+						disabled={sending}
+						onClick={(event) => {
+							if (key && meant(event)) hide.current(key);
+						}}
+					>
 						{t("agents.handover.withdraw")}
 					</LineAction>
 				)}
@@ -415,9 +426,7 @@ export function AgentLoadLine({
 			<IconButton
 				title={t("agents.compaction.hide")}
 				onClick={(event) => {
-					// A replacement button can restart the browser's click count.
-					if (event.detail < 2 && performance.now() - returnedAt.current >= 500)
-						hide.current();
+					if (meant(event)) hide.current();
 				}}
 			>
 				<X />

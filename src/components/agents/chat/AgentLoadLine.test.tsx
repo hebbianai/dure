@@ -623,7 +623,11 @@ it.each(["waiting", "failed", "uncertain"] as const)(
 			}),
 		);
 		await screen.findByText(button);
-		expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "handover");
+		expect(readAgentLoad).toHaveBeenLastCalledWith(
+			"local",
+			"agent-1",
+			"handover",
+		);
 	},
 );
 
@@ -640,12 +644,38 @@ it("tries a kept failure again without asking twice, and hides it after a refusa
 	fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
 	await screen.findByText(/the request could not be confirmed/);
 	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
-	expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "handover");
+	expect(readAgentLoad).toHaveBeenLastCalledWith(
+		"local",
+		"agent-1",
+		"handover",
+	);
 	fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
 	await screen.findByText("Writing a handover…");
 	expect(screen.queryByRole("dialog")).toBeNull();
 	expect(reduceAgentContext).toHaveBeenCalledTimes(2);
 	expect(reduceAgentContext).toHaveBeenLastCalledWith("agent-1");
+});
+
+it("does not cancel the new handover on the second click of Try again", async () => {
+	const episode = "handover";
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...facts,
+		handover: { state: "failed", reason: "interleaved", episode: "old" },
+	});
+	vi.mocked(reduceAgentContext).mockResolvedValue({
+		state: "waiting",
+		episode,
+	});
+	showHandover();
+	const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+	fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+	const cancel = await screen.findByRole("button", { name: "Cancel handover" });
+	clock.mockReturnValue(220);
+	fireEvent.click(cancel, { detail: 1 });
+	expect(readAgentLoad).toHaveBeenCalledTimes(1);
+	clock.mockReturnValue(601);
+	fireEvent.click(cancel, { detail: 1 });
+	expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", episode);
 });
 
 it("keeps both actions and explains a failed resend", async () => {
@@ -671,7 +701,10 @@ it("keeps both actions and explains a failed resend", async () => {
 
 it("does not dismiss the returned actions on the second click of a double-click", async () => {
 	vi.mocked(readAgentLoad)
-		.mockResolvedValueOnce({ ...facts, handover: { state: "uncertain", episode: "handover" } })
+		.mockResolvedValueOnce({
+			...facts,
+			handover: { state: "uncertain", episode: "handover" },
+		})
 		.mockResolvedValue({ ...facts, canHandover: true, episode: "long" });
 	showHandover();
 	const clock = vi.spyOn(performance, "now").mockReturnValue(100);
