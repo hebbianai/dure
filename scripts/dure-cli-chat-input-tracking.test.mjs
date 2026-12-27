@@ -288,6 +288,19 @@ describe("dure wait --message on a tracked Chat input", () => {
     });
   });
 
+  it.each(["uncertain", "failed"])("keeps an unanswered queue attempt uncertain after withdrawal (%s)", async (state) => {
+    const c = conversation({ delivers: true, queues: "" });
+    const { input, tracking } = await trackedSend(c);
+    const wait = waiter(c, tracking);
+    expect(await wait()).toMatchObject({ observation: { state: "queued" } });
+    const found = c.f.inputs.get(input.receipt.inputId);
+    found.kind = "turn";
+    found.receipt.state = state;
+    if (state === "failed") found.receipt.providerReceipt = { errorCode: "agent_conversation_turn_unconfirmed" };
+    expect(await wait()).toMatchObject({ state: "unknown", observation: { state: "uncertain" },
+      error: { code: "wait_message_uncertain" } });
+  });
+
   it.each([
     ["the queue canceled it", "Its conversation's queue dropped it before a turn took it up.", (c, tracking) => {
       c.f.inputs.get(tracking.messageIds.queued).receipt.state = "canceled";
