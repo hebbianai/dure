@@ -1111,7 +1111,6 @@ export const agents: Record<string, string> = {
 	"agents.update.restartAnyway": "仍然重启",
 	"agents.update.stopBackgroundConfirm": "会立即重启。其后台任务不会延续，但它启动的脚本可能仍在运行。",
 	"agents.update.stopProcessesConfirm": "会立即重启。其后台任务不会延续，并会停止这些进程：{processes}。",
-	"agents.update.moreProcesses": "{processes}，以及另外 {count} 个",
 	"agents.update.state.stillRuns": "已更新，但 Dure 未能停止这些进程：{processes}。它们仍在运行。",
 	"agents.update.stopAndUpdate": "重启并更新",
 	"agents.update.state.scheduledTasks": "有计划任务，所以在等你处理。",

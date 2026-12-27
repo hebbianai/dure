@@ -3,7 +3,7 @@ import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { workLabel } from "./background-work-summary.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
-import { agentRuntimeRepairTarget, parseAgreedProcesses, processNames } from "./contracts/agent-runtime.mjs";
+import { agentRuntimeRepairTarget, MAX_BACKGROUND_PROCESSES, parseAgreedProcesses, processNames } from "./contracts/agent-runtime.mjs";
 import { namedMessage } from "./run-reference.mjs";
 import { isSourceBusyRefusal, refusalLabel } from "./runtime-source-busy.mjs";
 
@@ -19,15 +19,9 @@ const STOP_PROCESS = /^([1-9]\d{0,9}):(\d{1,20})$/;
 /** The processes that option's value names, or undefined for one it can't take. */
 export function parseStopProcesses(value) {
   const listed = value.split(",").map((one) => STOP_PROCESS.exec(one));
-  return listed.length <= 64 && listed.every((one) => one && Number(one[1]) > 1 && Number(one[1]) <= 0xffff_ffff)
+  return listed.length <= MAX_BACKGROUND_PROCESSES && listed.every((one) => one && Number(one[1]) > 1 && Number(one[1]) <= 0xffff_ffff)
     ? listed.map(([, processId, startTime]) => ({ processId: Number(processId), startTime })) : undefined;
 }
-
-/** Processes by ID and program, shortened as the notice to the agent is. */
-const named = (processes) => {
-  const { names, more } = processNames(processes);
-  return more ? `${names}, and ${more} more` : names;
-};
 
 /** The work that holds a waiting switch, when every piece of it has a name
  * here: nobody can agree to lose what isn't named. */
@@ -124,7 +118,7 @@ export function formatAccountSwitchWaiting(event, reference) {
     `${refusalLabel(event.error)}: ${namedMessage(event.error.message, reference)}`,
     ...(event.withoutWork ? ["To switch without that work, press Ctrl-C and run: " + dureCommandLine(event.withoutWork),
       `The session then loses it and any wakeup it set. ${event.backgroundProcesses
-        ? `Dure stops these processes it started: ${named(event.backgroundProcesses)}. Any other script it started`
+        ? `Dure stops these processes it started: ${processNames(event.backgroundProcesses)}. Any other script it started`
         : "A script it started"} may run on by itself.`] : []),
   ].join("\n");
 }
@@ -132,8 +126,9 @@ export function formatAccountSwitchWaiting(event, reference) {
 /** What the switch left behind to go ahead, for its report, and what became of
  * the processes the person agreed to stop for it. */
 export const leftWorkLines = (work, agreed) => work ? [`Went on without background work: ${work.map(workLabel).join("; ")}`,
-  ...(agreed?.stopped.length ? [`Stopped its processes: ${named(agreed.stopped)}.`] : []),
-  ...(agreed?.stillRunning.length ? [`Dure tried to stop these processes, but they still run: ${named(agreed.stillRunning)}.`] : []),
+  ...(agreed?.stopped.length ? [`Stopped its processes: ${processNames(agreed.stopped)}.`] : []),
+  ...(agreed?.stillRunning.length ? [`Dure tried to stop these processes, but they still run: ${processNames(agreed.stillRunning)}.`] : []),
+  ...(agreed?.others ? [`Dure stopped none of these, and they still run: ${processNames(agreed.others)}.`] : []),
   ...(work.some(({ kind }) => ["shell", "monitor"].includes(kind))
     ? [agreed ? "Any other script it started may still run." : "A script it started may still run."] : [])] : [];
 

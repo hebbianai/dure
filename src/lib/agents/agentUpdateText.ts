@@ -71,15 +71,6 @@ function stoppedText(
 	return stopped;
 }
 
-/** Processes by ID and program, a long list shortened as in the notice to
- * the agent. */
-function processList(processes: readonly NamedProcessV1[]): string {
-	const { names, more } = processNames(processes);
-	return more === 0
-		? names
-		: t("agents.update.moreProcesses", { processes: names, count: more });
-}
-
 /** What "Restart anyway" asks: it names the processes the restart stops. With
  * none to name, a script the agent started may still run. */
 export function stopBackgroundConfirmText(
@@ -88,7 +79,7 @@ export function stopBackgroundConfirmText(
 	return processes.length === 0
 		? t("agents.update.stopBackgroundConfirm")
 		: t("agents.update.stopProcessesConfirm", {
-				processes: processList(processes),
+				processes: processNames(processes),
 			});
 }
 
@@ -110,7 +101,7 @@ export function agentUpdateRowText(
 			const running = state.agreed?.stillRunning ?? [];
 			if (running.length > 0)
 				return t("agents.update.state.stillRuns", {
-					processes: processList(running),
+					processes: processNames(running),
 				});
 			return t(
 				state.untold

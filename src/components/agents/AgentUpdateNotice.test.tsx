@@ -1479,16 +1479,14 @@ describe("Background progress indicator and restarting over background work", ()
 		expect(screen.queryByRole("button", confirm)).toBeNull();
 
 		await act(async () => answer(processes));
-		const names = [101, 102, 103, 104, 105, 106, 107, 108]
-			.map((pid) => `${pid} (node)`)
+		// Each process that is sent is named: nobody agrees to a hidden one.
+		const names = processes
+			.map(({ processId }) => `${processId} (node)`)
 			.join(", ");
 		expect(
 			screen.getByText(
 				t("agents.update.stopProcessesConfirm", {
-					processes: t("agents.update.moreProcesses", {
-						processes: names,
-						count: 2,
-					}),
+					processes: names,
 				}),
 			),
 		).toBeTruthy();

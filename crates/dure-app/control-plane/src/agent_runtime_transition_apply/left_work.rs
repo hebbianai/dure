@@ -60,9 +60,10 @@ const MOST_NOTES: usize = 64;
 const MOST_NAMED: usize = 8;
 /// The most of a program's name a text gives.
 const NAME_CHARS: usize = 32;
-/// The most processes a person is asked to lose, and a restart may stop. Any
-/// more keep running, and the new session is told of them.
-pub(super) const MOST_AGREED: usize = 64;
+/// The most processes a person is asked to lose, and a restart may stop: few
+/// enough that each is named, as nobody can agree to one they don't see. Any
+/// more keep running, and the answer and the new session's notice name them.
+pub(super) const MOST_AGREED: usize = 16;
 /// How long a process that was asked to end has for it.
 const TERMINATE_WAIT: Duration = Duration::from_secs(3);
 /// And until one that was then ended is gone.
@@ -256,6 +257,10 @@ pub(crate) struct AfterStopV1 {
     stopped: Vec<Running>,
     /// Those that were to be stopped and still run.
     still_running: Vec<Running>,
+    /// Those that nobody agreed to lose, which still run too. Left out where
+    /// there are none, or nobody could look.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    others: Vec<Running>,
     /// What the new session is to be told, for a client that tells it.
     notice: String,
 }
@@ -324,6 +329,10 @@ impl AfterStop {
             notice: self.text(),
             stopped: self.stopped,
             still_running: self.persists,
+            others: match self.left {
+                LeftWork::Looked(Still(still)) => still,
+                LeftWork::Unknown => Vec::new(),
+            },
         }
     }
 }
@@ -1192,6 +1201,11 @@ mod tests {
             "{text}"
         );
         assert_eq!(told.persists, [running(40, "node")]);
+        let answer = serde_json::to_value(told.answer()).unwrap();
+        assert_eq!(
+            answer["others"],
+            serde_json::json!([{ "processId": 50, "program": "sleep" }])
+        );
 
         // Where nobody could look, only what was seen to end is said to have.
         let told = AfterStop::of(vec![asked(30, true), asked(40, false)], None).text();

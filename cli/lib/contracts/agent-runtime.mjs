@@ -421,11 +421,9 @@ export function agentConversationResumeArgs(conversationId, projectionContext, {
 }
 
 /** The most processes a restart is asked to stop. The backend names no more
- * and refuses a longer list. */
-const MAX_BACKGROUND_PROCESSES = 64;
+ * and refuses a longer list, so each of them is named to the person. */
+export const MAX_BACKGROUND_PROCESSES = 16;
 const START_TIME = /^\d{1,20}$/;
-/** As the notice to the agent shortens them. */
-const MAX_NAMED_PROCESSES = 8;
 const PROGRAM = /^[\w.+-]{0,32}$/;
 const processId = (value) => Number.isSafeInteger(value) && value > 1 && value <= 0xffff_ffff;
 
@@ -443,25 +441,22 @@ export function parseBackgroundProcesses(value) {
 }
 
 /** What became of the processes a restart carried, as its answer says it:
- * those the backend stopped, those that still run although it tried, and what
- * the restarted agent is to be told. Undefined when the answer has none. */
+ * those the backend stopped, those that still run although it tried, any
+ * `others` it saw still run, which nobody agreed to lose, and what the
+ * restarted agent is to be told. Undefined when the answer has none. */
 export function parseAgreedProcesses(value) {
-  const list = (some) => Array.isArray(some) && some.length <= MAX_BACKGROUND_PROCESSES &&
+  const list = (some) => Array.isArray(some) &&
     some.every((one) => record(one) && processId(one.processId) && typeof one.program === "string" && PROGRAM.test(one.program));
-  if (!record(value) || !list(value.stopped) || !list(value.stillRunning) || typeof value.notice !== "string") return undefined;
+  if (!record(value) || !list(value.stopped) || !list(value.stillRunning) || !list(value.others ?? []) ||
+    typeof value.notice !== "string") return undefined;
   const named = (some) => some.map(({ processId, program }) => ({ processId, program }));
-  return { stopped: named(value.stopped), stillRunning: named(value.stillRunning), notice: value.notice };
+  return { stopped: named(value.stopped), stillRunning: named(value.stillRunning),
+    ...(value.others?.length ? { others: named(value.others) } : {}), notice: value.notice };
 }
 
-/** The first processes by ID and program, as "4242 (node), 4243 (zsh)", and
- * how many `more` there are. */
-export function processNames(processes) {
-  return {
-    names: processes.slice(0, MAX_NAMED_PROCESSES)
-      .map(({ processId, program }) => program ? `${processId} (${program})` : String(processId)).join(", "),
-    more: Math.max(0, processes.length - MAX_NAMED_PROCESSES),
-  };
-}
+/** Processes by ID and program, as "4242 (node), 4243 (zsh)". */
+export const processNames = (processes) =>
+  processes.map(({ processId, program }) => program ? `${processId} (${program})` : String(processId)).join(", ");
 
 const validStopProcesses = (value) => Array.isArray(value) && value.length > 0 && value.length <= MAX_BACKGROUND_PROCESSES &&
   value.every((one) => record(one) && processId(one.processId) && typeof one.startTime === "string" && START_TIME.test(one.startTime));

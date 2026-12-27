@@ -333,12 +333,14 @@ export type BackgroundProcessV1 = BackgroundProcessFenceV1 & NamedProcessV1;
 export interface AgreedProcessesV1 {
   readonly stopped: readonly NamedProcessV1[];
   readonly stillRunning: readonly NamedProcessV1[];
+  readonly others?: readonly NamedProcessV1[];
   readonly notice: string;
 }
 
 export function parseBackgroundProcesses(value: unknown): readonly BackgroundProcessV1[] | undefined;
 export function parseAgreedProcesses(value: unknown): AgreedProcessesV1 | undefined;
-export function processNames(processes: readonly NamedProcessV1[]): { readonly names: string; readonly more: number };
+export const MAX_BACKGROUND_PROCESSES: number;
+export function processNames(processes: readonly NamedProcessV1[]): string;
 
 export function agentRuntimeHibernateBody(
   intent: RuntimeHibernateIntent,

@@ -1112,7 +1112,6 @@ export const agents: Record<string, string> = {
 	"agents.update.restartAnyway": "そのまま再起動",
 	"agents.update.stopBackgroundConfirm": "今すぐ再起動します。バックグラウンド作業は引き継がれませんが、エージェントが始めたスクリプトは動き続けることがあります。",
 	"agents.update.stopProcessesConfirm": "今すぐ再起動します。バックグラウンド作業は引き継がれず、次のプロセスを停止します: {processes}。",
-	"agents.update.moreProcesses": "{processes}、ほか{count}件",
 	"agents.update.state.stillRuns": "更新しましたが、次のプロセスを停止できませんでした: {processes}。まだ動いています。",
 	"agents.update.stopAndUpdate": "再起動して更新",
 	"agents.update.state.scheduledTasks": "予定済みのタスクがあるため、あなたを待っています。",

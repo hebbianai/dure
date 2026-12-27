@@ -1112,7 +1112,6 @@ export const agents: Record<string, string> = {
 	"agents.update.restartAnyway": "Reiniciar mesmo assim",
 	"agents.update.stopBackgroundConfirm": "Reinicia agora. O trabalho em segundo plano não é mantido, mas um script que ele iniciou pode continuar em execução.",
 	"agents.update.stopProcessesConfirm": "Reinicia agora. O trabalho em segundo plano não é mantido, e estes processos são encerrados: {processes}.",
-	"agents.update.moreProcesses": "{processes} e mais {count}",
 	"agents.update.state.stillRuns": "Atualizado, mas o Dure não conseguiu encerrar estes processos: {processes}. Eles continuam em execução.",
 	"agents.update.stopAndUpdate": "Reiniciar e atualizar",
 	"agents.update.state.scheduledTasks": "Tem tarefas agendadas, então espera por você.",

@@ -1111,7 +1111,6 @@ export const agents: Record<string, string> = {
 	"agents.update.restartAnyway": "그래도 재시작",
 	"agents.update.stopBackgroundConfirm": "지금 재시작합니다. 백그라운드 작업은 이어지지 않지만, 에이전트가 시작한 스크립트는 계속 실행될 수 있습니다.",
 	"agents.update.stopProcessesConfirm": "지금 재시작합니다. 백그라운드 작업은 이어지지 않으며, 다음 프로세스를 중지합니다: {processes}.",
-	"agents.update.moreProcesses": "{processes} 외 {count}개",
 	"agents.update.state.stillRuns": "업데이트했지만 다음 프로세스를 중지하지 못했습니다: {processes}. 아직 실행 중입니다.",
 	"agents.update.stopAndUpdate": "재시작하고 업데이트",
 	"agents.update.state.scheduledTasks": "예약된 작업이 있어 직접 업데이트할 때까지 기다립니다.",
