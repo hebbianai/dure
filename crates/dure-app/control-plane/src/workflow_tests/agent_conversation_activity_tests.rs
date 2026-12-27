@@ -387,7 +387,7 @@ pub(super) fn relay_of(binding: &AgentInteractionBindingV1) -> WorkflowSessionGe
 }
 
 /// A `sessions.list` / `sessions.show` row of `session` as Hmux observed it.
-fn session_row(session: &WorkflowSessionGenerationV1, health: &str) -> Value {
+pub(super) fn session_row(session: &WorkflowSessionGenerationV1, health: &str) -> Value {
     json!({
         "session_id": session.session_id,
         "workspace_id": session.workspace_id,

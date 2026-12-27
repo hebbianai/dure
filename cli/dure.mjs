@@ -3800,7 +3800,7 @@ async function main() {
       operationId: opts.operationId,
       conversationId: opts.conversationId, provider: opts.provider,
       account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional, loadAgentList: loadClientProjection,
-      expectedOperationId: opts.expectedOperationId,
+      expectedOperationId: opts.expectedOperationId, model: opts.model, effort: opts.effort,
       credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),

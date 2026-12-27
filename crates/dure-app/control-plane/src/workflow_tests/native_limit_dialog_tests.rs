@@ -318,7 +318,7 @@ async fn claudes_limit_dialog_moves_the_agent_and_is_never_typed_into() {
     assert_eq!(
         claude.waits().await["limitsReached"],
         json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "dialog-1",
-            "resetsAtMs": resets_at_ms}])
+            "models": "Fable 5.1", "resetsAtMs": resets_at_ms}])
     );
     let [stored] = stored_records(claude.state()).await.try_into().unwrap();
     let mut fields = stored["nativeFailure"]
@@ -493,7 +493,7 @@ async fn with_recovery_off_a_limit_dialog_is_listed_until_its_episode_ends() {
         assert_eq!(
             waits["limitsReached"],
             json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "dialog-1",
-                "resetsAtMs": resets_at_ms}]),
+                "models": "Fable 5.1", "resetsAtMs": resets_at_ms}]),
             "{disabled_policy}"
         );
         assert_eq!(waits["waits"], json!([]));

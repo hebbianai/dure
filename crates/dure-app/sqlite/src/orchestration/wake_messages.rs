@@ -184,7 +184,8 @@ async fn named_delivery(
     let past = format!("{first}~");
     let mut named = rows(
         sqlx::query(woken_rows!(
-            "(SELECT DISTINCT authority_key FROM workflow_interaction_authorities) AS authority
+            "(WITH RECURSIVE keys(k) AS (SELECT min(authority_key) FROM workflow_interaction_authorities UNION ALL
+                SELECT (SELECT min(authority_key) FROM workflow_interaction_authorities WHERE authority_key>k) FROM keys WHERE k IS NOT NULL) SELECT k AS authority_key FROM keys) AS authority
              JOIN workflow_interaction_deliveries AS delivery
                ON delivery.authority_key = authority.authority_key",
             "delivery.receipt_id >= ?1 AND delivery.receipt_id < ?2 LIMIT 2"
