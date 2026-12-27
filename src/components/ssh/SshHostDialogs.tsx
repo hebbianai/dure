@@ -575,7 +575,7 @@ export function AddRemoteProjectDialog({
 }: {
   hostId: string;
   onClose: () => void;
-  /** Closes every dialog, to show a terminal opened from here. Omit it where a
+  /** Closes every dialog, to show a terminal or Settings opened from here. Omit it where a
    *  form underneath would lose what was filled in. */
   onLeave?: () => void;
   /** 지정 시 선택한 폴더로 프로젝트를 확보(재사용/등록)해 넘긴다 — 원격
@@ -718,15 +718,17 @@ export function AddRemoteProjectDialog({
   };
 
   if (added) {
+    const goOn = (close: () => void) => () => {
+      onResolved?.(added.project);
+      close();
+    };
     return (
       <UntrustedProjectDialog
         server={host?.name ?? hostId}
         folder={added.project.path}
         untrusted={added.untrusted}
-        onDone={() => {
-          onResolved?.(added.project);
-          onClose();
-        }}
+        onDone={goOn(onClose)}
+        onLeave={goOn(onLeave ?? onClose)}
       />
     );
   }

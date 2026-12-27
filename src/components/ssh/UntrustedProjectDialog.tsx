@@ -16,15 +16,31 @@ import { visiblePath } from "@/lib/ui/visibleText";
 /** An answer there counts for that folder alone, not for its worktrees. */
 const ASKED_IN_EACH_WORKTREE: ReadonlySet<ProjectTrustRefusal> = new Set(["shared_folder", "home_folder"]);
 /** What the server's row in Settings can put right. */
-const MENDED_IN_SETTINGS: ReadonlySet<ProjectTrustRefusal> = new Set(["unconfirmed_server", "older_server"]);
+const MENDED_IN_SETTINGS: ReadonlySet<ProjectTrustRefusal> = new Set([
+	"no_host_key",
+	"older_server",
+	"unconfirmed_server",
+]);
 
-function reasonText(reason: ProjectTrustRefusal, server: string): string {
+function whenAsked(reason: ProjectTrustRefusal): string {
+	if (ASKED_IN_EACH_WORKTREE.has(reason)) return t("ssh.projectUntrusted.asksEach");
+	// Some providers there may have it on record.
+	if (reason === "failed") return t("ssh.projectUntrusted.mayAsk");
+	return t("ssh.projectUntrusted.asksFirst");
+}
+
+function reasonText({ reason, details = "" }: UntrustedProject, server: string): string {
 	switch (reason) {
 		case "other_app":
 			return t("ssh.projectUntrusted.otherApp", {
 				server,
+				trust: t("agents.folderTrust.trust"),
 				replace: t("agents.folderTrust.replace"),
 			});
+		case "other_window":
+			return t("ssh.projectUntrusted.otherWindow");
+		case "no_host_key":
+			return t("settings.backends.next.notPinned");
 		case "older_server":
 			return t("ssh.projectUntrusted.olderServer", { server });
 		case "shared_folder":
@@ -34,7 +50,7 @@ function reasonText(reason: ProjectTrustRefusal, server: string): string {
 		case "unconfirmed_server":
 			return t("ssh.projectUntrusted.unconfirmedServer", { server });
 		case "failed":
-			return t("ssh.projectUntrusted.failed", { server });
+			return t("ssh.projectUntrusted.failed", { server, error: details });
 	}
 }
 
@@ -43,39 +59,37 @@ function reasonText(reason: ProjectTrustRefusal, server: string): string {
 export function UntrustedProjectDialog({
 	server,
 	folder,
-	untrusted: { reason, profileId },
+	untrusted,
 	onDone,
+	onLeave,
 }: {
 	server: string;
 	folder: string;
 	untrusted: UntrustedProject;
 	onDone: () => void;
+	/** Done, and out of what is under the dialog too, to show Settings. */
+	onLeave: () => void;
 }) {
+	const { reason, profileId } = untrusted;
 	return (
 		<Dialog open onOpenChange={(open) => !open && onDone()}>
 			<DialogContent dismiss="none" className="sm:max-w-md">
 				<DialogHeader>
 					<DialogTitle>{t("ssh.projectUntrusted.title")}</DialogTitle>
-					<DialogDescription>
-						{t(
-							ASKED_IN_EACH_WORKTREE.has(reason)
-								? "ssh.projectUntrusted.asksEach"
-								: "ssh.projectUntrusted.asksFirst",
-						)}
-					</DialogDescription>
+					<DialogDescription>{whenAsked(reason)}</DialogDescription>
 				</DialogHeader>
 				<div className="grid min-w-0 gap-2 text-xs">
 					<p>
 						<FilePath path={visiblePath(folder)} className="text-xs text-muted-foreground" />
 					</p>
-					<p>{reasonText(reason, server)}</p>
+					<p className="break-words">{reasonText(untrusted, server)}</p>
 				</div>
 				<DialogFooter>
 					{MENDED_IN_SETTINGS.has(reason) && (
 						<ConfirmationButton
 							variant="glass"
 							onClick={() => {
-								onDone();
+								onLeave();
 								openSettingsPage("backends", { server: profileId });
 							}}
 						>
