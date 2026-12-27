@@ -295,6 +295,24 @@ describe("recovery waits", () => {
 		});
 	});
 
+	it("keeps a Chat Agent's limit apart, only from the Agent's own backend", () => {
+		const limit = (agentId: string, resetsAtMs: number) => ({
+			agentId,
+			terminalEpoch: `timeline-${agentId}`,
+			attentionId: "failed-1",
+			resetsAtMs,
+		});
+		const state = { agents: [chat("a", "local"), chat("b", "team")], projects: [project] };
+		const chatLimitsReached = [limit("a", 50), limit("b", 60)];
+		const reports = new Map([
+			["local", report({ ...lists([]), chatLimitsReached }, ["a"])],
+			["team", report(lists([]), ["b"])],
+		]);
+		const facts = mergeRecoveryWaits(state, reports);
+		expect(facts.chatLimits).toEqual({ a: 50 });
+		expect(facts).not.toHaveProperty("limitsReached");
+	});
+
 	it("says which wait follows a passing fault, and which error is over (#4529)", () => {
 		const fault = { agentId: "a", attemptId: "attempt-1", cause: "overloaded" as const };
 		const over = { agentId: "b", terminalEpoch: "terminal-b", attentionId: "cut-1", outcome: "lasts" as const };

@@ -51,7 +51,8 @@ type ChatOnlyScreen = SessionChat | TalkChat;
 
 interface ChatOnlyController {
   /** Follows what home lists: a resting transcript whether its computer is there, a
-   * conversation what its agent asks, whether it works and what its last turn failed on. */
+   * conversation what its agent asks, whether it works and what its last turn failed on,
+   * a Chat agent's chat when the limit that stopped it resets. */
   listed?(): void;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
@@ -133,6 +134,14 @@ export function limitedPlace(place: string, presentation: HubProbeSession["prese
   return limit ? `${limit} · ${place}` : place;
 }
 
+/** What the agent's computer says of it now; what its screen opened on, until
+ * home lists that computer. */
+function presentationNow({ source, session }: SessionChat, deps: ChatOnlyDeps): HubProbeSession["presentation"] {
+  const hub = deps.asks?.listing().hubs.find(({ hubId }) => hubId === source.id);
+  if (!hub) return session.presentation;
+  return hub.sessions.find((row) => row.session_id === session.session_id && row.box_id === source.boxId)?.presentation;
+}
+
 /** The same action from the end of the transcript or directly from Work. */
 function restingWrite({ source, session }: SessionChat, deps: ChatOnlyDeps) {
   const listing = deps.asks?.listing();
@@ -174,6 +183,10 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),
+      limitResetsAtMs: () => {
+        const now = presentationNow(screen, deps);
+        return now?.displayState === "error" ? now.limitResetsAtMs : undefined;
+      },
       ...(chatForReading(session)
         ? { closed: closedLine({ activityAt: offers.presentation?.activityAt }, Date.now()).line }
         : {}),
@@ -284,11 +297,13 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const { chat } = kept;
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
-        const { presentation } = screen.session;
+        const { agent_chat, presentation } = screen.session;
+        const place = screen.source.label;
         return renderAgentChatScreen(
           {
             title: sessionTitle(screen.session),
-            machine: limitedPlace(screen.source.label, presentation, Date.now()),
+            // A Chat agent's own chat says its limit itself.
+            machine: agent_chat === true ? place : limitedPlace(place, presentation, Date.now()),
             waiting,
           },
           { back, chat: mount },

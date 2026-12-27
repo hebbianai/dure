@@ -3,12 +3,14 @@ import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import type { AgentChatLastFailure } from "./agentChat";
 import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
 import { needsYouKey, placeWaits, renderApprovalRow, type WaitActions } from "./workWaits";
@@ -387,6 +389,33 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(open).not.toHaveBeenCalled();
 		// An older computer, or one that is away, offers no switch.
 		expect(labels(() => undefined).map((each) => each.textContent)).toEqual([t("talk.openChat")]);
+	});
+
+	it.each([
+		["en", "Resets "],
+		["ko", "에 초기화"],
+	] as const)("says when the limit resets, only while that is ahead (%s, #4588)", (language, words) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		try {
+			const limit: AgentChatLastFailure = { ...lost, copy: "agents.chat.turnFailure.usageLimit", detail: null, atLimit: true, recoveries: [] };
+			const lines = (resetsAtMs?: number, failure = limit) => {
+				const patch = resetsAtMs === undefined ? {} : { limitResetsAtMs: resetsAtMs };
+				const { node } = draw(chatAgent(patch), failure);
+				return [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent);
+			};
+			const says = t(limit.copy);
+			const resetsAtMs = Date.now() + 26 * 3_600_000;
+			const resets = lines(resetsAtMs);
+			expect(resets).toEqual([says, t("agents.chat.turnFailure.resets", { time: dayAndClockIn(language, resetsAtMs, Date.now()) })]);
+			expect(resets[1]).toContain(words);
+			// An older computer, no reading, or a time that passed.
+			expect(lines()).toEqual([says]);
+			expect(lines(Date.now() - 1)).toEqual([says]);
+			// Any other failure has no limit that resets.
+			expect(lines(resetsAtMs, lost)).toEqual([t(lost.copy)]);
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
 	});
 
 	it("adds Dure's own words on a cloud's failure", () => {

@@ -59,7 +59,6 @@ import type { AgentChatItem } from "../src/agentChatItemWire";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { allowRefusals } from "../src/allowRefusals";
-import { limitedPlace } from "../src/chatOnlyScreen";
 import { watchTextSize } from "../src/textSize";
 import { chatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
@@ -397,13 +396,14 @@ const chat = createAgentChatView({
   act: async () => ({ state: "done", delivery: "started" }),
   copyText: async () => true,
   openLink: () => {},
+  limitResetsAtMs: () => limited?.limitResetsAtMs,
   ...(query.has("remove") ? { onRemove: () => {} } : {}),
 });
 document.querySelector("#root")?.replaceChildren(
   renderAgentChatScreen(
     {
       title: query.has("long-title") ? "login-session-renewal-integration-tests" : shown === "notices" ? "release-lead" : "login-flake",
-      machine: limitedPlace("MacBook Pro", limited, Date.now()),
+      machine: "MacBook Pro",
     },
     { back: () => {}, chat: (container) => chat.mount(container) },
   ),
