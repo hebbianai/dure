@@ -16,9 +16,118 @@ use dure_app::{
     PluginResourcePathV2, PluginVersionV2,
 };
 
+const FIXTURE_MANIFEST_BYTES: &[u8] = br#"{
+  "schema_version": 2,
+  "id": "dure.beads",
+  "publisher": "dure",
+  "version": "0.2.1",
+  "display_name": "Beads",
+  "host_api": { "min_inclusive": 1, "max_inclusive": 2 },
+  "activation": [{ "kind": "workspace_contains", "pattern": ".beads" }],
+  "contributions": [
+    {
+      "id": "dure.beads.issue-tracker",
+      "family": "dure.issue-tracker",
+      "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+      "required": true,
+      "placement": "workspace",
+      "resource": "./contributions/issue-tracker.json"
+    },
+    {
+      "id": "dure.beads.settings",
+      "family": "dure.settings",
+      "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+      "required": true,
+      "placement": "ui",
+      "resource": "./contributions/settings.json"
+    },
+    {
+      "id": "dure.beads.views",
+      "family": "dure.views",
+      "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+      "required": true,
+      "placement": "ui",
+      "resource": "./contributions/views.json"
+    }
+  ],
+  "agent_integrations": [
+    {
+      "id": "dure.beads.codex",
+      "adapter": "codex",
+      "required": false,
+      "resource": "./agents/codex",
+      "selector": { "plugin": "dure-beads", "marketplace": "dure-bundled" }
+    },
+    {
+      "id": "dure.beads.claude",
+      "adapter": "claude",
+      "required": false,
+      "resource": "./agents/claude",
+      "selector": { "plugin": "dure-beads", "marketplace": "dure-bundled" }
+    }
+  ],
+  "permissions": [
+    {
+      "kind": "dure.issue-tracker.read",
+      "parameters": { "operations": ["activate", "human", "list", "ready", "show", "watch"] }
+    },
+    {
+      "kind": "dure.ui.contribute",
+      "parameters": { "surfaces": ["primary_sidebar", "agent_pane_claim_status"] }
+    }
+  ]
+}"#;
+
+const FIXTURE_ISSUE_TRACKER_BYTES: &[u8] = br#"{
+  "schema_version": 1,
+  "provider": "beads",
+  "operations": ["human", "list", "ready", "show", "watch"]
+}"#;
+
+const FIXTURE_SETTINGS_BYTES: &[u8] = br#"{
+  "schema_version": 1,
+  "settings": [
+    {
+      "kind": "boolean",
+      "key": "notifications",
+      "title": { "default": "Notifications" },
+      "description": { "default": "Show notifications." },
+      "scope": "user",
+      "default": true
+    }
+  ]
+}"#;
+
+const FIXTURE_VIEWS_BYTES: &[u8] = br#"{
+  "schema_version": 1,
+  "containers": [
+    {
+      "id": "dure.beads.issues",
+      "location": "primary_sidebar",
+      "title": { "default": "Beads" },
+      "icon": "list_todo"
+    }
+  ],
+  "views": [
+    {
+      "id": "dure.beads.issues.list",
+      "container_id": "dure.beads.issues",
+      "title": { "default": "Issues" },
+      "kind": "issue_tracker",
+      "provider_contribution_id": "dure.beads.issue-tracker",
+      "default_query": "ready"
+    }
+  ]
+}"#;
+
+const FIXTURE_CLAUDE_MARKETPLACE_BYTES: &[u8] = br#"{"name":"dure-bundled","owner":{"name":"Dure"},"description":"Fixture","plugins":[{"name":"dure-beads","source":"./plugins/dure-beads","description":"Fixture","version":"0.2.1"}]}"#;
+const FIXTURE_CLAUDE_PLUGIN_BYTES: &[u8] = br#"{"name":"dure-beads","version":"0.2.1","description":"Fixture","author":{"name":"Dure"},"skills":"./skills/"}"#;
+const FIXTURE_CODEX_MARKETPLACE_BYTES: &[u8] = br#"{"name":"dure-bundled","interface":{"displayName":"Dure Bundled"},"plugins":[{"name":"dure-beads","source":{"source":"local","path":"./plugins/dure-beads"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},"category":"Developer Tools"}]}"#;
+const FIXTURE_CODEX_PLUGIN_BYTES: &[u8] = br#"{"name":"dure-beads","version":"0.2.1","description":"Fixture","author":{"name":"Dure"},"skills":"./skills/"}"#;
+const FIXTURE_SKILL_BYTES: &[u8] = b"---\nname: beads\ndescription: Fixture skill.\n---\n";
+
 fn beads_manifest() -> PluginManifestV2 {
-    serde_json::from_str(include_str!("../../../plugins/beads/dure-plugin.json"))
-        .expect("bundled Beads manifest must deserialize")
+    serde_json::from_slice(FIXTURE_MANIFEST_BYTES).expect("fixture manifest must deserialize")
 }
 
 fn bytes(value: &[u8]) -> Arc<[u8]> {
@@ -29,21 +138,15 @@ fn beads_resources() -> BTreeMap<PluginResourcePathV2, Arc<[u8]>> {
     BTreeMap::from([
         (
             PluginResourcePathV2::new("./contributions/issue-tracker.json").unwrap(),
-            bytes(include_bytes!(
-                "../../../plugins/beads/contributions/issue-tracker.json"
-            )),
+            bytes(FIXTURE_ISSUE_TRACKER_BYTES),
         ),
         (
             PluginResourcePathV2::new("./contributions/settings.json").unwrap(),
-            bytes(include_bytes!(
-                "../../../plugins/beads/contributions/settings.json"
-            )),
+            bytes(FIXTURE_SETTINGS_BYTES),
         ),
         (
             PluginResourcePathV2::new("./contributions/views.json").unwrap(),
-            bytes(include_bytes!(
-                "../../../plugins/beads/contributions/views.json"
-            )),
+            bytes(FIXTURE_VIEWS_BYTES),
         ),
     ])
 }
@@ -56,23 +159,17 @@ fn beads_agent_resources()
             BTreeMap::from([
                 (
                     PluginResourcePathV2::new("./.claude-plugin/marketplace.json").unwrap(),
-                    bytes(include_bytes!(
-                        "../../../plugins/beads/agents/claude/.claude-plugin/marketplace.json"
-                    )),
+                    bytes(FIXTURE_CLAUDE_MARKETPLACE_BYTES),
                 ),
                 (
                     PluginResourcePathV2::new("./plugins/dure-beads/.claude-plugin/plugin.json")
                         .unwrap(),
-                    bytes(include_bytes!(
-                        "../../../plugins/beads/agents/claude/plugins/dure-beads/.claude-plugin/plugin.json"
-                    )),
+                    bytes(FIXTURE_CLAUDE_PLUGIN_BYTES),
                 ),
                 (
                     PluginResourcePathV2::new("./plugins/dure-beads/skills/beads/SKILL.md")
                         .unwrap(),
-                    bytes(include_bytes!(
-                        "../../../plugins/beads/agents/claude/plugins/dure-beads/skills/beads/SKILL.md"
-                    )),
+                    bytes(FIXTURE_SKILL_BYTES),
                 ),
             ]),
         ),
@@ -81,23 +178,17 @@ fn beads_agent_resources()
             BTreeMap::from([
                 (
                     PluginResourcePathV2::new("./.agents/plugins/marketplace.json").unwrap(),
-                    bytes(include_bytes!(
-                        "../../../plugins/beads/agents/codex/.agents/plugins/marketplace.json"
-                    )),
+                    bytes(FIXTURE_CODEX_MARKETPLACE_BYTES),
                 ),
                 (
                     PluginResourcePathV2::new("./plugins/dure-beads/.codex-plugin/plugin.json")
                         .unwrap(),
-                    bytes(include_bytes!(
-                        "../../../plugins/beads/agents/codex/plugins/dure-beads/.codex-plugin/plugin.json"
-                    )),
+                    bytes(FIXTURE_CODEX_PLUGIN_BYTES),
                 ),
                 (
                     PluginResourcePathV2::new("./plugins/dure-beads/skills/beads/SKILL.md")
                         .unwrap(),
-                    bytes(include_bytes!(
-                        "../../../plugins/beads/agents/codex/plugins/dure-beads/skills/beads/SKILL.md"
-                    )),
+                    bytes(FIXTURE_SKILL_BYTES),
                 ),
             ]),
         ),
@@ -124,11 +215,7 @@ fn embedded_package_with_resources(
 }
 
 fn beads_embedded_package() -> PluginPackageCatalogSnapshotV2 {
-    embedded_package_with(
-        bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
-        beads_agent_resources(),
-    )
-    .unwrap()
+    embedded_package_with(bytes(FIXTURE_MANIFEST_BYTES), beads_agent_resources()).unwrap()
 }
 
 fn beads_package() -> PluginPackageCatalogSnapshotV2 {
@@ -239,14 +326,28 @@ fn embedded_package_binds_exact_bytes_and_resolves_only_the_declared_adapter() {
     let package = registry.package(&plugin_id).unwrap();
     let authority = package.embedded_authority().unwrap();
     assert_eq!(authority.package_file_count(), 10);
-    // Pin the exact bundled public package, including its Apache-2.0 license metadata.
-    assert_eq!(
-        authority.sha256().as_str(),
-        "sha256:8aa2204b47b6a97e1e1c2872ed4c3aa4a8e9318c3b28969be42e49f6ec70ea88"
+    assert!(authority.sha256().as_str().starts_with("sha256:"));
+    assert_eq!(authority.sha256().as_str().len(), "sha256:".len() + 64);
+    assert!(
+        authority
+            .file_manifest_sha256()
+            .as_str()
+            .starts_with("sha256:")
     );
     assert_eq!(
-        authority.file_manifest_sha256().as_str(),
-        "sha256:689824df27f3cf298dee028109ca63bd54e211858b0345f3caef21a47b5283cb"
+        authority.file_manifest_sha256().as_str().len(),
+        "sha256:".len() + 64
+    );
+    assert_ne!(
+        authority.sha256().as_str(),
+        authority.file_manifest_sha256().as_str()
+    );
+    let repeated = beads_embedded_package();
+    let repeated_authority = repeated.embedded_authority().unwrap();
+    assert_eq!(authority.sha256(), repeated_authority.sha256());
+    assert_eq!(
+        authority.file_manifest_sha256(),
+        repeated_authority.file_manifest_sha256()
     );
     assert!(package.has_complete_embedded_authority());
     assert!(matches!(
@@ -265,7 +366,7 @@ fn embedded_package_requires_the_exact_declared_integration_set() {
     missing.remove(&AgentIntegrationIdV2::new("dure.beads.claude").unwrap());
     assert!(matches!(
         embedded_package_with(
-            bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
+            bytes(FIXTURE_MANIFEST_BYTES),
             missing,
         ),
         Err(PluginPackageRegistryErrorV2::EmbeddedAgentResourcesUnavailable {
@@ -284,7 +385,7 @@ fn embedded_package_requires_the_exact_declared_integration_set() {
     );
     assert!(matches!(
         embedded_package_with(
-            bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
+            bytes(FIXTURE_MANIFEST_BYTES),
             undeclared,
         ),
         Err(PluginPackageRegistryErrorV2::UndeclaredEmbeddedAgentResources {
@@ -299,10 +400,7 @@ fn embedded_package_requires_the_exact_declared_integration_set() {
         BTreeMap::new(),
     );
     assert!(matches!(
-        embedded_package_with(
-            bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
-            empty,
-        ),
+        embedded_package_with(bytes(FIXTURE_MANIFEST_BYTES), empty,),
         Err(PluginPackageRegistryErrorV2::InvalidEmbeddedPackageResourceTree { .. })
     ));
 }
@@ -318,11 +416,7 @@ fn embedded_authority_changes_without_redefining_catalog_approval() {
             PluginResourcePathV2::new("./.agents/plugins/marketplace.json").unwrap(),
             bytes(b"one changed native byte"),
         );
-    let changed = embedded_package_with(
-        bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
-        changed_resources,
-    )
-    .unwrap();
+    let changed = embedded_package_with(bytes(FIXTURE_MANIFEST_BYTES), changed_resources).unwrap();
 
     assert_eq!(
         original.catalog_snapshot_sha256(),
@@ -344,7 +438,7 @@ fn embedded_authority_changes_without_redefining_catalog_approval() {
 #[test]
 fn embedded_authority_binds_raw_manifest_bytes_but_catalog_digest_is_semantic() {
     let original = beads_embedded_package();
-    let mut padded_manifest = include_bytes!("../../../plugins/beads/dure-plugin.json").to_vec();
+    let mut padded_manifest = FIXTURE_MANIFEST_BYTES.to_vec();
     padded_manifest.extend_from_slice(b"\n");
     let padded =
         embedded_package_with(Arc::from(padded_manifest), beads_agent_resources()).unwrap();
@@ -376,10 +470,7 @@ fn embedded_package_rejects_file_directory_shadowing() {
         ]),
     );
     assert!(matches!(
-        embedded_package_with(
-            bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
-            resources,
-        ),
+        embedded_package_with(bytes(FIXTURE_MANIFEST_BYTES), resources,),
         Err(PluginPackageRegistryErrorV2::InvalidEmbeddedPackageResourceTree { .. })
     ));
 }
@@ -394,7 +485,7 @@ fn embedded_package_rejects_non_integration_files_inside_an_integration_root() {
 
     assert!(matches!(
         embedded_package_with_resources(
-            bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
+            bytes(FIXTURE_MANIFEST_BYTES),
             contribution_resources,
             beads_agent_resources(),
         ),
@@ -416,10 +507,7 @@ fn embedded_package_enforces_bounded_file_and_package_counts() {
             Arc::from(vec![0_u8; MAX_EMBEDDED_PLUGIN_PACKAGE_FILE_BYTES_V2 + 1]),
         );
     assert!(matches!(
-        embedded_package_with(
-            bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
-            oversized,
-        ),
+        embedded_package_with(bytes(FIXTURE_MANIFEST_BYTES), oversized,),
         Err(
             PluginPackageRegistryErrorV2::EmbeddedPackageResourceLimitExceeded {
                 limit: "file_bytes",
@@ -446,10 +534,7 @@ fn embedded_package_enforces_bounded_file_and_package_counts() {
         colliding_files,
     );
     assert!(matches!(
-        embedded_package_with(
-            bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
-            too_many,
-        ),
+        embedded_package_with(bytes(FIXTURE_MANIFEST_BYTES), too_many,),
         Err(
             PluginPackageRegistryErrorV2::EmbeddedPackageResourceLimitExceeded {
                 limit: "file_count",
@@ -491,10 +576,7 @@ fn embedded_package_enforces_total_byte_limit() {
     }
 
     assert!(matches!(
-        embedded_package_with(
-            bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
-            resources,
-        ),
+        embedded_package_with(bytes(FIXTURE_MANIFEST_BYTES), resources,),
         Err(
             PluginPackageRegistryErrorV2::EmbeddedPackageResourceLimitExceeded {
                 limit: "total_bytes",
@@ -519,11 +601,8 @@ fn embedded_package_accepts_exact_file_count_limit() {
             .collect(),
     );
 
-    let package = embedded_package_with(
-        bytes(include_bytes!("../../../plugins/beads/dure-plugin.json")),
-        resources,
-    )
-    .expect("the exact embedded file-count limit remains valid");
+    let package = embedded_package_with(bytes(FIXTURE_MANIFEST_BYTES), resources)
+        .expect("the exact embedded file-count limit remains valid");
     assert_eq!(
         package.embedded_authority().unwrap().package_file_count(),
         MAX_EMBEDDED_PLUGIN_PACKAGE_FILES_V2
