@@ -144,6 +144,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
             account: Some("account-work".into()),
             organization: None,
             signed_in: None,
+            signed_out: None,
         }
     );
     let work = observe_at(Some(&profile));
@@ -826,6 +827,7 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
                 kind: None,
             }),
             signed_in: None,
+            signed_out: None,
         }
     );
     let alias = observe_at(Some(&profile), &["acc-work", "acc-work-alias"]);
@@ -985,6 +987,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
     let login = RegisteredLoginObservationV1 {
         credential_generation: "credential-v2-work".into(),
         signed_in: Some(false),
+        signed_out: None,
         confirmed: false,
         renewed_at_ms: Some(NOW_MS),
         usage: Some(LoginUsageV1 {
@@ -1018,6 +1021,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
                 checked_at_ms: NOW_MS,
                 error: Some("claude_usage_rate_limited".into()),
             }),
+            signed_out: None,
             last_renewal: Some(LoginRenewalV1 {
                 requested_at_ms: (NOW_S - 30) * 1000,
                 outcome: "stillExpired".into(),
@@ -1050,8 +1054,22 @@ fn claude_auth_status_treats_a_logged_out_or_expired_login_as_signed_out() {
     let status = |value: Value| claude_auth_status(&serde_json::to_vec(&value).unwrap(), NOW_MS);
     assert_eq!(status(json!({"loggedIn": false})), Some(false));
     assert_eq!(
+        claude_auth_status_detail(br#"{"loggedIn":false}"#, NOW_MS),
+        Some(ClaudeAuthStatus::NotSignedIn)
+    );
+    assert_eq!(
         status(json!({"loggedIn": true, "loginExpiresAt": at(NOW_S - 1)})),
         Some(false)
+    );
+    assert_eq!(
+        claude_auth_status_detail(
+            &serde_json::to_vec(&json!({"loggedIn": true, "loginExpiresAt": at(NOW_S - 1)}))
+                .unwrap(),
+            NOW_MS
+        ),
+        Some(ClaudeAuthStatus::Expired {
+            expired_at_ms: (NOW_S - 1) * 1000,
+        })
     );
     assert_eq!(
         status(json!({"loggedIn": true, "loginExpiresAt": at(NOW_S + 3600)})),
