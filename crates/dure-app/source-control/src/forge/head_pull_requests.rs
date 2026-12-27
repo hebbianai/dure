@@ -3,8 +3,8 @@
 //!
 //! Asking `gh pr list --head` once per branch spends a request per branch on
 //! every pass, out of the hourly budget the person's own `gh` shares. One
-//! GraphQL request with an alias per branch answers for all of them at the
-//! same cost, and says how much of that budget is left.
+//! GraphQL request with an alias per branch answers for all of them and
+//! reports the remaining budget. A full query of 40 branches costs 2 points.
 //!
 //! Branch names travel as GraphQL variables (`-f b0=<branch>`), never inside
 //! the query text, and `gh` fills in the repository from the directory it runs
@@ -181,7 +181,9 @@ impl HeadPullRequestQuery {
             fields.push_str(&format!(
                 " b{index}:pullRequests(headRefName:$b{index},first:{PULL_REQUESTS_PER_BRANCH},\
                  orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{number url state createdAt \
-                 mergedAt closedAt isCrossRepository}}}}"
+                 mergedAt closedAt isCrossRepository \
+                 timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT]){{nodes{{__typename \
+                 ... on ClosedEvent{{createdAt}} ... on ReopenedEvent{{createdAt}}}}}}}}}}"
             ));
         }
         format!(
@@ -249,9 +251,26 @@ pub struct HeadPullRequest {
     pub merged_at: Option<String>,
     #[serde(default)]
     pub closed_at: Option<String>,
+    #[serde(default)]
+    pub timeline_items: HeadPullRequestTimeline,
     /// The head lives in a fork that only shares the branch name.
     #[serde(default)]
     pub is_cross_repository: bool,
+}
+
+/// The latest close and reopen events, including cycles between polls.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+pub struct HeadPullRequestTimeline {
+    pub nodes: Vec<Option<HeadPullRequestEvent>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(tag = "__typename", rename_all_fields = "camelCase")]
+pub enum HeadPullRequestEvent {
+    #[serde(rename = "ClosedEvent")]
+    Closed { created_at: String },
+    #[serde(rename = "ReopenedEvent")]
+    Reopened { created_at: String },
 }
 
 /// How much of the person's hourly GraphQL budget is left, and when it resets.
@@ -307,6 +326,18 @@ mod tests {
     }
 
     #[test]
+    fn each_alias_asks_for_bounded_close_and_reopen_times() {
+        let text = HeadPullRequestQuery::new(["a", "b"]).text();
+        assert_eq!(
+            text.matches("timelineItems(last:10,itemTypes:[CLOSED_EVENT,REOPENED_EVENT])")
+                .count(),
+            2
+        );
+        assert!(text.contains("... on ClosedEvent{createdAt}"));
+        assert!(text.contains("... on ReopenedEvent{createdAt}"));
+    }
+
+    #[test]
     fn an_answer_reads_per_branch_with_the_remaining_budget() {
         let query = HeadPullRequestQuery::new(["agent/merged", "agent/none"]);
         let answer = r#"{"data":{"repository":{"nameWithOwner":"example/app",
@@ -332,6 +363,7 @@ mod tests {
                             created_at: "2026-12-06T00:19:27Z".into(),
                             merged_at: Some("2026-12-06T06:52:28Z".into()),
                             closed_at: Some("2026-12-06T06:52:28Z".into()),
+                            timeline_items: Default::default(),
                             is_cross_repository: false,
                         }]
                     ),
