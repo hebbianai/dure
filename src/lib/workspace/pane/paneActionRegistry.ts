@@ -151,11 +151,12 @@ function orderedEntries(paneId: string): readonly OwnedPaneActionEntry[] {
 	const ordered = selected
 		? [selected, ...list.filter((entry) => entry !== selected)]
 		: list;
-	// What answers without a terminal gives way to the terminal's own handler.
-	return [
-		...ordered.filter((entry) => entry.status !== "detached"),
-		...ordered.filter((entry) => entry.status === "detached"),
-	];
+	const mounted = ordered.filter((entry) => entry.status !== "detached");
+	// What a pane offers for want of a terminal ends where one is mounted, also
+	// one that takes no input now.
+	return selected?.status === "detached"
+		? [...mounted, ...ordered.filter((entry) => entry.status === "detached")]
+		: mounted;
 }
 
 function actionNames(list: readonly PaneActionEntry[]): string[] {

@@ -46,6 +46,7 @@ import {
 	sendHmuxInitialAgentPrompt,
 	sendHmuxPaneCommandInput,
 } from "@/lib/sessions/managed/managedAgentInput";
+import { structuredTerminalAttachmentKey } from "@/lib/terminal/structuredTerminalRecordAdapter";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 import {
@@ -926,7 +927,12 @@ describe("managed agent external input", () => {
 			},
 		);
 		await expect(
-			sendHmuxPaneCommandInput(() => shown, "must-not-land", true),
+			sendHmuxPaneCommandInput(
+				structuredTerminalAttachmentKey(shown),
+				() => shown,
+				"must-not-land",
+				true,
+			),
 		).rejects.toMatchObject({ code: "pane_changed" });
 		expect(mocks.remoteHmuxCommandInput).not.toHaveBeenCalled();
 	});

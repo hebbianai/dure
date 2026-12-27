@@ -7,7 +7,14 @@ import type { PaneQuickCommandTarget } from "@/lib/workspace/pane/paneQuickComma
  * as one piece. Lines pasted into one that doesn't would each run. */
 export function terminalPaneInputAction(
 	send: PaneQuickCommandTarget,
-	{ readsPasteMode = true }: { readonly readsPasteMode?: boolean } = {},
+	{
+		readsPasteMode = true,
+		notWritten = () => false,
+	}: {
+		readonly readsPasteMode?: boolean;
+		/** Whether a failure certainly wrote nothing. */
+		readonly notWritten?: (error: unknown) => boolean;
+	} = {},
 ) {
 	return definePaneAction(
 		{
@@ -59,7 +66,17 @@ export function terminalPaneInputAction(
 					appendEnter: appendEnter === true,
 				});
 				return { outcome: "applied" };
-			} catch {
+			} catch (error) {
+				if (notWritten(error)) {
+					return {
+						outcome: "refused",
+						error: {
+							code: "pane_action_unavailable",
+							message: `The session took no input, and nothing was written: ${error instanceof Error ? error.message : String(error)}`,
+							retryable: false,
+						},
+					};
+				}
 				return {
 					outcome: "failed",
 					error: {

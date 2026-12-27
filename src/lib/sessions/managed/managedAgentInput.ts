@@ -408,22 +408,22 @@ async function sendCommandInput<Target extends HmuxInputRecipient>(
 	return { target: current, receipt };
 }
 
-/** Command input for the session a pane shows now. `binding` reads it: a pane
- * that turned to another session meanwhile is refused. */
+/** Command input for the session a pane shows, named by its attachment key.
+ * `binding` reads what the pane shows now: one that turned to another session
+ * meanwhile is refused. */
 export async function sendHmuxPaneCommandInput(
+	attachmentKey: string,
 	binding: () => HmuxPaneBindingV1 | undefined,
 	text: string,
 	submit: boolean,
 ): Promise<void> {
-	const first = binding();
-	const observed = first && structuredTerminalAttachmentKey(first);
 	await sendCommandInput(
 		() => {
 			const current = binding();
 			if (
 				!current ||
 				current.runtime === "hmux_session_v1" ||
-				structuredTerminalAttachmentKey(current) !== observed
+				structuredTerminalAttachmentKey(current) !== attachmentKey
 			) {
 				throw new PaneCommandError(
 					"pane_changed",

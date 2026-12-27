@@ -153,7 +153,6 @@ export function NativeAgentPanel({
     sessionId: agent.sessionId,
     conversationId: recoveryConversationId,
   });
-  useDetachedTerminalPane(paneId, paneContext, isHmux ? binding : undefined);
   // TerminalView does the same for the pane while it presents the terminal.
   useHmuxPaneHealthLifetime(
     statusCard ? hmuxPaneHealthId(paneDesktopId, paneId) : undefined,
@@ -181,6 +180,8 @@ export function NativeAgentPanel({
   const chatHandoverInFlight = useChatHandoverInFlight(agentId);
   const runtimeTransitioning =
     resuming || launchSelection.switching || chatHandoverInFlight;
+  const inputDisabled = runtimeTransitioning || activity === "exited";
+  useDetachedTerminalPane(paneId, paneContext, isHmux ? binding : undefined, inputDisabled);
   useNamedPaneAction(
     props.api.id,
     "switch_runtime:chat",
@@ -629,7 +630,7 @@ export function NativeAgentPanel({
                 }}
                 kind={terminalKind}
                 binding={binding}
-                inputDisabled={runtimeTransitioning || activity === "exited"}
+                inputDisabled={inputDisabled}
                 onFirstPaint={() => workspacePerformance.markPaneReady(paneId)}
                 runtimeWorkingDirectory={agent.worktreePath}
                 paneApi={props.api}
