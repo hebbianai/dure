@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
+import { useFailureModelLimit } from "@/components/agents/chat/useFailureModelLimit";
 import { recoveryAnswers, useUsageLimitDecision } from "@/components/agents/chat/useUsageLimitDecision";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
@@ -32,8 +33,15 @@ export function useWorkFailedTurnSwitch(
 		failure?.createdAtMs,
 	);
 	const accounts = switcher?.accounts ?? [];
-	const { decision, episode, limitedModel } = useUsageLimitDecision({
+	const { decision, episode } = useUsageLimitDecision({
 		agentId: agent.id,
+		provider: agent.provider,
+		currentCredentialId: switcher?.currentAccount?.id,
+		model,
+		pool: accounts,
+		failure,
+	});
+	const limitedModel = useFailureModelLimit({
 		provider: agent.provider,
 		currentCredentialId: switcher?.currentAccount?.id,
 		model,

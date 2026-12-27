@@ -56,10 +56,10 @@ function loginReading(
 ): AccountReading {
 	if (!usage) return UNREAD;
 	const nowMs = nowSec * 1000;
+	const limit = fullAccountWindow(usage, model, nowMs);
 	// A full window over every model stops the account, whatever its model.
-	const modelLimit = fullAccountWindow(usage, null, nowMs)
-		? undefined
-		: fullAccountWindow(usage, model, nowMs)?.scope;
+	const limitedModel = fullAccountWindow(usage, null, nowMs) ? undefined : limit?.scope;
+	const modelWindows = usage.modelWeekly?.map((window) => window.model) ?? [];
 	const seconds = (ms: number | null | undefined) =>
 		ms == null ? null : ms / 1000;
 	return {
@@ -70,7 +70,8 @@ function loginReading(
 			seconds(usage.weekly?.resetsAtMs),
 		),
 		observedAtSec: seconds(usage.capturedAtMs),
-		...(modelLimit && { modelLimit }),
+		...(limit && { full: limitedModel === undefined ? {} : { model: limitedModel } }),
+		...(modelWindows.length > 0 && { modelWindows }),
 	};
 }
 

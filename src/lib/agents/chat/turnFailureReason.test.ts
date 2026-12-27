@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	limitedToModel,
-	modelNamedInLimit,
 	parseTurnFailureReason,
 	presentTurnFailure,
 	type TurnFailureCause,
@@ -140,19 +139,6 @@ describe("presentTurnFailure", () => {
 });
 
 describe("a limit of one model (#4493)", () => {
-	it("is read from the provider's words only where they name a model", () => {
-		expect(modelNamedInLimit("You've hit your Opus limit · resets Dec 29 at 6pm")).toBe("Opus");
-		for (const words of [
-			"You've hit your weekly limit · resets Dec 29 at 6pm",
-			"You've hit your session limit",
-			"API Error: 429",
-			null,
-			undefined,
-		]) {
-			expect(modelNamedInLimit(words)).toBeUndefined();
-		}
-	});
-
 	it("names the model and offers another one after the account", () => {
 		const words = "You've hit your Opus limit";
 		expect(

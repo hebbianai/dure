@@ -219,17 +219,6 @@ export function limitedToModel(
 	};
 }
 
-/** The model a provider's own limit message names, for a limit no usage
- * reading shows yet. As the backend reads it: a model's name is capitalized,
- * and a limit over every model ("weekly", "session") is not. */
-export function modelNamedInLimit(
-	words: TurnFailureDetail | null | undefined,
-): string | undefined {
-	return typeof words === "string"
-		? /^\s*You've hit your (\p{Lu}.*?) limit/u.exec(words)?.[1]
-		: undefined;
-}
-
 /** Store-derived current failure, independent of the displayed row window. */
 export interface AgentTimelineFailureV1 {
 	readonly itemId: string;

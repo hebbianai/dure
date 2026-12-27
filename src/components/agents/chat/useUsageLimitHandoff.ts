@@ -90,6 +90,7 @@ export function useUsageLimitHandoff({
 	 * neither offers nor performs an account move. */
 	readonly accountMovesLocked: boolean;
 	readonly currentCredentialId: string | undefined;
+	/** The model the agent runs, none while it isn't known. */
 	readonly model?: string | null;
 	readonly pool: readonly AccountChoice[];
 	readonly failure: LatestTurnFailure | undefined;
@@ -121,8 +122,6 @@ export function useUsageLimitHandoff({
 		  }
 		| undefined;
 	readonly requestProviderMove: () => Promise<void>;
-	/** The one model whose own limit the failed turn reached. */
-	readonly limitedModel: string | undefined;
 } {
 	const [press, setPress] = useState<ProviderMovePress>();
 	const switchRef = useRef(performAccountSwitch);
@@ -131,7 +130,7 @@ export function useUsageLimitHandoff({
 	moveToRef.current = moveTo;
 	const failureRef = useRef(failure);
 	failureRef.current = failure;
-	const { credentialFailure, episode, decision, move, limitedModel, clear } =
+	const { credentialFailure, episode, decision, move, clear } =
 		useUsageLimitDecision({
 			agentId,
 			provider,
@@ -237,7 +236,6 @@ export function useUsageLimitHandoff({
 			providerMove: undefined,
 			providerMoveFailure: undefined,
 			requestProviderMove,
-			limitedModel,
 		};
 	}
 	if (recovery && !episode && recovery.stopped?.kind !== "superseded") {
@@ -253,7 +251,6 @@ export function useUsageLimitHandoff({
 				providerMove: offer,
 				providerMoveFailure,
 				requestProviderMove,
-				limitedModel,
 			};
 		}
 		if (recovery.stopped || recovery.turnState === "failed") {
@@ -274,7 +271,6 @@ export function useUsageLimitHandoff({
 				providerMove: offer,
 				providerMoveFailure,
 				requestProviderMove,
-				limitedModel,
 			};
 		}
 	}
@@ -284,6 +280,5 @@ export function useUsageLimitHandoff({
 		providerMove: moving ?? (handled ? undefined : offer),
 		providerMoveFailure,
 		requestProviderMove,
-		limitedModel,
 	};
 }

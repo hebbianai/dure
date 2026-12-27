@@ -12,6 +12,7 @@ import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/use
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions";
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
+import { useFailureModelLimit } from "@/components/agents/chat/useFailureModelLimit";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
 import { useAgentRecoveryRead } from "@/components/agents/chat/useAgentRecoveryRead";
 import {
@@ -262,7 +263,7 @@ export function StructuredAgentPanel({
 	const turnFailure =
 		activeTurn || !("page" in session)
 			? undefined
-			: latestTurnFailure(session.page?.latestFailure);
+			: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
 
 	useEffect(() => {
 		applyAutomaticPaneTitle(
@@ -428,13 +429,20 @@ export function StructuredAgentPanel({
 				account: accountName ?? t("common.default"),
 			}
 		: undefined;
+	const launchModel = launchSelection.loaded ? launchSelection.model : null;
+	const limitedModel = useFailureModelLimit({
+		provider: agent.provider,
+		currentCredentialId: currentAccount?.id,
+		model: launchModel,
+		pool: accountPool,
+		failure: turnFailure,
+	});
 	const {
 		view: handoffView,
 		requestHandoff,
 		providerMove,
 		providerMoveFailure,
 		requestProviderMove,
-		limitedModel,
 	} = useUsageLimitHandoff({
 		agentId: agent.id,
 		provider: agent.provider,
@@ -442,7 +450,7 @@ export function StructuredAgentPanel({
 		held,
 		accountMovesLocked,
 		currentCredentialId: currentAccount?.id,
-		model: launchSelection.loaded ? launchSelection.model : null,
+		model: launchModel,
 		pool: accountPool,
 		failure: turnFailure,
 		performAccountSwitch,

@@ -178,12 +178,13 @@ it("names the one model whose own limit is full while the account has room for o
 			pool,
 			NOW,
 			model,
-		)[0]?.modelLimit;
-	expect(limit(30, "claude-opus-4-1")).toBe("Opus");
+		)[0]?.full;
+	expect(limit(30, "claude-opus-4-1")).toEqual({ model: "Opus" });
 	// Use only grows until the reset, however old the reading.
-	expect(limit(30, "claude-opus-4-1", NOW - 90 * 60)).toBe("Opus");
+	expect(limit(30, "claude-opus-4-1", NOW - 90 * 60)).toEqual({ model: "Opus" });
 	expect(limit(30, "claude-sonnet-4-5")).toBeUndefined();
 	expect(limit(30, null)).toBeUndefined();
 	// A full week over every model is the account's own limit.
-	expect(limit(100, "claude-opus-4-1")).toBeUndefined();
+	expect(limit(100, "claude-opus-4-1")).toEqual({});
+	expect(limit(100, null, NOW - 90 * 60)).toEqual({});
 });

@@ -15,10 +15,11 @@ export interface AccountUsageObservation {
 	readonly resetsAtSec: number | null;
 	/** Unix seconds of the observation; null when never observed. */
 	readonly observedAtSec: number | null;
-	/** The model, or group of models, whose own window is full for the agent's
-	 * model while the account still has room for others. It holds until that
-	 * window resets, however old the reading. */
-	readonly modelLimit?: string;
+	/** A window that stops the agent until it resets, however old the reading:
+	 * one over every model, or `model`'s own while others still have room. */
+	readonly full?: { readonly model?: string };
+	/** The models the account reports a window of their own for. */
+	readonly modelWindows?: readonly string[];
 }
 
 export interface UsageLimitHandoffInput {
@@ -113,7 +114,7 @@ export function decideUsageLimitHandoff(
 		const fresh =
 			observation?.observedAtSec != null &&
 			input.nowSec - observation.observedAtSec <= freshWithinSec;
-		const usedPercent = observation?.modelLimit
+		const usedPercent = observation?.full
 			? 100
 			: fresh
 				? fullestWindow(observation)

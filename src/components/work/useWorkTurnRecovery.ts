@@ -1,7 +1,8 @@
 import { createContext, useContext } from "react";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
-import { useUsageLimitDecision, useUsageLimitEpisode } from "@/components/agents/chat/useUsageLimitDecision";
+import { useUsageLimitEpisode } from "@/components/agents/chat/useUsageLimitDecision";
+import { useFailureModelLimit } from "@/components/agents/chat/useFailureModelLimit";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
@@ -45,12 +46,11 @@ export function useWorkLimitedModel(
 ): string | undefined {
 	const { accounts, project } = useNativeAgentToolbarState(agent);
 	const choices = useAgentAccountChoices(agent, { accounts, project }, false);
-	return useUsageLimitDecision({
-		agentId: agent.id,
+	return useFailureModelLimit({
 		provider: agent.provider,
 		currentCredentialId: choices.current(agentCredentialReferenceId(agent) ?? null)?.id,
 		model,
 		pool: choices.choices,
 		failure,
-	}).limitedModel;
+	});
 }
