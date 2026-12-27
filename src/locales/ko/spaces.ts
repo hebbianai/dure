@@ -80,5 +80,6 @@ export const spaces: Record<string, string> = {
 	"spaces.locations.searchingComputer": "이 컴퓨터에서 검색 중…",
 	"spaces.locations.computerResults": "이 컴퓨터의 프로젝트",
 	"spaces.locations.searchComputerHint": "이름으로 인덱싱된 폴더를 검색하거나 전체 경로를 입력하세요. 최대 100개가 표시됩니다.",
+	"spaces.locations.searchServerHint": "‘{server}’에 연결해서 찾으려면 Enter를 누르세요.",
 	"spaces.locations.searchComputerFailed": "이 컴퓨터를 검색하지 못했습니다. 폴더 경로를 입력하거나 로컬 폴더 열기를 사용하세요.",
 };
