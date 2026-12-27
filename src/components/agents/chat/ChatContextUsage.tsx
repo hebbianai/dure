@@ -3,12 +3,14 @@ import { UsageRing } from "@/components/ui/usage-ring";
 import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import {
+	contextCatalog,
 	contextUsage,
 	contextUsageKey,
+	type ContextCatalog,
 	type ContextUsage,
 } from "@/lib/agents/chat/contextUsage";
-import { useKeptObservation } from "./useObservedTurnSettings";
 import { t } from "@/lib/i18n";
+import { useKeptObservation } from "./useObservedTurnSettings";
 
 export function ChatContextUsage({
 	session,
@@ -17,9 +19,12 @@ export function ChatContextUsage({
 	session: AgentChatSessionView;
 	selection?: AgentLaunchSelectionPresentationV1;
 }) {
-	const usage = useKeptObservation<ContextUsage>(
-		contextUsageKey(session),
-		(previous) => contextUsage(session, selection, previous),
+	const key = contextUsageKey(session);
+	const catalog = useKeptObservation<ContextCatalog>(key, (previous) =>
+		contextCatalog(session, previous),
+	);
+	const usage = useKeptObservation<ContextUsage>(key, (previous) =>
+		contextUsage(session, selection, previous, catalog),
 	);
 	if (!usage) return null;
 	const label = t("agents.chat.contextUsed", { percent: usage.percent });

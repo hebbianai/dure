@@ -60,7 +60,6 @@ export interface AgentLaunchSelectionPresentationV1 {
 	 * loads on demand when a menu opens. */
 	readonly catalog: {
 		readonly offered: boolean;
-		readonly resolvedModel?: string;
 		readonly status: "idle" | "loading" | "failed";
 	};
 	readonly modelOptions: readonly AgentLaunchSelectionOptionV1[];
@@ -434,11 +433,7 @@ export function parseAgentLaunchSelectionPresentation(
 			: {}),
 		...(pending ? { pending } : {}),
 		observedModel: value.observedModel,
-		catalog: {
-			offered: catalog.offered,
-			status: catalog.status,
-			...(text(catalog.resolvedModel) ? { resolvedModel: catalog.resolvedModel } : {}),
-		},
+		catalog: { offered: catalog.offered, status: catalog.status },
 		modelOptions,
 		...(modelRuntimeNote !== undefined ? { modelRuntimeNote } : {}),
 		...(modelQuotaNote !== undefined ? { modelQuotaNote } : {}),

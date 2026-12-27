@@ -2003,6 +2003,7 @@ describe("ChatComposer launch-selection controls", () => {
 		const pane = (rows: AgentTimelineRowV1[], timelineEpoch = "timeline-1", replacing = false) =>
 			<ChatComposer disabled={false} replacing={replacing} session={{ ...value, page: { ...page, rows,
 				binding: { ...page.binding, timelineEpoch },
+				finalCursor: rows[rows.length - 1]?.cursor ?? { epoch: timelineEpoch, sequence: 0 },
 			} }} />;
 		const view = render(pane(tail));
 		const ring = () => view.container.querySelector('[data-slot="chat-context"]');
@@ -2028,6 +2029,35 @@ describe("ChatComposer launch-selection controls", () => {
 			view.rerender(pane(tail));
 			expect(ring()).toBeNull();
 		}
+	});
+
+	it("keeps context usage when the installed CLI resolves the model menu differently", async () => {
+		const value = session("claude");
+		const page = value.page!;
+		const model = (resolvedModel: string, displayName: string) => ({
+			value: "opus", resolvedModel, displayName, supportsEffort: false, supportedEffortLevels: [],
+		});
+		const pinned = "claude-opus-5-5[1m]";
+		const first = page.rows[0]!;
+		const row = (sequence: number, kind: string, evidence: unknown): AgentTimelineRowV1 => ({
+			cursor: { ...first.cursor, sequence },
+			item: { ...first.item, itemId: kind, body: {
+				type: "provider_evidence", namespace: "provider.claude", kind, value: evidence,
+			} },
+		});
+		page.rows = [
+			row(1, "provider_catalog", { models: [model(pinned, "Pinned Opus")] }),
+			row(2, "context_usage", { usedTokens: 1, capacityTokens: 2, model: pinned }),
+		];
+		page.finalCursor = page.rows[1]!.cursor;
+		const load = async () => ({ models: [model("claude-opus-5-6", "Installed Opus")] });
+		const view = render(<PaneChatComposer session={value} disabled={false}
+			launch={{ ...mocks.launch, model: "opus" }} catalogSource={{ key: "local", load }} />);
+		const ring = () => view.container.querySelector('[data-slot="chat-context"]');
+		expect(ring()).not.toBeNull();
+		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		await screen.findByRole("option", { name: "Installed Opus" });
+		expect(ring()).not.toBeNull();
 	});
 
 	it("keeps context usage for a Claude alias after the catalog leaves the page", () => {
@@ -2056,6 +2086,10 @@ describe("ChatComposer launch-selection controls", () => {
 		view.rerender(pane("opus", [catalog, usage]));
 		expect(ring()).not.toBeNull();
 		view.rerender(pane("opus"));
+		expect(ring()).not.toBeNull();
+		view.rerender(pane("haiku"));
+		expect(ring()).toBeNull();
+		view.rerender(pane("haiku", [row("provider_catalog", { models: [] }), usage]));
 		expect(ring()).not.toBeNull();
 	});
 

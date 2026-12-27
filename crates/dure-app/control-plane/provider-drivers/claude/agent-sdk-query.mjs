@@ -620,6 +620,17 @@ function requestTokens({ usage, final }) {
 	}
 }
 
+// A pick can arrive between the start of a request and its assistant
+// message. Prefer that stream's window when both names have the same API id.
+function contextRequest(turn, current, { id, model, usage }) {
+	if (typeof model !== "string") return;
+	const api = model.split("[", 1)[0];
+	const started = turn.mainMessageId === id ? turn.streamModel : undefined;
+	const name = [started, current].find((value) => value?.split("[", 1)[0] === api)
+		?? turn.earlierModels?.get(api);
+	if (name) return { id, model: name, usage };
+}
+
 function contextUsage(request, models) {
 	if (!request?.model || !models || typeof models !== "object" || Array.isArray(models)) return;
 	const { model } = request;
@@ -1003,6 +1014,7 @@ export function createClaudeAgentSdkQueryFactory({
 					if (activeTurn && message.parent_tool_use_id === null) {
 						activeTurn.finalAssistantTextBlock = null;
 						activeTurn.mainMessageId = streamMessageId;
+						activeTurn.streamModel = mainModel;
 					}
 					break;
 				}
@@ -1094,6 +1106,17 @@ export function createClaudeAgentSdkQueryFactory({
 		let turnModel = binding.model ?? null;
 		// The session names the window, including [1m]. The API message omits it.
 		let mainModel;
+		let sessionModels = [];
+		const noteModelPick = (value) => {
+			const resolved = sessionModels.find((entry) => entry.value === value)?.resolvedModel;
+			const model = resolved || (value.startsWith("claude-") ? value : undefined);
+			if (!model || model === mainModel) return;
+			if (activeTurn && mainModel) {
+				activeTurn.earlierModels ??= new Map();
+				activeTurn.earlierModels.set(mainModel.split("[", 1)[0], mainModel);
+			}
+			mainModel = model;
+		};
 		// The settings a pick has sent the session, and whether the session has
 		// yet to answer for the last of them: it is then sent them all again,
 		// by the next pick and when its next turn starts.
@@ -1110,7 +1133,7 @@ export function createClaudeAgentSdkQueryFactory({
 			);
 			if (request === turnSettingsRequests) {
 				turnSettingsOwed = false;
-				if (settings.model) mainModel = settings.model;
+				if (settings.model) noteModelPick(settings.model);
 			}
 		};
 		// A session that has yet to answer for a pick is sent all it was told,
@@ -1247,6 +1270,7 @@ export function createClaudeAgentSdkQueryFactory({
 								},
 							];
 						});
+						sessionModels = catalog;
 						if (catalog.length > 0) {
 							emit("provider_catalog", { models: catalog });
 						}
@@ -1386,10 +1410,9 @@ export function createClaudeAgentSdkQueryFactory({
 				// earlier retried failure must not label an unrelated stop. The
 				// turn's failure carries it with Claude's words, not this message.
 				if (activeTurn && parentToolUseId === null) {
-					activeTurn.lastRequest = typeof providerMessage.model === "string" &&
-						providerMessage.model.split("[", 1)[0] === mainModel?.split("[", 1)[0]
-						? { id: providerMessageId, model: mainModel, usage: providerMessage.usage }
-						: undefined;
+					if (!message.error && providerMessage.model !== "<synthetic>") {
+						activeTurn.lastRequest = contextRequest(activeTurn, mainModel, providerMessage);
+					}
 					activeTurn.lastAssistantError =
 						typeof message.error === "string" ? message.error : undefined;
 				}

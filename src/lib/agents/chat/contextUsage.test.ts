@@ -32,6 +32,26 @@ const valid = { usedTokens: 124_000, capacityTokens: 200_000, model: "sol" };
 const reading = evidence(valid);
 
 describe("context usage", () => {
+	it("carries context usage over consecutive pages but drops it across a gap", () => {
+		const other = evidence({}, "prompt_state");
+		const tail = (first: number, ...items: AgentTimelineItemBodyV1[]) => {
+			const session = conversation(...items);
+			for (const row of session.page.rows) row.cursor.sequence += first - 1;
+			session.page.finalCursor = session.page.rows[items.length - 1]!.cursor;
+			return session;
+		};
+		const initial = contextUsage(tail(1, reading, other));
+		const overlap = contextUsage(tail(2, other, other), undefined, initial);
+		expect(overlap?.percent).toBe(62);
+		const adjacent = contextUsage(tail(4, other, other), undefined, overlap);
+		expect(adjacent?.percent).toBe(62);
+		// Sequence 6 could have held a compaction during a disconnect.
+		expect(contextUsage(tail(7, other), undefined, adjacent)).toBeUndefined();
+		expect(
+			contextUsage(tail(7, other, reading), undefined, adjacent)?.percent,
+		).toBe(62);
+	});
+
 	it("clamps the ring, warns only from 80 percent and never adds a transcript row", () => {
 		for (const [usedTokens, percent, warning] of [
 			[0, 0, false],

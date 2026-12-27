@@ -16,6 +16,7 @@ import {
 type Chat = Pick<AgentChatSessionView, "draftIdentity" | "page">;
 
 export interface ContextUsage {
+	lastSequence: number;
 	itemId: string;
 	model: string | undefined;
 	percent: number;
@@ -29,21 +30,67 @@ export interface ContextUsage {
 export function contextUsageKey({ draftIdentity, page }: Chat) {
 	const { backendProfileId, agentId, interactionSessionId } = draftIdentity;
 	const binding = page?.binding;
+	if (
+		!binding ||
+		binding.agentId !== agentId ||
+		binding.interactionSessionId !== interactionSessionId
+	)
+		return null;
 	return JSON.stringify([
 		backendProfileId,
 		agentId,
 		interactionSessionId,
-		binding?.providerId,
-		binding?.providerConversationRef,
-		binding?.timelineEpoch,
+		binding.providerId,
+		binding.providerConversationRef,
+		binding.timelineEpoch,
 	]);
 }
 
+// After a reconnect a fresh tail may skip a summary or a change of model.
+// Advance the cursor on every continuous page, even without a new report.
+function carry<T extends { lastSequence: number }>(
+	page: NonNullable<Chat["page"]>,
+	previous?: T,
+) {
+	const first = page.rows[0]?.cursor.sequence;
+	const lastSequence = page.finalCursor.sequence;
+	if (
+		previous &&
+		first !== undefined &&
+		first <= previous.lastSequence + 1 &&
+		lastSequence >= previous.lastSequence
+	)
+		return { ...previous, lastSequence };
+}
+
+/** The pinned Chat can resolve aliases differently from the installed CLI.
+ * Its catalog may leave the page before the first usage report arrives. */
+export function contextCatalog(
+	{ page }: Chat,
+	previous?: ContextCatalog,
+): ContextCatalog | undefined {
+	if (!page) return;
+	const models = observedProviderCatalog(
+		page,
+		`provider.${page.binding.providerId}`,
+	);
+	return models
+		? { models, lastSequence: page.finalCursor.sequence }
+		: carry(page, previous);
+}
+
+export interface ContextCatalog {
+	lastSequence: number;
+	models: NonNullable<ReturnType<typeof observedProviderCatalog>>;
+}
+
 export function contextUsage(
-	{ draftIdentity, page }: Chat,
+	session: Chat,
 	selection?: AgentLaunchSelectionPresentationV1,
 	previous?: ContextUsage,
+	catalog?: ContextCatalog,
 ): ContextUsage | undefined {
+	const { draftIdentity, page } = session;
 	if (!page) return;
 	const { binding, rows } = page;
 	const { providerId } = binding;
@@ -54,7 +101,7 @@ export function contextUsage(
 	)
 		return;
 
-	let reading = previous;
+	let reading = carry(page, previous);
 	let reported: string | undefined;
 	for (let index = rows.length - 1; index >= 0; index--) {
 		const item = rows[index]?.item;
@@ -91,10 +138,11 @@ export function contextUsage(
 			readingModel =
 				observedTurnSettings(prior)?.model ??
 				observedSessionInit(prior).model ??
-				(previous?.itemId === item.itemId ? previous.model : undefined);
+				(reading?.itemId === item.itemId ? reading.model : undefined);
 		}
 		const fraction = usedTokens / capacityTokens;
 		reading = {
+			lastSequence: page.finalCursor.sequence,
 			itemId: item.itemId,
 			model: readingModel,
 			percent: Math.min(100, Math.round(fraction * 100)),
@@ -108,10 +156,9 @@ export function contextUsage(
 	const selected = selection?.model;
 	if (selected && selected !== reading.model) {
 		// An unresolved Claude alias alone says nothing about the running model.
-		const resolved =
-			selection.catalog.resolvedModel ??
-			observedProviderCatalog(page)?.find((entry) => entry.value === selected)
-				?.resolvedModel;
+		const resolved = (catalog ?? contextCatalog(session))?.models.find(
+			(entry) => entry.value === selected,
+		)?.resolvedModel;
 		const alias = providerId === "claude" && !selected.startsWith("claude-");
 		if (resolved && reading.model && resolved !== reading.model) return;
 		if (

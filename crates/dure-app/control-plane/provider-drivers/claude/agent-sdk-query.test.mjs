@@ -1890,6 +1890,77 @@ test("context usage takes the initialized window, even with a plain subagent, an
 	);
 });
 
+test("context usage keeps the real main request before an API error or synthetic message", async () => {
+	const prepared = binding(47, null);
+	const observed = observations(prepared);
+	const error = apiErrorMessage("server_error", "API Error: 529 Overloaded");
+	const beforeResult = [];
+	const controller = await createController(prepared, observed, scriptedQuery(observed, {
+		assistantMessages: false, initialization: { model: extendedModel }, beforeResult,
+		resultPatch: { modelUsage: windows, is_error: true, result: "API Error: 529 Overloaded" },
+	}));
+	for (const [index, failure] of [
+		error,
+		{ ...error, error: undefined },
+		{ ...mainRequest(), error: "server_error", message: { ...mainRequest().message, usage: {} } },
+	].entries()) {
+		beforeResult.splice(0, beforeResult.length, mainRequest(), failure);
+		await assert.rejects(controller.startTurn({ clientMessageId: `failed-${index}`, input: "go" }));
+	}
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		Array(3).fill({ model: extendedModel, usedTokens: 901, capacityTokens: 1_000_000 }),
+	);
+});
+
+// steeredQuery starts as claude-sonnet-4-6. A pick takes effect on a later
+// call, so even a message arriving after it may be from the previous model.
+const initialModel = "claude-sonnet-4-6";
+for (const [pick, ran, expected] of [
+	["default", initialModel, initialModel],
+	["opus", apiModel, extendedModel],
+	["opus", initialModel, initialModel],
+	["unknown", initialModel, initialModel],
+]) {
+	test(`context usage after picking ${pick} mid-turn records the model that ran ${ran}`, async () => {
+		const prepared = binding(48, null);
+		const observed = observations(prepared);
+		const modelUsage = { ...windows, [initialModel]: { contextWindow: 100_000 } };
+		let stream;
+		const query = steeredQuery(observed, (output) => {
+			stream = output;
+			output.push(mainRequest(initialModel));
+		});
+		const controller = await createController(prepared, observed, (options) => ({
+			...query(options),
+			async supportedModels() {
+				return [
+					{ value: "opus", resolvedModel: extendedModel },
+					{ value: "default", resolvedModel: initialModel },
+				];
+			},
+			async applyFlagSettings() {},
+		}));
+		const turn = controller.startTurn({ clientMessageId: "alias", input: "go" });
+		await waitForCondition(() => ["provider_catalog", "assistant_message_completed"].every(
+			(name) => observed.events.some(({ kind }) => kind === name),
+		));
+		await controller.takeTurnSettings({ model: pick, effort: null });
+		const next = mainRequest(ran);
+		next.message.id = "next";
+		next.message.usage.output_tokens = 100;
+		stream.push(next);
+		stream.push({ ...successResult(observed.inputs[0].uuid), modelUsage });
+		await turn;
+		await controller.close();
+		assert.deepEqual(
+			observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+			[{ model: expected, usedTokens: 1000, capacityTokens: modelUsage[expected].contextWindow }],
+		);
+	});
+}
+
 test("context usage takes the final delta of the same main request only", async () => {
 	const prepared = binding(46, null);
 	const observed = observations(prepared);
