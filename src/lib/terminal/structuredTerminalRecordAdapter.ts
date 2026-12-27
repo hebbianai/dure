@@ -66,6 +66,9 @@ export interface StructuredTerminalRecordAttachRequest {
 	/** Whether the person can see a writer's pane now. One that is scrolled up
 	 * stays a writer for a while after its Space left the screen. */
 	readonly onScreen?: () => boolean;
+	/** Whether the surface takes an exit. One that doesn't offers a fresh shell
+	 * once an attach is refused, so the refusal has to reach it. */
+	readonly takesExit?: boolean;
 }
 
 export const STRUCTURED_TERMINAL_INITIAL_DELIVERY_TIMEOUT_MS = 10_000;
@@ -115,6 +118,7 @@ export async function attachStructuredTerminalRecords(
 	// stay for as often as its pane is shown. The fence names the generation
 	// that ended: it cannot come back.
 	const managedShell =
+		request.takesExit === true &&
 		binding.runtime === "hmux_managed_v1" &&
 		binding.workspaceId === HMUX_LOCAL_SHELL_WORKSPACE_ID &&
 		binding.stopFence !== undefined;

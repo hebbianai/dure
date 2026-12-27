@@ -740,6 +740,7 @@ export function useStructuredTerminalViewportTransport({
 				signal: attachmentAbortController.signal,
 				isCurrent: () => attachmentLive && isCurrentAttachment(attachment),
 				onScreen,
+				takesExit: onExitRef.current !== undefined,
 			});
 		};
 		const startAttach = () =>

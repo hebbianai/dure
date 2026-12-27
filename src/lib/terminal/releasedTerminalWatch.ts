@@ -54,6 +54,7 @@ async function follow(
 		observerId,
 		surfaceId: request.surfaceId,
 		access: "alerts",
+		takesExit: true,
 		binding: request.binding,
 		sshHosts: request.sshHosts(),
 		signal,

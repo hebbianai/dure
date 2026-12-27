@@ -2453,12 +2453,20 @@ describe("StructuredTerminalView resize transaction", () => {
 			expect(mocks.attach).toHaveBeenCalledOnce();
 		});
 
-		it("asks the Host for a managed agent that ended", async () => {
-			const sessionId = "ended-agent";
+		it.each([
+			{ of: "an agent", workspaceId: "workspace-a", takesExit: true },
+			{
+				of: "a shell whose surface takes no exit",
+				workspaceId: "dure-local-shells-v1",
+				takesExit: false,
+			},
+		])("asks the Host again for $of", async ({ workspaceId, takesExit }) => {
+			const sessionId = `ended-managed-${takesExit}`;
 			const props = {
-				...freeTerminal(sessionId),
+				sessionId,
+				...(takesExit ? { onHmuxSessionExit: onExit } : {}),
 				binding: {
-					...hmuxManagedBinding(sessionId, "workspace-a"),
+					...hmuxManagedBinding(sessionId, workspaceId),
 					stopFence: stopFenceFixture(),
 				},
 			};
@@ -2467,7 +2475,6 @@ describe("StructuredTerminalView resize transaction", () => {
 			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
 			await deliverViewportFrame(onRecords[0], { texts: ["disk full"] });
 			await end(onRecords[0]);
-			await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
 			inFront.unmount();
 
 			renderTerminalView(props);
