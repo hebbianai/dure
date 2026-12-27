@@ -96,10 +96,6 @@ mod exact_path;
 #[cfg(test)]
 mod fixture_executable;
 mod folder_questions;
-#[cfg(unix)]
-mod gateway;
-#[cfg(windows)]
-#[path = "gateway_windows.rs"]
 mod gateway;
 mod generation_lock;
 #[cfg(unix)]

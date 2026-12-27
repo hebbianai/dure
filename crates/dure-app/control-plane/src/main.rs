@@ -447,7 +447,7 @@ fn main() {
     // its completed input reader and does not need a resident worker pool.
     let (mut builder, owns_stdin) = match &command {
         Command::ManagedClaudeHook => (tokio::runtime::Builder::new_current_thread(), true),
-        Command::McpStdioRelay(_) | Command::McpMemoryRelay(_) => {
+        Command::McpStdioRelay(_) | Command::McpMemoryRelay(_) | Command::Gateway(_) => {
             (tokio::runtime::Builder::new_current_thread(), true)
         }
         _ => (tokio::runtime::Builder::new_multi_thread(), false),

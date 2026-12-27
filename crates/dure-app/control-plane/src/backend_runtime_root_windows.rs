@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use super::{ControlPlaneError, private_record};
 
+const PIPES: &str = r"\\.\pipe\dure-";
 const NAMES_FILE: &str = "local-names";
 const NAME_DIGEST_HEX: usize = 32;
 
@@ -29,7 +30,20 @@ pub(crate) fn endpoint_in(address_root: &Path, directory: &str, name: &str) -> P
 
 fn pipe_named(digest: Sha256) -> PathBuf {
     let digest = format!("{:x}", digest.finalize());
-    format!(r"\\.\pipe\dure-{}", &digest[..NAME_DIGEST_HEX]).into()
+    format!("{PIPES}{}", &digest[..NAME_DIGEST_HEX]).into()
+}
+
+/// Whether `address` can be a pipe of a backend, by its name alone.
+pub(crate) fn is_pipe_of_a_backend(address: &Path) -> bool {
+    address
+        .to_str()
+        .and_then(|address| address.strip_prefix(PIPES))
+        .is_some_and(|digest| {
+            digest.len() == NAME_DIGEST_HEX
+                && digest
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
 }
 
 /// What the names are made from.

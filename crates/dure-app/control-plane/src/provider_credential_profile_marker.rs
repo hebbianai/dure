@@ -299,7 +299,7 @@ fn publish_new(
     let written = writeln!(file, "{expected_generation}").and_then(|()| file.sync_all());
     drop(file);
     if written.is_err() {
-        let _ = observation.in_directory(|folder| fs::remove_file(folder.join(&temporary)));
+        let _ = observation.in_directory(|folder| std::fs::remove_file(folder.join(&temporary)));
         return Err(error);
     }
     match observation.in_directory(|folder| {
