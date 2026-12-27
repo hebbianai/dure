@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog};
+use crate::start_attendance::Attendance;
 use crate::team::Decided;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 
@@ -454,6 +455,7 @@ pub(crate) async fn start(
         apply,
         crate::folder_questions::UntrustedFolder::AskFromStart,
         dure_app::AgentStartCauseV1::Request,
+        Attendance::Recorded,
     )
     .await?;
     let mut result = applied;
@@ -512,7 +514,7 @@ pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&Agent
 
 /// Whether New on the desktop (`crypto.randomUUID`) or on the phone
 /// (`actionId`) made this key.
-fn made_by_new(key: &str) -> bool {
+pub(crate) fn made_by_new(key: &str) -> bool {
     let uuid = key.len() == 36
         && key.bytes().enumerate().all(|(at, b)| match at {
             8 | 13 | 18 | 23 => b == b'-',

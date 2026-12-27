@@ -426,6 +426,26 @@ pub(crate) async fn tail_marks(
         .collect()
 }
 
+impl crate::SqliteDomainStore {
+    /// The same lifecycle index as the completed-turn read below. A failed
+    /// or canceled turn still has its start, however old that row is.
+    pub async fn latest_agent_turn_started(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<Option<i64>, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT sequence FROM agent_timeline_rows
+            WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND body_type = 'lifecycle'
+            AND lifecycle_state = 'turn_started' ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("read_agent_latest_turn_started", e))
+    }
+}
+
 // Point-seeks the newest finished turn via agent_timeline_rows_lifecycle
 // without walking or parsing intervening timeline rows (#2083).
 pub(crate) const LATEST_TURN_COMPLETED_SQL: &str = r#"

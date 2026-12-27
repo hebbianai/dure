@@ -308,6 +308,7 @@ fn a_request_stream_carries_one_question() {
     is(
         RemoteAttachAnswer::Refused {
             detail: "no key".into(),
+            code: None,
         },
         json!({ "type": "refused", "detail": "no key" }),
     );
@@ -346,6 +347,30 @@ fn a_request_stream_carries_one_question() {
         json!({ "type": "failed", "code": "recovering", "message": "later" }),
     );
     is(ChatChanged {}, json!({ "type": "changed" }));
+}
+
+/// An optional code never costs the hub the rest of a refusal. A code it
+/// doesn't understand is absent when it writes the answer again.
+#[test]
+fn remote_attach_keeps_known_codes_and_ignores_future_ones() {
+    for (suffix, expected) in [
+        (r#","code":"other_host_key""#, r#","code":"other_host_key""#),
+        ("", ""),
+        (r#","code":"later""#, ""),
+        (r#","code":{"future":1}"#, ""),
+        (r#","code":{"password":null}"#, ""),
+    ] {
+        let refusal = |extra: &str| {
+            let body = format!(r#"{{"type":"refused","detail":"old"{extra}}}"#);
+            frame::encode_bytes(body.as_bytes(), MAX_REQUEST_BYTES).unwrap()
+        };
+        let answer: RemoteAttachAnswer =
+            frame::read(&mut refusal(suffix).as_slice(), MAX_REQUEST_BYTES).unwrap();
+        assert_eq!(
+            frame::encode(&answer, MAX_REQUEST_BYTES).unwrap(),
+            refusal(expected)
+        );
+    }
 }
 
 /// The person's mark on a phone's message rides only a chat request (#2239).

@@ -9,6 +9,7 @@
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { isMonoRowDetail } from "@/lib/spaces/rowInfoLine";
 import { waitsForPerson } from "@/lib/team/recentConversations";
+import type { RowAgentAway } from "@/lib/work/rowAgentNow";
 import type { UnifiedRow } from "./allSessions";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconMessage from "./assets/icon-message-square.svg";
@@ -37,7 +38,6 @@ import {
 	type WorkItemGroup,
 	workItemComputer,
 	workItemName,
-	type WorkItemAway,
 	workItemAway,
 	workItemOpens,
 	workItemWords,
@@ -162,7 +162,7 @@ const AWAY_WORDS = {
 	unreached: ["work.row.unreachable", "work.row.unreachableMessageWaits"],
 } as const;
 
-const awayWords = (away: WorkItemAway): string =>
+const awayWords = (away: RowAgentAway): string =>
 	away.messageWaits && away.restingSinceMs !== undefined
 		? t("work.row.restingMessageWaits")
 		: t(AWAY_WORDS[away.kind][away.messageWaits ? 1 : 0]);
@@ -194,7 +194,7 @@ function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
  * the row without words. In place of the newest words, as the desktop's row
  * says it (#3407): that its agent isn't running, exited unexpectedly or
  * can't be reached, where that changes what the person should expect. */
-function said(item: WorkItem, away: WorkItemAway | undefined, now: number): Said | undefined {
+function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said | undefined {
 	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
 	if (item.view && workItemWorks(item)) {

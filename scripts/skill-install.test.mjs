@@ -10,7 +10,7 @@
 // test is allowed to write into it — so a future edit that swaps in a real
 // home fails loudly instead of quietly writing into someone's machine.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,6 +18,7 @@ import {
 	inspectSkills,
 	installSkill,
 	providerTargets,
+	refreshSkills,
 	removeSkill,
 } from "../cli/lib/skill-install.mjs";
 
@@ -178,6 +179,116 @@ describe("installSkill", () => {
 		expect(result.target).toBe(expectedTarget);
 		expect(existsSync(expectedTarget)).toBe(true);
 		expect(existsSync(receiptFileFor(home, "codex", "widget"))).toBe(true);
+	});
+});
+
+describe("refreshSkills", () => {
+	/** "widget" from Dure 1.0.0 in both providers, then a bundle that moved on. */
+	function installedBefore() {
+		const home = makeTempHome();
+		const bundleDir = makeTempBundle();
+		const at = { home, environment: environmentFor(home), bundleDir };
+		const target = (provider) => join(home, `.${provider}`, "skills", "widget", "SKILL.md");
+		for (const provider of ["claude", "codex"]) {
+			markProviderPresent(home, provider);
+			installSkill({ ...at, name: "widget", provider, release: "1.0.0" });
+		}
+		writeFileSync(join(bundleDir, "widget", "SKILL.md"), "V2\n");
+		return { at, target, read: (provider) => readFileSync(target(provider), "utf8") };
+	}
+
+	it("updates what an older Dure installed, once", () => {
+		const { at, read } = installedBefore();
+		const now = { ...at, release: "1.1.0" };
+
+		expect(refreshSkills(now)).toEqual([
+			{ name: "widget", provider: "claude", state: "refreshed" },
+			{ name: "widget", provider: "codex", state: "refreshed" },
+		]);
+		expect([read("claude"), read("codex")]).toEqual(["V2\n", "V2\n"]);
+		expect(inspectSkills(now).skills.map(({ state }) => state)).toEqual(["current", "current"]);
+		expect(refreshSkills(now)).toEqual([]);
+	});
+
+	it("leaves an edited skill, a removed one and one without a receipt as they are", () => {
+		const { at, target, read } = installedBefore();
+		writeFileSync(target("claude"), "edited\n");
+		removeSkill({ ...at, name: "widget", provider: "codex" });
+
+		expect(refreshSkills({ ...at, release: "1.1.0" })).toEqual([]);
+		expect(read("claude")).toBe("edited\n");
+		expect(existsSync(target("codex"))).toBe(false);
+
+		rmSync(receiptFileFor(at.home, "claude", "widget"));
+		expect(refreshSkills({ ...at, release: "1.1.0" })).toEqual([]);
+		expect(read("claude")).toBe("edited\n");
+	});
+
+	// null is a development build: its version lags the release it follows.
+	it.each(["0.9.0", "1.0.0", "1.0.0+other", null])("does nothing as release %s", (release) => {
+		const { at, read } = installedBefore();
+		expect(refreshSkills({ ...at, release })).toEqual([]);
+		expect(read("claude")).not.toBe("V2\n");
+	});
+
+	it("leaves what a development build installed", () => {
+		const { at, read } = installedBefore();
+		writeFileSync(join(at.bundleDir, "widget", "SKILL.md"), "dev\n");
+		installSkill({ ...at, name: "widget", provider: "claude", release: null });
+		writeFileSync(join(at.bundleDir, "widget", "SKILL.md"), "V2\n");
+
+		expect(refreshSkills({ ...at, release: "1.1.0" })).toEqual([
+			{ name: "widget", provider: "codex", state: "refreshed" },
+		]);
+		expect(read("claude")).toBe("dev\n");
+	});
+
+	it("reads a receipt from before it named the release by its CLI's version", () => {
+		const { at } = installedBefore();
+		const path = receiptFileFor(at.home, "claude", "widget");
+		const { release: _, ...before } = JSON.parse(readFileSync(path, "utf8"));
+		writeFileSync(path, JSON.stringify({ ...before, cliVersion: "1.0.0" }));
+
+		expect(refreshSkills({ ...at, release: "0.9.0" })).toEqual([]);
+		expect(refreshSkills({ ...at, release: "1.1.0" })).toHaveLength(2);
+	});
+
+	it("completes the receipt of an install that was cut short", () => {
+		const { at, target } = installedBefore();
+		writeFileSync(target("claude"), "V2\n");
+
+		expect(skillFor(inspectSkills({ ...at, release: "1.1.0" }), "claude", "widget").state).toBe("current");
+		writeFileSync(join(at.bundleDir, "widget", "SKILL.md"), "V3\n");
+		expect(skillFor(inspectSkills({ ...at, release: "1.2.0" }), "claude", "widget").refreshable).toBe(true);
+	});
+
+	// Root writes read-only files too.
+	it.skipIf(process.getuid?.() === 0)("goes on after a skill it could not write", () => {
+		const { at, target, read } = installedBefore();
+		const receipt = receiptFileFor(at.home, "claude", "widget");
+		const recorded = readFileSync(receipt);
+		chmodSync(target("claude"), 0o400);
+
+		expect(refreshSkills({ ...at, release: "1.1.0" })).toMatchObject([
+			{ provider: "claude", state: "failed", reason: expect.stringMatching(/EACCES|EPERM/) },
+			{ provider: "codex", state: "refreshed" },
+		]);
+		expect(read("codex")).toBe("V2\n");
+		expect(readFileSync(receipt)).toEqual(recorded);
+	});
+
+	it("an older Dure reads a newer one's skill as current and never installs over it", () => {
+		const { at, read } = installedBefore();
+		const older = { ...at, release: "0.9.0" };
+		const before = read("claude");
+
+		expect(skillFor(inspectSkills(older), "claude", "widget").state).toBe("current");
+		expect(installSkill({ ...older, name: "widget", provider: "claude" }).keptFrom).toBeTruthy();
+		expect(read("claude")).toBe(before);
+
+		removeSkill({ ...older, name: "widget", provider: "claude" });
+		installSkill({ ...older, name: "widget", provider: "claude" });
+		expect(read("claude")).toBe("V2\n");
 	});
 });
 

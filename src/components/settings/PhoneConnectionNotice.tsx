@@ -2,7 +2,7 @@
  * Settings → Mobile when phones cannot connect, or their list cannot be
  * read (#1246, design v2 4.6).
  *
- * What is wrong and one action, or none while Dure goes on trying by itself, in
+ * What is wrong and the actions available, if any, in
  * the page's warn Alert layout (the same card as a failed device removal).
  * Codes and raw reasons stay behind the failure detail affordance, never in
  * the sentence. The causes and their copy are data in `HUB_NOTICES`; these
@@ -80,13 +80,14 @@ export function PhoneConnectionNotice({ notice }: { notice: HubHostNotice }) {
 	);
 }
 
-/** What is wrong, one action if there is one, and the technical details on
- *  demand. */
+/** What is wrong, the available actions, and technical details on demand. */
 export function MobileNotice({
 	sentence,
 	details,
 	action,
+	children,
 }: {
+	children?: React.ReactNode;
 	sentence: string;
 	/** What the failure detail affordance copies and shows. */
 	details?: string;
@@ -133,7 +134,8 @@ export function MobileNotice({
 						</p>
 					)}
 				</div>
-				<div className="flex flex-wrap items-center gap-2">
+				<div className="mt-2 flex flex-wrap items-center gap-2 empty:hidden">
+					{children}
 					{action && (
 						<Button
 							type="button"
