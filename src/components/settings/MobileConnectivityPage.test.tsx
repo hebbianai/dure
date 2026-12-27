@@ -713,7 +713,7 @@ describe("SSH servers for the next phone", () => {
 			"This works even when this computer is off. Your phone gets its own SSH key on each one.",
 		);
 		expect(english["settings.mobile.pair.desc"]).toBe(
-			"Once paired, everything from this computer's local sessions to its SSH sessions opens on the phone.",
+			"Once paired, your local and SSH sessions open on the phone.",
 		);
 		expect(english["settings.mobile.pair.updateRuntime"]).toContain(english["settings.nav.storage"]);
 	});
