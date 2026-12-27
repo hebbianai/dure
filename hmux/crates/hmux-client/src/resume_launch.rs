@@ -35,7 +35,7 @@ pub struct ResumeSettings {
 pub struct RecordedLaunch {
     /// Whether a create of the asked session reaches it, and it may still run.
     pub may_run: bool,
-    /// The resume command recorded with it.
+    /// The resume command recorded with it; empty where none is.
     pub command: Vec<String>,
     /// When Hmux recorded it.
     #[serde(skip)]
@@ -73,7 +73,10 @@ pub fn recorded_launch(
         .max_by_key(|launch| launch.created_unix_ms)
         .map(|launch| RecordedLaunch {
             may_run,
-            command: launch.recipe.rehost().command_template().to_vec(),
+            command: launch
+                .recipe
+                .map(|recipe| recipe.rehost().command_template().to_vec())
+                .unwrap_or_default(),
             created_unix_ms: launch.created_unix_ms,
         }))
 }

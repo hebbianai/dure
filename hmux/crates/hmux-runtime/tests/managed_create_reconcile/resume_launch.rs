@@ -91,6 +91,30 @@ fn an_ended_session_answers_for_the_successor_that_runs() {
 }
 
 #[test]
+fn a_reserved_successor_answers_before_its_source_has_ended() {
+    let fixture = fixture("resume-launch-reserved");
+    let source = fixture.observed_source();
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let resume = on_model(fixture.resume(), "second");
+    // First the source still runs, then its stop is only begun.
+    for fault in [
+        "after_successor_intent_before_source_retirement",
+        "managed_stop:after_stop_receipt_checkpoint",
+    ] {
+        let (cut, _) =
+            run_managed_create_advance(&fixture.discovery_root, &cwd, &resume, Some(fault));
+        assert_eq!(cut.code(), Some(86), "{fault}");
+        assert_eq!(
+            launch(&fixture, &source.session_id, OBSERVED),
+            found("second", true),
+            "{fault}"
+        );
+    }
+    let target = fixture.advance(resume);
+    fixture.release(&target);
+}
+
+#[test]
 fn a_session_that_is_still_starting_may_run() {
     let fixture = fixture("resume-launch-starting");
     run_crashing_managed_create(
