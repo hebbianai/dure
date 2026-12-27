@@ -22,6 +22,7 @@
 //! our own success and would not exclude a second `hmux pair` racing us. The
 //! lock has to live on something we never replace.
 
+use super::entry;
 use fs2::FileExt as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
@@ -33,7 +34,7 @@ const LOCK_FILE_NAME: &str = ".hmux-pairing.lock";
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum AppendOutcome {
-    /// The exact entry is already on file; nothing was written.
+    /// The exact key is already on file; nothing was written.
     AlreadyPresent,
     /// The bytes the file should now hold. The input is a prefix of these.
     Appended(Vec<u8>),
@@ -60,15 +61,101 @@ pub(crate) fn append_entry(existing: &[u8], entry: &str) -> AppendOutcome {
     AppendOutcome::Appended(appended)
 }
 
-/// Drops every line byte-equal to `entry`, leaving all other lines in order.
+/// Only the fields sshd reads as a key. The optional first field can
+/// contain spaces and escaped quotes. Never decode the file or its comments.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Key<'a> {
+    algorithm: &'a [u8],
+    data: &'a [u8],
+}
+
+impl Key<'_> {
+    pub(super) fn public_key(self) -> Option<entry::PhonePublicKey> {
+        let algorithm = std::str::from_utf8(self.algorithm).ok()?;
+        let data = std::str::from_utf8(self.data).ok()?;
+        entry::PhonePublicKey::parse(&format!("{algorithm} {data}")).ok()
+    }
+}
+
+pub(super) fn fields(line: &[u8]) -> Option<(&[u8], Key<'_>)> {
+    let line = line.trim_ascii_start();
+    if line.is_empty() || line.starts_with(b"#") {
+        return None;
+    }
+    let mut quoted = false;
+    let mut bytes = line.iter().enumerate().peekable();
+    let end = loop {
+        let (i, byte) = bytes.next()?;
+        match byte {
+            b'\\'
+                if quoted
+                    && bytes
+                        .peek()
+                        .is_some_and(|(_, b)| matches!(**b, b'"' | b'\\')) =>
+            {
+                bytes.next();
+            }
+            b'"' => quoted = !quoted,
+            b' ' | b'\t' if !quoted => break i,
+            _ => {}
+        }
+    };
+    let first = &line[..end];
+    let algorithm = |s: &[u8]| entry::ACCEPTED_ALGORITHMS.iter().any(|a| a.as_bytes() == s);
+    let mut words = line[end..]
+        .split(u8::is_ascii_whitespace)
+        .filter(|v| !v.is_empty());
+    let (options, kind) = if algorithm(first) {
+        (&line[..0], first)
+    } else {
+        (first, words.next().filter(|s| algorithm(s))?)
+    };
+    Some((
+        options,
+        Key {
+            algorithm: kind,
+            data: words.next()?,
+        },
+    ))
+}
+
+pub(super) fn is_restricted(line: &str) -> bool {
+    let Some((options, _)) = fields(line.as_bytes()) else {
+        return false;
+    };
+    let Some(command) = entry::forced_command_of(line) else {
+        return false;
+    };
+    options == entry::pairing_options(&command).as_bytes()
+}
+
+/// Pairings can have different gateway flags. Also accept the recorded
+/// option field itself for a pairing with a custom forced command.
+fn managed(options: &[u8], recorded: &[u8]) -> bool {
+    if options.is_empty() {
+        return false;
+    }
+    options == recorded
+        || [(false, false), (false, true), (true, true)]
+            .iter()
+            .any(|&(write, create)| {
+                let command = hmux_client::gateway_invocation::pairing_invocation(write, create);
+                options == entry::pairing_options(&command).as_bytes()
+            })
+}
+
+/// Drops every pairing line with the same key as `entry`, leaving all other lines in order.
 ///
 /// Returns `None` when the entry was not present, so a caller can tell "already
 /// revoked" from "revoked now" instead of reporting a no-op as a success.
 pub(crate) fn remove_entry(existing: &[u8], entry: &str) -> Option<Vec<u8>> {
+    let (recorded, key) = fields(entry.as_bytes())?;
     let mut kept: Vec<u8> = Vec::with_capacity(existing.len());
     let mut removed = false;
     for line in terminated_lines(existing) {
-        if line_content(line) == entry.as_bytes() {
+        if fields(line_content(line))
+            .is_some_and(|(options, other)| other == key && managed(options, recorded))
+        {
             removed = true;
             continue;
         }
@@ -78,7 +165,19 @@ pub(crate) fn remove_entry(existing: &[u8], entry: &str) -> Option<Vec<u8>> {
 }
 
 fn contains_entry(existing: &[u8], entry: &str) -> bool {
-    terminated_lines(existing).any(|line| line_content(line) == entry.as_bytes())
+    matching_options(existing, entry).next().is_some()
+}
+
+fn matching_options<'a>(
+    existing: &'a [u8],
+    entry: &'a str,
+) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
+    let target = fields(entry.as_bytes());
+    terminated_lines(existing).filter_map(move |line| {
+        let (recorded, key) = target?;
+        let (options, other) = fields(line_content(line))?;
+        (other == key).then_some((options, recorded))
+    })
 }
 
 /// Splits into lines that still carry their own terminator, so reassembling by
@@ -110,6 +209,7 @@ fn line_content(line: &[u8]) -> &[u8] {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum AppliedChange {
     Written,
+    Unmanaged,
     AlreadyPresent,
 }
 
@@ -143,7 +243,15 @@ impl AuthorizedKeysFile {
         let _lock = DirectoryLock::acquire(&directory, None)?;
         let existing = read_optional(&self.path)?;
         match append_entry(&existing, entry) {
-            AppendOutcome::AlreadyPresent => Ok(AppliedChange::AlreadyPresent),
+            AppendOutcome::AlreadyPresent => {
+                let unmanaged = matching_options(&existing, entry)
+                    .any(|(options, recorded)| !managed(options, recorded));
+                Ok(if unmanaged {
+                    AppliedChange::Unmanaged
+                } else {
+                    AppliedChange::AlreadyPresent
+                })
+            }
             AppendOutcome::Appended(contents) => {
                 self.replace_contents(&directory, &contents)?;
                 Ok(AppliedChange::Written)
@@ -161,12 +269,16 @@ impl AuthorizedKeysFile {
         let directory = self.ssh_directory()?;
         let _lock = DirectoryLock::acquire(&directory, Some(deadline))?;
         let existing = read_optional(&self.path)?;
-        let change = match remove_entry(&existing, entry) {
-            None => AppliedChange::AlreadyPresent,
-            Some(contents) => {
-                self.replace_contents(&directory, &contents)?;
-                AppliedChange::Written
-            }
+        let removed = remove_entry(&existing, entry);
+        if let Some(contents) = &removed {
+            self.replace_contents(&directory, contents)?;
+        }
+        let change = if contains_entry(removed.as_deref().unwrap_or(&existing), entry) {
+            AppliedChange::Unmanaged
+        } else if removed.is_some() {
+            AppliedChange::Written
+        } else {
+            AppliedChange::AlreadyPresent
         };
         // Also publish on retry after a key that was already taken out.
         Ok((change, after()))
@@ -324,6 +436,40 @@ mod tests {
     #[test]
     fn removing_an_absent_entry_reports_absence_rather_than_rewriting() {
         assert!(remove_entry(b"first AAAA a\n", ENTRY).is_none());
+    }
+
+    #[test]
+    fn the_restricted_options_round_trip_a_custom_command() {
+        let options = entry::pairing_options(r#"echo "a\b""#);
+        assert!(is_restricted(&format!("{options} ssh-ed25519 AAAA")));
+        assert!(!is_restricted(&format!("{options},pty ssh-ed25519 AAAA")));
+    }
+
+    #[test]
+    fn key_identity_ignores_comments_but_never_searches_inside_them_or_options() {
+        let key = "ssh-ed25519 AAAAC3Nz";
+        let own = format!("from=\"a,b\",command=\"echo \\\"a b\\\"\" {key} own");
+        let other =
+            format!("# {ENTRY}\r\nssh-rsa AAAAC3Nz {key}\nssh-ed25519 AAAAC3Ny near\n{own}");
+        let lines = format!(
+            "{ENTRY}\r\n{}\n{other}",
+            ENTRY.replace(" phone", " changed")
+        );
+        assert_eq!(
+            remove_entry(lines.as_bytes(), ENTRY).unwrap(),
+            other.as_bytes()
+        );
+        assert_eq!(
+            append_entry(other.as_bytes(), ENTRY),
+            AppendOutcome::AlreadyPresent
+        );
+        let decoy = format!(
+            "# {ENTRY}\nssh-rsa AAAAC3Nz {key}\ncommand=\"echo {key}\" ssh-ed25519 AAAAC3Ny\n"
+        );
+        assert!(matches!(
+            append_entry(decoy.as_bytes(), ENTRY),
+            AppendOutcome::Appended(_)
+        ));
     }
 
     #[test]

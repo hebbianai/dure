@@ -374,6 +374,20 @@ export interface QrMatrix {
 export const mobilePairingSupportsHostIds = () =>
 	invoke<boolean>("mobile_pairing_supports_host_ids");
 
+export interface PhoneAccess {
+	deviceId: string;
+	hosts: { id: string; installed: boolean; unconfirmed: boolean; unmanaged: boolean }[];
+}
+
+export type AccessOutcome =
+	| "added" | "removed" | "connectionsPending" | "unmanaged" | "updateRequired" | "unreachable";
+
+export const mobilePairingAccess = () => invoke<PhoneAccess[]>("mobile_pairing_access");
+export const mobilePairingSetAccess = (deviceId: string, hostId: string, enabled: boolean) =>
+	invoke<AccessOutcome>("mobile_pairing_set_access", { deviceId, hostId, enabled });
+export const onMobilePairingAccess = (callback: () => void) =>
+	listen<unknown>("mobile-pairing-access-changed", () => callback());
+
 export const mobilePairingNetworks = () =>
 	invoke<NetworkChoice[]>("mobile_pairing_networks");
 

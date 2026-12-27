@@ -4,12 +4,23 @@
  * `deviceAlertLine`; this file only draws it.
  */
 
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { HostNameText } from "@/components/ssh/HostNameText";
+import { Switch } from "@/components/ui/switch";
 import { Plus, Smartphone } from "lucide-react";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import type { PairedDevice } from "@/lib/ipc";
-import { deviceAlertLine } from "@/lib/settings/mobilePairing";
+import {
+	type AccessOutcome,
+	type PairedDevice,
+	type PhoneAccess,
+	mobilePairingAccess,
+	mobilePairingSetAccess,
+	onMobilePairingAccess,
+} from "@/lib/ipc";
+import type { SshHostConfig } from "@/types";
+import { deviceAlertLine, pairingNeedsUpdate, pairingServerLabels } from "@/lib/settings/mobilePairing";
 import { askAboutPhone, type PhoneToAllow } from "@/lib/settings/settingsBus";
 import { formatMoment } from "@/lib/ui/moment";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -124,20 +135,130 @@ export function DeviceRow({
 	);
 }
 
+type Listing = PhoneAccess[] | "update" | "failed";
+
+/** Read all phone records together. A late read cannot undo a newer one. */
+function useAccess(hosts: readonly SshHostConfig[] | undefined, devices: readonly PairedDevice[]) {
+	const [listing, setListing] = useState<Listing>();
+	const latest = useRef(0);
+	const read = useCallback(async () => {
+		const question = ++latest.current;
+		try {
+			const records = await mobilePairingAccess();
+			if (question === latest.current) setListing(records);
+		} catch (cause) {
+			if (question === latest.current) setListing(pairingNeedsUpdate(String(cause)) ? "update" : "failed");
+		}
+	}, []);
+	useEffect(() => {
+		if (!hosts?.length) return;
+		const unlisten = onMobilePairingAccess(read);
+		void read();
+		return () => {
+			latest.current++;
+			void unlisten.then((stop) => stop());
+		};
+	}, [read, hosts, devices]);
+	return { listing, read };
+}
+
+function AccessRow({
+	deviceId,
+	server,
+	access,
+	disabled,
+	read,
+}: {
+	deviceId: string;
+	server: ReturnType<typeof pairingServerLabels>[number];
+	access: PhoneAccess["hosts"][number];
+	disabled: boolean;
+	read: () => Promise<void>;
+}) {
+	const status = useId();
+	const [pending, setPending] = useState<boolean>();
+	const [reply, setReply] = useState<{
+		enabled: boolean;
+		outcome: AccessOutcome | "failed" | "update";
+	}>();
+	const running = pending !== undefined;
+	const change = async (enabled: boolean) => {
+		if (disabled || running) return;
+		setPending(enabled);
+		setReply(undefined);
+		try {
+			const result = await mobilePairingSetAccess(deviceId, server.id, enabled);
+			await read();
+			setReply({ enabled, outcome: result });
+		} catch (cause) {
+			setReply({ enabled, outcome: pairingNeedsUpdate(String(cause)) ? "update" : "failed" });
+		} finally {
+			setPending(undefined);
+		}
+	};
+	const { installed, unmanaged, unconfirmed } = access;
+	// Another window can finish a failed request. A retry must never
+	// become the opposite change when the registry refreshes.
+	const outcome = reply?.enabled !== installed || reply?.outcome === "connectionsPending"
+		? reply?.outcome : undefined;
+	const retry = !running && (outcome === "unreachable" || outcome === "failed" ||
+		(outcome === undefined && unconfirmed));
+	let message: string | undefined;
+	if (running) message = t(pending ? "settings.mobile.access.adding" : "settings.mobile.access.removing");
+	else if (outcome === "update") message = t("settings.mobile.pair.updateRuntime");
+	else if (outcome === "updateRequired") message = t("settings.mobile.access.updateServer");
+	else if (outcome === "failed") message = t("settings.mobile.access.failed");
+	else if (outcome === "unreachable" && installed) message = t("settings.mobile.access.unreachable");
+	else if (outcome === "unreachable" || unconfirmed) message = t("settings.mobile.access.unconfirmed");
+	else if (installed && (unmanaged || outcome === "unmanaged")) message = t("settings.mobile.access.unmanaged");
+	else if (!installed && outcome === "connectionsPending") message = t("settings.mobile.access.connections");
+
+	return (
+		<li className="flex items-start gap-4 py-2 text-sm">
+			<div className="min-w-0 flex-1">
+				<HostNameText text={server.name} />
+				{server.account && <> <HostNameText text={server.account} className="text-muted-foreground" /></>}
+				<div role="status" id={status} className={cn("text-xs", running ? "text-muted-foreground" : "text-status-warn")}>
+					{message}
+					{retry && (
+						<Button variant="link" size="xs" disabled={disabled} onClick={() => void change(reply?.enabled ?? true)}>
+							{t("common.retry")}
+						</Button>
+					)}
+				</div>
+			</div>
+			<Switch
+				className="mt-0.5"
+				checked={installed}
+				aria-label={server.label}
+				aria-describedby={message ? status : undefined}
+				disabled={disabled || running}
+				onCheckedChange={change}
+			/>
+		</li>
+	);
+}
+
 /** 등록된 기기. 한 줄에 하나, 마지막 줄만 아래 테두리가 없다. */
 export function DeviceList({
 	devices,
+	hosts,
+	onShowUpdates,
 	onAdd,
 	adding,
 	onRevoke,
 	revoking,
 }: {
 	devices: readonly PairedDevice[];
+	hosts?: readonly SshHostConfig[];
+	onShowUpdates?: () => void;
 	onAdd: () => void;
 	adding?: boolean;
 	onRevoke: (device: PairedDevice) => void;
 	revoking: string | undefined;
 }) {
+	const { listing, read } = useAccess(hosts, devices);
+	const servers = pairingServerLabels(hosts ?? []);
 	return (
 		<>
 			<div className="flex items-center justify-between pt-6">
@@ -150,19 +271,52 @@ export function DeviceList({
 				</Button>
 			</div>
 			{adding && <span role="status" className="text-sm">{t("settings.mobile.qr.building")}</span>}
+			{servers.length > 0 && (listing === "update" || listing === "failed") && (
+				<div role="alert" className="text-sm text-status-warn">
+					{listing === "update" ? (
+						<>
+							{t("settings.mobile.pair.updateRuntime")}
+							{onShowUpdates && <Button variant="link" onClick={onShowUpdates}>{t("settings.nav.storage")}</Button>}
+						</>
+					) : (
+						<>
+							{t("settings.mobile.access.readFailed")}
+							<Button variant="link" onClick={read}>{t("common.retry")}</Button>
+						</>
+					)}
+				</div>
+			)}
 			<ul className="flex list-none flex-col rounded-xl border border-border">
-				{devices.map((device) => (
-					<li
-						key={device.device_id}
-						className="flex items-center gap-3 border-b border-border px-4 py-3.5 last:border-b-0"
-					>
-						<DeviceRow
-							device={device}
-							remove={{ run: () => onRevoke(device) }}
-							removing={revoking}
-						/>
-					</li>
-				))}
+				{devices.map((device) => {
+					const records = Array.isArray(listing)
+						? listing.find((phone) => phone.deviceId === device.device_id)?.hosts
+						: undefined;
+					return (
+						<li key={device.device_id} className="border-b border-border px-4 py-3.5 last:border-b-0">
+							<div className="flex items-center gap-3">
+								<DeviceRow device={device} remove={{ run: () => onRevoke(device) }} removing={revoking} />
+							</div>
+							{servers.length > 0 && Array.isArray(listing) && (
+								<ul className="mt-2 pl-7" aria-label={device.label}>
+									{servers.map((server) => {
+										const access = records?.find(({ id }) => id === server.id);
+										return access && (
+											<AccessRow
+												key={server.id}
+												deviceId={device.device_id}
+												server={server}
+												access={access}
+												disabled={revoking !== undefined}
+												read={read}
+											/>
+										);
+									})}
+									{!records && <li className="text-xs text-muted-foreground">{t("settings.mobile.access.noKey")}</li>}
+								</ul>
+							)}
+						</li>
+					);
+				})}
 			</ul>
 		</>
 	);

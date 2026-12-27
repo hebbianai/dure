@@ -23,7 +23,7 @@ use sha2::{Digest as _, Sha256};
 /// An allow-list, not a deny-list: an unknown algorithm name is a key we cannot
 /// fingerprint or reason about, and writing it into `authorized_keys` anyway
 /// would mean the file gained a line whose meaning we do not know.
-const ACCEPTED_ALGORITHMS: &[&str] = &[
+pub(super) const ACCEPTED_ALGORITHMS: &[&str] = &[
     "ssh-ed25519",
     "sk-ssh-ed25519@openssh.com",
     "ecdsa-sha2-nistp256",
@@ -204,8 +204,8 @@ impl AuthorizedKeyEntry {
             return Err(KeyRefusal::Malformed("a forced command must be one line"));
         }
         let line = format!(
-            "command=\"{}\",restrict {} {} {}",
-            escape_option_value(forced_command),
+            "{} {} {} {}",
+            pairing_options(forced_command),
             key.algorithm,
             key.encoded,
             device_comment(device_id),
@@ -216,6 +216,10 @@ impl AuthorizedKeyEntry {
     pub(crate) fn line(&self) -> &str {
         &self.line
     }
+}
+
+pub(super) fn pairing_options(command: &str) -> String {
+    format!("command=\"{}\",restrict", escape_option_value(command))
 }
 
 /// Comment naming the paired device, so `grep` on a server answers "whose key
@@ -276,9 +280,11 @@ fn quoted_value(text: &str) -> Option<(String, &str)> {
     while let Some((at, character)) = characters.next() {
         match character {
             '"' => return Some((value, &text[at + 1..])),
-            '\\' if characters.peek().is_some_and(|(_, next)| *next == '"') => {
-                value.push('"');
-                characters.next();
+            '\\' if characters
+                .peek()
+                .is_some_and(|(_, next)| matches!(next, '"' | '\\')) =>
+            {
+                value.push(characters.next()?.1);
             }
             character => value.push(character),
         }

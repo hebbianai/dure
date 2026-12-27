@@ -206,6 +206,12 @@ pub(crate) fn load_configured_hosts(path: &Path) -> Result<Vec<InventoryHost>, C
     read_hosts(path, None)
 }
 
+pub(super) fn selected_host(path: &Path, id: &str) -> Result<InventoryHost, CliError> {
+    read_hosts(path, Some(&[id.to_owned()]))?
+        .pop()
+        .ok_or_else(|| CliError(format!("unknown SSH host ID '{id}'")))
+}
+
 fn read_hosts(path: &Path, ids: Option<&[String]>) -> Result<Vec<InventoryHost>, CliError> {
     let raw = std::fs::read(path).map_err(|error| {
         CliError(format!(

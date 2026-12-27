@@ -2,7 +2,7 @@ import { ArrowRight } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { PairingCodePanel } from "@/components/settings/PairingCodePanel";
-import { Step } from "@/components/settings/PairingSteps";
+import { ScanStep, Step } from "@/components/settings/PairingSteps";
 import { MobileNotice } from "@/components/settings/PhoneConnectionNotice";
 import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
 import { type OneTimeCodes, useOneTimeCode } from "@/components/settings/useOneTimeCode";
@@ -104,14 +104,7 @@ export function ServerPairStep({
 								</p>
 							)}
 						</Step>
-						<Step index={2}>
-							<p className="flex flex-wrap items-center gap-1.5">
-								<span className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground">
-									{t("settings.mobile.pair.scanButton")}
-								</span>
-								{t("settings.mobile.pair.step2")}
-							</p>
-						</Step>
+						<ScanStep />
 						<Step index={3}>
 							<p>{t("settings.mobile.servers.pair.scan")}</p>
 							{code && state.kind === "open" && (

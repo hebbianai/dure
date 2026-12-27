@@ -216,6 +216,7 @@ for argument in "$@"; do
   fi
   case "$argument" in
     *@*) destination="$argument" ;;
+    *capabilities*) mode="capabilities" ;;
     *apply-authorized-key*) mode="apply-authorized-key" ;;
     *remove-authorized-key*) mode="remove-authorized-key" ;;
   esac
@@ -260,6 +261,25 @@ case "$destination" in
 esac
 echo "Welcome to build.example"
 export HOME="$FAKE_REMOTE_HOME"
+if [ "$mode" = capabilities ]; then
+  if [ "$FAKE_OLDER" = yes ]; then echo pairing_v1; exit 0; fi
+  exec "$HMUX_UNDER_TEST" capabilities
+fi
+if [ -n "$FAKE_WAIT_FOR_RELEASE" ]; then
+  receipt=$("$HMUX_UNDER_TEST" pair "$mode") || exit 1
+  until [ -f "$FAKE_WAIT_FOR_RELEASE" ]; do sleep 0.02; done
+  echo "$receipt"
+  exit 0
+fi
+if [ "$FAKE_STALE_RECEIPT" = yes ]; then
+  cat >/dev/null
+  echo '{"version":1,"installed":true,"already_present":false,"authorized_keys_path":"old"}'
+  exit 0
+fi
+if [ "$FAKE_DROP_REPLY" = yes ]; then
+  "$HMUX_UNDER_TEST" pair "$mode" >/dev/null
+  exit 255
+fi
 if [ "$FAKE_OLDER" = yes ]; then
   "$HMUX_UNDER_TEST" pair "$mode" | sed 's/,"connections":"[a-z_]*"//'
   exit $?
@@ -292,6 +312,53 @@ exec "$HMUX_UNDER_TEST" pair "$mode"
             )
             .env("HMUX_UNDER_TEST", hmux());
         command
+    }
+
+    fn pair_phone(&self, id: &str, hosts: &[&str]) {
+        let mut args = vec!["--remote-only", "--device-id", id, "--host-ids"];
+        args.extend_from_slice(hosts);
+        let pairing = self.start_pairing_with(&args);
+        let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(9)));
+        assert_eq!(answer["device_id"], id);
+        assert!(pairing.finish().0);
+    }
+
+    fn access(&self) -> serde_json::Value {
+        let result = self
+            .command()
+            .args(["pair", "access", "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&result.stdout).unwrap()
+    }
+
+    fn switch(&self, host: &str, state: &str, fault: &str) -> serde_json::Value {
+        let result = self
+            .command()
+            .args([
+                "pair",
+                "set-access",
+                "--device-id=phone",
+                "--host-id",
+                host,
+                "--set",
+                state,
+                "--json",
+            ])
+            .env(fault, "yes")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["outcome"].clone()
     }
 
     fn start_pairing(&self) -> PairingProcess {
@@ -1187,4 +1254,198 @@ fn a_busy_pairing_registry_reports_a_retryable_removal() {
     assert!(!result.status.success());
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["registryBusy"], true);
+}
+
+#[test]
+fn access_spans_pairings_and_removes_only_restricted_copies_by_exact_key() {
+    let f = Fixture::remote_only();
+    f.pair_phone("first", &["build"]);
+    f.pair_phone("phone", &[]);
+    let log = f.path("ssh.log");
+    std::fs::write(&log, "").unwrap();
+    let listing = f.access();
+    for device in listing["devices"].as_array().unwrap() {
+        assert_eq!(device["hosts"][0]["installed"], true);
+        assert_eq!(device["hosts"][1]["installed"], false);
+    }
+    assert!(read(&log).is_empty());
+    let line = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    let other = line
+        .trim_end()
+        .replace("hmux-pairing:first", "a new comment");
+    let key = sample_public_key(9);
+    let near = format!("{}X", key.rsplit_once(' ').unwrap().0);
+    let prefix = format!("# {other}\r\nssh-ed25519 unrelated {key}\n");
+    let tail = format!("{near} other\r\nssh-rsa AAAA no newline");
+    std::fs::write(
+        f.remote_authorized_keys(),
+        format!("{prefix}{other}\r\n{line}{tail}"),
+    )
+    .unwrap();
+    assert_eq!(f.switch("build", "off", "FAKE_OK"), "removed");
+    assert_eq!(
+        read(&f.remote_authorized_keys()),
+        format!("{prefix}{tail}").as_bytes()
+    );
+    assert!(
+        !std::fs::read_to_string(log)
+            .unwrap()
+            .contains("unreachable.example")
+    );
+    for enabled in [false, true] {
+        if enabled {
+            assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+        }
+        let saved: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+        assert_eq!(saved["devices"].as_array().unwrap().len(), 2);
+        for d in saved["devices"].as_array().unwrap() {
+            assert_eq!(d["hosts"].as_array().unwrap().len(), usize::from(enabled));
+            if enabled {
+                assert_eq!(d["hosts"][0]["installed"], true);
+                assert_eq!(
+                    d["hosts"][0]["host_key_fingerprint"],
+                    f.remote_wire_fingerprint()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn access_preserves_a_personal_copy_and_reports_that_the_phone_can_still_connect() {
+    let f = Fixture::remote_only();
+    f.pair_phone("phone", &["build"]);
+    let line = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    let key = sample_public_key(9);
+    let own = format!("command=\"echo \\\"hello there\\\"\",restrict {key}\r\n\t{key}");
+    std::fs::write(f.remote_authorized_keys(), format!("{line}{own}")).unwrap();
+    assert_eq!(f.switch("build", "off", "FAKE_OK"), "unmanaged");
+    assert_eq!(read(&f.remote_authorized_keys()), own.as_bytes());
+    let host = &f.access()["devices"][0]["hosts"][0];
+    assert_eq!(host["installed"], true);
+    assert_eq!(host["unmanaged"], true);
+    assert_eq!(f.switch("build", "on", "FAKE_OK"), "unmanaged");
+    assert_eq!(f.access()["devices"][0]["hosts"][0]["unmanaged"], true);
+    assert_eq!(read(&f.remote_authorized_keys()), own.as_bytes());
+}
+
+#[test]
+fn access_to_a_later_server_needs_a_switch_and_never_duplicates_a_key() {
+    let f = Fixture::remote_only();
+    let inventory = read(&f.inventory());
+    std::fs::write(f.inventory(), r#"{"sshHosts":[]}"#).unwrap();
+    f.pair_phone("phone", &[]);
+    std::fs::write(f.inventory(), inventory).unwrap();
+    assert_eq!(f.access()["devices"][0]["hosts"][0]["installed"], false);
+    assert!(!f.path("ssh.log").exists());
+    assert_eq!(f.switch("build", "on", "FAKE_OLDER"), "updateRequired");
+    assert!(!f.remote_authorized_keys().exists());
+    assert!(f.recorded_hosts().as_array().unwrap().is_empty());
+    for _ in 0..2 {
+        assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+    }
+    let line = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    assert_eq!(line.lines().count(), 1);
+    assert!(line.contains("mobile-gateway\",restrict ssh-ed25519 "));
+    assert_eq!(f.switch("build", "off", "FAKE_OLDER"), "updateRequired");
+    assert_eq!(read(&f.remote_authorized_keys()), line.as_bytes());
+    assert_eq!(f.recorded_hosts()[0]["installed"], true);
+}
+
+#[test]
+fn access_keeps_the_last_confirmation_and_the_pin_if_a_reply_is_lost() {
+    let f = Fixture::remote_only();
+    f.pair_phone("phone", &[]);
+    assert_eq!(f.switch("archive", "on", "FAKE_OK"), "unreachable");
+    assert!(f.recorded_hosts().as_array().unwrap().is_empty());
+    assert_eq!(f.switch("build", "on", "FAKE_DROP_REPLY"), "unreachable");
+    let host = &f.recorded_hosts()[0];
+    assert_eq!(host["installed"], false);
+    assert_eq!(host["host_key_fingerprint"], f.remote_wire_fingerprint());
+    assert!(host["failure"].is_string());
+    assert_eq!(f.access()["devices"][0]["hosts"][0]["unconfirmed"], true);
+    assert!(!read(&f.remote_authorized_keys()).is_empty());
+    assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+    assert_eq!(
+        f.switch("build", "off", "FAKE_STALE_RECEIPT"),
+        "unreachable"
+    );
+    assert_eq!(f.recorded_hosts()[0]["installed"], true);
+    assert!(!read(&f.remote_authorized_keys()).is_empty());
+    assert_eq!(f.switch("build", "off", "FAKE_DROP_REPLY"), "unreachable");
+    assert_eq!(f.recorded_hosts()[0]["installed"], true);
+    assert!(read(&f.remote_authorized_keys()).is_empty());
+    assert_eq!(f.switch("build", "off", "FAKE_OK"), "removed");
+    assert!(f.recorded_hosts().as_array().unwrap().is_empty());
+}
+
+#[test]
+fn revoking_an_old_pairing_cannot_undo_a_later_pairing_of_the_same_key() {
+    let f = Fixture::remote_only();
+    f.pair_phone("first", &["build"]);
+    f.pair_phone("phone", &["build"]);
+    let original = read(&f.remote_authorized_keys());
+    assert_eq!(String::from_utf8_lossy(&original).lines().count(), 1);
+    let revoke = |id: &str| f.command().args(["pair", "revoke", id]).output().unwrap();
+    assert!(revoke("first").status.success());
+    assert_eq!(read(&f.remote_authorized_keys()), original);
+    assert_eq!(f.access()["devices"][0]["hosts"][0]["installed"], true);
+    assert!(revoke("phone").status.success());
+    assert!(read(&f.remote_authorized_keys()).is_empty());
+}
+
+#[test]
+fn a_switch_and_phone_removal_serialize_on_the_registry() {
+    let f = Fixture::remote_only();
+    f.pair_phone("phone", &[]);
+    let mut change = f
+        .command()
+        .args([
+            "pair",
+            "set-access",
+            "--device-id=phone",
+            "--host-id=build",
+            "--set=on",
+            "--json",
+        ])
+        .env("FAKE_WAIT_FOR_RELEASE", f.path("release"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..500 {
+        if f.remote_authorized_keys().exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(f.remote_authorized_keys().exists());
+    let host = &f.recorded_hosts()[0];
+    assert_eq!(host["installed"], false);
+    assert_eq!(host["host_key_fingerprint"], f.remote_wire_fingerprint());
+    let removal = f
+        .command()
+        .args(["pair", "revoke", "phone"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::fs::write(f.path("release"), "").unwrap();
+    assert!(change.wait().unwrap().success());
+    assert!(removal.wait_with_output().unwrap().status.success());
+    assert!(read(&f.remote_authorized_keys()).is_empty());
+    assert!(f.access()["devices"].as_array().unwrap().is_empty());
+    assert!(
+        !f.command()
+            .args([
+                "pair",
+                "set-access",
+                "--device-id=phone",
+                "--host-id=build",
+                "--set=on"
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(read(&f.remote_authorized_keys()).is_empty());
 }

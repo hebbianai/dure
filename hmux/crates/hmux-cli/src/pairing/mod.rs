@@ -50,6 +50,7 @@
 //! destructive edit, so a crash mid-fleet leaves every possibly-touched server
 //! nameable by `hmux pair revoke` rather than holding an unrevocable key.
 
+mod access;
 pub(crate) mod authorized_keys;
 mod connection;
 pub(crate) mod devices;
@@ -96,6 +97,12 @@ pub(crate) enum PairCommand {
     /// List paired devices and where their keys were installed.
     List(PairListArgs),
 
+    /// Show direct SSH access for paired phones from the local registry.
+    Access(access::ListArgs),
+
+    /// Add or remove a paired phone's key on one SSH server.
+    SetAccess(access::ChangeArgs),
+
     /// Pair with no network between the phone and this laptop.
     ///
     /// `start` needs one round trip: the phone dials this laptop to prove a
@@ -130,6 +137,8 @@ pub(crate) fn execute(command: PairCommand, json: bool) -> CommandResult {
         PairCommand::Start(args) => start(args, json),
         PairCommand::Offline(args) => offline::run(args, json),
         PairCommand::List(args) => list(&args, json),
+        PairCommand::Access(args) => access::list(args),
+        PairCommand::SetAccess(args) => access::change(args),
         PairCommand::Revoke(args) => revoke(args, json),
         PairCommand::ApplyAuthorizedKey => apply_authorized_key_stdio(false),
         PairCommand::RemoveAuthorizedKey => apply_authorized_key_stdio(true),
@@ -1039,6 +1048,20 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
             continue;
         }
         let host = revocation_host(record, current_hosts.as_deref());
+        // A removal may retry after this phone paired again. Only the
+        // last pairing on this endpoint gives up a shared key.
+        let shared = device.key().is_some_and(|key| {
+            registry.devices().iter().any(|other| {
+                other.device_id != device.device_id
+                    && other.key() == Some(key)
+                    && other.hosts.iter().any(|row| {
+                        row.installed
+                            && ((record.this_laptop && row.this_laptop)
+                                || (same_revocation_endpoint(row, &host)
+                                    && row.host_key_fingerprint == record.host_key_fingerprint))
+                    })
+            })
+        });
         // Every recorded host is attempted, including ones whose install
         // failed: "the install failed" and "the install succeeded and the
         // report was lost" are indistinguishable from here, and the cost of a
@@ -1047,8 +1070,9 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
             &host,
             &device.authorized_keys_entry,
             record.host_key_fingerprint.as_deref(),
+            shared,
         ) {
-            Ok(receipt) => results.push((record, Ok(Some(receipt)))),
+            Ok(receipt) => results.push((record, Ok(receipt))),
             Err(error) => {
                 unreachable += 1;
                 results.push((record, Err(error)));
@@ -1082,7 +1106,11 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         for (record, outcome) in &results {
             match outcome {
                 Ok(receipt) => {
-                    let action = if receipt.as_ref().is_some_and(|r| r.installed) {
+                    let action = if receipt.is_none()
+                        && (record.installed || record.host_key_fingerprint.is_some())
+                    {
+                        "Shared "
+                    } else if receipt.as_ref().is_some_and(|r| r.installed) {
                         "Removed"
                     } else {
                         "Absent "
@@ -1121,6 +1149,15 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         }
         return Ok(());
     }
+    // A partial revoke must not keep claiming a shared key after its
+    // other pairing retires. Retry only the endpoints that failed.
+    let mut retry = device.clone();
+    retry.hosts = results
+        .into_iter()
+        .filter(|(_, result)| result.is_err())
+        .map(|(host, _)| host.clone())
+        .collect();
+    registry.persist(&retry)?;
     Err(CliError(format!(
         "Could not remove the key from {unreachable} server(s). The record is kept so you can retry. Pass --forget-unreachable to drop it anyway."
     ))
@@ -1209,7 +1246,10 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         .map_err(|refusal| CliError(refusal.detail().into()))?;
     let request: ApplyRequest = serde_json::from_str(raw.trim())
         .map_err(|error| CliError(format!("could not parse the request: {error}")))?;
-    if request.version != installer::APPLY_PROTOCOL_VERSION {
+    if !matches!(
+        request.version,
+        installer::APPLY_PROTOCOL_VERSION | installer::ACCESS_VERSION
+    ) {
         return Err(CliError(format!(
             "this hmux speaks pairing apply version {}",
             installer::APPLY_PROTOCOL_VERSION
@@ -1217,7 +1257,7 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         .into());
     }
     let ApplyRequest {
-        version: _,
+        version,
         entry: line,
     } = request;
     // A line without both options is not an entry this feature produced, and
@@ -1227,18 +1267,14 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
     // not merely searched for the words: a comment field containing the text
     // "restrict" must not be enough to get an unrestricted key written by a
     // program whose name says it installs restricted ones.
-    if line.contains('\n')
-        || line.contains('\r')
-        || !line.starts_with("command=\"")
-        || !line.contains("\",restrict ")
-    {
+    if line.contains('\n') || line.contains('\r') || !authorized_keys::is_restricted(&line) {
         return Err(CliError(
             "refusing an authorized_keys line that is not a single restricted forced-command entry"
                 .into(),
         )
         .into());
     }
-    let (receipt, legacy_host_key_fingerprint) = if remove {
+    let (mut receipt, legacy_host_key_fingerprint) = if remove {
         (
             installer::revoke_locally(&home, &line).map_err(CliError)?,
             None,
@@ -1254,6 +1290,13 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
             published_pin,
         )
     };
+    if version == installer::APPLY_PROTOCOL_VERSION {
+        if remove && receipt.unmanaged == Some(true) {
+            return Err(CliError(devices::UNMANAGED.into()).into());
+        }
+        receipt.unmanaged = None;
+    }
+    receipt.version = version;
     cli_println!(
         "{}",
         installer::serialize_wire_receipt(&receipt, legacy_host_key_fingerprint.as_deref())

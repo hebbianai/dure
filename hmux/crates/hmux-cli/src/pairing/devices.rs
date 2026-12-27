@@ -5,9 +5,8 @@
 //! is not an answer — it is slow at exactly the moment speed matters, it scales
 //! with the fleet, and it silently misses the server the owner forgot about.
 //!
-//! So every pairing records the exact `authorized_keys` line it wrote and the
-//! exact list of hosts it wrote it to. `hmux pair revoke <device>` then removes
-//! that byte-identical line from those hosts and reports each one.
+//! Pairings record the restricted entry and every host that might hold it.
+//! A switch updates every pairing of that public key in one replacement.
 //!
 //! Hosts that *failed* to install are recorded too, with their failure. A phone
 //! that reached three of four servers must still be revocable from all four,
@@ -19,7 +18,7 @@
 //! the desktop app already holds. The file is still written 0600 in a 0700
 //! directory, because it is a map of which device can reach which server.
 
-use super::PairingDeadline;
+use super::{PairingDeadline, authorized_keys, inventory::InventoryHost, same_revocation_endpoint};
 use crate::CliError;
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
@@ -33,6 +32,8 @@ use std::time::Duration;
 pub(crate) const REGISTRY_PATH_ENV: &str = "HMUX_PAIRING_DEVICES";
 
 const REGISTRY_VERSION: u32 = 1;
+pub(super) const UNMANAGED: &str =
+    "A separate entry allows this phone to connect. Remove it manually from authorized_keys.";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct PairedHostRecord {
@@ -58,10 +59,16 @@ pub(crate) struct PairedDevice {
     pub(crate) device_id: String,
     pub(crate) device_name: String,
     pub(crate) fingerprint: String,
-    /// The exact line written, so removal never has to guess or pattern-match.
+    /// The restricted entry for this pairing, including its public key.
     pub(crate) authorized_keys_entry: String,
     pub(crate) paired_at_unix_ms: u64,
     pub(crate) hosts: Vec<PairedHostRecord>,
+}
+
+impl PairedDevice {
+    pub(super) fn key(&self) -> Option<authorized_keys::Key<'_>> {
+        authorized_keys::fields(self.authorized_keys_entry.as_bytes()).map(|(_, key)| key)
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -207,6 +214,18 @@ impl DeviceRegistry {
         &self.devices
     }
 
+    pub(super) fn phone_hosts<'a>(
+        &'a self,
+        key: authorized_keys::Key<'a>,
+        host: &'a InventoryHost,
+    ) -> impl Iterator<Item = &'a PairedHostRecord> {
+        self.devices
+            .iter()
+            .filter(move |device| device.key() == Some(key))
+            .flat_map(|device| &device.hosts)
+            .filter(move |record| same_revocation_endpoint(record, host))
+    }
+
     /// Finds a device by exact id, unique id prefix, or exact name.
     ///
     /// An ambiguous prefix is an error rather than a first match: revoking the
@@ -278,6 +297,29 @@ impl DeviceRegistry {
 }
 
 impl DeviceRegistryLease {
+    /// One write for the whole phone. None is safe only after the server
+    /// has confirmed absence. Keep old endpoints when an id was reused.
+    pub(super) fn set_access(
+        &mut self,
+        key: authorized_keys::Key<'_>,
+        host: &InventoryHost,
+        record: Option<&PairedHostRecord>,
+    ) -> Result<(), CliError> {
+        let mut devices = self.registry.devices.clone();
+        for device in devices
+            .iter_mut()
+            .filter(|device| device.key() == Some(key))
+        {
+            device
+                .hosts
+                .retain(|row| !same_revocation_endpoint(row, host));
+            device.hosts.extend(record.cloned());
+        }
+        self.registry.write(&devices)?;
+        self.registry.devices = devices;
+        Ok(())
+    }
+
     /// Replaces one device in memory only after the complete file is durable.
     pub(crate) fn persist(&mut self, device: &PairedDevice) -> Result<(), CliError> {
         let mut devices = self.registry.devices.clone();

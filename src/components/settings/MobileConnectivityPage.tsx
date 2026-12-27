@@ -28,6 +28,7 @@ import {
 import { PairingCodePanel, QrPanel } from "@/components/settings/PairingCodePanel";
 import {
 	PairingServers,
+	ScanStep,
 	SentenceWithLink,
 	Step,
 	StepActions,
@@ -450,6 +451,8 @@ export function MobileConnectivityPage({
 			) : body === "devices" ? (
 				<DeviceList
 					devices={devices}
+					hosts={sshHosts}
+					onShowUpdates={onShowUpdates}
 					adding={busy && !hasServers}
 					onAdd={start}
 					onRevoke={revoke}
@@ -765,6 +768,7 @@ function PairStep({
 		const changed = missing || error?.includes("unknown SSH host ID");
 		return (
 			<>
+				<StepHeading index={total} total={total} title={t("settings.mobile.pair.heading")} />
 				{!changed && error && pairingNeedsUpdate(error) ? (
 					<RuntimeNotice details={error} onShowUpdates={onShowUpdates} onComputerOnly={onComputerOnly} />
 				) : (
@@ -816,14 +820,7 @@ function PairStep({
 							)
 						)}
 					</Step>
-					<Step index={2}>
-						<p className="flex flex-wrap items-center gap-1.5">
-							<span className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground">
-								{t("settings.mobile.pair.scanButton")}
-							</span>
-							{t("settings.mobile.pair.step2")}
-						</p>
-					</Step>
+					<ScanStep />
 					<Step index={3}>
 						<p>
 							{oneTime

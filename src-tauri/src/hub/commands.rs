@@ -208,6 +208,13 @@ pub async fn hub_device_revoke(
     answer
 }
 
+/// A failed removal keeps a pairing around for retry. A window still
+/// showing that phone must not grant it access again.
+pub(crate) fn phone_removal_pending(app: &tauri::AppHandle, device_id: &str) -> bool {
+    let state = app.state::<HubState>();
+    removed_phones(app, &state).get(device_id).is_some()
+}
+
 /// The phones and codes that are still being removed. Off the main thread: it
 /// waits while a change to them is written.
 #[tauri::command(async)]
