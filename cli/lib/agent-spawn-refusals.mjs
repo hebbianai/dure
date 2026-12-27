@@ -29,7 +29,7 @@ export function spawnFailureDetail(detail, request) {
     detail.message = `${action} Codex CLI 0.179.0 or later on the execution host to run on Codex Cloud.`;
   }
   const step = cloudStep(detail.remoteCode, request?.executionProfile);
-  if (step) detail.message = `${step}\nThen run the command again.`;
+  if (step) detail.message = `${step}\nNothing was started. After the step, run the command again.`;
   if (detail.remoteCode === "agent_spawn_project_not_found") {
     // Older backends classified every string error as retry_same. A missing
     // registration requires an explicit catalog or selector change first.

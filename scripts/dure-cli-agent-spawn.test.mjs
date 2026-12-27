@@ -277,19 +277,25 @@ describe("agent spawn query contract", () => {
     });
 
   it("names the step a cloud start is missing, whose it is and what it means", async () => {
-    const report = (code, over = {}) => {
-      const request = { providerId: "codex", worktree: { kind: "cloud" }, ...over };
-      const recovery = { stage: "structured_prompt_delivery", error_code: code };
+    const report = (code, over = {}, stage = "structured_prompt_delivery") => {
+      const request = { providerId: "codex", idempotencyKey: "spawn-request-1", worktree: { kind: "cloud" }, ...over };
+      const recovery = { stage, error_code: code };
       return { receipt: { plan: { request }, recovery }, source: { profileId: "local" } };
     };
     const said = runReceiptGuidance(report("cloud_sign_in"));
-    expect(said).toContain("Codex Cloud is missing a step, so the task didn't start: Codex needs a ChatGPT sign-in");
+    expect(said).toContain("Codex Cloud refused the start: Codex needs a ChatGPT sign-in");
     expect(said).toContain("sign in on the backend's computer with ");
     expect(said).toContain("Only a person does this step.");
     expect(said).toContain("Their code goes to OpenAI, and they use up that account's usage.");
     expect(said).toContain("run the command again with a new --idempotency-key");
     const registered = { executionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "g" } };
-    expect(runReceiptGuidance(report("cloud_sign_in", registered))).toContain("sign that account in again");
+    expect(runReceiptGuidance(report("cloud_sign_in", registered))).toContain("sign in to account work again");
+    expect(runReceiptGuidance(report("cloud_environment_unavailable", registered)))
+      .toContain("dure run --cloud --list-environments --account work --backend local and choose one with --env NAME");
+    // An agent that didn't launch goes on with its key: a new one would leave two.
+    const unlaunched = runReceiptGuidance(report("cloud_claude_github", {}, "structured_launch"));
+    expect(unlaunched).toContain("run the same command with --idempotency-key spawn-request-1");
+    expect(unlaunched).not.toContain("a new --idempotency-key");
     expect(runReceiptGuidance(report("cloud_environment_unavailable"))).toContain("https://chatgpt.com/cloud-environments/new");
     // Not a step of the person's, and not a cloud start.
     expect(runReceiptGuidance(report("cloud_turn_failed"))).toBeNull();
@@ -301,7 +307,7 @@ describe("agent spawn query contract", () => {
         throw new BackendTransportError("backend_transport_remote_error", { details: { code: "cloud_claude_github", message: "private path" } });
       },
     });
-    expect(formatAgentSpawnQuery(refused)).toContain("Sign in there with gh auth login");
+    expect(formatAgentSpawnQuery(refused)).toContain("gh auth login was done with a GitHub account that may read");
     expect(formatAgentSpawnQuery(refused)).toContain("Their code goes to Anthropic");
     expect(JSON.stringify(refused)).not.toContain("private path");
   });
