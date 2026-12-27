@@ -99,13 +99,16 @@ const ANSWER_ERROR_COPY: Record<string, string> = {
 };
 
 /** Whether answers to an ask were refused because someone answered it before:
- * a key in the terminal, another window or a phone. Nothing failed then. */
-export function nativeAgentQuestionAnsweredFirst({
-	code,
-}: NativeAgentInputFailure): boolean {
+ * a key in the terminal, another window or a phone. Nothing failed then. The
+ * Host also says "changed" after any key in the terminal, such as an arrow, so
+ * that alone is no answer while the question is still `open`. */
+export function nativeAgentQuestionAnsweredFirst(
+	{ code }: NativeAgentInputFailure,
+	open: boolean,
+): boolean {
 	return (
 		code === "agent_runtime_native_already_answered" ||
-		code === "agent_runtime_native_answer_changed"
+		(code === "agent_runtime_native_answer_changed" && !open)
 	);
 }
 

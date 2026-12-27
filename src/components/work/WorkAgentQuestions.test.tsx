@@ -322,6 +322,20 @@ describe("a question someone else answered first", () => {
 		expect(card()).toBeNull();
 	});
 
+	it("says nothing of an answer when only a key was pressed in the terminal", async () => {
+		const sending = pendingSend();
+		hostSays(one);
+		render(conversation());
+		fireEvent.click(option("SQLite"));
+		await press(send());
+		await sending.refuse("agent_runtime_native_answer_changed");
+		expect(said()).toBeNull();
+		expect(screen.getByRole("alert").textContent).toContain(
+			t("agents.nativeChat.answer.error.changed"),
+		);
+		expect(option("SQLite").checked).toBe(true);
+	});
+
 	it("leads to the terminal, with what the person chose, when the question stays open", async () => {
 		const sending = pendingSend();
 		hostSays({ ...all, questions: [database, name] });

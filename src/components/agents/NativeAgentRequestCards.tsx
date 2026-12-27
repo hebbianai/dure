@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
@@ -80,6 +81,11 @@ export function useNativeAgentRequests(
 	const requests = nativeAgentRequests(runtime, requestAnswer, answering);
 	const { approval, question, answerable, answer, stage } = requests;
 	const terminalEpoch = runtime?.terminalEpoch;
+	// The attention the agent waits on when a refusal comes back.
+	const waitsOn = useRef<string>(undefined);
+	useEffect(() => {
+		waitsOn.current = runtime?.attentionId;
+	}, [runtime?.attentionId]);
 	// What was given for the question shown, and never for one before it.
 	const given =
 		typeof answering === "object" &&
@@ -159,7 +165,10 @@ export function useNativeAgentRequests(
 			}
 			const failure = nativeAgentInputFailure(cause);
 			became(
-				nativeAgentQuestionAnsweredFirst(failure)
+				nativeAgentQuestionAnsweredFirst(
+					failure,
+					waitsOn.current === attentionId,
+				)
 					? { state: "answered", atMs: Date.now() }
 					: { state: "failed", failure },
 			);
