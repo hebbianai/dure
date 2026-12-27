@@ -661,7 +661,7 @@ fn cloud_results(page: &AgentTimelinePageV1) -> Vec<AgentCloudResultV1> {
 async fn the_branch_an_agent_pushed_is_in_the_project_when_its_turn_ends() {
     let (temp, provider, binding) = client(&format!(
         r#"
-branch=$(sed -n 's/^Branch `\(.*\)` at `COMMIT`$/\1/p' prompts)
+branch=$(sed -n 's/^Branch `\(.*\)` at `COMMIT`.*/\1/p' prompts)
 export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.test
 export GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.test
 git -C cloud commit -q --allow-empty -m work
