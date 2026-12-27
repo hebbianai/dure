@@ -17,7 +17,7 @@ export const validWorkIds = (ids) => ids.length > 0 && ids.every((id) => WORK_ID
 const namedInFull = ({ reasonCode, backgroundWork }) => reasonCode === "agent_background_work" &&
   backgroundWork?.items.length > 0 && !backgroundWork.truncated ? backgroundWork.items : undefined;
 
-const tooOld = (backend) => `Backend ${backend.profile?.id} is too old to switch without background work. ` +
+const tooOld = (backend) => `Backend ${backend.profile?.id} is too old to leave background work behind for a switch. ` +
   backendUpdateAdvice(backend.profile);
 
 /** Why a switch was not made after the restart that leaves background work behind. */
@@ -102,7 +102,8 @@ export function formatAccountSwitchWaiting(event, reference) {
 }
 
 /** What the switch left behind to go ahead, for its report. */
-export const leftWorkLines = (work) => work ? [`Went on without background work: ${work.map(workLabel).join("; ")}. A script among it may still run.`] : [];
+export const leftWorkLines = (work) => work ? [`Went on without background work: ${work.map(workLabel).join("; ")}`,
+  ...(work.some(({ kind }) => ["shell", "monitor"].includes(kind)) ? ["A script it started may still run."] : [])] : [];
 
 /** How a --when-idle wait ended, by `report.waited.outcome`; an Apply the
  * backend admitted at once waited for nothing. */

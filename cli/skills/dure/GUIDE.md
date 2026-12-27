@@ -762,8 +762,8 @@ In a Terminal session, exiting Claude Code stops background tasks, and "Move to
 background and exit" keeps the conversation running without a pane on the old
 account.
 The preview's `source` is `running` or `stopped`. Applying to a `running` Agent
-restarts its provider process, so background work it started (shells, subagents,
-workflows) ends with it and is not resumed. Not every session reports that work
+restarts its provider process, so it loses background work it started (shells,
+subagents, workflows), though a script may run on by itself. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the

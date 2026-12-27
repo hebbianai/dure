@@ -213,8 +213,8 @@ names what changes and where the old folders stay; applying it also needs
 person to give: inside an agent's session it is refused, also for resume.
 A closed, stopped Agent restarts with the selected account and its retained conversation.
 The preview's source is running or stopped. A running Agent's provider process
-restarts: background work it started (shells, subagents or workflows) ends with it
-and is not resumed, so let that work finish before you apply. Cron jobs and
+restarts: it loses background work it started (shells, subagents or workflows), and
+a script among it may run on by itself, so let that work finish before you apply. Cron jobs and
 wakeups it scheduled do not hold a Terminal switch: the resumed conversation is
 told the jobs' ids and schedules, and to create again only what is missing.
 Choosing the current login keeps the session running. If another switch is pending,
@@ -257,7 +257,7 @@ question or unsent text. A change made meanwhile that keeps the switch, such as 
 picked in the app, leaves the command waiting; one that takes the switch out ends
 it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time
 exits 124; both take the switch back, so neither stops or switches anything, then
-or later. Where it can't be taken back the command says that it still waits. Only
+or later, except the restart --without-background-work already made. Where it can't be taken back the command says that it still waits. Only
 a command that is killed outright leaves the switch waiting unsaid: until its
 --timeout, or for as long as a change that replaced its own waits. It is refused
 inside the Agent it would switch, which cannot become idle while the command waits,

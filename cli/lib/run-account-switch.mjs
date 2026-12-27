@@ -769,8 +769,8 @@ const unlistedLine = (reference, account) => `Account ${account} is not on the r
 const SOURCE_PREVIEW = {
   stopped: "This Agent is stopped. Apply restarts it with this account and its retained conversation.",
   running: "Apply restarts this Agent's provider process with this account and the same conversation. " +
-    "Background work the session started (shells, subagents or workflows) ends with the old process " +
-    "and is not resumed, so let it finish before you apply, or add --when-idle to switch as soon as it is idle.",
+    "The new process does not take over background work the session started (shells, subagents or workflows), " +
+    "and a script among it may run on by itself, so let it finish before you apply, or add --when-idle to switch as soon as it is idle.",
 };
 /** Only a Terminal session switches while it has something scheduled. */
 const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the switch, " +

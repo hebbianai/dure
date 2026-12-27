@@ -1597,7 +1597,7 @@ describe("Run account switching", () => {
     expect(text).toContain("Apply:");
     // The restart takes the session's background work with it; say so before Apply.
     expect(text).toContain("Apply restarts this Agent's provider process with this account and the same conversation.");
-    expect(text).toContain("Background work the session started (shells, subagents or workflows) ends with the old process");
+    expect(text).toContain("The new process does not take over background work the session started (shells, subagents or workflows)");
     expect(text).toContain("Cron jobs and wakeups it scheduled do not hold the switch, and the resumed session is told to check them.");
     expect(text).not.toContain("This Agent is stopped.");
   });
@@ -2879,7 +2879,7 @@ describe("Run account switching", () => {
     expect(restarts[0].body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId, expectedSourceRevision: 1,
       wakeAfterStop: true, stopBackgroundWork: true });
     expect(restarts[0].requiredCapabilities).toContain(LEAVES_WORK);
-    expect(formatRunsCommand(report)).toContain("Went on without background work: shell shell-1: Run the release checks. A script among it may still run.");
+    expect(formatRunsCommand(report)).toContain("Went on without background work: shell shell-1: Run the release checks\nA script it started may still run.");
   });
 
   it.each([
@@ -2979,7 +2979,7 @@ describe("Run account switching", () => {
     const restarts = leavesWork(f, kept);
     kept.cannotSay = true;
     const { report } = await waitWithout(f, ["shell-1"], 60, () => {});
-    expect(report.accountSwitch.error.message).toContain("is too old to switch without background work");
+    expect(report.accountSwitch.error.message).toContain("is too old to leave background work behind for a switch");
     expect(restarts).toEqual([]);
     expect(kept.change).toBeUndefined();
   });
