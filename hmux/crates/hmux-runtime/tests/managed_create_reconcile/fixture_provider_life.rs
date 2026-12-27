@@ -10,10 +10,11 @@ use std::process::{Child, ExitStatus};
 /// Longer than the fixture provider lived when nothing held it.
 const LONGER_THAN_A_FIXED_LIFE: Duration = Duration::from_millis(1_500);
 
-/// A program of the test, and the guard that ends it if the test fails.
+/// A program of the test.
 struct Started {
     child: Child,
-    process: PublishedProcess,
+    /// Ends it if the test fails.
+    _process: PublishedProcess,
 }
 
 impl Started {
@@ -28,12 +29,8 @@ impl Started {
         let process = exact_local_process_generation(child.id()).unwrap();
         Self {
             child,
-            process: PublishedProcess(process),
+            _process: PublishedProcess(process),
         }
-    }
-
-    fn process(&self) -> ProcessDescriptor {
-        self.process.0.clone()
     }
 
     fn runs(&mut self) -> bool {
