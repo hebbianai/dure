@@ -1013,7 +1013,8 @@ it("offers no room of the login that stopped once the agent runs on another (#46
 	);
 	await waitFor(() => expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: ["Gemini Models"] } }));
 	rerender({ on: "acc-spare" });
-	expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: [] }, resetsAtMs });
+	expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: [] } });
+	expect(result.current?.resetsAtMs).toBeUndefined();
 });
 
 it("doesn't call another failure of the terminal agent a limit (#4621)", () => {
@@ -1323,6 +1324,32 @@ it("keeps the reset the backend named while the backend can't be asked (#4740)",
 	backendLists(at + 80 * HOUR_MS);
 	expect(screen.getByText(resetsText(at + 80 * HOUR_MS))).toBeTruthy();
 	expect(screen.queryByText(resetsText(at + 90 * HOUR_MS))).toBeNull();
+});
+
+it.each([
+	{ says: "names the failed login", itemId: "failed-moved-1", login: { provider: "claude" as const, credentialId: "acc-team" } },
+	{ says: "doesn't", itemId: "failed-moved-2" },
+])("drops the reset once the agent runs on another account, where its backend $says (#4740)", async ({ itemId, login }) => {
+	const at = Date.now();
+	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	const failure = { itemId, createdAtMs: 15_009, reason: "usage_limit" as const, ...(login && { login }) };
+	const pool = [{ id: "acc-team", name: "Team", dir: "/accounts/claude-team" }] as never[];
+	const { result, rerender } = renderHook(
+		({ on }: { on: string | undefined }) =>
+			useFailureLimit({ agentId: "chatty", provider: "claude", currentCredentialId: on, model: "claude-opus-4-1", pool, failure }),
+		{ initialProps: { on: "acc-team" as string | undefined } },
+	);
+	backendLists(at + 90 * HOUR_MS, itemId);
+	await waitFor(() => expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS));
+	// While the accounts are read again, nobody knows of a move.
+	rerender({ on: undefined });
+	expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS);
+	// The backend's last list may still name it.
+	rerender({ on: "acc-spare" });
+	expect(result.current?.resetsAtMs).toBeUndefined();
+	backendLists();
+	await act(async () => {});
+	expect(result.current?.resetsAtMs).toBeUndefined();
 });
 
 it("says no reset of an agent that went on, while its backend's last list still names it (#4740)", async () => {

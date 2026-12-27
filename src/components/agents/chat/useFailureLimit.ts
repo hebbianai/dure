@@ -34,7 +34,8 @@ const remember = (limits: Record<string, KnownLimit | undefined>, key: string, v
 /** The limit `failure` reached, for every surface that says why the turn
  * stopped (#4493). Once known it stays that failure's: the agent may already run on another account or model.
  * When it resets is the backend's to say, as on the phone, and stays what it
- * last said (#4740); one that hasn't leaves it to the usage read here. */
+ * last said while the agent stays on that account (#4740); one that hasn't
+ * leaves it to the usage read here. */
 export function useFailureLimit({
 	agentId,
 	provider,
@@ -67,20 +68,20 @@ export function useFailureLimit({
 		return stopped && listed?.attentionId === stopped.itemId ? listed.resetsAtMs : undefined;
 	});
 	const backendResetAtMs = stopped && (chatResetAtMs ?? terminalResetAtMs);
-	useEffect(() => {
-		if (key === undefined || backendResetAtMs === undefined) return;
-		useKnownLimits.setState(
-			(limits) =>
-				limits[key]?.backendResetAtMs === backendResetAtMs
-					? limits
-					: remember(limits, key, { ...limits[key], backendResetAtMs }),
-			true,
-		);
-	}, [key, backendResetAtMs]);
 	const words = stopped?.cause?.words;
 	// The login the turn failed on, where its backend says so.
 	const login = stopped?.login;
 	const currentCredentialId = !login ? runsOn : login.provider === provider ? login.credentialId : undefined;
+	useEffect(() => {
+		if (key === undefined || backendResetAtMs === undefined) return;
+		useKnownLimits.setState((limits) => {
+			const before = limits[key];
+			const credentialId = before?.credentialId ?? currentCredentialId;
+			return before?.backendResetAtMs === backendResetAtMs && before.credentialId === credentialId
+				? limits
+				: remember(limits, key, { ...before, credentialId, backendResetAtMs });
+		}, true);
+	}, [key, backendResetAtMs, currentCredentialId]);
 	const current = pool.find((account) => account.id === currentCredentialId);
 	const currentRef = useRef(current);
 	currentRef.current = current;
@@ -134,15 +135,18 @@ export function useFailureLimit({
 	const resetsAtMs = backendResetAtMs ?? known?.backendResetAtMs ?? knownLimit?.resetsAtMs;
 	// A reset that has passed no longer says when the agent can go on.
 	const passed = useClockValue((now) => resetsAtMs !== undefined && now >= resetsAtMs, resetsAtMs !== undefined);
-	// Another login's room is not what the agent runs on now.
-	const moved = currentCredentialId !== runsOn;
+	// Another login's room is not what the agent runs on now, nor does it wait
+	// for that login's reset.
+	const failedOn = login ? currentCredentialId : (known?.credentialId ?? runsOn);
+	const moved = failedOn !== runsOn;
+	const waitsElsewhere = moved && runsOn !== undefined;
 	return useMemo(() => {
-		const effectiveReset = passed ? undefined : resetsAtMs;
+		const effectiveReset = passed || waitsElsewhere ? undefined : resetsAtMs;
 		if (!knownLimit && effectiveReset === undefined) return undefined;
 		return {
 			...knownLimit,
 			...(moved && knownLimit?.groups && { groups: { ...knownLimit.groups, withRoom: [] } }),
 			resetsAtMs: effectiveReset,
 		};
-	}, [knownLimit, resetsAtMs, passed, moved]);
+	}, [knownLimit, resetsAtMs, passed, moved, waitsElsewhere]);
 }
