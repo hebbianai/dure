@@ -27,6 +27,7 @@ pub struct ViewProjection {
     projection_id: u64,
     attached: bool,
     viewport_rows: Option<u16>,
+    exit_tail: bool,
     follow_tail: bool,
     anchor_status: ViewportAnchorStatus,
     rows_from_tail: Option<u64>,
@@ -126,6 +127,7 @@ impl ViewProjection {
             projection_id,
             attached: true,
             viewport_rows: Some(viewport_rows),
+            exit_tail: false,
             follow_tail: true,
             anchor_status: ViewportAnchorStatus::FollowTail,
             rows_from_tail: Some(0),
@@ -170,6 +172,32 @@ impl ViewProjection {
         })
     }
 
+    /// Opt this attachment into a tail frame when its provider ends.
+    pub fn request_exit_tail(&mut self) {
+        self.exit_tail = true;
+    }
+
+    /// Returns whether the final publication needs a fresh viewport, even
+    /// when no output followed the last scroll. No client intent is consumed.
+    pub fn prepare_exit(&mut self) -> bool {
+        if !self.exit_tail || (self.follow_tail && self.pending_scroll_rows == 0) {
+            return false;
+        }
+        self.reset_to_tail();
+        self.pending_local_change = true;
+        true
+    }
+
+    fn reset_to_tail(&mut self) {
+        self.follow_tail = true;
+        self.anchor_status = ViewportAnchorStatus::FollowTail;
+        self.rows_from_tail = Some(0);
+        self.anchor = None;
+        self.anchor_logical = None;
+        self.anchor_buffer = None;
+        self.pending_scroll_rows = 0;
+    }
+
     /// Gives up a scroll that is too long to show in one step, so the viewport
     /// stays where it is. Returns whether there was one.
     pub fn discard_pending_scroll(&mut self) -> bool {
@@ -187,6 +215,7 @@ impl ViewProjection {
             projection_id: self.projection_id,
             attached: self.attached,
             viewport_rows: self.viewport_rows,
+            exit_tail: self.exit_tail,
             follow_tail: self.follow_tail,
             anchor_status: self.anchor_status,
             rows_from_tail: self.rows_from_tail,
@@ -828,13 +857,7 @@ impl TerminalReplay {
                     projection.rows_from_tail = Some(0);
                     ViewportIntentDisposition::NoChange
                 } else {
-                    projection.follow_tail = true;
-                    projection.anchor_status = ViewportAnchorStatus::FollowTail;
-                    projection.rows_from_tail = Some(0);
-                    projection.anchor = None;
-                    projection.anchor_logical = None;
-                    projection.anchor_buffer = None;
-                    projection.pending_scroll_rows = 0;
+                    projection.reset_to_tail();
                     ViewportIntentDisposition::Applied
                 }
             }
@@ -1208,13 +1231,7 @@ impl TerminalReplay {
         }
         projection.attached = false;
         projection.viewport_rows = None;
-        projection.follow_tail = true;
-        projection.anchor_status = ViewportAnchorStatus::FollowTail;
-        projection.rows_from_tail = Some(0);
-        projection.anchor = None;
-        projection.anchor_logical = None;
-        projection.anchor_buffer = None;
-        projection.pending_scroll_rows = 0;
+        projection.reset_to_tail();
         projection.pending_local_change = false;
         projection.last_intent = None;
         projection.applied_intent_seq = 0;
@@ -2467,6 +2484,39 @@ mod tests {
             "PTY ingest waited behind immutable projection work"
         );
         capture_result.unwrap();
+    }
+
+    #[test]
+    fn exit_tail_reprojects_only_a_watching_surface_even_without_more_output() {
+        let mut replay = replay();
+        populate(&mut replay, "history", 18);
+        for watching in [false, true] {
+            let mut view = replay.attach_view_projection().unwrap();
+            if watching {
+                view.request_exit_tail();
+            }
+            configure(&mut replay, &mut view, 1, 3);
+            let tail = take_frame(&mut replay, &mut view);
+            assert!(!view.prepare_exit());
+            scroll(&mut replay, &mut view, 2, 5);
+            let pinned = take_frame(&mut replay, &mut view);
+            assert!(!frame(&pinned).follow_tail);
+
+            assert_eq!(view.prepare_exit(), watching);
+            if watching {
+                let last = take_frame(&mut replay, &mut view);
+                assert!(frame(&last).follow_tail);
+                assert_eq!(frame(&last).applied_intent_seq, 2);
+                assert_eq!(row_text(frame(&last), 0), row_text(frame(&tail), 0));
+                assert!(!view.prepare_exit());
+            }
+            assert!(
+                replay
+                    .take_latest_viewport_frame(&mut view)
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 
     #[test]

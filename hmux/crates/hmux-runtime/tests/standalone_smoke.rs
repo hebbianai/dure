@@ -2088,6 +2088,70 @@ fn preferred_width_failed_resize_retains_the_successful_proposal() {
 }
 
 #[test]
+fn exit_tail_reaches_hidden_surfaces_before_exit_and_preserves_visible_scroll() {
+    let state = tempfile::tempdir().unwrap();
+    let fixture = IdleRetirementFixture::create(
+        &state,
+        "exit-tail",
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "i=0; while [ $i -lt 80 ]; do printf 'surface-%03d\\r\\n' \"$i\"; i=$((i+1)); done; printf 'SURFACE_READY'; read -r line; printf 'FINAL_OUTPUT'; exit 23".into(),
+        ],
+    );
+    wait_for_replay_snapshot(&fixture.session, b"SURFACE_READY");
+    use TerminalSurfaceAccess::{ReadOnly, Writer};
+    let mut surfaces = Vec::new();
+    for (access, hidden, scroll) in [
+        (ReadOnly, true, true),
+        (ReadOnly, true, false),
+        (ReadOnly, false, true),
+        (Writer, false, true),
+    ] {
+        let mut options = TerminalSurfaceAttachment::connection_options(access, None);
+        if hidden {
+            options = options.with_terminal_exit_tail();
+        }
+        let connection = fixture.session.connect_with_options(options).unwrap();
+        let mut surface = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+        if scroll {
+            let pinned = surface
+                .scroll_rows_confirmed(5, Duration::from_secs(3))
+                .unwrap();
+            assert!(!pinned.viewport().follow_tail);
+        }
+        let before = surface.current_frame().text().to_owned();
+        surfaces.push((surface, hidden, scroll, before));
+    }
+    fixture.session.send_input(b"done\n".to_vec()).unwrap();
+    for (mut surface, hidden, scroll, before) in surfaces {
+        let deadline = Instant::now() + STATE_WAIT;
+        loop {
+            if let TerminalSurfaceEvent::Control(body) =
+                surface.read_event_before(deadline).unwrap()
+            {
+                match *body {
+                    FrameBody::Exit(exit) => {
+                        assert_eq!(exit.exit_code, Some(23));
+                        break;
+                    }
+                    FrameBody::Error(error) => panic!("surface failed: {error:?}"),
+                    _ => {}
+                }
+            }
+        }
+        let last = surface.current_frame();
+        assert_eq!(last.viewport().applied_intent_seq, u64::from(scroll));
+        assert_eq!(last.viewport().follow_tail, hidden);
+        if hidden {
+            assert!(last.text().contains("FINAL_OUTPUT"));
+        } else {
+            assert_eq!(last.text(), before);
+        }
+    }
+}
+
+#[test]
 fn terminal_surface_attaches_scrolls_and_resizes_through_complete_frames() {
     let state = tempfile::tempdir().unwrap();
     let mut fixture = IdleRetirementFixture::create(

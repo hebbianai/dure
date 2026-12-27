@@ -3407,6 +3407,7 @@ struct RelayedTerminalSelection {
     viewport: bool,
     wheel: bool,
     multipart: bool,
+    exit_tail: bool,
     input: bool,
     draft_guarded_input: bool,
     agent_prompt: RelayedAgentPromptOffer,
@@ -3517,6 +3518,10 @@ fn admit_relayed_terminal_capabilities(
         viewport,
         wheel,
         multipart,
+        exit_tail: viewport
+            && !input
+            && !agent_prompt.is_some()
+            && requested(hmux_runtime_contract::TERMINAL_EXIT_TAIL_CAPABILITY),
         input,
         draft_guarded_input,
         agent_prompt,
@@ -3540,6 +3545,9 @@ fn with_relayed_terminal_selection(
     }
     if selection.multipart {
         options = options.with_terminal_viewport_multipart();
+    }
+    if selection.exit_tail {
+        options = options.with_terminal_exit_tail();
     }
     if selection.input {
         options = options.with_terminal_input_intents();
@@ -7088,6 +7096,26 @@ mod tests {
     }
 
     #[test]
+    fn exit_tail_is_relayed_only_on_request() {
+        let mut capabilities = vec![
+            TERMINAL_STATE_BINARY_CAPABILITY,
+            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+        ];
+        for requested in [false, true] {
+            if requested {
+                capabilities.push("terminal_exit_tail_v1");
+            }
+            let selection = admit_relayed_terminal_capabilities(
+                &hello(AttachMode::Observer, &capabilities),
+                GatewayRole::Observer,
+            )
+            .unwrap();
+            assert_eq!(selection.exit_tail, requested);
+            assert!(!selection.input);
+        }
+    }
+
+    #[test]
     fn viewport_projection_never_implies_terminal_input() {
         let selection = admit_relayed_terminal_capabilities(
             &hello(
@@ -7110,6 +7138,7 @@ mod tests {
                 viewport: true,
                 wheel: false,
                 multipart: false,
+                exit_tail: false,
                 input: false,
                 draft_guarded_input: false,
                 agent_prompt: RelayedAgentPromptOffer::default(),

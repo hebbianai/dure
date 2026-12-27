@@ -229,6 +229,19 @@ impl RequestedTerminalSurfaceAccess {
         }
     }
 
+    fn wants_exit_tail(self) -> bool {
+        matches!(self, Self::Hidden | Self::Alerts)
+    }
+
+    pub(crate) fn surface_options(self) -> hmux_client::ConnectionOptions {
+        let options = TerminalSurfaceAttachment::connection_options(self.surface_access(), None);
+        if self.wants_exit_tail() {
+            options.with_terminal_exit_tail()
+        } else {
+            options
+        }
+    }
+
     /// What reaches the WebView named `webview` through this access.
     pub(crate) fn delivery(self, webview: &str) -> StructuredTerminalDelivery {
         match self {
@@ -395,6 +408,17 @@ mod tests {
         assert!(Semantic.runtime_state_options(&[]).is_none());
         for access in [ReadOnly, Alerts, Hidden, Writer] {
             assert!(access.runtime_state_options(&capabilities).is_none());
+        }
+    }
+
+    #[test]
+    fn only_unseen_viewports_request_exit_tail() {
+        use RequestedTerminalSurfaceAccess::*;
+        for access in [Hidden, Alerts] {
+            assert!(access.wants_exit_tail());
+        }
+        for access in [Writer, ReadOnly, Semantic] {
+            assert!(!access.wants_exit_tail());
         }
     }
 

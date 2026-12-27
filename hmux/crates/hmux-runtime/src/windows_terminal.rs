@@ -70,7 +70,10 @@ impl WindowsTerminalSurface {
             hmux_runtime_contract::terminal_draft_resolution_input_permitted(
                 selected_capabilities,
             );
-        let projection = host.attach_view_projection(fence)?;
+        let mut projection = host.attach_view_projection(fence)?;
+        if hmux_runtime_contract::terminal_exit_tail_permitted(selected_capabilities) {
+            projection.request_exit_tail();
+        }
         let mut surface = Self {
             projection,
             base_protocol_minor,
@@ -89,6 +92,10 @@ impl WindowsTerminalSurface {
             .capture(host, fence)?
             .ok_or("terminal viewport attach did not produce an initial frame")?;
         Ok((surface, records))
+    }
+
+    pub(crate) fn prepare_exit(&mut self) -> bool {
+        self.projection.prepare_exit()
     }
 
     pub(crate) fn capture(
@@ -324,4 +331,82 @@ pub(crate) fn wheel_intent_seq(
         return None;
     };
     matches!(intent.intent, Some(viewport_intent::Intent::Wheel(_))).then_some(intent.intent_seq)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hmux_host::local_protocol::ProcessProof;
+    use hmux_host::terminal_replay::TerminalReplayLimits;
+    use hmux_runtime_contract::{
+        TERMINAL_EXIT_TAIL_CAPABILITY, TERMINAL_STATE_BINARY_CAPABILITY,
+        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+    };
+    use terminal_state_protocol::{ScrollRows, ViewportIntent, decode_record, encode_record};
+
+    #[test]
+    fn exit_tail_on_windows_needs_no_console_or_extra_output() {
+        let fence = SessionFence {
+            workspace_id: "workspace".into(),
+            session_id: "session".into(),
+            runner_principal: "local-user".into(),
+            runner_instance: "runner-1".into(),
+            channel_epoch: 1,
+            host_instance_id: "host-1".into(),
+            terminal_epoch: "terminal-1".into(),
+        };
+        let mut host = SessionHost::new(
+            fence.clone(),
+            ProcessProof { process_id: 11, start_marker: "provider".into() },
+            3,
+            80,
+            TerminalReplayLimits::default(),
+            2,
+        )
+        .unwrap();
+        host.ingest_output(&fence, b"one\r\ntwo\r\nthree\r\nfour\r\nlast").unwrap();
+        let frame = |records: &[Vec<u8>]| {
+            let record = decode_record(&records[0]).unwrap().record;
+            let Some(terminal_state_record::Body::ViewportFrame(view)) = record.body else {
+                panic!("expected a complete viewport");
+            };
+            view
+        };
+        for extra in [
+            None,
+            Some(TERMINAL_INPUT_INTENT_CAPABILITY),
+            Some(TERMINAL_EXIT_TAIL_CAPABILITY),
+        ] {
+            let mut selected = vec![
+                TERMINAL_STATE_BINARY_CAPABILITY.to_string(),
+                TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string(),
+            ];
+            selected.extend(extra.map(str::to_string));
+            let (mut surface, seed) =
+                WindowsTerminalSurface::attach(&mut host, &fence, &selected, None).unwrap();
+            assert!(!surface.prepare_exit());
+            let scroll = terminal_record(
+                &host,
+                &fence,
+                terminal_state_record::Body::ViewportIntent(ViewportIntent {
+                    observed_projection_revision: frame(&seed).projection_revision,
+                    intent_seq: 1,
+                    intent: Some(viewport_intent::Intent::ScrollRows(ScrollRows { rows: 1 })),
+                }),
+            );
+            let record = decode_record(&encode_record(1, &scroll).unwrap()).unwrap();
+            surface.apply_viewport(&mut host, &fence, &record).unwrap();
+            let pinned = surface.capture(&mut host, &fence).unwrap().unwrap();
+            assert!(!frame(&pinned).follow_tail);
+            let watching = extra == Some(TERMINAL_EXIT_TAIL_CAPABILITY);
+            assert_eq!(surface.prepare_exit(), watching);
+            let last = surface.capture(&mut host, &fence).unwrap();
+            assert_eq!(last.is_some(), watching);
+            if let Some(last) = last {
+                assert!(frame(&last).follow_tail);
+                assert!(frame(&last).rows == frame(&seed).rows);
+            }
+            surface.detach(&mut host, &fence).unwrap();
+        }
+    }
 }

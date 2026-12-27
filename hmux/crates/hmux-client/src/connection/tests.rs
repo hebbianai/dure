@@ -2330,6 +2330,37 @@ fn an_agent_prompt_attach_requires_one_selected_prompt_lane() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+fn exit_tail_is_optional_and_preserves_the_observer_profile() {
+    let options = crate::TerminalSurfaceAttachment::connection_options(
+        crate::TerminalSurfaceAccess::ReadOnly,
+        None,
+    );
+    let reader = attach_capability_profile(&options);
+    let hidden = attach_capability_profile(&options.with_terminal_exit_tail());
+    assert_eq!(reader.required, hidden.required);
+    assert!(
+        !reader
+            .requested
+            .iter()
+            .any(|c| c == "terminal_exit_tail_v1")
+    );
+    assert!(
+        hidden
+            .requested
+            .iter()
+            .any(|c| c == "terminal_exit_tail_v1")
+    );
+    assert_eq!(hidden.requested.len(), reader.requested.len() + 1);
+    assert!(
+        reader
+            .requested
+            .iter()
+            .all(|c| hidden.requested.contains(c))
+    );
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn preferred_width_builder_preserves_metadata_and_is_optional() {
     use hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY;
     let options = crate::TerminalSurfaceAttachment::connection_options(
