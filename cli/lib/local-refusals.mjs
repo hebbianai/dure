@@ -183,16 +183,16 @@ function readTransition(row) {
   };
 }
 
-/** Account moves, restarts and wakes as actions: a retry the records link to a refused try belongs to its action. */
-function transitionActions(transitions) {
+/** Account moves, restarts and wakes as actions: a retry the records link to a refused try belongs to its action. `older` finds a record from before the window by its ID. */
+function transitionActions(transitions, older) {
   const byId = new Map(transitions.map((transition) => [transition.id, transition]));
   // An account move that replaces a failed wake or restart is also a request of its own.
   const retries = (later, earlier) => earlier.refused && !(later.operation === "account_move" && earlier.operation !== "account_move");
   const actions = [];
   for (const first of transitions) {
     if (first.operation === "sleep") continue;
-    // An earlier try that isn't here began before the window, or can't be read.
-    const earlier = byId.get(first.predecessor);
+    // One that can't be read may have been an earlier try.
+    const earlier = first.predecessor && (byId.get(first.predecessor) ?? older(first.predecessor));
     if (first.predecessor && (!earlier || retries(first, earlier))) continue;
     const tries = [first];
     for (let next = byId.get(first.successor); next && !tries.includes(next) && retries(next, tries.at(-1));) {
@@ -286,10 +286,14 @@ export async function inspectLocalRefusals({ storePath, since, now = Date.now(),
         WHERE created_at_ms >= ? ORDER BY created_at_ms, operation_id
       `).all(sinceMs).map(readTransition);
       const transitions = read.filter(Boolean);
+      const olderTransition = (id) => {
+        const row = store.prepare("SELECT operation_id, agent_id, state, record_json FROM agent_runtime_transitions WHERE operation_id = ?").get(id);
+        return row && readTransition(row);
+      };
       const refused = readRefusals(storePath, sinceMs);
       return summarize({
         actions: [
-          ...readStarts(store, sinceMs, refused), ...transitionActions(transitions),
+          ...readStarts(store, sinceMs, refused), ...transitionActions(transitions, olderTransition),
           ...readSends(store, refused.sends),
         ],
         sleeps: transitions.filter((transition) => transition.operation === "sleep"),

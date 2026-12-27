@@ -308,6 +308,21 @@ describe("counting from a day on", () => {
     expect(await records.count()).not.toHaveProperty("since");
   });
 
+  it("counts an account move that replaced a sleep or a failed wake from before it", async () => {
+    const records = store();
+    const before = { to: "secret-a", at: NOW - 3 * DAY };
+    const move = (predecessorOperationId) => ({ record: { targetFailure: WRITER, predecessorOperationId } });
+    records.transition("asleep", "superseded", { ...before, record: { deferredTarget: { state: "waiting" }, supersededByOperationId: "move-1" } });
+    records.transition("move-1", "repair_required", move("asleep"));
+    records.transition("wake", "superseded", { ...before, record: { deferredTarget: { state: "requested" }, targetFailure: WRITER } });
+    records.transition("move-2", "repair_required", move("wake"));
+    // The next try of an older move, and a move whose earlier record is gone.
+    records.transition("refused", "superseded", { at: NOW - 3 * DAY, record: { targetFailure: WRITER } });
+    records.transition("again", "repair_required", move("refused"));
+    records.transition("unknown", "repair_required", move("gone"));
+    expect(await records.count({ since: NOW - 2 * DAY })).toMatchObject({ blockedActions: 2, reliability: { eligible: 2, needsReview: 2 } });
+  });
+
   it("leaves out the later tries of a request first refused before it", async () => {
     const records = store();
     const send = { operation: "send", stage: "delivery", reason: "agent_conversation_runtime_unavailable" };
