@@ -86,7 +86,7 @@ async fn select(
     // New holds the name lock. A slow provider cannot take another
     // provider's turn, or extend the deadline by the size of the list.
     if request.is_none() && Instant::now() >= deadline {
-        return Err(suggest::timed_out());
+        return Err(BackendDispatchError::deadline_exceeded());
     }
     let checks = candidates
         .iter_mut()
@@ -223,7 +223,7 @@ async fn check(
         .await
         .map_err(|_| unconfirmed())?;
     if Instant::now() >= deadline {
-        return Err(unconfirmed());
+        return apply_check_result(room, true, automatic_group);
     }
     let needs_catalog = model.is_some() || candidate.settings.effort.is_some();
     let mut inconclusive = false;
@@ -629,6 +629,60 @@ fn version(value: &Value) -> Option<[u64; 3]> {
 mod tests {
     use super::*;
     use dure_provider_profile::login_usage::{ModelUsageWindowV1, UsageWindowV1};
+
+    #[tokio::test]
+    async fn provider_choice_deadline_after_folder_checks_leaves_an_ordinary_login_inconclusive() {
+        use crate::provider_credential_profile::{
+            ProviderCredentialLaunchFailureV1, ProviderCredentialProfileLaunchPreparer,
+            ProviderCredentialProfileRegistry,
+        };
+        use std::sync::Arc;
+
+        struct NoProgram;
+        impl ProviderCredentialProfileLaunchPreparer for NoProgram {
+            fn prepare(
+                &self,
+                _: &ProviderIdV1,
+                _: &std::path::Path,
+            ) -> Result<
+                dure_provider_profile::PreparedProviderProfileLaunch,
+                ProviderCredentialLaunchFailureV1,
+            > {
+                panic!("an expired check must not prepare a program")
+            }
+
+            fn login_signed_in<'a>(
+                &'a self,
+                _: &'a ProviderIdV1,
+                _: &'a hmux_client::ProviderStateEnvironment,
+                _: i64,
+            ) -> std::pin::Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>> {
+                panic!("an expired check must not probe the login")
+            }
+        }
+
+        let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+        state.credential_profiles =
+            Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+                root.path().to_path_buf(),
+                state.store.clone(),
+                Arc::new(NoProgram),
+            ));
+        let mut candidate = Candidate {
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            settings: serde_json::from_value(json!({
+                "schemaVersion":1, "interactionPreference":"native_cli"
+            }))
+            .unwrap(),
+        };
+        let (room, notice) = check(&state, &mut candidate, None, 200, Instant::now())
+            .await
+            .unwrap();
+        assert!(room.reading.is_none());
+        assert_eq!(notice["reason"], "unconfirmed");
+        assert!(sole_login(&[notice]));
+    }
 
     #[test]
     fn provider_choice_requires_an_exact_model_effort_and_runtime() {

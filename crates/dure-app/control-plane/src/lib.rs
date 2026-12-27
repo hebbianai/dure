@@ -1126,6 +1126,13 @@ impl BackendDispatchError {
         }
     }
 
+    fn deadline_exceeded() -> Self {
+        Self::retry_same(
+            "backend_request_deadline_exceeded",
+            "backend request deadline exceeded",
+        )
+    }
+
     fn terminal(code: &str) -> Self {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
     }
@@ -5239,16 +5246,10 @@ fn execution_result(
         RequestExecutionOutcome::Completed(result) => result,
         RequestExecutionOutcome::ResponseDeadlineExceeded => {
             log_request_deadline_exceeded(operation, elapsed);
-            Err(BackendDispatchError::retry_same(
-                "backend_request_deadline_exceeded",
-                "backend request deadline exceeded",
-            ))
+            Err(BackendDispatchError::deadline_exceeded())
         }
         // Nobody reads the answer to a client that has gone.
-        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::retry_same(
-            "backend_request_deadline_exceeded",
-            "backend request deadline exceeded",
-        )),
+        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::deadline_exceeded()),
         RequestExecutionOutcome::WorkerFailed => Err(BackendDispatchError::retry_same(
             "backend_request_worker_failed",
             "backend request worker failed",

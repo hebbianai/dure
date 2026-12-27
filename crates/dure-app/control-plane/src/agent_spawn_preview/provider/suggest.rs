@@ -53,10 +53,6 @@ pub(crate) struct Queue {
     active: Mutex<()>,
 }
 
-pub(super) fn timed_out() -> BackendDispatchError {
-    BackendDispatchError::terminal("agent_spawn_suggestion_timed_out")
-}
-
 impl Queue {
     async fn ask<F: Future<Output = Answer>>(
         &self,
@@ -72,7 +68,7 @@ impl Queue {
             self.queued(settings, deadline, read),
         )
         .await
-        .unwrap_or_else(|_| Err(timed_out()))
+        .unwrap_or_else(|_| Err(BackendDispatchError::deadline_exceeded()))
     }
 
     async fn queued<F: Future<Output = Answer>>(
@@ -99,10 +95,10 @@ impl Queue {
         cell.get_or_init(|| async {
             let _guard = timeout_at(deadline, self.active.lock())
                 .await
-                .map_err(|_| timed_out())?;
+                .map_err(|_| BackendDispatchError::deadline_exceeded())?;
             // A ready lock can win the same poll as its timeout.
             if Instant::now() >= deadline {
-                return Err(timed_out());
+                return Err(BackendDispatchError::deadline_exceeded());
             }
             read(settings, deadline).await
         })
@@ -197,7 +193,11 @@ mod tests {
             assert!(futures_util::poll!(obsolete.as_mut()).is_pending());
         }
         let expired = queue.ask(model("third"), skipped).await.unwrap_err();
-        assert_eq!(expired.code, "agent_spawn_suggestion_timed_out");
+        assert_eq!(expired.code, "backend_request_deadline_exceeded");
+        assert_eq!(
+            expired.disposition,
+            crate::BackendFailureDispositionV1::RetrySame
+        );
         assert_eq!(started.elapsed(), super::super::CHECK_TIME);
         assert_eq!(first.await.unwrap_err().code, expired.code);
         assert_eq!(started.elapsed(), Duration::from_secs(2));
