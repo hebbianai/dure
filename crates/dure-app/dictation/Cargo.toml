@@ -1,0 +1,60 @@
+[package]
+name = "dure-dictation"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "Speech to text on this computer: an engine, an audio source and a model store, each behind its own trait"
+
+# Three parts, each replaceable alone: what turns speech into words
+# (`Engine`), where the speech comes from (`AudioSource`) and how a model's
+# file arrives (`Fetch`). With no feature this crate is those traits, the model
+# store and the session that ties them, on the standard library and SHA-256.
+# The parts that link native code are opt-in, so the backend workspace and its
+# tests build none of it.
+[features]
+default = []
+# The Whisper engine (whisper.cpp, built with CMake).
+whisper = ["dep:whisper-rs"]
+# The system microphone (ALSA's headers on Linux).
+microphone = ["dep:cpal"]
+# The microphone behind a small macOS app of its own (`src/helper`), so that
+# the person's permission is that app's and not Dure's: Dure's side of it.
+helper = [
+    "dep:aes-gcm",
+    "dep:dure-code-signature",
+    "dep:getrandom",
+    "dep:hmux-local-platform",
+    "dep:mach2",
+    "dep:tempfile",
+]
+# That app's program, and the one a build from a checkout uses, which serves
+# the app of that checkout only.
+helper-program = ["helper", "microphone", "dep:block2", "dep:objc2"]
+development-caller = ["helper-program"]
+
+[[bin]]
+name = "dure-dictation-microphone"
+path = "src/bin/microphone-helper.rs"
+required-features = ["helper-program"]
+
+[dependencies]
+sha2 = "0.10"
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"], optional = true }
+getrandom = { version = "0.4", optional = true }
+cpal = { version = "0.18", optional = true }
+whisper-rs = { version = "0.16", optional = true }
+tempfile = { version = "3", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Apple GPUs run the model several times faster than their CPUs.
+whisper-rs = { version = "0.16", optional = true, features = ["metal"] }
+block2 = { version = "0.6", optional = true }
+dure-code-signature = { path = "../code-signature", optional = true }
+hmux-local-platform = { path = "../../../hmux/crates/hmux-local-platform", optional = true }
+mach2 = { version = "0.6", optional = true }
+objc2 = { version = "0.6", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

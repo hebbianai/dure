@@ -27,6 +27,14 @@ fn shown(backend: Option<OlderBackend>, end: Option<End>) -> ShownPreviousBacken
     }
 }
 
+/// What windows are told once the backend is ready: nothing is in its way.
+fn up() -> ShownPreviousBackend {
+    ShownPreviousBackend {
+        start: BackendStart::Up,
+        ..ShownPreviousBackend::default()
+    }
+}
+
 /// A stand-in for the channel CLI, as `backend_actions_tests` runs one.
 fn fake_cli(dir: &Path, stderr: &str, stdout: &str, code: i32) -> CommandSpec {
     let script = dir.join("dure.sh");
@@ -172,9 +180,13 @@ async fn a_look_that_ends_after_the_backend_is_ready_shows_nothing() {
             Ok(Some(hung()))
         })
         .await;
-    assert_eq!(previous.tracked().shown, ShownPreviousBackend::default());
+    assert_eq!(previous.tracked().shown, up());
     previous.look(None, || Ok(Some(hung()))).await;
-    assert_eq!(previous.tracked().shown, shown(Some(hung()), None));
+    let found = ShownPreviousBackend {
+        backend: Some(hung()),
+        ..up()
+    };
+    assert_eq!(previous.tracked().shown, found);
 }
 
 /// The CLI can be missing or fail; the new backend did not start all the same.
@@ -257,6 +269,7 @@ fn a_window_gets_one_flat_record() {
             "appVersion": env!("CARGO_PKG_VERSION"),
             "backend": null,
             "end": "stillRunning",
+            "start": "starting",
             "startingCurrent": false,
             "updatingData": false,
             "underWay": false,
@@ -394,7 +407,7 @@ async fn every_window_hears_each_stage_and_the_activation_starts_at_once() {
         .await;
     // It goes with the backend being ready.
     previous.backend_ready();
-    assert_eq!(previous.tracked().shown, ShownPreviousBackend::default());
+    assert_eq!(previous.tracked().shown, up());
 }
 
 /// An activation already under way can succeed before the end is reported.
@@ -409,7 +422,7 @@ async fn a_backend_that_became_ready_meanwhile_leaves_nothing_shown() {
             after_end(reported(EndOutcome::Refused, Some("none")), || Ok(None))
         })
         .await;
-    assert_eq!(previous.tracked().shown, ShownPreviousBackend::default());
+    assert_eq!(previous.tracked().shown, up());
 }
 
 #[test]

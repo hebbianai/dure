@@ -43,12 +43,12 @@ impl RemoteBoxes for OneRemoteBox {
         host: &RemoteHost,
         writable: bool,
         _: &crate::permission::PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
         assert!(writable, "the phone asked for a writable attach");
         let stream = (host.id == REMOTE_BOX)
             .then(|| self.gateway.lock().unwrap().take())
             .flatten()
-            .ok_or("no route to the box")?;
+            .ok_or_else(|| "no route to the box".to_string())?;
         Ok(RemoteGateway::over(stream, ()).unwrap())
     }
 }
@@ -67,8 +67,8 @@ impl RemoteBoxes for RowsOnly {
         _: &RemoteHost,
         _: bool,
         _: &crate::permission::PhonePermission,
-    ) -> Result<RemoteGateway, String> {
-        Err("no gateway here".to_string())
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
+        Err("no gateway here".to_string().into())
     }
 }
 
@@ -195,6 +195,7 @@ pub(crate) fn attach(
         .observing_terminal_widths(widths)
     });
     let phone = hub.ask(HubRequest::Attach {
+        attach_outcome: false,
         writable: true,
         box_id: REMOTE_BOX.into(),
     });
@@ -343,8 +344,13 @@ fn a_removed_phones_terminal_ends_at_once_and_no_other() {
             _: &RemoteHost,
             _: bool,
             _: &crate::permission::PhonePermission,
-        ) -> Result<RemoteGateway, String> {
-            let stream = self.0.lock().unwrap().pop().ok_or("no more")?;
+        ) -> Result<RemoteGateway, crate::host::GatewayError> {
+            let stream = self
+                .0
+                .lock()
+                .unwrap()
+                .pop()
+                .ok_or_else(|| "no more".to_string())?;
             Ok(RemoteGateway::over(stream, ()).unwrap())
         }
     }
@@ -360,6 +366,7 @@ fn a_removed_phones_terminal_ends_at_once_and_no_other() {
     assert_eq!(read_exactly(&mut of_first, typed.len()), typed);
     let other = hub.registry().register("another phone".into()).unwrap();
     let attach = HubRequest::Attach {
+        attach_outcome: false,
         writable: true,
         box_id: REMOTE_BOX.into(),
     };
@@ -396,7 +403,7 @@ fn a_terminal_that_opens_after_its_phone_was_removed_is_closed() {
             _: &RemoteHost,
             _: bool,
             asked: &crate::permission::PhonePermission,
-        ) -> Result<RemoteGateway, String> {
+        ) -> Result<RemoteGateway, crate::host::GatewayError> {
             assert!(asked.holds());
             self.began.send(()).unwrap();
             self.goes_on.lock().unwrap().recv().unwrap();
@@ -483,8 +490,13 @@ impl RemoteBoxes for Opens {
         _: &RemoteHost,
         _: bool,
         _: &crate::permission::PhonePermission,
-    ) -> Result<RemoteGateway, String> {
-        let link = self.0.lock().unwrap().take().ok_or("no more")?;
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
+        let link = self
+            .0
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| "no more".to_string())?;
         Ok(link.gateway())
     }
 }
@@ -545,6 +557,7 @@ fn a_session_here_gets_nothing_more_from_a_removed_phone() {
         ..services
     });
     let mut phone = hub.ask(HubRequest::Attach {
+        attach_outcome: false,
         writable: true,
         box_id: BOX_ID.into(),
     });
@@ -592,6 +605,7 @@ fn a_removed_phones_terminal_here_is_ended_by_the_hub() {
         ..services
     });
     let _phone = hub.ask(HubRequest::Attach {
+        attach_outcome: false,
         writable: true,
         box_id: BOX_ID.into(),
     });
@@ -605,4 +619,176 @@ fn a_removed_phones_terminal_here_is_ended_by_the_hub() {
     wait("it never began", &|| began.exists());
     hub.remove_phone_now();
     wait("it goes on", &|| hub.connections().len() == 0);
+}
+
+// Send the actual new greeting through the relay, independently of the hub's decoder.
+fn ask_outcome(hub: &TestHub, box_id: &str) -> PhoneStream {
+    use dure_hub_protocol::{frame as wire, hello};
+    let greeting = wire::encode(
+        &serde_json::json!({
+            "hub_hello_version": hello::HUB_HELLO_VERSION, "token": hub.token(),
+            "request": {"kind":"attach", "writable":true, "box_id":box_id, "attach_outcome":true}
+        }),
+        wire::MAX_HELLO_BYTES,
+    )
+    .unwrap();
+    let mut phone = hub.send(&greeting);
+    let ack: serde_json::Value = wire::read(&mut phone, wire::MAX_HELLO_BYTES).unwrap();
+    assert_eq!(ack["attach_outcome"], true);
+    phone
+}
+
+fn failed(mut phone: PhoneStream, code: &str) {
+    let expected = frame(format!(r#"{{"kind":"failed","code":"{code}"}}"#).as_bytes());
+    assert_eq!(read_exactly(&mut phone, expected.len()), expected);
+    assert_ended(&mut phone);
+}
+
+#[test]
+fn attach_outcome_precedes_the_exact_terminal_bytes_only_when_requested() {
+    let (sessions, mut far) = two_remote_boxes();
+    let hub = TestHub::start(|services| HubServices {
+        source: Arc::new(sessions),
+        ..services
+    });
+    let mut phone = ask_outcome(&hub, REMOTE_BOX);
+    let opened = frame(br#"{"kind":"opened"}"#);
+    assert_eq!(read_exactly(&mut phone, opened.len()), opened);
+    let data = frame(br#"{"kind":"failed","code":"verify"}"#);
+    far.write_all(&data).unwrap();
+    assert_eq!(read_exactly(&mut phone, data.len()), data);
+    drop(far);
+    assert_ended(&mut phone);
+    assert_ended(&mut ask_outcome(&hub, "unknown"));
+}
+
+#[test]
+fn attach_outcome_is_silent_after_the_phone_loses_permission() {
+    let (began, started) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    let wait = Mutex::new(wait);
+    let hub = TestHub::start(|mut services| {
+        services.gateway = services.gateway.map(|gateway| {
+            gateway.verified_by(Arc::new(move || {
+                began.send(()).unwrap();
+                wait.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+                Err("private path".into())
+            }))
+        });
+        services
+    });
+    let mut phone = ask_outcome(&hub, BOX_ID);
+    started.recv_timeout(PATIENCE).unwrap();
+    hub.connections().let_go_of_all();
+    resume.send(()).unwrap();
+    assert_ended(&mut phone);
+    hub.connections().permit_nothing(true);
+    assert_ended(&mut ask_outcome(&hub, BOX_ID));
+    hub.remove_phone_now();
+    let request = HubRequest::Attach {
+        writable: true,
+        box_id: BOX_ID.into(),
+        attach_outcome: true,
+    };
+    let hello = dure_hub_protocol::hello::encode_phone_hello_for(hub.token(), request).unwrap();
+    assert_ended(&mut hub.send(&hello));
+}
+
+#[test]
+fn attach_outcome_for_wrong_program_is_absent_for_an_older_phone() {
+    let hub = TestHub::start(|mut services| {
+        services.gateway = services
+            .gateway
+            .map(|gateway| gateway.verified_by(Arc::new(|| Err("private path".into()))));
+        services
+    });
+    use dure_hub_protocol::hello;
+    let greeting = hello::encode_hello_for(
+        hub.token(),
+        HubRequest::Attach {
+            attach_outcome: false,
+            writable: true,
+            box_id: BOX_ID.into(),
+        },
+    )
+    .unwrap();
+    let mut phone = hub.send(&greeting);
+    let ack = hello::encode_ack(hub.phone_id(), "test phone").unwrap();
+    assert_eq!(read_exactly(&mut phone, ack.len()), ack);
+    assert_ended(&mut phone);
+    failed(ask_outcome(&hub, BOX_ID), "verify");
+}
+
+fn local_failure(script: Option<&str>, code: &str) {
+    let folder = tempfile::tempdir().unwrap();
+    let program = folder.path().join("gateway");
+    if let Some(script) = script {
+        program_of(&program, script);
+    }
+    let hub = TestHub::start(|services| HubServices {
+        gateway: Some(crate::server::GatewayProcess::new(
+            BOX_ID.into(),
+            program,
+            folder.path().into(),
+        )),
+        ..services
+    });
+    failed(ask_outcome(&hub, BOX_ID), code);
+}
+
+#[test]
+fn attach_outcome_for_a_missing_program() {
+    local_failure(None, "capabilities");
+}
+
+#[test]
+fn attach_outcome_for_a_silent_program() {
+    local_failure(Some("exec sleep 30"), "capabilities");
+}
+
+#[test]
+fn attach_outcome_when_the_gateway_cannot_start_after_the_probe() {
+    local_failure(Some(r#"chmod -x "$0""#), "start");
+}
+
+#[test]
+fn attach_outcome_carries_only_the_closed_server_reasons() {
+    use crate::own_boxes::Unreached::*;
+    struct CannotReach(crate::own_boxes::Unreached);
+    impl RemoteBoxes for CannotReach {
+        fn catalog(&self, _: &RemoteHost, _: Duration) -> Result<ListedBox, String> {
+            unreachable!()
+        }
+        fn gateway(
+            &self,
+            _: &RemoteHost,
+            _: bool,
+            _: &crate::permission::PhonePermission,
+        ) -> Result<RemoteGateway, crate::host::GatewayError> {
+            Err(self.0.into())
+        }
+    }
+    for (why, code) in [
+        (Unreachable, "unreachable"),
+        (LoginRefused, "login_refused"),
+        (OtherHostKey, "other_host_key"),
+        (NotTold, "not_told"),
+        (Password, "password"),
+        (RsaHostKey, "rsa_host_key"),
+        (RsaLogin, "rsa_login"),
+        (NoKeyFile, "no_key_file"),
+        (KeyLocked, "key_locked"),
+        (KeyUnusable, "key_unusable"),
+        (Untrusted, "untrusted"),
+        (Revoked, "revoked"),
+        (Route, "route"),
+        (Failed("private details"), "other_host"),
+    ] {
+        let sessions = sessions_reaching(Arc::new(CannotReach(why)));
+        let hub = TestHub::start(|services| HubServices {
+            source: Arc::new(sessions),
+            ..services
+        });
+        failed(ask_outcome(&hub, REMOTE_BOX), code);
+    }
 }

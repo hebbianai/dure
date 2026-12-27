@@ -398,11 +398,10 @@ fn validate_body(
             )?;
             validate_managed_provider_stop_receipt(frame)
         }
-        FrameBody::ManagedAuthorizationGrantRequest(frame) => bounded_text(
+        FrameBody::ManagedAuthorizationGrantRequest(frame) => request_id(
             "managed_authorization_grant_request.request_id",
             &frame.request_id,
-            limits.max_identifier_bytes,
-            false,
+            limits,
         ),
         FrameBody::ManagedAuthorizationGrantReceipt(frame) => {
             bounded_text(
@@ -420,11 +419,10 @@ fn validate_body(
         }
         FrameBody::AgentStateReport(frame) => validate_agent_state_report(frame, limits),
         FrameBody::AgentStateReportReceipt(frame) => {
-            bounded_text(
+            request_id(
                 "agent_state_report_receipt.request_id",
                 &frame.request_id,
-                limits.max_identifier_bytes,
-                false,
+                limits,
             )?;
             if let Some(projection) = &frame.provider_conversation_identity {
                 validate_provider_conversation_identity_projection(
@@ -436,33 +434,29 @@ fn validate_body(
             }
             Ok(())
         }
-        FrameBody::ControlRequest(frame) => bounded_text(
-            "control_request.request_id",
+        FrameBody::AgentQuestionWait(frame) => {
+            request_id("agent_question_wait.request_id", &frame.request_id, limits)
+        }
+        FrameBody::AgentQuestionWaitResult(frame) => request_id(
+            "agent_question_wait_result.request_id",
             &frame.request_id,
-            limits.max_identifier_bytes,
-            false,
+            limits,
         ),
-        FrameBody::ControlRelease(frame) => bounded_text(
-            "control_release.request_id",
-            &frame.request_id,
-            limits.max_identifier_bytes,
-            false,
-        ),
+        FrameBody::ControlRequest(frame) => {
+            request_id("control_request.request_id", &frame.request_id, limits)
+        }
+        FrameBody::ControlRelease(frame) => {
+            request_id("control_release.request_id", &frame.request_id, limits)
+        }
         FrameBody::ControlReceipt(frame) => {
-            bounded_text(
-                "control_receipt.request_id",
-                &frame.request_id,
-                limits.max_identifier_bytes,
-                false,
-            )?;
+            request_id("control_receipt.request_id", &frame.request_id, limits)?;
             validate_control_receipt(frame)
         }
         FrameBody::SessionRetirementRequest(frame) => {
-            bounded_text(
+            request_id(
                 "session_retirement_request.request_id",
                 &frame.request_id,
-                limits.max_identifier_bytes,
-                false,
+                limits,
             )?;
             validate_fence(&frame.expected_fence, limits)?;
             if let super::SessionRetirementAction::Configure {
@@ -476,11 +470,10 @@ fn validate_body(
             Ok(())
         }
         FrameBody::SessionRetirementReceipt(frame) => {
-            bounded_text(
+            request_id(
                 "session_retirement_receipt.request_id",
                 &frame.request_id,
-                limits.max_identifier_bytes,
-                false,
+                limits,
             )?;
             if frame.policy.is_some_and(|policy| !policy.is_valid()) {
                 return Err(out_of_range("session_retirement_receipt.policy"));
@@ -1242,6 +1235,14 @@ pub(crate) fn validate_process_proof(
         limits.max_identifier_bytes,
         false,
     )
+}
+
+fn request_id(
+    field: &'static str,
+    value: &str,
+    limits: &FrameLimits,
+) -> Result<(), FrameValidationError> {
+    bounded_text(field, value, limits.max_identifier_bytes, false)
 }
 
 pub(crate) fn bounded_text(
@@ -2782,9 +2783,7 @@ mod tests {
                 multi_select: false,
                 other_answer: true,
             }],
-            dialog: None,
-            drawing: None,
-            dialog_name: None,
+            ..Default::default()
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {

@@ -12,7 +12,9 @@ members = [
     "agent-transcripts",
     "backend-client",
     "browser-engine",
+    "code-signature",
     "control-plane",
+    "dictation",
     "git-checkout",
     "hub-conversation",
     "phone-hub",
@@ -50,7 +52,7 @@ resolver = "2"
 # They are optimized for size too: unoptimized, every small generic function
 # stays in the executable with its long symbol name, and the debug control
 # plane on macOS grew past the 240 MiB its size test allows (#3769). The tests
-# that link no control plane build without it (`pnpm app:verify:tests`).
+# that link no control plane build without it (`pnpm app:verify:workspace`).
 #
 # Turning off thin LTO inside each crate makes the control plane that
 # `cargo build` links larger, about 142 MB instead of 130, and a rebuild after an

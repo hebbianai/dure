@@ -76,7 +76,7 @@ export function useAgentLaunchSelectionView(
 	);
 	const ownerKey = agent ? agentRuntimePresentationOwnerKey(agent) : null;
 	const profile = enabled ? agent?.interactionProfile : undefined;
-	const { launchState, setLaunchState, retryHydration } =
+	const { launchState, unread, setLaunchState, retryHydration } =
 		useAgentRuntimeLaunchSelectionHydration({
 			agentId,
 			ownerKey,
@@ -152,6 +152,7 @@ export function useAgentLaunchSelectionView(
 		conversationId: agent ? managedConversationId(agent) : undefined,
 		loaded: launchState.loaded,
 		hydrationError: launchState.hydrationError,
+		...(unread ? { unread: true as const } : {}),
 		model: launchState.model,
 		effort: launchState.effort,
 		permissionMode: launchState.permissionMode,

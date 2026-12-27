@@ -107,19 +107,32 @@ pub(crate) struct PrivateSecurityDescriptor(PSECURITY_DESCRIPTOR);
 
 impl PrivateSecurityDescriptor {
     pub(crate) fn new() -> Result<Self, WindowsSecurityError> {
-        Self::with_inheritance("")
+        Self::from_sddl(&Self::owner_and_system("")?)
     }
 
     /// For a folder: the same two entries, also inherited (`OICI`) by what
     /// is made inside it without a descriptor of its own, so a file another
     /// writer creates there is the owner's and SYSTEM's alone too.
     pub(crate) fn for_directories() -> Result<Self, WindowsSecurityError> {
-        Self::with_inheritance("OICI")
+        Self::from_sddl(&Self::owner_and_system("OICI")?)
     }
 
-    fn with_inheritance(flags: &str) -> Result<Self, WindowsSecurityError> {
+    /// For a pipe: a label keeps out this account's own programs that run
+    /// with low integrity, as sandboxed ones do. It is medium also when an
+    /// administrator's program makes the pipe.
+    pub(crate) fn for_pipes() -> Result<Self, WindowsSecurityError> {
+        let access = Self::owner_and_system("")?;
+        Self::from_sddl(&format!("{access}S:(ML;;NWNR;;;ME)"))
+    }
+
+    fn owner_and_system(flags: &str) -> Result<String, WindowsSecurityError> {
         let sid = current_process_sid()?.to_string()?;
-        let sddl = format!("O:{sid}D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)");
+        Ok(format!(
+            "O:{sid}D:P(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)"
+        ))
+    }
+
+    fn from_sddl(sddl: &str) -> Result<Self, WindowsSecurityError> {
         let mut encoded = sddl.encode_utf16().collect::<Vec<_>>();
         encoded.push(0);
         let mut descriptor = null_mut();

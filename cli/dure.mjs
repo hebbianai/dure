@@ -1863,8 +1863,6 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
 }
 
 async function cmdRun(opts, { legacySpawn = false } = {}) {
-  if (opts.listEnvironments && !opts.cloud) fail("--list-environments requires --cloud.", 2);
-  if (opts.environmentId !== undefined && !opts.cloud) fail("--env requires --cloud.", 2);
   const positionalPrompt = opts.rest.join(" ");
   const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
   const requestedProviderId = legacySpawn
@@ -1879,11 +1877,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
   }
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
-  if (opts.cloud) {
-    const { cloudRunProblem } = await import("./lib/agent-start-query.mjs");
-    const problem = cloudRunProblem(providerId, opts);
-    if (problem) fail(problem, 2);
-  }
+  const { cloudRunProblem, cloudTask } = await import("./lib/agent-start-query.mjs");
+  const problem = cloudRunProblem(providerId, opts);
+  if (problem) fail(problem, 2);
   const leadRun =
     opts.lead === true || opts.mergePolicy !== undefined
       ? await import("./lib/lead-run-prompt.mjs")
@@ -1943,10 +1939,11 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   // --lead: the prompt is the goal; the Run carries the bundled
   // lead brief in front of it. Composed here, after validation, so an empty
   // goal is refused by the usage check above like any missing prompt.
+  const task = cloudTask(prompt, opts.push);
   const runPrompt =
     opts.lead === true
-      ? leadRun.leadRunPrompt(prompt, { mergePolicy: opts.mergePolicy })
-      : prompt || undefined;
+      ? leadRun.leadRunPrompt(task, { mergePolicy: opts.mergePolicy })
+      : task || undefined;
   const { failedRunPresentation, hasPresentableAgentRuntime, presentAgentRunRuntime, registerAgentRunInBackground, resolveRunSpaceTarget, runCommandExitCode, runReceiptSummary } = await import("./lib/run-presentation.mjs");
   const { isCallerAgent } = await import("./lib/caller-agent.mjs");
   const clientRegistry = loadClientProjection();
@@ -3463,8 +3460,8 @@ ${CLIENT_COMMANDS_HELP}
 ${formatGroupRows(PROJECTS_COMMANDS)}
   dure recovery <get|put|status|observe> [--backend ID] [--json]
                                       Discover registered accounts or configure automatic account recovery
-  dure accounts <add|login|list|register|forget|remove> [provider] [options]
-                                      Sign Codex in on this computer or manage provider logins on a backend host
+  dure accounts <add|login|list|usage|register|forget|remove> [provider] [options]
+                                      Sign Codex in locally, manage backend logins or show calls and tokens per agent
 ${formatGroupRows(PROVIDER_DEFAULTS_COMMANDS)}
   dure providers capabilities [--json]
                                       Read-only bundled provider declarations; no runtime probe

@@ -4331,28 +4331,76 @@ pub(crate) async fn latest_failure_on(
     {
         return Ok(None);
     }
-    let user_input = sqlx::query_scalar::<_, String>(FAILED_INPUT_SQL)
-        .bind(binding.interaction_session_id.as_str())
-        .bind(binding.timeline_epoch.as_str())
-        .bind(failure.cursor.sequence)
-        .bind(failure.item.turn_id.as_ref().map(|id| id.as_str()))
-        .bind(
-            failure
-                .item
-                .client_message_id
-                .as_ref()
-                .map(|id| id.as_str()),
-        )
-        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| map_sqlx("read_agent_failed_input", error))?;
+    let user_input = failed_input_on(
+        connection,
+        binding,
+        failure.cursor.sequence,
+        failure.item.turn_id.as_ref().map(|id| id.as_str()),
+        failure
+            .item
+            .client_message_id
+            .as_ref()
+            .map(|id| id.as_str()),
+    )
+    .await?;
     Ok(Some(AgentTimelineFailureV1 {
         item_id: failure.item.item_id,
         created_at_ms: failure.item.created_at_ms,
         reason,
         user_input,
     }))
+}
+
+/// The message the failed turn answered (`FAILED_INPUT_SQL`), for the
+/// failure row at `sequence` that names `turn_id` and `client_message_id`.
+async fn failed_input_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    sequence: i64,
+    turn_id: Option<&str>,
+    client_message_id: Option<&str>,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    sqlx::query_scalar::<_, String>(FAILED_INPUT_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(sequence)
+        .bind(turn_id)
+        .bind(client_message_id)
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_failed_input", error))
+}
+
+/// What `AgentTimelineFailureV1::user_input` reads now for the failure row
+/// `item_id`, which need not be the newest turn boundary any more.
+pub(crate) async fn failed_input_of_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    item_id: &AgentTimelineItemIdV1,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    let Some((sequence, turn_id, client_message_id)) =
+        sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
+            "SELECT sequence, turn_id, client_message_id FROM agent_timeline_rows \
+             WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND item_id = ?3",
+        )
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(item_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_failure_row", error))?
+    else {
+        return Ok(None);
+    };
+    failed_input_on(
+        connection,
+        binding,
+        sequence,
+        turn_id.as_deref(),
+        client_message_id.as_deref(),
+    )
+    .await
 }
 
 /// Whether a provider session became ready, or exited cleanly (exit code 0,

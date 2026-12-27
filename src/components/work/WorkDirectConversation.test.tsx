@@ -382,7 +382,7 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(screen.queryByRole("menuitem", openTerminal)).toBeNull();
 	});
 
-	it("is offered beside a message the resting agent hasn't taken or one waiting on a step", async () => {
+	it("opens for a resting agent's untaken message and stays off a message waiting on a step", async () => {
 		const app = agent("solo", { worktreePath: "/app" });
 		const source = directSource(app, "dm", {
 			author: "prn-me",
@@ -408,8 +408,7 @@ describe("the terminal the agent runs in (#4106)", () => {
 			</TeamChannelsProvider>,
 		);
 		const stepLine = (await screen.findByText(t("team.notDelivered.agentStep", { agent: "Agent solo" }))).closest("li")!;
-		fireEvent.click(within(stepLine).getByRole("button", openTerminal));
-		expect(screen.getByTestId("terminal").textContent).toBe("s-solo");
+		expect(within(stepLine).queryByRole("button", openTerminal)).toBeNull();
 	});
 
 	it("takes the keyboard once, and leaves the agent's pane on the view it had", () => {

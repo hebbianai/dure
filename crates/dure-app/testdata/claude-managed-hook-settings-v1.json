@@ -18,6 +18,22 @@
     ],
     "PermissionRequest": [
       {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/managed/hook.sh",
+            "args": [
+              "claude",
+              "--managed-direct",
+              "--terminal-events"
+            ],
+            "timeout": 86400
+          }
+        ]
+      },
+      {
+        "matcher": "^(?!AskUserQuestion$)",
         "hooks": [
           {
             "type": "command",

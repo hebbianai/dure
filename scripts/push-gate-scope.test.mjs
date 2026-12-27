@@ -474,6 +474,10 @@ describe("push-gate-scope", () => {
     ]) {
       expect(classifyChangedPaths([path]), path).toEqual(["hmux-core", "hmux-mobile-compat"]);
     }
+    // These run on Windows too, beside the desktop's compile check.
+    expect(
+      classifyChangedPaths(["hmux/crates/hmux-local-platform/src/private_storage/tests.rs"]),
+    ).toEqual(["desktop", "hmux-core"]);
 
     expect(
       classifyChangedPaths([
@@ -519,6 +523,7 @@ describe("push-gate-scope", () => {
     for (const [path, owners] of [
       ["crates/dure-app/team/src/lib.rs", ["app-core"]],
       ["crates/dure-app/presence/src/lib.rs", ["app-core", "desktop"]],
+      ["crates/dure-app/dictation/src/whisper.rs", ["app-core", "desktop"]],
       ["crates/hebbian-process-sampler/src/lib.rs", ["desktop"]],
       ["crates/hebbian-bounded-process/src/lib.rs", []],
       ["crates/dure-hub-protocol/src/lib.rs", ["app-core"]],
@@ -528,6 +533,9 @@ describe("push-gate-scope", () => {
       ["src-tauri/resources/managed-claude-hook.py", ["desktop", "hmux-core"]],
       ["scripts/qa/fixtures/claude-background-work.json", ["app-core"]],
       ["hmux/crates/hmux-client/src/lib.rs", ["hmux-core"]],
+      ["scripts/app-core-tests.mjs", ["app-core"]],
+      ["scripts/lib/cargo-tests.mjs", ["app-core"]],
+      ["scripts/app-core-tests.test.mjs", []],
       ["cli/dure.mjs", ["app-core"]],
       ["cli/lib/control-plane-build-identity.json", ["app-core"]],
       ["cli/lib/backend-capability-limit.json", ["app-core"]],

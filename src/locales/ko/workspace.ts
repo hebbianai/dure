@@ -140,7 +140,6 @@ export const workspace: Record<string, string> = {
 	"workspace.statusCard.enlargeForConversation": "이 pane을 키우면 대화가 보입니다",
 	"workspace.desktopClose.terminatesSessions": "일반 터미널/SSH 세션 {n}개를 종료합니다. 등록된 에이전트 세션은 유지됩니다.",
 	"workspace.desktopClose.terminateFailed": "일부 세션을 종료하지 못해 데스크탑을 유지했습니다.\n{error}",
-	"workspace.rehost.failed": "재호스트 실패: {error}",
 	"workspace.health.staleTransport": "전송 연결 정체",
 	"workspace.health.healthy": "정상",
 	"workspace.paneInfo.field.title": "제목",

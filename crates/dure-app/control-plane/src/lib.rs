@@ -286,8 +286,8 @@ pub use previous_backend::{
     PreviousBackendV1, end_previous_backend, previous_backend,
 };
 pub use service_lifecycle::{
-    ActivateStagedOptions, ControlPlaneEndpoint, PreparedControlPlane, activate_staged,
-    prepare_with_agent_conversation_runtimes, serve,
+    ActivateStagedOptions, ControlPlaneEndpoint, PreparedControlPlane, ServiceFuture,
+    activate_staged, prepare_with_agent_conversation_runtimes, serve,
 };
 
 const BACKEND_ID: &str = "dure-local";
@@ -906,6 +906,7 @@ struct ServiceState {
     turn_models: agent_turn_model::TurnModels,
     limit_moves: phone_hub::LimitMoves,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
+    rehost_watches: managed_rehost_recovery::RehostWatches,
     managed_rehost_recovery_wake: Notify,
     goal_wakeup: Notify,
     runtime_idle: agent_runtime_transition_apply::deferred::idle::IdleRuntime,
@@ -4532,6 +4533,9 @@ async fn dispatch_authorized(
         }
         agent_read::MARK_OPERATION => {
             boxed_operation(|| agent_read::mark(state, &request.body)).await
+        }
+        account_usage::by_agent::OPERATION => {
+            boxed_operation(|| account_usage::by_agent::read(state, &request.body)).await
         }
         account_usage::REFRESH_OPERATION => {
             boxed_operation(|| account_usage::refresh(state, &request.body)).await

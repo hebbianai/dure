@@ -896,7 +896,7 @@ pub(crate) mod late_host;
 mod late_host_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hmux_host::local_discovery::{
         ClaimLinkage, DiscoveredSession, DiscoveryManifest, HostLifetimeIdentity, LocalEndpoint,
@@ -911,7 +911,7 @@ mod tests {
         session_listening_at(capabilities, "/tmp/hmux-report-test.sock")
     }
 
-    fn session_listening_at(capabilities: Vec<String>, socket: &str) -> LocalSession {
+    pub(crate) fn session_listening_at(capabilities: Vec<String>, socket: &str) -> LocalSession {
         let common = ManifestCommon {
             launch_program: None,
             schema_version: 1,
@@ -1407,9 +1407,7 @@ mod tests {
                     multi_select: false,
                     other_answer: true,
                 }],
-                dialog: None,
-                drawing: None,
-                dialog_name: None,
+                ..Default::default()
             }),
             ..failed_turn_report()
         }
