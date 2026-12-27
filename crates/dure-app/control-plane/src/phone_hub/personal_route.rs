@@ -1192,13 +1192,10 @@ fn message(
         ),
         // The person waits on the answer and sees nothing until it comes
         // (#2967): a long one first says what it checks.
-        (None, Author::Person) => {
-            let how = how_to_answer(auto_reply);
-            format!(
-                "The person is waiting for your answer. {how} If the answer takes longer \
-                 than about a minute, first say in one line what you are going to check."
-            )
-        }
+        (None, Author::Person) => format!(
+            "The person is waiting for your answer. {}",
+            how_to_answer(auto_reply)
+        ),
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };
     // One that says which message it answers may answer a question of the

@@ -1158,17 +1158,19 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
         "The user wrote to you in a direct conversation"
     );
     let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
-    assert!(body.contains("`dure notify -- <text>`"), "{body}");
-    assert!(
-        body.contains("first say in one line what you are going to check"),
-        "{body}"
-    );
+    // It names the form for each kind of answer (#4479).
+    for form in [
+        "`dure notify --option A --option B -- <question>`",
+        "`dure notify --file PATH -- <text>`",
+        "`dure notify --progress -- <one line>`",
+    ] {
+        assert_eq!(body.matches(form).count(), 1, "{form}: {body}");
+    }
     // Kept and notified are two things (#3470).
     assert!(
-        body.contains("even when no app or phone could be notified"),
+        body.contains("can be read even when nobody was notified: never send it again"),
         "{body}"
     );
-    assert!(body.contains("a kept answer is never sent again"), "{body}");
     assert!(!body.contains("--reply-to"), "{body}");
     // A view shows the person's words alone (#3559).
     assert_eq!(
