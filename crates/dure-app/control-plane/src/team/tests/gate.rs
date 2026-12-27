@@ -1425,6 +1425,7 @@ impl Harbor {
             client_id: name.client_id.clone(),
             ask: None,
             answers: None,
+            replaces: None,
             signed: Some(SignedPost {
                 sent_at_ms,
                 log: head,

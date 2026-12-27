@@ -255,6 +255,7 @@ fn said(conversation: &ResourceId, body: &str) -> Command {
         client_id: fresh_client_id().unwrap(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }

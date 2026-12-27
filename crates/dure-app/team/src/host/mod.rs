@@ -36,6 +36,7 @@ mod query;
 mod react;
 mod read;
 mod recent;
+mod replace;
 mod retention;
 mod search;
 mod serve;
