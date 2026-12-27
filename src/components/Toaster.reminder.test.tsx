@@ -2,18 +2,24 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Toaster } from "@/components/Toaster";
+import * as agents from "@/components/agents/useAgentUpdate";
+import * as telemetry from "@/components/common/useTelemetryState";
 import * as phones from "@/components/settings/usePhonesToAllow";
 import * as folders from "@/lib/agents/folderQuestions";
 import { setLang } from "@/lib/i18n";
 import { AppUpdate } from "@/lib/ipc/appUpdateFeed";
+import * as feed from "@/lib/ipc/appUpdateFeed";
+import * as folderEvents from "@/lib/ipc/dureFolderQuestions";
 import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { classifyAppCompatibility } from "@/lib/platform/backendCompatibility";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { frontendRuntimeObservation } from "@/lib/platform/frontendRuntimeObservation";
+import { checkForAppUpdates } from "@/lib/platform/updater";
+import * as reclaim from "@/lib/scm/worktrees/worktreeReclaimStore";
 import { registerOpenModal } from "@/lib/ui/modalPresence";
 import { RESTART_WOULD_INTERRUPT } from "@/lib/workspace/window/appRestartProtocol";
 import {
-	closeUpdateCard, openUpdateCard, resetUpdateNotices, updateNoticeSnapshot, upsertUpdateNotice,
+	clearUpdateNotice, closeUpdateCard, openUpdateCard, resetUpdateNotices, updateNoticeSnapshot, upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
 import * as windows from "@/lib/workspace/window/windows";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
@@ -36,6 +42,7 @@ const offer = (next = "0.3.78", run = vi.fn()) => {
 beforeEach(() => {
 	vi.useFakeTimers({ now });
 	vi.spyOn(folders, "useFolderQuestions").mockReturnValue([]);
+	vi.spyOn(folderEvents, "onFolderTrustedOnPhone").mockResolvedValue(vi.fn());
 	setLang("en");
 	useStore.setState({ projects: [], uiPrefs: { ...DEFAULT_UI_PREFS, onboardingDismissed: true, appUpdateReminder: saved } });
 	useBackendCompatibilityStore.setState({
@@ -96,30 +103,135 @@ it("keeps one showing across midnight, replacements and reload, but not an app r
 	expect(line()).toBeTruthy();
 });
 
-it("closes until exactly a day from showing, even with newer offers and no further check", () => {
+function expectQuietDay(ended: number, next = "0.3.78") {
+	expect(line()).toBeNull();
+	expect(prefs()?.shownAt).toBe(ended);
+	act(() => vi.advanceTimersByTime(day - 1));
+	expect(line()).toBeNull();
+	act(() => vi.advanceTimersByTime(1));
+	expect(line()?.textContent).toBe(`Dure ${next} is ready`);
+	expect(prefs()?.shownAt).toBe(ended + day);
+}
+
+it("waits a full day from a close just before the first day ends, even with newer offers", () => {
 	offer();
 	render(<Toaster />);
-	vi.setSystemTime(now + day - 100);
+	const ended = now + day - 100;
+	vi.setSystemTime(ended);
 	fireEvent.click(screen.getByRole("button", { name: "Close" }));
 	act(() => offer("0.3.79"));
 	act(() => offer("0.3.80"));
-	act(() => vi.advanceTimersByTime(99));
-	expect(line()).toBeNull();
-	act(() => vi.advanceTimersByTime(1));
-	expect(line()?.textContent).toBe("Dure 0.3.80 is ready");
-	expect(prefs()?.shownAt).toBe(now + day);
+	expectQuietDay(ended, "0.3.80");
 });
 
-it("can close a line that stayed up longer than a day without immediately showing it again", () => {
+it("remembers a close after two days across a restart", () => {
 	offer();
-	render(<Toaster />);
-	vi.setSystemTime(now + day + 1000);
+	const view = render(<Toaster />);
+	const ended = now + 2 * day;
+	vi.setSystemTime(ended);
 	act(() => offer("0.3.79"));
 	expect(line()?.textContent).toBe("Dure 0.3.79 is ready");
 	expect(prefs()?.shownAt).toBe(now);
 	fireEvent.click(screen.getByRole("button", { name: "Close" }));
 	expect(line()).toBeNull();
+	view.unmount();
+	sessionStorage.clear();
+	resetUpdateNotices();
+	offer("0.3.79");
+	render(<Toaster />);
+	expectQuietDay(ended, "0.3.79");
+});
+
+it("can show again on restart if the line stayed open for two days without a close", () => {
+	offer();
+	const view = render(<Toaster />);
+	vi.setSystemTime(now + 2 * day);
+	view.unmount();
+	sessionStorage.clear();
 	expect(prefs()?.shownAt).toBe(now);
+	render(<Toaster />);
+	expect(line()?.closest('[aria-live="polite"]')).toBeTruthy();
+	expect(prefs()?.shownAt).toBe(now + 2 * day);
+});
+
+it("keeps the full day after a close across a language remount", () => {
+	offer();
+	const view = render(<Toaster key="en" />);
+	const ended = now + 2 * day;
+	vi.setSystemTime(ended);
+	fireEvent.click(screen.getByRole("button", { name: "Close" }));
+	setLang("ko");
+	view.rerender(<Toaster key="ko" />);
+	expect(screen.queryByText("Dure 0.3.78 준비됨")).toBeNull();
+	setLang("en");
+	view.rerender(<Toaster key="en" />);
+	expectQuietDay(ended);
+});
+
+it("ends the showing when the rail card starts a download even if it is canceled", async () => {
+	const update = new AppUpdate({ rid: 1, currentVersion: version, version: "0.3.78" });
+	let cancel!: () => void;
+	vi.spyOn(update, "download").mockImplementation(() => new Promise<void>((resolve) => { cancel = resolve; }));
+	vi.spyOn(update, "cancelDownload").mockImplementation(async () => cancel());
+	const session = new AppUpdateSession("dure.app", update, () => session.advance());
+	session.publish();
+	render(<Toaster />);
+	expect(line()).toBeTruthy();
+	act(openUpdateCard);
+	const ended = now + 2 * day;
+	vi.setSystemTime(ended);
+	fireEvent.click(screen.getByRole("button", { name: "Install and restart" }));
+	expect(prefs()?.shownAt).toBe(ended);
+	await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel" })); });
+	expect(update.cancelDownload).toHaveBeenCalledOnce();
+	expect(updateNoticeSnapshot().notices[0].phase).toBe("ready");
+	act(closeUpdateCard);
+	expectQuietDay(ended);
+});
+
+it("treats a later release after withdrawal as a new showing", () => {
+	offer();
+	render(<Toaster />);
+	expect(line()).toBeTruthy();
+	act(() => clearUpdateNotice("dure.app"));
+	expect(line()).toBeNull();
+	vi.setSystemTime(now + 2 * day);
+	act(() => offer("0.3.79"));
+	expect(line()?.closest('[aria-live="polite"]')).toBeTruthy();
+	expect(prefs()?.shownAt).toBe(now + 2 * day);
+});
+
+it("waits for the first check after a reload before silently resuming the showing", async () => {
+	offer();
+	const view = render(<Toaster />);
+	view.unmount();
+	resetUpdateNotices();
+	const release = new AppUpdate({ rid: 2, currentVersion: version, version: "0.3.79" });
+	release.close = vi.fn().mockResolvedValue(undefined);
+	vi.spyOn(feed, "checkAppUpdateFeed").mockResolvedValue(release);
+	const firstCheck = checkForAppUpdates();
+	render(<Toaster />);
+	act(() => vi.advanceTimersByTime(30_000));
+	expect(line()).toBeNull();
+	await act(async () => { expect(await firstCheck).toBe("available"); });
+	expect(line()?.textContent).toBe("Dure 0.3.79 is ready");
+	expect(line()?.closest('[aria-live="off"]')).toBeTruthy();
+	expect(prefs()?.shownAt).toBe(now);
+});
+
+it("forgets the open line when the first check after a reload confirms no offer", async () => {
+	offer();
+	const view = render(<Toaster />);
+	view.unmount();
+	resetUpdateNotices();
+	vi.spyOn(feed, "checkAppUpdateFeed").mockResolvedValue(null);
+	const firstCheck = checkForAppUpdates();
+	render(<Toaster />);
+	await act(async () => { expect(await firstCheck).toBe("current"); });
+	vi.setSystemTime(now + 2 * day);
+	act(() => offer("0.3.79"));
+	expect(line()?.closest('[aria-live="polite"]')).toBeTruthy();
+	expect(prefs()?.shownAt).toBe(now + 2 * day);
 });
 
 it("does not spend the day when a dialog takes the corner before the first paint", () => {
@@ -205,13 +317,70 @@ it("hands a press to the card once and leaves it in charge", () => {
 	const run = vi.fn(() => new Promise<void>(() => {}));
 	offer("0.3.78", run);
 	render(<Toaster />);
+	vi.setSystemTime(now + 2 * day);
 	fireEvent.click(screen.getByRole("button", { name: "Install and restart" }));
+	expect(prefs()?.shownAt).toBe(now + 2 * day);
 	expect(run).toHaveBeenCalledOnce();
 	expect(line()).toBeNull();
 	expect(screen.getByRole("heading", { name: "Update available" })).toBeTruthy();
 	expect(updateNoticeSnapshot().notices[0].phase).toBe("running");
 	act(closeUpdateCard);
 	expect(line()).toBeNull();
+});
+
+function pendingTelemetry() {
+	vi.spyOn(telemetry, "useTelemetryState").mockReturnValue({
+		state: { effective: "pending", choice: null }, busy: false, choose: vi.fn(),
+	});
+	return () => screen.queryByRole("heading", { name: "Anonymous usage data" });
+}
+
+it("gives low disk space and older agents the corner before Dure, then asks about telemetry", () => {
+	const question = pendingTelemetry();
+	const disk = vi.spyOn(reclaim, "lowDiskOffer").mockReturnValue({
+		freeBytes: 1024, projectPaths: ["/repo"], count: 1, bytes: 4096,
+	});
+	const older = vi.spyOn(agents, "useOlderAgents").mockReturnValue([]);
+	offer();
+	const view = render(<Toaster />);
+	expect(screen.getByRole("heading", { name: /Low disk space/ })).toBeTruthy();
+	expect(line()).toBeNull();
+	expect(question()).toBeNull();
+	expect(prefs()?.shownAt).toBeUndefined();
+	disk.mockReturnValue(null);
+	older.mockReturnValue([{
+		agentId: "a", sessionId: "s", name: "Agent", profileId: "local",
+		fromVersion: "0.3.76", toVersion: version,
+	}]);
+	view.rerender(<Toaster />);
+	expect(screen.getByRole("heading", { name: "1 agent still runs an older Dure" })).toBeTruthy();
+	expect(line()).toBeNull();
+	expect(question()).toBeNull();
+	expect(prefs()?.shownAt).toBeUndefined();
+	older.mockReturnValue([]);
+	vi.setSystemTime(now + 5000);
+	view.rerender(<Toaster />);
+	expect(line()).toBeTruthy();
+	expect(question()).toBeNull();
+	expect(prefs()?.shownAt).toBe(now + 5000);
+	fireEvent.click(screen.getByRole("button", { name: "Close" }));
+	expect(question()).toBeTruthy();
+});
+
+it("keeps telemetry out of the reminder's corner while the window is hidden", () => {
+	const question = pendingTelemetry();
+	const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+	offer();
+	render(<Toaster />);
+	expect(line()).toBeTruthy();
+	visibility.mockReturnValue("hidden");
+	fireEvent(document, new Event("visibilitychange"));
+	expect(line()).toBeNull();
+	expect(question()).toBeNull();
+	visibility.mockReturnValue("visible");
+	fireEvent(document, new Event("visibilitychange"));
+	expect(line()).toBeTruthy();
+	expect(question()).toBeNull();
 });
 
 it("uses the card's restart words once downloaded", async () => {

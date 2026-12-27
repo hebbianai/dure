@@ -207,9 +207,9 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   const lowDisk = mainWindow && lowDiskOffer !== null;
   // Disk pressure and older agents can affect work in progress. The optional
   // telemetry question can wait until the person puts the reminder away.
-  const held = modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk;
   const visible = useDocumentVisible();
-  const reminder = useAppUpdateReminder(mainWindow, updates, held || !visible);
+  const held = !visible || modalOpen || updateCard || onboarding || agentUpdate || personAsked || lowDisk;
+  const reminder = useAppUpdateReminder(mainWindow, updates, held);
   return (
     <>
       <RestartPreparationNotice />

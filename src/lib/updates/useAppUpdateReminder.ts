@@ -1,7 +1,8 @@
-import { useEffect, useReducer, useState } from "react";
+import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { resolveText, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { planAppReminder } from "@/lib/updates/appUpdateReminder";
+import { appUpdateCheckSnapshot, subscribeAppUpdateChecks } from "@/lib/platform/updater";
+import { type AppUpdateReminder, planAppReminder } from "@/lib/updates/appUpdateReminder";
 import { performUpdateNoticeAction, type UpdateNoticeSnapshot } from "@/lib/updates/updateNotice";
 import { useStore } from "@/store";
 
@@ -21,7 +22,8 @@ export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapsho
 	const version = useBackendCompatibilityStore((s) => main && s.compatibility?.backend?.packageVersion);
 	const saved = useStore((s) => s.uiPrefs.appUpdateReminder);
 	const [open, setOpen] = useState(() => main ? readOpenVersion() : null);
-	const [closedAt, setClosedAt] = useState<number>();
+	const check = useSyncExternalStore(subscribeAppUpdateChecks, appUpdateCheckSnapshot);
+	const hadOffer = useRef(false);
 	// Only the first uninterrupted appearance is live. Restoring the same
 	// line after a question, a hidden window or a reload stays silent.
 	const [announcing, setAnnouncing] = useState(false);
@@ -29,7 +31,7 @@ export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapsho
 	const release = notice?.appRelease;
 	const waiting = notice && notice.phase !== "running" && !notice.primaryAction.disabled;
 	const now = Date.now();
-	const plan = version ? planAppReminder(saved, version, waiting ? release?.version : undefined, now, closedAt) : null;
+	const plan = version ? planAppReminder(saved, version, waiting ? release?.version : undefined, now) : null;
 	const continuing = open === version && saved?.version === version && saved.shownAt !== undefined;
 	const record = plan?.record;
 
@@ -43,12 +45,30 @@ export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapsho
 		}
 	}
 
+	// Stamp both ends. If the app stops with the line still open, only the
+	// first stamp exists. A close or an install starts a fresh quiet day.
+	function stamp(record: AppUpdateReminder, showing: boolean) {
+		const state = useStore.getState();
+		if (state.uiPrefs.appUpdateReminder !== saved) return;
+		setAnnouncing(showing);
+		remember(showing ? record.version : null);
+		state.setUiPrefs({ appUpdateReminder: { ...record, shownAt: Date.now() } });
+	}
+
 	useEffect(() => {
+		// An empty queue on reload says nothing until the feed answers.
+		const withdrawn = !notice && (hadOffer.current || check === "current");
+		hadOffer.current = !!notice;
+		if (continuing && record && notice && !waiting) {
+			// The person started the update from the card or Settings.
+			stamp(record, false);
+			return;
+		}
 		if (record && record !== saved && useStore.getState().uiPrefs.appUpdateReminder === saved) {
 			useStore.getState().setUiPrefs({ appUpdateReminder: record });
 		}
-		if (open && version && (open !== version || (notice && !waiting))) remember(null);
-	}, [record, saved, open, version, notice, waiting]);
+		if (open && (withdrawn || (version && open !== version))) remember(null);
+	}, [record, saved, open, version, notice, waiting, continuing, check]);
 
 	useEffect(() => {
 		if (held || !waiting) setAnnouncing(false);
@@ -73,17 +93,8 @@ export function useAppUpdateReminder(main: boolean, updates: UpdateNoticeSnapsho
 	}, [deadline, now]);
 
 	if (held || !plan || plan.dueAt === null || !(continuing || plan.due) || !notice || !release) return null;
-	const shown = () => {
-		if (continuing || useStore.getState().uiPrefs.appUpdateReminder !== saved) return;
-		setAnnouncing(true);
-		remember(plan.record.version);
-		useStore.getState().setUiPrefs({ appUpdateReminder: { ...plan.record, shownAt: Date.now() } });
-	};
-	const dismiss = () => {
-		shown(); // A press can beat the first intersection callback.
-		remember(null);
-		setClosedAt(Date.now());
-	};
+	const shown = () => stamp(plan.record, true);
+	const dismiss = () => stamp(plan.record, false);
 	return {
 		silent: continuing && !announcing,
 		observe: continuing ? undefined : (node: HTMLDivElement | null) => {

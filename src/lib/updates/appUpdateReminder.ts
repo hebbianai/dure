@@ -27,20 +27,14 @@ export function planAppReminder(
 	version: string,
 	offered: string | undefined,
 	now: number,
-	closedAt?: number,
 ) {
 	const firstSeenAt = saved?.version === version ? Math.min(saved.firstSeenAt, now) : now;
 	const shownAt = saved?.shownAt === undefined ? undefined : Math.min(saved.shownAt, now);
 	const record = saved?.version === version && saved.firstSeenAt === firstSeenAt && saved.shownAt === shownAt
 		? saved
 		: { version, firstSeenAt, shownAt };
-	let dueAt = isNewerVersion(offered, version)
+	const dueAt = isNewerVersion(offered, version)
 		? Math.max(firstSeenAt, shownAt ?? 0) + DAY_MS
 		: null;
-	// A line left up for days can be closed too. Skip elapsed reminders in
-	// this window, keeping the daily boundary anchored to the actual showing.
-	if (dueAt !== null && closedAt !== undefined && dueAt <= closedAt && closedAt <= now) {
-		dueAt += (1 + Math.floor((closedAt - dueAt) / DAY_MS)) * DAY_MS;
-	}
 	return { record, dueAt, due: dueAt !== null && now >= dueAt };
 }
