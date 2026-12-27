@@ -10,19 +10,19 @@ use hmux_client::{
     ProviderConversationIdentity, ReportWait, SessionDescriptor,
 };
 
-const OBSERVED: &str = "observed-conversation";
+pub(super) const OBSERVED: &str = "observed-conversation";
 
-struct FreshFixture {
+pub(super) struct FreshFixture {
     name: &'static str,
     programs: HeldPrograms,
     state: tempfile::TempDir,
-    discovery_root: std::path::PathBuf,
+    pub(super) discovery_root: std::path::PathBuf,
     cwd: std::path::PathBuf,
-    request: ManagedCreateRequest,
+    pub(super) request: ManagedCreateRequest,
 }
 
 impl FreshFixture {
-    fn new(name: &'static str) -> Self {
+    pub(super) fn new(name: &'static str) -> Self {
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
@@ -81,7 +81,7 @@ impl FreshFixture {
     }
 
     /// Start the fresh session; its provider then names its conversation.
-    fn observed_source(&self) -> SessionDescriptor {
+    pub(super) fn observed_source(&self) -> SessionDescriptor {
         let source = self
             .creator()
             .create(self.request.clone())
@@ -123,7 +123,7 @@ impl FreshFixture {
 
     /// What the Resume button and Refresh send: the same session, resuming
     /// the conversation it observed.
-    fn resume(&self) -> ManagedCreateRequest {
+    pub(super) fn resume(&self) -> ManagedCreateRequest {
         self.request
             .clone()
             .with_conversation_identity(self.conversation())
@@ -157,7 +157,17 @@ impl FreshFixture {
             .lifecycle
     }
 
-    fn release(&self, live: &SessionDescriptor) {
+    /// The session that a create of `request` ends up at, held like the first.
+    pub(super) fn advance(&self, request: ManagedCreateRequest) -> SessionDescriptor {
+        self.programs.hold();
+        advanced(
+            self.creator()
+                .create_or_reconcile_and_advance(request)
+                .unwrap(),
+        )
+    }
+
+    pub(super) fn release(&self, live: &SessionDescriptor) {
         self.programs.let_go();
         wait_for_exited(&self.discovery_root, &live.workspace_id, &live.session_id);
     }

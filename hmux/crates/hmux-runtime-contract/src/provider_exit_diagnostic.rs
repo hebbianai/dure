@@ -8,7 +8,6 @@
 //! it once after the provider has exited and keeps it only with the session's
 //! recorded failure.
 
-#[cfg(unix)]
 use hmux_session_protocol::exit::ProviderExitDiagnostic;
 
 /// The path of a managed provider's private file for its exit diagnostic.
@@ -17,7 +16,6 @@ pub const HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV: &str = "HMUX_PROVIDER_EXIT_DIA
 /// Leaves `diagnostic` in the file the Host named, if it named one, and says
 /// whether it did. The file must not exist yet: a provider leaves one
 /// diagnostic, and nothing it does not create is written through.
-#[cfg(unix)]
 pub fn leave_provider_exit_diagnostic(
     diagnostic: &ProviderExitDiagnostic,
 ) -> std::io::Result<bool> {
@@ -28,15 +26,14 @@ pub fn leave_provider_exit_diagnostic(
     Ok(true)
 }
 
-/// Creating the file exclusively also refuses a symbolic link in its place.
-#[cfg(unix)]
+/// Creating the file exclusively also refuses a symbolic link in its place. On
+/// Windows the Host's private folder passes its access list on to the file.
 fn write_new(path: &std::path::Path, diagnostic: &ProviderExitDiagnostic) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
     serde_json::to_writer(file, diagnostic).map_err(std::io::Error::from)
 }
 

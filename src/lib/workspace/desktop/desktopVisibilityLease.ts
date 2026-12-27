@@ -11,6 +11,8 @@ export interface DesktopVisibilityLease {
 	desktopId: string;
 	/** Native window visibility: visible and not minimized. */
 	visible: boolean;
+	/** Every Space the window has mounted: it follows their terminals itself. */
+	mountedDesktopIds?: readonly string[];
 	updatedAtMs: number;
 }
 
@@ -66,11 +68,15 @@ export function parseDesktopVisibilityLease(
 		) {
 			return undefined;
 		}
+		const mounted: unknown = candidate.mountedDesktopIds;
 		return {
 			schemaVersion: 1,
 			windowLabel: candidate.windowLabel,
 			desktopId: candidate.desktopId,
 			visible: candidate.visible,
+			...(Array.isArray(mounted) && mounted.every(validIdentity)
+				? { mountedDesktopIds: mounted }
+				: {}),
 			updatedAtMs: candidate.updatedAtMs,
 		};
 	} catch {
@@ -120,6 +126,34 @@ export function removeDesktopVisibilityLease(windowLabel: string): void {
 	}
 }
 
+function isCurrentLease(lease: DesktopVisibilityLease, nowMs: number): boolean {
+	return (
+		lease.updatedAtMs <= nowMs &&
+		nowMs - lease.updatedAtMs <= DESKTOP_VISIBILITY_LEASE_TTL_MS
+	);
+}
+
+/** The current lease of every window that has one, itself included. */
+export function currentDesktopVisibilityLeases(
+	nowMs: number,
+): readonly DesktopVisibilityLease[] {
+	const leases: DesktopVisibilityLease[] = [];
+	for (let index = 0; index < localStorage.length; index += 1) {
+		const key = localStorage.key(index);
+		if (!key?.startsWith(DESKTOP_VISIBILITY_LEASE_PREFIX)) continue;
+		const lease = parseDesktopVisibilityLease(localStorage.getItem(key));
+		if (lease && isCurrentLease(lease, nowMs)) leases.push(lease);
+	}
+	return leases;
+}
+
+/** Whether a storage event can have changed a window's lease. */
+export function touchesDesktopVisibilityLease(event: StorageEvent): boolean {
+	return (
+		event.key === null || event.key.startsWith(DESKTOP_VISIBILITY_LEASE_PREFIX)
+	);
+}
+
 export function assessDesktopVisibilityLeases(
 	windowLabels: readonly string[],
 	nowMs: number,
@@ -143,10 +177,7 @@ export function assessDesktopVisibilityLeases(
 			}
 			return { complete: false, reason: "missing_window_lease" };
 		}
-		if (
-			lease.updatedAtMs > nowMs ||
-			nowMs - lease.updatedAtMs > DESKTOP_VISIBILITY_LEASE_TTL_MS
-		) {
+		if (!isCurrentLease(lease, nowMs)) {
 			if (nativeVisibleWindowLabels !== undefined && !nativelyVisible) {
 				continue;
 			}

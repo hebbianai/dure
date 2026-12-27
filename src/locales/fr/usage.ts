@@ -59,6 +59,7 @@ export const usage: Record<string, string> = {
 	"usage.limit.used": "{pct} % utilisés",
 	"usage.meter.viewDetails": "Voir le détail de l'utilisation {provider}",
 	"usage.reset.atWeekdayTime": "Réinitialisation {weekday} à {time}",
+	"usage.reset.inlineWeekdayTime": "réinitialisation {weekday} à {time}",
 	"usage.reset.in": "dans {reset}",
 	"usage.reset.inlineShort": "réinitialisation dans {reset}",
 	"usage.reset.passed": "réinitialisé : {time}",

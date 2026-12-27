@@ -29,7 +29,11 @@ vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
 }));
 
 beforeEach(() => {
-  useStore.setState({ installedAgents: [], uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" } });
+  useStore.setState({
+    installedAgents: [],
+    installedAgentsDetected: false,
+    uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode: "pro" },
+  });
   mocks.homeDir.mockReset().mockResolvedValue("C:\\Users\\me");
   mocks.providerPreflight.mockReset().mockImplementation(async ({ provider }) => ({
     provider,
@@ -156,8 +160,21 @@ describe("refreshInstalledProviders", () => {
 
   it("publishes a fresh detection to every surface that reads the store", async () => {
     readyFor(["codex", "gemini"]);
+    expect(useStore.getState().installedAgentsDetected).toBe(false);
     await refreshInstalledProviders();
     expect(useStore.getState().installedAgents).toEqual(["codex", "gemini"]);
+    expect(useStore.getState().installedAgentsDetected).toBe(true);
+  });
+
+  it("marks detection resolved even when no providers are installed, and leaves it false on failure", async () => {
+    mocks.homeDir.mockRejectedValueOnce(new Error("no home"));
+    await refreshInstalledProviders();
+    expect(useStore.getState().installedAgentsDetected).toBe(false);
+
+    readyFor([]);
+    await refreshInstalledProviders();
+    expect(useStore.getState().installedAgents).toEqual([]);
+    expect(useStore.getState().installedAgentsDetected).toBe(true);
   });
 
   it("keeps an older refresh's result when a newer one fails", async () => {

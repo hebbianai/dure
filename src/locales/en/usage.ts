@@ -59,6 +59,7 @@ export const usageEnglishTranslations: Record<string, string> = {
 	"usage.limit.used": "{pct}% used",
 	"usage.meter.viewDetails": "View {provider} usage details",
 	"usage.reset.atWeekdayTime": "Resets {weekday} at {time}",
+	"usage.reset.inlineWeekdayTime": "resets {weekday} at {time}",
 	"usage.reset.in": "in {reset}",
 	"usage.reset.inlineShort": "resets in {reset}",
 	"usage.reset.passed": "reset at {time}",

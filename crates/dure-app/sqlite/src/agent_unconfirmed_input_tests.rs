@@ -39,9 +39,15 @@ async fn seed_old_fallback(
         .await
         .unwrap();
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    crate::agent_queued_steer::requeue_refused_on(&mut tx, &interaction_binding(), &prepared, 202)
-        .await
-        .unwrap();
+    crate::agent_queued_steer::requeue_refused_on(
+        &mut tx,
+        false,
+        &interaction_binding(),
+        &prepared,
+        202,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     input
 }
@@ -326,6 +332,7 @@ async fn an_unconfirmed_drain_and_its_old_fallback_never_replay_after_restart() 
             let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
             crate::agent_queued_steer::requeue_refused_on(
                 &mut tx,
+                false,
                 &interaction_binding(),
                 &prepared,
                 202,
@@ -490,6 +497,25 @@ async fn reserve_head(store: &SqliteDomainStore, first: &AgentStartTurnIntentV1)
         .unwrap();
     assert_eq!(attempt.intent.client_message_id, first.client_message_id);
     assert!(attempt.newly_prepared);
+}
+
+#[tokio::test]
+async fn canceling_a_prepared_input_keeps_the_private_owner_out_of_its_receipt() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("cancel.sqlite")).await;
+    let first = queued_input(1);
+    reserve_head(&store, &first).await;
+    store
+        .cancel_queued_agent_turn_unless(&cancel(&first), 190, &|_| false)
+        .await
+        .unwrap();
+    let effect = store
+        .agent_input_effect(&first.interaction_session_id, &first.client_message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+    assert_eq!(effect.provider_receipt, None);
 }
 
 #[tokio::test]
@@ -987,4 +1013,162 @@ async fn a_claimed_drain_says_whether_someone_sent_it() {
         );
         assert_eq!(claimed.sent, sent, "{origin:?} {route:?}");
     }
+}
+
+#[tokio::test]
+async fn recovery_settles_queued_steers_by_sender() {
+    use dure_app::AgentQueuedInputRouteV1::{Backend, Sent};
+    for (origin, route, sent) in [
+        (None, Backend(None), false),
+        (None, Sent, true),
+        (
+            Some(dure_app::AgentInputOriginV1::Person),
+            Backend(None),
+            true,
+        ),
+    ] {
+        for (replace, cloud) in [(false, false), (false, true), (true, false)] {
+            let root = TempDir::new().unwrap();
+            let store = provision(&root.path().join("recovery.sqlite")).await;
+            store
+                .record_agent_turn_intent(&start_turn(), None)
+                .await
+                .unwrap();
+            let input = queued_input(1);
+            store
+                .queue_agent_input(&input, origin, route)
+                .await
+                .unwrap();
+            let prepared = store
+                .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+                .await
+                .unwrap()
+                .unwrap();
+            // A previous backend could mark even a client's drain as background.
+            sqlx::query("UPDATE agent_turn_effects SET provider_receipt_json = json_object('owner', 'previous', 'background', ?2) WHERE client_message_id = ?1")
+                .bind(input.client_message_id.as_str()).bind(origin.is_none())
+                .execute(&store.pool).await.unwrap();
+            let binding = if replace {
+                store
+                    .replace_agent_interaction_runtime(&replacement(1, 2, 1, 210))
+                    .await
+                    .unwrap()
+            } else {
+                interaction_binding()
+            };
+            for _ in 0..2 {
+                store
+                    .recover_agent_turn_effects(&binding, 220, cloud)
+                    .await
+                    .unwrap();
+                let effect = store
+                    .agent_input_effect(&input.interaction_session_id, &input.client_message_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(effect.timeline_cursor, prepared.timeline_cursor);
+                assert_eq!(
+                    effect.state,
+                    if sent || cloud {
+                        AgentTurnEffectStateV1::Uncertain
+                    } else {
+                        AgentTurnEffectStateV1::Failed
+                    }
+                );
+                assert_eq!(
+                    dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref()),
+                    sent || cloud
+                );
+                assert_eq!(
+                    tail(&store).await.queued_inputs.inputs.len(),
+                    usize::from(!sent && !cloud)
+                );
+                let lines = said_unconfirmed(&store).await;
+                assert_eq!(lines.len(), usize::from(sent));
+                if sent {
+                    assert_eq!(lines[0].0, input.client_message_id.as_str());
+                    assert_eq!(lines[0].1, start_turn().turn_id.as_str());
+                }
+                assert_eq!(sent_marks(&store).await, 0);
+            }
+        }
+    }
+}
+
+// v0.3.84 consumed the client mark at claim time and wrote no owner.
+async fn recover_legacy_drain(replace: bool, cloud: bool) {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("legacy.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    let session = &input.interaction_session_id;
+    store
+        .queue_agent_input(&input, None, dure_app::AgentQueuedInputRouteV1::Sent)
+        .await
+        .unwrap();
+    let claim = store
+        .claim_queued_agent_steer(session, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claim.sent);
+    sqlx::query("DELETE FROM agent_sent_inputs")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let changed = sqlx::query(
+        "UPDATE agent_turn_effects SET provider_receipt_json = NULL
+        WHERE client_message_id = ?1 AND state = 'prepared' AND EXISTS
+        (SELECT 1 FROM agent_queued_turns WHERE client_message_id = ?1 AND state = 'dispatched')",
+    )
+    .bind(input.client_message_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    assert_eq!(sent_marks(&store).await, 0);
+    let binding = if replace {
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 210))
+            .await
+            .unwrap()
+    } else {
+        interaction_binding()
+    };
+    for _ in 0..2 {
+        store
+            .recover_agent_turn_effects(&binding, 220, cloud)
+            .await
+            .unwrap();
+        let effect = store
+            .agent_input_effect(session, &input.client_message_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+        assert!(dure_app::agent_input_is_unconfirmed(
+            effect.provider_receipt.as_ref()
+        ));
+        assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+        assert_eq!(said_unconfirmed(&store).await.len(), 1);
+        assert_eq!(sent_marks(&store).await, 0);
+    }
+}
+
+#[tokio::test]
+async fn legacy_drain_on_attach() {
+    recover_legacy_drain(false, false).await;
+}
+
+#[tokio::test]
+async fn legacy_drain_on_replacement() {
+    recover_legacy_drain(true, false).await;
+}
+
+#[tokio::test]
+async fn legacy_drain_on_claude_cloud() {
+    recover_legacy_drain(false, true).await;
 }

@@ -113,3 +113,36 @@ describe("accountProfilesStoreSlice", () => {
 		expect(host.state.accounts).toHaveLength(1);
 	});
 });
+
+it("does not re-import a queued removal under the CLI's ID for the same generation", () => {
+	const host = harness();
+	const account = host.state.addAccount({ provider: "claude", name: "Desk", dir: "/accounts/claude-desk" });
+	host.state.removeAccount(account.id);
+	host.state.addRegisteredLogins({
+		providerId: "claude",
+		accountsRoot: "/accounts",
+		policy: null,
+		profiles: [account.id, "claude-desk"].map((referenceId) => ({
+			providerId: "claude",
+			schemaVersion: 1,
+			referenceId,
+			credentialGeneration: "same",
+		})),
+	});
+	expect(host.state.accounts).toEqual([]);
+});
+
+it("does not import a folder-only CLI reference while its app ID is being forgotten", () => {
+	const host = harness();
+	const account = host.state.addAccount({ provider: "antigravity", name: "Desk", dir: "/accounts/antigravity-desk" });
+	host.state.removeAccount(account.id);
+	host.state.addRegisteredLogins({
+		providerId: "antigravity",
+		accountsRoot: "/accounts",
+		policy: null,
+		profiles: [
+			{ providerId: "antigravity", schemaVersion: 1, referenceId: "antigravity-desk", credentialGeneration: "same" },
+		],
+	});
+	expect(host.state.accounts).toEqual([]);
+});

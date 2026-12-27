@@ -286,6 +286,7 @@ describe("the Claude usage view: limits and metrics", () => {
 			}),
 		);
 		expect(view.pct).toBe(97);
+		expect(view.room).toBeUndefined();
 		expect(view.limits).toEqual([
 			{
 				id: "model:Fable 5.1",
@@ -625,6 +626,8 @@ describe("the Codex usage view: limits", () => {
 				}),
 			}),
 		);
+		expect(view.pct).toBe(120);
+		expect(view.room).toBeUndefined();
 		expect(view.limits.map(({ id, value, reached }) => ({ id, value, reached }))).toEqual([
 			{ id: "codex-5h", value: "100%", reached: true },
 			// Rounds to 100% on screen but still has budget left.
@@ -663,24 +666,27 @@ describe("the Antigravity usage view", () => {
 		capturedAt = NOW - 120,
 		attemptedAt = NOW - 120,
 		error = null,
+		groupWindows,
 	}: {
 		credentialId?: string;
 		capturedAt?: number | null;
 		attemptedAt?: number;
 		error?: string | null;
+		groupWindows?: ReturnType<typeof quota>[];
 	} = {}) =>
 		servedLogin(credentialId, {
 			capturedAt,
 			source: capturedAt === null ? null : "check",
 			groupWindows:
-				capturedAt === null
+				groupWindows ??
+				(capturedAt === null
 					? []
 					: [
 							quota("Gemini Models", "weekly", 72, NOW + 2 * 86_400),
 							quota("Gemini Models", "5h", 20, NOW + 3_600),
 							quota("Claude and GPT models", "5h", 0, null),
 							quota("Claude and GPT models", "weekly", 100, NOW + 86_400),
-						],
+						]),
 			lastCheck: { checkedAt: attemptedAt, error },
 		});
 	const antigravity = (
@@ -720,6 +726,76 @@ describe("the Antigravity usage view", () => {
 			{ label: t("usage.agents.working"), value: "1" },
 		]);
 		expect(view.offerCollectorInstall).toBe(false);
+	});
+
+	it("handles partial exhaustion below 60% and at 0%, all pools exhausted, single pool, and no pool exhausted", () => {
+		const partialBelow60 = antigravity([
+			checked({
+				groupWindows: [
+					quota("Gemini Models", "5h", 2, NOW + 3_600),
+					quota("Gemini Models", "weekly", 52, NOW + 2 * 86_400),
+					quota("Claude and GPT models", "5h", 100, NOW + 3_600),
+					quota("Claude and GPT models", "weekly", 50, NOW + 86_400),
+				],
+			}),
+		]);
+		expect(partialBelow60.pct).toBe(52);
+		expect(partialBelow60.room).toBe("some");
+		expect(
+			partialBelow60.limits.find((row) => row.id === "Claude and GPT models/5h")
+				?.reached,
+		).toBe(true);
+
+		const partialAtZero = antigravity([
+			checked({
+				groupWindows: [
+					quota("Gemini Models", "5h", 0, NOW + 3_600),
+					quota("Gemini Models", "weekly", 0, NOW + 2 * 86_400),
+					quota("Claude and GPT models", "5h", 100, NOW + 3_600),
+					quota("Claude and GPT models", "weekly", 50, NOW + 86_400),
+				],
+			}),
+		]);
+		expect(partialAtZero.pct).toBe(0);
+		expect(partialAtZero.room).toBe("some");
+
+		const allExhausted = antigravity([
+			checked({
+				groupWindows: [
+					quota("Gemini Models", "5h", 100, NOW + 3_600),
+					quota("Gemini Models", "weekly", 52, NOW + 2 * 86_400),
+					quota("Claude and GPT models", "5h", 100, NOW + 3_600),
+					quota("Claude and GPT models", "weekly", 50, NOW + 86_400),
+				],
+			}),
+		]);
+		expect(allExhausted.pct).toBe(100);
+		expect(allExhausted.room).toBe("none");
+
+		const singlePoolExhausted = antigravity([
+			checked({
+				groupWindows: [
+					quota("Gemini Models", "5h", 100, NOW + 3_600),
+					quota("Gemini Models", "weekly", 40, NOW + 2 * 86_400),
+				],
+			}),
+		]);
+		expect(singlePoolExhausted.pct).toBe(100);
+		expect(singlePoolExhausted.room).toBe("none");
+
+		const noneExhausted = antigravity([
+			checked({
+				groupWindows: [
+					quota("Gemini Models", "5h", 20, NOW + 3_600),
+					quota("Gemini Models", "weekly", 52, NOW + 2 * 86_400),
+					quota("Claude and GPT models", "5h", 35, NOW + 3_600),
+					quota("Claude and GPT models", "weekly", 64, NOW + 86_400),
+				],
+			}),
+		]);
+		// The group with the most room, not the fuller one at 64%.
+		expect(noneExhausted.pct).toBe(52);
+		expect(noneExhausted.room).toBe("all");
 	});
 
 	it.each([
@@ -775,6 +851,7 @@ describe("the Grok Build usage view", () => {
 			weekly: { usedPercent: 27.5, resetsAt: NOW + 86_400 },
 		});
 		expect(view.pct).toBe(27.5);
+		expect(view.room).toBeUndefined();
 		expect(view.limits).toHaveLength(1);
 		expect(view.limits[0]).toMatchObject({
 			label: t("usage.window.weeklyAllModels"),

@@ -91,17 +91,18 @@ export function firstStartOffer(
 			facts.rows.some((each) => each.facts?.replied === undefined)
 		)
 			return;
-		const waiting = facts.rows.find(
+		const eligible = facts.rows.filter(
 			({ row, facts: words }) =>
 				words?.answered &&
 				words.replied === false &&
-				row.unread > 0 &&
 				!view.conversations?.includes(row.key) &&
 				row.with.some(
 					(party) =>
 						party.kind === "agent" && party.principal === row.newest.author,
 				),
 		);
+		const waiting =
+			eligible.find(({ row }) => row.unread > 0) ?? eligible[0];
 		return waiting ? { id: "reply", row: waiting.row } : undefined;
 	}
 	if (facts.read && !facts.hasAgents && !view.newOpen && !seen.includes("new"))

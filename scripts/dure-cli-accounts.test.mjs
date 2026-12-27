@@ -164,6 +164,7 @@ test("a response for a different account is refused instead of reported as regis
 });
 
 test("the CLI dispatches accounts help without an app, registry or backend", () => {
+  assert.match(ACCOUNTS_HELP, /open Settings → Agents, the new-agent dialog/u);
   const root = mkdtempSync(join(tmpdir(), "dure-accounts-help-"));
   const cli = join(import.meta.dirname, "../cli/dure.mjs");
   const env = { PATH: process.env.PATH, HOME: join(root, "home"), DURE_HOME: join(root, "dure"),

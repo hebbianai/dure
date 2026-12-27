@@ -3,12 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { APP_ROOT_REFUSALS, appRootDirectory, ensureAppRoot } from "./app-control-location.mjs";
+import { APP_ROOT_REFUSALS, appRootDirectory, ensureAppRoot, requireClosedHome } from "./app-control-location.mjs";
 import { askingAgain } from "./backend-admission.mjs";
 import { DEFAULT_BACKEND_PROFILE_DEADLINE_MS } from "./backend-profiles.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 import { sessionInboxMayExist, sessionStartPending } from "./orchestration-failure.mjs";
-import { runEntryPoint } from "./process-exit.mjs";
+import { isEntryPoint, runEntryPoint } from "./process-exit.mjs";
 import {
   checkpointCursor,
   createOrchestrationRequest,
@@ -376,8 +376,9 @@ function argumentValue(argumentsList, name) {
   return argumentsList[index + 1];
 }
 
-if (process.argv[1] === new URL(import.meta.url).pathname) {
+if (isEntryPoint(import.meta)) {
   await runEntryPoint(async () => {
+    requireClosedHome();
     const argumentsList = process.argv.slice(2);
     const event = argumentValue(argumentsList, "--event") ?? "session_start";
     // A launch that delivers its integration passes the receipt inline, as

@@ -816,13 +816,22 @@ where
                 )
                 .await?;
             attach_progress::reached(AttachStep::Register);
-            if self
+            if let Err(error) = self
                 .runtime_registry
-                .register(attached.binding.clone(), Arc::clone(&attached.commands))
-                .is_err()
+                .register_attached(
+                    &self.conversation_service,
+                    &attached.binding,
+                    Arc::clone(&attached.commands),
+                )
+                .await
             {
                 attached.handler.abort();
-                return Err(conflict());
+                return Err(match error {
+                    crate::agent_conversation_api::AgentConversationApiErrorV1::Conflict => {
+                        conflict()
+                    }
+                    _ => unavailable(),
+                });
             }
             Ok::<_, Error>(attached)
         })

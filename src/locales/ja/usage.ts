@@ -59,6 +59,7 @@ export const usage: Record<string, string> = {
 	"usage.limit.used": "{pct}% 使用",
 	"usage.meter.viewDetails": "{provider} の使用量の詳細を表示",
 	"usage.reset.atWeekdayTime": "({weekday}) {time}にリセット",
+	"usage.reset.inlineWeekdayTime": "({weekday}) {time}にリセット",
 	"usage.reset.in": "{reset}後",
 	"usage.reset.inlineShort": "{reset} 後にリセット",
 	"usage.reset.passed": "{time}にリセット済み",
