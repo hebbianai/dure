@@ -320,3 +320,187 @@ async fn busy_terminal_surfaces_occupied_target_before_busy_without_blocking_emp
     );
     assert!(launcher.requests().is_empty());
 }
+
+struct SignedInDelegate {
+    native: provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer,
+}
+
+impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for SignedInDelegate {
+    fn platform_home(&self) -> Option<&std::path::Path> {
+        self.native.platform_home()
+    }
+    fn check_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &std::path::Path,
+    ) -> Result<(), provider_credential_profile::ProviderCredentialLaunchFailureV1> {
+        self.native.check_links(provider_id, directory)
+    }
+    fn blocked_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &std::path::Path,
+    ) -> Option<dure_provider_profile::BlockedProfileLinks> {
+        self.native.blocked_links(provider_id, directory)
+    }
+    fn prepare(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &std::path::Path,
+    ) -> Result<
+        dure_provider_profile::PreparedProviderProfileLaunch,
+        provider_credential_profile::ProviderCredentialLaunchFailureV1,
+    > {
+        self.native.prepare(provider_id, directory)
+    }
+    fn observe_login(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: Option<&std::path::Path>,
+        _reference_ids: &[String],
+        _observed_at_ms: i64,
+    ) -> crate::provider_login_observation::ProviderLoginObservationV1 {
+        crate::provider_login_observation::ProviderLoginObservationV1 {
+            signed_in: Some(true),
+            ..Default::default()
+        }
+    }
+}
+
+/// `provider_recovery.get` lists only occupied profiles in `blockedProfiles`
+/// (omitting empty and unreadable folders), and occupied-target refusals name
+/// the next usable account with room in `details.alternative` for both busy
+/// and idle sources (#3530).
+#[tokio::test]
+async fn provider_recovery_lists_blocked_profiles_and_refusal_names_alternative() {
+    use dure_app::{ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore};
+
+    let (root, _destination, mut state, runtime) = structured::fixture("codex", false, false).await;
+    make_fixture_mutation_authority(&mut state);
+    state.credential_profiles = Arc::new(
+        provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
+            root.path().to_path_buf(),
+            Arc::clone(&state.store),
+            Arc::new(SignedInDelegate {
+                native:
+                    provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
+                        root.path().to_path_buf(),
+                        Some(root.path().to_path_buf()),
+                    ),
+            }),
+        ),
+    );
+    *runtime.activity.lock().unwrap() = Some(working_activity());
+
+    let (occupied_profile, occupied_dir) =
+        register_target_account(&root, &state, "occupied-account", "codex-occupied").await;
+    fs::create_dir_all(occupied_dir.join("sessions")).unwrap();
+    fs::write(occupied_dir.join("sessions/live.jsonl"), b"live\n").unwrap();
+
+    let (spare_profile, _spare_dir) =
+        register_target_account(&root, &state, "spare-account", "codex-spare").await;
+
+    let (_missing_profile, missing_dir) =
+        register_target_account(&root, &state, "missing-account", "codex-missing").await;
+    fs::remove_dir_all(&missing_dir).unwrap();
+
+    // 1. `provider_recovery.get` reports only the occupied profile in `blockedProfiles`.
+    let mut recovery_req = orchestration_backend_request(&state, "recovery-get", "", Value::Null);
+    recovery_req.operation = "provider_recovery.get".into();
+    recovery_req.expected.required_capabilities.clear();
+    recovery_req.body = json!({ "schemaVersion": 1, "providerId": "codex" });
+    let recovery = dispatch(&state, &recovery_req).await.unwrap();
+    let blocked = recovery["blockedProfiles"].as_array().unwrap();
+    assert_eq!(blocked.len(), 1, "{blocked:?}");
+    assert_eq!(blocked[0]["referenceId"], "occupied-account");
+    assert_eq!(blocked[0]["check"], "credential_overlay_wrong_type");
+    assert_eq!(blocked[0]["entries"], json!(["sessions"]));
+    assert!(blocked[0].get("more").is_none());
+
+    // 2. Enable recovery policy with source, occupied, and spare accounts.
+    let profiles = state
+        .store
+        .provider_credential_profiles(&ProviderIdV1::new("codex").unwrap())
+        .await
+        .unwrap();
+    let find = |id: &str| {
+        profiles
+            .iter()
+            .find(|p| p.reference_id == id)
+            .unwrap()
+            .clone()
+    };
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: ProviderIdV1::new("codex").unwrap(),
+                expected_revision: 0,
+                idempotency_key: "policy-1".into(),
+                enabled: true,
+                accounts: vec![
+                    ProviderRecoveryAccountV1 {
+                        profile: find("move-account"),
+                        name: "Move".into(),
+                    },
+                    ProviderRecoveryAccountV1 {
+                        profile: find("occupied-account"),
+                        name: "Occupied".into(),
+                    },
+                    ProviderRecoveryAccountV1 {
+                        profile: find("spare-account"),
+                        name: "Spare".into(),
+                    },
+                ],
+                continue_after_reset: false,
+                groups: Vec::new(),
+            },
+            10,
+        )
+        .await
+        .unwrap();
+    let _ = spare_profile;
+
+    // 3. Busy source + occupied target includes `details.alternative: "spare-account"`.
+    let busy_err = agent_runtime_transition_apply::apply(
+        &state,
+        "busy-alt",
+        account_switch_body(
+            AgentInteractionProfileV1::StructuredProtocol,
+            occupied_profile.clone(),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        busy_err.details,
+        Some(json!({
+            "reasonCheck": "credential_overlay_wrong_type",
+            "alternative": "spare-account",
+        }))
+    );
+
+    // 4. Idle source + occupied target includes the same `details.alternative`.
+    *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence {
+        working: false,
+        ..working_activity()
+    });
+    let idle_err = agent_runtime_transition_apply::apply(
+        &state,
+        "idle-alt",
+        account_switch_body(
+            AgentInteractionProfileV1::StructuredProtocol,
+            occupied_profile,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        idle_err.details,
+        Some(json!({
+            "reasonCheck": "credential_overlay_wrong_type",
+            "alternative": "spare-account",
+        }))
+    );
+}

@@ -8,7 +8,7 @@ import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { landedTurnFailure, readLastTurnFailure, terminalSessionEnded } from "./last-turn-failure.mjs";
 import { nativeTargetExited, runningConversation } from "./managed-rehost-source-host.mjs";
-import { registeredAccountLabel } from "./registered-account-profiles.mjs";
+import { alternativeAccountProfile, registeredAccountLabel } from "./registered-account-profiles.mjs";
 import { readSwitchTarget, switchAccountArgs, switchLimitMessage } from "./run-account-target.mjs";
 import { runCommandLine, sentence } from "./run-reference.mjs";
 import { serversStaying } from "./servers-staying.mjs";
@@ -21,7 +21,8 @@ import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-s
 import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { agentRunningConversation } from "./conversation-holders.mjs";
 import { ownLoginFailure, preparationCheck } from "./contracts/agent-login-failures.mjs";
-import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
+import { accountFolderConflictSentence, accountFolderSentence, OWN_ENTRY_CHECKS }
+  from "./contracts/account-preparation-check.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
 import { confirmedSwitchArgs } from "./run-account-switch-format.mjs";
 import { busyNews, isSourceBusyRefusal, isSourceRetained, lookUntilIdle, ownLoginComesBack,
@@ -208,6 +209,34 @@ export async function collectRunAccountSwitch({
   if (!confirmRestart && !closed &&
       sameAgentExecutionProfile(sourceProfile, selected)) {
     return { ...unchanged, ...(held ? { atRest: held } : {}) };
+  }
+  // Surface an already-known target folder conflict in preview before
+  // suggesting Apply/restart or asking to stop work (#3530). Only profiles
+  // explicitly reported in `blockedProfiles` trigger this; unknown/older
+  // backends proceed normally.
+  if (!confirmRestart && profile?.blocked) {
+    const alternative = alternativeAccountProfile(profiles, { sourceProfile, targetProfile: profile });
+    const alternativeLabel = alternative && registeredAccountLabel(profiles, alternative);
+    const conflictSentence = accountFolderConflictSentence(profile.blocked);
+    const login = `The login of ${accountLabel ?? account} ${TARGET_LOGIN.managed_provider_credential_unavailable}`;
+    return {
+      ...base,
+      account,
+      ...(accountLabel ? { accountLabel } : {}),
+      ok: false,
+      state: "refused",
+      execution: "not_requested",
+      blockedFolder: profile.blocked,
+      ...(alternative ? { alternative: alternative.referenceId, alternativeLabel } : {}),
+      error: {
+        code: "provider_credential_profile_unavailable",
+        remoteCode: "provider_credential_profile_unavailable",
+        reasonCheck: profile.blocked.check,
+        ...(alternative ? { alternative: alternative.referenceId } : {}),
+        message: `${login}. ${conflictSentence} Nothing was stopped or switched.`,
+      },
+      continuation: { status: statusCommand(run.agentId, backend) },
+    };
   }
   const unsupported = sharingUnsupported({ providerId: run.providerId, profiles, backend });
   if (unsupported) return failure(unsupported.code, unsupported.message);
@@ -670,18 +699,34 @@ export async function collectRunAccountSwitch({
     });
     const failure = ownLoginFailure(report.error.remoteCode);
     const login = TARGET_LOGIN[failure] && `The login of ${accountLabel ?? account} ${TARGET_LOGIN[failure]}`;
-    const refused = (message) => ({ ...applied, ok: false, state: "refused", execution: "refused",
-      error: { ...report.error, message } });
+    const folder = failure === "managed_provider_credential_unavailable" &&
+      accountFolderSentence({ code: report.error.remoteCode, message: report.error.message });
+    const check = failure === "managed_provider_credential_unavailable" && preparationCheck(report.error.reasonCheck);
+    const occupied = Boolean(folder) || OWN_ENTRY_CHECKS.includes(check);
+    const alternative = occupied
+      ? alternativeAccountProfile(profiles, {
+        sourceProfile,
+        targetProfile: profile,
+        preferredId: report.error.alternative,
+      })
+      : undefined;
+    const alternativeId = report.error.alternative ?? alternative?.referenceId;
+    const alternativeLabel = alternative
+      ? registeredAccountLabel(profiles, alternative)
+      : report.error.alternative;
+    const refused = (message) => ({
+      ...applied,
+      ok: false,
+      state: "refused",
+      execution: "refused",
+      ...(occupied && alternativeId ? { alternative: alternativeId, alternativeLabel } : {}),
+      error: { ...report.error, message },
+    });
     if (report.error.remoteCode === "antigravity_first_setup_open") return refused(report.error.message);
     // The account folder's own entries the backend names, said as a start
     // says them, with what to do. The backend names them only when it refuses
     // the login before admitting the switch, so this switch changed nothing,
-    // whatever the read after it shows (#2733).
-    const folder = failure === "managed_provider_credential_unavailable" &&
-      accountFolderSentence({ code: report.error.remoteCode, message: report.error.message });
-    // Any other check of that folder the refusal names beside its code, with
-    // what fixes it, which comes before admission as those entries do (#2662).
-    const check = failure === "managed_provider_credential_unavailable" && preparationCheck(report.error.reasonCheck);
+    // whatever the read after it shows (#2733, #3530).
     const folderRefusal = folder ? `${login}. ${folder} Nothing was stopped or switched.`
       : check ? `${targetCheckWords(`The login of ${accountLabel ?? account}`, check)} Nothing was stopped or switched.`
       : undefined;

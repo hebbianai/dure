@@ -353,7 +353,7 @@ describe("headless runtime command", () => {
   });
 
   const checkWords = "can't be used on this backend: its folder has its own files, folders or links where Dure " +
-    "shares the provider's, so move them out of that folder.";
+    "shares the provider's; leave active files intact and use another account or sign in separately.";
   it.each([
     ["names what to fix in the switched-to login's folder", "credential_overlay_wrong_type", "work",
       `The login of work ${checkWords}`],
