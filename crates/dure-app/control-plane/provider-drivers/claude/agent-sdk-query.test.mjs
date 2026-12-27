@@ -1853,7 +1853,7 @@ test("context usage pairs only the final main request with its own model window"
 
 const apiModel = "claude-opus-5-5";
 const extendedModel = apiModel + "[1m]";
-const windows = {
+const modelWindows = {
 	[extendedModel]: { contextWindow: 1_000_000 },
 	[apiModel]: { contextWindow: 200_000 },
 };
@@ -1869,15 +1869,15 @@ test("context usage takes the initialized window, even with a plain subagent, an
 	const prepared = binding(45, null);
 	const observed = observations(prepared);
 	const beforeResult = [mainRequest(), { ...mainRequest(), parent_tool_use_id: "child" }];
-	const resultPatch = { modelUsage: windows };
+	const resultPatch = { modelUsage: modelWindows };
 	const controller = await createController(prepared, observed, scriptedQuery(observed, {
 		assistantMessages: false, initialization: { model: extendedModel }, beforeResult, resultPatch,
 	}));
 	await controller.startTurn({ clientMessageId: "extended", input: "go" });
-	resultPatch.modelUsage = { [apiModel]: windows[apiModel] };
+	resultPatch.modelUsage = { [apiModel]: modelWindows[apiModel] };
 	await controller.startTurn({ clientMessageId: "wrong-window", input: "go" });
 	await controller.takeTurnSettings({ model: "claude-haiku-5", effort: null });
-	resultPatch.modelUsage = { ...windows, "claude-haiku-5": { contextWindow: 100_000 } };
+	resultPatch.modelUsage = { ...modelWindows, "claude-haiku-5": { contextWindow: 100_000 } };
 	await controller.startTurn({ clientMessageId: "wrong-message", input: "go" });
 	beforeResult.splice(0, beforeResult.length, mainRequest("claude-haiku-5"));
 	await controller.startTurn({ clientMessageId: "changed", input: "go" });
@@ -1898,7 +1898,7 @@ test("context usage keeps the real main request before an API error or synthetic
 	const beforeResult = [];
 	const controller = await createController(prepared, observed, scriptedQuery(observed, {
 		assistantMessages: false, initialization: { model: extendedModel }, beforeResult,
-		resultPatch: { modelUsage: windows, is_error: true, result: "API Error: 529 Overloaded" },
+		resultPatch: { modelUsage: modelWindows, is_error: true, result: "API Error: 529 Overloaded" },
 	}));
 	for (const [index, failure] of [
 		error,
@@ -1927,7 +1927,7 @@ for (const [pick, ran, expected] of [
 	test(`context usage after picking ${pick} mid-turn records the model that ran ${ran}`, async () => {
 		const prepared = binding(48, null);
 		const observed = observations(prepared);
-		const modelUsage = { ...windows, [initialModel]: { contextWindow: 100_000 } };
+		const modelUsage = { ...modelWindows, [initialModel]: { contextWindow: 100_000 } };
 		let stream;
 		const query = steeredQuery(observed, (output) => {
 			stream = output;
@@ -2010,7 +2010,7 @@ test("context usage takes the final delta of the same main request only", async 
 	];
 	const controller = await createController(prepared, observed, scriptedQuery(observed, {
 		assistantMessages: false, initialization: { model: apiModel }, beforeResult,
-		resultPatch: { modelUsage: windows },
+		resultPatch: { modelUsage: modelWindows },
 	}));
 	await controller.startTurn({ clientMessageId: "usage-stream", input: "go" });
 	await controller.close();
