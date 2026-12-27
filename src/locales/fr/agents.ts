@@ -973,6 +973,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.finish": "Finir le redémarrage",
 	"agents.restart.checkFailed": "Dure n’a pas pu vérifier si le redémarrage est toujours en cours. Réessayez.",
 	"agents.restart.finishFailed": "Impossible de terminer le redémarrage : {error}",
+	"agents.restart.settingsNotKept": "Le modèle et l’effort de {name} n’ont peut-être pas été conservés : le Dure de ce serveur ne peut pas les lire. Vérifiez-les avant de continuer.",
 	"agents.keepAwake.on": "Garder éveillé",
 	"agents.keepAwake.off": "Autoriser le repos",
 	"agents.keepAwake.failed": "Impossible de modifier si {name} reste éveillé. Réessayez.",
