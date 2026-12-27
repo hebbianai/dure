@@ -51,7 +51,8 @@ import type { Agent } from "@/types";
 import { buttonDisabled } from "@/qa/buttonDisabled";
 import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
 import { NativeAgentResponseView } from "./NativeAgentResponseView";
-import { useAgentSessionRehostPublication } from "@/components/workspace/useAgentSessionWindowRehost";
+import { AgentUpdateAutomatic } from "./AgentUpdateNotice";
+import { usePaneRehost } from "@/components/workspace/useAgentSessionWindowRehost";
 
 const mocks = vi.hoisted(() => ({
 	read: vi.fn(),
@@ -154,7 +155,7 @@ function Terminal() {
 }
 type ViewProps = ComponentProps<typeof NativeAgentResponseView>;
 function Pane({ paneId, ...props }: ViewProps & { paneId: string }) {
-	const rehost = useAgentSessionRehostPublication(props.agent, paneId);
+	const rehost = usePaneRehost(props.agent, paneId);
 	return <NativeAgentResponseView {...props} rehost={rehost} />;
 }
 const view = (
@@ -894,24 +895,63 @@ describe("Pro conversation view", () => {
 		const press = () => executeAgentSessionWindowCommand({ ...source, step: "run", command: "update" });
 		const offer = { version: "0.2.151", refused: false, refreshing: false, rowText: null };
 		const button = { name: t("agents.update.paneAction", { version: offer.version }) };
+		const spaces = useStore.getState().spaces;
+		function mountPane() {
+			const pane = render(view(agent, false, source.panelId));
+			showConversation();
+			return pane;
+		}
 		beforeEach(() => {
+			mocks.update.mockReset();
 			mocks.inputWhileWorking = "host_predates";
 			olderRelease();
 			useStore.setState({
+				spaces: [{ id: "space", name: "Source" }, { id: "other", name: "Other" }],
 				layouts: { space: { panels: {
 					"pane-one": { contentComponent: "agent", params: { agentRef: { agentId: agent.id } } },
 				} } },
 			});
 			runtime("working");
-			render(view(agent, false, source.panelId));
-			showConversation();
+			render(<AgentUpdateAutomatic />);
 		});
 		afterEach(async () => {
 			await executeAgentSessionWindowCommand({ ...source, step: "unwatch" });
-			useStore.setState({ layouts: {} });
+			act(() => useStore.setState({ spaces, layouts: {} }));
+		});
+
+		it("offers and runs the update from Work with only a saved layout", async () => {
+			await expect(watch()).resolves.toMatchObject({ presentation: offer });
+			mocks.update.mockResolvedValueOnce({ kind: "refused", message: "offline" });
+			await act(press);
+			expect(mocks.update).toHaveBeenCalledOnce();
+			await expect(watch()).resolves.toMatchObject({
+				presentation: { ...offer, refused: true, rowText: expect.stringContaining("offline") },
+			});
+		});
+
+		it("keeps a running update when the Space leaves the cache", async () => {
+			const pane = mountPane();
+			mocks.update.mockResolvedValueOnce({ kind: "waiting", reason: "agent_working", message: "" });
+			await act(press);
+			pane.unmount();
+			await expect(watch()).resolves.toMatchObject({
+				presentation: { ...offer, version: null, rowText: t("agents.update.state.working") },
+			});
+		});
+
+		it("accepts the original route after Move to Space and rejects it once the pane is gone", async () => {
+			await expect(watch()).resolves.toMatchObject({ presentation: offer });
+			act(() => useStore.setState(({ layouts }) => ({ layouts: { other: layouts.space } })));
+			mocks.update.mockResolvedValueOnce({ kind: "refused", message: "offline" });
+			await act(press);
+			expect(mocks.update).toHaveBeenCalledOnce();
+			act(() => useStore.setState({ layouts: {} }));
+			await expect(press()).rejects.toThrow(/mismatch/);
+			expect(mocks.update).toHaveBeenCalledOnce();
 		});
 
 		it.each(["the large window", "both windows"])("adds one row for two presses in %s and publishes its progress", async (where) => {
+			mountPane();
 			expect(screen.getByRole("button", button)).toBeTruthy();
 			await expect(watch()).resolves.toMatchObject({ presentation: offer });
 			let finish!: (outcome: unknown) => void;
@@ -934,10 +974,13 @@ describe("Pro conversation view", () => {
 			const waiting = `${t("agents.update.state.working")}. ${t("agents.update.refreshNow")}`;
 			expect(screen.getByText(waiting)).toBeTruthy();
 			expect(screen.queryByRole("button", button)).toBeNull();
-			await expect(watch()).resolves.toMatchObject({ presentation: { ...offer, version: null, rowText: waiting } });
+			await expect(watch()).resolves.toMatchObject({
+				presentation: { ...offer, version: null, rowText: t("agents.update.state.working") },
+			});
 		});
 
 		it("shares the pane's refusal, retry and Refresh lock", async () => {
+			mountPane();
 			let stop = () => {};
 			act(() => { stop = beginPaneActionProgress(source.panelId, "rehost"); });
 			try {

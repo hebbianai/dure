@@ -1,7 +1,10 @@
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { isRecord } from "@/lib/payloadGuards";
+import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
+
+export const AGENT_SESSION_SOURCE_READY = "dure://agent-session/source-ready";
 
 /** A surface a source pane owns and its Agent's large window mirrors: a plain
  * JSON presentation the pane computes, and commands that run on the pane's
@@ -47,6 +50,7 @@ export interface AgentSessionPaneChannelBackend {
 		payload: PresentationPayload<unknown>,
 	): Promise<void>;
 	listenPresentation(listener: (payload: unknown) => void): Promise<() => void>;
+	listenSourceReady?(listener: (label: unknown) => void): Promise<() => void>;
 }
 
 export interface AgentSessionPaneChannelPublication<Surface> {
@@ -109,6 +113,8 @@ export function createAgentSessionPaneChannel<
 
 	const backend: AgentSessionPaneChannelBackend = {
 		currentWindowLabel: () => getCurrentWebviewWindow().label,
+		listenSourceReady: (listener) =>
+			listenWhenReady(AGENT_SESSION_SOURCE_READY, ({ payload }) => listener(payload)),
 		emitPresentation: (targetWindowLabel, payload) =>
 			emitTo(
 				{ kind: "WebviewWindow", label: targetWindowLabel },
@@ -294,12 +300,33 @@ export function createAgentSessionPaneChannel<
 				watch: (onPresentation) => {
 					let disposed = false;
 					let lastAccepted = -1;
+					let confirmed = false;
 					let stop: (() => void) | undefined;
-					const accept = (snapshot: Snapshot) => {
-						if (disposed || snapshot.sequence <= lastAccepted) return;
+					const accept = (snapshot: Snapshot, answer = false) => {
+						if (disposed || snapshot.sequence < lastAccepted) return;
+						if (snapshot.sequence === lastAccepted && (!answer || confirmed)) return;
 						lastAccepted = snapshot.sequence;
+						confirmed = true;
 						onPresentation(snapshot.presentation);
 					};
+					let watch = 0;
+					const ask = async () => {
+						const current = ++watch;
+						const result = await send({ action: spec.action, step: "watch" });
+						if (current !== watch || result.kind !== `${spec.action}_watched`) return;
+						const snapshot = parseSnapshot(result as unknown as Record<string, unknown>);
+						if (snapshot) accept(snapshot, true);
+					};
+					// Reloading loses the source's watchers. Withdraw its old answer
+					// immediately and ignore any outstanding reply from that page.
+					const stopReady = transport.listenSourceReady && disposableListener(
+						transport.listenSourceReady((label) => {
+							if (disposed || !stop || label !== source.sourceWindowLabel) return;
+							confirmed = false;
+							onPresentation(null);
+							void ask().catch(() => {});
+						}),
+					);
 					void transport
 						.listenPresentation((candidate) => {
 							if (
@@ -317,19 +344,12 @@ export function createAgentSessionPaneChannel<
 								return;
 							}
 							stop = unlisten;
-							return send({ action: spec.action, step: "watch" });
-						})
-						.then((result) => {
-							if (!result) return;
-							const snapshot =
-								result.kind === `${spec.action}_watched`
-									? parseSnapshot(result as unknown as Record<string, unknown>)
-									: undefined;
-							if (snapshot) accept(snapshot);
+							return ask();
 						})
 						.catch(() => {});
 					return () => {
 						disposed = true;
+						stopReady?.();
 						stop?.();
 						void send({ action: spec.action, step: "unwatch" }).catch(
 							() => {},

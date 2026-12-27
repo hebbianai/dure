@@ -18,7 +18,7 @@ import {
 	paneAgentId,
 } from "@/lib/workspace/pane/paneOwnership";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, Space } from "@/types";
 import type {
 	AgentSessionWindowCommandExecution,
 	AgentSessionWindowCommandResult,
@@ -28,9 +28,11 @@ import { executeAgentSessionLaunchSelectionStep } from "./agentSessionWindowLaun
 import { agentSessionRehost } from "./agentSessionWindowRehost";
 import { activateLargeViewSourcePane } from "./largeViewSourcePane";
 import { revalidateMountedPaneWindow } from "./mountedPaneWindow";
+import { MAIN_WINDOW_LABEL, spaceWindowAccepts } from "./windowLabel";
 
 interface AgentSessionWindowPresentationState {
 	readonly agents: readonly Agent[];
+	readonly spaces: readonly Pick<Space, "id" | "kind">[];
 }
 
 export interface AgentSessionWindowCommandRuntime {
@@ -101,12 +103,20 @@ function requireSourceAgent(
 	>,
 	presentationRuntime: AgentSessionWindowCommandRuntime,
 ): void {
+	const matches = (desktopId: string) =>
+		presentationRuntime.readPaneAgentId(desktopId, command.panelId) ===
+		command.agentId;
+	if (matches(command.desktopId)) return;
+	// Move to Space keeps the pane ID. Only the main window publishes
+	// updates, and a popout belongs to another window.
 	if (
-		presentationRuntime.readPaneAgentId(command.desktopId, command.panelId) !==
-		command.agentId
-	) {
-		throw new Error(sourceAgentMismatch(command.action));
-	}
+		command.action === "agent_rehost" &&
+		presentationRuntime.readState().spaces.some(
+			(space) => spaceWindowAccepts(space, MAIN_WINDOW_LABEL) && matches(space.id),
+		)
+	)
+		return;
+	throw new Error(sourceAgentMismatch(command.action));
 }
 
 /** Executes a command inside the window that owns its selected pane. */
@@ -260,7 +270,7 @@ export async function executeAgentSessionWindowCommand(
 		if (command.step !== "unwatch")
 			requireSourceAgent(command, presentationRuntime);
 		if (command.action === "agent_rehost")
-			return agentSessionRehost.execute(command);
+			return agentSessionRehost.execute({ ...command, panelId: command.agentId });
 		if (command.action === "launch_selection")
 			return executeAgentSessionLaunchSelectionStep(command);
 		return executeAgentSessionChatPaneStep(command);

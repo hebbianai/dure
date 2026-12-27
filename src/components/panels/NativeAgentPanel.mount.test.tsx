@@ -423,7 +423,7 @@ function mountedAgent(index: number): Agent {
 }
 
 describe("NativeAgentPanel mount", () => {
-	it.each(["local", "ssh"])("publishes a strip only for a local Conversation, even as a status card (%s)", async (host) => {
+	it.each(["local", "ssh"])("leaves update publication to the window when showing a status card (%s)", async (host) => {
 		const agent = mountedAgent(host === "local" ? 0 : 1);
 		const props = panelProps(agent.id);
 		const command = {
@@ -435,9 +435,7 @@ describe("NativeAgentPanel mount", () => {
 		/>);
 		try {
 			const watch = () => agentSessionRehost.execute({ ...command, step: "watch" });
-			await expect(watch()).resolves.toMatchObject({
-				presentation: host === "local" ? { version: null, refreshing: false, refused: false, rowText: null } : null,
-			});
+			await expect(watch()).resolves.toMatchObject({ presentation: null });
 			view.unmount();
 			await expect(watch()).resolves.toMatchObject({ presentation: null });
 		} finally {

@@ -8,7 +8,7 @@ import {
 } from "./agentSessionWindowPaneChannel";
 
 /** Only the strip crosses windows. The candidate and its backend stay with
- * the source pane, which decides whether it can still take the press. */
+ * the window that owns the run. The channel key is the agent ID. */
 interface RehostPresentation {
 	version: string | null;
 	rowText: string | null;

@@ -27,13 +27,14 @@ function sourcePaneMirror<Command extends AgentSessionPaneChannelStep, Mirror>(
 		send: (command: Command) => Promise<{ readonly kind: string }>,
 	) => Mirror,
 	transport?: AgentSessionWindowCommandBackend,
+	key?: string,
 ): Mirror | undefined {
 	const source = route.sourcePaneOwnerId
 		? parseLargeViewSourcePaneOwnerId(route.sourcePaneOwnerId)
 		: undefined;
 	if (!source) return undefined;
 	return mirror(
-		{ sourceWindowLabel: route.sourceWindowLabel, paneId: source.panelId },
+		{ sourceWindowLabel: route.sourceWindowLabel, paneId: key ?? source.panelId },
 		async (command) => {
 			try {
 				return await requestAgentSessionPaneChannelStep(
@@ -83,5 +84,5 @@ export function agentSessionWindowRehost(
 	route: AgentSessionWindowRoute,
 	transport?: AgentSessionWindowCommandBackend,
 ) {
-	return sourcePaneMirror(route, agentSessionRehost.mirror, transport);
+	return sourcePaneMirror(route, agentSessionRehost.mirror, transport, route.agentId);
 }

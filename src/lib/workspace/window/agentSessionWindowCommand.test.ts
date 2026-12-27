@@ -98,6 +98,60 @@ function movePlan(operationId = "operation-1") {
 }
 
 describe("large-view source command routing", () => {
+	it("announces the source only after its commands can be watched", async () => {
+		let installed!: () => void;
+		const listen = vi.spyOn(bridge, "listenWhenReady").mockImplementation(
+			() => new Promise((resolve) => { installed = () => resolve(() => {}); }),
+		);
+		const emit = vi.spyOn(bridge, "emitWhenReady").mockResolvedValue();
+		const stop = subscribeAgentSessionWindowCommands(vi.fn());
+		try {
+			expect(emit).not.toHaveBeenCalled();
+			installed();
+			await vi.waitFor(() => expect(emit).toHaveBeenCalledExactlyOnceWith(
+				"dure://agent-session/source-ready", "win-large-view",
+			));
+		} finally {
+			stop();
+			listen.mockRestore();
+			emit.mockRestore();
+		}
+	});
+
+	it("follows agent-keyed progress and drops the old row while a reloaded source answers", async () => {
+		const backend = transport();
+		const offer = { version: "0.3.81", refreshing: false, refused: false, rowText: null };
+		const row = { ...offer, version: null, rowText: "Updating" };
+		const answer = { kind: "agent_rehost_watched" as const, sequence: 3, presentation: offer };
+		const execute = vi.fn(async () => answer);
+		const unsubscribe = subscribeAgentSessionWindowCommands(execute, backend);
+		const listeners = new Map<string, (payload: unknown) => void>();
+		const listen = vi.spyOn(bridge, "listenWhenReady").mockImplementation(async (event, handle) => {
+			listeners.set(event, (payload) => handle({ event, id: 1, payload }));
+			return () => { listeners.delete(event); };
+		});
+		const seen = vi.fn();
+		const stop = agentSessionWindowRehost(sourceRoute, backend)?.watch(seen);
+		try {
+			await vi.waitFor(() => expect(seen).toHaveBeenCalledExactlyOnceWith(offer));
+			const deliver = listeners.get("dure://agent-session/agent-rehost");
+			const progress = { sourceWindowLabel: sourceRoute.sourceWindowLabel, sequence: 4, presentation: row };
+			deliver?.({ ...progress, paneId: "agent:agent-1" });
+			expect(seen).toHaveBeenCalledOnce();
+			deliver?.({ ...progress, paneId: sourceRoute.agentId });
+			expect(seen).toHaveBeenLastCalledWith(row);
+			execute.mockResolvedValueOnce({ ...answer, sequence: 5 });
+			listeners.get("dure://agent-session/source-ready")?.(sourceRoute.sourceWindowLabel);
+			expect(seen).toHaveBeenLastCalledWith(null);
+			await vi.waitFor(() => expect(seen).toHaveBeenLastCalledWith(offer));
+			expect(execute).toHaveBeenCalledTimes(2);
+		} finally {
+			stop?.();
+			unsubscribe();
+			listen.mockRestore();
+		}
+	});
+
 	it("executes an account switch in the exact source pane", async () => {
 		const backend = transport();
 		const execute = vi.fn(async () => ({

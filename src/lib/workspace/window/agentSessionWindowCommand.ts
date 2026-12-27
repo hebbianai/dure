@@ -31,7 +31,8 @@ import type {
 } from "@/lib/agents/chatHandover";
 import { t } from "@/lib/i18n";
 import { boundedNonEmptyString, isRecord } from "@/lib/payloadGuards";
-import { listenWhenReady } from "@/lib/platform/tauriBridge";
+import { emitWhenReady, listenWhenReady } from "@/lib/platform/tauriBridge";
+import { AGENT_SESSION_SOURCE_READY } from "./agentSessionWindowPaneChannel";
 import type { AgentSessionChatPaneResult } from "./agentSessionWindowChatPane";
 import {
 	AgentSessionWindowCommandError,
@@ -197,6 +198,7 @@ type ResultPayload =
 
 export interface AgentSessionWindowCommandBackend {
 	currentWindowLabel(): string;
+	announceReady?(): Promise<void>;
 	/** The app's windows, to learn that the one a command went to has closed. */
 	openWindows(): Pick<OpenWindows, "labels" | "listenChanged">;
 	listenCommand(listener: (payload: unknown) => void): Promise<() => void>;
@@ -210,6 +212,7 @@ export interface AgentSessionWindowCommandBackend {
 
 const backend: AgentSessionWindowCommandBackend = {
 	currentWindowLabel: () => getCurrentWebviewWindow().label,
+	announceReady: () => emitWhenReady(AGENT_SESSION_SOURCE_READY, getCurrentWebviewWindow().label),
 	openWindows: tauriOpenWindows,
 	listenCommand: (listener) =>
 		listenWhenReady<unknown>(
@@ -868,7 +871,10 @@ export function subscribeAgentSessionWindowCommands(
 		})
 		.then((unlisten) => {
 			if (disposed) unlisten();
-			else stop = unlisten;
+			else {
+				stop = unlisten;
+				return transport.announceReady?.();
+			}
 		})
 		.catch(() => {});
 	return () => {

@@ -1300,10 +1300,21 @@ describe("AgentSessionWindowRoot", () => {
 			expect(screen.getByRole("button", update)).toBeTruthy();
 		});
 
-		it("names a missing source even before there is a pane to watch", () => {
+		it("keeps the quiet reason when there is no pane to watch", () => {
 			open();
-			expect(screen.queryByText(missing)).toBeTruthy();
+			expect(screen.getByText(reason)).toBeTruthy();
+			expect(screen.queryByText(missing)).toBeNull();
 			expect(screen.queryByRole("button", update)).toBeNull();
+			expect(screen.queryByText(t("agents.update.refreshNow"))).toBeNull();
+		});
+
+		it.each([null, { ...offer, version: null }])("keeps the quiet reason without an offer or row (%j)", (empty) => {
+			open(owner);
+			act(() => mocks.followRehost(empty));
+			expect(screen.getByText(reason)).toBeTruthy();
+			expect(screen.queryByText(missing)).toBeNull();
+			expect(screen.queryByRole("button", update)).toBeNull();
+			expect(screen.queryByText(t("agents.update.refreshNow"))).toBeNull();
 		});
 
 		it.each(["before", "after"])("withdraws the offer when the source closes %s a press", async (when) => {
@@ -1314,7 +1325,8 @@ describe("AgentSessionWindowRoot", () => {
 				act(() => mocks.followRehost({ ...offer, version: null, rowText: "Waiting" }));
 			}
 			act(() => mocks.followRehost(null));
-			expect(screen.queryByText(missing)).toBeTruthy();
+			expect(screen.getByText(reason)).toBeTruthy();
+			expect(screen.queryByText(missing)).toBeNull();
 			expect(screen.queryByRole("button", update)).toBeNull();
 			expect(screen.queryByText("Waiting")).toBeNull();
 			expect(mocks.update).toHaveBeenCalledTimes(when === "after" ? 1 : 0);

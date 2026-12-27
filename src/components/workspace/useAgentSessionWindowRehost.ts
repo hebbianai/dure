@@ -19,10 +19,12 @@ import {
 import type { AgentSessionSource } from "@/lib/workspace/window/agentSessionWindowSource";
 import type { Agent } from "@/types";
 
-/** The pane and Work both hand the local offer to this window's one run. */
+/** Every press hands the local offer to this window's one run. Only the
+ * pane and Work have a Refresh action to name beside a waiting row. */
 export function usePaneRehost(
 	agent: Agent,
 	paneId: string | undefined,
+	surface: "pane" | "large_window" = "pane",
 ): AgentRehostSurface | undefined {
 	const agentId =
 		paneId && nativeConversationViewAvailability(agent, undefined).offered
@@ -32,10 +34,11 @@ export function usePaneRehost(
 	const { offer, held, refused, stoppedAt } = usePaneAgentUpdate(agentId);
 	if (!agentId) return undefined;
 	const row = held ?? refused;
+	if (surface === "large_window" && !row && !offer) return undefined;
 	return {
 		presentation: {
 			version: offer?.toVersion ?? null,
-			rowText: row ? agentPaneRowText(row, row.state, stoppedAt) : null,
+			rowText: row ? agentPaneRowText(row, row.state, stoppedAt, surface) : null,
 			refused: !!refused,
 			refreshing,
 		},
@@ -45,11 +48,15 @@ export function usePaneRehost(
 	};
 }
 
-/** Publish for the pane's lifetime, even while it only shows a status card. */
-export function useAgentSessionRehostPublication(agent: Agent, paneId: string) {
-	const surface = usePaneRehost(agent, paneId);
-	useAgentSessionPanePublication(paneId, surface, agentSessionRehost.publish);
-	return surface;
+/** The run belongs to this window, even when the Space is out of cache.
+ * The pane ID only identifies a Refresh that may be in progress. */
+export function AgentSessionRehostPublication({
+	agent,
+	paneId,
+}: { agent: Agent; paneId: string }) {
+	const surface = usePaneRehost(agent, paneId, "large_window");
+	useAgentSessionPanePublication(agent.id, surface, agentSessionRehost.publish);
+	return null;
 }
 
 export function useAgentSessionWindowRehost(
@@ -68,10 +75,11 @@ export function useAgentSessionWindowRehost(
 	const presentation = useAgentSessionPaneMirror(mirror);
 	const [undelivered, setUndelivered] =
 		useState<AgentRehostSurface["presentation"]>();
-	// An older source ignores this channel. Keep the quiet reason until a
-	// source answers, including an explicit null when its pane is gone.
-	if (mirror && presentation === undefined) return undefined;
-	if (!mirror || !presentation || presentation === undelivered) {
+	// No source, a silent older window and a window with nothing to offer
+	// all leave the composer's quiet reason alone.
+	if (!mirror || (!presentation?.version && !presentation?.rowText))
+		return undefined;
+	if (presentation === undelivered) {
 		return {
 			presentation: {
 				version: null,
