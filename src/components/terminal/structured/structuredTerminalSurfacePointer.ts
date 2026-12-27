@@ -1,5 +1,6 @@
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { PointerKind } from "@/contracts/terminalStateProtocol";
+import type { TerminalLinkPointerClaim } from "./useStructuredTerminalLinkActivation";
 import type { useStructuredTerminalPointerInput } from "./useStructuredTerminalPointerInput";
 
 type SurfacePointerEvent = ReactPointerEvent<HTMLDivElement>;
@@ -14,7 +15,7 @@ interface StructuredTerminalSurfacePointerOptions {
 	readonly mouseReporting: boolean;
 	readonly focusPaneInput: () => void;
 	readonly links: {
-		readonly begin: (event: PointerEvent) => boolean;
+		readonly begin: (event: PointerEvent) => TerminalLinkPointerClaim;
 		readonly ownsPointer: (pointerId: number) => boolean;
 		/** Follows the pointer for the link mark; null when it left. */
 		readonly track: (event: PointerEvent | null) => void;
@@ -48,8 +49,13 @@ export function structuredTerminalSurfacePointerHandlers({
 				event.preventDefault();
 				return;
 			}
-			if (links.begin(event.nativeEvent)) return;
-			const reportClick = !inputDisabled && mouseReporting && !event.shiftKey;
+			const linkClaim = links.begin(event.nativeEvent);
+			if (linkClaim === "exclusive") return;
+			const reportClick =
+				!inputDisabled &&
+				mouseReporting &&
+				!event.shiftKey &&
+				linkClaim !== "plain";
 			const selecting = selection.begin(event.nativeEvent, reportClick);
 			if (!selecting && reportClick) {
 				issuePointer(event.nativeEvent, PointerKind.DOWN);

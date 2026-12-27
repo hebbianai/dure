@@ -14,6 +14,7 @@ const {
 	recoveryGet,
 	recoveryPut,
 	renameAccountMock,
+	runBackendSignInMock,
 	useBackendLoginRegistriesMock,
 	useRecentUsageMock,
 	useRegisteredAccountSyncMock,
@@ -49,6 +50,7 @@ const {
 		})),
 		showErrorToast: vi.fn(),
 		openStartSignIn: vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close: async () => {} })),
+		runBackendSignInMock: vi.fn(),
 	};
 });
 
@@ -68,6 +70,10 @@ vi.mock("@/lib/toast", async (importOriginal) => ({
 	showErrorToast,
 }));
 vi.mock("@/lib/work/startSignIn", () => ({ openStartSignIn }));
+vi.mock("@/lib/agents/backendSignIn", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/agents/backendSignIn")>()),
+	runBackendSignIn: runBackendSignInMock,
+}));
 vi.mock("@/components/terminal/TerminalView", () => ({
 	TerminalView: ({ onHmuxSessionExit }: { onHmuxSessionExit: (receipt: { exitCode?: number }) => void }) => (
 		<>
@@ -170,6 +176,7 @@ afterEach(() => {
 	cleanup();
 	useStore.setState({ accounts: [], activeAccounts: {}, installedAgents: [] });
 	openStartSignIn.mockClear();
+	runBackendSignInMock.mockReset();
 	showErrorToast.mockClear();
 	forgetAccountNameMock.mockClear();
 	recoveryGet.mockReset();
@@ -1309,6 +1316,53 @@ describe("AccountsPage 제공업체 열거", () => {
 		render(<AccountsPage />);
 		const section = screen.getByText(PROVIDERS.antigravity.label).closest("section") as HTMLElement;
 		expect(within(section).getByText("work")).toBeTruthy();
+	});
+
+	it("opens the native backend sign-in dialog when adding or signing in a local Antigravity account", async () => {
+		if (!accountProviders().includes("antigravity")) return;
+		setInstalled(["antigravity"]);
+		let emitState: ((state: { kind: "waiting"; url: string; asksForCode: boolean } | { kind: "done"; name: string }) => void) | undefined;
+		runBackendSignInMock.mockImplementation((_target, onState) => {
+			emitState = onState;
+			return { answer: vi.fn(async () => {}), cancel: vi.fn() };
+		});
+		createAccountDirMock.mockResolvedValueOnce({
+			dir: "/tmp/antigravity-work",
+			created: true,
+		});
+		render(<AccountsPage />);
+		const section = screen.getByText(PROVIDERS.antigravity.label).closest("section") as HTMLElement;
+		fireEvent.click(within(section).getByRole("button", { name: new RegExp(t("settings.accounts.add")) }));
+		fireEvent.change(within(section).getByPlaceholderText(t("settings.accounts.namePlaceholder")), {
+			target: { value: "work" },
+		});
+		fireEvent.click(within(section).getByRole("button", { name: t("common.add") }));
+
+		const title = signInTitle("antigravity", "work");
+		const dialog = await screen.findByRole("dialog", { name: title });
+		expect(openStartSignIn).not.toHaveBeenCalled();
+		expect(runBackendSignInMock).toHaveBeenCalledWith(
+			{
+				profileId: "local",
+				provider: "antigravity",
+				directory: "antigravity-work",
+				again: true,
+			},
+			expect.any(Function),
+		);
+
+		const oauthUrl =
+			"https://accounts.google.com/o/oauth2/auth?client_id=test&state=xyz";
+		act(() => emitState?.({ kind: "waiting", url: oauthUrl, asksForCode: true }));
+		expect(within(dialog).getByRole("button", { name: t("agents.signIn.openPage") })).toBeTruthy();
+		expect(within(dialog).getByRole("button", { name: t("common.copyLink") })).toBeTruthy();
+		expect(within(dialog).getByLabelText(t("agents.signIn.pasteCode"))).toBeTruthy();
+
+		accountLoginIdentityMock.mockClear();
+		act(() => emitState?.({ kind: "done", name: "work" }));
+		fireEvent.click(within(dialog).getByRole("button", { name: t("common.done") }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		await waitFor(() => expect(accountLoginIdentityMock).toHaveBeenCalled());
 	});
 
 	it("계정을 지원하는 제공업체는 같은 화면에서 버튼을 그대로 갖는다", () => {
