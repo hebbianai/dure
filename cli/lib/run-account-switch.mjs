@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, KEEP_CURRENT_LOGIN_CAPABILITY, keepsTryingMessage,
-  readAgentRuntimeChangeOutcome, underWayMessage } from "./agent-runtime-command.mjs";
+  readAgentRuntimeChangeOutcome, readAgentRuntimeHold, underWayMessage } from "./agent-runtime-command.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
@@ -31,10 +31,9 @@ import { isSourceBusyRefusal, isSourceRetained, keptSourceSteps, lookUntilIdle, 
   ownLoginPending, parkedCheckWords, targetCheckWords,
   withSourceBusyGuidance, withSwitchTargetGuidance } from "./runtime-source-busy.mjs";
 
-/** How long a --when-idle wait goes on before it asks again, for what holds
- * the switch by then: the first answer may name a turn that has ended since,
- * or work that has (#2961). */
-const ASK_AGAIN_MS = 10 * 60_000;
+/** How often a --when-idle wait reads again what holds the switch: the turn
+ * it waited for may have ended since and left work running (#2961). */
+const HOLD_READ_MS = 10 * 60_000;
 
 /** What a local backend answers while an update replaces it: nothing, a
  * request that times out as the older one ends, or another generation. A
@@ -305,20 +304,16 @@ export async function collectRunAccountSwitch({
   const startedAt = startedOver?.startedAt ?? now();
   const triedBefore = startedOver?.tries ?? 0;
   let tries = triedBefore;
-  let askedAt = startedAt;
-  // `basis` is what the request is built on: the change it replaces, with
-  // the target and the launch selection that carry on what waits there.
-  const send = async (basis = { ...asks, replaces: held?.changeId, revision: sourceRevision }) => {
+  const send = async () => {
     tries += 1;
-    askedAt = now();
     const report = await collectAgentRuntimeCommand({
-      args: ["switch", run.agentId, basis.target], account, credentialGeneration,
-      expectedRevision: basis.revision, requestId, onlyIfEnded,
+      args: ["switch", run.agentId, asks.target], account, credentialGeneration,
+      expectedRevision: sourceRevision, requestId, onlyIfEnded,
       shareConversations: sharesConversations.length > 0, agreementChecked: true,
       // The time left is the change's deadline: one the command leaves
       // behind never applies later than the command said it would wait.
-      ...(waits ? { launchSelection: basis.launchSelection, atRest: {
-        withinMs: Math.max(1, whenIdle.timeoutMs - (now() - startedAt)), ...(basis.replaces ? { replaces: basis.replaces } : {}) } } : {}),
+      ...(waits ? { launchSelection: asks.launchSelection, atRest: {
+        withinMs: Math.max(1, whenIdle.timeoutMs - (now() - startedAt)), ...(held ? { replaces: held.changeId } : {}) } } : {}),
       resolveBackend: async () => backend, requestBackend,
     });
     // A kept source ended this request and changed nothing: a later try
@@ -358,6 +353,7 @@ export async function collectRunAccountSwitch({
   let refused;     // The last answer that only meant "look again".
   let reason;      // The busy reason said last.
   let named;       // The background work said with it, by ID.
+  let heldReadAt = startedAt; // When the command last heard what holds the switch.
   let unanswered;  // What a backend answers while an update replaces it.
   // Nothing is said once the command was told to end: a terminal that
   // closed takes no more output, and the switch is still to be taken back.
@@ -399,26 +395,6 @@ export async function collectRunAccountSwitch({
         return undefined;
       }
     }
-    return asked;
-  };
-  // Asks for the switch again, in the place of `kept`, the change this command
-  // asked for: only the answer to a request says what holds it now. Any answer
-  // but "it waits" or "it is made" leaves that change waiting, and the next
-  // look at the runtime says what became of it.
-  const askAgain = async (kept, seen) => {
-    const rest = carried(kept.choice, agentRuntimeLaunchSource(seen)?.launchSelection);
-    askedAt = now();
-    if (!rest) return undefined;
-    requestId = randomUUID();
-    const asked = await send({ ...rest, replaces: kept.changeId, revision: seen.receipt.selectionRevision });
-    if (asked.waits) {
-      mine = asked.waits.atRest;
-      own = mine.changeId;
-      say(busy(asked.waits.reasonCode, "wait", asked.waits.backgroundWork));
-      return undefined;
-    }
-    if (!asked.ok) return undefined;
-    gone = true;
     return asked;
   };
   // What the runtime says of the switch once no change holds it.
@@ -485,9 +461,12 @@ export async function collectRunAccountSwitch({
       }
       if (typeof latest?.providerConversationRef === "string") conversation = latest.providerConversationRef;
       undone = await failedTurn();
-      // A change that replaced the command's own is another client's to time.
-      return latest && kept.changeId === own && now() - askedAt >= ASK_AGAIN_MS && !signal?.aborted
-        ? askAgain(kept, seen) : undefined;
+      if (now() - heldReadAt >= HOLD_READ_MS) {
+        heldReadAt = now();
+        const hold = await readAgentRuntimeHold({ agentId: run.agentId, backend, requestBackend });
+        if (hold) say(busy(hold.reasonCode, "wait", hold.backgroundWork));
+      }
+      return undefined;
     }
     if (latest?.selectionRevision !== sourceRevision || typeof latest.providerConversationRef !== "string" ||
         !latest.providerConversationRef.trim()) {

@@ -4753,6 +4753,7 @@ async fn dispatch_authorized(
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
+        | "agent_runtime.at_rest.inspect"
         | "agent_runtime.conversation_account.inspect"
         | "agent_runtime.native_session.resolve.v1"
         | agent_runtime_session_lookup::LIST_OPERATION

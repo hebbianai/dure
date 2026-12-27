@@ -271,6 +271,86 @@ pub(super) async fn projected(
     Ok(held.map(|held| Box::new(AgentRuntimeAtRestProjectionV1::at(&held, now))))
 }
 
+/// What holds the change `body`'s Agent keeps, by a look at its source now:
+/// the busy reason, with the work its provider's records name, as a refusal
+/// says them (#2961). It only reads: it asks for no change, so it never ends
+/// work and never starts an Agent. Without a reason nothing it can name holds
+/// the change: none waits, the Agent rests or has ended, or can't be read.
+pub(crate) async fn holding(
+    state: &ServiceState,
+    body: AgentRuntimeInspectBodyV1,
+) -> Result<serde_json::Value, String> {
+    if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
+        return Err("agent_runtime_at_rest_inspect_request_invalid".into());
+    }
+    let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
+    let now = clock_at_least(0)?;
+    let refusal = match held(state, &body.agent_id).await? {
+        Some(change) if change.waits_at(now) => {
+            match crate::agent_runtime_projection::read_locked(state, &body.agent_id).await? {
+                crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+                    selection,
+                    authority,
+                } => holds(state, &selection, &authority, &change).await,
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let mut answer =
+        serde_json::json!({ "schemaVersion": AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 });
+    if let Some(refusal) = refusal.filter(|refusal| waits_on(refusal_reason(refusal))) {
+        answer["reasonCode"] = refusal_reason(&refusal).into();
+        if let Some(work) = refusal
+            .details
+            .as_ref()
+            .and_then(|details| details.get("backgroundWork"))
+        {
+            answer["backgroundWork"] = work.clone();
+        }
+    }
+    Ok(answer)
+}
+
+/// The busy refusal `change` would get from `source` now, if any.
+async fn holds(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: &AgentRuntimeBindingAuthorityV1,
+    change: &AgentRuntimeAtRestChangeV1,
+) -> Option<crate::BackendDispatchError> {
+    let native = match authority {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            return refuse_busy_structured_source(state, source, binding)
+                .await
+                .err();
+        }
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => authority,
+    };
+    let inspection = inspect_native_source(state, source, native).await.ok()?;
+    if inspection.is_exited_exact() {
+        return None;
+    }
+    let conversation = authority.provider_conversation_ref();
+    // Prompts scheduled for later hold only a move into Chat.
+    let moves = change.choice.still_moves_from(source.interaction_profile);
+    let busy = if inspection.is_stop_boundary() {
+        if inspection.is_settled_on_error() {
+            recorded_running_work(state, source, &inspection, conversation).await
+        } else {
+            None
+        }
+    } else if inspection.only_scheduled_work() == Some(true) {
+        None
+    } else {
+        Some(source_busy_refusal(state, source, &inspection, conversation).await)
+    };
+    match busy {
+        None if moves => scheduled_work(state, source, &inspection, conversation).await,
+        busy => busy,
+    }
+}
+
 /// The `atRest` field of a transition request: it applies when its Agent
 /// rests instead of being refused while it is busy.
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -142,6 +142,41 @@ async fn row_id(state: &ServiceState) -> Option<String> {
     id
 }
 
+/// What holds a waiting change is read without asking for one (#2961): the
+/// change stays as it is, and an Agent that keeps none has nothing to name.
+#[tokio::test]
+async fn what_holds_a_waiting_change_is_read_and_changes_nothing() {
+    async fn read(state: &ServiceState) -> Value {
+        let mut request = orchestration_backend_request(state, "read", "", Value::Null);
+        request.operation = "agent_runtime.at_rest.inspect".into();
+        request.expected.required_capabilities.clear();
+        request.body = json!({"schemaVersion": 1, "agentId": "coordinator-1"});
+        dispatch(state, &request).await.unwrap()
+    }
+    let left_work = AgentActivityEvidence {
+        background_work: Some(true),
+        ..Default::default()
+    };
+    let (root, _destination, state, _runtime) = chat("claude", false, left_work).await;
+    assert_eq!(read(&state).await, json!({"schemaVersion": 1}));
+
+    request(&state, "waits", &chat_account_switch(), Some(json!({})))
+        .await
+        .unwrap();
+    let (kept, runs_on) = (held(&state).await, selection(&state).await);
+    assert!(kept.is_some());
+    // The work the turn left is on record only after the change was asked for.
+    record_running_background_shell(root.path());
+    let holds = read(&state).await;
+    assert_eq!(holds["reasonCode"], "agent_background_work", "{holds}");
+    assert_eq!(
+        holds["backgroundWork"]["items"][0]["label"], "Run the release checks",
+        "{holds}"
+    );
+    assert_eq!(held(&state).await, kept);
+    assert_eq!(selection(&state).await, runs_on);
+}
+
 /// The answer names the work its Agent's turn left, as the refusal of a
 /// request without the wait does (#2961). It is what the records said then,
 /// so the same request read again names none.

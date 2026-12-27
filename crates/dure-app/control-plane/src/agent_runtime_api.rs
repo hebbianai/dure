@@ -127,6 +127,15 @@ pub(super) async fn dispatch(
             serde_json::to_value(observation)
                 .map_err(|_| "agent_runtime_projection_inspect_response_invalid".into())
         }
+        "agent_runtime.at_rest.inspect" => {
+            let body: agent_runtime_transition_apply::AgentRuntimeInspectBodyV1 =
+                serde_json::from_value(request.body.clone())
+                    .map_err(|_| "agent_runtime_at_rest_inspect_request_invalid".to_string())?;
+            Ok(
+                boxed_operation(|| agent_runtime_transition_apply::at_rest_holding(state, body))
+                    .await?,
+            )
+        }
         "agent_runtime.conversation_account.inspect" => {
             let body: ConversationAccountInspectBodyV1 =
                 serde_json::from_value(request.body.clone()).map_err(|_| {

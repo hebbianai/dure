@@ -56,6 +56,20 @@ export async function inspectRuntimeIntent({ agentId, target, stage, backend, re
     message: `The backend did not describe the ${stage === "admitted" ? "pending" : "failed"} change. Inspect it with dure runtime get ${agentId}; nothing was started.` } };
 }
 
+/** What holds the change that waits for an Agent's rest now: the busy reason
+ * and the work behind it. A read, which can't apply the change (#2961).
+ * Undefined where nothing names it, as from a backend that can't be asked. */
+export async function readAgentRuntimeHold({ agentId, backend, requestBackend }) {
+  try {
+    const { result } = await requestBackend(backend.profile, { operation: "agent_runtime.at_rest.inspect",
+      requiredCapabilities: [AGENT_RUNTIME_AT_REST_CAPABILITY], body: { schemaVersion: 1, agentId } }, backend.transportOptions);
+    if (typeof result?.reasonCode !== "string") return undefined;
+    return { reasonCode: result.reasonCode, backgroundWork: normalizeBackgroundWork(result.backgroundWork) };
+  } catch {
+    return undefined;
+  }
+}
+
 export const RUNTIME_HELP = `Usage:
   dure runtime idle [--backend ID] [--json]
   dure runtime idle set <milliseconds> --expected-revision N [--backend ID] [--json]

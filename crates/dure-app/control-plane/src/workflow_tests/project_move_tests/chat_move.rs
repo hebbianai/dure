@@ -222,6 +222,55 @@ async fn projection(state: &ServiceState) -> Value {
     .unwrap()
 }
 
+/// What holds a waiting change is a reading of its session now (#2961):
+/// prompts scheduled for later hold a move into Chat and no other change, and
+/// a session that ended holds nothing, nor does asking start it again.
+#[tokio::test]
+async fn what_holds_a_terminal_agents_change_is_read_from_its_session() {
+    use AgentInteractionProfileV1::{NativeCli, StructuredProtocol};
+    async fn reason(state: &ServiceState) -> Value {
+        let mut request = orchestration_backend_request(state, "read", "", Value::Null);
+        request.operation = "agent_runtime.at_rest.inspect".into();
+        request.expected.required_capabilities.clear();
+        request.body = json!({"schemaVersion": 1, "agentId": "coordinator-1"});
+        dispatch(state, &request).await.unwrap()["reasonCode"].clone()
+    }
+    for (label, change, scheduled) in [
+        ("a model", asked(NativeCli, Some(MODEL)), Value::Null),
+        (
+            "a move into Chat",
+            asked(StructuredProtocol, None),
+            json!("agent_background_work"),
+        ),
+    ] {
+        let (root, _destination, mut state, launcher) = working_terminal().await;
+        offer_chat(&mut state, &root, "codex");
+        request(&state, "waits", &change, Some(json!({})))
+            .await
+            .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        let kept = held(&state).await;
+        assert_eq!(reason(&state).await, "agent_working", "{label}");
+
+        for (shown, holds) in [
+            (
+                json!({"activity": "working", "background_work": true}),
+                json!("agent_background_work"),
+            ),
+            (
+                json!({"activity": "working", "background_work": true, "scheduled_only": true}),
+                scheduled,
+            ),
+            (json!({}), Value::Null),
+            (json!({"lifecycle": "exited"}), Value::Null),
+        ] {
+            show_its_terminal(&state, shown.clone()).await;
+            assert_eq!(reason(&state).await, holds, "{label}: {shown}");
+        }
+        assert!(launcher.requests().is_empty(), "{label}");
+        assert_eq!(held(&state).await, kept, "{label}");
+    }
+}
+
 /// One row holds everything: a move into Chat asked for while a model change
 /// waits replaces that row and carries both, and the other way round. A
 /// request that names the terminal again takes the move back.
