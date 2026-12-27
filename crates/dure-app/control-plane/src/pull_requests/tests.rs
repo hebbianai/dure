@@ -181,6 +181,7 @@ fn pull_request(number: u64, merged_at: Option<&str>) -> HeadPullRequest {
         created_at: "2026-12-06T01:00:00Z".into(),
         merged_at: merged_at.map(Into::into),
         closed_at: merged_at.map(Into::into),
+        timeline_items: Default::default(),
         is_cross_repository: false,
     }
 }
@@ -341,12 +342,91 @@ async fn a_wake_with_every_branch_merged_or_removed_reads_nothing_and_asks_nobod
     );
 }
 
+#[tokio::test]
+async fn closed_branches_idle_for_seven_days_from_the_host_close_even_after_restart() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let mut closed = pull_request(12, None);
+    closed.state = "CLOSED".into();
+    closed.closed_at = Some("2026-12-06T02:00:00Z".into());
+    backend.forge.show("agent/fix", closed);
+    let now = T0 + 180 * MINUTE;
+    assert_eq!(backend.wake(now).await, Some(now + 10 * MINUTE));
+    backend.wake(now + 9 * MINUTE).await;
+    assert_eq!(backend.forge.requests().len(), 1);
+    backend.wake(now + 10 * MINUTE).await;
+    assert_eq!(backend.forge.requests().len(), 1);
+    assert_eq!(backend.kinds("run").await.len(), 2);
+
+    let expires = T0 + 120 * MINUTE + 7 * 24 * 60 * MINUTE;
+    backend.observer = PullRequestObserver::default();
+    backend.wake_with(expires - 10 * MINUTE, &|_| false).await;
+    assert_eq!(backend.forge.requests().len(), 1);
+    assert_eq!(backend.wake(expires).await, None);
+    backend.observer = PullRequestObserver::default();
+    assert_eq!(backend.wake(expires + MINUTE).await, None);
+    assert!(backend.forge.requests().is_empty());
+}
+
+#[tokio::test]
+async fn repeated_answers_and_a_restart_record_each_transition_once() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let mut closed = pull_request(12, None);
+    closed.state = "CLOSED".into();
+    closed.closed_at = Some("2026-12-06T02:00:00Z".into());
+    backend.forge.show("agent/fix", closed);
+    let now = T0 + 120 * MINUTE;
+    backend.wake(now).await;
+    backend.wake(now + 10 * MINUTE).await;
+    let reopened = serde_json::from_value(json!({
+        "number":12, "url":"https://github.com/example/app/pull/12", "state":"OPEN",
+        "createdAt":"2026-12-06T01:00:00Z",
+        "timelineItems":{"nodes":[
+            {"__typename":"ClosedEvent","createdAt":"2026-12-06T02:00:00Z"},
+            {"__typename":"ReopenedEvent","createdAt":"2026-12-06T02:15:00Z"}
+        ]}
+    }))
+    .unwrap();
+    backend.forge.show("agent/fix", reopened);
+    assert_eq!(
+        backend.wake(now + 20 * MINUTE).await,
+        Some(now + 21 * MINUTE)
+    );
+    backend.wake(now + 21 * MINUTE).await;
+    let forge = std::mem::take(&mut backend.forge);
+    backend.store.store.close().await;
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    backend.forge = forge;
+    backend.wake(now + 22 * MINUTE).await;
+    let records = backend
+        .store
+        .store
+        .pull_request_events_of_runs(std::slice::from_ref(&runs[0].run))
+        .await
+        .unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .map(|r| (r.event.kind.code(), r.event.occurred_at_ms))
+            .collect::<Vec<_>>(),
+        [
+            ("pr.opened", T0 + 60 * MINUTE),
+            ("pr.closed", now),
+            ("pr.reopened", now + 15 * MINUTE)
+        ]
+    );
+    assert_eq!(records[2].event.observed_at_ms, now + 20 * MINUTE);
+}
+
 /// No pull request comes from a repository's default branch: once the host
 /// names it, a Run on it is never asked about, and a repository whose only
-/// Run is on it starts no more `gh`. A branch whose pull request closed
-/// unmerged is not asked about again either.
+/// Run is on it starts no more `gh`. A closed branch shares the repository's
+/// request only when its idle interval has passed.
 #[tokio::test]
-async fn default_branch_and_closed_runs_send_no_request() {
+async fn default_branches_drop_out_and_closed_branches_skip_active_polls() {
     let root = TempDir::new().unwrap();
     let main = branch_run("main", "/app/.git", "main", T0);
     let feature = branch_run("feature", "/app/.git", "agent/feature", T0 + 1);
@@ -373,7 +453,10 @@ async fn default_branch_and_closed_runs_send_no_request() {
         backend.forge.requests(),
         [
             (PathBuf::from("/app/.git"), vec!["agent/feature".to_owned()]),
-            (PathBuf::from("/app/.git"), vec!["agent/feature".to_owned()]),
+            (
+                PathBuf::from("/app/.git"),
+                vec!["agent/closed".to_owned(), "agent/feature".to_owned()]
+            ),
         ]
     );
 }

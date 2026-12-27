@@ -4169,6 +4169,20 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            103 => {
+                // Older backends reject pr.closed and pr.reopened when reading
+                // event_json. Gate them before they can open the store (#1290).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    103,
+                    104,
+                    &[],
+                    "migrate_v103_to_v104",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

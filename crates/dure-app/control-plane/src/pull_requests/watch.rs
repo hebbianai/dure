@@ -1,19 +1,15 @@
 //! Which repositories and branches the observer asks about.
 //!
-//! A Run's branch is watched while its newest Run has no recorded merge, no
-//! pull request that closed unmerged, and either a pull request was already
-//! seen for that Run or one of the branch's worktrees is still there. A
-//! repository's default branch is never watched: no pull request comes from
-//! it. The observer keeps only Runs from the last 30 days, so an old branch
-//! drops out on its own.
+//! The newest Run's pull requests keep a branch watched after its worktree
+//! is gone. A merge ends the watch. If all its pull requests closed without
+//! merging, allow a week for a reopening within the Run's 30-day window.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use dure_app::{BranchRunV1, OperationIdV1, PullRequestEventKindV1, PullRequestEventV1};
+use dure_app::{BranchRunV1, PullRequestEventV1, PullRequestStateV1, pull_request_facts};
 
-/// A Run started this recently, or a pull request opened this recently,
-/// makes its repository active, and an active repository is asked more often.
-pub(super) const ACTIVE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const CLOSED_WINDOW_MS: i64 = 7 * DAY_MS;
 
 /// What answers taught the observer that the store does not record, kept in
 /// memory.
@@ -21,8 +17,6 @@ pub(super) const ACTIVE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 pub(super) struct Learned {
     /// Each repository's default branch, by shared Git directory.
     pub(super) default_branches: BTreeMap<String, String>,
-    /// Newest Runs whose pull requests all closed without merging.
-    pub(super) closed: BTreeSet<OperationIdV1>,
 }
 
 /// One repository the observer asks about.
@@ -32,7 +26,14 @@ pub(super) struct RepositoryWatch {
     pub(super) git_common_dir: String,
     /// Newest Run first.
     pub(super) branches: Vec<BranchWatch>,
-    pub(super) active: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Pace {
+    Active,
+    Idle,
+    Closed,
+    Finished,
 }
 
 /// One watched branch and the Runs that were given it, oldest first.
@@ -45,6 +46,44 @@ pub(super) struct BranchWatch {
 impl BranchWatch {
     pub(super) fn newest(&self) -> &BranchRunV1 {
         self.runs.last().expect("a watched branch has a Run")
+    }
+
+    pub(super) fn pace(&self, events: &[PullRequestEventV1], now_ms: i64) -> Pace {
+        let newest = self.newest();
+        let facts = pull_request_facts(
+            events
+                .iter()
+                .filter(|event| event.subject.run == newest.run),
+        );
+        if facts
+            .iter()
+            .any(|fact| fact.state == PullRequestStateV1::Merged)
+        {
+            return Pace::Finished;
+        }
+        if facts
+            .iter()
+            .all(|fact| fact.state == PullRequestStateV1::Closed)
+            && let Some(last) = facts.iter().filter_map(|fact| fact.closed_at_ms).max()
+        {
+            return if now_ms.saturating_sub(last) < CLOSED_WINDOW_MS {
+                Pace::Closed
+            } else {
+                Pace::Finished
+            };
+        }
+        let recent = now_ms - DAY_MS;
+        if newest.started_at_ms >= recent
+            || facts.iter().any(|fact| {
+                fact.opened_at_ms
+                    .max(fact.reopened_at_ms)
+                    .is_some_and(|at| at >= recent)
+            })
+        {
+            Pace::Active
+        } else {
+            Pace::Idle
+        }
     }
 }
 
@@ -79,35 +118,20 @@ pub(super) fn watches<'a>(
             branch: branch.to_owned(),
             runs,
         };
-        let newest = &watch.newest().run;
-        let events_of_newest: Vec<&PullRequestEventV1> = events
+        let seen = events
             .iter()
-            .filter(|event| &event.subject.run == newest)
-            .collect();
-        let merged = events_of_newest
-            .iter()
-            .any(|event| event.kind == PullRequestEventKindV1::Merged);
-        let seen = !events_of_newest.is_empty();
-        if merged
-            || learned.closed.contains(newest)
+            .any(|event| event.subject.run == watch.newest().run);
+        if watch.pace(events, now_ms) == Pace::Finished
             || !(seen || watch.runs.iter().any(|run| exists(&run.checkout_path)))
         {
             continue;
         }
-        let active = watch.newest().started_at_ms >= now_ms - ACTIVE_WINDOW_MS
-            || events.iter().any(|event| {
-                event.kind == PullRequestEventKindV1::Opened
-                    && event.occurred_at_ms >= now_ms - ACTIVE_WINDOW_MS
-                    && watch.runs.iter().any(|run| run.run == event.subject.run)
-            });
         let repository = repositories
             .entry(git_common_dir.to_owned())
             .or_insert_with(|| RepositoryWatch {
                 git_common_dir: git_common_dir.to_owned(),
                 branches: Vec::new(),
-                active: false,
             });
-        repository.active |= active;
         repository.branches.push(watch);
     }
     let mut repositories: Vec<RepositoryWatch> = repositories.into_values().collect();
@@ -130,7 +154,10 @@ pub(super) fn watches<'a>(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use dure_app::{AgentIdV1, OperationIdV1, PullRequestEventSubjectV1, PullRequestRefV1};
+    use dure_app::{
+        AgentIdV1, OperationIdV1, PullRequestEventKindV1, PullRequestEventSubjectV1,
+        PullRequestRefV1,
+    };
 
     pub(in crate::pull_requests) fn branch_run(
         run: &str,
@@ -166,7 +193,7 @@ pub(super) mod tests {
         )
     }
 
-    const DAY: i64 = ACTIVE_WINDOW_MS;
+    const DAY: i64 = DAY_MS;
     const NOW: i64 = 100 * DAY;
 
     fn every_worktree_exists(_: &str) -> bool {
@@ -188,7 +215,10 @@ pub(super) mod tests {
                 .iter()
                 .map(|watch| (
                     watch.git_common_dir.as_str(),
-                    watch.active,
+                    watch
+                        .branches
+                        .iter()
+                        .any(|branch| branch.pace(&[], NOW) == Pace::Active),
                     watch
                         .branches
                         .iter()
@@ -272,7 +302,9 @@ pub(super) mod tests {
                 NOW,
                 &every_worktree_exists
             )[0]
-            .active
+            .branches[0]
+                .pace(&events, NOW)
+                == Pace::Active
         );
     }
 
@@ -296,23 +328,54 @@ pub(super) mod tests {
         );
     }
 
-    /// The default branch is never watched, and neither is a branch whose
-    /// newest Run's pull requests all closed unmerged. A newer Run on that
-    /// branch is watched again.
     #[test]
-    fn the_default_branch_and_a_closed_pull_request_are_not_watched() {
+    fn the_last_close_starts_the_grace_period_and_a_reopening_ends_it() {
+        let run = branch_run("run", "/app/.git", "agent/a", NOW - 12 * DAY);
+        let mut other = event(PullRequestEventKindV1::Closed, &run, NOW - 2 * DAY);
+        other.pull_request.number = 8;
+        other.pull_request.url = "https://github.com/example/app/pull/8".into();
+        other.event_id = dure_app::pull_request_event_id(
+            other.kind,
+            &other.pull_request.url,
+            other.occurred_at_ms,
+        );
+        let mut events = vec![
+            event(PullRequestEventKindV1::Closed, &run, NOW - 9 * DAY),
+            other,
+        ];
+        let watched = |events: &[PullRequestEventV1], now| {
+            watches([&run], events, &Learned::default(), now, &|_| false)
+        };
+        assert_eq!(watched(&events, NOW).len(), 1);
+        assert!(watched(&events, NOW + 5 * DAY).is_empty());
+        events.push(event(PullRequestEventKindV1::Reopened, &run, NOW));
+        assert_eq!(
+            watched(&events, NOW)[0].branches[0].pace(&events, NOW),
+            Pace::Active
+        );
+        assert_eq!(watched(&events, NOW + 6 * DAY).len(), 1);
+    }
+
+    /// The default branch and an expired close stay out. A newer Run on
+    /// that branch is watched again.
+    #[test]
+    fn the_default_branch_and_an_expired_close_are_not_watched() {
         let main = branch_run("main", "/app/.git", "main", NOW - DAY);
-        let closed = branch_run("closed", "/app/.git", "agent/closed", NOW - 3 * DAY);
+        let closed = branch_run("closed", "/app/.git", "agent/closed", NOW - 9 * DAY);
         let feature = branch_run("feature", "/app/.git", "agent/feature", NOW - DAY);
         let mut learned = Learned::default();
         learned
             .default_branches
             .insert("/app/.git".into(), "main".into());
-        learned.closed.insert(closed.run.clone());
+        let events = [event(
+            PullRequestEventKindV1::Closed,
+            &closed,
+            NOW - 7 * DAY,
+        )];
 
         let watched = watches(
             &[main, closed.clone(), feature.clone()],
-            &[],
+            &events,
             &learned,
             NOW,
             &every_worktree_exists,
@@ -330,7 +393,7 @@ pub(super) mod tests {
         let reopened = branch_run("again", "/app/.git", "agent/closed", NOW - DAY / 2);
         let watched = watches(
             &[closed, reopened],
-            &[],
+            &events,
             &learned,
             NOW,
             &every_worktree_exists,

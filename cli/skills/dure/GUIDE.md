@@ -336,11 +336,13 @@ open question or approval, or without a confirmed report of that turn
 still reaches the parent under the Run's notification policy.
 
 Links in an answer are what the child says. What GitHub says comes from the
-backend: it watches the branch of each Run started with its own worktree for 30
-days, with the `gh` sign-in on the backend's host, and records when a pull
-request was opened and merged. `dure runs list` shows it in a `PULL REQUEST`
-column and `dure runs show` with its link (`pullRequests` in `--json`). A
-repository the backend can't ask about gets one line saying why.
+backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
+30 days and records when a pull request opened, closed, reopened or merged.
+After all pull requests close without merging, it checks every ten minutes
+for up to seven days after the last close. `dure runs list` shows the latest
+state in the `PULL REQUEST` column. `dure runs show` gives the link and times
+(`pullRequests` in `--json`). A repository the backend can't ask about gets
+one line saying why.
 
 A child that stopped at its provider's usage or rate limit says so, with when the
 limit resets if that is known. The parent hears nothing while account recovery

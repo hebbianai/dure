@@ -1,13 +1,13 @@
 //! Pull requests the backend observes for the Runs it started.
 //!
-//! Each Run Dure gave its own branch is watched for 30 days, until its pull
-//! request merges or closes, or until its worktree is gone and no pull request
-//! was ever seen ([`watch`]). Watched branches are asked about in one `gh`
-//! request per repository ([`forge`]), up to 40 branches a request and in
-//! turns beyond that, at a cadence that slows when nothing happens and backs
+//! A Run's own branch is watched for up to 30 days. A merge ends the watch,
+//! as does a week with all pull requests closed or removal of a worktree
+//! before any pull request was seen ([`watch`]). One `gh`
+//! request per repository ([`forge`]) covers up to 40 branches at a time,
+//! in turns beyond that, at a cadence that slows when nothing happens and backs
 //! off when the host refuses ([`cadence`]). What the host shows becomes
-//! `pr.opened` and `pr.merged` events ([`derive`]), recorded once each in the
-//! store. A repository the observer can't ask about has a notice that
+//! observed events ([`derive`]), recorded once each in the store.
+//! A repository the observer can't ask about has a notice that
 //! `dure runs list` shows ([`status`]); nothing reaches an agent's session.
 //!
 //! The observer runs only on the backend that holds mutation authority, with
@@ -45,7 +45,7 @@ use forge::{GhPullRequestForge, PullRequestForge};
 use status::Notice;
 pub(crate) use status::PullRequestObservations;
 use store::PullRequestStore;
-use watch::{BranchWatch, Learned, RepositoryWatch};
+use watch::{BranchWatch, Learned, Pace, RepositoryWatch};
 
 /// How often a backend without mutation authority looks whether it has it.
 const AUTHORITY_CHECK: Duration = Duration::from_secs(30);
@@ -176,6 +176,8 @@ struct Schedule {
     /// Where the next request's branches start. A repository with more
     /// watched branches than one request holds is asked about in turns.
     rotation: usize,
+    /// In an active repository an idle branch skips the faster polls.
+    idle_until: BTreeMap<OperationIdV1, i64>,
 }
 
 impl PullRequestObserver {
@@ -274,7 +276,6 @@ impl PullRequestObserver {
             let runs = &self.runs;
             self.events
                 .retain(|event| runs.contains_key(&event.subject.run));
-            self.learned.closed.retain(|run| runs.contains_key(run));
         }
         // Everything committed up to the newest change has been read; a
         // receipt stamped earlier may still be committing.
@@ -311,26 +312,32 @@ impl PullRequestObserver {
         watch: &RepositoryWatch,
         now_ms: i64,
     ) -> Result<(), DomainStoreErrorV1> {
-        let rotation = self
+        let schedule = self
             .schedules
-            .get(&watch.git_common_dir)
-            .map_or(0, |schedule| schedule.rotation)
-            % watch.branches.len().max(1);
+            .entry(watch.git_common_dir.clone())
+            .or_default();
+        schedule.idle_until.retain(|_, until| *until > now_ms);
+        let rotation = schedule.rotation % watch.branches.len();
+        let mut visited = 0;
         let asked: Vec<&BranchWatch> = watch
             .branches
             .iter()
             .cycle()
             .skip(rotation)
-            .take(watch.branches.len().min(MAX_HEAD_BRANCHES))
+            .take(watch.branches.len())
+            .inspect(|_| visited += 1)
+            .filter(|branch| !schedule.idle_until.contains_key(&branch.newest().run))
+            .take(MAX_HEAD_BRANCHES)
             .collect();
         let query = HeadPullRequestQuery::new(asked.iter().map(|watched| watched.branch.as_str()));
         if query.branches().is_empty() {
-            // No branch `gh` could be asked about safely: start nothing.
-            let schedule = self
-                .schedules
-                .entry(watch.git_common_dir.clone())
-                .or_default();
-            schedule.next_at_ms = cadence::after_answer(false, &self.budget, now_ms);
+            // No safe branch is due.
+            schedule.next_at_ms = schedule
+                .idle_until
+                .values()
+                .copied()
+                .min()
+                .unwrap_or_else(|| cadence::after_answer(false, &self.budget, now_ms));
             return Ok(());
         }
         let answer = io
@@ -356,9 +363,6 @@ impl PullRequestObserver {
                             pull_requests,
                             now_ms,
                         ));
-                        if derive::closed_unmerged(watched, pull_requests) {
-                            self.learned.closed.insert(watched.newest().run.clone());
-                        }
                     }
                 }
                 io.store.record_pull_request_events(&events).await?;
@@ -370,8 +374,26 @@ impl PullRequestObserver {
                     .entry(watch.git_common_dir.clone())
                     .or_default();
                 schedule.failures = 0;
-                schedule.rotation = rotation + asked.len();
-                schedule.next_at_ms = cadence::after_answer(watch.active, &self.budget, now_ms);
+                schedule.rotation = (rotation + visited) % watch.branches.len();
+                // Schedule from the facts just recorded, including a close or
+                // reopening in this answer, even on the first poll.
+                let mut active = false;
+                for branch in &watch.branches {
+                    if answer.default_branch.as_ref() == Some(&branch.branch) {
+                        continue;
+                    }
+                    match branch.pace(&self.events, now_ms) {
+                        Pace::Active => active = true,
+                        Pace::Closed if query.branches().contains(&branch.branch) => {
+                            schedule.idle_until.insert(
+                                branch.newest().run.clone(),
+                                now_ms + cadence::IDLE_INTERVAL_MS,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                schedule.next_at_ms = cadence::after_answer(active, &self.budget, now_ms);
                 None
             }
             Err(refusal) => {
@@ -396,9 +418,8 @@ impl PullRequestObserver {
     }
 }
 
-/// Add each Run's observed pull requests to its listing entry, as
-/// `pullRequests: [{ number, url, openedAtMs, mergedAtMs }]`. When the events
-/// can't be read, the entries go out without the field.
+/// Attach each Run's pull requests with their states and host times.
+/// Omit the field if the events cannot be read.
 pub(crate) async fn attach_to_runs(
     store: &SqliteDomainStore,
     receipts: &[AgentSpawnJournalReceiptV1],

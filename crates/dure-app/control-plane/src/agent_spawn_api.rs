@@ -1116,6 +1116,20 @@ mod tests {
                     150,
                 ),
                 dure_app::PullRequestEventV1::observed(
+                    dure_app::PullRequestEventKindV1::Reopened,
+                    reference.clone(),
+                    subject.clone(),
+                    140,
+                    150,
+                ),
+                dure_app::PullRequestEventV1::observed(
+                    dure_app::PullRequestEventKindV1::Closed,
+                    reference.clone(),
+                    subject.clone(),
+                    120,
+                    150,
+                ),
+                dure_app::PullRequestEventV1::observed(
                     dure_app::PullRequestEventKindV1::Merged,
                     reference,
                     subject,
@@ -1143,7 +1157,10 @@ mod tests {
             serde_json::json!([{
                 "number": 12,
                 "url": "https://github.com/example/app/pull/12",
+                "state": "merged",
                 "openedAtMs": 100,
+                "closedAtMs": 120,
+                "reopenedAtMs": 140,
                 "mergedAtMs": 200
             }])
         );

@@ -1,11 +1,8 @@
 //! Pull request facts Dure observed on the code host for the Runs it started.
 //!
 //! The backend's observer asks the host about the branch each Run was given
-//! and records what it saw as typed events: `pr.opened`, `pr.merged`. Each
-//! event is the host's own fact (`evidence: observed`), named for the Run and
-//! Agent whose branch it is. Its id is the kind plus the pull request's URL,
-//! so recording the same fact again, after a restart or a repeated answer,
-//! changes nothing.
+//! and records each change once, using the host's time to distinguish
+//! repeated closes and reopenings across polls and backend restarts.
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +19,10 @@ const MAX_URL_BYTES: usize = 512;
 pub enum PullRequestEventKindV1 {
     #[serde(rename = "pr.opened")]
     Opened,
+    #[serde(rename = "pr.closed")]
+    Closed,
+    #[serde(rename = "pr.reopened")]
+    Reopened,
     #[serde(rename = "pr.merged")]
     Merged,
 }
@@ -31,6 +32,8 @@ impl PullRequestEventKindV1 {
     pub fn code(self) -> &'static str {
         match self {
             Self::Opened => "pr.opened",
+            Self::Closed => "pr.closed",
+            Self::Reopened => "pr.reopened",
             Self::Merged => "pr.merged",
         }
     }
@@ -90,7 +93,7 @@ impl PullRequestEventV1 {
     ) -> Self {
         Self {
             schema_version: PULL_REQUEST_EVENT_SCHEMA_VERSION_V1,
-            event_id: pull_request_event_id(kind, &pull_request.url),
+            event_id: pull_request_event_id(kind, &pull_request.url, occurred_at_ms),
             kind,
             evidence: PullRequestEvidenceV1::Observed,
             pull_request,
@@ -135,10 +138,11 @@ impl PullRequestEventV1 {
                 "must be 1 to 256 bytes without control characters",
             ));
         }
-        if self.event_id != pull_request_event_id(self.kind, &pull_request.url) {
+        if self.event_id != pull_request_event_id(self.kind, &pull_request.url, self.occurred_at_ms)
+        {
             return Err(invalid(
                 "eventId",
-                "must be the kind and the pull request URL",
+                "must identify this pull request and occurrence",
             ));
         }
         if self.occurred_at_ms < 0 || self.observed_at_ms < 0 {
@@ -148,10 +152,21 @@ impl PullRequestEventV1 {
     }
 }
 
-/// The id a fact is recorded under: one per kind and pull request.
+/// Keep the original IDs for the two facts that can only happen once.
 #[must_use]
-pub fn pull_request_event_id(kind: PullRequestEventKindV1, url: &str) -> String {
-    format!("{}:{url}", kind.code())
+pub fn pull_request_event_id(
+    kind: PullRequestEventKindV1,
+    url: &str,
+    occurred_at_ms: i64,
+) -> String {
+    match kind {
+        PullRequestEventKindV1::Opened | PullRequestEventKindV1::Merged => {
+            format!("{}:{url}", kind.code())
+        }
+        PullRequestEventKindV1::Closed | PullRequestEventKindV1::Reopened => {
+            format!("{}:{url}@{occurred_at_ms}", kind.code())
+        }
+    }
 }
 
 /// An event with its place in the store's append order.
@@ -162,51 +177,73 @@ pub struct PullRequestEventRecordV1 {
     pub event: PullRequestEventV1,
 }
 
+/// The latest change the host reported for a pull request.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PullRequestStateV1 {
+    Opened,
+    Closed,
+    Reopened,
+    Merged,
+}
+
 /// One pull request of a Run, folded from its events.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestFactV1 {
     pub number: u64,
     pub url: String,
+    pub state: PullRequestStateV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopened_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_at_ms: Option<i64>,
 }
 
-/// The pull requests these events name, by number, each with the time of
-/// every kind recorded for it.
+/// Keep the latest host time of each kind, independent of append order.
 #[must_use]
 pub fn pull_request_facts<'a>(
     events: impl IntoIterator<Item = &'a PullRequestEventV1>,
 ) -> Vec<PullRequestFactV1> {
-    let mut facts: Vec<PullRequestFactV1> = Vec::new();
+    let mut facts = std::collections::BTreeMap::new();
     for event in events {
-        let url = &event.pull_request.url;
-        let index = match facts.iter().position(|fact| &fact.url == url) {
-            Some(index) => index,
-            None => {
-                facts.push(PullRequestFactV1 {
-                    number: event.pull_request.number,
-                    url: url.clone(),
-                    opened_at_ms: None,
-                    merged_at_ms: None,
-                });
-                facts.len() - 1
-            }
-        };
+        let pr = &event.pull_request;
+        let fact = facts
+            .entry((pr.number, &pr.url))
+            .or_insert_with(|| PullRequestFactV1 {
+                number: pr.number,
+                url: pr.url.clone(),
+                state: PullRequestStateV1::Opened,
+                opened_at_ms: None,
+                closed_at_ms: None,
+                reopened_at_ms: None,
+                merged_at_ms: None,
+            });
         let time = match event.kind {
-            PullRequestEventKindV1::Opened => &mut facts[index].opened_at_ms,
-            PullRequestEventKindV1::Merged => &mut facts[index].merged_at_ms,
+            PullRequestEventKindV1::Opened => &mut fact.opened_at_ms,
+            PullRequestEventKindV1::Closed => &mut fact.closed_at_ms,
+            PullRequestEventKindV1::Reopened => &mut fact.reopened_at_ms,
+            PullRequestEventKindV1::Merged => &mut fact.merged_at_ms,
         };
-        *time = Some(event.occurred_at_ms);
+        *time = (*time).max(Some(event.occurred_at_ms));
     }
-    facts.sort_by(|left, right| {
-        left.number
-            .cmp(&right.number)
-            .then(left.url.cmp(&right.url))
-    });
-    facts
+    for fact in facts.values_mut() {
+        // A merge is final. A reopen wins a tie at the host's time resolution.
+        fact.state = if fact.merged_at_ms.is_some() {
+            PullRequestStateV1::Merged
+        } else if fact.closed_at_ms > fact.reopened_at_ms {
+            PullRequestStateV1::Closed
+        } else if fact.reopened_at_ms.is_some() {
+            PullRequestStateV1::Reopened
+        } else {
+            PullRequestStateV1::Opened
+        };
+    }
+    facts.into_values().collect()
 }
 
 /// A Run that was given its own branch, as the observer watches it.
@@ -350,6 +387,44 @@ mod tests {
     }
 
     #[test]
+    fn repeatable_ids_and_state_use_host_time_in_any_storage_order() {
+        let observed = |kind: &str, at| {
+            let kind = serde_json::from_value(serde_json::json!(kind)).unwrap();
+            PullRequestEventV1::observed(kind, pull_request(12), subject(), at, 100)
+        };
+        let mut events = vec![observed("pr.opened", 10)];
+        for (kind, at, state) in [
+            ("pr.closed", 20, "closed"),
+            ("pr.reopened", 30, "reopened"),
+            ("pr.closed", 40, "closed"),
+            ("pr.reopened", 50, "reopened"),
+        ] {
+            let mut event = observed(kind, at);
+            event.validate().unwrap();
+            assert_eq!(
+                event.event_id,
+                format!("{kind}:{}@{at}", event.pull_request.url)
+            );
+            events.push(event.clone());
+            event.occurred_at_ms += 1;
+            assert!(event.validate().is_err());
+            let facts = pull_request_facts(&events);
+            assert_eq!(serde_json::to_value(&facts[0]).unwrap()["state"], state);
+            assert_eq!(pull_request_facts(events.iter().rev()), facts);
+        }
+        // Even a late transition cannot undo a merge.
+        events.insert(0, observed("pr.merged", 45));
+        assert_eq!(
+            serde_json::to_value(pull_request_facts(events.iter().rev())).unwrap(),
+            serde_json::json!([{
+                "number": 12, "url": "https://github.com/example/app/pull/12",
+                "state": "merged", "openedAtMs": 10, "closedAtMs": 40,
+                "reopenedAtMs": 50, "mergedAtMs": 45
+            }])
+        );
+    }
+
+    #[test]
     fn facts_fold_each_pull_requests_kinds_in_number_order() {
         let events = [
             PullRequestEventV1::observed(
@@ -380,12 +455,18 @@ mod tests {
                 PullRequestFactV1 {
                     number: 12,
                     url: "https://github.com/example/app/pull/12".into(),
+                    state: PullRequestStateV1::Merged,
+                    closed_at_ms: None,
+                    reopened_at_ms: None,
                     opened_at_ms: Some(10),
                     merged_at_ms: Some(20),
                 },
                 PullRequestFactV1 {
                     number: 20,
                     url: "https://github.com/example/app/pull/20".into(),
+                    state: PullRequestStateV1::Opened,
+                    closed_at_ms: None,
+                    reopened_at_ms: None,
                     opened_at_ms: Some(30),
                     merged_at_ms: None,
                 },

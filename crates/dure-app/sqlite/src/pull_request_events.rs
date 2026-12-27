@@ -506,6 +506,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_v103_store_keeps_old_events_and_gates_readers_before_new_kinds() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        let opened = event(PullRequestEventKindV1::Opened, 12, "spawn-1");
+        store
+            .record_pull_request_events(std::slice::from_ref(&opened))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE store_metadata SET schema_version = 103")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        store.close().await;
+
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert!(migrated.schema_info().schema_version > 103);
+        let records = migrated
+            .pull_request_events_of_runs(&[run("spawn-1")])
+            .await
+            .unwrap();
+        assert_eq!(records[0].event, opened);
+
+        // Simulate an older backend opening an otherwise identical newer store.
+        sqlx::query("UPDATE store_metadata SET schema_version = ?1")
+            .bind(CURRENT_STORE_SCHEMA_VERSION + 1)
+            .execute(&migrated.pool)
+            .await
+            .unwrap();
+        migrated.close().await;
+        assert!(matches!(
+            SqliteDomainStore::open(&path).await,
+            Err(DomainStoreErrorV1::Compatibility {
+                code: "schema_from_newer_host",
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
     async fn schema_sixty_four_gains_the_event_table_and_the_run_change_index() {
         let root = TempDir::new().unwrap();
         let path = root.path().join("store.sqlite");
