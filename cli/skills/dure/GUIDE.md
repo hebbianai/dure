@@ -560,7 +560,8 @@ agent started it, and the message arrives as untrusted text. If you run
 there, `dure send --to-client --parent TEXT` reaches the agent that started
 you. When others wait there too, the receipt says how many messages wait for
 that agent, as you named it, and how old the oldest is; `dure send --to-client --status ENTRY_ID` says whether yours is
-waiting, was delivered or was not. Put what it needs in your answer too: a child result quotes its first
+waiting, was delivered or was not. One that was not isn't tried again: the answer
+lists the sends to try instead, but not the reason. Put what it needs in your answer too: a child result quotes its first
 paragraph, and `dure runs response` prints the rest.
 `dure send --to-client --via PROFILE AGENT_ID TEXT` asks that computer to
 relay the message to the agent with that Agent ID on another of its backends,
@@ -689,7 +690,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-An unregistered account needs preparation through Dure's account settings first.
+In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
