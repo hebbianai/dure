@@ -283,6 +283,24 @@ try {
     await settle();
     await expect.poll(distanceFromEnd).toBeLessThan(2);
   }
+  // A trackpad gesture often starts with less than one line. Growing the
+  // answer under the reader must not pull the first few pixels back.
+  const box = await scroller.boundingBox();
+  await tab.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await tab.mouse.wheel(0, -16);
+  await expect.poll(distanceFromEnd).toBeGreaterThan(2);
+  const nearEnd = await scroller.evaluate(el => ({ top: el.scrollTop, height: el.scrollHeight }));
+  await tab.evaluate(() => window.chatQa.stream());
+  await expect.poll(() => scroller.evaluate(el => el.scrollHeight)).toBeGreaterThan(nearEnd.height);
+  await tab.waitForTimeout(300);
+  const drift = await scroller.evaluate((el, top) => Math.abs(el.scrollTop - top), nearEnd.top);
+  assert.ok(drift <= 1, `Streaming pulled the reader by ${drift}px after a small upward scroll`);
+  await tab.mouse.wheel(0, 2400);
+  await expect.poll(distanceFromEnd).toBeLessThan(2);
+  await tab.evaluate(() => window.chatQa.stream());
+  await settle();
+  await expect.poll(distanceFromEnd).toBeLessThan(2);
+  console.log("PASS: a small upward scroll holds the reader's place and returning to the end resumes streaming");
   await tab.locator("#pane").evaluate(el => { el.style.height = "350px"; });
   await expect.poll(distanceFromEnd).toBeLessThan(2);
   await tab.locator("#pane").evaluate(el => { el.style.height = "600px"; el.style.width = "420px"; });
