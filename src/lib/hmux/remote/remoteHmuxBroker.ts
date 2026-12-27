@@ -65,8 +65,8 @@ export interface RemoteHmuxCatalogReceiptV1 {
 	schemaVersion: typeof REMOTE_HMUX_BROKER_SCHEMA_VERSION;
 	hostId: string;
 	sessions: RemoteHmuxCatalogSessionV1[];
-	/** Only an exact discovery read can prove absence. Listings skip unreadable entries. */
-	absentStandalone?: { sessionId: string; workspaceId: string };
+	/** An exact read found this standalone session's current or archived exit record. */
+	endedStandalone?: { sessionId: string; workspaceId: string };
 }
 
 interface RemoteHmuxCommandInterceptV1 {
@@ -409,10 +409,10 @@ export function isRemoteHmuxCatalogReceiptV1(
 		Array.isArray(receipt.sessions) &&
 		receipt.sessions.length <= 1_024 &&
 		receipt.sessions.every(isRemoteHmuxCatalogSessionV1) &&
-		(receipt.absentStandalone === undefined ||
-			(isSessionKey(receipt.absentStandalone) &&
+		(receipt.endedStandalone === undefined ||
+			(isSessionKey(receipt.endedStandalone) &&
 				receipt.sessions.length === 0)) &&
-		hasOnlyKeys(receipt, ["schemaVersion", "hostId", "sessions", "absentStandalone"])
+		hasOnlyKeys(receipt, ["schemaVersion", "hostId", "sessions", "endedStandalone"])
 	);
 }
 
@@ -715,8 +715,8 @@ export function selectRemoteHmuxSession(
 	if (matches.length !== 1) {
 		if (
 			expected.sessionClass === "standalone" &&
-			receipt.absentStandalone?.sessionId === expected.sessionId &&
-			receipt.absentStandalone.workspaceId === expected.workspaceId
+			receipt.endedStandalone?.sessionId === expected.sessionId &&
+			receipt.endedStandalone.workspaceId === expected.workspaceId
 		) throw exited();
 		throw new Error(
 			matches.length === 0
@@ -730,11 +730,6 @@ export function selectRemoteHmuxSession(
 		session.sessionClass !== expected.sessionClass
 	) {
 		throw new Error("remote_hmux_session_class_mismatch");
-	}
-	// A standalone shell cannot outlive the loss of its exact Host as an
-	// attachable session. An Agent has separate recovery for this case.
-	if (expected.sessionClass === "standalone" && session.hostLiveness === "absent") {
-		throw exited();
 	}
 	if (session.lifecycle === "exited") {
 		if (session.sessionClass === "managed" || expected.sessionClass === "standalone") {

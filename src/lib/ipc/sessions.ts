@@ -236,7 +236,7 @@ export const sshCredentialClaimReconcile = (
 
 export async function remoteHmuxCatalog(
 	target: RemoteHmuxCatalogTargetV1,
-	standalone?: RemoteHmuxCatalogReceiptV1["absentStandalone"],
+	standalone?: RemoteHmuxCatalogReceiptV1["endedStandalone"],
 ): Promise<RemoteHmuxCatalogReceiptV1> {
 	if (!(await backendSupports(BACKEND_FEATURES.hmuxRemoteCatalog))) {
 		throw new Error("remote_hmux_catalog_backend_unavailable");

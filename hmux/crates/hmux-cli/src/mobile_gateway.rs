@@ -690,6 +690,7 @@ struct GatewayRequestDocument {
 enum GatewayRequest {
     /// What `--list` emits, asked for over the stream.
     ListSessions,
+    /// Does this exact standalone session have a current or archived exit record?
     SessionPresence(hmux_client::SessionCatalogIdentity),
     /// Create or reconcile one Dure-scoped remote shell. Accepted only where
     /// the gateway's caller may start sessions (`caller::Caller`): the
@@ -1016,18 +1017,10 @@ fn session_presence(
             "session outside this gateway's scope",
         ));
     }
-    let selector = SessionSelector::new(session.session_id(), Some(session.workspace_id().into()));
-    let absent = match catalog.find(&selector) {
-        Ok(_) => false,
-        Err(error) if error.is_session_absent() => true,
-        Err(_) => {
-            return Err(GatewayRefusal::new(
-                ErrorCode::StaleDiscovery,
-                "could not inspect this session",
-            ));
-        }
-    };
-    Ok(hmux_ssh_transport::SessionPresence { session, absent })
+    let ended = catalog.standalone_session_ended(&session).map_err(|_| {
+        GatewayRefusal::new(ErrorCode::StaleDiscovery, "could not inspect this session")
+    })?;
+    Ok(hmux_ssh_transport::SessionPresence { session, ended })
 }
 
 fn resolve_current_session(
@@ -6041,7 +6034,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_exact_absence_request_is_admitted_at_version_18() {
+    fn only_the_exact_session_presence_request_is_admitted_at_version_18() {
         assert_eq!(
             GATEWAY_REQUEST_VERSION_MAXIMUM,
             hmux_ssh_transport::SESSION_PRESENCE_REQUEST_VERSION
@@ -6065,14 +6058,14 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_or_out_of_scope_session_is_not_absent() {
+    fn an_unreadable_or_out_of_scope_session_is_not_ended() {
         let root = tempfile::tempdir().unwrap();
         let catalog = LocalSessionCatalog::new(root.path().join("discovery"));
         let session = hmux_client::SessionCatalogIdentity::new("work", "shell").unwrap();
         assert!(
-            session_presence(&catalog, session.clone(), None, None)
+            !session_presence(&catalog, session.clone(), None, None)
                 .unwrap()
-                .absent
+                .ended
         );
         assert!(session_presence(&catalog, session.clone(), Some("other"), None).is_err());
         assert!(session_presence(&catalog, session.clone(), None, Some("other")).is_err());

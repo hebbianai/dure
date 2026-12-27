@@ -238,7 +238,7 @@ pub(crate) struct RemoteHmuxCatalogReceipt {
     host_id: String,
     sessions: Vec<RemoteHmuxCatalogSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    absent_standalone: Option<hmux_client::SessionCatalogIdentity>,
+    ended_standalone: Option<hmux_client::SessionCatalogIdentity>,
 }
 
 /// 상자 하나를 맞춘 결과.
@@ -871,29 +871,17 @@ pub(crate) async fn remote_hmux_catalog(
     tauri::async_runtime::spawn_blocking(move || {
         let started = Instant::now();
         let config = build_config(&request)?.opened_for(GatewayLogin::Person);
-        let remaining = || CATALOG_TIMEOUT.saturating_sub(started.elapsed());
-        let mut sessions = list_sessions_with_facts_over_ssh(config.clone(), remaining())
-            .map_err(|error| format!("{}: {error}", error.code()))?;
-        // A listing skips unreadable entries. Ask only on a miss, within the
-        // original deadline, and never treat a failed lookup as absence.
-        let mut absent_standalone = None;
-        if let Some(key) = standalone.filter(|key| {
-            !sessions.iter().any(|row| {
-                row.session_id == key.session_id() && row.workspace_id == key.workspace_id()
-            })
-        }) {
-            if hmux_ssh_transport::session_absent_over_ssh(config, &key, remaining())
-                .map_err(|error| format!("{}: {error}", error.code()))?
-            {
-                absent_standalone = Some(key);
-                sessions.clear();
-            }
-        }
+        let (sessions, ended) = hmux_ssh_transport::list_sessions_with_standalone_exit_over_ssh(
+            config,
+            standalone.as_ref(),
+            CATALOG_TIMEOUT.saturating_sub(started.elapsed()),
+        )
+        .map_err(|error| format!("{}: {error}", error.code()))?;
         Ok(RemoteHmuxCatalogReceipt {
             schema_version: 1,
             host_id,
             sessions: sessions.into_iter().map(Into::into).collect(),
-            absent_standalone,
+            ended_standalone: standalone.filter(|_| ended),
         })
     })
     .await
@@ -2960,7 +2948,7 @@ mod tests {
     #[test]
     fn catalog_receipts_serialize_only_non_secret_remote_identity() {
         let receipt = RemoteHmuxCatalogReceipt {
-            absent_standalone: None,
+            ended_standalone: None,
             schema_version: 1,
             host_id: "host-1".into(),
             sessions: vec![RemoteCatalogSession {

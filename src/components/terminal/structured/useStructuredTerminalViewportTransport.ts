@@ -8,7 +8,6 @@ import {
 } from "@/components/workspace/WorkspaceRuntimeContext";
 import { observeStructuredPaneClose } from "@/lib/terminal/structuredPaneCloseLifetime";
 import { setTerminalCellLimit } from "@/lib/terminal/geometry/terminalCellLimit";
-import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
 import type { StructuredAgentRuntimeAttachmentFence } from "@/lib/agents/structuredAgentRuntimeProjection";
 import { hmux, type HmuxStructuredTerminalAccess } from "@/lib/ipc";
 import {
@@ -90,9 +89,6 @@ export function useStructuredTerminalViewportTransport({
 		workspaceActive ? "writer" : "hidden",
 	);
 	const attachmentKey = structuredTerminalAttachmentKey(binding);
-	const hostHealthy = useStore((state) =>
-		managedLocalRuntimeLiveness(binding, state.hmuxSessionMetadata) === "alive",
-	);
 	const presentationRoleRef = useRef(presentationRole);
 	presentationRoleRef.current = presentationRole;
 	const observerIdRef = useRef<string | undefined>(undefined);
@@ -202,25 +198,6 @@ export function useStructuredTerminalViewportTransport({
 		attachedObserverRef,
 		setAccess,
 	});
-	const reconnectRequestedRef = useRef<string | undefined>(undefined);
-	const reconnect = useCallback(async () => {
-		if (
-			attachmentContextRef.current.attachmentToken !== attachmentToken ||
-			!connectionFailed
-		) {
-			throw new Error("terminal_reconnect_observation_changed");
-		}
-		if (reconnectRequestedRef.current !== attachmentToken) {
-			reconnectRequestedRef.current = attachmentToken;
-			recoveryHighWaterRef.current = { state: "armed" };
-			attachReconnectRef.current = { attachmentKey, failures: 0 };
-			pendingRecoveryFailureRef.current = null;
-			failure.clear();
-			onPaneConnectionStateRef.current?.("recovering");
-			setAttachmentGeneration((generation) => generation + 1);
-		}
-		return { state: "reconnecting", sessionId: binding.sessionId };
-	}, [attachmentToken, attachmentKey, binding.sessionId, connectionFailed, failure]);
 	const { queue: presentationQueue, publishPace } =
 		useStructuredTerminalPresentationPace({
 			presentationRole,
@@ -247,30 +224,24 @@ export function useStructuredTerminalViewportTransport({
 		setAttachmentGeneration,
 	});
 	const {
+		reconnect,
 		handleAttachFailure,
 		reportAttachmentFailure,
 		reportRecoverableFailure,
 		resolveFailureWithCompleteFrame,
 	} = useStructuredTerminalAttachmentRecovery({
 		attachmentKey,
-		hostHealthy,
-		connectionFailed: connectionFailed && attachedObserverRef.current === undefined,
+		attachmentToken,
+		attachmentContextRef,
+		binding,
+		connectionFailed,
+		attached: attachedObserverRef.current !== undefined,
+		clearFailure: failure.clear,
+		recoveryHighWaterRef,
 		onAttachPhaseRef,
 		isCurrentAttachment,
 		recoverAttachment,
-		// Mirrors the live stream's exit record delivery below — one receipt
-		// shape, whichever side of the attach the exit fact arrived on. Local
-		// standalone shells still use their error-driven respawn.
-		presentSessionExit: useCallback(
-			(_attachment: StructuredTerminalAttachmentIdentity, reason: string) => {
-				if (binding.runtime !== "hmux_managed_v1" && binding.source !== "ssh") return false;
-				const onExit = onExitRef.current;
-				if (!onExit) return false;
-				onExit({ reason });
-				return true;
-			},
-			[binding.runtime, binding.source],
-		),
+		onExitRef,
 		reportFailureForAttachment: failure.reportForAttachment,
 		reportTerminalForAttachment: failure.reportTerminalForAttachment,
 		resolveFailureForAttachment: failure.resolveWithCompleteFrame,
@@ -902,7 +873,7 @@ export function useStructuredTerminalViewportTransport({
 		errorMessageId,
 		dismissError,
 		recoveryAvailable, signInRequired,
-		reconnect: connectionFailed ? reconnect : undefined,
+		reconnect,
 		observerIdRef,
 		attachedObserverRef,
 		sendInput,

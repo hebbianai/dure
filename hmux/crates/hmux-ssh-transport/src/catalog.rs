@@ -61,14 +61,14 @@ pub const FAILURE_LISTING_REQUEST_VERSION: u16 = 17;
 /// The catalog that answers [`FAILURE_LISTING_REQUEST_VERSION`]: v4 plus each
 /// session's `failure`.
 pub const FAILURE_CATALOG_VERSION: u16 = 5;
-/// An exact lookup after a broad listing omitted a saved shell.
+/// Ask whether this saved shell has a current or archived exit record.
 pub const SESSION_PRESENCE_REQUEST_VERSION: u16 = 18;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionPresence {
     pub session: hmux_client::SessionCatalogIdentity,
-    pub absent: bool,
+    pub ended: bool,
 }
 
 const MAX_CATALOG_SESSIONS: usize = 1_024;
@@ -518,9 +518,37 @@ pub fn list_sessions_with_facts_over_ssh(
     list_sessions_from_top(ssh, limit, Some((transport, connection, deadline)), None)
 }
 
-/// A listing can skip unreadable manifests. Only an exact, correlated answer
-/// proves absence. An older gateway leaves the original catalog miss intact.
-pub fn session_absent_over_ssh(
+/// A listing can skip unreadable manifests or report liveness on a different
+/// login node. Check an ambiguous shell within the listing's original deadline.
+pub fn list_sessions_with_standalone_exit_over_ssh(
+    ssh: SshExecConfig,
+    standalone: Option<&hmux_client::SessionCatalogIdentity>,
+    timeout: Duration,
+) -> Result<(Vec<RemoteCatalogSession>, bool), CatalogError> {
+    let started = std::time::Instant::now();
+    let sessions = list_sessions_with_facts_over_ssh(ssh.clone(), timeout)?;
+    if let Some(key) = standalone {
+        let mut rows = sessions.iter().filter(|row| {
+            row.session_id == key.session_id() && row.workspace_id == key.workspace_id()
+        });
+        let check = match rows.next() {
+            None => true,
+            Some(row) => {
+                row.session_class == RemoteSessionClass::Standalone
+                    && row.lifecycle == RemoteSessionLifecycle::Ready
+                    && row.host_liveness == Some(RemoteHostLiveness::Absent)
+                    && rows.next().is_none()
+            }
+        };
+        if check && session_ended_over_ssh(ssh, key, timeout.saturating_sub(started.elapsed()))? {
+            return Ok((Vec::new(), true));
+        }
+    }
+    Ok((sessions, false))
+}
+
+/// An older gateway leaves the original listing unconfirmed.
+pub fn session_ended_over_ssh(
     ssh: SshExecConfig,
     session: &hmux_client::SessionCatalogIdentity,
     timeout: Duration,
@@ -532,12 +560,12 @@ pub fn session_absent_over_ssh(
         Limit::total(timeout)?,
         FrameLimits::default().max_frame_bytes,
     )?;
-    let absent = match decode_presence(payload.as_deref(), session) {
+    let ended = match decode_presence(payload.as_deref(), session) {
         Err(error) if error.is_unsupported_protocol_version() => return Ok(false),
         result => result?,
     };
     answered.finish::<CatalogError>()?;
-    Ok(absent)
+    Ok(ended)
 }
 
 fn decode_presence(
@@ -551,7 +579,7 @@ fn decode_presence(
             "session presence identity mismatch".into(),
         ));
     }
-    Ok(answer.absent)
+    Ok(answer.ended)
 }
 
 fn listing_for_request_version(request_version: u16) -> Option<Listing> {
@@ -1543,18 +1571,21 @@ mod tests {
     }
 
     #[test]
-    fn absence_requires_an_exact_affirmative_answer() {
+    fn exit_requires_an_exact_affirmative_answer() {
         let session = hmux_client::SessionCatalogIdentity::new("work", "shell").unwrap();
         let other = hmux_client::SessionCatalogIdentity::new("another", "shell").unwrap();
-        for absent in [false, true] {
+        for ended in [false, true] {
             let payload = serde_json::to_vec(&SessionPresence {
                 session: session.clone(),
-                absent,
+                ended,
             })
             .unwrap();
-            assert_eq!(decode_presence(Some(&payload), &session).unwrap(), absent);
+            assert_eq!(decode_presence(Some(&payload), &session).unwrap(), ended);
             assert!(decode_presence(Some(&payload), &other).is_err());
         }
+        let old =
+            serde_json::to_vec(&serde_json::json!({"session": session, "absent": true})).unwrap();
+        assert!(decode_presence(Some(&old), &session).is_err());
         assert!(decode_presence(None, &session).is_err());
         assert!(decode_presence(Some(b"{}"), &session).is_err());
     }

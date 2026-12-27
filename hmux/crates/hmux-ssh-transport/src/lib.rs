@@ -87,8 +87,9 @@ pub use catalog::{
     write_session_input_over_ssh,
 };
 pub use catalog::{
-    SESSION_PRESENCE_REQUEST_VERSION, SessionPresence, conversation, session_absent_over_ssh,
-    session_paste, session_resolution,
+    SESSION_PRESENCE_REQUEST_VERSION, SessionPresence, conversation,
+    list_sessions_with_standalone_exit_over_ssh, session_ended_over_ssh, session_paste,
+    session_resolution,
 };
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves, end_connections};

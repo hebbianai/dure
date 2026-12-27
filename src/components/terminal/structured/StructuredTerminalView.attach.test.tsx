@@ -1620,7 +1620,18 @@ describe("StructuredTerminalView resize transaction", () => {
 		const workspaceId = "workspace_source";
 		const paneHealthId = "desktop-a:term:ssh";
 		const onHmuxSessionExit = vi.fn();
+		const listen = () => ({ dispose: () => {} });
+		const paneId = "ssh-shell";
 		const open = () => renderTerminalView({
+			paneApi: {
+				id: paneId,
+				getWindow: () => window,
+				group: { api: { onWillFocus: listen } },
+				onDidGroupChange: listen,
+				onDidActiveChange: listen,
+				onDidVisibilityChange: listen,
+				onDidActiveGroupChange: listen,
+			} as never,
 			sessionId,
 			binding: remoteHmuxStandaloneBinding(sessionId, workspaceId, "host-rts", "cold"),
 			paneHealthId,
@@ -1635,8 +1646,7 @@ describe("StructuredTerminalView resize transaction", () => {
 
 		it.each([
 			["after restart", { lifecycle: "exited", hostLiveness: "absent" }],
-			["in a second window on an older Host", { lifecycle: "exited", hostLiveness: undefined }],
-			["when its exact Host is gone", { hostLiveness: "absent" }],
+			["on an older Host", { lifecycle: "exited", hostLiveness: undefined }],
 		] as const)("shows an ended shell %s", async (_, facts) => {
 			const catalog = await mocks.remoteCatalog();
 			mocks.remoteCatalog.mockResolvedValue({
@@ -1645,6 +1655,7 @@ describe("StructuredTerminalView resize transaction", () => {
 			});
 			const view = open();
 			await waitFor(() => expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended"));
+			expect(paneActionSnapshot(paneId)).toMatchObject({ status: "ended", actions: [] });
 			expect(onHmuxSessionExit).toHaveBeenCalledExactlyOnceWith({
 				reason: "remote_hmux_session_exited",
 			});
@@ -1652,14 +1663,14 @@ describe("StructuredTerminalView resize transaction", () => {
 			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
 		});
 
-		it("ends on confirmed absence of this exact session after cleanup", async () => {
-			const absentStandalone = { sessionId, workspaceId };
+		it("ends on confirmed archival of this exact standalone exit", async () => {
+			const endedStandalone = { sessionId, workspaceId };
 			mocks.remoteCatalog.mockResolvedValue({
-				schemaVersion: 1, hostId: "host-rts", sessions: [], absentStandalone,
+				schemaVersion: 1, hostId: "host-rts", sessions: [], endedStandalone,
 			});
 			open();
 			await waitFor(() => expect(onHmuxSessionExit).toHaveBeenCalledOnce());
-			expect(mocks.remoteCatalog).toHaveBeenCalledWith(expect.anything(), absentStandalone);
+			expect(mocks.remoteCatalog).toHaveBeenCalledWith(expect.anything(), endedStandalone);
 			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
 			expect(mocks.attach).not.toHaveBeenCalled();
 		});
@@ -1673,29 +1684,61 @@ describe("StructuredTerminalView resize transaction", () => {
 			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
 		});
 
-		it.each(["unreachable", "timeout", "login refused", "remote_hmux_session_exited"])(
-			"keeps a connection failure on %s", async (message) => {
-				mocks.remoteCatalog.mockRejectedValue(new Error(message));
-				const view = open();
-				await view.findByText(TERMINAL_CONNECTION_FAILURE);
-				expect(onHmuxSessionExit).not.toHaveBeenCalled();
-				expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("error");
-			},
-		);
+		it("keeps a ready shell on another node retryable when this login cannot see its Host", async () => {
+			const catalog = await mocks.remoteCatalog();
+			mocks.remoteCatalog.mockResolvedValue({
+				...catalog, sessions: [{ ...catalog.sessions[0], hostLiveness: "absent" }],
+			});
+			const records = installAttachMock((attempt) =>
+				attempt <= 2 ? Promise.reject(new Error("remote_hmux_host_absent")) : undefined,
+			);
+			const view = open();
+			await view.findByText(TERMINAL_CONNECTION_FAILURE);
+			expect(onHmuxSessionExit).not.toHaveBeenCalled();
+			expect(paneActionSnapshot(paneId)?.actions).toContain("reconnect");
+			// The initial attach and its one automatic retry both failed.
+			expect(mocks.attach).toHaveBeenCalledTimes(2);
+			mocks.remoteCatalog.mockResolvedValue(catalog);
+			await act(async () => {
+				expect(await invokePaneAction(paneId, "reconnect")).toMatchObject({ ok: true });
+			});
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(3));
+			expect(mocks.remoteCatalog).toHaveBeenLastCalledWith(expect.anything(), { sessionId, workspaceId });
+			await deliverViewportFrame(records[2], { texts: ["still running"] });
+			expect(visibleTerminalText(view.container)).toContain("still running");
+			expect(onHmuxSessionExit).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			"hmux_ssh_unreachable: could not reach host-rts over SSH: Connection refused",
+			"hmux_ssh_timed_out: the SSH transport gave up during handshake after 10s",
+			"hmux_ssh_authentication_refused: SSH authentication for user was refused",
+			"hmux_gateway_catalog_response_invalid: the remote Hmux catalog was invalid: could not read the gateway response: no Hmux frame arrived over SSH before the deadline",
+			"hmux_gateway_catalog_refused: the remote Hmux gateway refused the catalog request: authorization denied",
+			"remote_hmux_session_exited",
+		])("keeps Reconnect on a native command rejection (%s)", async (message) => {
+			mocks.remoteCatalog.mockRejectedValue(message);
+			const view = open();
+			await view.findByText(TERMINAL_CONNECTION_FAILURE);
+			expect(onHmuxSessionExit).not.toHaveBeenCalled();
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("error");
+			expect(paneActionSnapshot(paneId)?.actions).toContain("reconnect");
+		});
 
 		it.each([undefined, { sessionId, workspaceId: "another" }])(
-			"keeps an unconfirmed catalog miss retryable (%j)", async (absentStandalone) => {
+			"keeps an unconfirmed catalog miss retryable (%j)", async (endedStandalone) => {
 				mocks.remoteCatalog.mockResolvedValue({
-					schemaVersion: 1, hostId: "host-rts", sessions: [], absentStandalone,
+					schemaVersion: 1, hostId: "host-rts", sessions: [], endedStandalone,
 				});
 				const view = open();
 				await view.findByText(TERMINAL_CONNECTION_FAILURE);
 				expect(onHmuxSessionExit).not.toHaveBeenCalled();
+				expect(paneActionSnapshot(paneId)?.actions).toContain("reconnect");
 				expect(mocks.attach).not.toHaveBeenCalled();
 			},
 		);
 
-		it("shows the final screen when the server delivers one before the exit", async () => {
+		it("shows the final screen here and reports the same exit in a second window without the picture", async () => {
 			const records = installAttachMock();
 			const view = renderTerminalView({
 				sessionId,
@@ -1711,6 +1754,42 @@ describe("StructuredTerminalView resize transaction", () => {
 			await waitFor(() => expect(onHmuxSessionExit).toHaveBeenCalledWith({ exitCode: 3 }));
 			expect(visibleTerminalText(view.container)).toContain("disk full");
 			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+
+			// Mount a second document with its own module-scoped exit cache and
+			// pane health while the first window still has the exit picture.
+			const frame = document.body.appendChild(document.createElement("iframe"));
+			try {
+				const catalog = await mocks.remoteCatalog();
+				mocks.remoteCatalog.mockReset().mockResolvedValue({
+					...catalog, sessions: [{ ...catalog.sessions[0], lifecycle: "exited" }],
+				});
+				vi.resetModules();
+				const { StructuredTerminalView: SecondView } = await import("./StructuredTerminalView");
+				const secondHealth = await import("@/lib/terminal/hmuxPaneHealthStore");
+				expect(secondHealth.getHmuxPaneHealth(paneHealthId)).toBeUndefined();
+				const exit = vi.fn();
+				const second = render(
+					<SecondView
+						surfaceId="pane-a"
+						sessionId={sessionId}
+						binding={remoteHmuxStandaloneBinding(sessionId, workspaceId, "host-rts", "live")}
+						paneHealthId={paneHealthId}
+						onHmuxSessionExit={exit}
+					/>,
+					{ container: frame.contentWindow!.document.body },
+				);
+				await waitFor(() => expect(exit).toHaveBeenCalledExactlyOnceWith({
+					reason: "remote_hmux_session_exited",
+				}));
+				expect(mocks.remoteCatalog).toHaveBeenCalledOnce();
+				expect(mocks.attach).toHaveBeenCalledOnce();
+				expect(secondHealth.getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+				expect(visibleTerminalText(second.container)).not.toContain("disk full");
+				expect(visibleTerminalText(view.container)).toContain("disk full");
+				second.unmount();
+			} finally {
+				frame.remove();
+			}
 		});
 	});
 
