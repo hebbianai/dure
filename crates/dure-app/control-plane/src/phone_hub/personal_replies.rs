@@ -592,26 +592,33 @@ pub(crate) async fn conclude(
     }
     let typed = typed_messages(state, opened, &conversation, agent, turn).await?;
     let initial = initial_note(state, agent, turn, &candidates, &deliveries).await?;
-    let mut received = inputs
-        .iter()
-        .filter_map(|input| {
-            super::personal_nudges::received_seq(agent.as_str(), &conversation, input)
-        })
-        .filter(|seq| candidates.iter().any(|message| message.seq == *seq))
-        .chain(initial)
-        .max();
+    // Which of the waiting messages these inputs of a Chat are, at most.
+    let given = |inputs: &BTreeSet<&str>| {
+        let reminded = inputs
+            .iter()
+            .filter_map(|input| {
+                super::personal_nudges::received_seq(agent.as_str(), &conversation, input)
+            })
+            .filter(|seq| candidates.iter().any(|message| message.seq == *seq));
+        let mentioned = deliveries.iter().filter(|delivery| {
+            let id = mention_ids(&opened.organization, &delivery.id).input_id;
+            delivery.agent == agent_ref
+                && (inputs.contains(id.as_str())
+                    || inputs.contains(dure_app::refused_steer_queue_id(&id).as_str())
+                    || inputs
+                        .iter()
+                        .any(|input| dure_app::is_edited_input_of(input, &id)))
+        });
+        reminded.chain(mentioned.map(|delivery| delivery.seq)).max()
+    };
+    let mut received = given(&inputs).max(initial);
     for delivery in &deliveries {
         if delivery.agent != agent_ref {
             continue;
         }
         let ids = mention_ids(&opened.organization, &delivery.id);
         let mut taken = typed.contains(&delivery.seq)
-            || wakes.contains(&(delivery.id.as_str().to_owned(), delivery.seq))
-            || inputs.contains(ids.input_id.as_str())
-            || inputs.contains(dure_app::refused_steer_queue_id(&ids.input_id).as_str())
-            || inputs
-                .iter()
-                .any(|input| dure_app::is_edited_input_of(input, &ids.input_id));
+            || wakes.contains(&(delivery.id.as_str().to_owned(), delivery.seq));
         // A wake may be coalesced while the first is unread. The inbox's
         // own observation time proves which further messages that same
         // turn read, even when they needed no second wake.
@@ -653,13 +660,40 @@ pub(crate) async fn conclude(
     else {
         return Err(unavailable("reply_post_failed"));
     };
-    let Some(text) = turn
-        .response
-        .as_deref()
-        .filter(|text| !text.trim().is_empty())
-    else {
-        return Ok(TurnAnswer::NoText);
+    // One turn can hold several answers. Each comes along if a message it
+    // answers still waits here: not to somebody else, and not where a notice
+    // answered it. The last one answers what no earlier one did.
+    let started_with = turn.inputs.first();
+    let started_with = started_with.and_then(|input| input.client_message_id.as_ref());
+    let open = |to: &BTreeSet<&str>| {
+        given(to).is_some()
+            || initial.is_some() && started_with.is_some_and(|id| to.contains(id.as_str()))
     };
+    let ids = turn.inputs.iter();
+    let mut last_to: BTreeSet<_> = ids
+        .filter_map(|input| input.client_message_id.as_deref())
+        .collect();
+    let mut said = Vec::new();
+    for answer in &turn.earlier {
+        let to: BTreeSet<_> = answer.to.iter().map(String::as_str).collect();
+        last_to.retain(|id| !to.contains(id));
+        if open(&to) {
+            said.push(answer.text.as_str());
+        }
+    }
+    if turn.earlier.is_empty() || open(&last_to) {
+        said.push(turn.response.as_deref().unwrap_or_default());
+    }
+    // A message without words of its own still waits, whatever came before.
+    if said.last().is_none_or(|text| text.trim().is_empty()) {
+        return Ok(TurnAnswer::NoText);
+    }
+    said.retain(|text| !text.trim().is_empty());
+    // The newest answer never gives way to one before it.
+    while said.len() > 1 && said.iter().map(|text| text.len() + 2).sum::<usize>() > MAX_BODY_BYTES {
+        said.remove(0);
+    }
+    let text = &said.join("\n\n");
     let kept = EndedTurn {
         home: home.clone(),
         agent: agent_ref,
