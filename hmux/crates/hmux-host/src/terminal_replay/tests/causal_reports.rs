@@ -2046,7 +2046,10 @@ fn a_quotation_file_or_bullet_cannot_confirm_compaction() {
         "❯ quote ✻ Compacting conversation…",
         "> ✻ Compacting conversation…",
         " ✻ Compacting conversation…",
-        "* Compacting conversation…",
+        // Claude indents its own text, so a list item never starts at the edge,
+        // where Linux draws the status line with the same `*`.
+        "  * Compacting conversation…",
+        "● * Compacting conversation…",
         "✻ Compacting conversation... (1s)",
         "✻ Compacting conversation… in a file",
         "✻ Compacting conversation…\r\nanother file line\r\nmore output\r\nand another line",
