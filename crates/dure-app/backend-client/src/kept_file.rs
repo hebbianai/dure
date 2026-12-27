@@ -40,8 +40,8 @@ impl FileState {
         const STEPS: u64 = 10_000_000;
         let (id, metadata) = (entry.id(), entry.metadata());
         let written = metadata.last_write_time();
-        let seconds = (written / STEPS).cast_signed();
-        let nanoseconds = (written % STEPS * 100).cast_signed();
+        let seconds = (written / STEPS) as i64;
+        let nanoseconds = (written % STEPS * 100) as i64;
         Self {
             device: id.volume,
             // NTFS numbers its files in the lower half alone.

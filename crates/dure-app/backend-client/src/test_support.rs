@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{
     BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, BackendProfile, ExpectedBackend, FileIdentity,
-    PERSISTENT_CAPABILITY, ProfileAuth, ProfileEndpoint, ProfileTransport, ProfileTrust,
+    FileState, PERSISTENT_CAPABILITY, ProfileAuth, ProfileEndpoint, ProfileTransport, ProfileTrust,
     ProtocolRange, ProtocolVersion, SSH_GATEWAY_CAPABILITY, SelectedProfile, SshReferences,
     fixture_executable::write_fixture_executable, now_ms, ssh_references,
 };

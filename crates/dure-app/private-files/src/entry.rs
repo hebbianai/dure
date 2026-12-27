@@ -12,8 +12,8 @@ use std::path::Path;
 /// One file, whatever its names: a second name (a hard link) has the same.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct FileId {
-    volume: u64,
-    file: u128,
+    pub volume: u64,
+    pub file: u128,
 }
 
 /// One file, folder or link, as it was when it was read.
