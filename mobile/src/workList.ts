@@ -287,8 +287,9 @@ function workList(
 			moment(at) && at > 0 && at === quietSince(row) && !view.need &&
 			(view.displayState === "waiting" || view.restingSinceMs !== undefined) && workRowState(view) === "waiting") {
 			states[agent.id] = "waiting";
-			stopped = view.settledAtMs === undefined;
-			settled.set(row.key, !stopped);
+			settled.set(row.key, view.settledAtMs !== undefined);
+			// Words that wait for the person come before why the row stays.
+			stopped = view.settledAtMs === undefined && !row.waits && !rowChoices(row, choices).markedUnread;
 		}
 		if (view) shown.add(view.row.key);
 		// Two conversations with one agent, from two computers, keep a row

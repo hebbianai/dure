@@ -359,6 +359,24 @@ describe("Work conversations with an agent", () => {
 		expect([hub.time(id), hub.stopped(id)]).toEqual([at, undefined]);
 	});
 
+	it("forgets the stop once its agent works again (#4436)", async () => {
+		const id = "stopped-works";
+		chats(id);
+		listed.tail.mockResolvedValue(answer(id, "turn_canceled"));
+		const hub = phone();
+		renderHook(useList);
+		await act(async () => {});
+		const [agent] = useStore.getState().agents;
+		expect(turnWasStopped(workRowKeyOf(agent))).toBe(true);
+		expect(hub.stopped(id)).toBe(1_000);
+		await act(async () => useAgentAttention.setState({ displayStates: { [id]: "working" } }));
+		expect(hub.stopped(id)).toBeUndefined();
+		listed.tail.mockResolvedValue(answer(id));
+		await act(async () => useAgentAttention.setState({ displayStates: { [id]: "waiting" } }));
+		expect(turnWasStopped(workRowKeyOf(agent))).toBe(false);
+		expect(hub.stopped(id)).toBeUndefined();
+	});
+
 	it("keeps a terminal agent without a final answer, and claims no stop (#4436)", async () => {
 		const id = "terminal-no-answer";
 		vi.spyOn(conversations, "readProviderConversationTranscript").mockResolvedValue({

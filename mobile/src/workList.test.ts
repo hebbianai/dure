@@ -1000,12 +1000,15 @@ describe("Finished on the phone", () => {
 	});
 
 	it("keeps a row whose last turn was stopped, and says so, until its computer confirms it after a week (#4436)", () => {
-		const read = (presentation: object, words = [old]) => projectWork(model(
-			[hub("alpha", "Mac", [agent("lead", "waiting", { patch: { presentation } })])], [said("alpha", "Mac", words)],
-		), { now }).list;
+		const read = (presentation: object, choices = noChoices) => projectWork({ ...model(
+			[hub("alpha", "Mac", [agent("lead", "waiting", { patch: { presentation } })])], [said("alpha", "Mac", [old])],
+		), choices }, { now }).list;
 		const stays = read({ stoppedAtMs: settledAtMs });
 		expect(finished(stays)).toEqual([]);
 		expect(workItems(stays)[0].stopped).toBe(true);
+		// Marked unread, its newest words come first.
+		const unread = { [workItems(stays)[0].key]: JSON.stringify([old.conversation, old.newest.seq]) };
+		expect(workItems(read({ stoppedAtMs: settledAtMs }, { ...noChoices, unread }))[0].stopped).toBeUndefined();
 		// The computer means another message than this phone has read.
 		expect(workItems(read({ stoppedAtMs: settledAtMs - 1 }))[0].stopped).toBeUndefined();
 		const folds = read({ settledAtMs });

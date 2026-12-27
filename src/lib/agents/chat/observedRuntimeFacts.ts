@@ -53,7 +53,7 @@ export function observedTurnCompleted(page: AgentTimelinePageV1): boolean | "sto
 	if (page.activeTurn || page.latestFailure || page.pendingRequests.length ||
 		page.queuedInputs?.inputs.length || page.goal?.status === "active") return false;
 	const remote = remoteCloudSession(page.place, page);
-	if (remote && remote.status !== "result") return false;
+	if (remote && remote.status !== "result" && remote.status !== "canceled") return false;
 	const boundary = latestTurnBoundary(page);
 	if (boundary === "turn_canceled") return "stopped";
 	if (boundary !== "turn_completed") return boundary && false;
