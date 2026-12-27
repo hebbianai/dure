@@ -35,6 +35,7 @@ import { startApp } from "./app";
 import { t } from "./i18n";
 import { keptDraft } from "./personalKept";
 import type { PushActivation } from "./pushActivation";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
 
 const HUB = { id: "hub-1", box_label: "Laptop", endpoint: "a:0", relay_offered: true };
 const AGENT = "prn-agent";
@@ -512,10 +513,13 @@ describe("an alert about what an agent asks", () => {
 	afterEach(() => {
 		dispose?.();
 		dispose = undefined;
+		vi.useRealTimers();
 		root.remove();
 	});
 
 	it("opens on the approval above the box, answers it there, and the card goes once the computer took it", async () => {
+		// The test moves the clock; `vi.waitFor` moves it too as it looks again.
+		vi.useFakeTimers();
 		const kept = await started(agent("blocked", { approval }));
 		tap(kept);
 		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))).toBeDefined());
@@ -523,7 +527,8 @@ describe("an alert about what an agent asks", () => {
 		expect(asked()?.textContent).toContain("cargo test -p dure");
 		expect(attached()).toBe(false);
 
-		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))?.disabled).toBe(false));
+		await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+		expect(button(t("home.needsYou.approve"))?.disabled).toBe(false);
 		kept.session = agent("working");
 		button(t("home.needsYou.approve"))?.click();
 		await vi.waitFor(() =>
@@ -533,6 +538,28 @@ describe("an alert about what an agent asks", () => {
 		await vi.waitFor(() => expect(asked()?.hidden).toBe(true));
 		expect(asked()?.children).toHaveLength(0);
 		expect(root.querySelector(".talk")).not.toBeNull();
+	});
+
+	it("keeps the answers of an approval off while one is on its way, however long that takes (#4341)", async () => {
+		vi.useFakeTimers();
+		const kept = await started(agent("input"));
+		tap(kept);
+		await vi.waitFor(() => expect(asked()?.textContent).toContain(t("home.needsYou.input")));
+		kept.session = agent("blocked", { approval });
+		await vi.advanceTimersByTimeAsync(4 * NEW_CARD_HOLD_MS);
+		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))?.disabled).toBe(false));
+
+		// The person has yet to look at the phone.
+		biometric.authenticate.mockImplementationOnce(() => new Promise(() => {}));
+		button(t("home.needsYou.approve"))?.click();
+		await vi.waitFor(() => expect(biometric.authenticate).toHaveBeenCalledTimes(1));
+		for (let passed = 0; passed < 4 * NEW_CARD_HOLD_MS; passed += 50) {
+			await vi.advanceTimersByTimeAsync(50);
+			for (const choice of ["approve", "deny"] as const) {
+				expect(button(t(`home.needsYou.${choice}`))?.disabled, `${choice} after ${passed} ms`).toBe(true);
+			}
+		}
+		expect(kept.approved).toEqual([]);
 	});
 
 	it("leads an approval the phone can't answer to the terminal, from its conversation", async () => {

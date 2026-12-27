@@ -1100,6 +1100,94 @@ mod native {
     }
 
     #[tokio::test]
+    async fn native_recovery_avoids_a_parent_sessions_login_even_under_an_alias() {
+        use crate::agent_spawn_tests::{planned, spawn_draft};
+        use dure_app::{AgentSpawnJournalStore, AgentSpawnParentV1, AgentSpawnWorktreePolicyV1};
+
+        let root = TempDir::new().unwrap();
+        let mode = AgentInteractionProfileV1::NativeCli;
+        let store = native_store(&root.path().join("parent.sqlite"), mode, policy()).await;
+        let parent = AgentIdV1::new("lead").unwrap();
+        let accounts = policy().accounts;
+        store
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: parent.clone(),
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: policy().provider_id,
+                display_name: "Lead".into(),
+                created_at_ms: 3,
+                updated_at_ms: 3,
+            })
+            .await
+            .unwrap();
+        let profile = dure_app::AgentExecutionProfileV1::CredentialReference {
+            reference_id: "alias".into(),
+            credential_generation: Some(accounts[1].profile.credential_generation.clone()),
+        };
+        store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                agent_id: parent.clone(),
+                execution_profile: profile,
+                ..selection(mode)
+            })
+            .await
+            .unwrap();
+        let mut binding = authority();
+        binding.binding.agent_id = parent;
+        binding.binding.credential_reference_id = Some("alias".into());
+        binding.binding.session_id = "lead-session".into();
+        store
+            .upsert_agent_checkpoint_binding_authority(&binding)
+            .await
+            .unwrap();
+        let mut draft = spawn_draft(
+            "child",
+            "child",
+            false,
+            agent().as_str(),
+            AgentSpawnWorktreePolicyV1::ProjectRoot,
+        );
+        draft.request.provider_id = policy().provider_id;
+        draft.request.parent = Some(AgentSpawnParentV1 {
+            session_id: binding.binding.session_id,
+            workspace_id: binding.runtime_workspace_id,
+        });
+        let plan = dure_app::create_agent_spawn_plan_v1(draft).unwrap();
+        store
+            .append_agent_spawn_event(&planned(&plan))
+            .await
+            .unwrap();
+
+        let native = failure(AgentTurnFailureReasonV1::UsageLimit, "attention");
+        let record = prepare_native(&store, &native).await.unwrap();
+        assert_eq!(record.target, Some(accounts[2].clone()));
+        // A known opening still beats an unknown one. Once both have fresh
+        // readings, even a busier login can keep the lead separate.
+        for (index, used, expected) in [(1, 5.0, 1), (2, 80.0, 2), (2, 100.0, 1)] {
+            let now = 400 + used as i64;
+            store
+                .observe_provider_recovery_usage(&ProviderRecoveryUsageV1 {
+                    profile: accounts[index].profile.clone(),
+                    used_percent: Some(used),
+                    observed_at_ms: now,
+                })
+                .await
+                .unwrap();
+            let attempt = store
+                .reselect_agent_recovery_target(
+                    &record.attempt_id,
+                    &AgentRecoverySetAsideV1::default(),
+                    None,
+                    now,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(attempt.target(), Some(&accounts[expected]));
+        }
+    }
+
+    #[tokio::test]
     async fn native_limit_failure_prepares_one_attempt_on_the_next_account() {
         let root = TempDir::new().unwrap();
         for reason in [

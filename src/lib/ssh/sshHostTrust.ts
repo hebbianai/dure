@@ -143,6 +143,21 @@ export async function sshHostKeyCheckOf(
 	}
 }
 
+/** Whether `host`'s server gives no answer now, asked for nothing but its key.
+ *  False when it answers, when something else is in the way, and when this app
+ *  can't tell. Asked without the Host's ID, so an unknown key raises no card. */
+export async function sshHostUnreached(host: SshHostConfig): Promise<boolean> {
+	try {
+		const check = await askBackend(
+			(question) => sshHostKeyCheck({ ...question, hostId: undefined }),
+			host,
+		);
+		return check?.state === "unchecked" && check.unreached === true;
+	} catch {
+		return false;
+	}
+}
+
 /** What checking a refused Host's key for a card came to: its card waits in
  *  front with the key's fingerprint, the key is trusted already, the person
  *  declined it, or something on file now says otherwise, or the key couldn't

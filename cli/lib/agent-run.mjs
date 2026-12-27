@@ -245,7 +245,7 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
   return profile;
 }
 
-function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed) {
+function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed, shared) {
   const cause = selectedProfile.reference_id ?? "Default account";
   const { executionProfile, worktree } = receipt.plan.request;
   const chosen = executionProfile.reference_id ?? "the default account";
@@ -259,7 +259,9 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
   const reasonKept = worktree?.kind === "cloud" && worktree.environmentId
     ? ", because this cloud environment belongs to it"
     : fixed ? ", as you chose it" : "";
-  const action = executionProfile.reference_id !== selectedProfile.reference_id ? `Using ${chosen} for this Run.`
+  const move = shared ? `Using ${chosen}, the lead’s account, because no other eligible account was known to have room.`
+    : `Using ${chosen} for this Run.`;
+  const action = executionProfile.reference_id !== selectedProfile.reference_id ? move
     : `Keeping ${chosen}${reasonKept}. ` +
       (alternative ? `Account ${alternative} has room. Use --account ${alternative}.` : "This Run may stop at its first answer.");
   return { code: "account_at_limit", cause, message: `${selectedProfile.reference_id ?? "The default account"} is at its ${window} limit${scope} until ${reset}. ${action}` };
@@ -461,8 +463,14 @@ async function startAgentRun({
   }
 
   // Said before the start makes a worktree, and kept in the report.
-  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt: previewReport.receipt, deadlineMs });
-  if (previewReport.accountNotice) hostWarnings.unshift(launchAccountWarning(previewReport, executionProfile, fixedAccount));
+  const { receipt, accountNotice } = previewReport;
+  const request = receipt.plan.request;
+  const checkLead = accountNotice?.reason === "limit" && (request.parentAgent || request.parent) &&
+    request.executionProfile.reference_id !== executionProfile.reference_id;
+  const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
+  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs,
+    accountWarning: checkLead ? accountWarning : undefined });
+  if (accountNotice && !checkLead) hostWarnings.unshift(accountWarning(false));
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
   const started = newAgent ? await spawn(refusal ? undefined : interactionPreference, "apply",

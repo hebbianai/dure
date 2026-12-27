@@ -110,6 +110,233 @@ fn relays_from_servers_leave_a_share_of_the_day_to_this_computers_own_notices() 
     assert_eq!(day_file(home.path())["count"], relays + 1);
 }
 
+// Two minutes between notices keeps even a single sender within its hourly budget.
+fn send_agents(hub: &mut Admission, now: &mut Instant, wall: SystemTime, server: &str, n: u32) {
+    for _ in 0..n {
+        assert_eq!(
+            hub.admit(server, *now, wall, Reserve::FOR_THIS_COMPUTER),
+            Ok(())
+        );
+        *now += Duration::from_secs(120);
+    }
+}
+
+#[test]
+fn a_busy_servers_agents_leave_room_for_others_and_for_local_notices_and_questions() {
+    let home = tempfile::tempdir().unwrap();
+    let mut hub = admission(home.path(), noon());
+    let mut now = Instant::now();
+    let full = || Err(Refused::RateLimited(until_tomorrow(noon())));
+    send_agents(&mut hub, &mut now, noon(), "server:busy", 35);
+    assert_eq!(
+        hub.admit("server:busy", now, noon(), Reserve::FOR_THIS_COMPUTER),
+        full()
+    );
+    assert_eq!(day_file(home.path())["count"], 35);
+
+    send_agents(&mut hub, &mut now, noon(), "server:second", 20);
+    send_agents(&mut hub, &mut now, noon(), "server:third", 15);
+    assert_eq!(
+        hub.admit("server:second", now, noon(), Reserve::FOR_THIS_COMPUTER),
+        full()
+    );
+    assert_eq!(day_file(home.path())["count"], 70);
+    for _ in 70..90 {
+        assert_eq!(hub.admit("command", now, noon(), PLAIN), Ok(()));
+        now += Duration::from_secs(120);
+    }
+    assert_eq!(hub.admit("command", now, noon(), PLAIN), full());
+    for _ in 90..100 {
+        assert_eq!(
+            hub.admit_computer(now, noon(), false, Reserve::NONE),
+            Ok(())
+        );
+        now += HUB_PACE.refill;
+    }
+    assert_eq!(day_file(home.path())["count"], 100);
+    assert_eq!(hub.day.by_server.len(), 3);
+}
+
+#[test]
+fn a_server_starts_fresh_whenever_the_hubs_utc_date_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let mut hub = admission(home.path(), noon());
+    let mut now = Instant::now();
+    for wall in [noon(), noon() + until_tomorrow(noon()), noon()] {
+        send_agents(&mut hub, &mut now, wall, "server:box", 35);
+        assert_eq!(
+            hub.admit("server:box", now, wall, Reserve::FOR_THIS_COMPUTER),
+            Err(Refused::RateLimited(until_tomorrow(wall)))
+        );
+        assert_eq!(
+            day_file(home.path()),
+            json!({"version": 1, "date": utc_date(wall), "count": 35})
+        );
+    }
+    // A restart forgets the server's share but reads the same day's total.
+    let mut restarted = admission(home.path(), noon());
+    send_agents(&mut restarted, &mut now, noon(), "server:box", 35);
+    assert_eq!(day_file(home.path())["count"], 70);
+}
+
+#[test]
+fn refused_names_cannot_displace_a_server_or_spend_the_day() {
+    let home = tempfile::tempdir().unwrap();
+    let mut hub = admission(home.path(), noon());
+    let mut now = Instant::now();
+    let left = Reserve::FOR_THIS_COMPUTER;
+    send_agents(&mut hub, &mut now, noon(), "server:busy", 35);
+    for i in 0..5 {
+        assert_eq!(hub.admit(&format!("server:{i}"), now, noon(), left), Ok(()));
+    }
+    for i in 5..505 {
+        assert_eq!(
+            hub.admit(&format!("server:{i}"), now, noon(), left),
+            Err(Refused::RateLimited(HUB_PACE.refill))
+        );
+    }
+    assert_eq!(hub.day.by_server.len(), 6);
+    now += HUB_PACE.refill;
+    assert_eq!(
+        hub.admit("server:busy", now, noon(), left),
+        Err(Refused::RateLimited(until_tomorrow(noon())))
+    );
+    assert_eq!(hub.admit("server:5", now, noon(), left), Ok(()));
+    assert_eq!(day_file(home.path())["count"], 41);
+
+    now += HUB_PACE.refill;
+    let tomorrow = noon() + until_tomorrow(noon());
+    for i in 0..70 {
+        send_agents(&mut hub, &mut now, tomorrow, &format!("server:{i}"), 1);
+    }
+    for server in ["server:new", "server:0"] {
+        assert_eq!(
+            hub.admit(server, now, tomorrow, left),
+            Err(Refused::RateLimited(until_tomorrow(tomorrow)))
+        );
+    }
+    assert_eq!(hub.day.by_server.len(), 70);
+}
+
+#[test]
+fn a_server_at_its_limit_spends_neither_its_burst_nor_the_hubs() {
+    let home = tempfile::tempdir().unwrap();
+    let mut hub = admission(home.path(), noon());
+    let mut now = Instant::now();
+    let left = Reserve::FOR_THIS_COMPUTER;
+    send_agents(&mut hub, &mut now, noon(), "server:busy", 35);
+    // Let the rolling hour expire before checking the sender's full burst.
+    now += Duration::from_secs(60 * 60);
+    let midnight = noon() + until_tomorrow(noon());
+    let before = midnight - Duration::from_secs(1);
+    assert_eq!(
+        hub.admit("server:busy", now, before, left),
+        Err(Refused::RateLimited(Duration::from_secs(1)))
+    );
+    // Midnight refills the day alone. The same sender still has three
+    // notices at once and the hub has five.
+    now += Duration::from_secs(1);
+    for server in [
+        "server:busy",
+        "server:busy",
+        "server:busy",
+        "server:b",
+        "server:b",
+    ] {
+        assert_eq!(hub.admit(server, now, midnight, left), Ok(()));
+    }
+    assert_eq!(day_file(home.path())["count"], 5);
+}
+
+#[test]
+fn a_failed_day_write_spends_none_of_a_servers_share() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = home.path().join("missing");
+    let mut hub = admission(&missing, noon());
+    let mut now = Instant::now();
+    let left = Reserve::FOR_THIS_COMPUTER;
+    assert_eq!(
+        hub.admit("server:box", now, noon(), left),
+        Err(Refused::Unavailable)
+    );
+    assert!(hub.day.by_server.is_empty());
+    std::fs::create_dir(&missing).unwrap();
+    send_agents(&mut hub, &mut now, noon(), "server:box", 35);
+    assert_eq!(
+        hub.admit("server:box", now, noon(), left),
+        Err(Refused::RateLimited(until_tomorrow(noon())))
+    );
+    assert_eq!(day_file(&missing)["count"], 35);
+}
+
+// Exercise the relay's choice of budget and duplicate claim without waiting
+// for the short-term budgets to refill between requests.
+async fn relay_notice(state: &ServiceState, server: &str, id: u32, key: Option<&str>) -> Value {
+    {
+        let mut hub = state.phone_hub.notices.admission.lock().unwrap();
+        hub.senders = SenderBudgets::default();
+        hub.hub = SenderBudgets::new(HUB_PACE);
+    }
+    notify(
+        state,
+        &json!({
+            "schemaVersion": 1, "text": CANARY,
+            "origin": {"server": server, "notice": format!("n.{id}"), "key": key}
+        }),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn commands_leave_ten_for_agents_and_a_copy_charges_only_the_first_name() {
+    let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+    state.phone_hub.notices = notices(root.path());
+    let ignored = relay_notice(&state, "box", 0, None).await;
+    assert_eq!(ignored["phone"]["reason"], "no_phone");
+    state.phone_hub.notices.let_a_phone_take_relays();
+    let first = relay_notice(&state, "box", 1, None).await;
+    assert!(first["notice"].is_string());
+    assert_eq!(relay_notice(&state, "alias", 1, None).await, first);
+    for id in 2..=25 {
+        assert!(relay_notice(&state, "box", id, None).await["notice"].is_string());
+    }
+    let held = relay_notice(&state, "box", 26, None).await;
+    assert_eq!(held["status"], "rate_limited");
+    assert_eq!(held["phone"]["reason"], "rate_limited");
+    assert!(held["retryAfterMs"].as_u64().unwrap() > 0);
+    assert_eq!(day_file(root.path())["count"], 25);
+    for id in 26..=35 {
+        assert!(relay_notice(&state, "box", id, Some("agent")).await["notice"].is_string());
+    }
+    assert_eq!(
+        relay_notice(&state, "box", 36, Some("agent")).await["status"],
+        "rate_limited"
+    );
+    assert_eq!(day_file(root.path())["count"], 35);
+    for id in 40..65 {
+        assert!(relay_notice(&state, "alias", id, None).await["notice"].is_string());
+    }
+    assert_eq!(day_file(root.path())["count"], 60);
+}
+
+#[tokio::test]
+async fn an_agents_messages_count_toward_the_command_cutoff_too() {
+    let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+    state.phone_hub.notices = notices(root.path());
+    state.phone_hub.notices.let_a_phone_take_relays();
+    for id in 1..=24 {
+        assert!(relay_notice(&state, "box", id, Some("agent")).await["notice"].is_string());
+    }
+    assert!(relay_notice(&state, "box", 25, None).await["notice"].is_string());
+    assert_eq!(
+        relay_notice(&state, "box", 26, None).await["status"],
+        "rate_limited"
+    );
+    assert!(relay_notice(&state, "box", 27, Some("other")).await["notice"].is_string());
+    assert_eq!(day_file(root.path())["count"], 26);
+}
+
 /// A count that cannot be read is a full day, and the next UTC day writes a
 /// new one by itself.
 #[test]

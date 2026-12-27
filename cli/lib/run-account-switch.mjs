@@ -109,7 +109,7 @@ async function keepCurrentLogin({ base, pending, stay, cancels, account, account
  * agreement to what the preview's `sharesConversations` says. */
 export async function collectRunAccountSwitch({
   run, observation, account: requested, confirmRestart, backend, requestBackend, native = {}, whenIdle,
-  onlyIfEnded = false, shareConversations = false, stay, signal = whenIdle?.signal,
+  onlyIfEnded = false, shareConversations = false, stay, signal = whenIdle?.signal, startedOver,
 }) {
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
@@ -296,8 +296,10 @@ export async function collectRunAccountSwitch({
   // the runtime again.
   let conversation = recorded;
   const now = whenIdle?.now ?? Date.now;
-  const startedAt = now();
-  let tries = 0;
+  // A command that started over goes on with the time and the asks it has spent.
+  const startedAt = startedOver?.startedAt ?? now();
+  const triedBefore = startedOver?.tries ?? 0;
+  let tries = triedBefore;
   const send = async () => {
     tries += 1;
     const report = await collectAgentRuntimeCommand({
@@ -411,7 +413,7 @@ export async function collectRunAccountSwitch({
   // and goes on with it until it runs out, saying so once (#2881). What can't
   // clear by itself, such as a CLI older than that backend, ends the wait.
   const look = async () => {
-    if (!tries) return ask();
+    if (tries === triedBefore) return ask();
     const current = await read();
     if (!current.ok && whenIdle.resolveBackend && backend.profile.transport?.kind === "local" &&
         takingOver(current.error)) {
@@ -487,8 +489,8 @@ export async function collectRunAccountSwitch({
     return again && removal.error.remoteCode === "agent_runtime_transition_conflict" ? takeBack(false)
       : failed(removal.error);
   };
-  const watched = waits ? await lookUntilIdle(look, { timeoutMs: whenIdle.timeoutMs, signal: whenIdle.signal, now,
-    pause: whenIdle.pause })
+  const watched = waits ? await lookUntilIdle(look, { timeoutMs: Math.max(1, whenIdle.timeoutMs - (now() - startedAt)),
+    signal: whenIdle.signal, now, pause: whenIdle.pause })
     // Asked once. An interruption that came before that sends nothing.
     : signal?.aborted ? { gaveUp: "interrupted" } : { ended: await send() };
   let report = watched.ended;
@@ -536,6 +538,17 @@ export async function collectRunAccountSwitch({
   // A busy source or a kept one changed nothing, so the switch can be named
   // again (#2662).
   if (report.unsent || isSourceBusyRefusal(report.error) || isSourceRetained(report.error)) {
+    // A switch that was under way held the Agent, so this one was asked
+    // without a wait. A busy answer can end that switch, as when its stop
+    // found the session at work: the Agent then runs as before, and the
+    // command starts over, to wait as for any Agent.
+    if (whenIdle && pending && !report.unsent && isSourceBusyRefusal(report.error) && !signal?.aborted) {
+      const again = await read();
+      if (again.ok && again.result.state === "stable" && !signal?.aborted) {
+        return collectRunAccountSwitch({ run, observation: again.result, account: requested, confirmRestart, backend,
+          requestBackend, native, shareConversations, signal, whenIdle, startedOver: { startedAt, tries } });
+      }
+    }
     const guided = withSwitchTargetGuidance(report.error, accountLabel ?? account) ??
       withSourceBusyGuidance(report.error, run.providerId, mode);
     // Its preview says what waits then, and how to take it back.
@@ -545,8 +558,13 @@ export async function collectRunAccountSwitch({
         "--account", sourceProfile?.reference_id ?? "default", "--backend", backend.profile.id]) } : guided;
     const holder = await writerNow({ run, sourceRevision, error: report.error, backend, requestBackend, native })
       .catch(() => undefined);
-    // A switch that is under way holds the Agent, and none waits beside it.
-    return { ...applied, ...(whenIdle && pending ? { asksOnce: true } : {}),
+    // A switch that is under way holds the Agent, and none waits beside it:
+    // canceling that one is the person's, and its preview says what it does.
+    // A kept source's answer ended that switch, so nothing is left to cancel.
+    const asksOnce = whenIdle && pending && !isSourceRetained(report.error) ? { asksOnce: true, continuation: { ...applied.continuation,
+      cancelPending: ["runs", "switch-account", run.agentId, "--account", sourceProfile?.reference_id ?? "default",
+        "--backend", backend.profile.id] } } : {};
+    return { ...applied, ...asksOnce,
       ok: false, state: "refused", execution: "refused", ...(holder ? {
       runningAgentId: holder, error: { ...error, message: `${error.message} Agent ${holder} runs this conversation ` +
         "now. Open that Agent, below, to continue the conversation there." } } : { error }) };
@@ -764,9 +782,10 @@ const NEXT_STEPS = {
       ? keptSourceSteps(report.error, switchCommandLine(reference, account, ...sharingFlag(report)),
         report.accountLabel ?? account)
       : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
-        report.asksOnce ? "--when-idle asked once: another switch is under way for this Agent, and none can wait beside it."
-          : `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report),
-            "--when-idle")}`],
+        ...(report.asksOnce ? ["--when-idle asked once: another switch is under way for this Agent, and none can wait beside it.",
+          `To have this one wait, cancel that one first. Its preview: ${dureCommandLine(report.continuation.cancelPending)}`]
+          : [`Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report),
+            "--when-idle")}`])],
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
     "Running the switch again is not needed.",
     ...formatLastTurnFailure(report.lastTurnFailure, { ahead: true })],

@@ -456,8 +456,12 @@ test("only the protected build step receives signing credentials and offers the 
   expect(build.env).not.toHaveProperty("VITE_DURE_INTERFACE_MODE_POLICY");
   expect(build.run).toContain("node ../scripts/check-macos-signing.mjs");
   expect(build.run).toContain(
-    "node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json --bundles app",
+    "node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json \"$@\" --bundles app",
   );
+  expect(build.run).toContain(
+    'set --\npackage=src-tauri/tauri.macos-package.conf.json\nif [ -f "$package" ]; then set -- --config "$package"; fi\n'.replace(/^(?=.)/gm, "  "),
+  );
+  expect(fs.existsSync("src-tauri/tauri.macos-package.conf.json")).toBe(true);
   // The bundler never packages the DMG here: see the dedicated step below.
   expect(build.run).not.toMatch(/--bundles\s+\S*dmg/);
   expect(build.env).not.toHaveProperty("TAURI_BUNDLER_DMG_IGNORE_CI");
@@ -498,7 +502,7 @@ test("the signed build runs under the protected guard that keeps it out of backg
   expect(lines[0].trim()).toMatch(/^node \.\.\/scripts\/run-with-foreground-priority\.mjs /);
   const argv = execFileSync(
     "bash",
-    ["--noprofile", "--norc", "-c", `set -- ${lines[0].trim().replace(/^node \S+ /, "")}; printf '%s\\n' "$@"`],
+    ["--noprofile", "--norc", "-c", `set -- --config package.json; set -- ${lines[0].trim().replace(/^node \S+ /, "")}; printf '%s\\n' "$@"`],
     { env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" },
   ).trim().split("\n");
   expect(parseForegroundPriorityCommand(argv)).toEqual({
@@ -506,7 +510,7 @@ test("the signed build runs under the protected guard that keeps it out of backg
     command: "node",
     args: [
       "scripts/run-with-build-storage.mjs", "full", "--",
-      "corepack", "pnpm", "tauri", "build", "--config", "src-tauri/tauri.beta.conf.json", "--bundles", "app",
+      "corepack", "pnpm", "tauri", "build", "--config", "src-tauri/tauri.beta.conf.json", "--config", "package.json", "--bundles", "app",
     ],
   });
 });
