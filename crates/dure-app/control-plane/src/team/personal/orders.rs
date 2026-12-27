@@ -23,15 +23,12 @@ pub(super) struct Orders {
 #[derive(Default)]
 struct Index {
     by_dm: HashMap<ResourceId, Order>,
-    /// A start awaiting delivery can still need login or folder approval.
-    held: HashMap<String, ResourceId>,
     retry: Option<(Instant, Duration)>,
 }
 
 struct Order {
     child: PrincipalId,
     lead: Party,
-    waiting: bool,
     /// Replies to the lead can follow a notice for the person.
     reports: BTreeSet<u64>,
     /// Invalidate open timelines on every client when the person joins.
@@ -59,14 +56,6 @@ impl Orders {
                     && automatic_reply_to(&message.client_id) == Some(1)
                 {
                     order.reports.insert(message.seq);
-                }
-            }
-            Change::SettleDelivery { id, .. } if agent_start::is_note_delivery(id) => {
-                let mut index = self.lock();
-                if let Some(dm) = index.held.remove(id.as_str())
-                    && let Some(order) = index.by_dm.get_mut(&dm)
-                {
-                    order.waiting = false;
                 }
             }
             Change::EditMessage {
@@ -110,10 +99,7 @@ impl Home<'_> {
             if run.agent_id.as_str() != m.agent.as_str() {
                 continue;
             }
-            let order = found.by_dm.entry(m.conversation).or_insert_with_key(|dm| {
-                if m.held {
-                    found.held.insert(m.start.to_string(), dm.clone());
-                }
+            let order = found.by_dm.entry(m.conversation).or_insert_with(|| {
                 // A parent on another computer has no principal here.
                 // Never resolve its ID against a local agent. Where we
                 // lack a principal use a display identity just for this
@@ -146,7 +132,6 @@ impl Home<'_> {
                 Order {
                     child: m.principal,
                     lead,
-                    waiting: m.held,
                     reports: BTreeSet::new(),
                     joined: None,
                 }
@@ -239,13 +224,7 @@ impl Opened {
         if orders.is_empty() {
             return;
         }
-        // Released desktops use the reader's waiting message to surface
-        // a failed start. Preserve it until the journal settles delivery.
-        let active = |dm: &ResourceId| {
-            orders
-                .get(dm)
-                .filter(|order| order.joined.is_none() && (phone || !order.waiting))
-        };
+        let active = |dm: &ResourceId| orders.get(dm).filter(|order| order.joined.is_none());
         let show = |message: &mut Message| {
             if message.seq == 1
                 && let Some(order) = active(&message.conversation)
