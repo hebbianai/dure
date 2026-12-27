@@ -208,7 +208,7 @@ function failedTurns(
   rows: readonly (TurnFailureCauseRow | undefined)[],
 ): FailedTurn[] {
   const read = rows.filter((row) => row !== undefined);
-  return items.flatMap((item, index) => {
+  return items.flatMap((item, index): FailedTurn[] => {
     if (item.kind !== "status" || item.state !== "turn_failed") return [];
     const prompt = item.client_message_id ?? null;
     const reason = parseTurnFailureReason(item.reason);

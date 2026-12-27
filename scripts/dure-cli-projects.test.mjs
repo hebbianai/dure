@@ -72,13 +72,13 @@ function backendResult(result) {
 }
 
 describe("project client contract", () => {
-  it("registers one backend-owned project without returning its root path", async () => {
+  it.each(["/srv/dure", "C:\\work\\dure"])("registers one backend-owned project at %s without returning its root path", async (root) => {
     const requests = [];
     const report = await collectProjectCommand({
       action: "register",
       projectId: "dure",
       displayName: "Dure",
-      projectPath: "/srv/dure",
+      projectPath: root,
       backend: { profile: profile() },
       requestBackend: async (_profile, request) => {
         requests.push(request);
@@ -98,11 +98,11 @@ describe("project client contract", () => {
           schemaVersion: 1,
           projectId: "dure",
           displayName: "Dure",
-          root: "/srv/dure",
+          root,
         },
       },
     ]);
-    expect(JSON.stringify(report)).not.toContain("/srv/dure");
+    expect(JSON.stringify(report)).not.toContain(JSON.stringify(root).slice(1, -1));
     // The backend's capability list is the transport's business; the receipt
     // keeps the identity and reports the count so the project stays in view.
     expect(report.source.backend).toEqual({
@@ -620,6 +620,10 @@ function runCli(root, args, environment = {}, options = {}) {
   });
 }
 
+// The command line cannot use a backend over SSH from Windows yet (#1954): it
+// refuses every SSH reference there, as dure-cli-backend-profiles.test.mjs checks.
+const onUnix = it.skipIf(process.platform === "win32");
+
 describe("dure projects CLI", () => {
   it.each([
     ["projects", "--help"],
@@ -669,7 +673,7 @@ describe("dure projects CLI", () => {
     expect(JSON.parse(result.stdout).error.code).toBe("backend_projects_request_invalid");
   });
 
-  it("requires explicit registration on the same backend before retrying Run", () => {
+  onUnix("requires explicit registration on the same backend before retrying Run", () => {
     const root = temporaryRoot();
     const remote = installRemoteFixture(root);
     const environment = {
@@ -707,7 +711,7 @@ describe("dure projects CLI", () => {
     expect(requests[1].body.root).toBe("/remote/project");
   });
 
-  it("registers and queries only the selected SSH backend without app state", () => {
+  onUnix("registers and queries only the selected SSH backend without app state", () => {
     const root = temporaryRoot();
     const remote = installRemoteFixture(root);
     const environment = {

@@ -212,3 +212,70 @@ it("says what went wrong in a sentence, keeps the codes behind the button and tr
 	fireEvent.click(button(t("common.retry")));
 	expect(mocks.run.mock.calls[1][0]).toMatchObject({ directory: "codex-2" });
 });
+
+it("uses local copy for profileId local and opens the full Google OAuth URL", async () => {
+	const url =
+		"https://accounts.google.com/o/oauth2/auth?client_id=test&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=abc";
+	const { onSignedIn } = open({
+		profileId: "local",
+		server: undefined,
+		provider: "antigravity",
+		account: { name: "work", directory: "antigravity-work" },
+		accounts: [],
+	});
+	expect(
+		screen.getByRole("dialog", {
+			name: t("common.loginWithName", { provider: "Antigravity", name: "work" }),
+		}),
+	).toBeTruthy();
+	expect(screen.getByText(t("agents.signIn.local.intro", { provider: "Antigravity" }))).toBeTruthy();
+	expect(screen.getByText(t("agents.signIn.local.starting"))).toBeTruthy();
+	expect(mocks.run.mock.calls[0][0]).toEqual({
+		profileId: "local",
+		provider: "antigravity",
+		directory: "antigravity-work",
+		again: true,
+	});
+
+	act(() => say({ kind: "waiting", url, asksForCode: true }));
+	expect(screen.getByText("https://accounts.google.com/o/oauth2/auth")).toBeTruthy();
+	fireEvent.click(button(t("common.copyLink")));
+	expect(mocks.copy).toHaveBeenCalledExactlyOnceWith(url);
+	fireEvent.click(button(t("agents.signIn.openPage")));
+	expect(mocks.openUrl).toHaveBeenCalledExactlyOnceWith(url);
+
+	fireEvent.change(screen.getByLabelText(t("agents.signIn.pasteCode")), {
+		target: { value: "4/0A-auth-code" },
+	});
+	fireEvent.click(button(t("agents.signIn.sendCode")));
+	await waitFor(() => expect(answer).toHaveBeenCalledExactlyOnceWith("4/0A-auth-code"));
+
+	act(() => say({ kind: "finishing" }));
+	expect(screen.getByText(t("agents.signIn.local.finishing"))).toBeTruthy();
+	act(() => say({ kind: "done", name: "work" }));
+	expect(onSignedIn).toHaveBeenCalledOnce();
+	expect(screen.getByRole("status").textContent).toBe(
+		t("agents.signIn.local.done", { account: "work" }),
+	);
+});
+
+it("uses local failure copy for profileId local", () => {
+	open({
+		profileId: "local",
+		server: undefined,
+		provider: "antigravity",
+		account: { name: "work", directory: "antigravity-work" },
+		accounts: [],
+	});
+	act(() =>
+		say({
+			kind: "failed",
+			reason: "unreachable",
+			detail: "backend_transport_timeout",
+			directory: "antigravity-work",
+		}),
+	);
+	expect(screen.getByRole("alert").textContent).toBe(
+		t("agents.signIn.local.failed.unreachable"),
+	);
+});

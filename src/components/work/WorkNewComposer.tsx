@@ -3,8 +3,8 @@ import {
 	AddSshHostDialog,
 } from "@/components/ssh/SshHostDialogs";
 import { markOnboardingDismissed } from "@/lib/onboarding/onboardingEntry";
-import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { readNewAgentAttempt } from "@/lib/work/newAgentAttempt";
+import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import { WorkNewRecovery } from "./WorkNewRecovery";
 import { WorkNewGreeting } from "./WorkNewGreeting";
 import {
@@ -345,7 +345,7 @@ function NewComposer({
 								<button
 									type="button"
 									onClick={() =>
-										useWindowSidebarStore.getState().showTab("recovery")
+										useWorkImportSessionStore.getState().openDialog()
 									}
 								>
 									{t("work.new.history")}

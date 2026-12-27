@@ -32,6 +32,9 @@ export interface TerminalViewProps extends TerminalKillActionProps {
 	readonly recoverDetachedAttach?: boolean;
 	/** Presentation-level user-input gate; output and scrollback stay readable. */
 	readonly inputDisabled?: boolean;
+	/** Opens http(s) URLs on a plain primary click and marks them on hover
+	 * without holding Cmd/Ctrl. Opt-in for dedicated sign-in terminals. */
+	readonly plainClickLinks?: boolean;
 	readonly paneApi?: IDockviewPanelProps["api"];
 	readonly onSplit?: (direction: "right" | "below") => void;
 	/** A free terminal: nothing else follows its session, so it goes on alerting

@@ -4,6 +4,7 @@ import { useWorkNeedsSignIn } from "@/components/work/useWorkNeedsSignIn";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { openConversationInWorkImporter } from "@/lib/sessions/sessionsPaneTarget";
 import { agentKey } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
@@ -22,6 +23,8 @@ export function useWorkEndedRecovery(agent: Agent, paneId: string | undefined) {
 		...(paneId ? { paneId } : {}),
 		showAgent: (nextId) => select(agentKey(profile, nextId)),
 		signIn: () => void (signIn ? signIn.open() : revealAgent(agent.id)),
+		openHeldConversation: (target) =>
+			void openConversationInWorkImporter(target),
 		close: () => closeSide(agentKey(profile, agent.id)),
 	});
 	return { recovery, signInRequired };

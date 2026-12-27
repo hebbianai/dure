@@ -1,5 +1,5 @@
-import { Copy, Info } from "lucide-react";
-import { memo, type ReactNode, useMemo } from "react";
+import { Cloud, Copy, Info } from "lucide-react";
+import { createContext, memo, type ReactNode, useContext, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -74,6 +74,8 @@ import {
 	readCloudPushRequest,
 	readCloudResult,
 } from "@/lib/agents/chat/cloudResult";
+import { useCloudStep } from "@/lib/agents/chat/cloudStep";
+import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import { joinUnconfirmedDeliveries } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
@@ -406,10 +408,10 @@ function TimelineRow({
 								{t("agents.chat.cloudContactLost.said")}
 								<span
 									data-selectable
-									lang={messageLang(lost.cause)}
+									lang={lost.causeCode ? undefined : messageLang(lost.cause)}
 									className="mt-0.5 block text-[0.92em]"
 								>
-									{lost.cause}
+									{lost.causeCode ? t(`agents.chat.cloudContactLost.cause.${lost.causeCode}`) : lost.cause}
 								</span>
 								<span className="mt-0.5 block">
 									{t(
@@ -471,6 +473,11 @@ const TRANSCRIPT_GAP = {
 	turn: "pb-chat-turn",
 } as const;
 
+/** Whose missing cloud step the conversation asks for (`useCloudStepOwner`). None
+ * on a surface that can't ask, or once the cloud has the task: a later failure
+ * isn't about its start. */
+export const ChatCloudStepOwner = createContext<string | null>(null);
+
 // A completed turn is the norm and stays quiet: the footer shows a real
 // worked-for duration when the turn ran a minute or longer, and a failed or
 // canceled outcome; success is never announced. A failure leads with Dure's
@@ -493,6 +500,10 @@ function TurnFooter({
 	const move = useChatRecoveryMove(failed?.itemId);
 	const latest = useLatestTurnFailure(failed);
 	const failure = actionable ? latest : failed;
+	const step = useCloudStep(
+		useContext(ChatCloudStepOwner),
+		actionable ? failure?.asks : undefined,
+	);
 	if (turn.state === "active") return null;
 	// The row after a turn Dure lost contact with says all there is to say.
 	const outcome =
@@ -505,6 +516,35 @@ function TurnFooter({
 			: null;
 	const facts = outcome !== null || worked !== null;
 	if (!facts && !turn.assistantMarkdown) return null;
+	if (step && failure?.asks) {
+		// An agent the cloud never started can't move to another account.
+		const recoveries = failure.recoveries.filter((kind) => kind !== "switch_account");
+		return (
+			<div
+				data-agent-turn-footer
+				className="flex items-start gap-1.5 text-[0.92em] text-muted-foreground not-first:mt-2 @2xl/chat:not-first:mt-2.5"
+			>
+				<Cloud aria-hidden="true" className="h-[1lh] w-3.5 shrink-0 text-status-warn" />
+				<div className="min-w-0">
+					<p data-selectable className="break-words text-pretty">
+						{t(failure.asks)}
+					</p>
+					<ChatTurnFailureActions failure={{ ...failure, recoveries }}>
+						<Button
+							type="button"
+							size="xs"
+							variant="outline"
+							wrap
+							className={CHAT_QUIET_ACTION}
+							onClick={step.notNow}
+						>
+							{t("agents.chat.cloudQuestion.notNow")}
+						</Button>
+					</ChatTurnFailureActions>
+				</div>
+			</div>
+		);
+	}
 	return (
 		<div
 			data-agent-turn-footer
