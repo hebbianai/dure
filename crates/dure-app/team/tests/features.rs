@@ -155,6 +155,7 @@ fn what_a_host_does_not_offer_is_refused_by_its_name() {
         (
             Query::Search {
                 text: "x".to_string(),
+                kinds: Vec::new(),
                 conversation: None,
                 before: None,
                 limit: 1,

@@ -9,7 +9,7 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { useEffect } from "react";
+import { type ComponentProps, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TerminalPage } from "@/components/settings/TerminalPage";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -45,10 +45,14 @@ import {
 	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
+import { beginPaneActionProgress } from "@/lib/workspace/pane/paneActionRegistry";
+import { executeAgentSessionWindowCommand } from "@/lib/workspace/window/agentSessionWindowCommandRuntime";
 import type { Agent } from "@/types";
 import { buttonDisabled } from "@/qa/buttonDisabled";
 import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
 import { NativeAgentResponseView } from "./NativeAgentResponseView";
+import { AgentUpdateAutomatic } from "./AgentUpdateNotice";
+import { usePaneRehost } from "@/components/workspace/useAgentSessionWindowRehost";
 
 const mocks = vi.hoisted(() => ({
 	read: vi.fn(),
@@ -149,22 +153,26 @@ function Terminal() {
 	}, []);
 	return <input aria-label="Native prompt" defaultValue="unsent draft" />;
 }
+type ViewProps = ComponentProps<typeof NativeAgentResponseView>;
+function Pane({ paneId, ...props }: ViewProps & { paneId: string }) {
+	const rehost = usePaneRehost(props.agent, paneId);
+	return <NativeAgentResponseView {...props} rehost={rehost} />;
+}
 const view = (
 	current = agent,
 	disabled = false,
 	paneId?: string,
 	launchSelection?: AgentLaunchSelectionSurface,
-) => (
-	<NativeAgentResponseView
-		agent={current}
-		disabled={disabled}
-		paneId={paneId}
-		launchSelection={launchSelection}
-		setView={async (next) => setNativeAgentView(current.id, next)}
-	>
-		<Terminal />
-	</NativeAgentResponseView>
-);
+) => {
+	const props: ViewProps = {
+		agent: current,
+		disabled,
+		launchSelection,
+		setView: async (next) => setNativeAgentView(current.id, next),
+		children: <Terminal />,
+	};
+	return paneId ? <Pane {...props} paneId={paneId} /> : <NativeAgentResponseView {...props} />;
+};
 const reply = (
 	conversationId = "conversation-one",
 	finalResponse = "Final answer",
@@ -875,6 +883,134 @@ describe("Pro conversation view", () => {
 			).toBeNull();
 			await backendAnswers();
 			expect(screen.getByRole("alert")).toBe(alert);
+		});
+	});
+
+	describe("the pane's update strip shared with its large window", () => {
+		const source = {
+			action: "agent_rehost", agentId: agent.id, desktopId: "space",
+			panelId: "pane-one", replyWindowLabel: "win-large-view",
+		} as const;
+		const watch = () => executeAgentSessionWindowCommand({ ...source, step: "watch" });
+		const press = () => executeAgentSessionWindowCommand({ ...source, step: "run", command: "update" });
+		const offer = { version: "0.2.151", refused: false, refreshing: false, rowText: null };
+		const button = { name: t("agents.update.paneAction", { version: offer.version }) };
+		const spaces = useStore.getState().spaces;
+		function mountPane() {
+			const pane = render(view(agent, false, source.panelId));
+			showConversation();
+			return pane;
+		}
+		beforeEach(() => {
+			mocks.update.mockReset();
+			mocks.inputWhileWorking = "host_predates";
+			olderRelease();
+			useStore.setState({
+				spaces: [{ id: "space", name: "Source" }, { id: "other", name: "Other" }],
+				layouts: { space: { panels: {
+					"pane-one": { contentComponent: "agent", params: { agentRef: { agentId: agent.id } } },
+				} } },
+			});
+			runtime("working");
+			render(<AgentUpdateAutomatic />);
+		});
+		afterEach(async () => {
+			await executeAgentSessionWindowCommand({ ...source, step: "unwatch" });
+			act(() => useStore.setState({ spaces, layouts: {} }));
+		});
+
+		it("offers and runs the update from Work with only a saved layout", async () => {
+			await expect(watch()).resolves.toMatchObject({ presentation: offer });
+			mocks.update.mockResolvedValueOnce({ kind: "refused", message: "offline" });
+			await act(press);
+			expect(mocks.update).toHaveBeenCalledOnce();
+			await expect(watch()).resolves.toMatchObject({
+				presentation: { ...offer, refused: true, rowText: expect.stringContaining("offline") },
+			});
+		});
+
+		it("keeps a running update when the Space leaves the cache", async () => {
+			const pane = mountPane();
+			mocks.update.mockResolvedValueOnce({ kind: "waiting", reason: "agent_working", message: "" });
+			await act(press);
+			pane.unmount();
+			await expect(watch()).resolves.toMatchObject({
+				presentation: { ...offer, version: null, rowText: t("agents.update.state.working") },
+			});
+		});
+
+		it("runs the main window's offer through the original route after Move to New Window", async () => {
+			await expect(watch()).resolves.toMatchObject({ presentation: offer });
+			act(() => useStore.setState(({ layouts, spaces }) => ({
+				spaces: [...spaces, { id: "popout", name: "Popout", kind: "popout" }],
+				layouts: { popout: layouts.space },
+			})));
+			mocks.update.mockResolvedValueOnce({ kind: "waiting", reason: "agent_working", message: "" });
+			await act(press);
+			expect(mocks.update).toHaveBeenCalledOnce();
+			await expect(watch()).resolves.toMatchObject({
+				presentation: { ...offer, version: null, rowText: t("agents.update.state.working") },
+			});
+		});
+
+		it("accepts the original route after Move to Space and rejects it once the pane is gone", async () => {
+			await expect(watch()).resolves.toMatchObject({ presentation: offer });
+			act(() => useStore.setState(({ layouts }) => ({ layouts: { other: layouts.space } })));
+			mocks.update.mockResolvedValueOnce({ kind: "refused", message: "offline" });
+			await act(press);
+			expect(mocks.update).toHaveBeenCalledOnce();
+			act(() => useStore.setState({ layouts: {} }));
+			await expect(press()).rejects.toThrow(/mismatch/);
+			expect(mocks.update).toHaveBeenCalledOnce();
+		});
+
+		it.each(["the large window", "both windows"])("adds one row for two presses in %s and publishes its progress", async (where) => {
+			mountPane();
+			expect(screen.getByRole("button", button)).toBeTruthy();
+			await expect(watch()).resolves.toMatchObject({ presentation: offer });
+			let finish!: (outcome: unknown) => void;
+			mocks.update.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+			await act(async () => {
+				const first = press();
+				if (where === "both windows") fireEvent.click(screen.getByRole("button", button));
+				else await press();
+				await first;
+			});
+			expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+				agentId: agent.id, sessionId: agent.sessionId, toVersion: offer.version,
+			}));
+			expect(getAgentUpdateRun().rows).toHaveLength(1);
+			expect(mocks.rehost).not.toHaveBeenCalled();
+			const updating = t("agents.update.state.updating");
+			expect(screen.getByText(updating)).toBeTruthy();
+			await expect(watch()).resolves.toMatchObject({ presentation: { ...offer, version: null, rowText: updating } });
+			await act(async () => finish({ kind: "waiting", reason: "agent_working", message: "" }));
+			const waiting = `${t("agents.update.state.working")}. ${t("agents.update.refreshNow")}`;
+			expect(screen.getByText(waiting)).toBeTruthy();
+			expect(screen.queryByRole("button", button)).toBeNull();
+			await expect(watch()).resolves.toMatchObject({
+				presentation: { ...offer, version: null, rowText: t("agents.update.state.working") },
+			});
+		});
+
+		it("shares the pane's refusal, retry and Refresh lock", async () => {
+			mountPane();
+			let stop = () => {};
+			act(() => { stop = beginPaneActionProgress(source.panelId, "rehost"); });
+			try {
+				await expect(watch()).resolves.toMatchObject({ presentation: { ...offer, refreshing: true } });
+				expect(screen.getByRole("button", button)).toHaveProperty("disabled", true);
+				await press();
+				expect(mocks.update).not.toHaveBeenCalled();
+			} finally {
+				act(stop);
+			}
+			mocks.update.mockResolvedValueOnce({ kind: "refused", message: "offline" });
+			await act(press);
+			const rowText = t("agents.update.state.refused", { version: "0.2.142", message: "offline." });
+			expect(screen.getByRole("alert").textContent).toContain(rowText);
+			expect(screen.getByRole("button", button)).toHaveProperty("disabled", false);
+			await expect(watch()).resolves.toMatchObject({ presentation: { ...offer, refused: true, rowText } });
 		});
 	});
 

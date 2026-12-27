@@ -65,6 +65,17 @@ describe("ui:capture arguments", () => {
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows the old Host update in the large window in both languages, widths and themes", () => {
+    for (const width of [1100, 720]) {
+      const fixture = UI_CAPTURE_FIXTURES[`agent-update-${width}`];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["large-update-en", "large-update-ko"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("shows command messages in both languages at the minimum and a wider window size", () => {
     for (const width of [900, 1200]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 900 ? "backend-commands-narrow" : "backend-commands"];

@@ -113,6 +113,7 @@ fn what_an_agent_writes_is_kept_and_passed_on_without_its_secrets() {
     // And nobody finds the secret by searching for it.
     let search = Query::Search {
         text: "sk-a1B2c3D4e5F6g7H8i9J0k1L2".to_string(),
+        kinds: Vec::new(),
         conversation: None,
         before: None,
         limit: 10,
