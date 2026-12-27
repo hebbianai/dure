@@ -41,11 +41,11 @@ pub(crate) enum LimitDecisionV1 {
     /// message of its own (#2662), or its provider error does not pass by
     /// itself (#4529).
     NeverALimit,
-    /// The model's group, `models`, ran out and recovery does not continue
+    /// The model's group, `models` where its name can be shown, ran out and recovery does not continue
     /// the agent: the reading captured at `read_at_ms` says it runs again at
     /// `resets_at_ms`, until a newer one says otherwise.
     Reached {
-        models: String,
+        models: Option<String>,
         resets_at_ms: i64,
         read_at_ms: i64,
     },
@@ -73,8 +73,9 @@ pub(crate) struct AgentLimitReachedV1 {
     pub(crate) terminal_epoch: String,
     pub(crate) attention_id: String,
     /// The group of models whose limit it is, as the provider names it.
-    /// Clients that predate it ignore it.
-    pub(crate) models: String,
+    /// Absent when that name can't be shown. Clients that predate it ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) models: Option<String>,
     pub(crate) resets_at_ms: i64,
 }
 
@@ -341,7 +342,7 @@ mod tests {
 
     fn reached(resets_at_ms: i64) -> LimitDecisionV1 {
         LimitDecisionV1::Reached {
-            models: "Gemini Models".into(),
+            models: Some("Gemini Models".into()),
             resets_at_ms,
             read_at_ms: 1_000,
         }
@@ -456,7 +457,7 @@ mod tests {
                 agent_id: agent("a"),
                 terminal_epoch: "terminal-1".into(),
                 attention_id: "attention-1".into(),
-                models: "Gemini Models".into(),
+                models: Some("Gemini Models".into()),
                 resets_at_ms: 5_000,
             }
         );

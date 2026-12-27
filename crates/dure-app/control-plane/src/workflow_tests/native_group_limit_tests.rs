@@ -440,6 +440,36 @@ async fn a_chat_row_names_the_group_whose_limit_stopped_it() {
     let row = &rows[0]["chatRuntime"];
     assert_eq!(row["limitModels"], "Claude and GPT models", "{row}");
     assert_eq!(row["limitResetsAtMs"], json!(resets_s * 1000), "{row}");
+
+    // A name no client can show is left out, not replaced by words.
+    agy.read_usage(
+        now_s - 30,
+        &[("Claude/GPT models", "5h", 100.0, Some(resets_s))],
+    );
+    crate::session_chat_runtime::attach(agy.state(), &mut rows).await;
+    let row = &rows[0]["chatRuntime"];
+    assert_eq!(row.get("limitModels"), None, "{row}");
+    assert_eq!(row["limitResetsAtMs"], json!(resets_s * 1000), "{row}");
+}
+
+/// A terminal's limit is listed with its reset also when the group's name
+/// can't be shown, and then without a name (#4621).
+#[tokio::test]
+async fn a_groups_limit_is_listed_without_a_name_that_cannot_be_shown() {
+    let (now_s, resets_s) = now_and_an_hour();
+    let mut agy = agy("gemini-4-neon").await;
+    agy.read_usage(
+        now_s - 60,
+        &[("Gemini/Flash models", "5h", 100.0, Some(resets_s))],
+    );
+    agy.show(error_without_a_reason("attention-3"));
+    assert_eq!(agy.scan(&mut BTreeSet::new()).await, ["g"]);
+    assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(
+        agy.waits().await["limitsReached"],
+        json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "attention-3",
+            "resetsAtMs": resets_s * 1000}])
+    );
 }
 
 /// Only a model with no family word belongs to no group for good. A model no

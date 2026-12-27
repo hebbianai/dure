@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use crate::agent_conversation_activity::{AgentActivityV1, observe};
 use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
 use crate::limit_stop::chat_reading;
+use crate::provider_login_observation::shown_limit_scope;
 use crate::runtime_login_failures::wire_reason_code;
 use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
 use crate::{ServiceState, now_ms};
@@ -57,7 +58,8 @@ struct SessionChatRuntimeV1 {
     #[serde(skip_serializing_if = "Option::is_none")]
     limit_resets_at_ms: Option<i64>,
     /// Beside that reset, the model or group of models whose limit it is, as
-    /// the provider names it (#4621). Absent for a limit of every model.
+    /// the provider names it (#4621). Absent for a limit of every model, and
+    /// when that name can't be shown.
     #[serde(skip_serializing_if = "Option::is_none")]
     limit_models: Option<String>,
     /// The runtime's code for the own login its runtime could not be
@@ -174,7 +176,9 @@ async fn chat_runtime(
         queued_inputs,
         turn_failure: failure.map(|failure| failure.reason.as_token()),
         limit_resets_at_ms: limit.as_ref().and_then(|limit| limit.stop.resets_at_ms),
-        limit_models: limit.and_then(|limit| limit.window?.scope),
+        limit_models: limit
+            .and_then(|limit| limit.window?.identity)
+            .and_then(|(_, name)| shown_limit_scope(name)),
         reason_code,
         reason_check,
     })

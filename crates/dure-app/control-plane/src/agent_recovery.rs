@@ -1286,7 +1286,7 @@ enum NativeObservationV1 {
 
 /// The reading that made an error a group's limit.
 struct GroupLimitReadV1 {
-    models: String,
+    models: Option<String>,
     read_at_ms: i64,
     stamp: Option<crate::provider_login_observation::UsageCheckStampV1>,
 }
