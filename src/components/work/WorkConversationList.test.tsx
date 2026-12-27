@@ -499,7 +499,7 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		expect(words("rests")).toBe(t("work.conversations.stopped"));
 		expect(said("rests")).toContain(restingText(5, Date.now()));
 		// Nothing failed: its mark is a resting one's.
-		expect(dotTone("rests")).toBeUndefined();
+		expect(screen.getByText("rests").closest("li")?.querySelector("[data-agent-tone]")).toBeNull();
 	});
 
 	it("says that the turn failed for one put to rest after it, and still offers Resume (#4550)", () => {
