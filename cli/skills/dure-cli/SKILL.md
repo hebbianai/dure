@@ -37,7 +37,7 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
   `dure run --space`, `dure run --project` and `dure client`, all in the `dure` skill.
   The id of a pane that shows an agent also selects that agent for `read`,
   `send`, `send-keys`, `wait`, `logs` and `enter`, whether or not a window has
-  mounted the pane; `client pane state` answers only mounted panes.
+  mounted the pane; `client pane state` opens its Space behind what is on screen.
 
 Showing the person a result needs no identifier: `dure notify --file PATH -- "what
 it shows"` puts the file in your conversation with them, on the computer and the
