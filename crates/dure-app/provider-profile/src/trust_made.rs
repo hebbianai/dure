@@ -85,6 +85,9 @@ pub fn trust_made_folder(
     let ledger = TrustLedger::open(dure_home)?;
     prepare_provider_default_profile_state(provider, dure_home, platform_home);
     let _claude = claude_lock(dure_home, record)?;
+    if provider == "antigravity" {
+        antigravity_trust::ensure_settings_for_made_folder(&settings)?;
+    }
     if (record.read)(&settings, folder)? {
         return Ok(false);
     }

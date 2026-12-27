@@ -32,11 +32,11 @@ export function useRemoteAgentCredentialActions({
 		async (account: AccountProfile) => {
 			if (!host) return;
 			try {
-				const commandLine = await prepareRemoteAccountLogin(
+				const { commandLine } = await prepareRemoteAccountLogin({
 					host,
-					agent.worktreePath,
 					account,
-				);
+					cwd: agent.worktreePath,
+				});
 				void openTerminal(containerApi, {
 					kind: "ssh",
 					hostId: host.id,
@@ -71,6 +71,8 @@ export function useRemoteAgentCredentialActions({
 					account.provider,
 					account.dir,
 					remoteAccountDir(account),
+					// The menu says what sharing one means.
+					true,
 				);
 				await messageDialog(
 					t("panels.agent.account.copied", {

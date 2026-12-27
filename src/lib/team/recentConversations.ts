@@ -86,6 +86,14 @@ export function readerMessageWaits(row: TeamRecentConversation): boolean {
 	return readerMessageUnanswered(row) && !row.messagesReceived;
 }
 
+/** Nobody knows whether the agent has something the reader wrote since it
+ * last wrote (#4301). Dure gives no such message again by itself, so its
+ * row waits for the reader until the agent writes. An agent that was removed
+ * writes nothing any more: its row waits for nothing. */
+export function readerMessageUnconfirmed(row: TeamRecentConversation): boolean {
+	return row.messagesUnconfirmed === true && recentAgent(row)?.here !== false;
+}
+
 /** A fast server's message time is capped at each read. Keep the first cap
  * while it moves, then converge on the actual time once it is a minute past. */
 export function firstMessageTime(
