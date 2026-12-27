@@ -794,7 +794,7 @@ async fn handover_only_the_exact_completed_chat_answer_can_restart_the_same_agen
         let session = &before.interaction_session_id;
         let request = json!({"schemaVersion":1,"agentId":id,"action":"handover"});
         for _ in 0..2 {
-            assert_eq!(ask(&state, &request).await.unwrap()["state"], "writing");
+            assert_eq!(ask(&state, &request).await.unwrap()["state"], "waiting");
         }
         let job = state.store.context_action(&id).await.unwrap().unwrap();
         let intent = state
@@ -1387,4 +1387,49 @@ async fn handover_a_tick_recovers_after_an_unreadable_startup() {
     pool.close().await;
     crate::agent_runtime_at_rest::round(&state, true).await;
     assert!(state.compactions.watches_for_test(&agent()));
+}
+
+#[tokio::test]
+async fn handover_chat_waits_out_an_approval() {
+    wait_for_chat_rest(AgentActivityEvidence {
+        attention_required: true,
+        ..Default::default()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn handover_chat_waits_out_background_work() {
+    wait_for_chat_rest(AgentActivityEvidence {
+        background_work: Some(true),
+        ..Default::default()
+    })
+    .await;
+}
+
+async fn wait_for_chat_rest(activity: AgentActivityEvidence) {
+    use crate::agent_compaction::handover::{TEST_CLOCK, advance, ask};
+    let (_root, _destination, state, runtime) = chat("claude", false, activity).await;
+    let id = agent();
+    let receipt = ask(&state, &handover_request()).await.unwrap();
+    let later = crate::now_ms().unwrap() + 601_000;
+    TEST_CLOCK.scope(later, advance(&state, &id)).await.unwrap();
+    let job = state.store.context_action(&id).await.unwrap().unwrap();
+    assert_eq!(job.step, dure_app_sqlite::ContextStep::Waiting);
+    assert_eq!(receipt["state"], "waiting");
+    assert!(job.waiting);
+    *runtime.activity.lock().unwrap() = Some(AgentActivityEvidence::default());
+    TEST_CLOCK
+        .scope(later + 601_000, advance(&state, &id))
+        .await
+        .unwrap();
+    let idle = state.store.context_action(&id).await.unwrap().unwrap();
+    assert_eq!(idle.progress_at_ms, later + 601_000);
+    assert!(!idle.waiting);
+    let cancel = json!({"schemaVersion":1,"agentId":id,"dayStartMs":crate::now_ms().unwrap(),"hideEpisode":receipt["episode"]});
+    crate::agent_compaction::read(&state, &cancel)
+        .await
+        .unwrap();
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
 }

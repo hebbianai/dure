@@ -36,7 +36,16 @@ fn key(prefix: &str) -> Result<String> {
     Ok(format!("{prefix}-{:032x}", u128::from_le_bytes(bytes)))
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_CLOCK: i64;
+}
+
 fn clock() -> Result<i64> {
+    #[cfg(test)]
+    if let Ok(now) = TEST_CLOCK.try_with(|now| *now) {
+        return Ok(now);
+    }
     now_ms().map_err(|_| "backend_clock_invalid".into())
 }
 
@@ -50,7 +59,7 @@ fn episode(job: &Action) -> String {
 
 fn status(action: &Action) -> Value {
     match &action.step {
-        Step::Waiting if action.waiting => json!({"state":"waiting"}),
+        Step::Waiting if !action.compact || action.waiting => json!({"state":"waiting"}),
         Step::Uncertain(_) => json!({"state":"uncertain"}),
         Step::Failed(reason) => json!({"state":"failed","reason":reason}),
         _ if action.compact => json!({"state":"compacting"}),
@@ -191,7 +200,7 @@ async fn request(state: &ServiceState, body: &Value) -> Result<Value> {
                     .structured_runtimes
                     .source_activity(&binding)
                     .await
-                    .is_some_and(|a| a.working);
+                    .is_some_and(|a| a.busy_reason().is_some());
                 job.chat = Some(binding.interaction_session_id.clone());
                 Some(crate::agent_inbox::input_intent(
                     &binding,
@@ -205,7 +214,7 @@ async fn request(state: &ServiceState, body: &Value) -> Result<Value> {
                         .await?
                         .filter(|i| !i.is_exited_exact())
                         .ok_or_else(unsupported)?;
-                job.waiting = inspection.is_agent_working();
+                job.waiting = !inspection.is_agent_at_rest();
                 job.terminal = Some(authority.binding.session_id.clone());
                 job.conversation = transition::native_source_conversation(&authority, &inspection)
                     .ok_or_else(unsupported)?;
@@ -393,14 +402,14 @@ pub(crate) async fn advance(state: &ServiceState, id: &AgentIdV1) -> Result<()> 
             let outcome = chat(state, &mut job, &binding)
                 .await
                 .unwrap_or(Outcome::Wait);
-            if outcome == Outcome::Wait {
+            if matches!(outcome, Outcome::Wait | Outcome::Answer(_)) {
                 running = state
                     .structured_runtimes
                     .source_activity(&binding)
                     .await
-                    .is_some_and(|a| a.working);
+                    .is_some_and(|a| a.busy_reason().is_some());
             }
-            outcome
+            if running { Outcome::Wait } else { outcome }
         }
         Authority::NativeCli { authority }
             if Some(&authority.binding.session_id) == job.terminal.as_ref() =>
@@ -450,13 +459,13 @@ fn answer(text: Option<String>) -> Outcome {
     match text {
         None => Outcome::Failed("empty"),
         Some(s) if s.trim().is_empty() => Outcome::Failed("empty"),
+        // Include the opener in the terminal handoff bound before either
+        // kind of agent may leave its source conversation.
+        Some(s) if s.len() + INTRO.len() > 32 * 1024 => Outcome::Failed("too_long"),
         Some(s) if ends_in_question(&s) => Outcome::Failed("question"),
-        // Check the stricter terminal handoff bound, including the opener,
-        // before either kind of agent may leave its source conversation.
         Some(s)
-            if s.len() + INTRO.len() > 32 * 1024
-                || s.chars()
-                    .any(|c| c.is_control() && !matches!(c, '\n' | '\t')) =>
+            if s.chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t')) =>
         {
             Outcome::Failed("unconfirmed")
         }
@@ -571,7 +580,7 @@ async fn terminal(
             return Ok(Outcome::Failed("interrupted"));
         }
     }
-    *running = host.is_agent_working();
+    *running = host.agent_runtime_state.is_some() && !host.is_agent_at_rest();
     if !host.is_agent_at_rest() {
         return Ok(Outcome::Wait);
     }
@@ -676,13 +685,15 @@ async fn successor(state: &ServiceState, job: &mut Action) -> Result<()> {
         if matches!(job.step, Step::Starting(_)) {
             return uncertain(state, job).await;
         }
+        // No admission means the source has not been stopped, even if
+        // its selection cannot be read.
+        if clock()?.saturating_sub(job.progress_at_ms) >= IDLE_LIMIT_MS {
+            return finish(state, job, Some("unconfirmed")).await;
+        }
         let current = read_locked(state, &job.agent).await?;
         if !matches!(current, Observed::Stable { selection, .. } if selection.revision == job.revision)
         {
             return finish(state, job, Some("changed")).await;
-        }
-        if clock()?.saturating_sub(job.progress_at_ms) >= IDLE_LIMIT_MS {
-            return finish(state, job, Some("unconfirmed")).await;
         }
         // The existing restart owner rechecks the exact source and takes
         // its idle-only stop. Its journal owns every effect from admission.
@@ -711,12 +722,26 @@ async fn successor(state: &ServiceState, job: &mut Action) -> Result<()> {
         Stage::Superseded => return uncertain(state, job).await,
         Stage::Admitted => {
             if job.waiting || clock()?.saturating_sub(job.progress_at_ms) >= IDLE_LIMIT_MS {
-                let running = match &journal.intent.source_authority {
-                    Authority::StructuredProtocol { binding } => state
-                        .structured_runtimes
-                        .source_activity(binding)
-                        .await
-                        .is_some_and(|a| a.working),
+                // A crash can separate the stop from SourceStopped. Only a
+                // live source may be retained. Recovery owns every other case.
+                let busy = match &journal.intent.source_authority {
+                    Authority::StructuredProtocol { binding } => {
+                        let Some(runtime) = state.structured_runtimes.resolve(&binding.provider_id)
+                        else {
+                            return Ok(());
+                        };
+                        if !matches!(
+                            runtime.source_driver(binding).await,
+                            Ok(crate::structured_provider_runtime::SourceDriver::Running)
+                        ) {
+                            return Ok(());
+                        }
+                        state
+                            .structured_runtimes
+                            .source_activity(binding)
+                            .await
+                            .map(|a| a.busy_reason().is_some())
+                    }
                     Authority::NativeCli { authority } => {
                         crate::agent_final_response::inspect_terminal(
                             state,
@@ -726,9 +751,11 @@ async fn successor(state: &ServiceState, job: &mut Action) -> Result<()> {
                         .await
                         .ok()
                         .flatten()
-                        .is_some_and(|h| h.is_agent_working())
+                        .filter(|host| !host.is_exited_exact())
+                        .map(|host| !host.is_agent_at_rest())
                     }
                 };
+                let Some(running) = busy else { return Ok(()) };
                 if running || job.waiting {
                     return waiting(state, job, running).await;
                 }
@@ -787,6 +814,9 @@ async fn start_chat(
     job: &mut Action,
     binding: &AgentInteractionBindingV1,
 ) -> Result<()> {
+    if binding.provider_conversation_ref.as_ref() == Some(&job.conversation) {
+        return finish(state, job, Some("changed")).await;
+    }
     if job.chat.as_ref() != Some(&binding.interaction_session_id) {
         return uncertain(state, job).await;
     }
@@ -817,7 +847,7 @@ async fn start_chat(
                 .structured_runtimes
                 .source_activity(binding)
                 .await
-                .is_some_and(|a| a.working);
+                .is_some_and(|a| a.busy_reason().is_some());
             return waiting(state, job, running).await;
         }
         // Even Failed can be a previous backend's unacknowledged
@@ -841,6 +871,11 @@ async fn start_terminal(
     else {
         return waiting(state, job, false).await;
     };
+    // An older backend may have recovered the restart by resuming the source.
+    if transition::native_source_conversation(authority, &host).as_ref() == Some(&job.conversation)
+    {
+        return finish(state, job, Some("changed")).await;
+    }
     let started = matches!(job.step, Step::Starting(_));
     match host.first_prompt(&authority.terminal_epoch) {
         FirstPrompt::Written if started => {}
@@ -930,9 +965,16 @@ async fn inbox_message(
 
 #[test]
 fn handover_must_fit_the_first_prompt_before_the_source_can_stop() {
-    for text in ["a".repeat(32 * 1024), "bad\u{1b}command".into()] {
-        assert!(matches!(answer(Some(text)), Outcome::Failed("unconfirmed")));
-    }
+    let fits = "a".repeat(32 * 1024 - INTRO.len());
+    assert_eq!(answer(Some(fits.clone())), Outcome::Answer(fits.clone()));
+    assert_eq!(
+        answer(Some(format!("{fits}x"))),
+        Outcome::Failed("too_long")
+    );
+    assert_eq!(
+        answer(Some("bad\u{1b}command".into())),
+        Outcome::Failed("unconfirmed")
+    );
     for text in [
         "Should I continue?\nPlease reply.",
         "Open tasks\n- Should X stay?",

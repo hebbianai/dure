@@ -403,7 +403,7 @@ async fn handover_joins_the_same_pending_request_and_rejects_untrusted_text() {
     request.expected.required_capabilities = vec![request.operation.clone()];
     request.body = json!({"schemaVersion":1,"agentId":"coordinator-1","action":"handover"});
     let first = dispatch(&state, &request).await.unwrap();
-    assert_eq!(first["state"], "writing");
+    assert_eq!(first["state"], "waiting");
     assert_eq!(dispatch(&state, &request).await.unwrap(), first);
     request.body["text"] = json!("/clear");
     assert!(dispatch(&state, &request).await.is_err());
@@ -730,5 +730,187 @@ async fn handover_an_unreachable_host_cannot_hold_the_inbox_forever() {
     assert_eq!(
         state.store.context_action(&id).await.unwrap().unwrap().step,
         dure_app_sqlite::ContextStep::Failed("unconfirmed".into())
+    );
+}
+
+#[tokio::test]
+async fn handover_terminal_waits_out_an_approval() {
+    wait_for_terminal_rest(json!({"attention":"approval_required","attention_id":"approval-1"}))
+        .await;
+}
+
+#[tokio::test]
+async fn handover_terminal_waits_out_background_work() {
+    wait_for_terminal_rest(json!({"background_work":true})).await;
+}
+
+async fn wait_for_terminal_rest(activity: Value) {
+    use crate::agent_compaction::handover::{TEST_CLOCK, advance, ask};
+    let (_root, _destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    write_restart_inspection(&mut state, "claude", activity, false, None);
+    let body = json!({"schemaVersion":1,"agentId":id,"action":"handover"});
+    let receipt = ask(&state, &body).await.unwrap();
+    TEST_CLOCK
+        .scope(crate::now_ms().unwrap() + 601_000, advance(&state, &id))
+        .await
+        .unwrap();
+    let job = state.store.context_action(&id).await.unwrap().unwrap();
+    assert_eq!(job.step, dure_app_sqlite::ContextStep::Waiting);
+    assert_eq!(receipt["state"], "waiting");
+    assert!(job.waiting);
+    let load = json!({"schemaVersion":1,"agentId":id,"dayStartMs":crate::now_ms().unwrap()});
+    assert_eq!(
+        crate::agent_compaction::read(&state, &load).await.unwrap()["load"]["handover"]["state"],
+        "waiting"
+    );
+    assert!(
+        state
+            .store
+            .context_holds_terminal("coordinator-session", None)
+            .await
+            .unwrap()
+    );
+}
+
+async fn ready_terminal() -> (TempDir, TempDir, ServiceState, AgentIdV1) {
+    let (root, destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    crate::agent_compaction::handover::ask(
+        &state,
+        &json!({"schemaVersion":1,"agentId":id,"action":"handover"}),
+    )
+    .await
+    .unwrap();
+    let mut job = state.store.context_action(&id).await.unwrap().unwrap();
+    job.step = dure_app_sqlite::ContextStep::Ready("Saved answer".into());
+    state.store.keep_context_action(&job, None).await.unwrap();
+    (root, destination, state, id)
+}
+
+#[tokio::test]
+async fn handover_ready_before_admission_times_out_when_the_selection_cannot_be_read() {
+    use crate::agent_compaction::handover::{TEST_CLOCK, advance};
+    let (_root, _destination, state, id) = ready_terminal().await;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agent_runtime_selections SET selection_json = '{'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    assert!(
+        crate::agent_runtime_projection::read_locked(&state, &id)
+            .await
+            .is_err()
+    );
+    TEST_CLOCK
+        .scope(crate::now_ms().unwrap() + 601_000, advance(&state, &id))
+        .await
+        .unwrap();
+    assert_eq!(
+        state.store.context_action(&id).await.unwrap().unwrap().step,
+        dure_app_sqlite::ContextStep::Failed("unconfirmed".into())
+    );
+    assert!(active_switch(&state).await.is_none());
+}
+
+#[tokio::test]
+async fn handover_admitted_with_exited_source_leaves_recovery_in_charge() {
+    admitted_source(Some(source_inspection("claude", "exited", None))).await;
+}
+
+#[tokio::test]
+async fn handover_admitted_with_unreadable_source_leaves_recovery_in_charge() {
+    admitted_source(Some(Value::Null)).await;
+}
+
+#[tokio::test]
+async fn handover_admitted_with_live_source_retires_only_after_rest() {
+    admitted_source(None).await;
+}
+
+async fn admitted_source(source: Option<Value>) {
+    use crate::agent_compaction::handover::{TEST_CLOCK, advance};
+    use dure_app_sqlite::ContextStep;
+    let (_root, _destination, mut state, id) = ready_terminal().await;
+    advance(&state, &id).await.unwrap();
+    let journal = active_switch(&state).await.unwrap();
+    assert_eq!(
+        journal.state,
+        dure_app::AgentRuntimeTransitionStateV1::Admitted
+    );
+    if let Some(source) = &source {
+        write_session_inspections(&state, source, &Value::Null);
+        state.hmux_identity = resolve_hmux_toolchain_identity(
+            &state.hmux_identity.executable_path,
+            &state.hmux_identity.runtime_executable_path,
+            &state.hmux_identity.discovery_root,
+        )
+        .unwrap();
+    } else {
+        write_restart_inspection(
+            &mut state,
+            "claude",
+            json!({"background_work":true}),
+            false,
+            None,
+        );
+    }
+    let later = journal.updated_at_ms + 601_000;
+    TEST_CLOCK.scope(later, advance(&state, &id)).await.unwrap();
+    assert_eq!(active_switch(&state).await.as_ref(), Some(&journal));
+    assert_eq!(
+        state.store.context_action(&id).await.unwrap().unwrap().step,
+        ContextStep::Ready("Saved answer".into())
+    );
+    if source.is_none() {
+        write_restart_inspection(&mut state, "claude", json!({}), false, None);
+        TEST_CLOCK
+            .scope(later + 601_000, advance(&state, &id))
+            .await
+            .unwrap();
+        assert!(active_switch(&state).await.is_some());
+        TEST_CLOCK
+            .scope(later + 1_202_000, advance(&state, &id))
+            .await
+            .unwrap();
+        assert!(active_switch(&state).await.is_none());
+        assert_eq!(
+            state.store.context_action(&id).await.unwrap().unwrap().step,
+            ContextStep::Failed("unconfirmed".into())
+        );
+    }
+}
+
+#[tokio::test]
+async fn handover_an_older_backend_resumed_the_same_terminal_conversation() {
+    use crate::agent_compaction::handover::advance;
+    let (_root, _destination, mut state, deliverer, id, _) =
+        switched_terminal(json!({}), [DeliveryOutcome::Succeed]).await;
+    let job = state.store.context_action(&id).await.unwrap().unwrap();
+    let journal = state
+        .store
+        .agent_runtime_transition_by_idempotency_key(&job.key)
+        .await
+        .unwrap()
+        .unwrap();
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({}),
+        false,
+        Some(&journal.intent.operation_id),
+    );
+    advance(&state, &id).await.unwrap();
+    assert!(deliverer.requests().is_empty());
+    assert_eq!(
+        state.store.context_action(&id).await.unwrap().unwrap().step,
+        dure_app_sqlite::ContextStep::Failed("changed".into())
     );
 }
