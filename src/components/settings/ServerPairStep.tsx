@@ -90,7 +90,7 @@ export function ServerPairStep({
 				<div className="flex flex-wrap items-start gap-10 pt-4">
 					<ol
 						className={cn(
-							"flex min-w-[min(100%,18rem)] flex-1 list-none flex-col gap-6",
+							"flex min-w-[min(100%,14rem)] flex-1 list-none flex-col gap-6",
 							taken && "opacity-50",
 						)}
 					>

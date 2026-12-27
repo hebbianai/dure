@@ -652,7 +652,7 @@ function InstallStep({ total }: { total: number }) {
 				title={t("settings.mobile.install.heading")}
 			/>
 			<div className="flex flex-wrap items-start gap-10">
-				<ol className="flex min-w-[min(100%,18rem)] flex-1 list-none flex-col gap-6">
+				<ol className="flex min-w-[min(100%,14rem)] flex-1 list-none flex-col gap-6">
 					<Step index={1}>
 						<p>{t("settings.mobile.install.step1")}</p>
 						<div className="flex flex-col gap-2">
@@ -802,7 +802,7 @@ function PairStep({
 				    asking for another kind of code would remove that phone. */}
 				<ol
 					className={cn(
-						"flex min-w-[min(100%,18rem)] flex-1 list-none flex-col gap-6",
+						"flex min-w-[min(100%,14rem)] flex-1 list-none flex-col gap-6",
 						taken && "opacity-50",
 					)}
 				>

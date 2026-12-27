@@ -205,52 +205,78 @@ function AccessRow({
 	// become the opposite change when the registry refreshes.
 	const outcome = unconfirmed || reply?.enabled !== installed || reply?.outcome === "connectionsPending"
 		? reply?.outcome : undefined;
+	const uncertain = outcome === "unreachable" || outcome === "failed";
+	// A key that may be on the server counts as one that is: the phone may get in.
+	const doubt = unconfirmed || (uncertain && reply?.enabled === true);
+	const on = installed || doubt;
+	const byHand = on && (unmanaged || outcome === "unmanaged");
+	const outdated = outcome === "updateRequired";
+	// The switch can't change these. What can is done on the server, so the
+	// row offers to look again.
+	const stuck = byHand || outdated;
+	// The server would refuse every further try: only a new pairing helps.
+	const refused = outcome === "identityChanged";
 	const again = reply?.enabled ?? !installed;
-	// Trying a removal again is what Remove does.
-	const retry = !running && !(unconfirmed && !again) && (outcome === "unreachable" || outcome === "failed" ||
-		outcome === "identityChanged" || outcome === "notSent" || unconfirmed);
+	// Remove already tries a removal again; only an unfinished On needs both.
+	const removable = doubt && !stuck && !refused;
+	const retry = !refused
+		&& (stuck || ((unconfirmed || uncertain || outcome === "notSent") && !(removable && !again)));
 	let message: string | undefined;
-	if (running) message = t(pending ? "settings.mobile.access.adding" : "settings.mobile.access.removing");
+	if (running) message = undefined;
 	else if (outcome === "update") message = t("settings.mobile.pair.updateRuntime");
-	else if (outcome === "updateRequired") message = t("settings.mobile.access.updateServer");
+	else if (outdated) message = t("settings.mobile.access.updateServer");
 	else if (outcome === "failed") message = t("settings.mobile.access.failed");
 	else if (outcome === "identityChanged") message = t("settings.mobile.access.identityChanged");
 	else if (outcome === "notSent") message = t("settings.mobile.access.notSent");
 	else if (outcome === "unreachable" && reply?.enabled) message = t("settings.mobile.access.unconfirmed");
 	else if (unconfirmed) message = t("settings.mobile.access.mayRemain");
 	else if (outcome === "unreachable") message = t("settings.mobile.access.unreachable");
-	else if (installed && (unmanaged || outcome === "unmanaged")) message = t("settings.mobile.access.unmanaged");
+	else if (byHand) message = t("settings.mobile.access.unmanaged");
 	else if (!installed && outcome === "connectionsPending") message = t("settings.mobile.access.connections");
+	const action = "h-6 px-0";
 
 	return (
 		<li className="flex items-start gap-4 py-2 text-sm">
 			<div className="min-w-0 flex-1">
 				<HostNameText text={server.name} />
 				{server.account && <> <HostNameText text={server.account} className="text-muted-foreground" /></>}
-				<div role="status" id={status} className={cn("text-xs", running ? "text-muted-foreground" : "text-status-warn")}>
-					{message}
-					{unconfirmed && !running && (
-						<Button variant="link" size="xs" disabled={disabled} onClick={() => void change(false)}>
-							{t("common.remove")}
-						</Button>
-					)}
-					{retry && (
-						<Button variant="link" size="xs" disabled={disabled} onClick={() => void change(again)}>
-							{t("common.retry")}
-						</Button>
-					)}
-				</div>
+				{message && (
+					<div className="flex flex-wrap items-center gap-x-3 text-xs text-status-warn">
+						<span role="status" id={status}>{message}</span>
+						{(removable || retry) && (
+							<span className="flex gap-x-3">
+								{removable && (
+									<Button variant="link" size="xs" className={action} disabled={disabled} onClick={() => void change(false)}>
+										{t("settings.mobile.access.remove")}
+									</Button>
+								)}
+								{retry && (
+									<Button variant="link" size="xs" className={action} disabled={disabled} onClick={() => void change(again)}>
+										{t("common.retry")}
+									</Button>
+								)}
+							</span>
+						)}
+					</div>
+				)}
 			</div>
+			{running && (
+				<span role="status" id={status} className="shrink-0 text-xs leading-5 text-muted-foreground">
+					{t(pending ? "settings.mobile.access.adding" : "settings.mobile.access.removing")}
+				</span>
+			)}
 			<Switch
 				ref={toggle}
-				className="mt-0.5 aria-disabled:cursor-not-allowed"
-				checked={installed}
+				className={cn("mt-0.5 aria-disabled:cursor-not-allowed", stuck && !running && "opacity-50")}
+				checked={on}
 				aria-label={server.label}
-				aria-describedby={message ? status : undefined}
+				aria-describedby={message || running ? status : undefined}
 				disabled={disabled}
-				aria-disabled={disabled || running}
+				aria-disabled={disabled || running || stuck}
 				aria-busy={running}
-				onCheckedChange={change}
+				onCheckedChange={(enabled) => {
+					if (!stuck) void change(enabled);
+				}}
 			/>
 		</li>
 	);
@@ -289,16 +315,16 @@ export function DeviceList({
 			</div>
 			{adding && <span role="status" className="text-sm">{t("settings.mobile.qr.building")}</span>}
 			{servers.length > 0 && (listing === "update" || listing === "failed") && (
-				<div role="alert" className="text-sm text-status-warn">
+				<div role="alert" className="flex flex-wrap items-center gap-x-3 text-sm text-status-warn">
 					{listing === "update" ? (
 						<>
 							{t("settings.mobile.pair.updateRuntime")}
-							{onShowUpdates && <Button variant="link" onClick={onShowUpdates}>{t("settings.nav.storage")}</Button>}
+							{onShowUpdates && <Button variant="link" className="px-0" onClick={onShowUpdates}>{t("settings.nav.storage")}</Button>}
 						</>
 					) : (
 						<>
 							{t("settings.mobile.access.readFailed")}
-							<Button variant="link" onClick={read}>{t("common.retry")}</Button>
+							<Button variant="link" className="px-0" onClick={read}>{t("common.retry")}</Button>
 						</>
 					)}
 				</div>
