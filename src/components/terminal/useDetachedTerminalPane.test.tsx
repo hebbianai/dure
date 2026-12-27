@@ -111,3 +111,20 @@ it("says when the Host refused and nothing was written", async () => {
 		result: { outcome: "failed", error: { code: "terminal_input_unconfirmed" } },
 	});
 });
+
+it("leaves the input to a terminal that takes it, whoever came first", async () => {
+	const live = vi.fn(async () => undefined);
+	const mountTerminal = () =>
+		registerPaneActions({ owner: {}, paneId: "term:a", status: "attached", actions: { "terminal.input": live } });
+	const before = mountTerminal();
+	renderHook(() =>
+		useDetachedTerminalPane("term:a", "pane=term:a", hmuxStandaloneBinding("s", "w")),
+	);
+	expect(await invokePaneAction("term:a", "terminal.input")).toMatchObject({ ok: true });
+	before();
+	const after = mountTerminal();
+	expect(await invokePaneAction("term:a", "terminal.input")).toMatchObject({ ok: true });
+	after();
+	expect(live).toHaveBeenCalledTimes(2);
+	expect(commandInput).not.toHaveBeenCalled();
+});
