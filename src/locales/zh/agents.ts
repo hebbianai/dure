@@ -49,6 +49,7 @@ export const agents: Record<string, string> = {
 	"agents.recovery.fault.connectionLost": "连接已断开。",
 	"agents.recovery.fault.overloaded": "提供方过载。",
 	"agents.recovery.fault.serverError": "提供方出现故障。",
+	"agents.recovery.afterCause": "{cause}{when}。",
 	"agents.recovery.goOnNow": "立即继续",
 	"agents.recovery.leaveStopped": "保持停止",
 	"agents.row.resting": "休息中",

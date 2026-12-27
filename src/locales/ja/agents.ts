@@ -49,6 +49,7 @@ export const agents: Record<string, string> = {
 	"agents.recovery.fault.connectionLost": "接続が切れました。",
 	"agents.recovery.fault.overloaded": "プロバイダーが混み合っていました。",
 	"agents.recovery.fault.serverError": "プロバイダーで障害が発生しました。",
+	"agents.recovery.afterCause": "{cause}{when}。",
 	"agents.recovery.goOnNow": "今すぐ続ける",
 	"agents.recovery.leaveStopped": "停止したままにする",
 	"agents.row.resting": "休止中",

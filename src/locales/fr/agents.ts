@@ -49,6 +49,7 @@ export const agents: Record<string, string> = {
 	"agents.recovery.fault.connectionLost": "La connexion a été perdue.",
 	"agents.recovery.fault.overloaded": "Le fournisseur était surchargé.",
 	"agents.recovery.fault.serverError": "Le fournisseur a eu une panne.",
+	"agents.recovery.afterCause": "{cause} {when}.",
 	"agents.recovery.goOnNow": "Continuer maintenant",
 	"agents.recovery.leaveStopped": "Le laisser arrêté",
 	"agents.row.resting": "Au repos",

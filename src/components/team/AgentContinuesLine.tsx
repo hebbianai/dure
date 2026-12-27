@@ -21,11 +21,11 @@ const CAUSE: Readonly<Record<RecoveryFaultCause, string>> = {
 
 export function AgentContinuesLine({ atMs, fault }: { atMs: number; fault?: RecoveryFault }) {
 	const agent = useIndexedAgent(fault?.agentId ?? "");
+	const when = agentRecoveryText({ continuesAtMs: atMs, fault }) ?? "";
 	return (
-		<NowLine>
+		<NowLine wraps>
 			<span className="min-w-0">
-				{fault?.cause && `${t(CAUSE[fault.cause])} `}
-				{agentRecoveryText({ continuesAtMs: atMs, fault })}
+				{fault?.cause ? t("agents.recovery.afterCause", { cause: t(CAUSE[fault.cause]), when }) : when}
 			</span>
 			{fault && agent && <FaultChoice key={fault.attemptId} agent={agent} fault={fault} />}
 		</NowLine>
@@ -52,8 +52,9 @@ function FaultChoice({ agent, fault }: { agent: Agent; fault: RecoveryFault }) {
 		setSending(false);
 	};
 	return (
-		<>
-			<Button type="button" size="xs" variant="outline" className="shrink-0" disabled={sending || goesOn} onClick={() => void choose(true)}>
+		// Under the words where both do not fit on one line.
+		<span className="flex min-w-0 flex-wrap items-baseline gap-x-1">
+			<Button type="button" size="xs" variant="outline" className="shrink-0 text-foreground" disabled={sending || goesOn} onClick={() => void choose(true)}>
 				{t("agents.recovery.goOnNow")}
 			</Button>
 			<Button type="button" size="xs" variant="ghost" className="shrink-0" disabled={sending} onClick={() => void choose(false)}>
@@ -64,6 +65,6 @@ function FaultChoice({ agent, fault }: { agent: Agent; fault: RecoveryFault }) {
 					{failed}
 				</span>
 			)}
-		</>
+		</span>
 	);
 }

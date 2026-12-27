@@ -49,6 +49,7 @@ export const agents: Record<string, string> = {
 	"agents.recovery.fault.connectionLost": "연결이 끊겼습니다.",
 	"agents.recovery.fault.overloaded": "프로바이더에 요청이 몰렸습니다.",
 	"agents.recovery.fault.serverError": "프로바이더에 오류가 있었습니다.",
+	"agents.recovery.afterCause": "{cause} {when}.",
 	"agents.recovery.goOnNow": "지금 이어서 진행",
 	"agents.recovery.leaveStopped": "멈춘 채로 두기",
 	"agents.row.resting": "쉬는 중",
