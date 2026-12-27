@@ -201,7 +201,8 @@ it.each([
 	calls.move.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
 	anotherAccount();
 	failed("usage_limit", {}, agent, beside, failedAtMs);
-	await act(async () => void fireEvent.click(await screen.findByRole("button", { name: toSpare })));
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
 	expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-spare");
 	// It says so, and offers no second change.
 	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
@@ -250,7 +251,8 @@ it("says why a press didn't move the agent, and leaves the choice to the account
 	calls.move.mockRejectedValue(new Error("the new account's folder is locked"));
 	anotherAccount();
 	failed("usage_limit", {}, agent, true, 1_005);
-	await act(async () => void fireEvent.click(await screen.findByRole("button", { name: toSpare })));
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
 	expect(await screen.findByText("the new account's folder is locked")).toBeTruthy();
 	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
 	expect(screen.getByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeTruthy();
