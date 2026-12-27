@@ -15,7 +15,7 @@ it("separates missing and reset readings from known room", () => {
 	const rows = [...Array(7).fill(use(now + 60)), use(now - 1), use(now - 1), agentAccountUsage("claude", "desk", now, null)].map(
 		(use) => ({ blocked: false, use }),
 	);
-	expect(accountUsageSummary(rows, undefined)).toBe("7 have room, 3 not read yet");
+	expect(accountUsageSummary(rows, undefined)).toBe("7 with room, 3 not read yet");
 });
 it("does not label loading or windowless observations as unread", () => {
 	expect(agentAccountUsage("claude", "desk", now)).toBeUndefined();
@@ -59,7 +59,7 @@ it("counts idle accounts without windows as unread without requesting attention"
 	}));
 	const rows = [{ blocked: false, use }, { blocked: false, use }];
 	expect(accountAttention(rows)).toEqual([]);
-	expect(accountUsageSummary(rows, undefined)).toBe("0 have room, 2 not read yet");
+	expect(accountUsageSummary(rows, undefined)).toBe("0 with room, 2 not read yet");
 });
 
 it("retains live numbers for an idle account but reports unread usage in the closed row", () => {
@@ -71,7 +71,7 @@ it("retains live numbers for an idle account but reports unread usage in the clo
 	}));
 	const rows = [good, idle].map((use) => ({ blocked: false, use }));
 	expect(idle?.lines.map((line) => line.pct)).toEqual([20]);
-	expect(accountUsageSummary(rows, undefined)).toBe("1 have room, 1 not read yet");
+	expect(accountUsageSummary(rows, undefined)).toBe("1 with room, 1 not read yet");
 	expect(accountUsageSummary([rows[1]], undefined)).toBe("Not read yet");
 	expect(accountUsageSummary([], idle)).toBe("Not read yet");
 	expect(accountUsageSummary([{ blocked: true, use: idle }], undefined)).toBeUndefined();

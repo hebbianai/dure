@@ -1673,7 +1673,7 @@ it("warns only for a signed-out login and counts an idle account as unread", asy
 		const summary = screen.getByText(PROVIDERS.claude.label).closest("summary")!;
 		await waitFor(() => expect(summary.textContent).toContain("1 signed out"));
 		expect(summary.querySelector(".text-status-warn")?.textContent).toBe("1 signed out");
-		expect(summary.textContent).toContain("1 have room, 1 not read yet");
+		expect(summary.textContent).toContain("1 with room, 1 not read yet");
 	} finally {
 		setLang("ko");
 	}

@@ -37,7 +37,7 @@ export const settingsEnglishTranslations = {
 	"settings.agents.any": "Any account with room",
 	"settings.agents.chosen": "{count} chosen accounts",
 	"settings.agents.chosenOne": "1 chosen account",
-	"settings.agents.roomUnread": "{count} have room, {unread} not read yet",
+	"settings.agents.roomUnread": "{count} with room, {unread} not read yet",
 	"settings.agents.missing": "Folder missing",
 	"settings.agents.readded": "Added again. Still using the old login · {names}",
 	"settings.agents.hookTrust": "Hook trust missing",
