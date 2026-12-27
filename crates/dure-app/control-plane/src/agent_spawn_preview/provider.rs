@@ -260,7 +260,10 @@ fn included_room(
     let limiting = windows
         .iter()
         .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent));
-    let display = usage.weekly.as_ref().or(limiting);
+    let weekly = login.week_left(model, now).filter(|_| usage.weekly.is_some());
+    let display = weekly.or_else(|| limiting.map(|window| {
+        ((100.0 - window.used_percent).floor() as u8, window.resets_at_ms)
+    }));
     // A cached reading from a previous subscription must not promote a
     // pay-per-use login. The login record owns the subscription identity.
     let subscription = !matches!(provider.as_str(), "codex" | "claude") || login.account.is_some();
@@ -277,8 +280,8 @@ fn included_room(
         room,
         json!({
             "reason":"room", "accountName":account.map(|a| &a.name),
-            "remainingPercent":display.map(|window| 100.0 - window.used_percent),
-            "weekly":usage.weekly.is_some(), "resetsAtMs":display.and_then(|window| window.resets_at_ms)
+            "remainingPercent":display.map(|(left, _)| left),
+            "weekly":weekly.is_some(), "resetsAtMs":display.and_then(|(_, reset)| reset)
         }),
     ))
 }

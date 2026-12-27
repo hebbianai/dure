@@ -41,6 +41,7 @@ fn request() -> PairingRequest {
         advertised_address: " 192.168.0.11 ".into(),
         relay_endpoint: String::new(),
         one_time: false,
+        ssh_host_ids: vec!["build".into()],
     }
 }
 
@@ -95,7 +96,13 @@ impl<'a> Invites<'a> {
 }
 
 impl SshInvites for Invites<'_> {
-    async fn start(&self, address: &str, device_id: &str) -> Result<String, String> {
+    async fn start(
+        &self,
+        address: &str,
+        device_id: &str,
+        ssh_host_ids: Vec<String>,
+    ) -> Result<String, String> {
+        assert_eq!(ssh_host_ids, ["build"]);
         self.asked
             .lock()
             .unwrap()
@@ -983,7 +990,12 @@ impl PhoneHost for Named<'_> {
 }
 
 impl SshInvites for &Recorded {
-    async fn start(&self, _address: &str, device_id: &str) -> Result<String, String> {
+    async fn start(
+        &self,
+        _address: &str,
+        device_id: &str,
+        _ssh_host_ids: Vec<String>,
+    ) -> Result<String, String> {
         self.note(format!("ssh start {device_id}"))?;
         Ok(DIRECT.to_string())
     }

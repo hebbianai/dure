@@ -169,6 +169,24 @@ impl ProviderLoginObservationV1 {
         })
     }
 
+    /// How much is left of the week for an agent that runs `model`, in percent,
+    /// and when that week ends. Its model's own weekly limit counts when it is
+    /// the fuller one. `None` without a week.
+    pub(crate) fn week_left(&self, model: Option<&str>, now: i64) -> Option<(u8, Option<i64>)> {
+        self.week(&[model], now)?;
+        let fullest = self
+            .usage
+            .weekly
+            .into_iter()
+            .chain(self.model_windows(model).map(|limited| limited.window))
+            .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent));
+        let used = fullest.map_or(0.0, |window| window.used_percent);
+        Some((
+            (100.0 - used).clamp(0.0, 100.0).floor() as u8,
+            fullest.and_then(|window| window.resets_at_ms),
+        ))
+    }
+
     /// A general reading cannot stand in for a missing model or group
     /// reading. Rank the fullest applicable window by the oldest evidence.
     pub(crate) fn move_window(

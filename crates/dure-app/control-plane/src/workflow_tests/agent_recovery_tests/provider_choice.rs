@@ -118,7 +118,7 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
     let preview = async |key: &str| dispatch(state, &start(key)).await.unwrap();
     let first = preview("first").await;
     assert_eq!(first["receipt"]["plan"]["request"]["providerId"], "codex");
-    assert_eq!(first["providerNotice"]["remainingPercent"], 90.0);
+    assert_eq!(first["providerNotice"]["remainingPercent"], 90);
     assert_eq!(
         first["receipt"]["plan"]["request"]["permissionMode"],
         "default"
