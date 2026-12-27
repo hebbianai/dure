@@ -72,6 +72,10 @@ mod agent_spawn_support;
 mod asked_folders;
 mod attach_progress;
 pub mod backend_log;
+#[cfg(unix)]
+mod backend_runtime_root;
+#[cfg(windows)]
+#[path = "backend_runtime_root_windows.rs"]
 mod backend_runtime_root;
 mod backend_scope;
 mod bounded_log;
@@ -96,6 +100,11 @@ mod first_prompt;
 mod fixture_executable;
 mod folder_questions;
 mod generation_lock;
+#[cfg(unix)]
+mod held_process;
+#[cfg(windows)]
+#[path = "held_process_windows.rs"]
+mod held_process;
 mod hmux_build_info;
 mod hmux_session_inspection;
 mod host_pass;
@@ -138,6 +147,7 @@ mod orchestration_session_observation;
 mod orchestration_wake_inspection;
 mod owned_process_group;
 mod owner_write_access;
+pub mod person_home;
 mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
@@ -249,9 +259,10 @@ use dure_app_sqlite::{
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
     SqliteDomainStore, orchestration_session_identity,
 };
+use dure_backend_client::FileState;
 use dure_private_files::{
-    NotOwnerOnly, assert_owner_directory, assert_owner_regular_file, ensure_owner_subdirectory,
-    owner_only,
+    Entry, NotOwnerOnly, assert_owner_directory, assert_owner_regular_file,
+    ensure_owner_subdirectory, open_without_following, owner_only,
 };
 use hmux_client::{
     ManagedRehostResolution, PermissionMode as HmuxPermissionMode,
@@ -1479,6 +1490,19 @@ pub struct HmuxToolchainIdentity {
     pub discovery_inode: String,
 }
 
+/// Whether the system runs a file like this as a program. Windows goes by the
+/// name it is started with.
+pub(crate) fn may_run(metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    return metadata.mode() & 0o111 != 0;
+    #[cfg(windows)]
+    metadata.is_file()
+}
+
+fn modified(state: &FileState) -> String {
+    format!("{}:{}", state.modified_seconds, state.modified_nanoseconds)
+}
+
 struct ExecutableIdentity {
     path: PathBuf,
     device: String,
@@ -1494,9 +1518,10 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
             "executable identity paths must be absolute",
         ));
     }
-    let path = fs::canonicalize(executable)?;
-    let metadata = fs::metadata(&path)?;
-    if !metadata.is_file() || metadata.mode() & 0o111 == 0 || metadata.len() == 0 {
+    let path = dunce::canonicalize(executable)?;
+    let entry = Entry::behind(&path)?;
+    let metadata = entry.metadata();
+    if !metadata.is_file() || !may_run(metadata) || metadata.len() == 0 {
         return Err(ControlPlaneError::Invalid(
             "executable identities must reference executable regular files",
         ));
@@ -1509,12 +1534,13 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
     let mut file = File::open(&path)?;
     let mut hasher = Sha256::new();
     std::io::copy(&mut file, &mut hasher)?;
+    let state = FileState::of(&entry);
     Ok(ExecutableIdentity {
         path,
-        device: metadata.dev().to_string(),
-        inode: metadata.ino().to_string(),
-        size: metadata.size().to_string(),
-        modified: format!("{}:{}", metadata.mtime(), metadata.mtime_nsec()),
+        device: state.device.to_string(),
+        inode: state.inode.to_string(),
+        size: state.size.to_string(),
+        modified: modified(&state),
         sha256: format!("{:x}", hasher.finalize()),
     })
 }
@@ -1545,13 +1571,14 @@ fn resolve_hmux_toolchain_identity(
     }
     let executable = resolve_executable_identity(executable)?;
     let runtime_executable = resolve_executable_identity(runtime_executable)?;
-    let discovery_root = fs::canonicalize(discovery_root)?;
-    let discovery_metadata = fs::metadata(&discovery_root)?;
-    if !discovery_metadata.is_dir() {
+    let discovery_root = dunce::canonicalize(discovery_root)?;
+    let discovery = Entry::behind(&discovery_root)?;
+    if !discovery.metadata().is_dir() {
         return Err(ControlPlaneError::Invalid(
             "Hmux discovery root must be a directory",
         ));
     }
+    let discovery = FileState::of(&discovery);
     Ok(HmuxToolchainIdentity {
         executable_path: executable.path,
         executable_device: executable.device,
@@ -1566,43 +1593,54 @@ fn resolve_hmux_toolchain_identity(
         runtime_executable_modified: runtime_executable.modified,
         runtime_executable_sha256: runtime_executable.sha256,
         discovery_root,
-        discovery_device: discovery_metadata.dev().to_string(),
-        discovery_inode: discovery_metadata.ino().to_string(),
+        discovery_device: discovery.device.to_string(),
+        discovery_inode: discovery.inode.to_string(),
     })
 }
 
 fn hmux_toolchain_metadata_matches(
     identity: &HmuxToolchainIdentity,
 ) -> Result<bool, ControlPlaneError> {
-    let executable_path = fs::canonicalize(&identity.executable_path)?;
-    let executable = fs::metadata(&executable_path)?;
-    let runtime_executable_path = fs::canonicalize(&identity.runtime_executable_path)?;
-    let runtime_executable = fs::metadata(&runtime_executable_path)?;
-    let discovery_root = fs::canonicalize(&identity.discovery_root)?;
-    let discovery = fs::metadata(&discovery_root)?;
+    let executable_path = dunce::canonicalize(&identity.executable_path)?;
+    let executable = Entry::behind(&executable_path)?;
+    let runtime_executable_path = dunce::canonicalize(&identity.runtime_executable_path)?;
+    let runtime_executable = Entry::behind(&runtime_executable_path)?;
+    let discovery_root = dunce::canonicalize(&identity.discovery_root)?;
+    let discovery = Entry::behind(&discovery_root)?;
+    let runs = |program: &Entry, [device, inode, size, changed]: [&String; 4]| {
+        let state = FileState::of(program);
+        program.metadata().is_file()
+            && may_run(program.metadata())
+            && state.device.to_string() == *device
+            && state.inode.to_string() == *inode
+            && state.size.to_string() == *size
+            && modified(&state) == *changed
+    };
+    let folder = FileState::of(&discovery);
     Ok(executable_path == identity.executable_path
-        && executable.is_file()
-        && executable.mode() & 0o111 != 0
-        && executable.dev().to_string() == identity.executable_device
-        && executable.ino().to_string() == identity.executable_inode
-        && executable.size().to_string() == identity.executable_size
-        && format!("{}:{}", executable.mtime(), executable.mtime_nsec())
-            == identity.executable_modified
+        && runs(
+            &executable,
+            [
+                &identity.executable_device,
+                &identity.executable_inode,
+                &identity.executable_size,
+                &identity.executable_modified,
+            ],
+        )
         && runtime_executable_path == identity.runtime_executable_path
-        && runtime_executable.is_file()
-        && runtime_executable.mode() & 0o111 != 0
-        && runtime_executable.dev().to_string() == identity.runtime_executable_device
-        && runtime_executable.ino().to_string() == identity.runtime_executable_inode
-        && runtime_executable.size().to_string() == identity.runtime_executable_size
-        && format!(
-            "{}:{}",
-            runtime_executable.mtime(),
-            runtime_executable.mtime_nsec()
-        ) == identity.runtime_executable_modified
+        && runs(
+            &runtime_executable,
+            [
+                &identity.runtime_executable_device,
+                &identity.runtime_executable_inode,
+                &identity.runtime_executable_size,
+                &identity.runtime_executable_modified,
+            ],
+        )
         && discovery_root == identity.discovery_root
-        && discovery.is_dir()
-        && discovery.dev().to_string() == identity.discovery_device
-        && discovery.ino().to_string() == identity.discovery_inode)
+        && discovery.metadata().is_dir()
+        && folder.device.to_string() == identity.discovery_device
+        && folder.inode.to_string() == identity.discovery_inode)
 }
 
 fn read_descriptor(path: &Path) -> Result<Option<ServiceDescriptor>, ControlPlaneError> {
@@ -1734,37 +1772,30 @@ fn read_replacement_intent(
 ) -> Result<PersistedReplacementIntent, BackendDispatchError> {
     let intent_directory = root.join("replacement-intents");
     let path = intent_directory.join(format!("{source_generation}.json"));
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&path)
+    let file = open_without_following(&path, OpenOptions::new().read(true))
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
     assert_owner_directory(root)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_invalid"))?;
     assert_owner_directory(&intent_directory)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_invalid"))?;
-    let before = file
-        .metadata()
-        .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
-    if !before.is_file() || !owner_only(&before) || before.len() == 0 || before.len() > 16 * 1024 {
+    let read = || {
+        Entry::of(&file)
+            .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))
+    };
+    let entry = read()?;
+    let before = FileState::of(&entry);
+    if !entry.metadata().is_file()
+        || !entry.owner_only()
+        || before.size == 0
+        || before.size > 16 * 1024
+    {
         return Err("backend_shutdown_intent_invalid".into());
     }
-    let mut source = Vec::with_capacity(before.len() as usize);
-    let mut bounded = std::io::Read::take(&mut file, 16 * 1024 + 1);
+    let mut source = Vec::with_capacity(before.size as usize);
+    let mut bounded = std::io::Read::take(&file, 16 * 1024 + 1);
     std::io::Read::read_to_end(&mut bounded, &mut source)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
-    let after = file
-        .metadata()
-        .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_unavailable"))?;
-    if source.len() as u64 != before.len()
-        || after.dev() != before.dev()
-        || after.ino() != before.ino()
-        || after.len() != before.len()
-        || after.mtime() != before.mtime()
-        || after.mtime_nsec() != before.mtime_nsec()
-        || after.ctime() != before.ctime()
-        || after.ctime_nsec() != before.ctime_nsec()
-    {
+    if source.len() as u64 != before.size || FileState::of(&read()?) != before {
         return Err("backend_shutdown_intent_changed".into());
     }
     let intent: PersistedReplacementIntent = serde_json::from_slice(&source)
@@ -3004,7 +3035,7 @@ async fn workflow_launch_request(
         .ok_or_else(|| {
             BackendDispatchError::terminal("workflow_coordinator_workspace_unavailable")
         })?;
-    let working_directory = fs::canonicalize(&workspace.root_path).map_err(|_| {
+    let working_directory = dunce::canonicalize(&workspace.root_path).map_err(|_| {
         BackendDispatchError::terminal("workflow_coordinator_workspace_unavailable")
     })?;
     if !working_directory.is_dir() {

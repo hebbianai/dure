@@ -3,9 +3,9 @@
 //! exist only in a disposable test root, made by a development build of the
 //! app; this host takes them only where it was started for such a test too.
 
+use dure_private_files::Entry;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// What the QA runner sets, for the app and for this host alike.
@@ -50,25 +50,24 @@ fn takes(
 /// home that does not exist holds nothing, unless a link on its way leads
 /// nowhere now; any other doubt, about either, is not outside.
 fn outside(dure_home: &Path, account_home: &Path) -> bool {
-    let account = match std::fs::metadata(account_home) {
+    let account = match Entry::behind(account_home) {
         Ok(account) => account,
         Err(error) if error.kind() == ErrorKind::NotFound => return truly_missing(account_home),
         Err(_) => return false,
     };
-    let mut forbidden = vec![(account.dev(), account.ino())];
+    let mut forbidden = vec![account.id()];
     let default_root = dure_session_runtime::host_command::application_home_under(account_home);
-    match std::fs::metadata(&default_root) {
-        Ok(root) => forbidden.push((root.dev(), root.ino())),
+    match Entry::behind(&default_root) {
+        Ok(root) => forbidden.push(root.id()),
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(_) => return false,
     }
-    let Ok(dure_home) = std::fs::canonicalize(dure_home) else {
+    let Ok(dure_home) = dunce::canonicalize(dure_home) else {
         return false;
     };
-    dure_home.ancestors().all(|directory| {
-        std::fs::metadata(directory)
-            .is_ok_and(|seen| !forbidden.contains(&(seen.dev(), seen.ino())))
-    })
+    dure_home
+        .ancestors()
+        .all(|directory| Entry::behind(directory).is_ok_and(|seen| !forbidden.contains(&seen.id())))
 }
 
 /// Whether `path`, which does not resolve, is missing with nothing on its
@@ -76,8 +75,8 @@ fn outside(dure_home: &Path, account_home: &Path) -> bool {
 /// directory, not a link.
 fn truly_missing(path: &Path) -> bool {
     for part in path.ancestors() {
-        match std::fs::symlink_metadata(part) {
-            Ok(seen) => return seen.is_dir(),
+        match Entry::at(part) {
+            Ok(seen) => return seen.metadata().is_dir() && !seen.is_link(),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(_) => return false,
         }
@@ -149,6 +148,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_out_of_the_account_home_does_not_hide_where_it_leads() {
         let (temporary, account, _qa) = roots();
@@ -185,6 +185,7 @@ mod tests {
         assert!(!takes(true, on(), &shouted, || Some(account.clone())));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_on_the_way_to_a_missing_account_home_is_doubt() {
         let (temporary, _account, qa) = roots();

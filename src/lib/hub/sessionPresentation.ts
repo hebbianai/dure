@@ -27,6 +27,7 @@ export interface SessionAccountSummary {
 /** A live working turn. No start when Work cannot date it. */
 export interface WorkingTurn {
 	readonly workingSinceMs?: number;
+	readonly compactingSinceMs?: number;
 	readonly progressUnconfirmed?: true;
 	readonly programReport?: string;
 }
@@ -209,6 +210,9 @@ export function sessionPresentation(
 		pinOrder: row.pinOrder,
 		activityAt: row.activityAt,
 		...catalogDisplayState(row.displayState),
+		...(row.now?.kind === "responding" && row.now.compactingSinceMs !== undefined && {
+			compactingSinceMs: row.now.compactingSinceMs,
+		}),
 		...(row.displayState === "working" && row.now?.kind === "responding" && {
 			...(row.now.sinceMs !== undefined && { workingSinceMs: row.now.sinceMs }),
 			...(row.now.unconfirmed && { progressUnconfirmed: row.now.unconfirmed }),

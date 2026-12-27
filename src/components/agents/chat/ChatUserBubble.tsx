@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { createContext, useContext, useMemo } from "react";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { useMessageFilesHost } from "@/components/agents/chat/ChatAttachmentTargetContext";
 import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
@@ -14,6 +14,8 @@ import {
 	splitDureSendHeader,
 } from "@/lib/agents/dureSendHeader";
 import { messageLang, t } from "@/lib/i18n";
+
+export const CompactionCaption = createContext<string | undefined>(undefined);
 
 /** Marks input that arrived through `dure send`, apart from what the person
  * typed. The header is in-band text, so this is a reading aid, not proof of
@@ -106,6 +108,7 @@ export function UserBubble({
 	followsQueued?: boolean;
 }) {
 	const filesHost = useMessageFilesHost();
+	const caption = useContext(CompactionCaption);
 	const { sent, message } = useMemo(
 		() => presentBubble(markdown, images, filesHost),
 		[markdown, images, filesHost],
@@ -128,13 +131,13 @@ export function UserBubble({
 	// bounds a selection: a flex item does, a block set off by its margin
 	// does not, and a flex container paints none of that space (#2858).
 	return (
-		<div className="flex justify-end">
+		<div className={queued && caption ? "flex flex-col items-end" : "flex justify-end"}>
 			<article
 				data-selectable
 				data-frame={frame}
 				className={`group/bubble w-fit max-w-[85%] break-words whitespace-pre-wrap transition-colors duration-150 ${shape} ${quiet ? quietFill : fill}`}
 			>
-				{queued && (
+				{queued && !caption && (
 					<span
 						className={
 							followsQueued
@@ -185,6 +188,11 @@ export function UserBubble({
 					</span>
 				)}
 			</article>
+			{queued && caption && (
+				<span className={followsQueued ? "sr-only" : "mt-1 max-w-[85%] text-right text-[0.85em] text-muted-foreground"}>
+					{caption}
+				</span>
+			)}
 		</div>
 	);
 }
