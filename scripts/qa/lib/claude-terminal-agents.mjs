@@ -18,7 +18,8 @@ const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
  * outside Dure, with shared history. `projects` are Git folders in the home,
  * registered under their own names once `start` resolves.
  *
- * Each main request of a conversation is kept in `requests`; `answer` may take
+ * Each main request of a conversation is kept in `requests`, with whether
+ * Claude was in Code Mode; `answer` may take
  * one by returning true, and every other request gets one short answer. */
 export async function claudeTerminalAgents({ name, logins, projects, features, answer = () => false }) {
   const stateRoot = fs.realpathSync(process.env.DURE_HMUX_TEST_STATE_ROOT);
@@ -45,8 +46,11 @@ export async function claudeTerminalAgents({ name, logins, projects, features, a
     features,
     answer(body, login, response) {
       const last = JSON.stringify(body.messages?.findLast((message) => message.role === "user") ?? "");
-      const main = body.tools?.some((tool) => tool.name === "Read") === true;
-      if (main) requests.push({ login, last });
+      const tools = body.tools?.map((tool) => tool.name) ?? [];
+      // In Code Mode Claude has one tool, which runs its code.
+      const codeMode = tools.includes("REPL");
+      const main = codeMode || tools.includes("Read");
+      if (main) requests.push({ login, last, codeMode });
       const reply = () => {
         const id = `msg_${randomUUID()}`;
         const content = [{ type: "text", text: "Noted." }];
