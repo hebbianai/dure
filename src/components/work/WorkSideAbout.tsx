@@ -379,11 +379,6 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							>
 								{t("work.detail.showInSpace")}
 							</Button>
-							{finish?.ready && (
-								<Button type="button" variant="outline" size="sm" onClick={finish.finish} disabled={finish.busy}>
-									{t("agents.restart.action")}
-								</Button>
-							)}
 							{isStopped && !restart ? (
 								<Button
 									type="button"
@@ -405,6 +400,12 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 									onClick={onStopClick}
 								>
 									{t("work.side.about.stop")}
+								</Button>
+							)}
+							{/* After Stop, so that it never appears under a press meant for Stop. */}
+							{finish?.ready && (
+								<Button type="button" variant="outline" size="sm" onClick={finish.finish} disabled={finish.busy}>
+									{t("agents.restart.action")}
 								</Button>
 							)}
 							{updatable && (
