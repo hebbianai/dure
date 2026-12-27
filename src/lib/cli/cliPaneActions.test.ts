@@ -160,6 +160,22 @@ describe("dispatchCliPaneActionRequest", () => {
 		expect(resolvePaneById).not.toHaveBeenCalled();
 		expect(deps.complete).not.toHaveBeenCalled();
 	});
+	it.each(["pane.state", "pane.act"])("answers %s when opening the Space fails", async (action) => {
+		resolvePaneById.mockRejectedValueOnce(new Error("the layout can't be read"));
+		const deps = dependencies();
+		const params = { targetPanelId: "term:broken", actionId: "terminal.input" };
+		expect(await dispatchCliPaneActionRequest({ reqId: "broken", action, params }, deps)).toBe(true);
+		expect(deps.complete).toHaveBeenCalledOnce();
+		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({
+			ok: false,
+			error: {
+				code: "pane_open_failed",
+				message: "the layout can't be read",
+				retryable: false,
+				...(action === "pane.act" ? { execution: "not_started" } : {}),
+			},
+		});
+	});
 	it("says so when the opened Space never shows the pane", async () => {
 		resolvePaneById.mockResolvedValueOnce(undefined);
 		const deps = dependencies();
