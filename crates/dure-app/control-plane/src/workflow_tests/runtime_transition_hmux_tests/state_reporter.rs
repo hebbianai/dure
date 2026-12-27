@@ -365,6 +365,7 @@ fn report_state(
     hmux_client::ManagedAgentStateReporter::new(
         PathBuf::from(std::env::var_os("DURE_QA_HMUX_RUNTIME").unwrap()),
         &hmux.root,
+        hmux_client::ReportWait::Patient,
     )
     .with_discovery_root(&hmux.discovery)
     .report_agent_state_for_fence(

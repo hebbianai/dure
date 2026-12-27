@@ -241,3 +241,29 @@ async fn a_queued_message_whose_steer_got_no_answer_is_queued_again() {
         [dure_app::refused_steer_queue_id("waited")]
     );
 }
+
+#[tokio::test]
+async fn an_unanswered_local_queue_dispatch_reads_as_unconfirmed_after_replacement() {
+    use dure_app::AgentQueuedTurnStore as _;
+    let chat = Chat::working().await;
+    let binding = &chat.conversation.binding;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    chat.person("interrupted").await;
+    chat.state
+        .store
+        .prepare_queued_agent_steer(
+            &binding.interaction_session_id,
+            &binding.runtime,
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    replace_runtime(&chat.state, binding, chat.provider.clone()).await;
+    assert_eq!(
+        chat.delivered_twice("interrupted").await,
+        went("unconfirmed", "interrupted")
+    );
+    assert!(chat.provider.heard().is_empty());
+    assert!(chat.queue().await.is_empty());
+}

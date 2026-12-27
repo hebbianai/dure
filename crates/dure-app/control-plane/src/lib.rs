@@ -101,6 +101,11 @@ mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+// Hmux's own tests of the reporter use the rest of it.
+#[cfg(all(test, unix))]
+#[allow(dead_code)]
+#[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
+mod late_host;
 mod launch_failures;
 mod limit_stop;
 mod listed_sign_ins;
