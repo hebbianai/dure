@@ -213,6 +213,28 @@ fn a_server_that_keeps_messages_is_asked_the_phones_question() {
     assert_eq!(asked[1].1["query"], list()["query"]);
 }
 
+/// What the phone reads of a message goes on only to a server that lists it:
+/// an older one would refuse the question.
+#[test]
+fn a_server_is_told_what_a_phone_reads_only_where_it_lists_that() {
+    let newer = [NEEDED[0], NEEDED[1], MESSAGES_REPLACE];
+    for (features, told) in [
+        (&NEEDED[..], None),
+        (&newer[..], Some(json!([MESSAGES_REPLACE]))),
+    ] {
+        let keeping = status(Some("p-person"), features);
+        let server = server(move |operation, _| match operation {
+            "team.status" => Ok(keeping.clone()),
+            _ => Ok(listed()),
+        });
+        let mut asked = list();
+        asked["reads"] = json!([MESSAGES_REPLACE]);
+        let answer = tauri::async_runtime::block_on(server.ask(PersonalOperation::Query, asked));
+        assert_eq!(answer.expect("an answer")["answer"]["answer"], "recent");
+        assert_eq!(sent_to(&server)[1].1.get("reads").cloned(), told);
+    }
+}
+
 /// Asking would make it a place to keep messages in, or a release from before
 /// them would refuse it: it has none to show, and is asked nothing more.
 #[test]

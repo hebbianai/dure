@@ -109,6 +109,9 @@ export interface ChatFrame {
   pin(): void;
   /** Scroll to the end if the log follows it. */
   followEnd(): void;
+  /** The person opened something in the log: what they see stays, and the log
+   * follows the end only if that is still in view. */
+  stay(): void;
   /** Grow the field with its text. */
   fitInput(): void;
   /**
@@ -173,11 +176,12 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
     ...(options.closed ? [options.closed] : [note, hint, composer]),
   );
 
-  scroll.addEventListener("scroll", () => {
+  const stay = () => {
     if (!scroll.isConnected) return;
     savedScrollTop = scroll.scrollTop;
     pinned = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < BOTTOM_SLACK_PX;
-  });
+  };
+  scroll.addEventListener("scroll", stay);
   input.addEventListener("focus", () => {
     wantsFocus = true;
   });
@@ -260,6 +264,7 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
       pinned = true;
     },
     followEnd,
+    stay,
     fitInput() {
       input.style.height = "auto";
       input.style.height = `${input.scrollHeight}px`;

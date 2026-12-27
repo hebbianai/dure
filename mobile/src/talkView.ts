@@ -45,12 +45,14 @@ import { launchRow } from "./launchLine";
 import { keepReadingCards } from "./requestCardsScroll";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, type PersonalTalk, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
+import { after, FILES_LOST, isSame, named, REFUSED_TEXT, type Said, type Sending, UNCONFIRMED, UNREACHABLE } from "./talkAnswer";
 import { talkOpenButton } from "./talkAsk";
 import { type CaptionLine, createTalkDelivery } from "./talkDelivery";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { createTalkQuestions, type QuestionDraft, type Unanswered } from "./talkQuestion";
 import { createSecretCards, type SecretPort } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
+import { createTalkVersions } from "./talkVersions";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
@@ -87,6 +89,8 @@ export interface TalkViewOptions {
 	/** Why an agent's question isn't answered here with its choices or
 	 * fields now; none where its computer takes them. Asked again on `asked`. */
 	readonly unanswered?: () => Unanswered | undefined;
+	/** What its computer says of a message beyond what each does (`messageFeatures.ts`). Asked again on `asked`. */
+	readonly reads?: () => readonly string[] | undefined;
 	/** What the person did on its questions' cards, kept past this screen. */
 	readonly questionDrafts?: Map<number, QuestionDraft>;
 	/** The account Dure chose for the agent, said under the message that started it. */
@@ -117,47 +121,6 @@ export interface TalkController {
 	dispose(): void;
 }
 
-const UNREACHABLE = "talk.refused.unreachable";
-const UNCONFIRMED = "talk.refused.unconfirmed";
-const FILES_LOST = "talk.filesLost";
-
-/** Why an answer was not taken, in words. An answer the phone could not send
- * at all has no reason. */
-const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
-	[undefined, UNREACHABLE],
-	...[...UNSURE].map((reason) => [reason, UNCONFIRMED] as const),
-	["invalid_body.too_long", "talk.refused.tooLong"],
-]);
-
-/** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
-function after(answer: string, typed: string): string | undefined {
-	if (answer === "") return typed;
-	if (typed.trim() === answer) return "";
-	return typed.startsWith(`${answer}\n`) ? typed.slice(answer.length + 1) : undefined;
-}
-
-/** What an answer says, and the files it carries. */
-interface Said {
-	readonly text: string;
-	readonly items: readonly ComposerItem[];
-}
-
-/** One on its way, under its name. */
-interface Sending extends Said {
-	readonly answer: Answer;
-}
-
-const idsOf = (items: readonly ComposerItem[]) => items.map(({ id }) => id);
-
-function named(clientId: string, { text, items }: Said): Sending {
-	const files = items.length > 0 ? { files: idsOf(items) } : {};
-	return { text, items, answer: { text, clientId, ...files } };
-}
-
-/** Whether the field holds that answer still, words and files. */
-const isSame = (answer: Answer | undefined, { text, items }: Said) =>
-	answer?.text === text && (answer.files ?? []).join() === idsOf(items).join();
-
 export function createTalkView(options: TalkViewOptions): TalkController {
 	const { row, computer } = options;
 	const now = options.now ?? Date.now;
@@ -187,7 +150,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** The read under way, and the one asked for meanwhile. */
 	let reading: Promise<void> | undefined;
 	let next: Promise<void> | undefined;
-	let loadingOlder = false;
+	let readingOlder: Promise<boolean> | undefined;
+	/** What the last read asked for (`options.reads`). */
+	let reads: readonly string[] | undefined;
 	const left = options.draft.read();
 	/** The last answer that isn't known to have arrived. */
 	let answer = left?.answer;
@@ -285,6 +250,15 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		refusedKey: (reason) => REFUSED_TEXT.get(reason) ?? "talk.refused.other",
 		words: refusedWords,
 		changed: () => frame.followEnd(),
+	});
+	const versions = createTalkVersions({
+		computer,
+		now,
+		draw: (version) => drawSaid(version),
+		showOlder: () => showOlder(),
+		goTo: (seq) => frame.list.querySelector(`[data-seq="${seq}"]`)?.scrollIntoView?.({ block: "center" }),
+		toggled: frame.stay,
+		changed: paintRows,
 	});
 	const images = createChatImages({
 		ask: files.ask,
@@ -388,8 +362,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 					((role === "agent" && open) || message.ask.state === "answered");
 				const sent = role === "user" && isSentSecret(message);
 				const secret = offered && (asked || sent) ? secrets : undefined;
+				const fold = versions.fold(message, item.versions, pages?.older === true);
+				const { newer } = item;
 				return {
-					key: JSON.stringify([message, meta.lines, settled, !!secret]),
+					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer]),
 					draw: () => {
 						const gone = message.deletedAtMs !== undefined;
 						const pictures = files.pictures(message);
@@ -414,17 +390,29 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						const question = gone || secretGiven(settled) === false ? undefined : secret?.card(message.seq, open, sent) ??
 							(role === "agent" ? questions.card(message, settled) : undefined);
 						if (question) drawn.append(question);
-						if (meta.lines.length === 0) return drawn;
-						const caption = element("div", "chat__meta-text");
-						caption.append(...meta.lines.map((line) => delivery.draw(line, message)));
-						if (meta.waiting) caption.dataset.terminalWait = "";
-						return withMeta(drawn, caption);
+						if (meta.lines.length > 0) {
+							const caption = element("div", "chat__meta-text");
+							caption.append(...meta.lines.map((line) => delivery.draw(line, message)));
+							if (meta.waiting) caption.dataset.terminalWait = "";
+							withMeta(drawn, caption);
+						}
+						if (fold) drawn.append(fold.draw());
+						if (newer !== undefined) drawn.append(versions.newer(newer));
+						drawn.dataset.seq = String(message.seq);
+						return drawn;
 					},
 				};
 			}
 			default:
 				return undefined;
 		}
+	}
+
+	/** An earlier version of what the agent sent, as its message was drawn. */
+	function drawSaid(message: TeamMessage): HTMLElement {
+		const pictures = files.pictures(message);
+		const shown = pictures.length > 0 ? images.render(row.conversation, pictures) : undefined;
+		return messageRow("agent", message.body, false, options.copyText, shown, files.others(message));
 	}
 
 	/** Rows stand in timeline order. Change just the action under the newest
@@ -449,7 +437,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	function paintRows(): void {
 		const messages = pages?.messages ?? [];
 		older.hidden = pages?.older !== true;
-		older.disabled = loadingOlder;
+		older.disabled = readingOlder !== undefined;
 		const person = messages.find((message) => !others.has(message.author))?.author ?? "";
 		const rows = timelineRows(messages, [], {
 			kind: "conversation",
@@ -610,11 +598,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	async function ask(range: TeamRange): Promise<{ page: TeamMessagePage; answer: unknown } | undefined> {
 		try {
+			reads = options.reads?.();
 			const outcome = await options.query({
 				read: "timeline",
 				conversation: row.conversation,
 				range,
 				limit: PAGE,
+				...(reads ? { reads } : {}),
 			});
 			const said = readPersonal<unknown>(outcome, (document) => document.answer);
 			const page = readPage(said);
@@ -785,19 +775,29 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		void refresh();
 	}
 
-	older.addEventListener("click", async () => {
-		const first = pages?.messages[0]?.seq;
-		if (first === undefined || loadingOlder) return;
-		loadingOlder = true;
+	/** Reads the page before the first message held. Whether it went through. */
+	function showOlder(): Promise<boolean> {
+		readingOlder ??= readOlder().finally(() => {
+			readingOlder = undefined;
+			older.disabled = false;
+		});
 		older.disabled = true;
+		return readingOlder;
+	}
+
+	async function readOlder(): Promise<boolean> {
+		const first = pages?.messages[0]?.seq;
+		if (first === undefined || !pages?.older) return false;
 		const read = await ask({ before: first });
-		loadingOlder = false;
-		if (disposed) return;
+		if (disposed) return false;
 		// A read that landed meanwhile may begin elsewhere: the two would leave a gap.
 		if (read && pages?.messages[0]?.seq === first) pages = withPage(pages, { before: first }, read.page);
 		paint();
 		if (read) void secrets?.read();
-	});
+		return read !== undefined;
+	}
+
+	older.addEventListener("click", () => void showOlder());
 	send.addEventListener("click", () => {
 		if (sent) return;
 		sent = sendAnswer().finally(() => {
@@ -855,6 +855,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				if (visible && offered) void secrets?.read();
 			}
 			questions.recheck();
+			// Its computer was listed since, and says more of a message than it was asked for.
+			if (visible && pages && options.reads?.()?.join() !== reads?.join()) void refresh();
 		},
 		agentWorks(now) {
 			if (works === now) return;

@@ -113,6 +113,87 @@ describe("talkView", () => {
 		host = document.body.appendChild(document.createElement("div"));
 	});
 
+	describe("newer versions of what the agent sent", () => {
+		const first = message(2, "A first draft.", { replacedBy: 3 });
+		const second = message(3, "Wider columns.", { replaces: { first: 2 } });
+		const fold = () => host.querySelector<HTMLDetailsElement>(".talk__versions");
+		const toggle = async (shown: boolean) => {
+			fold()!.open = shown;
+			fold()!.dispatchEvent(new Event("toggle"));
+			await settle();
+		};
+
+		it("folds the earlier one under the newest, and opens on its time and words", async () => {
+			query.mockResolvedValue(page([mine(1, "Send it."), first, second]));
+			open();
+			await settle();
+			const rows = [...host.querySelectorAll<HTMLElement>(".chat__messages > .chat__row")];
+			expect(rows.map((each) => each.dataset.seq)).toEqual(["1", "3"]);
+			expect(fold()?.open).toBe(false);
+			expect(fold()?.querySelector("summary")?.textContent).toContain(t("talk.versions.one"));
+			expect(fold()?.querySelector(".talk__version")?.textContent).toContain("A first draft.");
+			expect(fold()?.querySelector("time")?.dateTime).toBe(new Date(AT + 2_000).toISOString());
+			await toggle(true);
+			// Drawn again for a newer one, it stays open.
+			query.mockResolvedValue(page([mine(1, "Send it."), first, { ...second, replacedBy: 4 }, message(4, "Yearly prices.", { replaces: { first: 2 } })]));
+			view?.told();
+			await settle();
+			expect(fold()?.open).toBe(true);
+			expect(fold()?.querySelector("summary")?.textContent).toContain(t("talk.versions", { count: 2 }));
+		});
+
+		it("keeps one the person answered in its place, with the way to the newest", async () => {
+			const scrolled = vi.fn();
+			HTMLElement.prototype.scrollIntoView = scrolled;
+			query.mockResolvedValue(page([{ ...first, seq: 1, id: "m-1", replacedBy: 3 }, mine(2, "Wider, please."), { ...second, replaces: { first: 1 } }]));
+			open();
+			await settle();
+			expect(fold()).toBeNull();
+			const newer = host.querySelector<HTMLButtonElement>(".talk__newer")!;
+			expect(newer.closest<HTMLElement>(".chat__row")?.dataset.seq).toBe("1");
+			expect(newer.textContent).toBe(t("talk.versions.newer"));
+			newer.click();
+			expect(scrolled.mock.contexts.map((each) => (each as HTMLElement).dataset.seq)).toEqual(["3"]);
+		});
+
+		it("reads the ones before the first message held as it opens, once when that fails", async () => {
+			const newest = page([message(9, "Wider columns.", { replaces: { first: 2 } })], true);
+			query.mockResolvedValueOnce(newest).mockRejectedValueOnce(new Error("away"));
+			open();
+			await settle();
+			expect(fold()?.querySelector("summary")?.textContent).toContain(t("talk.versions.some"));
+			await toggle(true);
+			expect(query).toHaveBeenCalledTimes(2);
+			expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ range: { before: 9 } }));
+			expect(fold()?.textContent).toContain(t("talk.unreachable", { computer: "Laptop" }));
+			// Drawn again open, it tells so, and asks no more by itself.
+			await toggle(true);
+			expect(query).toHaveBeenCalledTimes(2);
+			query.mockResolvedValueOnce(page([mine(1, "Send it."), { ...first, replacedBy: 9 }]));
+			await toggle(false);
+			await toggle(true);
+			expect(query).toHaveBeenCalledTimes(3);
+			expect(fold()?.open).toBe(true);
+			expect(fold()?.querySelector("summary")?.textContent).toContain(t("talk.versions.one"));
+			expect(fold()?.textContent).toContain("A first draft.");
+		});
+
+		it("asks for them only where the computer says them, and again once it does", async () => {
+			let reads: readonly string[] | undefined;
+			open({ reads: () => reads });
+			await settle();
+			expect(query.mock.calls[0]?.[0]).not.toHaveProperty("reads");
+			reads = ["messages.replace.v1"];
+			view?.asked();
+			await settle();
+			expect(query).toHaveBeenCalledTimes(2);
+			expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ reads }));
+			view?.asked();
+			await settle();
+			expect(query).toHaveBeenCalledTimes(2);
+		});
+	});
+
 	it("shows one receipt for the answered messages and only the wait for the queued one", async () => {
 		query.mockResolvedValue({
 			result: {

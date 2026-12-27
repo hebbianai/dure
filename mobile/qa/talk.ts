@@ -10,6 +10,9 @@
  *   read; `files-failed`: each reason why one did not open; `text-files`: a
  *   long Markdown note, a code file and a log over 64 KB, as their first
  *   lines, under a message with emphasis and a link (#3114);
+ * - `versions`: a picture sent three times as newer versions of one (#4573),
+ *   the earlier two folded; `versions-open`: and opened; `versions-answered`:
+ *   one the person answered, which stays;
  * - `markdown`: an answer with a heading, a list, a command, a table and a
  *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
  *   its table scrolled to the end;
@@ -204,6 +207,30 @@ const ASKED: Record<string, () => object[]> = {
 			values: [{ id: "branch", value: "release/0.3" }, { id: "when", value: "after 18:00" }],
 		}),
 };
+/** One picture sent three times, each with what changed: all three in a row,
+ * and with the person's words after the first. */
+const versions = async () => {
+	/** The number of the first version, after the person's request. */
+	const first = seq + 2;
+	const send = async (minutesAgo: number, words: string, index: number, more: object = {}) =>
+		agent(minutesAgo, words, { attachments: [await shot(index, "pricing.png", 1200, 800)], ...more });
+	if (scene === "versions-answered") {
+		const answered = [
+			me(52, "Send me a picture of the new pricing page."),
+			await send(31, "A first draft.", 0, { replacedBy: first + 2 }),
+			me(28, "Make the middle plan stand out more."),
+			await send(24, "The middle plan stands out now.", 1, { replaces: { first } }),
+		];
+		return { folded: [], answered };
+	}
+	const folded = [
+		me(52, "Send me a picture of the new pricing page."),
+		await send(31, "A first draft.", 0, { replacedBy: first + 1 }),
+		await send(24, "The middle plan stands out now.", 1, { replaces: { first }, replacedBy: first + 2 }),
+		await send(13, "Added yearly prices and lined up the buttons.", 2, { replaces: { first } }),
+	];
+	return { folded, answered: [] };
+};
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 	working: () => [
 		me(14, "What changed in the sign-in flow?"),
@@ -266,6 +293,9 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		me(4, "Can I see it move?"),
 		agent(3, "Here.", { attachments: [await other("sign-in.mp4", "application/octet-stream", 5 * 1024 * 1024)] }),
 	],
+	versions: async () => (await versions()).folded,
+	"versions-open": async () => (await versions()).folded,
+	"versions-answered": async () => (await versions()).answered,
 	"files-failed": async () => [
 		agent(31, "The report, the build log and the whole trace:", {
 			attachments: [
@@ -638,4 +668,8 @@ if (scene === "files-opening" || scene === "files-failed") {
 			while (chip.getAttribute("aria-busy") === "true") await soon();
 		}
 	document.documentElement.dataset.tapped = "all";
+}
+if (scene === "versions-open") {
+	while (!document.querySelector(".talk__versions > summary")) await soon();
+	document.querySelector<HTMLElement>(".talk__versions > summary")!.click();
 }

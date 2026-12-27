@@ -16,6 +16,7 @@ use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::personal::not_served;
 use dure_phone_hub::screen_link::server_messages::ServerMessages;
 use dure_team::frame::Cursor;
+use dure_team::host::feature::MESSAGES_REPLACE;
 use dure_team::host::{Answer, MAX_PAGE_ITEMS};
 use dure_team::id::PrincipalId;
 use serde_json::{json, Value};
@@ -118,7 +119,13 @@ impl<R: PhoneHubRequests> Server<R> {
         if let Some(body) = body.as_object_mut() {
             body.remove("schemaVersion");
         }
-        let backend = self.backend(operation).await?;
+        let (backend, personal) = self.backend(operation).await?;
+        // The phone asks this computer, whose server may be older.
+        if !offers(&personal, MESSAGES_REPLACE) {
+            if let Some(body) = body.as_object_mut() {
+                body.remove("reads");
+            }
+        }
         backend
             .ask(&self.requests, operation, &body, now)
             .await
@@ -126,10 +133,14 @@ impl<R: PhoneHubRequests> Server<R> {
     }
 
     /// A window can open the first conversation without knowing the person
-    /// yet. All other operations must wait for the workspace to exist.
-    async fn backend(&self, operation: PersonalOperation) -> Result<Backend, BackendFailure> {
+    /// yet. All other operations must wait for the workspace to exist. With it
+    /// comes what the server says of its messages.
+    async fn backend(
+        &self,
+        operation: PersonalOperation,
+    ) -> Result<(Backend, Value), BackendFailure> {
         let unasked = Backend::server(&self.profile, None);
-        let status = unasked
+        let mut status = unasked
             .ask(&self.requests, PersonalOperation::Status, &json!({}), now)
             .await
             .map_err(why)?;
@@ -137,12 +148,13 @@ impl<R: PhoneHubRequests> Server<R> {
         if person.is_none() && operation != PersonalOperation::Open {
             return Err(not_served());
         }
-        Ok(Backend::server(&self.profile, person))
+        let backend = Backend::server(&self.profile, person);
+        Ok((backend, status["personal"].take()))
     }
 
     /// From where on a watch that begins now follows what happens there.
     async fn beginning(&self) -> Result<Cursor, BackendFailure> {
-        let backend = self.backend(PersonalOperation::Watch).await?;
+        let (backend, _) = self.backend(PersonalOperation::Watch).await?;
         self.look(&backend, None).await.map(|(cursor, _)| cursor)
     }
 
@@ -188,16 +200,18 @@ fn now() -> Result<i64, TeamError> {
     now_ms().map_err(|_| TeamError::unreachable())
 }
 
+/// Whether a server that says `personal` of its messages lists `feature`.
+fn offers(personal: &Value, feature: &str) -> bool {
+    let features = personal["features"].as_array();
+    features.is_some_and(|features| features.iter().any(|listed| listed == feature))
+}
+
 /// A server that supports messages names the person once its workspace exists.
 fn keeps(personal: &Value) -> Result<Option<PrincipalId>, BackendFailure> {
     if personal.get("unavailable").is_some() {
         return Err(unreachable());
     }
-    let offers = |name: &str| {
-        let features = personal["features"].as_array();
-        features.is_some_and(|features| features.iter().any(|feature| feature == name))
-    };
-    if !NEEDED.into_iter().all(offers) {
+    if !NEEDED.into_iter().all(|needed| offers(personal, needed)) {
         return Err(not_served());
     }
     // Until something was kept there it names nobody.
