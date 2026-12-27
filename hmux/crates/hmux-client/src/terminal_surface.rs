@@ -531,6 +531,9 @@ pub struct TerminalSurfaceAttachment {
     delivery_queue: VecDeque<TerminalSurfaceDelivery>,
     delivery_queue_bytes: usize,
     deferred_delivery_error: Option<ClientError>,
+    /// The newest frame that [`Self::read_delivery_record_without_frames`]
+    /// left out.
+    skipped_frame: Option<TerminalDeliveryBatch>,
     read_mode: Option<TerminalSurfaceReadMode>,
     next_record_id: u64,
     next_viewport_intent_seq: u64,
@@ -943,6 +946,7 @@ impl TerminalSurfaceAttachment {
             delivery_queue: VecDeque::new(),
             delivery_queue_bytes: 0,
             deferred_delivery_error: None,
+            skipped_frame: None,
             read_mode: None,
             next_record_id: 1,
             next_viewport_intent_seq,
@@ -1036,16 +1040,32 @@ impl TerminalSurfaceAttachment {
 
     /// As [`Self::read_delivery_record`], for a consumer that presents no
     /// screen: every record but the frames, in order. The frames are still
-    /// validated and applied to this surface.
+    /// validated and applied to this surface. The newest one left out comes
+    /// just before the exit: it is the session's last screen, and nobody can
+    /// ask for it afterwards.
     pub fn read_delivery_record_without_frames(&mut self) -> Result<ConnectionRecord, ClientError> {
         self.select_read_mode(TerminalSurfaceReadMode::Delivery)?;
         loop {
             while self.front_is_unemitted_replaceable_viewport() {
-                if let Some(frame) = self.delivery_queue.pop_front() {
+                if let Some(delivery) = self.delivery_queue.pop_front() {
                     self.delivery_queue_bytes = self
                         .delivery_queue_bytes
-                        .saturating_sub(frame.accounted_bytes());
+                        .saturating_sub(delivery.accounted_bytes());
+                    if let TerminalSurfaceDelivery::Terminal(mut frame) = delivery {
+                        frame.replaceable_viewport = false;
+                        self.skipped_frame = Some(frame);
+                    }
                 }
+            }
+            if self
+                .delivery_queue
+                .front()
+                .is_some_and(TerminalSurfaceDelivery::is_exit)
+                && let Some(frame) = self.skipped_frame.take()
+            {
+                let last_screen = TerminalSurfaceDelivery::Terminal(frame);
+                self.delivery_queue_bytes += last_screen.accounted_bytes();
+                self.delivery_queue.push_front(last_screen);
             }
             if let Some(record) = self.pop_staged_delivery_record() {
                 return Ok(record);

@@ -20,7 +20,7 @@ use crate::conversation::{ConversationKind, Message, Range};
 use crate::decision::{Decision, MAX_DECISIONS, check_project};
 use crate::file::Attachment;
 use crate::frame::Cursor;
-use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
+use crate::id::{Action, AgentRef, AttachmentId, PrincipalId, ResourceId};
 use crate::names::action;
 use crate::policy::{Actor, Attested, Context, DenyReason, PageRequest, authorized_objects};
 use crate::resource::ResourceRef;
@@ -77,6 +77,9 @@ pub enum Query {
         after: Option<RecentCursor>,
         limit: usize,
     },
+    /// The person's own saved DM with an agent on their authenticated home.
+    /// The same recent page is empty for absent and unreadable conversations.
+    DirectWith { agent_id: AgentRef },
     /// A conversation's top-level messages.
     Timeline {
         conversation: ResourceId,
@@ -356,6 +359,9 @@ pub(super) fn answer_framed(
             after.as_ref(),
             *limit,
         ))),
+        Query::DirectWith { agent_id } => {
+            Ok(Answer::Recent(host.direct_with(&actor, caller, agent_id)))
+        }
         Query::Timeline {
             conversation,
             range,
@@ -461,7 +467,7 @@ pub(super) fn answer_framed(
     }
 }
 
-fn read(
+pub(super) fn read(
     host: &Host<'_>,
     actor: &Actor,
     caller: &Caller,

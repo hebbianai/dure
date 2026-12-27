@@ -17,6 +17,14 @@ beforeEach(() => {
 });
 
 describe("a server's workspace", () => {
+	it("offers the read-only lookup only while this backend advertises it", async () => {
+		says({ ...OPEN, features: [...KEEPS, "conversations.direct_with.v1"] });
+		expect(await backendWorkspace("build")).toMatchObject({ directWith: true });
+		expect(await backendWorkspace("local")).toMatchObject({ directWith: true });
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("build")).not.toHaveProperty("directWith");
+	});
+
 	it("waits out a shared status that predates the first open and reads again", async () => {
 		let finish!: (value: unknown) => void;
 		mocks.invoke.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));

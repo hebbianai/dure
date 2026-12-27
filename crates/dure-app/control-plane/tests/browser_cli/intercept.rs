@@ -23,7 +23,7 @@ async fn http_fixture() -> (
     let received = Arc::new(Mutex::new(Vec::new()));
     let requests = Arc::clone(&received);
     let (stop, mut stopped) = oneshot::channel();
-    let task = tokio::spawn(async move {
+    let task = crate::spawn(async move {
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {

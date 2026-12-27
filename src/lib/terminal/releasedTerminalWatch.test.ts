@@ -126,6 +126,18 @@ it("hands over the session's facts and its exit, and then ends", async () => {
 	expect(mocks.attach).toHaveBeenCalledOnce();
 });
 
+it("takes the last picture that comes with the exit, though an event is newer", async () => {
+	const session = attachment(frame(4n));
+	mocks.attach.mockResolvedValue(session);
+	const seen = watch();
+	session.send(bell(5n));
+	session.send(frame(4n));
+	session.send(adapter({ kind: "control", body: { kind: "exit" } }));
+	await settle();
+	expect(seen.onEvent).toHaveBeenCalledOnce();
+	expect(seen.onExit).toHaveBeenCalledOnce();
+});
+
 it("connects again after a lost connection and goes on alerting", async () => {
 	const lost = attachment(frame(0n));
 	const next = attachment(frame(7n));
