@@ -84,8 +84,7 @@ impl AtRestWatch {
     /// Chat's change, where a reading at rest would have it tried anew each
     /// time.
     pub(crate) fn watch(&self, agent_id: &AgentIdV1, chat: bool, deadline_ms: Option<i64>) {
-        let mut notify_deadline = false;
-        {
+        let notify_deadline = {
             let mut state = self.lock();
             let state = &mut *state;
             let watched = state.agents.entry(agent_id.clone()).or_default();
@@ -103,8 +102,8 @@ impl AtRestWatch {
                     watched.deadline_ms = deadline_ms;
                 }
             }
-            notify_deadline = watched.deadline_ms != previous_deadline;
-        }
+            watched.deadline_ms != previous_deadline
+        };
         if notify_deadline {
             self.deadline_changed.notify_one();
         }
