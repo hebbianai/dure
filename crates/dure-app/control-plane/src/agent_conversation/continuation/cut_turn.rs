@@ -545,7 +545,7 @@ fn turn_boundary(body: &AgentTimelineItemBodyV1) -> bool {
 fn text(step: Option<&(&'static str, String)>) -> String {
     let mut text = String::from(
         "Your last turn was cut off before it finished: Dure restarted this conversation's \
-         runtime, and commands that turn started have ended. Check what already happened \
+         runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
          before you repeat a step that changes something.",
     );
     if let Some((status, summary)) = step {
@@ -719,14 +719,14 @@ mod tests {
         assert_eq!(
             text(cut.step.as_ref()),
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime, and commands that turn started have ended. Check what already happened \
+             runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
              before you repeat a step that changes something. Its last step: Bash: cargo test \
              --workspace (no result). Continue where you left off."
         );
         assert_eq!(
             text(None),
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime, and commands that turn started have ended. Check what already happened \
+             runtime, which lost the commands that turn started; a script may still run on by itself. Check what already happened \
              before you repeat a step that changes something. Continue where you left off."
         );
     }

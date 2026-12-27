@@ -13,7 +13,7 @@ use dure_app::{
 use dure_app_sqlite::{ContextAction as Action, ContextStep as Step};
 
 pub(crate) const OPERATION: &str = "agent_runtime.reduce_context.v1";
-const REQUEST: &str = "Write a concise handover for your next conversation. Include your goal, what is done, what is still open and what you changed. Include no secrets. Reply with only the handover, not a file. Do not ask questions.";
+const REQUEST: &str = "Write a concise handover for your next conversation. Include your goal, what is done, what is still open, what you changed and any script that still runs in the background. Include no secrets. Reply with only the handover, not a file. Do not ask questions.";
 const STORE: &str = "agent_queue_store_failed";
 type Result<T> = std::result::Result<T, BackendDispatchError>;
 
