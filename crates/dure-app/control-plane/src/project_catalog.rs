@@ -1,7 +1,7 @@
+use dure_private_files::{Entry, FileId};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -22,25 +22,19 @@ const MAX_PATH_BYTES: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileSnapshot {
-    device: u64,
-    inode: u64,
+    id: FileId,
     size: u64,
-    modified_seconds: i64,
-    modified_nanoseconds: i64,
-    changed_seconds: i64,
-    changed_nanoseconds: i64,
+    written: (i64, i64),
+    changed: (i64, i64),
 }
 
 impl FileSnapshot {
-    fn from(metadata: &fs::Metadata) -> Self {
+    fn from(entry: &Entry) -> Self {
         Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            size: metadata.len(),
-            modified_seconds: metadata.mtime(),
-            modified_nanoseconds: metadata.mtime_nsec(),
-            changed_seconds: metadata.ctime(),
-            changed_nanoseconds: metadata.ctime_nsec(),
+            id: entry.id(),
+            size: entry.metadata().len(),
+            written: entry.written(),
+            changed: entry.changed(),
         }
     }
 }
@@ -155,7 +149,7 @@ impl ProjectCatalog {
         if !valid_project_path(project_path) {
             return None;
         }
-        let project_path = fs::canonicalize(project_path).ok()?;
+        let project_path = dunce::canonicalize(project_path).ok()?;
         if !project_path.is_dir() {
             return None;
         }
@@ -205,14 +199,16 @@ fn valid_project_display_name(value: &str) -> bool {
     safe_text(value, MAX_DISPLAY_NAME_BYTES)
 }
 
-fn owner_file_metadata(metadata: &fs::Metadata, owner_only: bool) -> bool {
+fn owner_file_metadata(entry: &Entry, owner_only: bool) -> bool {
+    let metadata = entry.metadata();
     metadata.is_file()
-        && metadata.uid() == unsafe { libc::geteuid() }
+        && !entry.is_link()
+        && entry.is_this_accounts()
         && metadata.len() > 0
         && if owner_only {
-            metadata.mode() & 0o077 == 0
+            crate::private_record::private_file(entry)
         } else {
-            writable_only_by_owner(metadata, &SystemAccounts)
+            writable_only_by_owner(entry, &SystemAccounts)
         }
 }
 
@@ -228,7 +224,7 @@ fn read_bounded_file_snapshot_with_hook(
     const UNAVAILABLE: ReadFailure = ReadFailure::Refused("backend_projects_catalog_unavailable");
     const UNSAFE: ReadFailure = ReadFailure::Refused("backend_projects_catalog_unsafe");
     const TOO_LARGE: ReadFailure = ReadFailure::Refused("backend_projects_catalog_too_large");
-    let before = fs::symlink_metadata(path).map_err(|error| {
+    let before = Entry::at(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ReadFailure::Refused("backend_projects_catalog_missing")
         } else {
@@ -238,31 +234,42 @@ fn read_bounded_file_snapshot_with_hook(
     if !owner_file_metadata(&before, owner_only) {
         return Err(UNSAFE);
     }
-    if before.len() > maximum_bytes {
+    if before.metadata().len() > maximum_bytes {
         return Err(TOO_LARGE);
     }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|_| UNSAFE)?;
-    let opened = file.metadata().map_err(|_| UNAVAILABLE)?;
+    // The portable Unix opener would also set O_NONBLOCK.
+    #[cfg(unix)]
+    let opened = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .open(path)
+    };
+    #[cfg(windows)]
+    let opened = dure_private_files::open_without_following(path, OpenOptions::new().read(true));
+    let mut file = opened.map_err(|_| UNSAFE)?;
+    let opened = Entry::of(&file).map_err(|_| UNAVAILABLE)?;
     if !owner_file_metadata(&opened, owner_only)
         || FileSnapshot::from(&before) != FileSnapshot::from(&opened)
     {
         return Err(CHANGED);
     }
-    let mut source = Vec::with_capacity(opened.len() as usize);
+    let mut source = Vec::with_capacity(opened.metadata().len() as usize);
     Read::by_ref(&mut file)
         .take(maximum_bytes + 1)
         .read_to_end(&mut source)
         .map_err(|_| UNAVAILABLE)?;
-    if source.len() as u64 != opened.len() || source.len() as u64 > maximum_bytes {
+    if source.len() as u64 != opened.metadata().len() || source.len() as u64 > maximum_bytes {
         return Err(TOO_LARGE);
     }
     before_final_check();
-    let after = file.metadata().map_err(|_| UNAVAILABLE)?;
-    let final_path = fs::symlink_metadata(path).map_err(|_| CHANGED)?;
+    let after = Entry::of(&file).map_err(|_| UNAVAILABLE)?;
+    let final_path = Entry::at(path).map_err(|_| CHANGED)?;
+    #[cfg(windows)]
+    if !owner_file_metadata(&after, owner_only) || !owner_file_metadata(&final_path, owner_only) {
+        return Err(CHANGED);
+    }
     let snapshot = FileSnapshot::from(&after);
     if FileSnapshot::from(&opened) != snapshot || snapshot != FileSnapshot::from(&final_path) {
         return Err(CHANGED);
@@ -289,10 +296,8 @@ fn read_bounded_file(
     read_bounded_file_with_hook(path, maximum_bytes, owner_only, || {})
 }
 
-fn owner_directory(metadata: &fs::Metadata) -> bool {
-    metadata.is_dir()
-        && !metadata.file_type().is_symlink()
-        && metadata.uid() == unsafe { libc::geteuid() }
+fn owner_directory(entry: &Entry) -> bool {
+    entry.metadata().is_dir() && !entry.is_link() && entry.is_this_accounts()
 }
 
 /// Whether `folder` is the user's own and nobody else can write to it.
@@ -308,7 +313,7 @@ fn owner_directory_snapshot_in(
     path: &Path,
     accounts: &impl AccountDirectory,
 ) -> Result<FileSnapshot, &'static str> {
-    let metadata = fs::symlink_metadata(path).map_err(|_| "backend_project_root_unavailable")?;
+    let metadata = Entry::at(path).map_err(|_| "backend_project_root_unavailable")?;
     if !owner_directory(&metadata) {
         return Err("backend_project_root_unsafe");
     }
@@ -322,15 +327,13 @@ fn stable_directory_identity(
     path: &Path,
     code: &'static str,
 ) -> Result<FileSnapshot, &'static str> {
-    let before = fs::symlink_metadata(path).map_err(|_| code)?;
+    let before = Entry::at(path).map_err(|_| code)?;
     if !owner_directory(&before) || !writable_only_by_owner(&before, &SystemAccounts) {
         return Err(code);
     }
-    let canonical = fs::canonicalize(path).map_err(|_| code)?;
-    let after = fs::symlink_metadata(&canonical).map_err(|_| code)?;
-    if FileSnapshot::from(&before).device != FileSnapshot::from(&after).device
-        || FileSnapshot::from(&before).inode != FileSnapshot::from(&after).inode
-    {
+    let canonical = dunce::canonicalize(path).map_err(|_| code)?;
+    let after = Entry::at(&canonical).map_err(|_| code)?;
+    if before.id() != after.id() {
         return Err(code);
     }
     Ok(FileSnapshot::from(&after))
@@ -352,7 +355,7 @@ fn parse_git_pointer(source: &[u8], parent: &Path) -> Result<PathBuf, &'static s
     } else {
         parent.join(path)
     };
-    fs::canonicalize(resolved).map_err(|_| "backend_project_repository_unavailable")
+    dunce::canonicalize(resolved).map_err(|_| "backend_project_repository_unavailable")
 }
 
 fn git_directory(root: &Path) -> Result<PathBuf, &'static str> {
@@ -360,7 +363,7 @@ fn git_directory(root: &Path) -> Result<PathBuf, &'static str> {
     let metadata =
         fs::symlink_metadata(&marker).map_err(|_| "backend_project_repository_unavailable")?;
     if metadata.is_dir() && !metadata.file_type().is_symlink() {
-        return fs::canonicalize(marker).map_err(|_| "backend_project_repository_unavailable");
+        return dunce::canonicalize(marker).map_err(|_| "backend_project_repository_unavailable");
     }
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err("backend_project_repository_unsafe");
@@ -386,7 +389,7 @@ fn common_git_directory(git_directory: &Path) -> Result<PathBuf, &'static str> {
                 return Err("backend_project_repository_invalid");
             }
             let path = Path::new(relative);
-            fs::canonicalize(if path.is_absolute() {
+            dunce::canonicalize(if path.is_absolute() {
                 path.to_path_buf()
             } else {
                 git_directory.join(path)
@@ -405,9 +408,9 @@ fn identity(prefix: &str, snapshot: FileSnapshot) -> String {
     let mut hash = Sha256::new();
     hash.update(prefix.as_bytes());
     hash.update([0]);
-    hash.update(snapshot.device.to_string().as_bytes());
+    hash.update(snapshot.id.volume.to_string().as_bytes());
     hash.update([0]);
-    hash.update(snapshot.inode.to_string().as_bytes());
+    hash.update(snapshot.id.file.to_string().as_bytes());
     let digest = format!("{:x}", hash.finalize());
     format!("{prefix}_{}", &digest[..32])
 }
@@ -455,16 +458,16 @@ fn project_entry_with_hook(
         return Err("backend_projects_catalog_invalid");
     }
     let root_before = owner_directory_snapshot(&root)?;
-    if fs::canonicalize(&root).map_err(|_| "backend_project_root_unavailable")? != root {
+    if dunce::canonicalize(&root).map_err(|_| "backend_project_root_unavailable")? != root {
         return Err("backend_project_root_unsafe");
     }
     let repository_before = observed_repository_id(&root);
     before_root_recheck();
     let root_after = owner_directory_snapshot(&root).map_err(|_| "backend_project_root_changed")?;
-    if root_before.device != root_after.device || root_before.inode != root_after.inode {
+    if root_before.id != root_after.id {
         return Err("backend_project_root_changed");
     }
-    if fs::canonicalize(&root).map_err(|_| "backend_project_root_changed")? != root {
+    if dunce::canonicalize(&root).map_err(|_| "backend_project_root_changed")? != root {
         return Err("backend_project_root_changed");
     }
     let repository_after = observed_repository_id(&root);
@@ -540,7 +543,7 @@ fn project_entry_stored(source: ProjectSource) -> Result<ProjectEntry, &'static 
 /// single broken entry cannot take every other project down with it.
 pub(crate) fn validate_project_root(project: &ProjectAuthority) -> Result<(), &'static str> {
     owner_directory_snapshot(&project.root)?;
-    if fs::canonicalize(&project.root).map_err(|_| "backend_project_root_unavailable")?
+    if dunce::canonicalize(&project.root).map_err(|_| "backend_project_root_unavailable")?
         != project.root
     {
         return Err("backend_project_root_unsafe");
@@ -644,13 +647,13 @@ enum CatalogSnapshot {
 }
 
 fn catalog_snapshot(path: &Path) -> Result<CatalogSnapshot, &'static str> {
-    match fs::symlink_metadata(path) {
+    match Entry::at(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(CatalogSnapshot::Missing),
         Err(_) => Err("backend_projects_catalog_unavailable"),
         Ok(metadata) if !owner_file_metadata(&metadata, true) => {
             Err("backend_projects_catalog_unsafe")
         }
-        Ok(metadata) if metadata.len() > MAX_CATALOG_BYTES => {
+        Ok(metadata) if metadata.metadata().len() > MAX_CATALOG_BYTES => {
             Err("backend_projects_catalog_too_large")
         }
         Ok(metadata) => Ok(CatalogSnapshot::Present(FileSnapshot::from(&metadata))),
@@ -720,13 +723,8 @@ fn catalog_parent(path: &Path) -> Result<&Path, &'static str> {
     let parent = path
         .parent()
         .ok_or("backend_projects_catalog_unavailable")?;
-    let metadata =
-        fs::symlink_metadata(parent).map_err(|_| "backend_projects_catalog_unavailable")?;
-    if !metadata.is_dir()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-    {
+    let entry = Entry::kept_at(parent).map_err(|_| "backend_projects_catalog_unavailable")?;
+    if !owner_directory(&entry) || !entry.owner_only() {
         return Err("backend_projects_catalog_unsafe");
     }
     Ok(parent)
@@ -750,12 +748,7 @@ fn publish_project_catalog(
     let parent = catalog_parent(path)?;
     let temporary = temporary_catalog_path(path)?;
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-            .open(&temporary)
+        let mut file = crate::private_record::create_without_following(&temporary)
             .map_err(|_| "backend_projects_catalog_unavailable")?;
         file.write_all(source)
             .and_then(|()| file.sync_all())
@@ -763,19 +756,23 @@ fn publish_project_catalog(
         drop(file);
         assert_catalog_snapshot(path, expected)?;
         match expected {
-            CatalogSnapshot::Missing => fs::hard_link(&temporary, path).map_err(|error| {
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    "backend_projects_catalog_changed"
-                } else {
-                    "backend_projects_catalog_unavailable"
-                }
-            })?,
-            CatalogSnapshot::Present(_) => {
-                fs::rename(&temporary, path).map_err(|_| "backend_projects_catalog_unavailable")?
+            CatalogSnapshot::Missing => {
+                #[cfg(unix)]
+                let placed = fs::hard_link(&temporary, path);
+                #[cfg(windows)]
+                let placed = crate::private_record::place_new(&temporary, path);
+                placed.map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        "backend_projects_catalog_changed"
+                    } else {
+                        "backend_projects_catalog_unavailable"
+                    }
+                })?;
             }
+            CatalogSnapshot::Present(_) => crate::private_record::replace(&temporary, path)
+                .map_err(|_| "backend_projects_catalog_unavailable")?,
         }
-        fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
+        crate::private_record::sync_directory(parent)
             .map_err(|_| "backend_projects_catalog_unavailable")?;
         Ok(())
     })();
@@ -786,8 +783,7 @@ fn publish_project_catalog(
     };
     if result.is_ok() {
         cleanup?;
-        fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
+        crate::private_record::sync_directory(parent)
             .map_err(|_| "backend_projects_catalog_unavailable")?;
     }
     result
@@ -925,24 +921,31 @@ pub(crate) fn register_project(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     use serde_json::json;
     use tempfile::tempdir;
 
     use super::*;
+    #[cfg(unix)]
     use crate::owner_write_access::tests::Accounts;
 
     fn owner_file(path: &Path, source: &[u8]) {
-        fs::write(path, source).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(windows)]
+        crate::private_record::write_bytes(path, source).unwrap();
+        #[cfg(unix)]
+        {
+            fs::write(path, source).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
     }
 
     fn repository(root: &Path, id: &str) -> PathBuf {
         let path = root.join(id);
         fs::create_dir(&path).unwrap();
         fs::create_dir(path.join(".git")).unwrap();
-        path.canonicalize().unwrap()
+        dunce::canonicalize(&path).unwrap()
     }
 
     fn catalog(projects: serde_json::Value) -> Vec<u8> {
@@ -952,6 +955,30 @@ mod tests {
             "projects": projects,
         }))
         .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_others_may_change_is_trusted_only_where_nobody_else_can_sign_in() {
+        struct Others(bool);
+        impl crate::owner_write_access::AccountDirectory for Others {
+            fn another_can_sign_in(&self) -> bool {
+                self.0
+            }
+        }
+        let root = tempdir().unwrap();
+        let path = root.path().join("project");
+        dure_private_files::create_private_directory(&path).unwrap();
+        assert!(only_the_user_writes(&path, &Others(true)));
+        // Everyone, by the number that is the same in every language.
+        let granted = std::process::Command::new("icacls")
+            .arg(&path)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)M"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success());
+        assert!(only_the_user_writes(&path, &Others(false)));
+        assert!(!only_the_user_writes(&path, &Others(true)));
     }
 
     #[test]
@@ -1043,7 +1070,7 @@ mod tests {
         owner_file(
             &path,
             &catalog(json!([
-                { "id": "linked", "displayName": "Linked", "root": project.canonicalize().unwrap() },
+                { "id": "linked", "displayName": "Linked", "root": dunce::canonicalize(&project).unwrap() },
             ])),
         );
 
@@ -1058,6 +1085,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_a_missing_catalog_as_empty_and_rejects_unsafe_symlinked_and_oversized_catalogs() {
         let fixture = tempdir().unwrap();
@@ -1183,6 +1211,7 @@ mod tests {
         assert_folder_registration_without_git(|_| {});
     }
 
+    #[cfg(unix)]
     #[test]
     fn registers_folders_with_unreadable_git_metadata() {
         assert_folder_registration_without_git(|root| {
@@ -1203,6 +1232,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_invalid_folder_roots_without_git() {
         let fixture = tempdir().unwrap();
@@ -1235,6 +1265,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn accepts_group_write_only_from_the_owners_private_group() {
         let fixture = tempdir().unwrap();
@@ -1246,7 +1277,7 @@ mod tests {
         let private = Accounts::private_group(uid, gid);
         assert_eq!(
             owner_directory_snapshot_in(&root, &private).unwrap(),
-            FileSnapshot::from(&fs::symlink_metadata(&root).unwrap()),
+            FileSnapshot::from(&Entry::at(&root).unwrap()),
         );
         assert_eq!(
             owner_directory_snapshot_in(&root, &Accounts::shared_group(uid, gid)).unwrap_err(),
@@ -1254,6 +1285,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_a_folder_of_another_user() {
         let root = Path::new("/");
@@ -1264,6 +1296,7 @@ mod tests {
         assert_eq!(only_the_user_writes(root, &accounts), own);
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_folders_other_users_can_write() {
         let fixture = tempdir().unwrap();
@@ -1276,7 +1309,10 @@ mod tests {
                 &path,
                 "folder".into(),
                 "Folder".into(),
-                root.canonicalize().unwrap().to_string_lossy().into_owned(),
+                dunce::canonicalize(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
             )
             .unwrap_err(),
             "backend_project_root_writable_by_others",
@@ -1289,7 +1325,7 @@ mod tests {
         let fixture = tempdir().unwrap();
         let root = fixture.path().join("folder");
         fs::create_dir(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = dunce::canonicalize(&root).unwrap();
         let path = fixture.path().join("backend-projects.json");
         assert_eq!(
             register_project_with_hook(
@@ -1307,10 +1343,11 @@ mod tests {
 
     fn assert_folder_registration_without_git(prepare: impl FnOnce(&Path)) {
         let fixture = tempdir().unwrap();
+        #[cfg(unix)]
         fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let root = fixture.path().join("folder");
         fs::create_dir(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = dunce::canonicalize(&root).unwrap();
         prepare(&root);
         let path = fixture.path().join("backend-projects.json");
         let register = || {
@@ -1326,9 +1363,9 @@ mod tests {
         let project = loaded.project_for_path(root.to_str().unwrap()).unwrap();
         assert_eq!(project.projection(), &registered);
         validate_project_root(&project).unwrap();
-        let before = FileSnapshot::from(&fs::metadata(&path).unwrap());
+        let before = FileSnapshot::from(&Entry::behind(&path).unwrap());
         assert_eq!(register().unwrap(), registered);
-        assert_eq!(FileSnapshot::from(&fs::metadata(&path).unwrap()), before);
+        assert_eq!(FileSnapshot::from(&Entry::behind(&path).unwrap()), before);
 
         if root.join(".git").exists() {
             fs::remove_file(root.join(".git")).unwrap();
@@ -1345,6 +1382,7 @@ mod tests {
     #[test]
     fn registers_once_and_replays_without_rewriting_the_catalog() {
         let fixture = tempdir().unwrap();
+        #[cfg(unix)]
         fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let root = repository(fixture.path(), "root");
         let other = repository(fixture.path(), "other");
@@ -1373,7 +1411,7 @@ mod tests {
             document["projects"][0]["repositoryId"],
             registered.repository_id
         );
-        let before = FileSnapshot::from(&fs::metadata(&path).unwrap());
+        let before = FileSnapshot::from(&Entry::behind(&path).unwrap());
         let replayed = register_project(
             &path,
             "dure".into(),
@@ -1382,7 +1420,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(replayed, registered);
-        assert_eq!(FileSnapshot::from(&fs::metadata(&path).unwrap()), before);
+        assert_eq!(FileSnapshot::from(&Entry::behind(&path).unwrap()), before);
 
         assert_eq!(
             register_project(
@@ -1414,12 +1452,13 @@ mod tests {
             .unwrap_err(),
             "backend_project_registration_conflict"
         );
-        assert_eq!(FileSnapshot::from(&fs::metadata(&path).unwrap()), before);
+        assert_eq!(FileSnapshot::from(&Entry::behind(&path).unwrap()), before);
     }
 
     #[test]
     fn upgrades_a_valid_legacy_catalog_to_persisted_identity_snapshots() {
         let fixture = tempdir().unwrap();
+        #[cfg(unix)]
         fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let first = repository(fixture.path(), "first");
         let second = repository(fixture.path(), "second");
@@ -1468,6 +1507,7 @@ mod tests {
     #[test]
     fn rejects_repository_root_and_catalog_replacement_without_publication() {
         let fixture = tempdir().unwrap();
+        #[cfg(unix)]
         fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let root = repository(fixture.path(), "root");
         let path = fixture.path().join("backend-projects.json");
@@ -1570,6 +1610,7 @@ mod tests {
         assert!(!repository_path.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn never_overwrites_a_malformed_or_unowned_catalog() {
         let fixture = tempdir().unwrap();
@@ -1638,6 +1679,7 @@ mod tests {
     #[test]
     fn survives_identity_pin_drift_and_converges_pins_on_replay() {
         let fixture = tempdir().unwrap();
+        #[cfg(unix)]
         fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let root = repository(fixture.path(), "root");
         let path = fixture.path().join("backend-projects.json");
@@ -1711,6 +1753,7 @@ mod tests {
     #[test]
     fn one_broken_entry_does_not_block_the_other_projects() {
         let fixture = tempdir().unwrap();
+        #[cfg(unix)]
         fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let kept = repository(fixture.path(), "kept");
         let removed = repository(fixture.path(), "removed");

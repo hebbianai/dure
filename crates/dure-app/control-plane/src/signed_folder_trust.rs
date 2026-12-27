@@ -339,7 +339,7 @@ fn project_folders(
     }
     let chosen = Path::new(chosen);
     let main = dure_git_checkout::project_folder_to_trust(home, chosen)?.ok_or(HOME_OR_ABOVE)?;
-    let own = chosen.canonicalize().map_err(|error| error.to_string())?;
+    let own = dunce::canonicalize(chosen).map_err(|error| error.to_string())?;
     let mut folders = vec![main];
     if own != folders[0] {
         folders.push(own);

@@ -244,13 +244,16 @@ struct WatchAsked {
     reads: Vec<String>,
 }
 
-/// Refuses a feature of messages this build does not check in what comes back.
+/// The features of messages this build checks in what comes back.
+pub(super) const MESSAGE_FEATURES: [&str; 1] = [MESSAGES_REPLACE];
+
+/// Refuses a feature of messages that is not one of them.
 fn knows_features(reads: &[String]) -> Result<(), TeamError> {
-    match reads {
-        [] => Ok(()),
-        [only] if only == MESSAGES_REPLACE => Ok(()),
-        _ => Err(TeamError::not_allowed()),
-    }
+    reads
+        .iter()
+        .all(|feature| MESSAGE_FEATURES.contains(&feature.as_str()))
+        .then_some(())
+        .ok_or_else(TeamError::not_allowed)
 }
 
 /// A step of sending a file of the person's. Its beginning names the
