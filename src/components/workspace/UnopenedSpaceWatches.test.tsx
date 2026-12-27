@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReleasedTerminalWatchRequest } from "@/lib/terminal/releasedTerminalWatch";
 
 const mocks = vi.hoisted(() => ({
 	label: "main",
-	labels: ["main"],
+	labels: vi.fn(async () => ["main"]),
 	stop: vi.fn(async () => undefined),
 	watch: vi.fn(),
 	notifyTerminalEvent: vi.fn(async () => undefined),
@@ -17,7 +17,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 vi.mock("@/lib/workspace/window/openWindows", () => ({
 	tauriOpenWindows: () => ({
 		own: mocks.label,
-		labels: async () => mocks.labels,
+		labels: mocks.labels,
 		listenChanged: async () => () => {},
 	}),
 }));
@@ -33,10 +33,13 @@ vi.mock("@/lib/agents/agentAttentionNotifier", () => ({
 }));
 
 import { UnopenedSpaceWatches } from "@/components/workspace/UnopenedSpaceWatches";
+import { HMUX_LOCAL_SHELL_WORKSPACE_ID } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import {
+	hmuxManagedBinding,
 	hmuxStandaloneBinding,
 	remoteHmuxStandaloneBinding,
 } from "@/lib/terminal/terminalBinding";
+import { writeDesktopVisibilityLease } from "@/lib/workspace/desktop/desktopVisibilityLease";
 import { useStore } from "@/store";
 import type { Space } from "@/types";
 
@@ -51,7 +54,7 @@ const terminal = (id: string, binding: unknown, component = "terminal") => ({
 	params: { sessionId: `session-${id}`, binding },
 });
 const local = (id: string) =>
-	terminal(id, hmuxStandaloneBinding(`session-${id}`, "workspace"));
+	terminal(id, hmuxManagedBinding(`session-${id}`, HMUX_LOCAL_SHELL_WORKSPACE_ID));
 const layout = (...panels: { id: string }[]) => ({
 	panels: Object.fromEntries(panels.map((panel) => [panel.id, panel])),
 });
@@ -63,7 +66,8 @@ const watched = () =>
 beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.label = "main";
-	mocks.labels = ["main"];
+	mocks.labels.mockResolvedValue(["main"]);
+	localStorage.clear();
 	mocks.watch.mockReturnValue(mocks.stop);
 	useStore.setState({
 		layouts: {
@@ -74,6 +78,7 @@ beforeEach(() => {
 					"server",
 					remoteHmuxStandaloneBinding("session-server", "workspace", "host", "nonce"),
 				),
+				terminal("idle", hmuxStandaloneBinding("session-idle", "workspace")),
 				{ id: "agent", contentComponent: "agent", params: { agentId: "x" } } as never,
 			),
 			"own-window": layout(local("c")),
@@ -82,7 +87,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("follows the local free terminals of a Space until it is mounted", () => {
+it("follows the ordinary local terminals of a Space until it is mounted", () => {
 	const view = render(<UnopenedSpaceWatches spaces={spaces} mounted={["open"]} />);
 	expect(watched().map((request) => request.surfaceId)).toEqual([
 		"window:main:desktop:closed:pane:b",
@@ -108,8 +113,31 @@ it("says that a program ended there", () => {
 
 it("leaves it to the window that shows the app's alerts", async () => {
 	mocks.label = "torn-out-window";
-	mocks.labels = ["main", "torn-out-window"];
+	mocks.labels.mockResolvedValue(["main", "torn-out-window"]);
 	render(<UnopenedSpaceWatches spaces={spaces} mounted={["open"]} />);
-	await vi.waitFor(() => undefined);
+	await vi.waitFor(() => expect(mocks.labels).toHaveBeenCalled());
+	await act(async () => {
+		await Promise.allSettled(mocks.labels.mock.results.map(({ value }) => value));
+	});
 	expect(mocks.watch).not.toHaveBeenCalled();
+});
+
+it("leaves a Space to another window that shows it", () => {
+	const shows = (visible: boolean) =>
+		act(() => {
+			writeDesktopVisibilityLease({
+				schemaVersion: 1,
+				windowLabel: "win-popout-closed",
+				desktopId: "closed",
+				visible,
+				updatedAtMs: Date.now(),
+			});
+			window.dispatchEvent(new StorageEvent("storage", { key: null }));
+		});
+	render(<UnopenedSpaceWatches spaces={spaces} mounted={["open"]} />);
+	expect(mocks.watch).toHaveBeenCalledOnce();
+	shows(true);
+	expect(mocks.stop).toHaveBeenCalledOnce();
+	shows(false);
+	expect(mocks.watch).toHaveBeenCalledTimes(2);
 });

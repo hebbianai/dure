@@ -216,3 +216,24 @@ it("lets go of the connection when the pane shows its terminal again", async () 
 	expect(mocks.attach).toHaveBeenCalledOnce();
 	expect(seen.onEvent).not.toHaveBeenCalled();
 });
+
+it("connects a few terminals at a time", async () => {
+	const answers: ((session: unknown) => void)[] = [];
+	mocks.attach.mockImplementation(
+		() => new Promise((resolve) => answers.push(resolve)),
+	);
+	const stops = Array.from({ length: 6 }, () => {
+		watch();
+		return stop;
+	});
+	await settle();
+	expect(mocks.attach).toHaveBeenCalledTimes(4);
+	answers[0](attachment(frame(0n)));
+	await settle();
+	expect(mocks.attach).toHaveBeenCalledTimes(5);
+	for (const each of stops) void each?.();
+	for (const answer of answers) answer(attachment(frame(0n)));
+	await settle();
+	for (const answer of answers) answer(attachment(frame(0n)));
+	await settle();
+});
