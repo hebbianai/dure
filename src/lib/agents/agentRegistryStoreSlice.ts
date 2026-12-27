@@ -30,6 +30,8 @@ export interface AgentRegistryStoreSlice {
 	/** PATH에서 발견한 에이전트 CLI — 메뉴에 어떤 에이전트를 띄울지 정한다.
 	 *  앱 시작 때 한 번 훑는다(persist 제외 — 기기 상태라 매번 새로 본다). */
 	installedAgents: Provider[];
+	/** True once local provider detection has published a result in this session. */
+	installedAgentsDetected: boolean;
 
 	setInstalledAgents: (providers: Provider[]) => void;
 	moveAgent: (dragId: string, targetId: string) => void;
@@ -63,8 +65,9 @@ export function createAgentRegistryStoreSlice(
 	return {
 		agents: [],
 		installedAgents: [],
+		installedAgentsDetected: false,
 		setInstalledAgents: (providers) =>
-			set(() => ({ installedAgents: providers })),
+			set(() => ({ installedAgents: providers, installedAgentsDetected: true })),
 		moveAgent: (dragId, targetId) =>
 			set((s) => ({ agents: reorder(s.agents, dragId, targetId) })),
 		markAgentStarted: (id) =>

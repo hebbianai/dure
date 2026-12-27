@@ -62,11 +62,20 @@ describe("Settings by subject", () => {
     })) expect(settingsPageFor(nav, route as PageId)).toBe(page);
   });
 
-  it("keeps VM cleanup when there are no SSH hosts, and omits unavailable subjects", () => {
+  it("keeps VM cleanup and SSH hosts when Backends is hidden, and omits unavailable subjects", () => {
     const local = settingsNavigationGroups(false, false, false);
     for (const route of ["macos", "backends", "workspaces"] as const)
       expect(settingsPageFor(local, route)).toBeUndefined();
     expect(settingsPageFor(local, "environments")).toBe("servers");
+    for (const query of [
+      "SSH",
+      "port forwarding",
+      t("settings.nav.keyword.portForwarding"),
+      t("common.addSshHost"),
+    ]) {
+      const results = filterSettingsNavigation(local, query).flatMap((g) => g.items);
+      expect(results.some((r) => (r.target ?? r.id) === "servers"), query).toBe(true);
+    }
   });
 
   it("finds every ring that can be shown for these accounts", () => {

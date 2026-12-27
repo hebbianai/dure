@@ -600,6 +600,7 @@ export const ko: Record<string, string> = {
   "talk.delivery.step": "전달 대기 · {agent} 작업 중",
   "talk.delivery.approval": "전달 대기 · {agent}의 승인 요청에 답해 주세요",
   "talk.delivery.question": "전달 대기 · {agent}의 질문에 답해 주세요",
+  "team.notDelivered.other": "{agent}에게 전달되지 않았습니다.",
   "team.notDelivered.personPrompt": "{agent}에게 전달되지 않았습니다: 보내기 전에 터미널에 다른 입력이 먼저 들어갔습니다. 아직 필요하면 다시 보내세요.",
   "team.notDelivered.agentExited": "{agent}에게 전달되지 않았습니다: 받기 전에 종료되었습니다. 다시 보내면 다시 실행될 때 받습니다.",
   "team.notDelivered.writeFailed": "{agent}에게 전달되지 않았습니다: Dure가 터미널에 입력하지 못했습니다. 다시 보내세요.",

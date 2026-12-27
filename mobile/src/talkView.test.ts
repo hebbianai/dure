@@ -692,6 +692,26 @@ describe("talkView", () => {
 	});
 
 	it.each([
+		["en", "login-fix didn't get this."],
+		["ko", "login-fix에게 전달되지 않았습니다."],
+	] as const)("shows a final refusal separately from pending delivery in %s", async (language, refusal) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		try {
+			query.mockResolvedValue(page([mine(1, "First", {
+				notDelivered: [{ agent: AGENT, limit: "delivery.failed" }],
+			})]));
+			open();
+			await settle();
+			expect(host.textContent).toContain(refusal);
+			expect(host.textContent).not.toContain(t("talk.delivery.other", { agent: "login-fix" }));
+			expect(host.querySelector(".talk__again")).toBeNull();
+			expect(sent("post")).toEqual([]);
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
+	});
+
+	it.each([
 		["delivery.person_prompt", "team.notDelivered.personPrompt"],
 		["delivery.agent_exited", "team.notDelivered.agentExited"],
 		["delivery.write_failed", "team.notDelivered.writeFailed"],
