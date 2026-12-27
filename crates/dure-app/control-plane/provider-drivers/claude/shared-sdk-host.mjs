@@ -1388,8 +1388,8 @@ class SharedClaudeSdkHost {
 			acceptedEventSequence: acceptedEvent.sequence,
 			clientMessageId,
 		});
-		// The turn it joined records its own end, so nothing after the
-		// acceptance is recorded under the steer's ID.
+		// A steer has no end of its own, and the backend sends each one
+		// once: its receipt is done with once its acceptance is acknowledged.
 		record.messages.set(clientMessageId, {
 			acceptance,
 			finalEventSequence: acceptedEvent.sequence,
