@@ -7,6 +7,7 @@ import type {
 } from "@/lib/agents/chat/agentConversationTypes";
 import {
 	type AgentTimelineFailureV1,
+	type FailedTurnLogin,
 	turnErrorDetail,
 	type TurnFailureCause,
 	type TurnFailureReason,
@@ -90,6 +91,8 @@ export interface LatestTurnFailure {
 	/** Provider timestamp of the failure; stable across history replay into a
 	 * new session, which is what a once-per-episode fence must key on. */
 	readonly createdAtMs: number;
+	/** The login it ran on, where its backend says so. */
+	readonly login?: FailedTurnLogin;
 }
 
 /** The authoritative failure, with its provider cause when `rows` (the
@@ -106,5 +109,21 @@ export function latestTurnFailure(
 		...(cause ? { cause } : {}),
 		itemId: failure.itemId,
 		createdAtMs: failure.createdAtMs,
+		...(failure.login ? { login: failure.login } : {}),
+	};
+}
+
+/** `failure` with its login under the ID the choices of `provider` list it
+ * by: a backend can know one login by several IDs. */
+export function withChosenLogin(
+	failure: LatestTurnFailure | undefined,
+	provider: string,
+	choiceOf: (id: string) => { readonly id: string } | undefined,
+): LatestTurnFailure | undefined {
+	if (!failure?.login?.credentialId || failure.login.provider !== provider) return failure;
+	const { credentialId } = failure.login;
+	return {
+		...failure,
+		login: { provider, credentialId: choiceOf(credentialId)?.id ?? credentialId },
 	};
 }

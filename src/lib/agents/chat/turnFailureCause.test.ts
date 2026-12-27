@@ -3,6 +3,7 @@ import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationType
 import {
 	latestTurnFailure,
 	turnFailureCause,
+	withChosenLogin,
 } from "@/lib/agents/chat/turnFailureCause";
 
 function row(
@@ -91,6 +92,21 @@ describe("latestTurnFailure", () => {
 				requiredRuntimeVersion: "2.1.290",
 			},
 		});
+	});
+
+	it("names the failure's login by the ID its account is listed under", () => {
+		const failure = latestTurnFailure({
+			itemId: "failed-1",
+			createdAtMs: 10,
+			reason: "usage_limit",
+			userInput: null,
+			login: { provider: "claude", credentialId: "folder-name" },
+		});
+		const choiceOf = (id: string) => (id === "folder-name" ? { id: "account-1" } : undefined);
+		expect(withChosenLogin(failure, "claude", choiceOf)?.login?.credentialId).toBe("account-1");
+		// Another provider's accounts, and a login that is listed no more.
+		expect(withChosenLogin(failure, "codex", choiceOf)).toBe(failure);
+		expect(withChosenLogin(failure, "claude", () => undefined)?.login?.credentialId).toBe("folder-name");
 	});
 
 	it("does not invent a cause or a failure the store and page lack", () => {

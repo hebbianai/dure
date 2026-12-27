@@ -9,8 +9,8 @@ use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1,
     AgentProviderRuntimeFenceV1, AgentQueuedInputRouteV1, AgentStartTurnIntentV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1,
-    DomainStoreErrorV1, OperationIdV1,
+    AgentTimelineFailureV1, AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore,
+    AgentTurnEffectReceiptV1, DomainStoreErrorV1, OperationIdV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1474,8 +1474,10 @@ async fn stream_subscription(
 
 // The page and binding have strict schemas shared by older clients. Keep
 // these optional hints beside the read, outside both contracts: where the
-// conversation runs, and that its turn can't be stopped
-// ([`AgentConversationApi::stops`]). A client offers Stop without the hint.
+// conversation runs, that its turn can't be stopped
+// ([`AgentConversationApi::stops`]), and the login the latest failure is
+// about when moving to another account answers it. A client offers Stop
+// without the hint, and takes a failure for the login it first saw it on.
 pub(crate) async fn project_hints(
     state: &ServiceState,
     result: &mut Value,
@@ -1496,6 +1498,29 @@ pub(crate) async fn project_hints(
     }
     if !state.agent_conversations.stops(&binding, in_cloud) {
         result["stops"] = json!(false);
+    }
+    let failure = result
+        .pointer("/read/page/latestFailure")
+        .and_then(|failure| AgentTimelineFailureV1::deserialize(failure).ok())
+        .filter(|failure| failure.reason.account_recovery_cause().is_some());
+    if let Some(failure) = failure {
+        match state
+            .store
+            .agent_login_at(&binding.agent_id, failure.created_at_ms)
+            .await
+        {
+            Ok(Some((provider_id, login))) => {
+                result["failedOn"] = json!({
+                    "providerId": provider_id,
+                    "credentialReferenceId": login.reference_id(),
+                });
+            }
+            Ok(None) => {}
+            // The conversation reads without it.
+            Err(error) => {
+                tracing::warn!(%error, "Could not read the login a failed turn ran on");
+            }
+        }
     }
     Ok(())
 }

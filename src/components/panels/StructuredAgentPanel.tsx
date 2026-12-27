@@ -72,7 +72,7 @@ import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePrese
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
-import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { latestTurnFailure, withChosenLogin } from "@/lib/agents/chat/turnFailureCause";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { providerMoveTarget } from "@/lib/agents/providerMove";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
@@ -442,12 +442,13 @@ export function StructuredAgentPanel({
 			}
 		: undefined;
 	const launchModel = presentedModel(launchControls.launchSelection?.presentation);
+	const failedTurn = withChosenLogin(turnFailure, agent.provider, accountChoices.choiceOf);
 	const limit = useFailureLimit({
 		provider: agent.provider,
 		currentCredentialId: currentAccount?.id,
 		model: launchModel,
 		pool: accountPool,
-		failure: turnFailure,
+		failure: failedTurn,
 	});
 	const {
 		view: handoffView,
@@ -464,7 +465,7 @@ export function StructuredAgentPanel({
 		currentCredentialId: currentAccount?.id,
 		model: launchModel ?? limit?.model,
 		pool: accountPool,
-		failure: turnFailure,
+		failure: failedTurn,
 		performAccountSwitch,
 		...(moveTarget && {
 			moveTo: {

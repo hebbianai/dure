@@ -35,11 +35,26 @@ const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
 const reportedLimitAtSec = new Map<string, number>();
 
 /** The login each agent's latest failure was first seen on: the limit it
- * reports is that login's, also once the agent runs on another (#2662). */
+ * reports is that login's, also once the agent runs on another (#2662). For a
+ * failure whose backend doesn't name its login; this forgets on a reload. */
 const failureLogins = new Map<
 	string,
 	{ readonly failureAtMs: number; readonly key: string }
 >();
+
+function firstSeenOn(
+	agentId: string,
+	failureAtMs: number,
+	provider: Provider,
+	currentCredentialId: string | undefined,
+): string | undefined {
+	const seen = failureLogins.get(agentId);
+	if (seen?.failureAtMs === failureAtMs) return seen.key;
+	if (currentCredentialId === undefined) return undefined;
+	const key = `${provider}:${currentCredentialId}`;
+	failureLogins.set(agentId, { failureAtMs, key });
+	return key;
+}
 
 /** Another provider's login a stop at the limit can go on with, as the same
  * agent (#2857): offered only when no account of the agent's own provider
@@ -137,6 +152,8 @@ export function useUsageLimitDecision({
 	const failureItemId = handled ? undefined : credentialFailure?.itemId;
 	const failureReason = credentialFailure?.reason;
 	const failureCreatedAtMs = credentialFailure?.createdAtMs;
+	const failedProvider = credentialFailure?.login?.provider;
+	const failedCredentialId = credentialFailure?.login?.credentialId;
 	const poolKey = signedIn.map((account) => account.id).join(",");
 	const movePoolKey = movePool.map((account) => account.id).join(",");
 
@@ -146,19 +163,12 @@ export function useUsageLimitDecision({
 		setDecision(undefined);
 		setMove(undefined);
 		if (failureItemId === undefined || failureReason === undefined) return;
-		if (
-			currentCredentialId !== undefined &&
-			failureCreatedAtMs !== undefined &&
-			stoppedAtLimit(failureReason)
-		) {
+		if (failureCreatedAtMs !== undefined && stoppedAtLimit(failureReason)) {
 			// An actual limit failure outranks an older usage reading.
-			const seen = failureLogins.get(agentId);
-			const key =
-				seen?.failureAtMs === failureCreatedAtMs
-					? seen.key
-					: `${provider}:${currentCredentialId}`;
-			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, key });
-			reportedLimitAtSec.set(key, failureCreatedAtMs / 1000);
+			const reported = failedProvider
+				? failedCredentialId && `${failedProvider}:${failedCredentialId}`
+				: firstSeenOn(agentId, failureCreatedAtMs, provider, currentCredentialId);
+			if (reported) reportedLimitAtSec.set(reported, failureCreatedAtMs / 1000);
 		}
 		let current = true;
 		void usageRecent(5)
@@ -231,6 +241,8 @@ export function useUsageLimitDecision({
 		failureItemId,
 		failureReason,
 		failureCreatedAtMs,
+		failedProvider,
+		failedCredentialId,
 		moveProvider,
 		movePoolKey,
 	]);

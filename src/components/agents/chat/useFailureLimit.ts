@@ -12,7 +12,7 @@ import type { Provider } from "@/types";
  * stopped (#4493). Once known it stays that failure's: the agent may already run on another account or model. */
 export function useFailureLimit({
 	provider,
-	currentCredentialId,
+	currentCredentialId: runsOn,
 	model,
 	pool,
 	failure,
@@ -32,6 +32,9 @@ export function useFailureLimit({
 	const stopped = failure && stoppedAtLimit(failure.reason) ? failure : undefined;
 	const itemId = stopped?.itemId;
 	const words = stopped?.cause?.words;
+	// The login the turn failed on, where its backend says so.
+	const login = stopped?.login;
+	const currentCredentialId = !login ? runsOn : login.provider === provider ? login.credentialId : undefined;
 	const current = pool.find((account) => account.id === currentCredentialId);
 	const currentRef = useRef(current);
 	currentRef.current = current;
