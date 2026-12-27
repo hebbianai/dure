@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { releaseTagsNewestFirst, releaseVersionFloor, reservedTagRefusal } from "./lib/release-version-floor.mjs";
+import {
+  releaseTagsNewestFirst, releaseVersionFloor, reservedTagRefusal, versionCommitMessage,
+} from "./lib/release-version-floor.mjs";
 
 const repository = "hebbianai/dure";
-const sourceSha = "a".repeat(40);
 // The protected main commit the new release runs from.
 const workflowSha = "9".repeat(40);
 const tagSha = "c".repeat(40);
@@ -45,18 +46,17 @@ const run = (changes = {}) => ({
   ...changes,
 });
 const manifest = (version) => ({ content: Buffer.from(`{"version":"${version}"}\n`).toString("base64") });
-// The tag commit's date bounds the search for the run that made it: back from
-// it as far as a run can last.
+// An older tag's commit names no run: the ten newest release runs created before
+// it may be the one that made it.
 const tagDate = "2026-12-13T12:00:00Z";
-const runs = (page = 1, date = tagDate) =>
+const runs =
   `repos/${repository}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&created=` +
-  `${encodeURIComponent(`${new Date(Date.parse(date) - 35 * 86_400_000).toISOString()}..${new Date(date).toISOString()}`)}` +
-  `&per_page=100&page=${page}`;
+  `${encodeURIComponent("<=2026-12-13T12:00:00.000Z")}&per_page=10`;
 const artifacts = (runId) => `repos/${repository}/actions/runs/${runId}/artifacts?name=release-selection`;
 const route = {
   tags: `repos/${repository}/git/matching-refs/tags/v`,
   published: `repos/${repository}/releases/tags/v0.2.120`,
-  runs: runs(),
+  runs,
   run: `repos/${repository}/actions/runs/4242`,
   workflow: `repos/${repository}/compare/${"d".repeat(40)}...${workflowSha}`,
   admin: `repos/${repository}/collaborators/release-admin/permission`,
@@ -64,7 +64,6 @@ const route = {
   tag: `repos/${repository}/git/ref/tags/v0.2.120`,
   commit: `repos/${repository}/commits/${tagSha}`,
   manifest: `repos/${repository}/contents/package.json?ref=${tagSha}`,
-  source: `repos/${repository}/compare/${"b".repeat(40)}...${sourceSha}`,
 };
 
 /** A GitHub where an administrator's release run on main published v0.2.120,
@@ -83,7 +82,6 @@ function github({ routes = {}, selections = { 4242: record() } } = {}) {
     [route.tag]: { object: { type: "commit", sha: tagSha } },
     [route.commit]: { commit: { committer: { date: tagDate } }, parents: [{ sha: "b".repeat(40) }] },
     [route.manifest]: manifest("0.2.120"),
-    [route.source]: { status: "ahead" },
     ...routes,
   };
   for (const runId of Object.keys(selections))
@@ -113,7 +111,6 @@ function floor(options, overrides = {}) {
     api,
     readSelection,
     repository,
-    sourceSha,
     workflowSha,
     log: (line) => lines.push(line),
     wait: () => waits++,
@@ -265,16 +262,6 @@ describe("the newest release tag a release may follow (#1598)", () => {
     ["a version that does not match the tag", { routes: { [route.manifest]: manifest("0.9.0") } }, "its tag commit does not carry the tag's version"],
     ["a tag commit without package.json", { routes: { [route.manifest]: null } }, "its tag commit does not carry the tag's version"],
     [
-      "a source that is not an ancestor of the new source",
-      { routes: { [route.source]: { status: "diverged" } } },
-      "its source is not in the new source's history",
-    ],
-    [
-      "a source newer than the new source",
-      { routes: { [route.source]: { status: "behind" } } },
-      "its source is not in the new source's history",
-    ],
-    [
       "an absurd tag",
       { routes: { [route.tags]: refs("v0.2.120", "v9007199254740993.0.0") } },
       "its tag is not a release version",
@@ -302,7 +289,6 @@ describe("the newest release tag a release may follow (#1598)", () => {
     ["an actor's permission", { routes: { [route.admin]: new Error("HTTP 502") } }],
     ["the run's jobs", { routes: { [route.jobs]: new Error("HTTP 502") } }],
     ["the tag", { routes: { [route.tag]: new Error("HTTP 502") } }],
-    ["the comparison", { routes: { [route.source]: new Error("HTTP 502") } }],
   ])("leaves the version to main's files when GitHub cannot read %s", (_, options) => {
     const { value, lines, waits } = floor(options);
     expect(value).toBeNull();
@@ -331,7 +317,6 @@ describe("the newest release tag a release may follow (#1598)", () => {
       },
       readSelection,
       repository,
-      sourceSha,
       workflowSha,
       wait: () => {},
     });
@@ -342,7 +327,7 @@ describe("the newest release tag a release may follow (#1598)", () => {
     const { api, readSelection, reads } = github({ routes: { [route.published]: null } });
     const records = new Map();
     const check = (tag) =>
-      reservedTagRefusal({ tag, api, readSelection, repository, sourceSha, workflowSha, records, wait: () => {} });
+      reservedTagRefusal({ tag, api, readSelection, repository, workflowSha, records, wait: () => {} });
     expect(check("v0.2.120")).toBeNull();
     expect(check("v0.2.120")).toBeNull();
     expect(check("v0.2.119")).toBe("its tag is not a lightweight tag on a commit");
@@ -375,12 +360,12 @@ describe("the newest release tag a release may follow (#1598)", () => {
 
     test("judges the release before its own tag like any other", () => {
       const refused = floor(
-        { ...rerun, routes: { ...rerun.routes, [route.source]: { status: "diverged" } } },
+        { ...rerun, routes: { ...rerun.routes, [route.workflow]: { status: "diverged" } } },
         { currentRunId: "4300" },
       );
       expect(refused).toMatchObject({
         value: null,
-        lines: ["not following the release tag v0.2.120 before this run's own v0.2.121: its source is not in the new source's history"],
+        lines: ["not following the release tag v0.2.120 before this run's own v0.2.121: its run's workflow is not in protected main's history"],
       });
       // Its own tag is the only one: main's files decide.
       expect(floor({ ...rerun, routes: { [route.tags]: refs("v0.2.121") } }, { currentRunId: "4300" })).toMatchObject({
@@ -454,14 +439,6 @@ describe("the newest release tag a release may follow (#1598)", () => {
     });
   });
 
-  test("searches the runs created in the 35 days up to the tag commit", () => {
-    expect(route.runs).toBe(
-      "repos/hebbianai/dure/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main" +
-        "&created=2026-11-08T12%3A00%3A00.000Z..2026-12-13T12%3A00%3A00.000Z&per_page=100&page=1",
-    );
-    expect(floor({ routes: unpublished }).reads).toContain(route.runs);
-  });
-
   test("skips a run id that is not a number", () => {
     const { value, reads } = floor({
       routes: { ...unpublished, [route.runs]: { workflow_runs: [{ id: "4242x" }, { id: -1 }, {}, null, { id: 4242 }] } },
@@ -470,21 +447,79 @@ describe("the newest release tag a release may follow (#1598)", () => {
     expect(reads.filter((path) => path.includes("/actions/runs/") && path.includes("/artifacts"))).toEqual([artifacts(4242)]);
   });
 
-  test("searches the release runs back from the tag commit, page by page", () => {
-    const full = (from) => ({ workflow_runs: Array.from({ length: 100 }, (_, index) => ({ id: from + index })) });
-    const found = floor({ routes: { ...unpublished, [route.runs]: full(5000), [runs(2)]: { workflow_runs: [{ id: 4242 }] } } });
-    expect(found).toMatchObject({ value: "0.2.120", lines: [] });
-    expect(found.reads).toContain(runs(2));
-    expect(found.reads).not.toContain(runs(3));
-    // GitHub lists at most 1000 runs for a filtered query.
-    const pages = Object.fromEntries(Array.from({ length: 11 }, (_, index) => [runs(index + 1), full(5000 + 100 * index)]));
-    const exhausted = floor({ routes: { ...unpublished, ...pages } });
-    expect(exhausted.lines).toEqual(["not following the newest release tag v0.2.120: no release run's record names it"]);
-    expect(exhausted.reads).toContain(runs(10));
-    expect(exhausted.reads).not.toContain(runs(11));
+  test("reads a bounded number of runs for an older tag that no run's record names", () => {
+    expect(route.runs).toBe(
+      "repos/hebbianai/dure/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main" +
+        "&created=%3C%3D2026-12-13T12%3A00%3A00.000Z&per_page=10",
+    );
+    // Ten runs, each with a record of another tag.
+    const ids = Array.from({ length: 10 }, (_, index) => 5000 + index);
+    const { lines, reads } = floor({
+      routes: { ...unpublished, [route.runs]: { workflow_runs: ids.map((id) => ({ id })) } },
+      selections: Object.fromEntries(ids.map((id) => [id, record({ runId: String(id), tag: "v0.2.119" })])),
+    });
+    expect(lines).toEqual([`not following the newest release tag v0.2.120: ${noRun}`]);
+    expect(reads.filter((path) => path.includes("/workflows/release.yml/runs"))).toEqual([route.runs]);
+    // The tags, the tag, its version, its commit, its release and the runs; then two for each run.
+    expect(reads).toHaveLength(6 + 2 * ids.length);
     // A tag commit without a date leaves only the run a release names.
     const undated = floor({ routes: { ...unpublished, [route.commit]: { parents: [{ sha: "b".repeat(40) }] } } });
-    expect(undated.lines).toEqual(["not following the newest release tag v0.2.120: no release run's record names it"]);
+    expect(undated.lines).toEqual([`not following the newest release tag v0.2.120: ${noRun}`]);
     expect(undated.reads.some((path) => path.includes("/workflows/release.yml/runs"))).toBe(false);
+  });
+
+  describe("a tag whose commit names its run", () => {
+    const naming = (runId, tag = "v0.2.120") => ({
+      ...unpublished,
+      [route.commit]: {
+        commit: { committer: { date: tagDate }, message: versionCommitMessage(tag, runId) },
+        parents: [{ sha: "b".repeat(40) }],
+      },
+    });
+
+    test("costs that one run's reads, whether it is followed or refused", () => {
+      const followed = floor({ routes: naming("4242") });
+      expect(followed).toMatchObject({ value: "0.2.120", lines: [] });
+      expect(followed.reads).toEqual([
+        route.tags, route.tag, route.manifest, route.commit,
+        artifacts(4242), "selection 4242", route.run, route.workflow, route.admin, route.jobs,
+      ]);
+      // Another run's record names the tag, but this commit isn't that run's.
+      const refused = floor({
+        routes: naming("4100"),
+        selections: { 4100: record({ runId: "4100", tag: "v0.2.119" }), 4242: record() },
+      });
+      expect(refused).toMatchObject({ value: null, lines: [`not following the newest release tag v0.2.120: ${noRun}`] });
+      expect(refused.reads).toEqual([
+        route.tags, route.tag, route.manifest, route.commit, artifacts(4100), "selection 4100",
+      ]);
+    });
+
+    test("is not followed on its commit's word alone", () => {
+      expect(floor({ routes: { ...naming("4242"), [route.jobs]: { jobs: [] } } }).lines).toEqual([
+        "not following the newest release tag v0.2.120: its run did not finish its version step",
+      ]);
+    });
+
+    test("counts whatever source its run built, also when that run failed after it", () => {
+      // A draft of a branch between two Betas of main: its source is on no
+      // history the floor could ask about, and its run failed in its build.
+      const { value, lines, reads } = floor({
+        routes: {
+          ...naming("4242"),
+          [route.run]: run({ conclusion: "failure" }),
+          [route.jobs]: { jobs: [{ name: "version", conclusion: "success" }, { name: "build", conclusion: "failure" }] },
+        },
+        selections: { 4242: record({ sourceRef: "a-branch", verification: "beta" }) },
+      });
+      expect({ value, lines }).toEqual({ value: "0.2.120", lines: [] });
+      // The one history read is that of the run's workflow.
+      expect(reads.filter((path) => path.includes("/compare/"))).toEqual([route.workflow]);
+    });
+
+    test("needs a run to name", () => {
+      expect(versionCommitMessage("v0.2.120", "4242")).toBe("release: v0.2.120\n\nRelease-Run: 4242\n");
+      expect(() => versionCommitMessage("v0.2.120", undefined)).toThrow("release_run_id_invalid");
+    });
   });
 });
