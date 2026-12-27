@@ -70,7 +70,11 @@ import {
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { presentedAgentDisplayState, shownAgentState } from "@/lib/agents/agentStateModel";
+import {
+	isFailedDisplayState,
+	presentedAgentDisplayState,
+	shownAgentState,
+} from "@/lib/agents/agentStateModel";
 import { buildSidebarLayout, chatOwnedAgent, serverBoxes } from "@/lib/hub/sidebarLayout";
 import { pathBasename } from "@/lib/files/paths";
 import {
@@ -282,9 +286,12 @@ export function useHubSidebarLayoutForSpaces(
 			),
 			limitResetsAtMs:
 				recoveryLimits[agent.id]?.resetsAtMs ??
-				(stateOf(agent).displayState === "error" ? chatLimits[agent.id] : undefined),
-			goOnWithModel:
-				stateOf(agent).displayState === "error" ? modelOffers[agent.id]?.offer : undefined,
+				(isFailedDisplayState(stateOf(agent).displayState)
+					? chatLimits[agent.id]
+					: undefined),
+			goOnWithModel: isFailedDisplayState(stateOf(agent).displayState)
+				? modelOffers[agent.id]?.offer
+				: undefined,
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],
