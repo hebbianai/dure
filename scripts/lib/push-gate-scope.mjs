@@ -292,6 +292,9 @@ const HMUX_DESKTOP_AND_MOBILE_PREFIXES = DURE_APP_HMUX_PREFIXES;
 
 // The crate `pnpm hmux:mobile` lints with `--all-targets`.
 const HMUX_MOBILE_LINTED_CRATE_PREFIX = "hmux/crates/hmux-client/";
+// Its tests run on Windows beside the desktop's compile check
+// (`pnpm private:windows`), with the changes the desktop's scope selects.
+const HMUX_WINDOWS_TESTED_CRATE_PREFIX = "hmux/crates/hmux-local-platform/";
 
 // The phone's pairing tests start the real `hmux pair start`, built from this
 // workspace, and hold the bytes it exchanges to the phone's own.
@@ -588,6 +591,7 @@ function scopesForKnownPath(path) {
       // tests, without the features of a computer: a test there that uses what
       // only a computer's build has breaks it (#3381, #3449).
       if (path.startsWith(HMUX_MOBILE_LINTED_CRATE_PREFIX)) scopes.push("hmux-mobile-compat");
+      if (path.startsWith(HMUX_WINDOWS_TESTED_CRATE_PREFIX)) scopes.push("desktop");
       return scopes;
     }
     if (DURE_APP_HMUX_PREFIXES.some((prefix) => path.startsWith(prefix))) {
