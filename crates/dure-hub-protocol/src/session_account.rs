@@ -114,7 +114,34 @@ pub enum AccountSignedOutObservation {
     Other,
 }
 
-/// When and how the paired computer last observed this account signed out.
+/// Maximum epoch milliseconds accepted for a timestamp (matches `catalog.rs::known_unix_ms`).
+const MAX_KNOWN_UNIX_MS: i64 = 8_640_000_000_000_000;
+
+/// Reads `signed_out` leniently so an unfamiliar or malformed value on one
+/// account counts as absent instead of failing the entire account list.
+fn lenient_signed_out<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AccountSignedOut>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(object) = value.as_object() else {
+        return Ok(None);
+    };
+    let since_ms = object
+        .get("since_ms")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|ms| (1..=MAX_KNOWN_UNIX_MS).contains(ms));
+    let last_seen = object.get("last_seen").and_then(|raw| {
+        raw.as_str()
+            .and_then(|_| serde_json::from_value::<AccountSignedOutObservation>(raw.clone()).ok())
+    });
+    Ok(Some(AccountSignedOut {
+        since_ms,
+        last_seen,
+    }))
+}
+
+/// Present when the paired computer observed this account signed out.
+/// Absent when signed in or unknown, and from an older desktop.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AccountSignedOut {
     /// Epoch milliseconds when this signed-out stretch was first observed.
@@ -166,7 +193,11 @@ pub struct SessionAccountChoice {
     pub unnamed: bool,
     /// Present when the paired computer observed this account signed out.
     /// Absent when signed in or unknown, and from an older desktop.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_signed_out"
+    )]
     pub signed_out: Option<AccountSignedOut>,
 }
 
@@ -423,6 +454,63 @@ mod tests {
         let framed = frame::encode(&older_desktop, MAX_SESSION_ACCOUNT_BYTES).expect("encode");
         let read_back = read(&mut framed.as_slice()).expect("an older desktop's answer reads");
         assert_eq!(read_back.accounts[0].agent_ran, None);
+    }
+
+    #[test]
+    fn an_odd_signed_out_value_is_ignored_without_failing_the_list() {
+        let answer = serde_json::json!({
+            "hub_session_account_version": HUB_SESSION_ACCOUNT_VERSION,
+            "outcome": "listed",
+            "accounts": [
+                {
+                    "account_id": "account-odd-type",
+                    "label": "Odd",
+                    "signed_out": "yes"
+                },
+                {
+                    "account_id": "account-odd-fields",
+                    "label": "Odd fields",
+                    "signed_out": { "since_ms": "not-a-number", "last_seen": 42 }
+                },
+                {
+                    "account_id": "account-zero-ts",
+                    "label": "Zero",
+                    "signed_out": { "since_ms": 0, "last_seen": "future_reason" }
+                },
+                {
+                    "account_id": "account-good",
+                    "label": "Good",
+                    "current": true,
+                    "signed_out": { "since_ms": 1_700_000_000_000_i64, "last_seen": "login_refused" }
+                }
+            ],
+        });
+        let framed = frame::encode(&answer, MAX_SESSION_ACCOUNT_BYTES).expect("encode");
+        let read_back =
+            read(&mut framed.as_slice()).expect("odd signed_out values never fail the list");
+        assert_eq!(read_back.accounts.len(), 4);
+        assert_eq!(read_back.accounts[0].signed_out, None);
+        assert_eq!(
+            read_back.accounts[1].signed_out,
+            Some(AccountSignedOut {
+                since_ms: None,
+                last_seen: None,
+            })
+        );
+        assert_eq!(
+            read_back.accounts[2].signed_out,
+            Some(AccountSignedOut {
+                since_ms: None,
+                last_seen: Some(AccountSignedOutObservation::Other),
+            })
+        );
+        assert_eq!(
+            read_back.accounts[3].signed_out,
+            Some(AccountSignedOut {
+                since_ms: Some(1_700_000_000_000),
+                last_seen: Some(AccountSignedOutObservation::LoginRefused),
+            })
+        );
     }
 
     #[test]

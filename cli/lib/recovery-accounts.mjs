@@ -6,7 +6,8 @@ import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import {
   CHECK_ERROR_SIGNED_OUT,
-  formatSignedOutEnglish,
+  formatSignedOutNote,
+  formatSignedOutRow,
   mergeSignedOutDetails,
   parseSignedOutDetail,
   signedOutFromCheckError,
@@ -539,13 +540,15 @@ export function accountRows({ accounts, boundary, providerId }, nowMs) {
   for (const account of accounts) {
     const isSignedOut = account.signedIn === false;
     const summary = [
-      isSignedOut ? formatSignedOutEnglish(account.signedOut, providerId, nowMs) : null,
+      isSignedOut ? formatSignedOutRow(account.signedOut, nowMs) : null,
       account.recoveryListed === false ? NOT_LISTED : null,
       boundary ? formatOrganization(account.organization) : null,
       formatUsage(account.usage, nowMs, { signedOut: isSignedOut }),
     ].filter(Boolean).join(" · ");
     lines.push(`  ${account.referenceId.padEnd(idWidth)}  ${accountLabel(account).padEnd(labelWidth)}  ${summary}`);
+    const signedOutNote = isSignedOut ? formatSignedOutNote(account.signedOut, providerId) : null;
     const notes = [
+      ...(signedOutNote ? [signedOutNote] : []),
       ...(account.aliasReferenceIds.length ? [`same login, also registered as ${account.aliasReferenceIds.join(", ")}`] : []),
       ...(account.agents?.length ? [`Agents: ${account.agents.slice(0, 3).map((agent) => agent.name).join(", ")}` +
         (account.agents.length > 3 ? ` and ${account.agents.length - 3} more` : "")] : []),

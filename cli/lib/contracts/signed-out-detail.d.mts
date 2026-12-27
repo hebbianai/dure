@@ -39,8 +39,11 @@ export function formatSignedOutTime(
 	locale: string,
 	nowMs?: number,
 ): string;
-export function formatSignedOutEnglish(
+export function formatSignedOutRow(
 	detail: SignedOutDetail | null | undefined,
-	providerId?: string | null,
 	nowMs?: number,
 ): string;
+export function formatSignedOutNote(
+	detail: SignedOutDetail | null | undefined,
+	providerId?: string | null,
+): string | null;

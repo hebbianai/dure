@@ -212,6 +212,7 @@ export function CredentialAccountMenu({
 									secondary={named.id}
 									limit={rowLimit}
 									detail={loginStatus(account, provider, rowLimit, checking, localUsage)}
+									detailTone={account.reading?.signedIn === false ? "warn" : undefined}
 								/>
 								{followsGlobal && currentAccountId === account.id && (
 									<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">

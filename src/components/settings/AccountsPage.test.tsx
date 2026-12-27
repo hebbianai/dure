@@ -1109,7 +1109,7 @@ describe("AccountsPage sign-in state", () => {
 		render(<AccountsPage />);
 		expect(
 			await screen.findByText(
-				"Signed out since 10:41 PM. Claude refused the sign-in.",
+				"Signed out since 10:41 PM. Claude Code refused the sign-in.",
 			),
 		).toBeTruthy();
 	});

@@ -5,6 +5,8 @@
  * signed-out fact it saw, without guessing why it happened.
  */
 
+import { PROVIDERS } from "./provider-catalog.mjs";
+
 export const SIGNED_OUT_OBSERVATION_PRIORITY = Object.freeze({
   login_refused: 4,
   login_expired: 3,
@@ -21,19 +23,6 @@ export const CHECK_ERROR_SIGNED_OUT = Object.freeze({
   claude_usage_not_signed_in: "no_stored_login",
   codex_usage_not_signed_in: "no_stored_login",
   antigravity_usage_not_signed_in: "no_stored_login",
-});
-
-const PROVIDER_DISPLAY_NAMES = Object.freeze({
-  claude: "Claude",
-  codex: "Codex",
-  antigravity: "Antigravity",
-  grok: "Grok",
-  gemini: "Gemini",
-  qwen: "Qwen",
-  opencode: "OpenCode",
-  openclaude: "OpenClaude",
-  kilo: "Kilo",
-  pi: "Pi",
 });
 
 function validEpochMs(value) {
@@ -89,12 +78,13 @@ export function hasSignedOutContext(detail) {
   return detail != null && (detail.sinceMs !== null || detail.lastSeen !== null);
 }
 
-/** Maps a provider ID to its concise display name ("Claude", "Codex", ...). */
+/** Maps a provider ID to its catalog display label ("Claude Code", "Codex", ...),
+ * falling back to `fallback` for an ID the catalog does not know. */
 export function signedOutProviderDisplayName(provider, fallback = "The provider") {
   const trimmed = typeof provider === "string" ? provider.trim() : "";
   if (!trimmed) return fallback;
   const key = trimmed.toLowerCase();
-  return Object.hasOwn(PROVIDER_DISPLAY_NAMES, key) ? PROVIDER_DISPLAY_NAMES[key] : trimmed;
+  return Object.hasOwn(PROVIDERS, key) ? PROVIDERS[key].label : fallback;
 }
 
 /** Formats the time an account became signed out: clock time alone when on
@@ -112,22 +102,28 @@ export function formatSignedOutTime(sinceMs, locale, nowMs = Date.now()) {
   return new Intl.DateTimeFormat(locale, options).format(at);
 }
 
-/** Formats the canonical English signed-out line for CLI output. */
-export function formatSignedOutEnglish(detail, providerId, nowMs = Date.now()) {
+/** Formats the lowercase inline row segment for `dure accounts list`:
+ * `"signed out since 10:41 PM"` or `"signed out"`. */
+export function formatSignedOutRow(detail, nowMs = Date.now()) {
+  return detail?.sinceMs != null
+    ? `signed out since ${formatSignedOutTime(detail.sinceMs, "en-US", nowMs)}`
+    : "signed out";
+}
+
+/** Formats the observed signed-out fact as a CLI note line under the row
+ * (no trailing period, matching other account notes), or null when unknown. */
+export function formatSignedOutNote(detail, providerId) {
   const provider = signedOutProviderDisplayName(providerId, "The provider");
-  const time = detail?.sinceMs != null ? formatSignedOutTime(detail.sinceMs, "en-US", nowMs) : null;
-  const observation =
-    detail?.lastSeen === "login_refused"
-      ? `${provider} refused the sign-in.`
-      : detail?.lastSeen === "login_expired"
-        ? "The sign-in expired."
-        : detail?.lastSeen === "not_signed_in"
-          ? `${provider} reported it is not signed in.`
-          : detail?.lastSeen === "no_stored_login"
-            ? "No sign-in stored."
-            : null;
-  if (time && observation) return `Signed out since ${time}. ${observation}`;
-  if (time) return `Signed out since ${time}.`;
-  if (observation) return `Signed out. ${observation}`;
-  return "Signed out";
+  switch (detail?.lastSeen) {
+    case "login_refused":
+      return `${provider} refused the sign-in`;
+    case "login_expired":
+      return "The sign-in expired";
+    case "not_signed_in":
+      return `${provider} says it isn't signed in`;
+    case "no_stored_login":
+      return "No sign-in is stored for it";
+    default:
+      return null;
+  }
 }

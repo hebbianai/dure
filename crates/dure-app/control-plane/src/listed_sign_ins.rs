@@ -42,6 +42,7 @@ pub(crate) struct ListedSignIn {
 }
 
 impl ListedSignIn {
+    #[cfg(test)]
     pub(crate) const SIGNED_OUT: Self = Self {
         signed_in: Some(false),
         confirmed: false,

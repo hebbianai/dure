@@ -14,8 +14,8 @@ const EN: Record<string, string> = {
 	"agents.status.signedOut.loginRefused": "{provider} refused the sign-in.",
 	"agents.status.signedOut.loginExpired": "The sign-in expired.",
 	"agents.status.signedOut.notSignedIn":
-		"{provider} reported it is not signed in.",
-	"agents.status.signedOut.noStoredLogin": "No sign-in stored.",
+		"{provider} says it isn't signed in.",
+	"agents.status.signedOut.noStoredLogin": "No sign-in is stored for it.",
 	"agents.status.signedOut.providerFallback": "The provider",
 };
 
@@ -87,7 +87,7 @@ describe("signedOutDetail", () => {
 				{ sinceMs: since, lastSeen: "login_refused" },
 				{ provider: "claude", locale: "en-US", nowMs: now, translate },
 			),
-		).toBe("Signed out since 10:41 PM. Claude refused the sign-in.");
+		).toBe("Signed out since 10:41 PM. Claude Code refused the sign-in.");
 	});
 
 	it("includes date when signed out on an earlier day", () => {
@@ -115,13 +115,13 @@ describe("signedOutDetail", () => {
 				{ sinceMs: null, lastSeen: "no_stored_login" },
 				{ provider: "claude", locale: "en-US", nowMs: now, translate },
 			),
-		).toBe("Signed out. No sign-in stored.");
+		).toBe("Signed out. No sign-in is stored for it.");
 		expect(
 			formatSignedOutDetail(
 				{ sinceMs: null, lastSeen: "not_signed_in" },
 				{ provider: undefined, locale: "en-US", nowMs: now, translate },
 			),
-		).toBe("Signed out. The provider reported it is not signed in.");
+		).toBe("Signed out. The provider says it isn't signed in.");
 		expect(
 			formatSignedOutDetail(null, {
 				provider: "claude",

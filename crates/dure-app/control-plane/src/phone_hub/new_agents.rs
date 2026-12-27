@@ -8,14 +8,20 @@ use crate::agent_start;
 use crate::refusal_record::AskedStart;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 use dure_app::{
-    AgentIdV1, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
-    ProviderLaunchPermissionOverrideV1,
+    AgentExecutionProfileV1, AgentIdV1, DomainStore, ProviderCredentialProfileStore,
+    ProviderCredentialProfileV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
+    ProviderRecoverySignedOutV1,
 };
 use dure_hub_protocol::HubCatalog;
 use dure_hub_protocol::agent_spawn::{Ask, CAPABILITY, Failure, MAX_ANSWER_BYTES, MAX_CHOICES};
 use dure_phone_hub::agent_spawn::AgentSpawnBackend;
 use dure_phone_hub::permission::{Asks, ENDED};
 use serde_json::{Value, json};
+
+/// Time limit for live provider sign-in checks when building the phone's
+/// New-agent account list; if a provider CLI stalls, the list falls back to
+/// what this host's stored records already say.
+const NEW_AGENT_LOGIN_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct NewAgents {
     phones: Arc<BackendChats>,
@@ -200,20 +206,15 @@ async fn offer(
             .await
             .unwrap_or_default();
         let chosen: Vec<_> = registered.iter().take(MAX_CHOICES).cloned().collect();
-        let (observed_logins, _) = state
-            .credential_profiles
-            .observe_registered_logins_with_reports(
-                &provider,
-                &chosen,
-                signed_out_reports,
-                true,
-                crate::now_ms().unwrap_or_default(),
-            )
-            .await;
-        let observed_by_generation: BTreeMap<_, _> = observed_logins
-            .into_iter()
-            .map(|login| (login.credential_generation.clone(), login))
-            .collect();
+        let observed_by_generation = observe_accounts_for_offer(
+            &state.credential_profiles,
+            &provider,
+            &chosen,
+            signed_out_reports,
+            crate::now_ms().unwrap_or_default(),
+            NEW_AGENT_LOGIN_OBSERVATION_TIMEOUT,
+        )
+        .await;
         let mut accounts = vec![
             json!({"label": "Provider default", "executionProfile": {"kind": "provider_default"}}),
         ];
@@ -435,9 +436,195 @@ fn bound_offer(offer: &mut Value) {
     }
 }
 
+/// Observes registered logins for the New-agent account list within `timeout`.
+/// If live provider sign-in checks do not answer in time, falls back to what
+/// this host's stored usage records and Agent sign-out reports already say.
+async fn observe_accounts_for_offer<S: DomainStore>(
+    profiles: &crate::provider_credential_profile::ProviderCredentialProfileService<S>,
+    provider: &ProviderIdV1,
+    chosen: &[ProviderCredentialProfileV1],
+    signed_out_reports: Vec<ProviderRecoverySignedOutV1>,
+    now_ms: i64,
+    timeout: Duration,
+) -> BTreeMap<String, crate::provider_login_observation::RegisteredLoginObservationV1> {
+    if let Ok((observed_logins, _)) = tokio::time::timeout(
+        timeout,
+        profiles.observe_registered_logins_with_reports(
+            provider,
+            chosen,
+            signed_out_reports.clone(),
+            true,
+            now_ms,
+        ),
+    )
+    .await
+    {
+        return observed_logins
+            .into_iter()
+            .map(|login| (login.credential_generation.clone(), login))
+            .collect();
+    }
+    let mut fallback = BTreeMap::new();
+    for profile in chosen {
+        if fallback.contains_key(&profile.credential_generation) {
+            continue;
+        }
+        let execution = AgentExecutionProfileV1::CredentialReference {
+            reference_id: profile.reference_id.clone(),
+            credential_generation: None,
+        };
+        let observed = profiles
+            .observe_profile_login(provider, &execution, now_ms)
+            .await;
+        let mut entry = crate::provider_login_observation::RegisteredLoginObservationV1 {
+            credential_generation: profile.credential_generation.clone(),
+            signed_in: observed.as_ref().and_then(|login| login.signed_in),
+            signed_out: observed
+                .as_ref()
+                .filter(|login| login.signed_in == Some(false))
+                .and_then(|login| login.signed_out),
+            confirmed: false,
+            renewed_at_ms: observed
+                .as_ref()
+                .and_then(|login| login.usage.captured_at_ms),
+            usage: observed
+                .as_ref()
+                .map(|login| login.usage.clone())
+                .filter(|usage| !usage.is_unknown()),
+            organization: observed.and_then(|login| login.organization),
+        };
+        for report in &signed_out_reports {
+            entry.apply_signed_out_report(report);
+        }
+        fallback.insert(profile.credential_generation.clone(), entry);
+    }
+    fallback
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider_credential_profile::{
+        ProviderCredentialLaunchFailureV1, ProviderCredentialProfileLaunchPreparer,
+        ProviderCredentialProfileService,
+    };
+    use crate::provider_login_observation::{
+        LoginSignedOutV1, ProviderLoginObservationV1, SignedOutObservation, StoredLoginV1,
+    };
+    use dure_app::{
+        PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialProfileDirectoryNameV1,
+        ProviderCredentialProfileRegistrationV1,
+    };
+    use dure_app_sqlite::SqliteDomainStore;
+    use hmux_client::ProviderStateEnvironment;
+    use std::path::Path;
+    use std::pin::Pin;
+
+    struct HangingSignInCheck;
+
+    impl ProviderCredentialProfileLaunchPreparer for HangingSignInCheck {
+        fn prepare(
+            &self,
+            _: &ProviderIdV1,
+            _: &Path,
+        ) -> Result<
+            dure_provider_profile::PreparedProviderProfileLaunch,
+            ProviderCredentialLaunchFailureV1,
+        > {
+            panic!("offer observation must not prepare a launch")
+        }
+
+        fn observe_login(
+            &self,
+            _: &ProviderIdV1,
+            _: Option<&Path>,
+            _: &[String],
+            _: i64,
+        ) -> ProviderLoginObservationV1 {
+            ProviderLoginObservationV1::default()
+        }
+
+        fn stored_login<'a>(
+            &'a self,
+            _: &'a ProviderIdV1,
+            _: &'a ProviderStateEnvironment,
+        ) -> Pin<Box<dyn std::future::Future<Output = StoredLoginV1> + Send + 'a>> {
+            Box::pin(async {
+                StoredLoginV1 {
+                    present: Some(true),
+                    written_at_ms: None,
+                    covers_every_store: false,
+                }
+            })
+        }
+
+        fn login_signed_in<'a>(
+            &'a self,
+            _: &'a ProviderIdV1,
+            _: &'a ProviderStateEnvironment,
+            _: i64,
+        ) -> Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send + 'a>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn new_agent_account_observation_falls_back_to_records_when_provider_check_hangs() {
+        let root = tempfile::tempdir().unwrap();
+        let dure_home = root.path().join(".dure");
+        let profile_dir = dure_home.join("accounts/claude-work");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        let store = Arc::new(
+            SqliteDomainStore::open(dure_home.join("store.sqlite"))
+                .await
+                .unwrap(),
+        );
+        let provider = ProviderIdV1::new("claude").unwrap();
+        let profile = ProviderCredentialProfileV1 {
+            schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+            provider_id: provider.clone(),
+            reference_id: "claude-work".into(),
+            credential_generation: "credential-v2-work".into(),
+        };
+        store
+            .register_provider_credential_profile(&ProviderCredentialProfileRegistrationV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                profile: profile.clone(),
+                profile_directory_name: ProviderCredentialProfileDirectoryNameV1::new(
+                    "claude-work",
+                )
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+        let service = ProviderCredentialProfileService::with_launch_preparer(
+            dure_home,
+            store,
+            Arc::new(HangingSignInCheck),
+        );
+        let reports = vec![ProviderRecoverySignedOutV1 {
+            profile: profile.clone(),
+            signed_out_at_ms: 1_700_000_000_000,
+        }];
+        let observed = observe_accounts_for_offer(
+            &service,
+            &provider,
+            &[profile],
+            reports,
+            1_700_000_060_000,
+            Duration::from_millis(50),
+        )
+        .await;
+        let work = observed.get("credential-v2-work").expect("work account");
+        assert_eq!(work.signed_in, Some(false));
+        assert_eq!(
+            work.signed_out,
+            Some(LoginSignedOutV1 {
+                since_ms: Some(1_700_000_000_000),
+                last_seen: Some(SignedOutObservation::LoginRefused),
+            })
+        );
+    }
 
     #[test]
     fn oversized_choice_lists_are_bounded_and_report_the_omission() {

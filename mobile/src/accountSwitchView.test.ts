@@ -187,7 +187,7 @@ describe("renderAccountSheet", () => {
     // Current signed-out account uses the blocked tone (not red).
     const workLines = [...host.querySelectorAll('[data-account="acct-work"] .account-sheet__detail')];
     expect(workLines.map((line) => line.textContent)).toEqual([
-      "Signed out since 10:41 PM. Claude refused the sign-in.",
+      "Signed out since 10:41 PM. Claude Code refused the sign-in.",
     ]);
     expect(workLines[0]?.classList.contains("account-sheet__detail--blocked")).toBe(true);
     expect(workLines[0]?.classList.contains("account-sheet__detail--limited")).toBe(false);
@@ -212,7 +212,7 @@ describe("renderAccountSheet", () => {
     const waitingLines = [...(waitingRow?.querySelectorAll(".account-sheet__detail") ?? [])];
     expect(waitingLines.map((line) => line.textContent)).toEqual([
       t("account.pendingWhenIdle"),
-      "Signed out since 10:05 AM. No sign-in stored. Sign in on the computer.",
+      "Signed out since 10:05 AM. No sign-in is stored for it. Sign in on the computer.",
     ]);
     expect(waitingRow?.querySelector(".account-sheet__cancel")?.textContent).toBe(
       t("account.cancelSwitch"),
