@@ -365,16 +365,21 @@ async fn a_childs_result_wakes_its_resting_lead_after_the_limit_resets() {
         .unwrap()
         .unwrap();
     report_child(state, &authority, "ready", "waiting", ("none", None), "1");
-    let resets_at_ms = (now_ms().unwrap() / 1000 + 5) * 1000;
-    fill_window(&rested, resets_at_ms);
+    // Sooner than a paused child is looked at again anyway.
+    fill_window(&rested, (now_ms().unwrap() / 1000 + 10 * 60) * 1000);
 
     let mut deliveries = ChildResultDeliveries::new(state);
     tick(state, &mut deliveries).await.unwrap();
     assert_eq!(rested.launcher.requests().len(), 1, "only the child ran");
     assert_eq!(rested.journal().await, rested.asleep);
 
-    let left = resets_at_ms - now_ms().unwrap() + 1_000;
-    tokio::time::sleep(std::time::Duration::from_millis(left.max(0) as u64)).await;
+    fill_window(&rested, (now_ms().unwrap() / 1000 - 60) * 1000);
+    // Until the reset the waiting child is not looked at, also with a reading
+    // that would let its lead start.
+    deliveries.minutes_later(8);
+    tick(state, &mut deliveries).await.unwrap();
+    assert_eq!(rested.launcher.requests().len(), 1, "before the reset");
+    deliveries.minutes_later(2);
     for _ in 0..2 {
         tick(state, &mut deliveries).await.unwrap();
     }
