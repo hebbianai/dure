@@ -201,6 +201,13 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
   });
   attachPullToRefresh(scroll, pull, options.refresh, () => scroll.scrollTop);
 
+  const followEnd = () => {
+    if (pinned && scroll.isConnected) scroll.scrollTop = scroll.scrollHeight;
+  };
+  // What the closing line says can grow and take room from the log, which
+  // would then cover its last message. The composer's changes follow by themselves.
+  if (options.closed && typeof ResizeObserver !== "undefined") new ResizeObserver(followEnd).observe(scroll);
+
   return {
     root,
     scroll,
@@ -244,9 +251,7 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
     pin() {
       pinned = true;
     },
-    followEnd() {
-      if (pinned && scroll.isConnected) scroll.scrollTop = scroll.scrollHeight;
-    },
+    followEnd,
     fitInput() {
       input.style.height = "auto";
       input.style.height = `${input.scrollHeight}px`;

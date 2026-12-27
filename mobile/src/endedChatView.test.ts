@@ -169,6 +169,36 @@ describe("an ended agent's last conversation", () => {
     expect(status(container)?.hidden).toBe(true);
   });
 
+  it("keeps the last message above a closing line that grew, unless the person scrolled back", async () => {
+    let resized = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly changed: () => void) {}
+      observe(target: Element) {
+        if (target.classList.contains("chat__scroll")) resized = this.changed;
+      }
+      disconnect() {}
+      unobserve() {}
+    });
+    try {
+      const { container } = open({ resume: vi.fn(async () => "account_unavailable" as const) });
+      controller?.setVisible(true);
+      await flush();
+      const scroll = container.querySelector<HTMLElement>(".chat__scroll")!;
+      Object.defineProperties(scroll, { scrollHeight: { value: 900 }, clientHeight: { value: 400 } });
+      scroll.scrollTop = 500;
+      container.querySelector<HTMLButtonElement>(".chat__closed button")!.click();
+      await flush();
+      resized();
+      expect(scroll.scrollTop).toBe(900);
+      scroll.scrollTop = 100;
+      scroll.dispatchEvent(new Event("scroll"));
+      resized();
+      expect(scroll.scrollTop).toBe(100);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("asks for the images its messages name by the conversation they are in", async () => {
     const readImage = vi.fn(async () => ({ outcome: "unavailable" as const }));
     const { container } = open({
