@@ -93,6 +93,7 @@ export const commonEnglishTranslations = {
 	"common.opening": "Opening…",
 	"common.paneAccount": "Account for this pane",
 	"common.plugin": "Plugins",
+	"common.resizePanel": "Drag to resize. Double-click or press Enter to reset.",
 	"common.preview": "Preview",
 	"common.projectMissing": "Project not found: {project}",
 	"common.projectNotFound": "Project not found",

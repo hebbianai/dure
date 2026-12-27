@@ -113,7 +113,7 @@ export function renderFirstRun(actions: FirstRunActions): HTMLElement {
     steps([
       {
         title: t("데스크톱 Dure에서 QR 표시"),
-        body: t("설정 › 모바일 연결에서 페어링 QR을 만듭니다."),
+        body: t("pairing.createQr"),
       },
       {
         title: t("이 폰으로 스캔"),
@@ -200,7 +200,7 @@ export function renderScan(model: ScanModel, actions: ScanActions): HTMLElement 
     element(
       "p",
       "scan__hint",
-      t("데스크톱 Dure의 설정 › 모바일 연결에 표시된 QR 코드를 비추세요"),
+      t("pairing.scanQr"),
     ),
   );
   const paste = element(

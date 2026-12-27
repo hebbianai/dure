@@ -6,8 +6,8 @@ use crate::{
     AgentContinueTurnRequestV1, AgentExecutionProfileV1, AgentIdV1, AgentInteractionBindingV1,
     AgentInteractionProfileV1, AgentTimelineFailureV1, AgentTurnEffectReceiptV1,
     AgentTurnFailureReasonV1, DomainIdErrorV1, DomainStoreFuture, OperationIdV1,
-    ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyV1,
-    WorkflowPromptDeliveryEvidenceV1, agent_runtime_transition_identity,
+    ProviderAccountRoomV1, ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryAccountV1,
+    ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1, agent_runtime_transition_identity,
 };
 
 /// The provider evidence kind a runtime records in the failed turn, before
@@ -663,7 +663,8 @@ pub trait AgentRecoveryStore: Send + Sync {
 
     /// Sets the `set_aside` logins aside for an attempt that has not started its
     /// continuation and selects again from the policy with the same rule as
-    /// the first choice, so fresh usage can also reorder it. Without a next
+    /// the first choice, so fresh usage can also reorder it; `rooms` says what
+    /// the look at the pool found for the Agent's model. Without a next
     /// account the attempt follows the first choice's rule too: while none of
     /// its targets reached the runtime journal it waits for the reported
     /// reset when the policy continues after one, and otherwise it stops,
@@ -673,6 +674,7 @@ pub trait AgentRecoveryStore: Send + Sync {
         &'a self,
         attempt_id: &'a str,
         set_aside: &'a AgentRecoverySetAsideV1,
+        rooms: &'a [ProviderAccountRoomV1],
         failure_code: Option<&'a str>,
         observed_at_ms: i64,
         last_turn_finished_at_ms: Option<i64>,

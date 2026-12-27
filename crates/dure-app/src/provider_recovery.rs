@@ -115,6 +115,30 @@ pub struct ProviderRecoveryUsageV1 {
     pub observed_at_ms: i64,
 }
 
+/// The room one look at an account found for an agent's model. It ranks
+/// accounts for that agent only and is never stored as the login's usage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProviderAccountRoomV1 {
+    /// The fullest window that applies to the agent's model.
+    pub usage: ProviderRecoveryUsageV1,
+    /// `None` when the provider reports no weekly window.
+    pub week: Option<ProviderAccountWeekV1>,
+}
+
+/// What makes an account's week worth using before another's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProviderAccountWeekV1 {
+    /// When what is left of the week is lost.
+    pub ends_at_ms: i64,
+    /// Another model's own weekly limit is used up here, and the agent's
+    /// model has none: the account is of no use to work that needs the other.
+    pub spares_other_model: bool,
+}
+
+impl ProviderAccountWeekV1 {
+    pub const LENGTH_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+}
+
 /// A login an Agent's provider found signed out, newer than any usage
 /// reading that would show it signed in again. Recovery and account pickers
 /// skip it until then.

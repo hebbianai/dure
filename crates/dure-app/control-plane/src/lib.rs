@@ -4952,6 +4952,9 @@ fn agent_conversation_api_error(
             _ => error.code().into(),
         },
         details: match error {
+            AgentConversationApiErrorV1::WorkspaceUnavailable => Some(json!({
+                "reasonCode": agent_conversation_recover::WORKSPACE_UNAVAILABLE
+            })),
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
             }
@@ -4976,6 +4979,7 @@ fn agent_conversation_disposition(
 
     match error {
         AgentConversationApiErrorV1::RequestInvalid
+        | AgentConversationApiErrorV1::WorkspaceUnavailable
         | AgentConversationApiErrorV1::NotFound
         | AgentConversationApiErrorV1::SteerUnsupported
         | AgentConversationApiErrorV1::ProviderFailed(_)

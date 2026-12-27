@@ -160,7 +160,7 @@ export const workspace: Record<string, string> = {
 	"workspace.backendRelease.lacksFeatures": "{backend} 缺少此应用使用的功能。",
 	"workspace.backendRelease.lacksFix": "Dure {minimum} 有一项 {backend} 缺少的修复。",
 	"workspace.backendRelease.replaced": "{backend} 已在其主机上被替换。要在这里使用，请重新固定。",
-	"workspace.backendRelease.action": "点击查看你的后端。",
+	"workspace.backendRelease.action": "点击打开“{page}”页面。",
 	"workspace.previousBackend.label": "旧后端仍在运行",
 	"workspace.previousBackend.detail": "旧的 Dure 后端仍在这台计算机上运行，因此此应用的后端无法接管。",
 	"workspace.paneDrop.insertRow": "作为行插入",

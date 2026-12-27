@@ -89,6 +89,7 @@ export const common: Record<string, string> = {
 	"common.opening": "正在打开…",
 	"common.paneAccount": "此窗格使用的账户",
 	"common.plugin": "插件",
+	"common.resizePanel": "拖动调整宽度。双击或按 Enter 键恢复默认宽度。",
 	"common.preview": "预览",
 	"common.projectMissing": "未找到项目：{project}",
 	"common.projectNotFound": "未找到项目",
