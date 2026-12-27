@@ -107,7 +107,7 @@ function row(
 			turnId: null,
 			clientMessageId: PROMPT,
 			providerMessageId: null,
-			createdAtMs: sequence,
+			createdAtMs: Date.now() - 60_000 + sequence,
 			body,
 		},
 	};
@@ -229,17 +229,18 @@ const color = (element: Element | null | undefined) =>
 function failureFacts() {
 	const surface = document.querySelector("[data-qa-turn-failure]");
 	const footer = surface?.querySelector<HTMLElement>(
-		"[data-agent-turn-footer]",
+		"[data-agent-failed-turn]",
 	);
-	check(surface && footer, "The failed turn's footer is missing");
-	const [sentence, detail] = Array.from(footer.children);
+	check(surface && footer, "The failed turn's box is missing");
+	const sentence = footer.querySelector("[role=status]");
+	const detail = footer.querySelector("[data-selectable]");
 	const actions = footer.querySelector("[data-turn-failure-actions]");
 	const buttons = Array.from(actions?.querySelectorAll("button") ?? []);
 	const prompt = surface.querySelector("article");
 	return {
 		dark: document.documentElement.classList.contains("dark"),
 		tokens: {
-			destructive: tokenColor(footer, "text-destructive"),
+			destructive: tokenColor(footer, "text-status-error"),
 			muted: tokenColor(footer, "text-muted-foreground"),
 		},
 		sentence: sentence?.textContent ?? null,
@@ -274,6 +275,7 @@ function failureFacts() {
 			chooseModel: t("agents.chat.recovery.chooseModel"),
 			signIn: chatSignInLabel("claude", { name: "work" }, "build-box"),
 			tryAgain: t("common.retry"),
+			goOn: t("agents.chat.recovery.goOn"),
 			manageAccounts: t("agents.chat.recovery.manageAccounts"),
 			words: current.words ?? null,
 		},

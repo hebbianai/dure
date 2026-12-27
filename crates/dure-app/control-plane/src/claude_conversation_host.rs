@@ -1417,6 +1417,11 @@ where
             terminal: _,
         } = attached;
         let host_identity = host_identity_from_snapshot(snapshot)?;
+        watch_compactions(
+            Arc::downgrade(&self.routes),
+            Arc::downgrade(&self.service),
+            client.compactions(),
+        );
         spawn_event_router(
             Arc::downgrade(&self.routes),
             Arc::downgrade(&self.runtime_registry),
@@ -1643,6 +1648,40 @@ fn valid_released_authority_receipt(
         }
 }
 
+/// Compaction changes no replay cursor. Tell only the affected live
+/// conversations, even when several edges coalesced during a store read.
+fn watch_compactions<S: AgentTimelineStore + 'static>(
+    routes: Weak<RwLock<RouteMap<S>>>,
+    service: Weak<AgentConversationService<S>>,
+    mut live: tokio::sync::watch::Receiver<crate::claude_sdk_host_client::LiveCompactions>,
+) {
+    let mut previous = live.borrow_and_update().clone();
+    tokio::spawn(async move {
+        while live.changed().await.is_ok() {
+            let current = live.borrow_and_update().clone();
+            let (Some(routes), Some(service)) = (routes.upgrade(), service.upgrade()) else {
+                break;
+            };
+            let affected = routes
+                .read()
+                .await
+                .iter()
+                .filter(|(id, _)| previous.get(*id) != current.get(*id))
+                .map(|(id, route)| (id.clone(), route.interaction_session_id.clone()))
+                .collect::<Vec<_>>();
+            previous = current;
+            for (id, session) in affected {
+                if let Ok(Some(binding)) = service.binding(&session).await
+                    && binding.runtime.runtime_generation == id.runtime_generation
+                    && binding.runtime.provider_epoch == id.query_epoch
+                {
+                    let _ = service.invalidate_runtime(&binding).await;
+                }
+            }
+        }
+    });
+}
+
 /// Commits each pushed event to its conversation, and retires a route as
 /// soon as it commits its Query's exit. It holds only weak references: the
 /// registry keeps each route's bridge and so this connection, and a strong
@@ -1826,7 +1865,9 @@ fn host_identity_from_snapshot(
     Ok(identity)
 }
 
-/// One Query as its host lists it in a snapshot.
+/// One Query as its host lists it in a snapshot. Every backend receives
+/// `queries[].compactingSinceMs` when present, regardless of event opt-in.
+/// The SDK client reads it on attach. This view and older backends ignore it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ListedQuery {

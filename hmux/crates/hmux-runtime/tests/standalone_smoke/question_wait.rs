@@ -32,6 +32,7 @@ fn an_idle_host_retires_while_a_hook_waits() {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     };
     let asked = hmux_client::AgentQuestionRequest {
         questions: vec![hmux_client::AgentQuestion {

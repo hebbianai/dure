@@ -8,6 +8,7 @@ import {
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import {
+	limitedThisModelOnly,
 	stoppedAtLimit,
 	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
@@ -22,6 +23,7 @@ import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { usageRecent } from "@/lib/ipc";
 import { limitMoveSuggestion } from "@/lib/ipc/limitMoveSuggestion";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
+import { shareQuota } from "@/lib/usage/quotaGroup";
 import type { Provider } from "@/types";
 
 const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
@@ -30,17 +32,36 @@ const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
 	"authentication_failed",
 ]);
 
-/** Accounts the provider itself reported at their limit, keyed
- * `<provider>:<credentialId>`, valued by when. Outranks an older poll so a
- * pane never hops back onto the account it just left. */
-const reportedLimitAtSec = new Map<string, number>();
+/** Limits the provider itself reported, by login
+ * (`<provider>:<credentialId>`), then by the model that hit it, or `null` for
+ * every model, valued by when. Outranks an older poll so a pane never hops
+ * back onto the account it just left. */
+const reportedLimits = new Map<string, Map<string | null, number>>();
 
 /** The login each agent's latest failure was first seen on: the limit it
- * reports is that login's, also once the agent runs on another (#2662). */
+ * reports is that login's, also once the agent runs on another (#2662). Its
+ * `model` is the first one known since; `undefined` until then. */
 const failureLogins = new Map<
 	string,
-	{ readonly failureAtMs: number; readonly key: string }
+	{
+		readonly failureAtMs: number;
+		readonly login: string;
+		readonly model: string | null | undefined;
+	}
 >();
+
+/** When the provider last reported a limit of `login` that also stops
+ * `model`: any, or one its quota shares (#1925). */
+function reportedLimitAt(
+	login: string,
+	model: string | null | undefined,
+	groups: readonly string[],
+): number | undefined {
+	const times = [...(reportedLimits.get(login) ?? [])]
+		.filter(([limited]) => limited === null || (model && shareQuota(limited, model, groups)))
+		.map(([, at]) => at);
+	return times.length > 0 ? Math.max(...times) : undefined;
+}
 
 /** Another provider's login a stop at the limit can go on with, as the same
  * agent (#2857): offered only when no account of the agent's own provider
@@ -125,9 +146,23 @@ export function useUsageLimitDecision({
 		failure && CREDENTIAL_REASONS.has(failure.reason) ? failure : undefined;
 	const episode = useUsageLimitEpisode(agentId, credentialFailure?.createdAtMs);
 	const handled = episode !== undefined && episode.result.kind !== "failed";
+	// A move that ended in an error and got there after all, by itself or by
+	// the person's hand, answers its failure then (#2662). Any surface of the
+	// agent that sees it there says so, its pane or its card in Work (#4493),
+	// whichever pressed it, and also when the agent got there before the
+	// error came back.
+	const endedInError = episode?.result.kind === "failed";
+	useEffect(() => {
+		if (!endedInError || currentCredentialId === undefined) return;
+		usageLimitHandoffState.arrived(agentId, {
+			provider,
+			credentialId: currentCredentialId,
+		});
+	}, [agentId, provider, currentCredentialId, endedInError]);
 	const failureItemId = handled ? undefined : credentialFailure?.itemId;
 	const failureReason = credentialFailure?.reason;
 	const failureCreatedAtMs = credentialFailure?.createdAtMs;
+	const ofThisModel = credentialFailure !== undefined && limitedThisModelOnly(credentialFailure);
 	const poolKey = signedIn.map((account) => account.id).join(",");
 	const movePoolKey = movePool.map((account) => account.id).join(",");
 
@@ -144,12 +179,19 @@ export function useUsageLimitDecision({
 		) {
 			// An actual limit failure outranks an older usage reading.
 			const seen = failureLogins.get(agentId);
-			const key =
-				seen?.failureAtMs === failureCreatedAtMs
-					? seen.key
-					: `${provider}:${currentCredentialId}`;
-			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, key });
-			reportedLimitAtSec.set(key, failureCreatedAtMs / 1000);
+			const first = seen?.failureAtMs === failureCreatedAtMs ? seen : undefined;
+			const login = first?.login ?? `${provider}:${currentCredentialId}`;
+			const limited = first?.model ?? (ofThisModel ? (model ?? undefined) : null);
+			// The cause can be read after its failure: what then counted as the
+			// whole account's limit was this model's.
+			const at = failureCreatedAtMs / 1000;
+			if (ofThisModel && reportedLimits.get(login)?.get(null) === at)
+				reportedLimits.get(login)?.delete(null);
+			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, login, model: limited });
+			if (limited !== undefined) {
+				const times = reportedLimits.get(login) ?? new Map<string | null, number>();
+				reportedLimits.set(login, times.set(limited, at));
+			}
 		}
 		let current = true;
 		const suggestion = backendProfileId
@@ -164,15 +206,20 @@ export function useUsageLimitDecision({
 				if (!current) return;
 				const nowSec = Date.now() / 1000;
 				const currentPool = poolRef.current;
-				const observations = accountUsageObservations(
+				const read = accountUsageObservations(
 					provider,
 					report,
 					currentPool,
 					nowSec,
 					model,
-				).map((observation) => {
-					const reportedAt = reportedLimitAtSec.get(
+				);
+				// An account not read yet has the groups its provider's others name.
+				const groups = [...new Set(read.flatMap((account) => account.quotaGroups ?? []))];
+				const observations = read.map((observation) => {
+					const reportedAt = reportedLimitAt(
 						`${provider}:${observation.credentialId}`,
+						model,
+						groups,
 					);
 					return reportedAt !== undefined &&
 						nowSec - reportedAt <= DEFAULT_FRESH_WITHIN_SEC
@@ -233,6 +280,7 @@ export function useUsageLimitDecision({
 		failureItemId,
 		failureReason,
 		failureCreatedAtMs,
+		ofThisModel,
 		moveProvider,
 		movePoolKey,
 	]);

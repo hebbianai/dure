@@ -6,7 +6,7 @@ export const files: Record<string, string> = {
 	"files.transfer.prepareInvalid": "文件准备结果无效",
 	"files.transfer.tooManyFiles": "一次最多可传输 5 个文件",
 	"files.transfer.remoteUpdateRequired":
-		"请更新已连接服务器上的 Hmux，以便向此会话粘贴文件。",
+		"请更新已连接服务器上的 Dure，以便向此会话粘贴文件。",
 	"files.transfer.sessionChanged":
 		"上传期间会话或 SSH 连接发生了变化。请重新粘贴文件。",
 	"files.transfer.processUnavailable":

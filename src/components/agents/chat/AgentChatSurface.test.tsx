@@ -21,7 +21,9 @@ import {
 	NO_PREVIOUS_BACKEND,
 	usePreviousBackendStore,
 } from "@/lib/platform/previousBackend";
+import { compactDuration } from "@/lib/ui/moment";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 import { heldLiveText } from "@/test/chatLiveTextFixture";
 import { previousBackendFixture } from "@/test/previousBackendFixture";
 
@@ -139,6 +141,127 @@ describe("AgentChatSurface", () => {
 	afterEach(() => {
 		cleanup();
 		vi.restoreAllMocks();
+	});
+
+	it("shows an observed terminal compaction between turns and drops it when the stream leaves", () => {
+		const value = session();
+		const agent = agentFixture({ id: value.draftIdentity.agentId });
+		const previous = useStore.getState();
+		const words = t("common.compactingConversation");
+		try {
+			useStore.setState({
+				agents: [agent],
+				sessionAgentRuntimeState: { [agent.sessionId]: {
+					terminalEpoch: "epoch", revision: "1", observedThroughOutputSeq: "1",
+					lifecycle: "running", activity: "waiting", attention: "none",
+					source: "provider_event", compactingSinceUnixMs: Date.now(),
+				} },
+				sessionAgentRuntimeObservers: { [agent.sessionId]: { stream: "epoch" } },
+			});
+			render(<AgentChatSurface session={value} />);
+			expect(screen.getByText(words)).toBeTruthy();
+			act(() => useStore.setState({ sessionAgentRuntimeObservers: { [agent.sessionId]: {} } }));
+			expect(screen.queryByText(words)).toBeNull();
+		} finally {
+			act(() => useStore.setState({
+				agents: previous.agents,
+				sessionAgentRuntimeState: previous.sessionAgentRuntimeState,
+				sessionAgentRuntimeObservers: previous.sessionAgentRuntimeObservers,
+			}));
+		}
+	});
+
+	it("shows manual compaction without a turn until it ends and uses the pane title for queued messages", () => {
+		vi.useFakeTimers();
+		const value = session();
+		value.queuedMessages = [{ clientMessageId: "next", sequence: 1, preview: "Please lint" }];
+		const { agentId, interactionSessionId } = value.draftIdentity;
+		const previous = useStore.getState();
+		const agent = agentFixture({ id: agentId, name: "release", interactionProfile: {
+			schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId,
+		} });
+		const show = (since?: number) => act(() => useStore.setState({
+			agents: [agent],
+			sessionTitle: { [agent.sessionId]: "Release walkthrough" },
+			structuredAgentRuntimeTiers: { local: { [agentId]: {
+				agentId, interactionSessionId, timelineEpoch: "timeline-1", turnCompletedSequence: "0",
+				activity: "waiting", lifecycle: "running", attention: "none", compactingSinceUnixMs: since,
+			} } },
+		}));
+		try {
+			const now = Date.now();
+			show(now);
+			render(<AgentChatSurface session={value} />);
+			const words = t("common.compactingConversation");
+			const status = () => screen.getByText(words).parentElement?.textContent;
+			expect(status()).toBe(words);
+			expect(screen.queryByText(t("agents.chat.streaming"))).toBeNull();
+			const caption = t("team.notDelivered.compacting", { agent: "Release walkthrough" });
+			expect(screen.getByText(caption)).toBeTruthy();
+			act(() => vi.advanceTimersByTime(6_000));
+			expect(screen.getByText(caption)).toBeTruthy();
+			show(now - 60_000);
+			expect(status()).toBe(`${words} · ${compactDuration([[1, "minute"]])}`);
+			show();
+			expect(screen.queryByText(words)).toBeNull();
+			expect(screen.queryByText(caption)).toBeNull();
+			expect(screen.queryByText(t("agents.chat.streaming"))).toBeNull();
+		} finally {
+			vi.useRealTimers();
+			act(() => useStore.setState({
+				agents: previous.agents, sessionTitle: previous.sessionTitle,
+				structuredAgentRuntimeTiers: previous.structuredAgentRuntimeTiers,
+			}));
+		}
+	});
+
+	it("times only compaction and updates the waiting message without a new turn", () => {
+		const value = session();
+		const active = { turnId: "turn-1", clientMessageId: "msg" };
+		value.activeTurn = active;
+		value.queuedMessages = [{ clientMessageId: "next", sequence: 1, preview: "Please lint" }];
+		if (!value.page) throw new Error("expected a timeline page");
+		value.page.activeTurn = active;
+		const [first] = value.page.rows;
+		value.page.rows = [
+			{ ...first, item: { ...first.item, ...active, body: { type: "message", role: "user", markdown: "Run the tests" } } },
+			{ cursor: { ...first.cursor, sequence: 2 }, item: {
+				...first.item, clientMessageId: active.clientMessageId, itemId: "waiting",
+				body: { type: "provider_evidence", namespace: "provider.claude", kind: "prompt_state", value: { state: "waiting" } },
+			} },
+		];
+		value.page.finalCursor = value.page.rows[1].cursor;
+		const { agentId, interactionSessionId } = value.draftIdentity;
+		const agent = agentFixture({ id: agentId, name: "ada", displayName: "Ada", interactionProfile: {
+			schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId,
+		} });
+		const previous = useStore.getState();
+		const show = (since?: number) => act(() => useStore.setState({
+			agents: [agent],
+			structuredAgentRuntimeTiers: { local: { [agentId]: {
+				agentId, interactionSessionId, timelineEpoch: "timeline-1", turnCompletedSequence: "0",
+				activity: "working", lifecycle: "running", attention: "none", compactingSinceUnixMs: since,
+			} } },
+		}));
+		try {
+			const now = Date.now();
+			show(now);
+			render(<AgentChatSurface session={value} />);
+			const status = () => screen.getByText(t("common.compactingConversation")).parentElement?.textContent;
+			expect(status()).toBe(t("common.compactingConversation"));
+			const caption = t("team.notDelivered.compacting", { agent: "Ada" });
+			expect(screen.getAllByText(caption)).toHaveLength(2);
+			expect(screen.getByText("Run the tests").closest("article")?.nextElementSibling?.textContent).toBe(caption);
+			expect(screen.queryByText(t("agents.chat.queuedInput"))).toBeNull();
+			expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
+			show(now - 31 * 60_000);
+			expect(status()).toBe(`${t("common.compactingConversation")} · ${compactDuration([[31, "minute"]])}`);
+			show();
+			expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
+			expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+		} finally {
+			act(() => useStore.setState({ agents: previous.agents, structuredAgentRuntimeTiers: previous.structuredAgentRuntimeTiers }));
+		}
 	});
 
 	it("renders provider Markdown while keeping raw HTML inert", () => {
