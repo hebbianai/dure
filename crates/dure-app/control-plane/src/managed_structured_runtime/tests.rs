@@ -61,6 +61,8 @@ mod left_login_tests;
 
 #[path = "forgotten_account_tests.rs"]
 mod forgotten_account_tests;
+#[path = "late_reply_tests.rs"]
+mod late_reply_tests;
 #[path = "refused_attach_tests.rs"]
 mod refused_attach_tests;
 #[path = "switch_target_login_tests.rs"]

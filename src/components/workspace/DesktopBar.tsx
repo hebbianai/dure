@@ -31,7 +31,10 @@ import {
   dispatchCatalogShortcut,
 } from "@/lib/settings/catalogShortcuts";
 import { switchDesktopKeys } from "@/lib/settings/settingsShortcuts";
-import { formatShortcutLabels } from "@/lib/settings/shortcutBindings";
+import {
+  formatShortcutLabels,
+  formatShortcutTooltip,
+} from "@/lib/settings/shortcutBindings";
 import { Titled, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { armDesktopTearOut } from "@/lib/workspace/desktop/desktopTearOut";
 import {
@@ -56,14 +59,6 @@ import { DURE_DESKTOP_DRAG_TYPE } from "@/lib/platform/productDragPayload";
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
 } from "@/lib/terminal/renderer/terminalFont";
-
-function formatTooltipWithShortcut(
-  label: string,
-  keys: readonly string[],
-): string {
-  const shortcut = formatShortcutLabels(keys);
-  return shortcut ? `${label} (${shortcut})` : label;
-}
 
 /** Workspace and terminal text-size control synced with font shortcuts. */
 function FontSizeControl() {
@@ -91,7 +86,7 @@ function FontSizeControl() {
           </button>
         </TooltipTrigger>
         <TooltipContent side="bottom" description={groupLabel}>
-          {formatTooltipWithShortcut(decreaseLabel, decreaseKeys)}
+          {formatShortcutTooltip(decreaseLabel, decreaseKeys)}
         </TooltipContent>
       </Tooltip>
       <Tooltip>
@@ -108,7 +103,7 @@ function FontSizeControl() {
           </button>
         </TooltipTrigger>
         <TooltipContent side="bottom" description={groupLabel}>
-          {formatTooltipWithShortcut(resetLabel, resetKeys)}
+          {formatShortcutTooltip(resetLabel, resetKeys)}
         </TooltipContent>
       </Tooltip>
       <Tooltip>
@@ -123,7 +118,7 @@ function FontSizeControl() {
           </button>
         </TooltipTrigger>
         <TooltipContent side="bottom" description={groupLabel}>
-          {formatTooltipWithShortcut(increaseLabel, increaseKeys)}
+          {formatShortcutTooltip(increaseLabel, increaseKeys)}
         </TooltipContent>
       </Tooltip>
     </div>
@@ -174,7 +169,7 @@ export function DesktopBar() {
     newSpaceKeys,
   } = useDesktopBarState();
   const newSpaceLabel = t("common.newDesktop");
-  const newSpaceTooltip = formatTooltipWithShortcut(newSpaceLabel, newSpaceKeys);
+  const newSpaceTooltip = formatShortcutTooltip(newSpaceLabel, newSpaceKeys);
   const manualReorder = allowsManualReorder(tabOrder);
   const visibleDesktops = useMemo(
     () => desktopStripTabs(spaces, tabOrder, spaceVisits),

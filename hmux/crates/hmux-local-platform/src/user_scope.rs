@@ -356,11 +356,13 @@ mod platform {
             .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
             .spawn()?;
         let deadline = Instant::now() + PASSED_ON;
+        // From here on this run only ever ends: the other one is the program now.
         while Instant::now() < deadline {
-            if let Some(status) = moved.try_wait()? {
-                std::process::exit(status.code().unwrap_or(1));
+            match moved.try_wait() {
+                Ok(Some(status)) => std::process::exit(status.code().unwrap_or(1)),
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+                Err(_) => break,
             }
-            thread::sleep(Duration::from_millis(50));
         }
         std::process::exit(0)
     }

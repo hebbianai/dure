@@ -40,6 +40,7 @@ import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
 import { useRemovals } from "@/components/settings/useRemovals";
 import { useServerPhones } from "@/components/settings/useServerPhones";
 import { Button } from "@/components/ui/button";
+import { DureLoader } from "@/components/ui/dure-loader";
 import { Segmented } from "@/components/ui/segmented";
 import { useHubHostState } from "@/lib/hub/useHubHostState";
 import { t } from "@/lib/i18n";
@@ -418,7 +419,11 @@ export function MobileConnectivityPage({
 		<>
 			<PageTitle
 				title={t("settings.nav.phone")}
-				desc={hasServers ? undefined : t("settings.mobile.subtitle")}
+				desc={
+					hasServers
+						? t("settings.mobile.subtitleWithServers")
+						: t("settings.mobile.subtitle")
+				}
 			>
 				{body !== "notice" && <PushServiceNote route={host.route} />}
 				{body !== "install" && body !== "servers" && connectionNote}
@@ -755,6 +760,7 @@ function PairStep({
 	// Older hubs do not report connections for legacy codes. The person
 	// can still confirm on the phone and finish here.
 	const canFinish = oneTime ? taken : offer !== undefined;
+	const waitingForPhone = oneTime && offer !== undefined && state.kind === "open";
 	const back = (
 		<Button variant="ghost" size="lg" onClick={onBack}>
 			<ArrowRight data-icon="inline-start" className="rotate-180" />
@@ -846,12 +852,23 @@ function PairStep({
 					}}
 				/>
 			</div>
-			<div className="mt-auto flex justify-between pt-8">
+			<div className="mt-auto flex items-center justify-between gap-4 pt-8">
 				{/* A phone has used the code, so there is nothing to go back to. */}
 				{taken ? <span /> : back}
-				<Button size="lg" disabled={!canFinish} onClick={onDone}>
-					{t("common.done")}
-				</Button>
+				{canFinish ? (
+					<Button size="lg" onClick={onDone}>
+						{t("common.done")}
+					</Button>
+				) : waitingForPhone ? (
+					<p
+						role="status"
+						aria-live="polite"
+						className="flex items-center gap-2 text-sm text-muted-foreground"
+					>
+						<DureLoader decorative />
+						<span>{t("settings.mobile.pair.waitingForPhone")}</span>
+					</p>
+				) : null}
 			</div>
 		</>
 	);

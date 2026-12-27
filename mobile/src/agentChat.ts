@@ -303,6 +303,8 @@ export interface AgentChatTurnFailure {
   /** Dure's sentence for the cause, an i18n key. */
   readonly copy: string;
   readonly detail: TurnFailurePresentation["detail"];
+  /** A limit stopped the turn: another account goes on with it. */
+  readonly atLimit?: true;
   /** On the conversation's latest failure only, while no turn runs. */
   readonly recoveries: readonly AgentChatRecovery[];
 }
@@ -326,11 +328,11 @@ export function turnFailures(timeline: AgentChatTimeline): ReadonlyMap<number, A
   const unconfirmed = unconfirmedMessages(timeline.items);
   return new Map(
     failedTurns(timeline.items, timeline.items.map(timelineRow)).map(({ sequence, prompt, presentation }) => {
-      const { copy, detail, recoveries } = presentation;
+      const { copy, detail, atLimit, recoveries } = presentation;
       const offered = latest?.sequence === sequence && !unconfirmed.has(prompt ?? "")
         ? recoveries.flatMap((kind) => PHONE_RECOVERIES[kind]?.(latest) ?? [])
         : [];
-      return [sequence, { copy, detail, recoveries: offered }];
+      return [sequence, { copy, detail, ...(atLimit && { atLimit }), recoveries: offered }];
     }),
   );
 }

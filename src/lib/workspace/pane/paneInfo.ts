@@ -132,10 +132,7 @@ function compactFields(fields: Array<PaneInfoField | null>): PaneInfoField[] {
 
 function paneKind(component: string): string {
 	if (component === "fileviewer") return "file";
-	if (component === "githubissue") return "github";
-	if (
-		["agent", "terminal", "ssh", "git", "github", "browser"].includes(component)
-	) {
+	if (["agent", "terminal", "ssh", "git", "browser"].includes(component)) {
 		return component;
 	}
 	return "other";

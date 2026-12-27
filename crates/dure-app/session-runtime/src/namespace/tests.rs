@@ -23,6 +23,8 @@ fn invalid_path_components_are_not_reinterpreted_as_an_absent_namespace() {
     let file = root.path().join("file");
     std::fs::write(&file, b"fixture").unwrap();
     assert!(runtime_namespace(&file.join("discovery")).is_err());
+    // Windows takes `missing/..` out of a path before it looks at the disk.
+    #[cfg(unix)]
     assert!(runtime_namespace(&root.path().join("missing/../discovery")).is_err());
 }
 

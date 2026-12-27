@@ -4,8 +4,7 @@
 // 여기 있는 것들은 lucide와 같은 규격으로 그린다: 24 그리드, stroke 2,
 // linecap/linejoin round, fill 없음. 규격을 맞추는 게 핵심이다 — lucide
 // 아이콘은 24 박스 안에서 대개 3~21 범위에 그려지는데, 이걸 무시하고 박스를
-// 꽉 채워 그리면 같은 size-4를 줘도 옆 아이콘보다 커 보인다. 실제로 예전
-// SshRailIcon이 사각형을 1~23으로 그려서 22% 크게 보였다.
+// 꽉 채워 그리면 같은 size-4를 줘도 옆 아이콘보다 커 보인다.
 //
 // 좌표는 눈짐작이 아니라 시안 노드 2070:32039의 내보낸 SVG를 24 그리드로
 // 역산해서 얻었다.
@@ -24,24 +23,6 @@ export const STROKE_PROPS = {
   strokeLinecap: "round",
   strokeLinejoin: "round",
 } as const;
-
-/**
- * Figma "Icon / SSH" (2005:15138) — 타이틀바가 있는 터미널 창.
- *
- * lucide의 SquareTerminal에 상단 구분선(`M3 7h18`)이 더해지고 셰브런·밑줄이
- * 그 아래로 내려간 모양이다. lucide 전체에서 `M3 7h18`을 쓰는 건
- * wallet-cards뿐이라 대체할 표준 아이콘이 없다.
- */
-export function SshRailIcon({ className }: RailIconProps) {
-  return (
-    <svg {...STROKE_PROPS} className={className} aria-hidden>
-      <rect x="3" y="3" width="18" height="18" rx="2" />
-      <path d="M3 7h18" />
-      <path d="m8 15 2-2-2-2" />
-      <path d="M12 17h4" />
-    </svg>
-  );
-}
 
 /**
  * Figma "Icon / Github" (2005:13094).
