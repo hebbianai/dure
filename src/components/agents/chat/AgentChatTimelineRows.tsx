@@ -6,6 +6,7 @@ import {
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { AnsweredRequestRow } from "@/components/agents/chat/AnsweredRequestRow";
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
+import { ChatDeliveryUnconfirmed } from "@/components/agents/chat/ChatDeliveryUnconfirmed";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
@@ -73,6 +74,7 @@ import {
 	readCloudResult,
 } from "@/lib/agents/chat/cloudResult";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
+import { isDeliveryUnconfirmedRow } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -250,12 +252,17 @@ function TimelineRow({
 				);
 			}
 			return (
-				<UserBubble
-					markdown={body.markdown}
-					images={body.images}
-					dimmed={dimmed}
-					queued={queued}
-				/>
+				<>
+					<UserBubble
+						markdown={body.markdown}
+						images={body.images}
+						dimmed={dimmed}
+						queued={queued}
+					/>
+					{projected.deliveryUnconfirmed && (
+						<ChatDeliveryUnconfirmed markdown={body.markdown} newest={!dimmed} />
+					)}
+				</>
 			);
 		}
 		case "goal_continuation":
@@ -336,6 +343,10 @@ function TimelineRow({
 		case "plan":
 			return <PlanRow body={body} rowKey={projected.key} />;
 		case "error":
+			// The message it names is not on the page: it says so by itself.
+			if (isDeliveryUnconfirmedRow(projected.timeline)) {
+				return <ChatDeliveryUnconfirmed />;
+			}
 			return (
 				<ChatAlert>
 					<span data-selectable>{resolveText(turnErrorDetail(body))}</span>

@@ -47,6 +47,7 @@ function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionVie
 		...fixture,
 		page: fixture.page && { ...fixture.page, latestFailure },
 		resendFailedTurn: resend,
+		sendUnconfirmedAgain: vi.fn(async () => {}),
 		...session,
 	});
 	useAgentAttention.setState({ displayStates: { chatty: "error" } });

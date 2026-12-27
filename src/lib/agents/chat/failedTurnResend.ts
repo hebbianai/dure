@@ -1,8 +1,9 @@
-import { cutNoticeMessages } from "@/lib/agents/attachmentPrompt";
+import { cutNoticeMessages, withoutCutNotice } from "@/lib/agents/attachmentPrompt";
 import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
 import type { AgentChatSessionPort } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSettledSnapshot } from "@/lib/agents/chat/agentChatSessionView";
 import { chatComposerGate } from "@/lib/agents/chat/chatComposerGate";
+import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
 
 /** The message a failed turn held, as its person sent it: their own words,
  * where Dure had given them to the agent inside its notice of a cut turn.
@@ -74,5 +75,42 @@ export async function resendFailedTurn(
 			resentFailureItemId: undefined,
 			actionError: agentChatErrorMessage(error),
 		});
+	});
+}
+
+/** A person's own message whose delivery Dure could not confirm (#4301), as
+ * they wrote it, to send again as a new one. None for a message another
+ * agent sent with `dure send`, which is its sender's to send again, and none
+ * where one notice of Dure's gave several messages (`failedMessage`). */
+export function unconfirmedMessage(markdown: string): string | undefined {
+	if (splitDureSendHeader(withoutCutNotice(markdown))) return undefined;
+	const message = failedMessage(markdown);
+	return message?.trim() ? message : undefined;
+}
+
+/** Whether the session can send such a message again, at the person's
+ * press: nothing waits in the conversation, and the composer's own Send
+ * would be open. A running turn does not hold it back: the message joins it
+ * or waits, as one typed now would. `held` is what the caller alone knows
+ * holds it back: the surface closes its composer. */
+export function canSendUnconfirmedAgain(
+	session: AgentChatSettledSnapshot,
+	held = false,
+): boolean {
+	return session.queuedMessages.length === 0 && canSendNow(session, held);
+}
+
+/** Sends the message `markdown` holds again as a new one, as the composer's
+ * send does (`unconfirmedMessage`). While it is on its way the session's
+ * Send is closed, so a second press sends nothing. */
+export async function sendUnconfirmedAgain(
+	session: AgentChatSessionPort,
+	markdown: string,
+): Promise<void> {
+	const message = unconfirmedMessage(markdown);
+	if (!message || !canSendUnconfirmedAgain(session.snapshot())) return;
+	await session.send(message, (_input, error) => {
+		// Nothing was sent or retained: the line offers it again.
+		session.update({ actionError: agentChatErrorMessage(error) });
 	});
 }

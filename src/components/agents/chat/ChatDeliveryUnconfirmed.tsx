@@ -1,0 +1,51 @@
+import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { useSendUnconfirmedAgain } from "@/components/agents/chat/ChatTurnFailureActions";
+import { Button } from "@/components/ui/button";
+import { unconfirmedMessage } from "@/lib/agents/chat/failedTurnResend";
+import { t } from "@/lib/i18n";
+
+/** Dure's word, under a person's message, that its delivery could not be
+ * confirmed (#4301): the sentence and the act the composer's own unconfirmed
+ * send has. It asks the person to look, and nothing failed for certain, so
+ * its tone is on the glyph and it is no alert. Retry sends `markdown`'s
+ * message as a new one. It is offered while that message is the person's
+ * `newest` and their session can send; a message they sent since has taken
+ * its place. Where the page does not hold the message, the line stands alone
+ * and offers nothing. */
+export function ChatDeliveryUnconfirmed({
+	markdown,
+	newest = false,
+}: {
+	markdown?: string;
+	newest?: boolean;
+}) {
+	const send = useSendUnconfirmedAgain();
+	const message =
+		newest && markdown !== undefined ? unconfirmedMessage(markdown) : undefined;
+	return (
+		<div className="mt-1 flex justify-end">
+			<ChatAlert
+				tone="warn"
+				surface="strip"
+				role="status"
+				data-slot="delivery-unconfirmed"
+				className="w-fit max-w-[85%] border-b-0 p-0 text-muted-foreground"
+				action={
+					send &&
+					message !== undefined && (
+						<Button
+							type="button"
+							size="xs"
+							variant="outline"
+							onClick={() => send(message)}
+						>
+							{t("agents.chat.retrySend")}
+						</Button>
+					)
+				}
+			>
+				{t("ipc.agentConversation.deliveryUnconfirmed")}
+			</ChatAlert>
+		</div>
+	);
+}

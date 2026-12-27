@@ -44,7 +44,10 @@ import {
 	type ProviderHistoryPages,
 	providerHistoryAnchors,
 } from "@/lib/agents/chat/providerHistoryPages";
-import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
+import {
+	canResendFailedTurn,
+	canSendUnconfirmedAgain,
+} from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
 import { useBackendStart, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { backendWaitWords } from "@/lib/work/conversationWait";
@@ -154,6 +157,13 @@ export function AgentChatTranscript({
 		() => void resendRef.current().catch(() => {}),
 		[],
 	);
+	const { sendUnconfirmedAgain } = session;
+	const sendAgainRef = useRef(sendUnconfirmedAgain);
+	sendAgainRef.current = sendUnconfirmedAgain;
+	const sendAgain = useCallback(
+		(markdown: string) => void sendAgainRef.current(markdown).catch(() => {}),
+		[],
+	);
 	const cloudQuestion = useCloudQuestion(
 		session,
 		composerClosed || session.liveText.read().length > 0,
@@ -255,6 +265,11 @@ export function AgentChatTranscript({
 						composerClosed || session.liveText.read().length > 0,
 					)
 						? resend
+						: undefined
+				}
+				sendAgain={
+					canSendUnconfirmedAgain(session, composerClosed)
+						? sendAgain
 						: undefined
 				}
 			>

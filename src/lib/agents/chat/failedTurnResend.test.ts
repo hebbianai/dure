@@ -6,8 +6,12 @@ import {
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import {
 	canResendFailedTurn,
+	canSendUnconfirmedAgain,
 	resendFailedTurn,
+	sendUnconfirmedAgain,
+	unconfirmedMessage,
 } from "@/lib/agents/chat/failedTurnResend";
+import { formatDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { cutNoticeWith, cutNoticeWithAll } from "@/test/cutNoticeFixture";
 
@@ -117,5 +121,94 @@ describe("resendFailedTurn", () => {
 		const notice = cutNoticeWithAll(["finish the report", "and send it"]);
 		expect(canResendFailedTurn(failed({}, notice))).toBe(false);
 		expect(await sentBy(notice)).toEqual([]);
+	});
+});
+
+describe("a message whose delivery could not be confirmed", () => {
+	const idle = () => chatComposerSessionFixture("claude");
+	const fromAgent = `${formatDureSendHeader({ agentName: "build agent" })} and run clippy`;
+
+	it("is sent again as the person wrote it", () => {
+		expect(unconfirmedMessage("and run clippy")).toBe("and run clippy");
+		expect(unconfirmedMessage(cutNoticeWith("and run clippy"))).toBe(
+			"and run clippy",
+		);
+	});
+
+	it("is not the person's to send again when another agent sent it, when one notice gave several, or when it holds no words", () => {
+		expect(unconfirmedMessage(fromAgent)).toBeUndefined();
+		expect(
+			unconfirmedMessage(cutNoticeWithAll(["and run clippy", "then the docs"])),
+		).toBeUndefined();
+		expect(unconfirmedMessage("  ")).toBeUndefined();
+	});
+
+	it("can be sent while the composer's own Send would be open, also while a turn runs", () => {
+		expect(canSendUnconfirmedAgain(idle())).toBe(true);
+		expect(
+			canSendUnconfirmedAgain({
+				...idle(),
+				activeTurn: { turnId: "turn-2", clientMessageId: "message-2" },
+			}),
+		).toBe(true);
+	});
+
+	it("waits while a message waits or is on its way", () => {
+		const busy: Partial<AgentChatSessionView>[] = [
+			{ queuedMessages: [{ clientMessageId: "q", preview: "q", sequence: 1 }] },
+			{ sending: true },
+			{ retryTurnAvailable: true },
+			{ reconnecting: true },
+			{ phase: "connecting" },
+		];
+		for (const patch of busy)
+			expect(
+				canSendUnconfirmedAgain({ ...idle(), ...patch }),
+				JSON.stringify(patch),
+			).toBe(false);
+		expect(canSendUnconfirmedAgain(idle(), true)).toBe(false);
+	});
+
+	const sentBy = async (
+		markdown: string,
+		patch: Partial<AgentChatSessionView> = {},
+	) => {
+		const send = vi.fn(async () => {});
+		const snapshot = { ...idle(), ...patch };
+		await sendUnconfirmedAgain(
+			{
+				snapshot: () => snapshot,
+				update: () => {},
+				send,
+			} as unknown as AgentChatSessionPort,
+			markdown,
+		);
+		return send.mock.calls.map(([input]: unknown[]) => input);
+	};
+
+	it("goes as a new message through the composer's send", async () => {
+		expect(await sentBy("and run clippy")).toEqual(["and run clippy"]);
+	});
+
+	it("sends nothing that is not the person's to send, and nothing while the session cannot send", async () => {
+		expect(await sentBy(fromAgent)).toEqual([]);
+		expect(await sentBy("and run clippy", { sending: true })).toEqual([]);
+	});
+
+	it("says why above the composer when nothing was sent", async () => {
+		const update = vi.fn();
+		const snapshot = idle();
+		await sendUnconfirmedAgain(
+			{
+				snapshot: () => snapshot,
+				update,
+				send: async (
+					input: string,
+					restore: (input: string, error: unknown) => void,
+				) => restore(input, new Error("backend unreachable")),
+			} as unknown as AgentChatSessionPort,
+			"and run clippy",
+		);
+		expect(update).toHaveBeenCalledWith({ actionError: "backend unreachable" });
 	});
 });

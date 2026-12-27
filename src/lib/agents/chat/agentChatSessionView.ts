@@ -191,6 +191,9 @@ interface AgentChatSessionActions {
 	/** Sends the latest failed turn's own message again, at most once for
 	 * that failure (`canResendFailedTurn`). */
 	resendFailedTurn(): Promise<void>;
+	/** Sends the person's message in `markdown` again as a new one, after
+	 * Dure could not confirm its delivery (`canSendUnconfirmedAgain`). */
+	sendUnconfirmedAgain(markdown: string): Promise<void>;
 	/** Answers whether to bring a turn's changes from the cloud, while
 	 * `itemId`'s is the open question: `message` asks the agent for them,
 	 * none is Not now. */
