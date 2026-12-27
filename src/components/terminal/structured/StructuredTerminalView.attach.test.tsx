@@ -11,7 +11,11 @@ import {
 	getHmuxPaneHealth,
 } from "@/lib/terminal/hmuxPaneHealthStore";
 import { STRUCTURED_TERMINAL_INITIAL_DELIVERY_TIMEOUT_MS } from "@/lib/terminal/structuredTerminalRecordAdapter";
-import { hmuxManagedBinding, remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
+import {
+	hmuxManagedBinding,
+	hmuxStandaloneBinding,
+	remoteHmuxStandaloneBinding,
+} from "@/lib/terminal/terminalBinding";
 import { hmuxSessionSummaryFixture, stopFenceFixture } from "@/test/agentFixtures";
 import {
 	invokePaneAction,
@@ -2355,6 +2359,163 @@ describe("StructuredTerminalView resize transaction", () => {
 		// Nothing reads what is typed there any more.
 		expect(cursor()).toBe("none");
 		expect(visibleTerminalText(view.container)).toContain("before exit");
+	});
+
+	describe("a free terminal that ended unseen", () => {
+		const onExit = vi.fn();
+		const freeTerminal = (sessionId: string) => ({
+			sessionId,
+			binding: hmuxStandaloneBinding(sessionId, "workspace-a"),
+			onHmuxSessionExit: onExit,
+		});
+		const end = (onRecord: ((record: ArrayBuffer) => void) | undefined) =>
+			deliverRecord(
+				onRecord,
+				new TextEncoder().encode(
+					JSON.stringify({
+						kind: "control",
+						body: { kind: "exit", payload: { exit_code: 3 } },
+					}),
+				),
+			);
+		beforeEach(() => onExit.mockReset());
+
+		it("shows once what it said last", async () => {
+			const props = freeTerminal("ended-hidden");
+			const onRecords = installAttachMock();
+			mocks.workspaceActive = false;
+			const hidden = renderTerminalView(props);
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(onRecords[0], { texts: ["disk full"] });
+			await end(onRecords[0]);
+			await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+			hidden.unmount();
+
+			mocks.workspaceActive = true;
+			const shown = renderTerminalView(props);
+			await waitFor(() =>
+				expect(visibleTerminalText(shown.container)).toContain("disk full"),
+			);
+			expect(mocks.attach).toHaveBeenCalledOnce();
+			expect(onExit).toHaveBeenCalledTimes(2);
+			expect(onExit).toHaveBeenLastCalledWith(
+				expect.objectContaining({ exitCode: 3 }),
+			);
+			expect(shown.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+			expect(mocks.send).not.toHaveBeenCalled();
+			shown.unmount();
+
+			// Seen once, the pane asks its Host again and offers what it offers
+			// for any ended session.
+			renderTerminalView(props);
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
+		});
+
+		it("keeps showing it when the same view comes back on screen", async () => {
+			const props = freeTerminal("ended-mounted");
+			const onRecords = installAttachMock();
+			mocks.workspaceActive = false;
+			const view = renderTerminalView(props);
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(onRecords[0], { texts: ["disk full"] });
+			await end(onRecords[0]);
+			await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+
+			mocks.workspaceActive = true;
+			await act(async () => {
+				view.rerender(
+					<StructuredTerminalView surfaceId="pane-a" {...props} />,
+				);
+			});
+			await waitFor(() => expect(onExit).toHaveBeenCalledTimes(2));
+			expect(visibleTerminalText(view.container)).toContain("disk full");
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+			expect(mocks.attach).toHaveBeenCalledOnce();
+		});
+
+		it("shows it again each time for a managed shell, which nothing replaces", async () => {
+			const sessionId = "ended-managed";
+			const props = {
+				...freeTerminal(sessionId),
+				binding: {
+					...hmuxManagedBinding(sessionId, "dure-local-shells-v1"),
+					stopFence: stopFenceFixture(),
+				},
+			};
+			const onRecords = installAttachMock();
+			const inFront = renderTerminalView(props);
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(onRecords[0], { texts: ["disk full"] });
+			await end(onRecords[0]);
+			await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+			inFront.unmount();
+
+			for (const _time of ["first", "second"]) {
+				const shown = renderTerminalView(props);
+				await waitFor(() =>
+					expect(visibleTerminalText(shown.container)).toContain("disk full"),
+				);
+				expect(shown.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+				shown.unmount();
+			}
+			expect(mocks.attach).toHaveBeenCalledOnce();
+		});
+
+		it.each([
+			{ of: "an agent", workspaceId: "workspace-a", takesExit: true },
+			{
+				of: "a shell whose surface takes no exit",
+				workspaceId: "dure-local-shells-v1",
+				takesExit: false,
+			},
+		])("asks the Host again for $of", async ({ workspaceId, takesExit }) => {
+			const sessionId = `ended-managed-${takesExit}`;
+			const props = {
+				sessionId,
+				...(takesExit ? { onHmuxSessionExit: onExit } : {}),
+				binding: {
+					...hmuxManagedBinding(sessionId, workspaceId),
+					stopFence: stopFenceFixture(),
+				},
+			};
+			const onRecords = installAttachMock();
+			const inFront = renderTerminalView(props);
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(onRecords[0], { texts: ["disk full"] });
+			await end(onRecords[0]);
+			inFront.unmount();
+
+			renderTerminalView(props);
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
+		});
+
+		it("shows it for a pane that was left scrolled up", async () => {
+			const props = freeTerminal("ended-scrolled");
+			const onRecords = installAttachMock();
+			const left = renderTerminalView(props);
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(onRecords[0], {
+				texts: ["disk full"],
+				followTail: false,
+			});
+			mocks.workspaceActive = false;
+			await act(async () => {
+				left.rerender(
+					<StructuredTerminalView surfaceId="pane-a" {...props} />,
+				);
+			});
+			expect(mocks.attach).toHaveBeenCalledOnce();
+			await end(onRecords[0]);
+			await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
+			left.unmount();
+
+			mocks.workspaceActive = true;
+			const shown = renderTerminalView(props);
+			await waitFor(() =>
+				expect(visibleTerminalText(shown.container)).toContain("disk full"),
+			);
+			expect(mocks.attach).toHaveBeenCalledOnce();
+		});
 	});
 
 	it("drops retired attachment callbacks and a pre-resize projection even when canonical state advanced", async () => {
