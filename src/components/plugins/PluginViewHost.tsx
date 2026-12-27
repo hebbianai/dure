@@ -1,11 +1,8 @@
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { useEffect, useMemo } from "react";
 import { Alert } from "@/components/ui/alert";
-import { PanelsTopLeft } from "lucide-react";
-import { GitHubSidebarWorkspace } from "@/components/github/GitHubWorkspacePanel";
 import { IssueTrackerView } from "@/components/plugins/IssueTrackerView";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
-import { IconButton } from "@/components/ui/icon-button";
 import { resolveLang, t } from "@/lib/i18n";
 import {
 	type DurePluginViewContainer,
@@ -14,11 +11,9 @@ import {
 	pluginSettingsTarget,
 	pluginWorkspaceBooleanDefault,
 } from "@/lib/plugins/durePlugins";
-import { pluginWorkspaceContext } from "@/lib/plugins/pluginWorkspace";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { cn } from "@/lib/utils";
-import { openGitHubWorkspacePanel } from "@/lib/workspace/dock/openGitHubWorkspacePanel";
 import { useStore } from "@/store";
 
 export function PluginViewHost({
@@ -27,24 +22,7 @@ export function PluginViewHost({
 	contribution: DurePluginViewContainer;
 }) {
 	const language = useStore((state) => state.language);
-	const focus = useStore((state) => state.focusCtx);
-	const projects = useStore((state) => state.projects);
-	const activeSpaceId = useStore((state) => state.activeSpaceId);
 	const lang = resolveLang(language);
-	const workspace = useMemo(
-		() => pluginWorkspaceContext(focus, projects),
-		[focus, projects],
-	);
-	const workspaceProject = workspace?.projectId
-		? projects.find((project) => project.id === workspace.projectId)
-		: undefined;
-	const isGitHub = contribution.plugin.manifest.id === "dure.github";
-	const openGitHubWorkspace = () =>
-		openGitHubWorkspacePanel(
-			activeSpaceId,
-			workspaceProject?.kind === "local" ? workspaceProject.id : null,
-			workspaceProject?.kind === "local" ? workspaceProject.name : undefined,
-		);
 	const selection = useWindowSidebarStore((state) => state.pluginSelection);
 	const selectPluginView = useWindowSidebarStore((state) => state.selectPluginView);
 	const containerKey = pluginSidebarContainerKey(contribution);
@@ -104,25 +82,8 @@ export function PluginViewHost({
 				as="h2"
 				className="shrink-0"
 				label={pluginLocalizedText(contribution.container.title, lang)}
-				actions={
-					isGitHub ? (
-						<IconButton
-							title={t("github.workspace.open")}
-							onClick={openGitHubWorkspace}
-						>
-							<PanelsTopLeft />
-						</IconButton>
-					) : undefined
-				}
 			/>
-			{isGitHub && (
-				<GitHubSidebarWorkspace
-					projectId={
-						workspaceProject?.kind === "local" ? workspaceProject.id : undefined
-					}
-				/>
-			)}
-			{!isGitHub && contribution.views.length > 1 && (
+			{contribution.views.length > 1 && (
 				<div className="flex gap-1 px-3 py-2">
 					{contribution.views.map((view) => (
 						<button
@@ -142,13 +103,12 @@ export function PluginViewHost({
 					))}
 				</div>
 			)}
-			{!isGitHub &&
-				(!selectedView || !provider ? (
-					<Alert surface="outline" className="mx-3 mt-2">
-						<span>{t("plugins.views.providerUnavailable")}</span>
-					</Alert>
-				) : (
-					<IssueTrackerView
+			{!selectedView || !provider ? (
+				<Alert surface="outline" className="mx-3 mt-2">
+					<span>{t("plugins.views.providerUnavailable")}</span>
+				</Alert>
+			) : (
+				<IssueTrackerView
 					key={`${contribution.plugin.manifest.id}:${contribution.contributionId}:${selectedView.id}`}
 					pluginName={contribution.plugin.manifest.display_name}
 					pluginId={contribution.plugin.manifest.id}
@@ -171,8 +131,8 @@ export function PluginViewHost({
 					}
 					agentClaims={agentClaims}
 					queryTitles={queryTitles}
-					/>
-				))}
+				/>
+			)}
 		</div>
 	);
 }
