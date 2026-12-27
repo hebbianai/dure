@@ -42,35 +42,48 @@ impl Sought {
 }
 
 /// `str::to_lowercase`, which slows down several times over from the first
-/// character that is not ASCII. A search may read every message there is.
+/// character that is not ASCII. A search may read every message there is, so
+/// this one copies what has no case, or only ASCII's, in one go.
 fn lowercase(text: &str) -> String {
     let mut low = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(first) = rest.chars().next() {
-        let end = match first {
-            // Its lowercase depends on what stands around it.
-            'Σ' => return text.to_lowercase(),
-            // East Asian scripts, which have no case.
-            '\u{2E80}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' => {
-                low.push(first);
-                first.len_utf8()
-            }
-            _ if first.is_ascii() => {
-                let end = rest.bytes().position(|byte| !byte.is_ascii());
-                let end = end.unwrap_or(rest.len());
-                let from = low.len();
-                low.push_str(&rest[..end]);
-                low[from..].make_ascii_lowercase();
-                end
-            }
-            _ => {
-                low.extend(first.to_lowercase());
-                first.len_utf8()
-            }
-        };
+    while !rest.is_empty() {
+        let end = simple_case(rest);
+        let from = low.len();
+        low.push_str(&rest[..end]);
+        low[from..].make_ascii_lowercase();
         rest = &rest[end..];
+        if let Some(cased) = rest.chars().next() {
+            // Its lowercase depends on what stands around it.
+            if cased == 'Σ' {
+                return text.to_lowercase();
+            }
+            low.extend(cased.to_lowercase());
+            rest = &rest[cased.len_utf8()..];
+        }
     }
     low
+}
+
+/// How many bytes of `text`, from its start, are ASCII, or characters of three
+/// bytes that have no case: punctuation, and the Chinese, Japanese and Korean
+/// scripts. Their first bytes tell, which is faster than reading characters.
+fn simple_case(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut end = 0;
+    while let Some(first) = bytes.get(end) {
+        end += match first {
+            0x00..=0x7F => 1,
+            // U+3000 to U+9FFF, and U+B000 to U+CFFF.
+            0xE3..=0xE9 | 0xEB | 0xEC => 3,
+            // U+2000 to U+207F, U+AC00 to U+AFFF, and U+D000 to U+D77F.
+            0xE2 if bytes[end + 1] <= 0x81 => 3,
+            0xEA if bytes[end + 1] >= 0xB0 => 3,
+            0xED if bytes[end + 1] <= 0x9D => 3,
+            _ => return end,
+        };
+    }
+    end
 }
 
 /// Where a page of hits ended: the place of its last hit in the one order
