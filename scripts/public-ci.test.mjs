@@ -223,7 +223,7 @@ describe("public CI main pushes", () => {
     expect(JSON.stringify(workflow.jobs.plan)).not.toMatch(/github\.actor|secrets\./);
   });
 
-  it("reads GitHub only in the push base step, on pull requests for the labels and to give way, and on pushes to main for main's caches", () => {
+  it("reads GitHub only in the push base step, on pull requests for the labels, on them and on dispatches to give way, and on pushes to main for main's caches", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     expect(lookup.run).toBe("node scripts/public-ci.mjs push-base");
     expect(lookup.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}", CI_TIER: "${{ inputs.tier }}" });
@@ -240,9 +240,8 @@ describe("public CI main pushes", () => {
       CI_HEAD_SHA: "${{ github.sha }}",
       CI_LAST_RUN_SHA: "${{ steps.push-base.outputs.last-run }}",
     });
-    // It reads the runs of main and releases, and orders pull request runs behind them (#2866).
+    // It reads which jobs wait for a machine, and only orders runs (pull-request-turn.test.mjs).
     const giveWay = workflow.jobs.plan.steps.find((step) => step.name === "Give way to merges and releases");
-    expect(giveWay.if).toBe("github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off'");
     expect(giveWay.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     // In the merge queue it reads whether GitHub still has the entry (#2866).
@@ -943,7 +942,7 @@ describe("public CI workflow wiring", () => {
     .scripts;
 
   // A job's limit on an event: a number, or an expression of the event's name
-  // (the plan gives pull requests time to give way, #2866).
+  // (the plan has time to give way on pull requests and dispatches, #2866).
   const EVENTS = ["pull_request", "merge_group", "push", "workflow_dispatch"];
   const timeoutOf = (job, eventName) =>
     typeof job["timeout-minutes"] === "number"

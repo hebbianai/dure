@@ -6,6 +6,7 @@ import {
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { AnsweredRequestRow } from "@/components/agents/chat/AnsweredRequestRow";
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
+import { ChatDeliveryUnconfirmed } from "@/components/agents/chat/ChatDeliveryUnconfirmed";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
@@ -75,6 +76,7 @@ import {
 	readCloudResult,
 } from "@/lib/agents/chat/cloudResult";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
+import { joinUnconfirmedDeliveries } from "@/lib/agents/chat/unconfirmedDelivery";
 import {
 	type PlanStepState,
 	presentPlan,
@@ -235,11 +237,15 @@ function TimelineRow({
 	projected,
 	dimmed = false,
 	queued = false,
+	unconfirmed = false,
 }: {
 	projected: AgentChatProjectedRow;
 	dimmed?: boolean;
 	/** A person's message its agent has not taken up yet. */
 	queued?: boolean;
+	/** Dure's word that a delivery could not be confirmed stands under this
+	 * row (`joinUnconfirmedDeliveries`). */
+	unconfirmed?: boolean;
 }) {
 	const { body } = projected.timeline.item;
 	switch (body.type) {
@@ -251,13 +257,22 @@ function TimelineRow({
 					</div>
 				);
 			}
-			return (
+			const bubble = (
 				<UserBubble
 					markdown={body.markdown}
 					images={body.images}
 					dimmed={dimmed}
 					queued={queued}
 				/>
+			);
+			if (!unconfirmed) return bubble;
+			return (
+				<div>
+					{bubble}
+					<ChatDeliveryUnconfirmed
+						clientMessageId={projected.timeline.item.clientMessageId}
+					/>
+				</div>
 			);
 		}
 		case "goal_continuation":
@@ -338,6 +353,8 @@ function TimelineRow({
 		case "plan":
 			return <PlanRow body={body} rowKey={projected.key} />;
 		case "error":
+			// No bubble on the page to stand under: it says so alone.
+			if (unconfirmed) return <ChatDeliveryUnconfirmed />;
 			return (
 				<ChatAlert>
 					<span data-selectable>{resolveText(turnErrorDetail(body))}</span>
@@ -551,12 +568,14 @@ function isUserMessageRow(row: AgentChatProjectedRow): boolean {
 const TimelineHistoryItem = memo(function TimelineHistoryItem({
 	item,
 	lastUserKey,
+	unconfirmed,
 	shimmerTarget,
 	heldPrompts,
 	actionableFailureItemId,
 }: {
 	item: AgentChatTimelineItem;
 	lastUserKey: string | null;
+	unconfirmed: ReadonlySet<string>;
 	shimmerTarget: AgentChatTranscriptTailFacts["activeTurnRunningTool"];
 	/** The running turn's prompts its agent has not taken up yet
 	 * (`waitingPrompts`). */
@@ -598,6 +617,7 @@ const TimelineHistoryItem = memo(function TimelineHistoryItem({
 						isUserMessageRow(segment.row) &&
 						heldPrompts.has(segment.row.timeline.item.clientMessageId ?? "")
 					}
+					unconfirmed={unconfirmed.has(segment.row.key)}
 				/>
 			)}
 			{closesTurn && turn && (
@@ -639,9 +659,13 @@ export const TranscriptContents = memo(function TranscriptContents({
 		() => conversationPictures(rows, waiting, filesHost),
 		[rows, waiting, filesHost],
 	);
-	const transcript = useMemo(
-		() => projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
-		[rows, page.queuedInputs?.inputs],
+	const { blocks: transcript, under: unconfirmed } = useMemo(
+		() =>
+			joinUnconfirmedDeliveries(
+				projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
+				page.place,
+			),
+		[rows, page.queuedInputs?.inputs, page.place],
 	);
 	const heldPrompts = useMemo(
 		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
@@ -674,6 +698,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 					<TimelineHistoryItem
 						item={item}
 						lastUserKey={lastUserKey}
+						unconfirmed={unconfirmed}
 						shimmerTarget={activeTurnRunningTool}
 						heldPrompts={heldPrompts}
 						actionableFailureItemId={actionableFailureItemId}
@@ -683,6 +708,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 		[
 			transcript,
 			lastUserKey,
+			unconfirmed,
 			activeTurnRunningTool,
 			heldPrompts,
 			actionableFailureItemId,

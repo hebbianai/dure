@@ -509,6 +509,12 @@ error. `dure run` checks this before the Run starts and says why on stderr, and
 in `hostWarnings` with `--json`. Tell the user: fixing the host needs them.
 `auto_edit` alone doesn't help there, since it uses the same sandbox.
 
+A Claude terminal agent you start works without Code Mode while its account hasn't
+agreed to it, even where Dure's setting turns it on: nobody is there to answer Claude's
+question. `dure run` says so the same way. To agree once for the account, the user
+starts a Claude terminal agent on it in the app and answers Yes there; never answer it
+for them.
+
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
 service commands. Legacy option-style calls that relied on an implicit
@@ -988,6 +994,14 @@ To pause a schedule, use `schedule set --disabled`, and resume it with
 `--timezone`, `--name`, `--prompt`, `--model` and `--effort`. Every other field
 is kept, and the schedule keeps its ID and revision history. Read the revision
 from `schedule show`. The backend refuses a stale revision.
+
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
+folder trust or an answer before its first turn, and a sign-in or usage limit still counts
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
 
 With no `--project` or `--path`, the backend resolves the current directory.
 Schedules use an isolated Git worktree by default. For operational tasks, pass

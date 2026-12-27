@@ -24,7 +24,7 @@ use dure_app::{AgentSpawnJournalStore, OperationIdV1};
 use dure_phone_hub::signed_answers::{
     TrustedFolder, folder_take_back_bytes, folder_trust_bytes, project_trust_bytes,
 };
-use dure_provider_profile::{FolderTrustGrant, TrustAnsweredOn};
+use dure_provider_profile::{FolderTrustGrant, ProjectTrust, TrustAnsweredOn};
 use dure_team::identity::{PublicKey, Signature};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -41,7 +41,8 @@ use crate::{BackendDispatchError, ServiceState, now_ms, private_record, team};
 pub(crate) const GIVE: &str = "folder_trust.give";
 /// Trusts the projects the person added.
 pub(crate) const GIVE_PROJECTS: &str = "folder_trust.give_projects";
-/// Which of some projects a provider here would still ask about.
+/// Which of some projects a provider here would still ask about, and which each
+/// trusts.
 pub(crate) const UNTRUSTED_PROJECTS: &str = "folder_trust.untrusted_projects";
 /// The answers whose trust still stands, for the person's Settings.
 pub(crate) const GIVEN: &str = "folder_trust.given";
@@ -418,7 +419,8 @@ pub(crate) async fn give_projects(
 }
 
 /// Of the projects it is asked about, those a provider here would still ask
-/// about and the person may trust, each with the folder that means.
+/// about and the person may trust, each with the folder that means, and those
+/// every provider here trusts already. The others are in neither.
 pub(crate) async fn untrusted_projects(
     state: &ServiceState,
     body: &Value,
@@ -426,25 +428,30 @@ pub(crate) async fn untrusted_projects(
     let UntrustedProjectsBody { folders, .. } =
         parse(body, |body: &UntrustedProjectsBody| body.schema_version)?;
     some_projects(&folders)?;
-    let projects = state
+    let (projects, trusted) = state
         .credential_profiles
         .in_trust_homes(move |dure_home, home| {
-            let asked = folders.into_iter().filter_map(|chosen| {
-                let folders = project_folders(home, &chosen, &SystemAccounts).ok()?;
-                let asks = |folder: &String| {
-                    dure_provider_profile::project_asks(dure_home, home, Path::new(folder))
-                        .is_ok_and(|asks| asks)
+            let (mut asked, mut trusted) = (Vec::new(), Vec::new());
+            for chosen in folders {
+                let Ok(folders) = project_folders(home, &chosen, &SystemAccounts) else {
+                    continue;
                 };
-                folders
-                    .iter()
-                    .any(asks)
-                    .then(|| json!({ "project": chosen, "folder": folders[0] }))
-            });
-            Ok(asked.collect::<Vec<_>>())
+                let on_record = folders.iter().map(|folder| {
+                    dure_provider_profile::project_trust(dure_home, home, Path::new(folder))
+                        .unwrap_or(ProjectTrust::Unknown)
+                });
+                let on_record: Vec<_> = on_record.collect();
+                if on_record.contains(&ProjectTrust::Asked) {
+                    asked.push(json!({ "project": chosen, "folder": folders[0] }));
+                } else if on_record.iter().all(|it| *it == ProjectTrust::Trusted) {
+                    trusted.push(chosen);
+                }
+            }
+            Ok((asked, trusted))
         })
         .await
         .map_err(storage_failure)?;
-    Ok(json!({ "schemaVersion": 1, "projects": projects }))
+    Ok(json!({ "schemaVersion": 1, "projects": projects, "trusted": trusted }))
 }
 
 pub(crate) async fn given(

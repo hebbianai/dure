@@ -74,6 +74,21 @@ export function structuredAgentHmuxState(
 	};
 }
 
+/** What its backend's reading says of a chat Agent's conversation: undefined
+ * without one, for a reading of another conversation, and for an Agent on a
+ * terminal. */
+export function structuredAgentActivity(
+	agent: Pick<Agent, "id" | "interactionProfile">,
+	tiers: StructuredAgentRuntimeTiers,
+): DureAgentActivityV1 | undefined {
+	const profile = agent.interactionProfile;
+	if (profile?.kind !== "structured_protocol") return undefined;
+	const activity = tiers[profile.backendProfileId]?.[agent.id];
+	return activity?.interactionSessionId === profile.interactionSessionId
+		? activity
+		: undefined;
+}
+
 /** The Host-like tier inputs of a chat Agent, or `undefined` for an Agent on
  * a terminal, whose Host owns them.
  *
@@ -87,10 +102,9 @@ export function structuredAgentTierInputs(
 	/** The presentation lifecycle an open pane publishes, if any. */
 	heuristic: AgentActivity | undefined,
 ): Pick<AgentTierInputs, "hmux" | "hmuxObserved"> | undefined {
-	const profile = agent.interactionProfile;
-	if (profile?.kind !== "structured_protocol") return undefined;
-	const activity = tiers[profile.backendProfileId]?.[agent.id];
-	if (activity?.interactionSessionId === profile.interactionSessionId) {
+	if (agent.interactionProfile?.kind !== "structured_protocol") return undefined;
+	const activity = structuredAgentActivity(agent, tiers);
+	if (activity) {
 		return { hmux: structuredAgentHmuxState(activity), hmuxObserved: true };
 	}
 	return { hmuxObserved: heuristic === undefined ? false : undefined };
@@ -111,12 +125,8 @@ export function structuredAgentWait(
 	agent: Pick<Agent, "id" | "interactionProfile">,
 	tiers: StructuredAgentRuntimeTiers,
 ): StructuredAgentWait | undefined {
-	const profile = agent.interactionProfile;
-	if (profile?.kind !== "structured_protocol") return undefined;
-	const activity = tiers[profile.backendProfileId]?.[agent.id];
-	return activity?.wait &&
-		activity.attentionId !== undefined &&
-		activity.interactionSessionId === profile.interactionSessionId
+	const activity = structuredAgentActivity(agent, tiers);
+	return activity?.wait && activity.attentionId !== undefined
 		? { ...activity.wait, attentionId: activity.attentionId }
 		: undefined;
 }

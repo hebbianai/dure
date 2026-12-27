@@ -11,8 +11,21 @@ use crate::ServiceState;
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Choice {
+    /// Nobody picked the account for this agent: the one Dure takes first
+    /// among the listed ones, which can be the selected one.
+    Automatic,
+    /// The same from a client that can't say why Dure took another account
+    /// while the selected one has room. It moves only at a limit. Clients up
+    /// to 0.3.83 send it.
     AppSelected,
     Fixed,
+}
+
+impl Choice {
+    /// Whether the start may use another account than the request names.
+    pub(super) fn may_change(self) -> bool {
+        self != Self::Fixed
+    }
 }
 
 #[derive(Serialize)]
@@ -23,7 +36,25 @@ pub(super) enum Notice {
         #[serde(skip_serializing_if = "Option::is_none")]
         alternative: Option<String>,
     },
+    /// Dure took this account first: how much of its week is left for the
+    /// agent's model, and when that week ends, when that is known.
+    #[serde(rename_all = "camelCase")]
+    First {
+        left_percent: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resets_at_ms: Option<i64>,
+    },
     Planned,
+}
+
+/// A start whose account Dure chooses.
+#[derive(Clone, Copy)]
+pub(crate) struct Launch<'a> {
+    pub(crate) request: &'a AgentSpawnPreviewIntentV1,
+    pub(crate) root: &'a std::path::Path,
+    /// Whether the account the request names is weighed too. The choice is
+    /// then none when that one comes first or has no recent reading.
+    pub(crate) may_stay: bool,
 }
 
 pub(super) async fn choose(
@@ -36,7 +67,7 @@ pub(super) async fn choose(
     let source = &request.execution_profile;
     if let Some(receipt) = existing {
         let planned = &receipt.plan.request;
-        if choice == Choice::AppSelected
+        if choice.may_change()
             && planned.provider_id == request.provider_id
             && planned.execution_profile.reference_id() != source.reference_id()
             && !matches!(
@@ -66,7 +97,14 @@ pub(super) async fn choose(
         .credential_profiles
         .observe_profile_login(&request.provider_id, source, now)
         .await?;
-    let limit = login.launch_limit(model, now)?;
+    let Some(limit) = login.launch_limit(model, now) else {
+        if choice != Choice::Automatic || existing.is_some() {
+            return None;
+        }
+        let (profile, notice) = first(state, request, model, now, root).await?;
+        request.execution_profile = profile;
+        return Some(notice);
+    };
     if existing.is_none() && login.allows_alternative(source) {
         // Leave room for preview's own login check. Failure to establish
         // another login is never a reason to refuse the chosen one.
@@ -91,12 +129,51 @@ pub(super) async fn choose(
     })
 }
 
+/// The account to take first while the one the request names has room, when
+/// that is another one. The agent stays as selected without a week to say why.
+async fn first(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    model: Option<&str>,
+    now: i64,
+    root: &std::path::Path,
+) -> Option<(AgentExecutionProfileV1, Notice)> {
+    let source = &request.execution_profile;
+    if matches!(source, AgentExecutionProfileV1::ProviderDefault) {
+        return None;
+    }
+    let choice = chosen(state, request, model, now, root, true);
+    let limit = std::time::Duration::from_millis(650);
+    let profile = tokio::time::timeout(limit, choice).await.ok()??;
+    let login = state
+        .credential_profiles
+        .observe_profile_login(&request.provider_id, &profile, now)
+        .await?;
+    let (left_percent, resets_at_ms) = login.week_left(model, now)?;
+    let notice = Notice::First {
+        left_percent,
+        resets_at_ms,
+    };
+    Some((profile, notice))
+}
+
 pub(crate) async fn alternative(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
     model: Option<&str>,
     now: i64,
     root: &std::path::Path,
+) -> Option<AgentExecutionProfileV1> {
+    chosen(state, request, model, now, root, false).await
+}
+
+async fn chosen(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewIntentV1,
+    model: Option<&str>,
+    now: i64,
+    root: &std::path::Path,
+    may_stay: bool,
 ) -> Option<AgentExecutionProfileV1> {
     let provider = &request.provider_id;
     let source = &request.execution_profile;
@@ -115,7 +192,11 @@ pub(crate) async fn alternative(
         model,
         None,
         now,
-        Some((request, root)),
+        Some(Launch {
+            request,
+            root,
+            may_stay,
+        }),
     )
     .await
     .map(|account| account.execution_profile())
@@ -129,11 +210,16 @@ pub(crate) async fn candidate(
     model: Option<&str>,
     matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
     now: i64,
-    launch: Option<(&AgentSpawnPreviewIntentV1, &std::path::Path)>,
+    launch: Option<Launch<'_>>,
 ) -> Option<dure_app::ProviderRecoveryAccountV1> {
-    let cloud_root = launch.and_then(|(request, root)| {
-        matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. }).then_some(root)
+    let cloud_root = launch.and_then(|launch| {
+        matches!(
+            launch.request.worktree,
+            AgentSpawnWorktreePolicyV1::Cloud { .. }
+        )
+        .then_some(launch.root)
     });
+    let may_stay = launch.is_some_and(|launch| launch.may_stay);
     let policy = state
         .store
         .provider_recovery_policy(provider)
@@ -155,19 +241,37 @@ pub(crate) async fn candidate(
     };
     let excluded = &mut pool.set_aside.unusable;
     excluded.extend(pool.set_aside.other_organization);
+    // The store leaves out the login an agent comes from. One that may stay
+    // comes from none.
+    let leaves = if may_stay {
+        let known = pool.rooms.iter().any(|room| {
+            room.usage.profile.is_login(source)
+                && dure_app::ProviderRecoveryUsageV1::is_recent(room.usage.observed_at_ms, now)
+        });
+        if !known {
+            return None;
+        }
+        excluded.retain(|profile| !profile.is_login(source));
+        &AgentExecutionProfileV1::ProviderDefault
+    } else {
+        source
+    };
     while let Some(account) = state
         .store
         .best_launch_account(
             &policy,
-            source,
+            leaves,
             excluded,
             &pool.rooms,
             now,
-            launch.map(|(request, _)| request),
+            launch.map(|launch| launch.request),
         )
         .await
         .ok()?
     {
+        if may_stay && account.profile.is_login(source) {
+            return None;
+        }
         let target = account.execution_profile();
         if let Some(root) = cloud_root {
             // Read the candidate's own trust before any launch preparation.

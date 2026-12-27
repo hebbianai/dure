@@ -580,6 +580,7 @@ fn native_launch_and_resume_bind_channel_without_interpreting_provider_arguments
         working_directory: "/tmp".into(),
         prelaunch_command: None,
         first_run_prompts: Vec::new(),
+        unattended: false,
     }
     .validate()
     .expect("channel binding must fit the existing runtime launch contract");
