@@ -259,6 +259,9 @@ pub enum SubmitWrite {
     /// may be lost as a brief's while the program still starts
     /// (`brief_submit`).
     Admitted,
+    /// Input admitted for a sender whose write put no text into the line
+    /// before its Enter, as `dure enter` does.
+    AdmittedEnter,
     /// A targeted prompt for a provider that queues successive messages
     /// during a single step without reporting each submit.
     Queueable,
@@ -965,10 +968,11 @@ impl TerminalReplay {
     }
 
     /// Whether the terminal's input is its person's right now: they typed
-    /// text they have not submitted, a sender's message was left on the line
-    /// (`left_message`), or the keys are theirs (`keys_held_for_person_at`). Text and Enter written now would merge
-    /// into their draft, answer for them or go before their brief, so
-    /// draft-guarded input waits for this.
+    /// text they have not submitted, the program has not taken a sender's last
+    /// message (`left_message`), or the keys are theirs
+    /// (`keys_held_for_person_at`). Text and Enter written now would merge into
+    /// their draft or that message, answer for them or go before their brief,
+    /// so draft-guarded input waits for this.
     #[must_use]
     pub fn input_reserved_for_person(&self) -> bool {
         self.input_reserved_for_person_at(Instant::now())
@@ -976,7 +980,7 @@ impl TerminalReplay {
 
     pub(super) fn input_reserved_for_person_at(&self, now: Instant) -> bool {
         self.has_unsubmitted_controller_draft()
-            || self.message_left_on_line()
+            || self.sent_message_untaken(now)
             || self.keys_held_for_person_at(now)
     }
 
@@ -987,8 +991,11 @@ impl TerminalReplay {
         let now = Instant::now();
         match scope {
             DraftGuardScope::Whole => self.input_reserved_for_person_at(now),
+            // The key is for the last message itself, so it doesn't wait until
+            // the program has taken that.
             DraftGuardScope::QueuedPrompt => {
-                self.input_reserved_for_person_at(now)
+                self.has_unsubmitted_controller_draft()
+                    || self.keys_held_for_person_at(now)
                     || !self.queued_line_cleared(now)
                     || self.pending_controller_input
                         != PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
@@ -1375,6 +1382,7 @@ impl TerminalReplay {
         // whatever the provider reported, unless its sign-in took the text.
         match write {
             SubmitWrite::Admitted
+            | SubmitWrite::AdmittedEnter
             | SubmitWrite::Queueable
             | SubmitWrite::Brief
             | SubmitWrite::Resubmit => {
@@ -1402,6 +1410,19 @@ impl TerminalReplay {
         self.fold_controller_submit(submitted, pressed_at, Some(write), read)
     }
 
+    /// Whether the provider reports its turns, so that a submit waits for the
+    /// report of the turn it starts.
+    pub(super) fn provider_reports_turns(&self) -> bool {
+        self.pending_turn_completion.is_some()
+            || self.agent_runtime_state.as_ref().is_some_and(|state| {
+                matches!(
+                    state.source,
+                    AgentRuntimeStateSource::ProviderEvent
+                        | AgentRuntimeStateSource::OrchestrationEvent
+                )
+            })
+    }
+
     /// Folds input that answered a dialog or submitted the line, which
     /// started at `pressed_at` if the Host could tell, and the `write` that
     /// carried it, if a submit did.
@@ -1416,14 +1437,7 @@ impl TerminalReplay {
         self.launch_conversation_in_doubt |= submitted != SubmittedInput::DialogAnswer;
         self.person_answered_dialog(now);
         self.program_status.forget_turn();
-        let provider_reports_turns = self.pending_turn_completion.is_some()
-            || self.agent_runtime_state.as_ref().is_some_and(|state| {
-                matches!(
-                    state.source,
-                    AgentRuntimeStateSource::ProviderEvent
-                        | AgentRuntimeStateSource::OrchestrationEvent
-                )
-            });
+        let provider_reports_turns = self.provider_reports_turns();
         // Nor does an Enter that answers a dialog, where the provider
         // reports any turn it does start (see
         // `acknowledge_provider_report`). Elsewhere the submit becomes the
@@ -1514,6 +1528,7 @@ impl TerminalReplay {
                 ControllerDraft::Uncounted { .. } | ControllerDraft::Empty => false,
             },
             SubmitWrite::Admitted
+            | SubmitWrite::AdmittedEnter
             | SubmitWrite::Queueable
             | SubmitWrite::Brief
             | SubmitWrite::Resubmit => false,

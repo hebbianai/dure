@@ -56,9 +56,8 @@ impl FolderAnswers for ScreenFolderAnswers {
         match asked {
             Ok((result, _stream)) => result,
             Err(Unanswered::NotAsked) => HubFolderAnswerResult::new(FolderAnswerOutcome::Refused),
-            // The app had it and may have acted: the phone reads the questions
-            // again and sees what became of it.
-            Err(Unanswered::Lost) => HubFolderAnswerResult::new(FolderAnswerOutcome::Stale),
+            // The app had it and may have acted.
+            Err(Unanswered::Lost) => HubFolderAnswerResult::new(FolderAnswerOutcome::Unconfirmed),
         }
     }
 }

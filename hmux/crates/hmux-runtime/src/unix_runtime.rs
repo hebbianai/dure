@@ -34,7 +34,6 @@ mod pty_input;
 mod pty_io;
 mod pty_output;
 mod recovery;
-mod resubmit;
 mod retirement_timer;
 mod runtime_diagnostics;
 mod runtime_identity;

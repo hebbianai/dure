@@ -210,7 +210,7 @@ fn refuse_wait(
     Ok(failed_application(controller_generation, None, reason, None))
 }
 
-impl crate::held_fresh_prompt::HeldPromptRuntime for ServerState {
+impl crate::held_fresh_prompt::HostWriterRuntime for ServerState {
     fn admission_signal(&self) -> &crate::agent_prompt_admission::AgentPromptAdmissionSignal {
         &self.agent_prompt_admission
     }
@@ -227,7 +227,7 @@ impl crate::held_fresh_prompt::HeldPromptRuntime for ServerState {
         host_exiting(self)
     }
 
-    fn write_held_prompt(
+    fn write_for_sender(
         &self,
         intent: &terminal_state_protocol::InputIntent,
         input_effect: ControllerInputEffect,

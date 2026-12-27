@@ -562,6 +562,11 @@ h2.chat__heading {
   padding-left: 20px;
 }
 
+.chat__notice .chat__meta-text {
+  align-items: flex-start;
+  text-align: left;
+}
+
 .chat__summary-text {
   margin: 0 0 4px 7px;
   padding-left: 12px;
