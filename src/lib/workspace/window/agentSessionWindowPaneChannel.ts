@@ -61,6 +61,8 @@ export interface AgentSessionPaneChannelPublication<Surface> {
 export interface AgentSessionPaneChannelMirror<Presentation, Command, Outcome> {
 	/** Follows the source pane's presentation; returns the stop. */
 	watch(onPresentation: (presentation: Presentation | null) => void): () => void;
+	/** Ask the source to confirm the current presentation without repeating a command. */
+	rewatch(): void;
 	run(command: Command): Promise<Outcome | undefined>;
 }
 
@@ -80,6 +82,8 @@ export interface AgentSessionPaneChannelSpec<
 	readonly action: Action;
 	/** The Tauri event the source window addresses presentations with. */
 	readonly event: string;
+	/** Discard state owned by the previous page while the new one answers. */
+	readonly withdrawOnSourceReady?: boolean;
 	parsePresentation(value: unknown): Presentation | undefined;
 	parseCommand(value: unknown): Command | undefined;
 	/** Validates a run receipt's outcome; channels whose runs report nothing
@@ -296,7 +300,9 @@ export function createAgentSessionPaneChannel<
 			send: (command: ChannelCommand) => Promise<{ readonly kind: string }>,
 			transport: AgentSessionPaneChannelBackend = backend,
 		): AgentSessionPaneChannelMirror<Presentation, Command, Outcome> {
+			let rewatch: (() => void) | undefined;
 			return {
+				rewatch: () => rewatch?.(),
 				watch: (onPresentation) => {
 					let disposed = false;
 					let lastAccepted = -1;
@@ -317,14 +323,18 @@ export function createAgentSessionPaneChannel<
 						const snapshot = parseSnapshot(result as unknown as Record<string, unknown>);
 						if (snapshot) accept(snapshot, true);
 					};
-					// Reloading loses the source's watchers. Withdraw its old answer
-					// immediately and ignore any outstanding reply from that page.
+					const askAgain = () => {
+						confirmed = false;
+						void ask().catch(() => {});
+					};
+					// Reloading loses the source's watchers. An unmounted pane's
+					// first answer (sequence zero) cannot supersede a publication.
+					// An actual withdrawal advances the sequence like any change.
 					const stopReady = transport.listenSourceReady && disposableListener(
 						transport.listenSourceReady((label) => {
 							if (disposed || !stop || label !== source.sourceWindowLabel) return;
-							confirmed = false;
-							onPresentation(null);
-							void ask().catch(() => {});
+							if (spec.withdrawOnSourceReady) onPresentation(null);
+							askAgain();
 						}),
 					);
 					void transport
@@ -344,11 +354,13 @@ export function createAgentSessionPaneChannel<
 								return;
 							}
 							stop = unlisten;
+							rewatch = askAgain;
 							return ask();
 						})
 						.catch(() => {});
 					return () => {
 						disposed = true;
+						if (rewatch === askAgain) rewatch = undefined;
 						stopReady?.();
 						stop?.();
 						void send({ action: spec.action, step: "unwatch" }).catch(

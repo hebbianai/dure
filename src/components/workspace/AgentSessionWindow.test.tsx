@@ -124,6 +124,7 @@ const mocks = vi.hoisted(() => ({
 		async (_request: Record<string, unknown>): Promise<unknown> => undefined,
 	),
 	followRehost: vi.fn<(presentation: unknown) => void>(),
+	rewatchRehost: vi.fn(),
 	update: vi.fn(async (_request: unknown) => {}),
 	/** The launch presentation the source pane publishes, and its follower. */
 	launchPresentation: undefined as unknown,
@@ -297,6 +298,7 @@ vi.mock("@/lib/workspace/window/agentSessionWindowPaneMirrors", () => {
 							mocks.followRehost.mockImplementation(follow);
 							return () => mocks.followRehost.mockReset();
 						},
+						rewatch: mocks.rewatchRehost,
 						run: (command: unknown) => mocks.update({ ...route(source), command }),
 					}
 				: undefined,
@@ -1330,6 +1332,21 @@ describe("AgentSessionWindowRoot", () => {
 			expect(screen.queryByRole("button", update)).toBeNull();
 			expect(screen.queryByText("Waiting")).toBeNull();
 			expect(mocks.update).toHaveBeenCalledTimes(when === "after" ? 1 : 0);
+		});
+
+		it("allows another press when the source confirms the same offer after a delivery failure", async () => {
+			open(owner);
+			act(() => mocks.followRehost(offer));
+			mocks.update.mockRejectedValueOnce(new Error("transport error"));
+			await act(async () => fireEvent.click(screen.getByRole("button", update)));
+			expect(screen.getByText(missing)).toBeTruthy();
+			expect(screen.queryByRole("button", update)).toBeNull();
+			expect(mocks.rewatchRehost).toHaveBeenCalledOnce();
+			expect(mocks.update).toHaveBeenCalledOnce();
+			act(() => mocks.followRehost(offer));
+			expect(screen.queryByText(missing)).toBeNull();
+			await act(async () => fireEvent.click(screen.getByRole("button", update)));
+			expect(mocks.update).toHaveBeenCalledTimes(2);
 		});
 
 		it("replaces an undeliverable offer with the source pane message until a fresh presentation", async () => {

@@ -28,11 +28,11 @@ import { executeAgentSessionLaunchSelectionStep } from "./agentSessionWindowLaun
 import { agentSessionRehost } from "./agentSessionWindowRehost";
 import { activateLargeViewSourcePane } from "./largeViewSourcePane";
 import { revalidateMountedPaneWindow } from "./mountedPaneWindow";
-import { MAIN_WINDOW_LABEL, spaceWindowAccepts } from "./windowLabel";
+import { currentWindowRole } from "./windowRole";
 
 interface AgentSessionWindowPresentationState {
 	readonly agents: readonly Agent[];
-	readonly spaces: readonly Pick<Space, "id" | "kind">[];
+	readonly spaces: readonly Pick<Space, "id">[];
 }
 
 export interface AgentSessionWindowCommandRuntime {
@@ -107,13 +107,12 @@ function requireSourceAgent(
 		presentationRuntime.readPaneAgentId(desktopId, command.panelId) ===
 		command.agentId;
 	if (matches(command.desktopId)) return;
-	// Move to Space keeps the pane ID. Only the main window publishes
-	// updates, and a popout belongs to another window.
+	// Move to Space and Move to New Window keep the pane ID. The main
+	// window runs updates for agents in every Space, including popouts.
 	if (
 		command.action === "agent_rehost" &&
-		presentationRuntime.readState().spaces.some(
-			(space) => spaceWindowAccepts(space, MAIN_WINDOW_LABEL) && matches(space.id),
-		)
+		currentWindowRole().kind === "main" &&
+		presentationRuntime.readState().spaces.some((space) => matches(space.id))
 	)
 		return;
 	throw new Error(sourceAgentMismatch(command.action));

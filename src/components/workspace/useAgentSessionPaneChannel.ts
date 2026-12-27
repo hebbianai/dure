@@ -42,6 +42,13 @@ export function useAgentSessionPanePublication<Surface>(
 export function useAgentSessionPaneMirror<Presentation, Command, Outcome>(
 	mirror: AgentSessionPaneChannelMirror<Presentation, Command, Outcome> | undefined,
 ): Presentation | null | undefined {
+	return useAgentSessionPaneSnapshot(mirror)?.presentation;
+}
+
+/** Each answer confirms the surface anew, even when its contents are unchanged. */
+export function useAgentSessionPaneSnapshot<Presentation, Command, Outcome>(
+	mirror: AgentSessionPaneChannelMirror<Presentation, Command, Outcome> | undefined,
+) {
 	const [followed, setFollowed] = useState<{
 		mirror: typeof mirror;
 		presentation: Presentation | null;
@@ -51,7 +58,5 @@ export function useAgentSessionPaneMirror<Presentation, Command, Outcome>(
 			mirror?.watch((presentation) => setFollowed({ mirror, presentation })),
 		[mirror],
 	);
-	return followed && followed.mirror === mirror
-		? followed.presentation
-		: undefined;
+	return followed?.mirror === mirror ? followed : undefined;
 }

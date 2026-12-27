@@ -88,7 +88,7 @@ afterEach(async () => {
 });
 
 describe("large window launch pills", () => {
-	it("clears the previous model and watches again only when its source reloads", async () => {
+	it("keeps the current model and watches again only when its source reloads", async () => {
 		const { backend } = windows();
 		let ready: (label: unknown) => void = () => {};
 		const stopReady = vi.fn();
@@ -116,7 +116,7 @@ describe("large window launch pills", () => {
 		const next = { kind: "launch_selection_watched", sequence: 11, presentation: presentation("gpt-5.5-mini") };
 		send.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve(next); }));
 		ready(SOURCE_WINDOW);
-		expect(seen).toHaveBeenLastCalledWith(null);
+		expect(seen).toHaveBeenCalledExactlyOnceWith(presentation());
 		expect(send).toHaveBeenLastCalledWith({ action: "launch_selection", step: "watch" });
 		answer();
 		await settled();
@@ -124,9 +124,10 @@ describe("large window launch pills", () => {
 		// Re-registering the command listener can confirm the very same snapshot.
 		send.mockResolvedValueOnce(next);
 		ready(SOURCE_WINDOW);
-		expect(seen).toHaveBeenLastCalledWith(null);
+		expect(seen.mock.calls).toEqual([[presentation()], [next.presentation]]);
 		await settled();
 		expect(seen).toHaveBeenLastCalledWith(next.presentation);
+		expect(send).toHaveBeenCalledTimes(3);
 		stop();
 		expect(stopReady).toHaveBeenCalledOnce();
 	});

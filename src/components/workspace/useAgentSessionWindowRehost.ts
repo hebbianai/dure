@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
 import { usePaneAgentUpdate } from "@/components/agents/useAgentUpdate";
 import {
-	useAgentSessionPaneMirror,
 	useAgentSessionPanePublication,
+	useAgentSessionPaneSnapshot,
 } from "@/components/workspace/useAgentSessionPaneChannel";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
@@ -72,14 +72,14 @@ export function useAgentSessionWindowRehost(
 			}),
 		[agentId, windowLabel, paneOwnerId],
 	);
-	const presentation = useAgentSessionPaneMirror(mirror);
-	const [undelivered, setUndelivered] =
-		useState<AgentRehostSurface["presentation"]>();
+	const snapshot = useAgentSessionPaneSnapshot(mirror);
+	const presentation = snapshot?.presentation;
+	const [undelivered, setUndelivered] = useState<typeof snapshot>();
 	// No source, a silent older window and a window with nothing to offer
 	// all leave the composer's quiet reason alone.
 	if (!mirror || (!presentation?.version && !presentation?.rowText))
 		return undefined;
-	if (presentation === undelivered) {
+	if (snapshot === undelivered) {
 		return {
 			presentation: {
 				version: null,
@@ -97,7 +97,10 @@ export function useAgentSessionWindowRehost(
 				await mirror.run(command);
 			} catch {
 				// A late failure cannot replace a newer row or a new source.
-				setUndelivered(presentation);
+				setUndelivered(snapshot);
+				// Unchanged offers are not broadcast again. Ask once, without
+				// retrying an update whose delivery is uncertain.
+				mirror.rewatch();
 			}
 		},
 	};

@@ -36,6 +36,7 @@ export const agentSessionRehost = createAgentSessionPaneChannel<
 >({
 	action: "agent_rehost",
 	event: "dure://agent-session/agent-rehost",
+	withdrawOnSourceReady: true,
 	parsePresentation(value) {
 		if (!isRecord(value)) return;
 		const { version, rowText, refused, refreshing } = value;

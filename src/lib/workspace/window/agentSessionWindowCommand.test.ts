@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { STRUCTURED_AGENT_PANE_UNAVAILABLE } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { t } from "@/lib/i18n";
 import * as bridge from "@/lib/platform/tauriBridge";
 import {
@@ -97,6 +98,15 @@ function movePlan(operationId = "operation-1") {
 	};
 }
 
+function paneEvents() {
+	const listeners = new Map<string, (payload: unknown) => void>();
+	const listen = vi.spyOn(bridge, "listenWhenReady").mockImplementation(async (event, handle) => {
+		listeners.set(event, (payload) => handle({ event, id: 1, payload }));
+		return () => { listeners.delete(event); };
+	});
+	return { listeners, listen };
+}
+
 describe("large-view source command routing", () => {
 	it("announces the source only after its commands can be watched", async () => {
 		let installed!: () => void;
@@ -118,6 +128,34 @@ describe("large-view source command routing", () => {
 		}
 	});
 
+	it("keeps Chat unlocked through an empty first watch after reload until a real withdrawal", async () => {
+		const backend = transport();
+		const chat = { ...STRUCTURED_AGENT_PANE_UNAVAILABLE, inputLocked: false };
+		const execute = vi.fn()
+			.mockResolvedValueOnce({ kind: "chat_pane_watched", sequence: 1, presentation: chat })
+			.mockResolvedValueOnce({ kind: "chat_pane_watched", sequence: 0, presentation: null });
+		const unsubscribe = subscribeAgentSessionWindowCommands(execute, backend);
+		const { listeners, listen } = paneEvents();
+		const seen = vi.fn();
+		const stop = agentSessionWindowChatPane(sourceRoute, backend)?.watch(seen);
+		try {
+			await vi.waitFor(() => expect(seen).toHaveBeenCalledExactlyOnceWith(chat));
+			listeners.get("dure://agent-session/source-ready")?.(sourceRoute.sourceWindowLabel);
+			await vi.waitFor(() => expect(backend.emitResult).toHaveBeenCalledTimes(2));
+			expect(seen).toHaveBeenCalledExactlyOnceWith(chat);
+			const deliver = listeners.get("dure://agent-session/chat-pane");
+			const source = { sourceWindowLabel: sourceRoute.sourceWindowLabel, paneId: "agent:agent-1" };
+			const next = { ...chat, newConversation: true };
+			deliver?.({ ...source, sequence: 2, presentation: next });
+			deliver?.({ ...source, sequence: 3, presentation: null });
+			expect(seen.mock.calls).toEqual([[chat], [next], [null]]);
+		} finally {
+			stop?.();
+			unsubscribe();
+			listen.mockRestore();
+		}
+	});
+
 	it("follows agent-keyed progress and drops the old row while a reloaded source answers", async () => {
 		const backend = transport();
 		const offer = { version: "0.3.81", refreshing: false, refused: false, rowText: null };
@@ -125,13 +163,10 @@ describe("large-view source command routing", () => {
 		const answer = { kind: "agent_rehost_watched" as const, sequence: 3, presentation: offer };
 		const execute = vi.fn(async () => answer);
 		const unsubscribe = subscribeAgentSessionWindowCommands(execute, backend);
-		const listeners = new Map<string, (payload: unknown) => void>();
-		const listen = vi.spyOn(bridge, "listenWhenReady").mockImplementation(async (event, handle) => {
-			listeners.set(event, (payload) => handle({ event, id: 1, payload }));
-			return () => { listeners.delete(event); };
-		});
+		const { listeners, listen } = paneEvents();
 		const seen = vi.fn();
-		const stop = agentSessionWindowRehost(sourceRoute, backend)?.watch(seen);
+		const mirror = agentSessionWindowRehost(sourceRoute, backend);
+		const stop = mirror?.watch(seen);
 		try {
 			await vi.waitFor(() => expect(seen).toHaveBeenCalledExactlyOnceWith(offer));
 			const deliver = listeners.get("dure://agent-session/agent-rehost");
@@ -145,6 +180,13 @@ describe("large-view source command routing", () => {
 			expect(seen).toHaveBeenLastCalledWith(null);
 			await vi.waitFor(() => expect(seen).toHaveBeenLastCalledWith(offer));
 			expect(execute).toHaveBeenCalledTimes(2);
+			// After a failed press the source can confirm the very same offer.
+			execute.mockResolvedValueOnce({ ...answer, sequence: 5 });
+			mirror?.rewatch();
+			await vi.waitFor(() => expect(seen.mock.calls).toEqual([
+				[offer], [row], [null], [offer], [offer],
+			]));
+			expect(execute).toHaveBeenLastCalledWith(expect.objectContaining({ step: "watch" }));
 		} finally {
 			stop?.();
 			unsubscribe();

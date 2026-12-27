@@ -939,6 +939,20 @@ describe("Pro conversation view", () => {
 			});
 		});
 
+		it("runs the main window's offer through the original route after Move to New Window", async () => {
+			await expect(watch()).resolves.toMatchObject({ presentation: offer });
+			act(() => useStore.setState(({ layouts, spaces }) => ({
+				spaces: [...spaces, { id: "popout", name: "Popout", kind: "popout" }],
+				layouts: { popout: layouts.space },
+			})));
+			mocks.update.mockResolvedValueOnce({ kind: "waiting", reason: "agent_working", message: "" });
+			await act(press);
+			expect(mocks.update).toHaveBeenCalledOnce();
+			await expect(watch()).resolves.toMatchObject({
+				presentation: { ...offer, version: null, rowText: t("agents.update.state.working") },
+			});
+		});
+
 		it("accepts the original route after Move to Space and rejects it once the pane is gone", async () => {
 			await expect(watch()).resolves.toMatchObject({ presentation: offer });
 			act(() => useStore.setState(({ layouts }) => ({ layouts: { other: layouts.space } })));
