@@ -149,12 +149,6 @@ const WHERE_ANSWERED = "They answer in the main window of their Dure app, for a 
 export const startWaits = (receipt) => holdsPrompt(receipt) ||
   receipt?.state !== "succeeded" && (waitsForFolderTrust(receipt) || gateNamedBy(receipt?.recovery?.error_code) !== null);
 
-/** Whether a Run that has not succeeded was made all the same and only waits:
- * its agent stands at a first-run gate, its Host holds the prompt until the
- * agent takes one, or Dure asks the person about its folder before the start. */
-export const startWaits = (receipt) => holdsPrompt(receipt) ||
-  receipt?.state !== "succeeded" && (waitsForFolderTrust(receipt) || gateNamedBy(receipt?.recovery?.error_code) !== null);
-
 /** Where a Run stands whose folder the person hasn't trusted, whoever started
  * it: Dure asks them in its own window and starts the agent on their answer,
  * or they said no. Null for any other Run. */
