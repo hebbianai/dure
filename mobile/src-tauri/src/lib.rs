@@ -2897,11 +2897,17 @@ fn describe(
             .map(hub_key_asks::HubProbeKeyAsk::from)
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
-        // The screen draws both alike: each on a server says so itself.
+        // The screen draws both alike: each on a server says so itself, and one
+        // that doesn't would read as the computer's own folder.
         folder_questions: catalog
             .folder_questions
             .iter()
-            .chain(&catalog.server_folder_questions)
+            .chain(
+                catalog
+                    .server_folder_questions
+                    .iter()
+                    .filter(|asked| asked.server.is_some()),
+            )
             .cloned()
             .collect(),
         folder_answer: catalog.folder_answer,
@@ -3807,8 +3813,12 @@ mod tests {
             "../../../crates/dure-hub-protocol/testdata/folder-question-v1.json"
         ))
         .unwrap();
-        let catalog: dure_hub_protocol::catalog::HubCatalog =
+        let mut catalog: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog"].clone()).unwrap();
+        // One on no server is nobody's: it isn't shown as this computer's folder.
+        let mut nameless = catalog.server_folder_questions[0].clone();
+        nameless.server = None;
+        catalog.server_folder_questions.push(nameless);
         let ack = dure_hub_protocol::hello::HubHelloAck {
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
