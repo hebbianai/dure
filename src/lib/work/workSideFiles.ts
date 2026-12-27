@@ -63,7 +63,8 @@ export function extractWorkSideFiles(
 	const seenLinks = new Set<string>();
 
 	for (const message of agentMessages) {
-		if (message.attachments && message.attachments.length > 0) {
+		// Of a file sent again, the newest version alone.
+		if (message.attachments && message.attachments.length > 0 && message.replacedBy === undefined) {
 			for (const attachment of message.attachments) {
 				files.push({
 					key: `${message.seq}:${attachment.id}`,

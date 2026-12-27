@@ -12,7 +12,7 @@ import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
 import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { t } from "@/lib/i18n";
-import { askedMessagePlace } from "@/lib/team/askedMessage";
+import { askedMessagePlace, askedMessageRow } from "@/lib/team/askedMessage";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type { ConversationKey, TeamNotice } from "@/lib/team/teamModel";
 import { noticeText } from "@/lib/team/teamNotices";
@@ -122,14 +122,15 @@ export function TeamTimeline({
 	// Among the rows it is brought on screen once, and marked for a moment.
 	const wanted = going?.conversation === conversation ? going : undefined;
 	const place = wanted && askedMessagePlace(rows, wanted.seq, earlier);
-	const [marked, setMarked] = useState<{ key: string; focus: boolean } | null>(null);
+	const [marked, setMarked] = useState<{ key: string; seq: number; focus: boolean } | null>(null);
+	const wantedRow = wanted && place === "here" ? askedMessageRow(rows, wanted.seq) : undefined;
 	const showRow = useMemo(
-		() => (wanted && place === "here" ? { key: `message:${wanted.seq}`, token: wanted.token } : undefined),
-		[wanted, place],
+		() => (wanted && wantedRow !== undefined ? { key: wantedRow, token: wanted.token } : undefined),
+		[wanted, wantedRow],
 	);
 	useEffect(() => {
 		if (!showRow || !wanted) return;
-		setMarked({ key: showRow.key, focus: !wanted.focusStays });
+		setMarked({ key: showRow.key, seq: wanted.seq, focus: !wanted.focusStays });
 		setGoing(null);
 	}, [showRow, wanted]);
 	// A click on what names a message never does nothing. One before the
@@ -254,6 +255,9 @@ export function TeamTimeline({
 							message={row.message}
 							grouped={row.grouped}
 							thread={row.thread}
+							versions={row.versions}
+							newer={row.newer}
+							asked={highlighted ? marked.seq : undefined}
 							granted={granted}
 							inThread={inThread}
 							onOpenThread={onOpenThread}
@@ -282,7 +286,7 @@ export function TeamTimeline({
 			teamPictures(
 				actions,
 				conversation,
-				rows.flatMap((row) => (row.kind === "message" ? [row.message] : [])),
+				rows.flatMap((row) => (row.kind === "message" ? [...(row.versions?.messages ?? []), row.message] : [])),
 			),
 		[actions, conversation, rows],
 	);
