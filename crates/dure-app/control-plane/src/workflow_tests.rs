@@ -92,6 +92,7 @@ mod first_prompt_tests;
 mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
+pub(super) mod hmux_query;
 mod inbox_digest_tests;
 mod kept_notice_tests;
 mod managed_create_reconcile_tests;
@@ -9390,6 +9391,7 @@ async fn exact_existing_session_persists_then_wakes_once_without_replaying_messa
     assert_eq!(
         wake_requests[0].intent,
         WorkflowPromptDeliveryIntentV1::AgentMessage {
+            work_message: false,
             provider_conversation_id: "coordinator-conversation".into(),
             limit_resets_at_ms: None,
             // The one message waits, from no recorded sender.

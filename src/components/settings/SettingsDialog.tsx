@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Button } from "@/components/ui/button";
 import { PageTitle } from "./PageTitle";
@@ -38,6 +38,7 @@ import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settin
 import { betaSetting, type PageId, settingsNavigationGroups } from "./settingsNav";
 import { useAccountsPageState } from "./useAccountsPageState";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
+import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
@@ -55,6 +56,7 @@ export type { PageId };
 type Destination = {
   route: PageId;
   label?: string;
+  focusPage?: boolean;
   server?: string;
   provider?: Provider;
 };
@@ -108,10 +110,12 @@ export function SettingsDialog({
   }, [initialPage, initialServer, initialProvider]);
   const providers = useAvailableProviders();
   const { accounts } = useAccountsPageState();
+  // Search finds the Grok Build switch only while the page has it.
+  const usage = useAccountUsageReport("grok", query !== "");
   const mode = useInterfaceMode();
   const nav = useMemo(
-    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts),
-    [mac, team, backends, personal?.offered, providers, accounts],
+    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts, usage),
+    [mac, team, backends, personal?.offered, providers, accounts, usage],
   );
   const page = settingsPageFor(nav, route) ??
     (route === "macos" ? "privacy" : route === "backends" ? "servers" : "appearance");
@@ -123,7 +127,9 @@ export function SettingsDialog({
 
   // Only a committed result opens a panel. Typing must not trigger scans or pairing.
   function choose(item: typeof items[number]) {
-    show({ route: item.target ?? item.id, label: searching ? item.label : undefined });
+    show(item.target
+      ? { route: item.target, label: item.label }
+      : { route: item.id, focusPage: searching });
     setQuery("");
     setNarrowNavOpen(false);
   }
@@ -139,14 +145,19 @@ export function SettingsDialog({
     return searching ? `settings-result-${items.indexOf(item)}` : `settings-nav-${item.id}`;
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = content.current;
     if (!root) return;
+    root.scrollTop = 0;
+    // A lower section can share the page's route. Only follow explicit targets.
+    if (route === page && !label) {
+      if (destination.focusPage) root.focus({ preventScroll: true });
+      return;
+    }
     const row = label && Array.from(root.querySelectorAll<HTMLElement>("[data-setting], [aria-label]"))
       .find(el => el.dataset.setting === label || el.getAttribute("aria-label") === label);
     const section = Array.from(root.querySelectorAll<HTMLElement>("[data-section]")).find(el => el.dataset.section === route);
     const target = row || section?.querySelector<HTMLElement>(":scope > summary") || section;
-    root.scrollTop = 0;
     target?.scrollIntoView?.({ block: row ? "center" : "nearest" });
     if (label) {
       const focus = target ?? root;

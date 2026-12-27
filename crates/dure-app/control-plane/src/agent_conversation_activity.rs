@@ -421,7 +421,8 @@ async fn activity(
     let unavailable = |_| "agent_activity_unavailable".to_string();
     let mut attention_since_ms = None;
     let (working, attention, attention_id, wait) = if lifecycle == ActivityLifecycle::Running {
-        let page = read_tail(store, &binding, 1)
+        // A cloud turn's loss is two rows, committed together.
+        let page = read_tail(store, &binding, 2)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;

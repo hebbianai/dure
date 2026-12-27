@@ -36,7 +36,7 @@ export const START_LOGIN_CODES: ReadonlySet<string> = new Set([
 ]);
 const RUNTIME_NO_ROOM = "claude_conversation_runtime_no_room";
 const BRANCH_OPEN = "workspace_branch_already_checked_out";
-const FOLDER_GONE = "agent_runtime_workspace_unavailable";
+export const FOLDER_GONE = "agent_runtime_workspace_unavailable";
 /** The start waits for the person to trust its folder (#3460). */
 export const FOLDER_WAITING = "agent_spawn_waiting_for_folder_trust";
 const NOT_A_REPOSITORY: ReadonlySet<string> = new Set([

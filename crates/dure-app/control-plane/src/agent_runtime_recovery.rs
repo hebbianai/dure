@@ -454,6 +454,24 @@ impl StableRuntimeRequests {
         None
     }
 
+    /// Whether recovery tried `binding`'s runtime and left it without a
+    /// provider.
+    pub(crate) fn left_without_provider(&self, binding: &AgentInteractionBindingV1) -> bool {
+        self.0.lock().is_ok_and(|requests| {
+            requests
+                .unrecovered
+                .get(&binding.agent_id)
+                .is_some_and(|(runtime, retry)| {
+                    runtime == &binding.runtime && !matches!(retry, Retry::Once)
+                })
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn leave_without_provider(&self, binding: &AgentInteractionBindingV1) {
+        self.hold(&binding.agent_id, binding.runtime.clone(), Retry::Resume);
+    }
+
     /// A relaunch can rotate the binding even when it fails. Follow the
     /// exact successor so neither a new generation nor queued input buys
     /// another retry. A different selection is free to recover.

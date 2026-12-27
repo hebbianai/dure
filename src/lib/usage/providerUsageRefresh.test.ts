@@ -53,6 +53,7 @@ describe("refreshProviderUsage", () => {
 				credentialId: "acc-agy",
 				directory: "/tmp/antigravity-work",
 			},
+			{ providerId: "grok", credentialId: null, directory: null },
 		]);
 		expect(mocks.usageRefresh).toHaveBeenCalledWith("antigravity");
 		expect(received).toEqual([{ fiveHours, twentyFourHours }]);
