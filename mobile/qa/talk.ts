@@ -535,7 +535,7 @@ const view = createTalkView({
 		takeBack: async () => ({ result: "taken_back" }),
 	} } : {}),
 	...(asks ? { asks } : {}),
-	...(scene === "account" ? { launch: { seq: 1, notice: { reason: "first", leftPercent: 43, resetsAtMs: now + 21.5 * 60 * MINUTE,
+	...(scene === "account" ? { launch: { seq: seq - 1, notice: { reason: "first", leftPercent: 43, resetsAtMs: now + 21.5 * 60 * MINUTE,
 		name: query.has("long") ? "client-project-shared-account" : "Home" } } } : {}),
 	computer,
 	...(scene === "server" ? { files: false } : {}),
