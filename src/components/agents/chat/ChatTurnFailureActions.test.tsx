@@ -642,7 +642,7 @@ describe("a failed turn's actions", () => {
 		expect(button(t("agents.chat.recovery.goOn"))).toBeTruthy();
 		const agent = { id: value.draftIdentity.agentId } as Agent;
 		const work = renderHook(() => useGoOn(agent, value.page!.latestFailure!.itemId));
-		act(() => work.result.current!.run());
+		act(() => void work.result.current!.run());
 		expect(mocks.writeFirst).toHaveBeenCalledOnce();
 		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
 	});
