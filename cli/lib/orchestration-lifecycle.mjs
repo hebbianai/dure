@@ -376,7 +376,7 @@ function argumentValue(argumentsList, name) {
   return argumentsList[index + 1];
 }
 
-if (process.argv[1] === new URL(import.meta.url).pathname) {
+if (import.meta.main) {
   await runEntryPoint(async () => {
     const argumentsList = process.argv.slice(2);
     const event = argumentValue(argumentsList, "--event") ?? "session_start";
