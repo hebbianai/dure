@@ -830,12 +830,13 @@ describe("talkView", () => {
 			expect(field()).toEqual(before);
 		});
 
-		it("is offered for no chosen answer, secret, deleted message or somebody else's", async () => {
+		it("is offered for no chosen answer, quote, secret, deleted message or somebody else's", async () => {
 			await shows([
 				missed("delivery.write_failed", { answers: { seq: 1, value: { kind: "select", optionIds: ["a"] } } }),
 				missed("delivery.write_failed", { id: "m-2", seq: 2, clientId: `offer-${"a".repeat(32)}` }),
 				missed("delivery.write_failed", { id: "m-3", seq: 3, deletedAtMs: AT }),
 				missed("delivery.write_failed", { id: "m-4", seq: 4, author: AGENT }),
+				missed("delivery.write_failed", { id: "m-5", seq: 5, answers: { seq: 1 } }),
 			]);
 			expect(host.textContent).toContain(lost());
 			expect(buttons()).toEqual([]);

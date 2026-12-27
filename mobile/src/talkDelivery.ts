@@ -125,13 +125,14 @@ export function createTalkDelivery(options: TalkDeliveryOptions) {
 	}
 
 	/** Whether `message`, held for `reason`, may go again as the person's own
-	 * words. A chosen answer and a secret stand once. */
+	 * words. A chosen answer and a secret stand once, and a phone's post can't
+	 * quote: without its quote the message would say something else. */
 	const offers = (message: TeamMessage, reason: string): boolean =>
 		canSendAgain(reason) &&
 		options.mayWrite(message) &&
 		message.deletedAtMs === undefined &&
 		!message.ask &&
-		message.answers?.value === undefined &&
+		message.answers === undefined &&
 		!isSentSecret(message) &&
 		(options.files !== undefined || !message.attachments?.length);
 
