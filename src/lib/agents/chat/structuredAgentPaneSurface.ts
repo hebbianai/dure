@@ -66,6 +66,13 @@ interface StructuredAgentPaneRecoveryV1 {
 		readonly provider: Provider;
 		readonly moving: boolean;
 	} | null;
+	/** A model with room on the same login, by name, that the failed turn can
+	 * go on with (#4621); `failed` is what the last press came to. */
+	readonly goOnWithModel?: {
+		readonly name: string;
+		readonly moving: boolean;
+		readonly failed?: string;
+	};
 	/** Why the person's press didn't move the agent, in words, and where to.
 	 * Not `failed` while the move may still go ahead: under way, or not learnt
 	 * in time (#2662). */
@@ -177,6 +184,7 @@ export type StructuredAgentPaneCommand =
 	| { readonly kind: "dismiss_conversation_failure" }
 	| { readonly kind: "recovery_switch_account" }
 	| { readonly kind: "recovery_move_provider" }
+	| { readonly kind: "recovery_go_on_with_model" }
 	| { readonly kind: "sign_in" }
 	/** The Agent's login was signed in again on its backend, in the dialog of
 	 * the surface that says so. */
@@ -276,6 +284,7 @@ function parseRecovery(
 			"held",
 			"moves",
 			"goOnWith",
+			"goOnWithModel",
 			"moveFailure",
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
@@ -283,6 +292,7 @@ function parseRecovery(
 		!nullableText(candidate.signInDirectory, ID_LIMIT) ||
 		typeof candidate.answered !== "boolean" ||
 		(candidate.limit !== undefined && !failureLimit(candidate.limit)) ||
+		(candidate.goOnWithModel !== undefined && !goOnWithModel(candidate.goOnWithModel)) ||
 		!(
 			candidate.continuesAtMs === null ||
 			nonNegativeInteger(candidate.continuesAtMs)
@@ -312,8 +322,22 @@ function parseRecovery(
 		held,
 		moves,
 		goOnWith,
+		...(candidate.goOnWithModel !== undefined && {
+			goOnWithModel: candidate.goOnWithModel as StructuredAgentPaneRecoveryV1["goOnWithModel"],
+		}),
 		moveFailure,
 	};
+}
+
+function goOnWithModel(value: unknown): boolean {
+	const offer = record(value);
+	return (
+		!!offer &&
+		hasOnlyKeys(offer, ["name", "moving", "failed"]) &&
+		identifier(offer.name) &&
+		typeof offer.moving === "boolean" &&
+		(offer.failed === undefined || boundedText(offer.failed))
+	);
 }
 
 function provider(value: unknown): value is Provider {
@@ -530,6 +554,7 @@ const PLAIN_COMMANDS = new Set([
 	"dismiss_conversation_failure",
 	"recovery_switch_account",
 	"recovery_move_provider",
+	"recovery_go_on_with_model",
 	"sign_in",
 	"signed_in",
 	"resume_runtime_repair",

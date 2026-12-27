@@ -269,6 +269,7 @@ describe("a failed turn in the chat", () => {
 
   it.each([
     ["usage_limit", undefined, undefined, "agents.chat.turnFailure.usageLimit", null],
+    ["usage_limit", { error: "model_quota_exhausted" }, undefined, "agents.chat.turnFailure.thisModelLimit", null],
     ["rate_limit", { error: "rate_limit", status: 429 }, "Rate limited", "agents.chat.turnFailure.rateLimit", "HTTP 429 · Rate limited"],
     ["authentication_failed", { error: "authentication_failed", status: 401 }, "API Error: 401 OAuth token has expired.",
       "agents.chat.turnFailure.authenticationFailed", "API Error: 401 OAuth token has expired."],

@@ -785,15 +785,13 @@ it.each(["terminal", "chat"])("names the group a %s agent's login used up, and g
 
 it.each(["failed", "pending"] as const)("tells the agent nothing while its model hasn't changed: %s (#4621)", async (outcome) => {
 	groupLimit(2, {
-		errorMessage: t("agents.runtime.pickFailed"),
 		switchSelection: (async () => ({ outcome, error: { code: "x", message: "x", retryable: false } })) as never,
 	});
 	stoppedAtGroup(outcome === "failed" ? 14_003 : 14_004);
 	await screen.findByRole("button", { name: withNeon });
 	await press(withNeon);
 	expect(calls.tell).not.toHaveBeenCalled();
-	// An error of the launch settings that this press didn't cause isn't its own.
-	expect(screen.queryByText(t("agents.runtime.pickFailed")) !== null).toBe(outcome === "failed");
+	expect(screen.queryByText(t("agents.chat.recovery.goOnWithModelFailed")) !== null).toBe(outcome === "failed");
 	expect(screen.getByRole("button", { name: withNeon })).toBeTruthy();
 });
 
@@ -806,7 +804,8 @@ it("offers no model where the login's other group is used up too (#4621)", async
 
 it("says so where the model changed and the agent wasn't told, on the card or once it is gone (#4621)", async () => {
 	const notice = { reason: "unavailable" as const };
-	const untold = t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon", reason: noticeText(notice, undefined) });
+	const untold = t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" });
+	const reason = noticeText(notice, undefined);
 	calls.tell.mockResolvedValue({ taken: false, notice });
 	groupLimit(2);
 	// A stop of its own: the fixture's was already told to go on.
@@ -815,8 +814,12 @@ it("says so where the model changed and the agent wasn't told, on the card or on
 	failed("usage_limit", { page: page && { ...page, latestFailure } }, groupedChat, true);
 	await screen.findByRole("button", { name: withNeon });
 	await press(withNeon);
-	expect(await screen.findByText(untold)).toBeTruthy();
+	expect(await screen.findByText(`${untold} ${t("agents.chat.recovery.goOnAgain")} ${reason}`)).toBeTruthy();
 	expect(screen.getByRole("button", { name: withNeon })).toBeTruthy();
+	// A reason that only says it didn't go through adds nothing.
+	calls.tell.mockResolvedValue({ taken: false, notice: { reason: "something_new" } });
+	await press(withNeon);
+	expect(await screen.findByText(`${untold} ${t("agents.chat.recovery.goOnAgain")}`)).toBeTruthy();
 	cleanup();
 
 	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
@@ -826,7 +829,8 @@ it("says so where the model changed and the agent wasn't told, on the card or on
 	await press(withNeon);
 	card.unmount();
 	await act(async () => answer({ taken: false, notice }));
-	expect(calls.toast).toHaveBeenCalledWith(untold);
+	// No button is left to press.
+	expect(calls.toast).toHaveBeenCalledWith(`${untold} ${reason}`);
 });
 
 it("keeps the group that stopped the turn, and reads which others have room while the card stands (#4621)", async () => {

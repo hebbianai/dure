@@ -147,6 +147,14 @@ describe("presentTurnFailure", () => {
 		).toBe("HTTP 429");
 	});
 
+	it("says a used-up quota is the model's when the provider says only that (#1925)", () => {
+		expect(presentTurnFailure("usage_limit", cause("model_quota_exhausted", null, null))).toEqual({
+			copy: "agents.chat.turnFailure.thisModelLimit",
+			detail: null,
+			recoveries: ["switch_account"],
+		});
+	});
+
 	it("keeps a credential reason's sentence and recoveries, with the provider's words", () => {
 		const words =
 			"Failed to authenticate. API Error: 401 OAuth token has expired.";

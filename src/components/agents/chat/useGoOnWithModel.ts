@@ -1,0 +1,108 @@
+import { useEffect, useRef, useState } from "react";
+import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
+import type { GoOn } from "@/components/agents/chat/useGoOn";
+import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
+import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
+import type { FailureLimit } from "@/lib/agents/chat/turnFailureReason";
+import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
+import { t } from "@/lib/i18n";
+import type { TeamNotice } from "@/lib/team/teamModel";
+import { noticeKey, noticeText } from "@/lib/team/teamNotices";
+import { showErrorToast } from "@/lib/toast";
+import { type ModelGroups, modelWithRoom } from "@/lib/usage/quotaGroup";
+import type { Provider } from "@/types";
+
+/** The groups of the login that `limit` stopped, where one beside the used-up
+ * one has room. */
+export function groupsWithRoom(limit: FailureLimit | undefined): ModelGroups | undefined {
+	return limit?.groups?.withRoom.some((group) => group !== limit.model) ? limit.groups : undefined;
+}
+
+/** That the model changed and the agent wasn't told, with the reason where one
+ * is known and, while the button is there, what to press. */
+function untoldText(model: string, notice: TeamNotice, again: boolean): string {
+	return [
+		t("agents.chat.recovery.goOnWithModelUntold", { model }),
+		...(again ? [t("agents.chat.recovery.goOnAgain")] : []),
+		...(noticeKey(notice.reason, notice.profile) === "team.notice.notDone" ? [] : [noticeText(notice, undefined)]),
+	].join(" ");
+}
+
+/** Goes on, in one press, with a model of a group that has room on the same
+ * login, for an agent whose model's group reached its `limit` (#4621): the
+ * model change its `launch` settings make, which keeps the conversation, then
+ * `goOn`. Work's card and the agent's own Chat both offer it from here. None
+ * while no group is known to have room, or once the agent was told. */
+export function useGoOnWithModel({
+	provider,
+	limit,
+	launch,
+	catalogSource,
+	busy,
+	goOn,
+}: {
+	readonly provider: Provider;
+	readonly limit: FailureLimit | undefined;
+	readonly launch: AgentRuntimeLaunchSelectionView | undefined;
+	readonly catalogSource: ProviderCatalogSource | undefined;
+	/** Its runtime changes now. */
+	readonly busy: boolean;
+	readonly goOn: GoOn | undefined;
+}): ChatTurnFailureRecovery["goOnWithModel"] {
+	const groups = groupsWithRoom(limit);
+	const { catalog, refresh } = useProviderCatalog(groups && catalogSource);
+	// What came of the last press here: the model stayed, or it changed and the
+	// agent wasn't told.
+	const [failed, setFailed] = useState<"model" | TeamNotice>();
+	const shown = useRef(true);
+	useEffect(() => {
+		shown.current = true;
+		return () => {
+			shown.current = false;
+		};
+	}, []);
+	const load = useRef(refresh);
+	load.current = refresh;
+	// The button names a model, so the login's models are read for it here and
+	// not when a menu opens.
+	const source = groups && catalogSource?.key;
+	useEffect(() => {
+		if (source !== undefined) void load.current();
+	}, [source]);
+	if (!groups || !launch?.loaded || launch.pending || !catalog || !goOn || goOn.told) return undefined;
+	const { actions, modelOptions } = agentRuntimeSettingActions({
+		provider,
+		launch,
+		models: catalog.models,
+		observedModel: null,
+		busy,
+	});
+	const model = modelWithRoom(
+		groups,
+		limit?.model,
+		modelOptions.filter(({ unavailableReason }) => unavailableReason === undefined),
+	);
+	if (!model) return undefined;
+	const note =
+		failed &&
+		(failed === "model" ? t("agents.chat.recovery.goOnWithModelFailed") : untoldText(model.label, failed, true));
+	const run = async () => {
+		setFailed(undefined);
+		const { outcome } = await actions["settings.model"]({ value: model.value });
+		if (outcome === "refused" || outcome === "failed") return setFailed("model");
+		// One that waits for the agent's rest hasn't changed the model yet.
+		if (outcome === "pending") return;
+		const notice = await goOn.run();
+		if (notice === undefined) return;
+		// A terminal agent starts again with the model, and its card is gone.
+		if (shown.current) setFailed(notice);
+		else showErrorToast(untoldText(model.label, notice, false));
+	};
+	return {
+		name: model.label,
+		moving: busy,
+		...(note !== undefined && { failed: note }),
+		run: () => void run(),
+	};
+}

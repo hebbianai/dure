@@ -22,7 +22,6 @@ export function failureLimitOf({
 	readonly observed: Pick<AccountUsageObservation, "full" | "modelWindows" | "groups"> | undefined;
 }): FailureLimit | undefined {
 	const full = observed?.full;
-	if (full && full.model === undefined) return full;
 	// Such a login has no limit but its groups'. The model's own stopped the
 	// turn, also while the reading is from before it was full. A later reading
 	// that shows only another one full says the model has changed since.
@@ -37,6 +36,7 @@ export function failureLimitOf({
 			...(stopped?.resetsAtMs !== undefined && { resetsAtMs: stopped.resetsAtMs }),
 		};
 	}
+	if (full && full.model === undefined) return full;
 	const named = typeof words === "string" ? LIMIT_WORDS.exec(words)?.[1] : undefined;
 	if (named === undefined) return full;
 	// A model's name is capitalized; "5-hour" and "weekly" are over every model.

@@ -265,6 +265,9 @@ fn said(page: &AgentTimelinePageV1) -> Vec<String> {
             AgentTimelineItemBodyV1::Error { code, message } => {
                 Some(format!("Error {code}: {message}"))
             }
+            body @ AgentTimelineItemBodyV1::ProviderEvidence { .. } => {
+                AgentTurnFailureCauseV1::read(body).map(|cause| format!("Cause {:?}", cause.error))
+            }
             _ => None,
         })
         .collect()
@@ -380,6 +383,7 @@ fn failure(message: &str, words: &str) -> Value {
 #[tokio::test]
 async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_words() {
     const QUOTA: &str = "You have exhausted your quota on this model.";
+    const CAUSE: &str = "Cause Some(\"model_quota_exhausted\")";
     let (temporary, service, binding, acp, attached) =
         attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
     let attached = attached.unwrap();
@@ -393,11 +397,16 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
     acp.update(unnamed(""));
     acp.end_prompt(end_turn()).await;
     let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
-    assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
-    let failed = format!("Error provider_error: {QUOTA}");
+    assert_eq!(turn_ends(&page), ["TurnFailed usage_limit"]);
+    let failed = format!("Error usage_limit: {QUOTA}");
     assert_eq!(
         said(&page),
-        ["User: Prompt 1", "Assistant: I will start", failed.as_str()]
+        [
+            "User: Prompt 1",
+            "Assistant: I will start",
+            CAUSE,
+            failed.as_str()
+        ]
     );
 
     // A warning the agent goes on after is its text, in its place, and so is
@@ -420,7 +429,7 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
         ["TurnCompleted".to_owned(), "TurnCanceled".to_owned()]
     );
     assert_eq!(
-        said(&page)[3..],
+        said(&page)[4..],
         [
             "User: Prompt 2",
             "Assistant: \n⚠ Careful\n",
@@ -449,7 +458,7 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
         )]),
         ..Agent::in_mode("default")
     };
-    let (_acp, attached) = attach_again(
+    let (acp, attached) = attach_again(
         &temporary,
         &service,
         &current,
@@ -458,37 +467,65 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
         settings(ProviderPermissionModeV1::Default),
     )
     .await;
-    let _attached = attached.unwrap();
-    let page = until(&service, &binding, |page| turn_ends(page).len() == 4).await;
-    assert_eq!(turn_ends(&page)[3], "TurnFailed provider_error");
-    assert_eq!(said(&page)[9..], ["User: Prompt 4", failed.as_str()]);
-}
-
-/// agy 1.6.4 says that a group of its models is used up in the words of such
-/// a message alone, as observed with a model that answers 429 (#4621).
-#[tokio::test]
-async fn a_turn_a_usage_limit_ended_fails_for_that_reason() {
-    const LIMIT: &str = "agent executor error: generating and executing: Error 429, Message: \
-        5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit \
-        to reset. Resets in 4h26m29s., Status: RESOURCE_EXHAUSTED, Details: []";
-    let (_temporary, service, binding, acp, attached) =
-        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
     let attached = attached.unwrap();
-
-    send(&service, &binding, &attached, 1).await;
-    until_agent(&acp, |agent| agent.prompt.is_some()).await;
-    acp.update(failure("step-1", LIMIT));
-    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
-        .await;
-    let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
-    assert_eq!(turn_ends(&page), ["TurnFailed usage_limit"]);
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 4).await;
+    assert_eq!(turn_ends(&page)[3], "TurnFailed usage_limit");
     assert_eq!(
-        said(&page),
-        [
-            "User: Prompt 1".to_owned(),
-            format!("Error usage_limit: {LIMIT}")
-        ]
+        said(&page)[10..],
+        ["User: Prompt 4", CAUSE, failed.as_str()]
     );
+
+    // A limit inside agy's wording shows the provider's sentence. Any other
+    // words are a failure, though they speak of a quota.
+    let refused = |status: &str, message: &str| {
+        format!(
+            "agent executor error: generating and executing: \
+             Error {status}, Message: {message}, Status: RESOURCE_EXHAUSTED, Details: []"
+        )
+    };
+    let server = refused("500", "quota reached");
+    for (index, (words, reason, shown)) in [
+        (
+            refused("429", "5-hour usage limit reached"),
+            "usage_limit",
+            "5-hour usage limit reached",
+        ),
+        (
+            refused("429", "individual quota reached"),
+            "usage_limit",
+            "individual quota reached",
+        ),
+        (
+            refused("429", "Too many requests"),
+            "rate_limit",
+            "Too many requests",
+        ),
+        (server.clone(), "provider_error", server.as_str()),
+        (
+            "Could not read the quota settings.".into(),
+            "provider_error",
+            "Could not read the quota settings.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        send(&service, &binding, &attached, index + 5).await;
+        until_agent(&acp, |agent| agent.prompt.is_some()).await;
+        acp.update(failure(&format!("step-{}", index + 12), &words));
+        acp.end_prompt(end_turn()).await;
+        let page = until(&service, &binding, |page| {
+            turn_ends(page).len() == index + 5
+        })
+        .await;
+        assert_eq!(turn_ends(&page)[index + 4], format!("TurnFailed {reason}"));
+        assert_eq!(
+            said(&page).last().unwrap(),
+            &format!("Error {reason}: {shown}")
+        );
+        // Only agy's own sentence is about the model that ran.
+        assert_eq!(said(&page).iter().filter(|row| *row == CAUSE).count(), 2);
+    }
 }
 
 /// A warning the timeline holds as live text, replayed whole to a reattach,

@@ -713,6 +713,7 @@ export const ko: Record<string, string> = {
   "agents.chat.turnFailure.connectionLost": "응답 실패: 프로바이더와의 연결이 끊겼습니다.",
   "agents.chat.turnFailure.runtimeOutdated": "응답 실패: 이 모델에는 이 버전의 Dure에 포함된 것보다 새로운 Claude 런타임이 필요합니다.",
   "agents.chat.turnFailure.runtimeReplaced": "응답 실패: 세션 런타임이 교체되었습니다.",
+  "agents.chat.turnFailure.thisModelLimit": "이 계정은 이 모델의 사용량 한도에 도달했습니다.",
   "agentChat.permission.named": "에이전트가 {tool} 사용 허락을 구합니다.",
   "agentChat.permission.unnamed": "에이전트가 도구 사용 허락을 구합니다.",
   "agentChat.permission.files": "에이전트가 파일 변경 허락을 구합니다.",
