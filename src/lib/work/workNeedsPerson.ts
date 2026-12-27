@@ -42,10 +42,11 @@ export function messageWaitsOn(conversations: readonly TeamRecentConversation[])
 /** The rows whose agent has not started and needs the person, by row key: its
  * start waits for their answer about its folder (#3460), or it failed and
  * their message still waits for another try (#3532). A start that nothing can
- * go on with holds no message. */
+ * go on with holds no message, and one whose folder they declined waits for
+ * nothing. */
 export function waitingStarts(
 	{ starts, waits }: {
-		readonly starts: ReadonlyMap<string, StartingAgent & { onlyRemove?: true }>;
+		readonly starts: ReadonlyMap<string, StartingAgent & { onlyRemove?: true; folderDeclined?: true }>;
 		readonly waits: ReadonlyMap<string, StartingAgent>;
 	},
 	conversations: readonly ListDirect[],
@@ -57,7 +58,7 @@ export function waitingStarts(
 	// A child's login or folder can need the person before either a
 	// conversation or a runtime exists. Never count the order as unread.
 	for (const [key, { agentId, name, unlisted }] of [...starts, ...waits]) {
-		if (!unlisted || listed.has(agentId)) continue;
+		if (!unlisted || listed.has(agentId) || (starts.get(key)?.folderDeclined && !waits.has(key))) continue;
 		const { profile, sinceMs, lead } = unlisted;
 		waiting.set(key, {
 			agentId, reason: waits.has(key) ? "folder_trust" : "start_failed",

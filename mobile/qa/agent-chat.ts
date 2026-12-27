@@ -43,6 +43,7 @@
  *   computer queued it again (#3633): it shows once, among the queued ones.
  *   `&withdrawn`: its person took it back out of the queue, so the turn that
  *   was cut shows again, with its failure.
+ * - `running`: a turn runs. `&cannot-stop`: its provider has no Stop (#4082).
  * - `stopped`: its person had pressed Stop in the turn the agent's provider
  *   ended on, so the computer ended the turn as stopped and queued nothing.
  */
@@ -297,6 +298,8 @@ if (shown === "notices") {
   };
   // While the message waits again, the computer sends the session's end alone.
   items.push(...(query.has("withdrawn") ? [message, ended, failed] : [ended]));
+} else if (shown === "running") {
+  items.push(said("user", "Run the login suite now.", "prompt-2"));
 } else if (shown === "stopped") {
   items.push(
     said("user", "Run the login suite now.", "prompt-2"),
@@ -324,7 +327,10 @@ const timeline: AgentChatTimeline = {
   older: null,
   history_complete: true,
   latest: sequence,
-  turn: shown === "queued" ? { turn_id: "turn-2" } : null,
+  turn:
+    shown === "queued" || shown === "running"
+      ? { turn_id: "turn-2", ...(query.has("cannot-stop") ? { cannot_stop: true } : {}) }
+      : null,
   latest_failure:
     last?.kind === "status" && last.reason
       ? { sequence: last.sequence, user_input: opened?.kind === "message" ? opened.text : null }

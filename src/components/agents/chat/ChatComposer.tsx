@@ -114,7 +114,7 @@ export function ChatComposer({
 	const rows = session.page?.rows;
 	const actionError = session.actionError && presentActionError(session.actionError);
 	const actionInTranscript = actionError && shownInTranscript(actionError, rows);
-	const canInterrupt = session.page?.place?.kind !== "cloud" || session.page.binding.providerId !== "claude";
+	const canInterrupt = session.page?.stops !== false;
 	const latestFailure = session.page?.latestFailure;
 	const pageFailure = useMemo(
 		() => latestTurnFailure(latestFailure, rows),

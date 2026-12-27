@@ -122,6 +122,17 @@ describe("chat input to a backend that delivers it", () => {
     expect(f.writes()).toEqual([]);
   });
 
+  it.each(["uncertain", "failed"])("reads an unconfirmed attempt after withdrawal under an older queue ID (%s)", async (state) => {
+    const f = delivering();
+    const id = chatInputIds("key-1").queued.clientMessageId;
+    f.inputs.set(id, { kind: "turn", receipt: { state, intent: { interactionSessionId: binding.interactionSessionId,
+      clientMessageId: id, turnId: "cloud-attempt", input: "hello" },
+      ...(state === "failed" && { providerReceipt: { errorCode: "agent_conversation_turn_unconfirmed" } }) } });
+    await expect(sender(f).send()).rejects.toMatchObject({ code: "chat_input_uncertain", deliveryState: "outcome_unknown",
+      message: expect.stringContaining("delivery is uncertain") });
+    expect(f.writes()).toEqual([]);
+  });
+
   it("checks under the same ID when the answer is lost, and then says where the message is", async () => {
     const f = losing(delivering(), 2);
     const { send, pause, checking } = sender(f);

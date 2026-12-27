@@ -757,13 +757,10 @@ impl PtyWriteOutcome {
 mod prepared;
 pub(crate) use prepared::{InputStep, PreparedInput};
 
-/// Windows supplies one complete blocking write; Unix advances the same
-/// transaction in nonblocking steps without retaining Host state while waiting.
-#[cfg(any(windows, test))]
 /// Applies one input with a writer that completes synchronously, as the
-/// Windows Host does. It can not apply the provider's readable output before
-/// deciding, so its read is `Unsettled`, and an approval's answer goes out
-/// only once the provider wrote nothing for a while.
+/// Windows Host does. Unix advances the same transaction in nonblocking steps
+/// without retaining Host state while waiting.
+#[cfg(any(windows, test))]
 pub(crate) fn apply_input_transaction(
     host: &mut SessionHost,
     fence: &SessionFence,
@@ -773,8 +770,34 @@ pub(crate) fn apply_input_transaction(
     admission: InputAdmission,
     write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
 ) -> Result<InputTransaction, InputTransactionFailure> {
-    let mut prepared = PreparedInput::new(host, fence, input, input_effect, admission)?;
-    match prepared.advance(host, fence, scanner, ProgramStatusRead::Unsettled, write)? {
+    let prepared = PreparedInput::new(host, fence, input, input_effect, admission)?;
+    complete_synchronously(
+        prepared,
+        host,
+        fence,
+        scanner,
+        std::time::Instant::now(),
+        write,
+    )
+}
+
+/// Writes `prepared` whole, decided at `now`. The writer can not apply the
+/// provider's readable output before deciding, so an approval's answer, and a
+/// key of the person's that is to count as a dialog's answer, need a provider
+/// that wrote nothing for a while (`SessionHost::read_without_settling`).
+#[cfg(any(windows, test))]
+pub(crate) fn complete_synchronously(
+    mut prepared: PreparedInput<'_>,
+    host: &mut SessionHost,
+    fence: &SessionFence,
+    scanner: &mut SubmitScanner,
+    now: std::time::Instant,
+    write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
+) -> Result<InputTransaction, InputTransactionFailure> {
+    let read = host
+        .read_without_settling(fence, now)
+        .unwrap_or(ProgramStatusRead::Unsettled);
+    match prepared.advance(host, fence, scanner, read, write)? {
         InputStep::Complete(transaction) => Ok(transaction),
         InputStep::Pending(_runtime_state) => {
             unreachable!("a synchronous writer must report completion")

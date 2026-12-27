@@ -359,6 +359,8 @@ export type AgentInputObservationV1 =
 
 export interface AgentTimelinePageV1 {
 	place?: { kind: "cloud" };
+	/** Absent unless the Agent's provider refuses every Stop. */
+	stops?: false;
 	binding: AgentInteractionBindingV1;
 	rows: AgentTimelineRowV1[];
 	liveText: AgentTimelineLiveTextV1[];

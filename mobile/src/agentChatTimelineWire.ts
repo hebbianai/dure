@@ -26,8 +26,11 @@ export interface AgentChatTimeline {
   history_complete: boolean;
   /** The newest timeline position. */
   latest: number;
-  /** The running turn. `held`: the agent has not taken up its own message yet. */
-  turn?: { turn_id: string; held?: boolean } | null;
+  /**
+   * The running turn. `held`: the agent has not taken up its own message yet.
+   * `cannot_stop`: its provider refuses every Stop. Missing from older computers.
+   */
+  turn?: { turn_id: string; held?: boolean; cannot_stop?: boolean } | null;
   /** Missing from older computers. */
   latest_failure?: AgentChatLatestFailure | null;
   /** What the agent is writing in the running turn. */
