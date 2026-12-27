@@ -162,6 +162,12 @@ fn told_true<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>,
     Ok(progress_flag(input)?.filter(|told| *told))
 }
 
+fn readable_fault<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<SessionRecoveryFault>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).ok())
+}
+
 fn program_report<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
     use crate::notice::{MAX_NOTICE_CODE_POINTS, is_unseen_character};
     let serde_json::Value::String(text) = serde_json::Value::deserialize(input)? else {
@@ -345,8 +351,13 @@ pub struct SessionPresentation {
     /// Beside a wait to go on by itself after a passing fault (#4529): the
     /// Agent then reads `waiting`, and without `continues_at_ms` it waits for
     /// the provider to answer. Absent otherwise and from older computers; an
-    /// older phone ignores it and shows the plain wait.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// older phone ignores it and shows the plain wait. One this build cannot
+    /// read counts as absent, so it never takes the whole list with it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_fault"
+    )]
     pub recovery_fault: Option<SessionRecoveryFault>,
     /// When the Agent's model group's usage limit resets, in Unix
     /// milliseconds, while recovery is off and nothing continues it by itself
@@ -1644,9 +1655,16 @@ mod tests {
             unknown.recovery_fault,
             Some(SessionRecoveryFault::default())
         );
-        let older: SessionPresentation =
-            serde_json::from_str(r#"{"displayState":"waiting"}"#).unwrap();
-        assert_eq!(older.recovery_fault, None);
+        for unread in [
+            r#"{"displayState":"waiting"}"#,
+            r#"{"displayState":"waiting","recoveryFault":null}"#,
+            r#"{"displayState":"waiting","recoveryFault":"soon"}"#,
+            r#"{"displayState":"waiting","recoveryFault":{"cause":7}}"#,
+        ] {
+            let shown: SessionPresentation = serde_json::from_str(unread).unwrap();
+            assert_eq!(shown.recovery_fault, None, "{unread}");
+            assert_eq!(shown.display_state.as_deref(), Some("waiting"), "{unread}");
+        }
     }
 
     /// A move to another account travels beside the connecting state older

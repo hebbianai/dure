@@ -152,6 +152,29 @@ fn every_state_word_the_rule_writes_is_in_the_table() {
     }
 }
 
+/// No Host sends an error without an attention id, so the table has none. One
+/// that came anyway is an error at once: nothing counts how long it waits.
+#[test]
+fn an_error_without_an_attention_id_waits_for_nothing() {
+    let mut reading: Reading = serde_json::from_value(serde_json::json!({
+        "terminal_epoch": "e1",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "error",
+        "attention_id": "attention-1",
+        "turn_failure": "provider_error",
+    }))
+    .unwrap();
+    let unjudged = Some(Fault::Recorded {
+        over: None,
+        age_ms: 0,
+    });
+    let state = |reading: &Reading| shows(reading, None, unjudged).display_state;
+    assert_eq!(state(&reading), RowState::Waiting);
+    reading.attention_id = None;
+    assert_eq!(state(&reading), RowState::Error);
+}
+
 /// Held messages the rule cannot read are absent, as the desktop reads them,
 /// and the reading still reads: its agent's alerts and row do not go.
 #[test]

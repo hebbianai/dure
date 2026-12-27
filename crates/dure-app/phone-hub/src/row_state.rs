@@ -333,7 +333,9 @@ fn fault_held(reading: &Reading, fault: Option<Fault<'_>>) -> bool {
                 over.terminal_epoch == reading.terminal_epoch
                     && Some(over.attention_id.as_str()) == reading.attention_id.as_deref()
             });
-            reading.turn_failure == Some(AgentTurnFailure::ProviderError)
+            // Without an attention id nothing counts how long it is shown.
+            reading.attention_id.is_some()
+                && reading.turn_failure == Some(AgentTurnFailure::ProviderError)
                 && over.map_or(age_ms < SIGN_OUT_RECOVERY_GRACE_MS, |over| over.went_on)
         }
     }
