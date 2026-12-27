@@ -1,8 +1,8 @@
 //! One entry added to a provider's own settings, and nothing else changed.
 
-use std::fs::{File, Permissions};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -106,6 +106,35 @@ impl TrustFile<'_> {
             .map_err(|error| error.to_string())?;
         lock_until(&lock, Instant::now() + lock_wait)
             .map_err(|error| format!("{name} are in use: {error}"))?;
+        Ok(lock)
+    }
+
+    /// `lock` for a file of Dure's own, which is made with `empty` in it where
+    /// there is none.
+    pub(crate) fn lock_or_make(self, lock_wait: Duration, empty: &[u8]) -> Result<File, String> {
+        let Self { path, name, .. } = self;
+        let failed = |error: std::io::Error| format!("{name} can't be made: {error}");
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path.parent().ok_or(format!("{name} have no folder"))?)
+            .map_err(failed)?;
+        let lock = self.lock(lock_wait)?;
+        if !path.try_exists().map_err(failed)? {
+            // Under the lock, so a leftover is from a write that was cut off.
+            let new = path.with_extension("new");
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&new)
+                .map_err(failed)?;
+            file.write_all(empty).map_err(failed)?;
+            file.sync_all().map_err(failed)?;
+            std::fs::rename(&new, path).map_err(failed)?;
+        }
         Ok(lock)
     }
 

@@ -117,7 +117,12 @@ export function gateGuidance({ gate, ...agent }, presentation = null) {
   return `${GATE_QUESTIONS[gate]} ${where}`;
 }
 
-const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === "agent_spawn_waiting_for_folder_trust";
+const WAITING_FOR_FOLDER_TRUST = "agent_spawn_waiting_for_folder_trust";
+
+const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === WAITING_FOR_FOLDER_TRUST;
+
+/** Whether a stage's failure code says that the start waits for an answer only a person gives. */
+export const waitsForPerson = (code) => code === WAITING_FOR_FOLDER_TRUST || gateNamedBy(code) !== null;
 
 /** One sentence that holds wherever the Run is: its receipt doesn't say
  * whether that is a server, which takes no answer from a phone. */

@@ -41,6 +41,12 @@ runs processes keeps its name until they exit, and nothing is deleted.
 other live process trees and the shared hook scripts, and `dure computer`
 permission failures name the copy macOS checks for the session.
 
+Its `refusals` section counts the starts, account moves and restarts that a check
+stopped on this computer in the last 30 days, by first reason, and whether the
+next try got through. It reads the local backend's records without starting the
+backend, sends nothing and never changes the exit status. `coverage: partial`
+means that some refusals leave no record yet; `not_recorded` names them.
+
 Read-only inspection, runtime mutation and connected-client presentation have
 different effects. A delivery receipt does not prove provider acceptance or
 task completion, and a timeout does not prove that an operation stopped. Inspect

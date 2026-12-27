@@ -6,7 +6,7 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { readCloudPushRequest, readCloudResult } from "@/lib/agents/chat/cloudResult";
+import { isCloudChangesRow, readCloudPushRequest, withoutUnpushedLine } from "@/lib/agents/chat/cloudResult";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
@@ -511,7 +511,7 @@ export function projectAgentChatTranscript(
 	journal: readonly AgentTimelineRowV1[],
 	queued: readonly { clientMessageId: string }[] = [],
 ): AgentChatTranscriptBlock[] {
-	const { rows, queuedAgainRows } = showInputOnce(journal, queued);
+	const { rows, queuedAgainRows } = showInputOnce(withoutUnpushedLine(journal), queued);
 	const blocks: AgentChatTranscriptBlock[] = [];
 	let active: PendingTurn | undefined;
 	let sessionUp = false;
@@ -557,7 +557,7 @@ export function projectAgentChatTranscript(
 			blocks.push(...standaloneBlocks(row));
 			continue;
 		}
-		if (readCloudResult(body)) {
+		if (isCloudChangesRow(body)) {
 			cloudResult = row;
 			continue;
 		}

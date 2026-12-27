@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { ANSWER_QUESTIONS_CAPABILITY } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { answersOnlyInTerminal, workRowKeyOf } from "@/lib/work/agentInWork";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
@@ -54,6 +57,28 @@ describe("whether only an agent's own terminal takes the answer (#4173)", () => 
 		expect(answersOnlyInTerminal(terminal, approval([]))).toBe(true);
 		// A question whose dialog the Host doesn't name.
 		expect(answersOnlyInTerminal(terminal, question())).toBe(true);
+	});
+
+	it("is not so for questions whose answers the Host takes, unless the backend is older", () => {
+		const asks = question();
+		const questions = asks.questionRequest?.questions ?? [];
+		const whole = runtime({
+			...asks,
+			questionRequest: {
+				questions: [...questions, { question: "Why?", options: [], otherAnswer: true }],
+				takesAnswers: true,
+			},
+		});
+		expect(answersOnlyInTerminal(terminal, whole)).toBe(false);
+		useBackendCompatibilityStore.setState({
+			profiles: [
+				testDureBackendProfile("local", "local", {
+					missingCapabilities: [ANSWER_QUESTIONS_CAPABILITY],
+				}),
+			],
+		});
+		expect(answersOnlyInTerminal(terminal, whole)).toBe(true);
+		useBackendCompatibilityStore.setState({ profiles: [] });
 	});
 
 	it("is so for a wait no card shows", () => {
