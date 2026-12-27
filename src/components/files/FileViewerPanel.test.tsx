@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   sshReadFile: vi.fn(),
   sshWriteFile: vi.fn(),
   revealedLine: vi.fn(),
+  copy: vi.fn(async (_text: string) => {}),
   /** The unsaved edits kept on disk. */
   drafts: new Map<string, FileDraft>(),
   /** What a write of an unsaved edit waits for before it lands. */
@@ -70,6 +71,7 @@ vi.mock("@/lib/workspace/performance/workspacePerformance", () => ({
   workspacePerformance: { beginPaneOpen: vi.fn(), markPaneReady: vi.fn() },
 }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openPath: vi.fn(), openUrl: vi.fn() }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: mocks.copy }));
 vi.mock("@/lib/ipc/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ipc/core")>()),
   convertFileSrc: (token: string, scheme: string) => `${scheme}://localhost/${token}`,
@@ -440,6 +442,110 @@ it("shows the line a link asked for, in the source of a Markdown file", async ()
   await screen.findByRole("textbox", { name: "code editor" });
   await waitFor(() => expect(readFileReveal(target)).toBeUndefined());
   expect(mocks.revealedLine).toHaveBeenCalledExactlyOnceWith(42);
+});
+
+describe("SVG fences in rendered Markdown", () => {
+  const target = { path: "/docs/plan.md", source: "local" } as const;
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80">';
+  const diagram = `${svg}\n  <title>  A &amp; B  </title>\n  <path d="M0 0L20 20"/>\n</svg>\n`;
+  const fence = (body: string, language = "svg") => `~~~${language}\n${body}\n~~~`;
+  const panel = () => <FileViewerPanel {...panelProps({ ...target })} />;
+
+  async function open(content: string) {
+    vi.mocked(readFile).mockResolvedValue({ ...textFile(target.path, content), kind: "markdown" });
+    const view = render(panel());
+    await screen.findByRole("button", { name: t("panels.fileViewer.editSource") });
+    return view;
+  }
+
+  it("shows a titled image at the viewBox width and keeps the XML out of the page", async () => {
+    const { container } = await open(fence(diagram));
+    const image = screen.getByRole("img", { name: "A & B" });
+    expect(image.getAttribute("src")).toBe(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(diagram)}`);
+    expect(image.getAttribute("width")).toBe("240");
+    expect(container.querySelector(".prose-terminal pre, .prose-terminal svg title")).toBeNull();
+  });
+
+  it("names an untitled diagram as an image and respects its intrinsic size", async () => {
+    const sized = svg.replace("<svg", '<svg width="60" height="20"');
+    await open(fence(`${sized}<g><title>Node</title></g></svg>`));
+    expect(screen.getByRole("img", { name: t("agents.chat.image.label") }).hasAttribute("width")).toBe(false);
+  });
+
+  it("never shrinks a diagram below half its own width", async () => {
+    const sized = svg.replace("<svg", '<svg width="1360" height="120"');
+    await open(`${fence(diagram)}\n\n${fence(`${sized}<title>Wide</title></svg>`)}`);
+    expect(screen.getByRole("img", { name: "A & B" }).style.minWidth).toBe("120px");
+    const wide = screen.getByRole("img", { name: "Wide" });
+    Object.defineProperty(wide, "naturalWidth", { value: 1360 });
+    fireEvent.load(wide);
+    expect(wide.style.minWidth).toBe("680px");
+  });
+
+  it.each([
+    ["malformed XML", fence(`${svg}<g></svg>`)],
+    ["an outside image", fence(`${svg}<image href="side.png"/></svg>`)],
+    ["over 512 KiB", fence(`${svg}${"é".repeat(256 * 1024)}</svg>`)],
+    ["another language", fence(diagram, "xml")],
+    ["no language", fence(diagram, "")],
+  ])("keeps %s as code beside a diagram", async (_, example) => {
+    const { container } = await open(`${example}\n\n${fence(diagram)}`);
+    expect(container.querySelectorAll("pre")).toHaveLength(1);
+    expect(container.querySelector("pre code")?.textContent).toBe(example.slice(example.indexOf("\n") + 1, -3));
+    expect(screen.getByRole("img", { name: "A & B" })).toBeTruthy();
+  });
+
+  it("leaves raw SVG as text beside an image", async () => {
+    const { container } = await open(`${svg}</svg>\n\n${fence(diagram)}`);
+    expect(container.textContent).toContain(`${svg}</svg>`);
+    expect(screen.getAllByRole("img")).toHaveLength(1);
+  });
+
+  it("switches just the block and copies its exact source in either view", async () => {
+    const { container } = await open(fence(diagram));
+    const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    click(t("common.copyCode"));
+    expect(mocks.copy).toHaveBeenCalledExactlyOnceWith(diagram);
+    click(t("panels.fileViewer.showSource"));
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(container.querySelector("pre code.language-svg")?.textContent).toBe(`${diagram}\n`);
+    click(t("common.copyCode"));
+    expect(mocks.copy).toHaveBeenNthCalledWith(2, diagram);
+    click(t("common.preview"));
+    expect(screen.getByRole("img", { name: "A & B" })).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("stays in the editor through partial changes and checks the draft on Preview", async () => {
+    const { container } = await open(fence(diagram));
+    fireEvent.click(screen.getByRole("button", { name: t("panels.fileViewer.editSource") }));
+    const input = await shownEditor();
+    for (const body of [svg, diagram, svg]) {
+      fireEvent.change(input, { target: { value: fence(body) } });
+      expect(screen.queryByRole("img")).toBeNull();
+      expect(container.querySelector("pre")).toBeNull();
+    }
+    fireEvent.click(screen.getByRole("button", { name: t("common.preview") }));
+    expect(container.querySelector("pre code")?.textContent).toBe(`${svg}\n`);
+    fireEvent.click(screen.getByRole("button", { name: t("panels.fileViewer.editSource") }));
+    fireEvent.change(await shownEditor(), { target: { value: fence(diagram) } });
+    fireEvent.click(screen.getByRole("button", { name: t("common.preview") }));
+    expect(screen.getByRole("img", { name: "A & B" })).toBeTruthy();
+  });
+
+  it("keeps loaded images and the chosen block view on a panel re-render", async () => {
+    vi.mocked(readFile).mockResolvedValueOnce({
+      ...textFile(target.path, `![Map](map.png)\n\n${fence(diagram)}`), kind: "markdown",
+    }).mockResolvedValue({ path: "/docs/map.png", name: "map.png", kind: "image", content: "AAAA", size: 3, mime: "image/png", truncated: false });
+    const view = render(panel());
+    const map = await screen.findByRole("img", { name: "Map" });
+    await waitFor(() => expect(map.getAttribute("src")).toBe("data:image/png;base64,AAAA"));
+    fireEvent.click(screen.getByRole("button", { name: t("panels.fileViewer.showSource") }));
+    view.rerender(panel());
+    expect(screen.getByRole("img", { name: "Map" })).toBe(map);
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(view.container.querySelector("pre code")?.textContent).toBe(`${diagram}\n`);
+  });
 });
 
 it("shows Markdown images that use a path relative to the document", async () => {
