@@ -27,9 +27,11 @@ function hostEndpoint(host: {
 export function RecentSessionRemoteResumeDialog({
 	decision,
 	onClose,
+	onOpened,
 }: {
 	decision?: RecentSessionRegistrationDecision;
 	onClose(): void;
+	onOpened?(): void;
 }) {
 	const sshHosts = useStore((state) => state.sshHosts);
 	const spaces = useStore((state) => state.spaces);
@@ -67,6 +69,7 @@ export function RecentSessionRemoteResumeDialog({
 				hostId: decision.hostId,
 				desktopId: activeSpaceId,
 			});
+			onOpened?.();
 			onClose();
 		} catch (cause) {
 			setError(
