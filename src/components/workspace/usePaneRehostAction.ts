@@ -239,7 +239,7 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 					return;
 				}
 				if (action === "refresh") {
-					await executeRehost(action, undefined, (outcome) => {
+					const refreshed = await executeRehost(action, undefined, (outcome) => {
 						if (outcome === "fallback") {
 							restarting = false;
 							return;
@@ -251,6 +251,10 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 						if (restart) sayRestart(agent.id, text, api.id);
 						else showToast(text, { paneId: api.id });
 					});
+					// The agent runs again without the restart: what an earlier press
+					// said of it no longer holds.
+					if (refreshed.outcome === "applied" && !restarting && agent)
+						clearRestartToast(agent.id);
 					return;
 				}
 				await executeRehost(action);

@@ -233,7 +233,7 @@ export function NativeAgentPanel({
     terminalEnv: agent?.terminalEnv,
     desktopId: paneDesktopId ?? undefined,
     recoveryAvailable: staleManagedRecoveryVisible,
-    disabled: runtimeTransitioning,
+    disabled: recoveryBusy,
     onTransitioningChange: setResuming,
     onError: reportConversationError,
   });

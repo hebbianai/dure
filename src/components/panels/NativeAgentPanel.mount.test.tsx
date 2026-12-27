@@ -629,6 +629,8 @@ describe("NativeAgentPanel mount", () => {
 		expect(screen.getByTestId("terminal-view")).toBe(terminal);
 		expect(mocks.terminalInputDisabled[mocks.terminalInputDisabled.length - 1]).toBe(true);
 		expect(mocks.terminalAttachRecovery?.transitioning).toBe(applying);
+		// Ctrl+C must not swap the pane for a shell while a restart is held.
+		expect(mocks.terminalFallbackDisabled[mocks.terminalFallbackDisabled.length - 1]).toBe(applying);
 		view.unmount();
 		useStore.setState({ agentRuntimeLaunchPresentation: {} });
 	});

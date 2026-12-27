@@ -10,6 +10,7 @@ import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart
 import { useAgentUpdatingLine } from "@/components/agents/useAgentUpdate";
 import { projectAgentRuntimeAtRest } from "@/lib/agents/agentRuntimeStoreProjector";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { sayRestart } from "@/lib/agents/agentRestartToast";
 import { t } from "@/lib/i18n";
 import { dismissToast, showToast, subscribeToast, type ToastItem } from "@/lib/toast";
 import { applyingRestartFixture } from "@/test/managedRehostFixtures";
@@ -180,6 +181,15 @@ describe("Refresh during a held restart", () => {
 		expect(reconcile).not.toHaveBeenCalled();
 		expect(showToast).not.toHaveBeenCalled();
 		expect(mocks.error).not.toHaveBeenCalled();
+	});
+
+	it("clears what was said of the restart once an ordinary Refresh works", async () => {
+		const { agent, result } = held("cleared");
+		sayRestart(agent.id, "The restart couldn't finish", id);
+		expect(stack).toHaveLength(1);
+		await act(async () => { result.current.refreshConversation?.(); });
+		expect(mocks.resume).toHaveBeenCalledOnce();
+		expect(stack).toEqual([]);
 	});
 
 	it("keeps the Refresh failure when the held restart has already ended", async () => {
