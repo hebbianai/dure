@@ -15,6 +15,7 @@ import { ServerSentence } from "@/components/agents/AgentUpdateServers";
 import { CornerNotice } from "@/components/common/CornerNotice";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
 	type AgentUpdateCandidate,
 	automaticAgentUpdateStage,
@@ -267,7 +268,8 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 
 /** Compact bottom-right indicator while an update run continues in the
  * background after its dialog was closed. Clicking it reopens Update agents;
- * closing it hides only the indicator. */
+ * its × hides only the indicator, and its hint says so while the run goes
+ * on. */
 function AgentUpdateProgressBar({
 	title,
 	line,
@@ -277,6 +279,7 @@ function AgentUpdateProgressBar({
 	line: string;
 	stopped: boolean;
 }) {
+	const goesOn = stopped ? undefined : t("agents.update.goesOn");
 	return (
 		<CornerNotice className="w-[min(22rem,calc(100vw-2.5rem))]">
 			<section
@@ -310,15 +313,28 @@ function AgentUpdateProgressBar({
 						</span>
 					</span>
 				</button>
-				<Button
-					type="button"
-					size="icon-xs"
-					variant="ghost"
-					aria-label={t("common.close")}
-					onClick={hideAgentUpdateProgress}
-				>
-					<X className="h-3.5 w-3.5" />
-				</Button>
+				<Tooltip>
+					<TooltipTrigger asChild>
+						<Button
+							type="button"
+							size="icon-xs"
+							variant="ghost"
+							aria-label={t("agents.update.hideProgress")}
+							onClick={hideAgentUpdateProgress}
+						>
+							<X className="h-3.5 w-3.5" />
+						</Button>
+					</TooltipTrigger>
+					{/* The button has the name already: a screen reader gets only
+					 * what the hint adds to it. */}
+					<TooltipContent
+						description={goesOn}
+						aria-label={goesOn}
+						collisionPadding={8}
+					>
+						{t("agents.update.hideProgress")}
+					</TooltipContent>
+				</Tooltip>
 			</section>
 		</CornerNotice>
 	);

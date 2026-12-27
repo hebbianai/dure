@@ -1033,5 +1033,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.update.state.asked": "Asked to end its background work. Waits until it does.",
 	"agents.update.state.tryingAgain": "Restart refused. Trying again.",
 	"agents.update.state.updatedUntold": "Updated. Dure tells it to start its background work again.",
+	"agents.update.hideProgress": "Hide progress",
+	"agents.update.goesOn": "The update continues.",
 	"agents.remove.keptFolder": "Its folder stays: {path}",
 };

@@ -1032,5 +1032,7 @@ export const agents: Record<string, string> = {
 	"agents.update.state.asked": "バックグラウンド作業を終えるよう依頼しました。終わるまで待ちます。",
 	"agents.update.state.tryingAgain": "再起動が拒否されました。もう一度試します。",
 	"agents.update.state.updatedUntold": "更新済み。バックグラウンド作業を再開するよう Dure が伝えます。",
+	"agents.update.hideProgress": "進捗を隠す",
+	"agents.update.goesOn": "更新はこのまま続きます。",
 	"agents.remove.keptFolder": "フォルダーは残ります: {path}",
 };
