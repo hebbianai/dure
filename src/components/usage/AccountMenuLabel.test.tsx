@@ -6,6 +6,7 @@ import {
 	accountMenuLimit,
 	accountMenuLimitDescription,
 } from "@/lib/usage/accountMenuLimit";
+import { CLOCK, formatMomentIn } from "@/lib/ui/clockMoment";
 import { momentLabel } from "@/lib/ui/moment";
 import { registeredLoginMeter } from "@/lib/usage/accountUsageMeter";
 import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
@@ -63,9 +64,11 @@ it("leads with the last full window in the menu and its description, keeping the
 	).toEqual(["full until Thu 3:00 PM"]);
 });
 
+// Node versions name the Korean half of the day differently.
+const koreanClock = formatMomentIn("ko", "clock", CLOCK, tuesday * 1000);
 it.each([
 	["en", "Weekly · full until Tue 9:00 AM", "Tue 9:00 AM"],
-	["ko", "주간 · 한도 소진, 화 오전 9:00까지", "화 오전 9:00"],
+	["ko", `주간 · 한도 소진, 화 ${koreanClock}까지`, `화 ${koreanClock}`],
 	["ja", "週間 · 上限到達、火 9:00まで", "火 9:00"],
 	["zh", "每周 · 已达上限，周二 09:00 重置", "周二 09:00"],
 ] as const)(

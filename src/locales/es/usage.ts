@@ -63,7 +63,7 @@ export const usage: Record<string, string> = {
 	"usage.collector.installFailed": "Error al instalar el recolector",
 	"usage.collector.installedNotice": "Recolector instalado — el % se capturará desde la próxima respuesta de Claude",
 	"usage.collector.missingPct": "El porcentaje del límite no está en los registros locales. Instala el recopilador para mostrar el porcentaje medido.",
-	"usage.limit.fullUntil": "Límite alcanzado hasta {time}",
+	"usage.limit.fullUntil": "límite alcanzado hasta {time}",
 	"usage.limit.fiveHour": "Límite de 5 horas",
 	"usage.limit.another": "Otro límite",
 	"usage.limit.tipModelFiveHourPct": "{model} 5h — {pct}% del límite",

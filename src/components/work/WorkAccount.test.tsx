@@ -3,6 +3,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { currentLang, ensureLangLoaded, setLang } from "@/lib/i18n";
+import { CLOCK, formatMomentIn } from "@/lib/ui/clockMoment";
 import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { servedLogin } from "@/test/loginUsageFixture";
@@ -41,6 +42,8 @@ it("marks the agent's model in the start notice menu after a failed switch", asy
 	render(<WorkAccount agent={agent} suggestion={suggestion} />);
 	const row = await screen.findByRole("menuitem", { name: /Work/ });
 	expect(within(row).getByText("100%")).toBeTruthy();
-	expect(row.textContent).toContain("주간 · Opus · 한도 소진, 목 오후 3:00까지");
-	expect(row.querySelector(".text-status-warn")?.textContent).toBe("한도 소진, 목 오후 3:00까지");
+	// Node versions name the Korean half of the day differently.
+	const full = `한도 소진, 목 ${formatMomentIn("ko", "clock", CLOCK, resetsAt * 1000)}까지`;
+	expect(row.textContent).toContain(`주간 · Opus · ${full}`);
+	expect(row.querySelector(".text-status-warn")?.textContent).toBe(full);
 });
