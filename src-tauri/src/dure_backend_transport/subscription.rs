@@ -895,14 +895,6 @@ impl SubscriptionWorker {
     }
 }
 
-/// Whether `route` leads to a server. Until this computer's backend has
-/// started there may be no profile to read, and then it is that one.
-pub(super) fn names_server(root: &Path, config: &super::RuntimeConfig, route: &DureBackendRouteV1) -> bool {
-    use dure_backend_client::ProfileTransport;
-    super::selected_profile(root, config, route.profile_id())
-        .is_ok_and(|selected| matches!(selected.profile.transport, ProfileTransport::Ssh { .. }))
-}
-
 /// Opens a subscription. As a request does, one to this computer's backend
 /// joins its start instead of failing on a backend that isn't there yet
 /// (#4418); a server's doesn't depend on it.
@@ -927,7 +919,7 @@ async fn open_subscription(
     let withdrawn = state.subscriptions.withdrawn.subscribe();
     let mut cancel = reserve(&state.subscriptions, subscription_id, owner, &request_id)?;
     let opened = async {
-        if !names_server(root, &state.config, route) {
+        if !dure_backend_client::names_server(root, &state.config, route.profile_id()) {
             // Its window may go while it waits.
             tokio::select! {
                 _ = &mut cancel => {

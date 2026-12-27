@@ -3,7 +3,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAgentMarkedState, useAgentShownState } from "@/components/team/useAgentNow";
-import { useWorkSideAboutSummary, useWorkSideAgentRunState } from "@/components/work/useWorkSideAbout";
+import { useWorkSideAboutLaunch, useWorkSideAboutSummary, useWorkSideAgentRunState } from "@/components/work/useWorkSideAbout";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
@@ -47,6 +47,19 @@ it("reads the claimed task again once the backend is up", async () => {
 	await tell("up");
 	await waitFor(() => expect(summary.result.current).toBe("Write the notes"));
 	expect(mocks.readWorkClaims).toHaveBeenCalledTimes(2);
+});
+
+it("lets nobody choose a model before the backend is up, and leaves the choice when that one can't say what runs", async () => {
+	await tell("starting");
+	const launch = renderHook(() => useWorkSideAboutLaunch(agent));
+	const model = () => launch.result.current.facts.model;
+	for (const start of ["starting", "failed"] as const) {
+		await tell(start);
+		expect([model()?.display, model()?.editable]).toEqual(["—", false]);
+	}
+	// Nothing answers the read here, so it fails also now.
+	await tell("up");
+	await waitFor(() => expect(model()?.editable).toBe(true));
 });
 
 it("offers to continue an ended agent all along, and its row calls it exited only once the backend said that it doesn't rest", async () => {

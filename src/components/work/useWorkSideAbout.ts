@@ -30,7 +30,7 @@ import {
 	workClaimUnsupported,
 	type WorkClaimV1,
 } from "@/lib/ipc/dureWorkClaims";
-import { useReadAtBackendStart } from "@/lib/platform/previousBackend";
+import { useBackendStart, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import {
 	type AboutComputerChoice,
@@ -255,9 +255,10 @@ export function useWorkSideAboutLaunch(
 
 	const [inspectFailed, setInspectFailed] = useState(false);
 	const [inspections, setInspections] = useState(0);
-	const starting = useReadAtBackendStart(resolvedProfileId, inspectFailed, () => setInspections((read) => read + 1));
-	// A server too old for this read fails it every time: Auto stays there.
-	const unread = starting || (inspectFailed && resolvedProfileId === LOCAL_BACKEND_PROFILE);
+	useReadAtBackendStart(resolvedProfileId, inspectFailed, () => setInspections((read) => read + 1));
+	const start = useBackendStart(resolvedProfileId);
+	// A backend that is up and fails this read leaves Auto and the choice.
+	const unread = start === "starting" || start === "failed";
 	useEffect(() => {
 		setInspected(undefined);
 		setInspectFailed(false);

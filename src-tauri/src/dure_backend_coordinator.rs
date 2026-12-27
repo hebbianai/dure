@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard, OnceLock, PoisonError};
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::{Duration, Instant};
 
+use dure_backend_client::ProfileTransport;
+
 use crate::dure_backend_transport::BackendProfile;
 use crate::dure_cli_install::previous_backend::{
     read_older_backend, BackendStart, End, OlderBackend, ShownPreviousBackend,
@@ -379,6 +381,10 @@ impl ManagedBackendCoordinatorHandle {
         &self,
         profile: &BackendProfile,
     ) -> Result<(), BackendCoordinatorError> {
+        // Nothing here starts or recovers a server.
+        if matches!(profile.transport, ProfileTransport::Ssh { .. }) {
+            return Ok(());
+        }
         self.wait_until(profile.deadline(), |phase| match phase {
             Phase::Starting | Phase::StartRepeats(_) => None,
             Phase::StartupFailed(code) => Some(Err(startup_error(code))),

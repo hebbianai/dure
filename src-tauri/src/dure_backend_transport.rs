@@ -396,7 +396,7 @@ impl DureBackendTransportState {
         root: &Path,
         route: &DureBackendRouteV1,
     ) -> Result<(), DureBackendTransportError> {
-        if subscription::names_server(root, &self.config, route) {
+        if dure_backend_client::names_server(root, &self.config, route.profile_id()) {
             return Ok(());
         }
         self.recovery
@@ -1865,11 +1865,18 @@ mod tests {
             recovery: recovery.clone(),
             ..DureBackendTransportState::default()
         };
-        let server = selected_route("server");
-        tokio::time::timeout(Duration::from_secs(1), state.join_start(root, &server))
-            .await
-            .expect("a server doesn't wait for this computer's backend")
-            .unwrap();
+        // Its key may be withdrawn or unread: it is a server all the same.
+        let server: BackendProfile =
+            serde_json::from_value(remote_profile("server", false)).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            state
+                .join_start(root, &selected_route("server"))
+                .await
+                .unwrap();
+            recovery.wait_before_request(&server).await.unwrap();
+        })
+        .await
+        .expect("a server doesn't wait for this computer's backend");
 
         let route = selected_route("local");
         let asserted = state.assert_route(root, &route);
