@@ -58,6 +58,19 @@ describe("turnFailureCause", () => {
 		expect(turnFailureCause(failedTurn, null)).toBeUndefined();
 	});
 
+	it.each(["provider_error", "usage_limit", "codex_app_server_error"])(
+		"takes a %s error row as the failure's words",
+		(code) => {
+			const said = row(2, "message-1", { type: "error", code, message: "The quota is used up." });
+			expect(turnFailureCause([said], "message-1")?.words).toBe("The quota is used up.");
+		},
+	);
+
+	it.each(["approval_closed", "input_unconfirmed"])("leaves a %s row where it stands", (code) => {
+		const other = row(2, "message-1", { type: "error", code, message: "Something else." });
+		expect(turnFailureCause([other], "message-1")).toBeUndefined();
+	});
+
 	it("keeps the words of a failure whose provider reported no class", () => {
 		expect(turnFailureCause(failedTurn.slice(1), "message-1")).toEqual({
 			error: null,

@@ -147,6 +147,28 @@ describe("presentTurnFailure", () => {
 		).toBe("HTTP 429");
 	});
 
+	it("says a used-up quota is the model's when the provider says only that (#1925)", () => {
+		expect(presentTurnFailure("usage_limit", cause("model_quota_exhausted", null, null))).toEqual({
+			copy: "agents.chat.turnFailure.thisModelLimit",
+			atLimit: true,
+			detail: null,
+			recoveries: ["switch_account"],
+		});
+		// Still where a reading says when, but not that other models have room.
+		expect(
+			stoppedByLimit(
+				presentTurnFailure("usage_limit", cause("model_quota_exhausted", null, null)),
+				{ resetsAtMs: Date.UTC(2026, 11, 29) },
+				"en",
+				Date.UTC(2026, 11, 28),
+			),
+		).toMatchObject({
+			copy: "agents.chat.turnFailure.thisModelLimit",
+			atLimit: true,
+			detail: { key: "agents.chat.turnFailure.resets" },
+		});
+	});
+
 	it("keeps a credential reason's sentence and recoveries, with the provider's words", () => {
 		const words =
 			"Failed to authenticate. API Error: 401 OAuth token has expired.";

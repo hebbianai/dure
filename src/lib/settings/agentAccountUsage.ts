@@ -8,10 +8,10 @@ import {
 	registeredLoginMeter,
 	loginGeneralLimits,
 	providerAccountWeeklyUse,
+	separateLimitSummary,
 } from "@/lib/usage/accountUsageMeter";
 import {
 	accountLimitLines,
-	withInlineReset,
 	separateLimitView,
 	uncheckedUsageNote,
 	usageDurationLabel,
@@ -52,14 +52,20 @@ export function agentAccountUsage(
 	if (full) {
 		const reset = full.resetsAtMs / 1000;
 		const weekly = full.window === "weekly";
+		const resetsIn = usageDurationLabel(fmtReset(reset, now));
 		const limit = [full.scope, t(weekly ? "settings.agents.weeklyLimit" : "settings.agents.shortLimit")]
 			.filter(Boolean)
 			.join(" · ");
 		lines.push({
 			id: full.window,
-			label: weekly
-				? [limit, weekdayResetLabel(reset, now, currentLang(), true)].filter(Boolean).join(" · ")
-				: withInlineReset(limit, fmtReset(reset, now)),
+			label: [
+				limit,
+				weekly
+					? weekdayResetLabel(reset, now, currentLang(), true)
+					: resetsIn && t("usage.reset.inlineShort", { reset: resetsIn }),
+			]
+				.filter(Boolean)
+				.join(" · "),
 			pct: null,
 		});
 	} else {
@@ -108,7 +114,10 @@ export function agentAccountUsage(
 	)
 		return { lines: [], note, unchecked, used: -1, full: false };
 	const highest = full ? 100 : Math.max(five ?? -1, week ?? -1);
-	const used = highest >= 0 ? highest : Math.max(-1, ...lines.map((line) => line.pct ?? -1));
+	// Limits per group of models count by the group with the most room, as the ring's do.
+	const summary = meter && separateLimitSummary(meter);
+	const room = summary?.group === undefined ? null : summary.pct;
+	const used = highest >= 0 ? highest : (room ?? Math.max(-1, ...lines.map((line) => line.pct ?? -1)));
 	return { lines, note, unchecked, used, full: !!full };
 }
 

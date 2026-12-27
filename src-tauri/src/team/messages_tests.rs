@@ -187,6 +187,8 @@ fn kept_post(organization: &Organization, command: &Command, seq: u64) -> Messag
         sent_at_ms: Some(signed.sent_at_ms),
         ask: None,
         answers: None,
+        replaces: None,
+        replaced_by: None,
         signed: Some(SignedAs {
             log: signed.log,
             signature: dure_team::identity::MessageSignature {
@@ -207,6 +209,7 @@ fn post_command(body: &str, thread: Option<u64>) -> Command {
         client_id: ClientId::new("c-9").unwrap(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }

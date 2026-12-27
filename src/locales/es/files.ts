@@ -6,7 +6,7 @@ export const files: Record<string, string> = {
 	"files.transfer.prepareInvalid": "El resultado de preparación de archivos no es válido",
 	"files.transfer.tooManyFiles": "Puede transferir hasta 5 archivos a la vez",
 	"files.transfer.remoteUpdateRequired":
-		"Actualiza Hmux en el servidor conectado para pegar archivos en esta sesión.",
+		"Actualiza Dure en el servidor conectado para pegar archivos en esta sesión.",
 	"files.transfer.sessionChanged":
 		"La sesión o la conexión SSH cambió durante la carga. Vuelve a pegar el archivo.",
 	"files.transfer.processUnavailable":

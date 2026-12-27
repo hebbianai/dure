@@ -45,10 +45,9 @@ export interface AgentChatTurnBlock {
 	rows: AgentChatProjectedRow[];
 	state: AgentChatTurnState;
 	/** How a failed turn's failure reads, when its terminal row carried the
-	 * shared reason token: with the provider's own cause, whose rows it takes
-	 * out of `rows`, and the terminal row's item id, which names the store's
-	 * latest failure when it is this one. Absent for every other state. */
-	failure?: TurnFailurePresentation & { readonly itemId: string };
+	 * shared reason token: with the provider's own cause, whose rows it takes out
+	 * of `rows`, and that row's time and item id, as the store names a failure. */
+	failure?: TurnFailurePresentation & { readonly itemId: string; readonly failedAtMs: number };
 	assistantMarkdown: string;
 	/** Wall-clock span between the turn's durable start and terminal lifecycle
 	 * rows — real backend timestamps, never invented; null while active or when
@@ -440,6 +439,7 @@ function finishTurn(
 	const failure = presented &&
 		terminalRow && {
 			itemId: terminalRow.item.itemId,
+			failedAtMs: terminalRow.item.createdAtMs,
 			...presented,
 			recoveries: onlyItsMessage(turn, rows)
 				? presented.recoveries

@@ -9,7 +9,7 @@
  * what the person has in it.
  */
 
-import { canSendAgain, sentAgainAs } from "@/lib/team/deliveryWait";
+import { AGENT_STEP, canSendAgain, sentAgainAs } from "@/lib/team/deliveryWait";
 import { isSentSecret, type PrincipalId, type TeamMessage, type TeamParty } from "@/lib/team/teamModel";
 import type { ComposerItem } from "./composerPictures";
 import { element } from "./dom";
@@ -140,12 +140,18 @@ export function createTalkDelivery(options: TalkDeliveryOptions) {
 		(options.files !== undefined || !message.attachments?.length);
 
 	return {
-		lines: (message: TeamMessage): CaptionLine[] =>
+		/** `compacting`: the agent that compacts its conversation now, so what
+		 * waits for its next step waits for that. */
+		lines: (message: TeamMessage, compacting?: PrincipalId): CaptionLine[] =>
 			(message.notDelivered ?? [])
 				// Where its words stand again, what became of them is said there.
 				.filter(({ agent, reason }) => !canSendAgain(reason) || !options.stands(sentAgainAs(message, agent)))
 				.map(({ agent, reason }) => ({
-					parts: partsAround(DELIVERY_TEXT.get(reason) ?? "talk.delivery.other", "agent", nameOf(agent)),
+					parts: partsAround(
+						reason === AGENT_STEP && agent === compacting ? "talk.delivery.compacting" : DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
+						"agent",
+						nameOf(agent),
+					),
 					...(partyOf(agent) && offers(message, reason) ? { again: agent } : {}),
 				})),
 		/** A line under `message`, with the button after it where it goes again.

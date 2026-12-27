@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AGENT_PERSON_INPUT_CAPABILITY, createBackendTransportRequest } from "../cli/lib/backend-transport.mjs";
-import { personAtTerminal } from "../cli/lib/contracts/caller-agent-environment.mjs";
+import { nobodyAtTerminal, personAtTerminal } from "../cli/lib/contracts/caller-agent-environment.mjs";
 import { sendThroughBackend } from "../cli/lib/send-unlisted-target.mjs";
 import { sendBackend } from "./fixtures/send-backend.mjs";
 
@@ -20,6 +20,12 @@ async function withTerminal(input, output, run) {
     });
   }
 }
+
+it("takes a command for unattended only where none of its streams is a terminal", () => {
+  expect(nobodyAtTerminal([{}, {}, {}])).toBe(true);
+  // A pipe or a redirection leaves the person's other streams.
+  for (const at of [0, 1, 2]) expect(nobodyAtTerminal([0, 1, 2].map((index) => ({ isTTY: index === at })))).toBe(false);
+});
 
 describe("person origin on a terminal send", () => {
   it.each([

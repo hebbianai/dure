@@ -69,6 +69,7 @@ export function AgentChatSurface({
 				replacing ||
 				launchSelection?.presentation.switching === true
 			}
+			boxesFailedTurn
 			attachmentTarget={attachmentTarget}
 		>
 			<AgentTeamLine agentId={session.draftIdentity.agentId} />

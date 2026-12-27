@@ -12,6 +12,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkNewComposer } from "./WorkNewComposer";
 import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
+import {
+	ensureRecentSessionHistory,
+	resetRecentSessionHistoryForTests,
+} from "@/lib/sessions/recentSessionHistoryResource";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import {
 	useComposerDrafts,
@@ -38,6 +42,12 @@ const fixture = vi.hoisted(() => ({
 	firstLocalChatNoticeKey: undefined as string | undefined,
 	runInstall: vi.fn(),
 	opened: vi.fn(async () => ({})),
+	tauri: true,
+	openFolderDialog: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+	inspectLocalProject: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+	listConversations: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(
+		async () => [],
+	),
 }));
 vi.mock("./useWorkNew", async () => {
 	const { useWorkNewStore } = await import("@/lib/work/workNewStore");
@@ -76,9 +86,20 @@ vi.mock("@/lib/workspace/desktop/desktopPlatform", async (original) => ({
 	...(await original<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
 	detectDesktopPlatform: () => "macos",
 }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+	open: (...args: unknown[]) => fixture.openFolderDialog(...args),
+}));
+vi.mock("@/lib/ipc/core", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/core")>()),
+	isTauri: () => fixture.tauri,
+}));
+vi.mock("@/lib/agents/providerConversationDiscovery", () => ({
+	listProviderConversations: (...args: unknown[]) =>
+		fixture.listConversations(...args),
+}));
 vi.mock("@/components/ssh/SshHostDialogs", () => ({
 	AddSshHostDialog: () => null,
-	AddRemoteProjectDialog: () => null,
+	AddRemoteProjectDialog: () => <div data-testid="remote-folder-dialog" />,
 }));
 vi.mock("./useNewAgentName", () => ({
 	useNewAgentName: (_note: string, _hostId: string | null, edited: string | null) =>
@@ -114,9 +135,14 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => ({
 	}),
 }));
 vi.mock("@/components/agents/quickDispatch/QuickDispatchFolderDialog", () => ({
-	QuickDispatchFolderDialog: () => null,
+	QuickDispatchFolderDialog: () => (
+		<div data-testid="quick-dispatch-folder-dialog" />
+	),
 }));
-vi.mock("@/lib/spaces/projectAdd", () => ({ inspectLocalProject: vi.fn() }));
+vi.mock("@/lib/spaces/projectAdd", () => ({
+	inspectLocalProject: (...args: unknown[]) =>
+		fixture.inspectLocalProject(...args),
+}));
 
 beforeEach(() => {
 	localStorage.clear();
@@ -132,6 +158,11 @@ beforeEach(() => {
 	fixture.firstLocalChatNoticeKey = undefined;
 	fixture.runInstall.mockReset();
 	fixture.opened.mockClear();
+	fixture.tauri = true;
+	fixture.openFolderDialog.mockReset();
+	fixture.inspectLocalProject.mockReset();
+	fixture.listConversations.mockReset().mockResolvedValue([]);
+	resetRecentSessionHistoryForTests();
 	useComposerDrafts.setState({ drafts: new Map() });
 	useWorkImportSessionStore.setState({ open: false, initialQuery: "", nonce: 0 });
 	useWorkNewStore.setState({
@@ -726,5 +757,120 @@ describe("N12: pre-launch isolated worktree cue", () => {
 		);
 		view.rerender(<WorkNewComposer />);
 		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
+	});
+});
+
+describe("N10: direct local folder picker and smart empty-list History shortcut", () => {
+	it("invokes the native OS folder picker directly on desktop for local Choose folder…", async () => {
+		fixture.tauri = true;
+		fixture.openFolderDialog.mockResolvedValue("/work/cedar");
+		fixture.inspectLocalProject.mockResolvedValue({
+			id: "proj-1",
+			name: "cedar",
+			path: "/work/cedar",
+			kind: "local",
+			isRepo: true,
+		});
+		render(<WorkNewComposer />);
+
+		await act(async () => {
+			fireEvent.click(
+				screen.getByRole("button", { name: t("work.new.chooseFolder") }),
+			);
+		});
+
+		expect(fixture.openFolderDialog).toHaveBeenCalledExactlyOnceWith({
+			directory: true,
+			multiple: false,
+			defaultPath: undefined,
+			title: t("common.chooseWorkingFolder"),
+		});
+		expect(fixture.inspectLocalProject).toHaveBeenCalledExactlyOnceWith(
+			"/work/cedar",
+		);
+		expect(screen.queryByTestId("quick-dispatch-folder-dialog")).toBeNull();
+		expect(useWorkNewStore.getState().choices).toMatchObject({
+			projectId: null,
+			folderPath: "/work/cedar",
+			folderIsRepo: true,
+		});
+		expect(document.activeElement).toBe(box());
+	});
+
+	it("returns focus without changing folder when native folder picker is cancelled", async () => {
+		fixture.tauri = true;
+		fixture.openFolderDialog.mockResolvedValue(null);
+		render(<WorkNewComposer />);
+
+		await act(async () => {
+			fireEvent.click(
+				screen.getByRole("button", { name: t("work.new.chooseFolder") }),
+			);
+		});
+
+		expect(fixture.inspectLocalProject).not.toHaveBeenCalled();
+		expect(useWorkNewStore.getState().choices?.folderPath).toBeUndefined();
+		expect(document.activeElement).toBe(box());
+	});
+
+	it("falls back to QuickDispatchFolderDialog when native folder picker is unavailable", () => {
+		fixture.tauri = false;
+		render(<WorkNewComposer />);
+
+		fireEvent.click(
+			screen.getByRole("button", { name: t("work.new.chooseFolder") }),
+		);
+
+		expect(fixture.openFolderDialog).not.toHaveBeenCalled();
+		expect(screen.getByTestId("quick-dispatch-folder-dialog")).toBeTruthy();
+	});
+
+	it("opens the remote folder browser instead of the local OS picker for SSH hosts", () => {
+		fixture.tauri = true;
+		fixture.hosts = [{ id: "host-1", name: "Build box" }];
+		useWorkNewStore.getState().change({ hostId: "host-1" });
+		render(<WorkNewComposer />);
+
+		fireEvent.click(
+			screen.getByRole("button", { name: t("work.new.chooseFolder") }),
+		);
+
+		expect(fixture.openFolderDialog).not.toHaveBeenCalled();
+		expect(screen.getByTestId("remote-folder-dialog")).toBeTruthy();
+	});
+
+	it("hides the empty-list History shortcut once past CLI sessions are known to be empty, without scanning on mount", async () => {
+		const view = render(<WorkNewComposer />);
+		expect(fixture.listConversations).not.toHaveBeenCalled();
+		expect(
+			screen.getByRole("button", { name: t("work.new.history") }),
+		).toBeTruthy();
+
+		// When history has been checked and 0 past CLI sessions exist, hide History.
+		fixture.listConversations.mockResolvedValueOnce([]);
+		await act(async () => {
+			await ensureRecentSessionHistory([]);
+		});
+		expect(
+			screen.queryByRole("button", { name: t("work.new.history") }),
+		).toBeNull();
+
+		// When a subsequent check finds past CLI sessions, show History again.
+		resetRecentSessionHistoryForTests();
+		fixture.listConversations.mockResolvedValueOnce([
+			{
+				provider: "claude",
+				sessionId: "sess-1",
+				cwd: "/work/cedar",
+				updatedAt: 1_000,
+			},
+		]);
+		view.rerender(<WorkNewComposer />);
+		await act(async () => {
+			await ensureRecentSessionHistory([]);
+		});
+		expect(
+			screen.getByRole("button", { name: t("work.new.history") }),
+		).toBeTruthy();
 	});
 });
