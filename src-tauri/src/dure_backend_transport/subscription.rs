@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use tauri::ipc::Channel;
 use tauri::{Manager, State, WebviewWindow};
 use tokio::sync::{broadcast, oneshot};
-use tokio::time::Instant;
+use tokio::time::{Duration, Instant};
 
 use super::{
     required_capabilities, request_id, route_authority, serialize_request, validate_wire_backend,
@@ -136,6 +136,12 @@ pub(super) const FOLDER_ANSWERS: &str = "folder_trust.signed.v1";
 /// What this app says it takes besides, of this computer's backend: the question
 /// of a delegated worker. A server's needs an answer the app can't sign yet.
 const DELEGATED_QUESTIONS: &str = "agent_spawn.delegated_folder_questions.v1";
+
+/// What a server has that stops counting an app it no longer hears from, so
+/// that no start there waits for one whose computer sleeps (#4448).
+const SAYS_ALIVE: &str = "backend.subscription.alive.v1";
+/// The server allows four times as long.
+const ALIVE_EVERY: Duration = Duration::from_secs(15);
 
 /// Every capability a subscription can need of every backend: one
 /// conversation's, and each feed's that every backend serves.
@@ -548,6 +554,9 @@ fn capabilities_for(
     if asks && !is_server && declared.iter().any(|it| it == DELEGATED_QUESTIONS) {
         required.push(DELEGATED_QUESTIONS);
     }
+    if asks && is_server && declared.iter().any(|it| it == SAYS_ALIVE) {
+        required.push(SAYS_ALIVE);
+    }
     Ok(required)
 }
 
@@ -622,6 +631,19 @@ async fn connect_subscription(
     }
 }
 
+/// The next frame, telling a server that asked for it that this app is there.
+async fn next_frame(
+    connection: &mut PersistentConnection,
+    authority: &SubscriptionAuthority,
+    alive: &mut tokio::time::Interval,
+) -> Result<Vec<u8>, DureBackendTransportError> {
+    if authority.required.contains(&SAYS_ALIVE) {
+        connection.read_frame_saying_alive(alive).await
+    } else {
+        connection.read_frame().await
+    }
+}
+
 struct SubscriptionWorker {
     connection: PersistentConnection,
     authority: SubscriptionAuthority,
@@ -636,6 +658,8 @@ struct SubscriptionWorker {
     channel: Box<dyn SubscriptionSink>,
     cancel: oneshot::Receiver<()>,
     withdrawn: broadcast::Receiver<Arc<[String]>>,
+    /// When a server that asked for it is told that this app is there.
+    alive: tokio::time::Interval,
     /// When the profile's pinned copy of host keys was last read.
     copy_read: Instant,
     subscriptions: Weak<ActiveSubscriptions>,
@@ -703,7 +727,7 @@ impl SubscriptionWorker {
             let next = tokio::select! {
                 _ = &mut self.cancel => break,
                 notice = self.withdrawn.recv() => Err(notice),
-                frame = self.connection.read_frame() => Ok(frame),
+                frame = next_frame(&mut self.connection, &self.authority, &mut self.alive) => Ok(frame),
             };
             let frame = match next {
                 Ok(frame) => frame,
@@ -996,6 +1020,7 @@ async fn open_subscription(
         channel: Box::new(channel),
         cancel,
         withdrawn,
+        alive: tokio::time::interval(ALIVE_EVERY),
         copy_read: Instant::now(),
         subscriptions,
         recovery: state.recovery.clone(),
@@ -1128,7 +1153,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use tauri::ipc::InvokeResponseBody;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::time::Duration;
 
     fn selected() -> SelectedProfile {
         SelectedProfile {
@@ -1452,6 +1476,16 @@ mod tests {
         capabilities.extend([FOLDER_ANSWERS.into(), DELEGATED_QUESTIONS.into()]);
         let told = capabilities_for(&server, &kind).unwrap();
         assert!(told.contains(&asks) && !told.contains(&DELEGATED_QUESTIONS));
+
+        // An older server ends the feed at the first byte, so it is sent none.
+        assert!(!told.contains(&SAYS_ALIVE));
+        let declares = |backend: &mut SelectedProfile| {
+            let capabilities = &mut backend.profile.expected.capabilities;
+            capabilities.push(SAYS_ALIVE.into());
+            capabilities_for(backend, &kind).unwrap()
+        };
+        assert!(declares(&mut server).contains(&SAYS_ALIVE));
+        assert!(!declares(&mut here).contains(&SAYS_ALIVE));
     }
 
     /// A backend that lists the activity feed's wait form is asked for it, so

@@ -110,6 +110,7 @@
       "agent_spawn.status",
       "agent_spawn.start.v1",
       "backend.connection.persistent",
+      "backend.subscription.alive.v1",
       "backend.release.v1",
       "backend.transport.ssh_gateway",
       "browser.capture.v1",

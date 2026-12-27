@@ -403,7 +403,8 @@ The CLI previews and then applies one durable backend plan, so retries reuse
 the same operation instead of creating a second agent.
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
-the person in its window, or on their paired phone. The receipt's error is
+the person in its main window, for a server in the app on the computer that added
+it. On their own computer, their paired phone asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run

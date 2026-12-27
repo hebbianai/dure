@@ -146,7 +146,8 @@ identities stay the same; a name can change, and two workers can share one.
 
 **The worker may not have started.** A worktree that Dure makes in a project the
 provider already trusts asks nobody. For any other folder, Dure asks the person in
-its window, or on their paired phone, and the Run's error is
+its main window, for a server in the app on the computer that added it. On their
+own computer, their paired phone asks too. The Run's error is
 `agent_spawn_waiting_for_folder_trust`. Tell the person that the question waits,
 don't start more workers for that project until it is answered, and never run the
 command again: the worker starts by itself once they trust the folder. A Run that

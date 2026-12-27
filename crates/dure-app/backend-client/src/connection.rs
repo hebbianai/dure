@@ -538,6 +538,30 @@ impl PersistentConnection {
         }
     }
 
+    /// [`Self::read_frame`], telling the server at each tick of `alive` that
+    /// this side is still there. Only the wait for a frame's first bytes is
+    /// broken off by a tick, so none is lost. A backend on this computer sees
+    /// its connection close and is told nothing.
+    pub async fn read_frame_saying_alive(
+        &mut self,
+        alive: &mut tokio::time::Interval,
+    ) -> Result<Vec<u8>, DureBackendTransportError> {
+        let Self::Ssh { stdin, stdout, .. } = self else {
+            return self.read_frame().await;
+        };
+        loop {
+            tokio::select! {
+                _ = stdout.fill_buf() => break,
+                _ = alive.tick() => {
+                    // A link that is gone says so to the read.
+                    let _ = stdin.write_all(b"\n").await;
+                    let _ = stdin.flush().await;
+                }
+            }
+        }
+        self.read_frame().await
+    }
+
     pub fn release_startup_materials(&mut self) {
         if let Self::Ssh { materials, .. } = self {
             drop(materials.take());

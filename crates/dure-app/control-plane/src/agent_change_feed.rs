@@ -16,10 +16,10 @@ use std::sync::Arc;
 use dure_app::AgentIdV1;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, broadcast};
-use tokio::time::Duration;
+use tokio::time::{Duration, Instant};
 
 use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
@@ -32,6 +32,13 @@ const CAPACITY: usize = 256;
 const COALESCE: Duration = Duration::from_millis(100);
 /// More Agents than this in one window go out as a resync instead.
 const MAX_EVENT_AGENTS: usize = 512;
+
+/// A subscriber that needs this says at least every [`SILENCE`] that it is
+/// still there, with any byte. One whose computer sleeps or lost its network
+/// leaves its connection standing on a server, and is dropped after that.
+pub(crate) const SAYS_ALIVE: &str = "backend.subscription.alive.v1";
+/// About as long as the app's own SSH takes to give up on a silent server.
+const SILENCE: Duration = Duration::from_secs(60);
 
 /// One kind of fact's announcements and how its feed names itself.
 pub(crate) struct AgentChangeTopic {
@@ -169,6 +176,11 @@ pub(crate) async fn handle_subscription(
     request: BackendRequest,
     topic_of: fn(&ServiceState) -> &AgentChangeTopic,
 ) -> io::Result<()> {
+    let required = &request.expected.required_capabilities;
+    let silence = required
+        .iter()
+        .any(|capability| capability == SAYS_ALIVE)
+        .then_some(SILENCE);
     serve_subscription(
         state,
         reader,
@@ -181,20 +193,53 @@ pub(crate) async fn handle_subscription(
             }
             Ok((json!({ "schemaVersion": 1 }), (topic.topic, topic.feed())))
         },
-        stream,
+        move |state, stream, request_id, feed, permit| {
+            serve(state, stream, request_id, feed, silence, permit)
+        },
     )
     .await
 }
 
-async fn stream(
+/// Waits for the next change while the subscriber is there: `None` once it hung
+/// up, or was silent for longer than it said it would be. A sign of life leaves
+/// the wait for the change as it is: starting that again would lose a change
+/// that is being gathered.
+async fn next_while_there(
+    reader: &mut (impl AsyncRead + Unpin),
+    feed: &mut AgentChangeFeed,
+    silence: Option<Duration>,
+    heard: &mut Instant,
+) -> Option<Result<AgentChangeEvent, BackendDispatchError>> {
+    let mut next = std::pin::pin!(feed.next());
+    loop {
+        let gone = async {
+            match silence {
+                Some(silence) => tokio::time::sleep_until(*heard + silence).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            read = reader.read_u8() => match (read, silence) {
+                (Ok(_), Some(_)) => *heard = Instant::now(),
+                _ => return None,
+            },
+            () = gone => return None,
+            event = &mut next => return Some(event),
+        }
+    }
+}
+
+async fn serve(
     state: Arc<ServiceState>,
     stream: UnixStream,
     request_id: String,
     (topic, mut feed): (&'static str, AgentChangeFeed),
+    silence: Option<Duration>,
     _subscription_permit: OwnedSemaphorePermit,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
     let mut catch_up = true;
+    let mut heard = Instant::now();
     loop {
         // A client cannot ask for the links of children it has never seen.
         // Subscribe before this snapshot so a concurrent start is queued.
@@ -212,15 +257,9 @@ async fn stream(
                 .await?;
             }
         }
-        let event = tokio::select! {
-            read = reader.read_u8() => {
-                let _ = read;
-                return Ok(());
-            }
-            event = feed.next() => event,
-        };
+        let event = next_while_there(&mut reader, &mut feed, silence, &mut heard).await;
         // The subscriber reconnects and reads everything again.
-        let Ok(event) = event else {
+        let Some(Ok(event)) = event else {
             return Ok(());
         };
         catch_up = event == AgentChangeEvent::Resync;
@@ -245,6 +284,7 @@ fn event_body(topic: &str, request_id: &str, event: AgentChangeEvent) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt as _;
 
     #[test]
     fn events_name_their_topic_and_carry_either_agents_or_a_resync() {
@@ -293,5 +333,62 @@ mod tests {
             feed.next().await.unwrap(),
             AgentChangeEvent::Changed(vec![agent("agent-a"), agent("agent-b")])
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscriber_that_says_it_is_there_is_dropped_once_it_is_silent() {
+        let topic = AgentChangeTopic::new("folders", "invalid", "closed");
+        let mut feed = topic.feed();
+        let (mut app, mut reader) = tokio::io::duplex(8);
+        let mut heard = Instant::now();
+        let start = heard;
+        let signs = async {
+            for _ in 0..4 {
+                tokio::time::sleep(SILENCE / 4 * 3).await;
+                app.write_all(b"\n").await.unwrap();
+            }
+        };
+        let waits = next_while_there(&mut reader, &mut feed, Some(SILENCE), &mut heard);
+        let ((), ended) = tokio::join!(signs, waits);
+        assert!(ended.is_none());
+        assert_eq!(start.elapsed().as_secs(), (SILENCE * 4).as_secs());
+        // Its connection still stands, and it counts no more.
+        drop(feed);
+        assert!(!topic.followed());
+        drop(app);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_of_life_loses_no_change_that_is_being_gathered() {
+        let topic = AgentChangeTopic::new("folders", "invalid", "closed");
+        let mut feed = topic.feed();
+        let (mut app, mut reader) = tokio::io::duplex(8);
+        let mut heard = Instant::now();
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        topic.announce(&agent);
+        let sign = async {
+            tokio::time::sleep(COALESCE / 2).await;
+            app.write_all(b"\n").await.unwrap();
+        };
+        let waits = next_while_there(&mut reader, &mut feed, Some(SILENCE), &mut heard);
+        let ((), event) = tokio::join!(sign, waits);
+        let changed = AgentChangeEvent::Changed(vec![agent]);
+        assert_eq!(event.unwrap().unwrap(), changed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscriber_that_never_said_so_stays_until_it_hangs_up() {
+        let topic = AgentChangeTopic::new("folders", "invalid", "closed");
+        let mut feed = topic.feed();
+        let (app, mut reader) = tokio::io::duplex(8);
+        let mut heard = Instant::now();
+        {
+            let waits = next_while_there(&mut reader, &mut feed, None, &mut heard);
+            let ended = tokio::time::timeout(SILENCE * 10, waits).await;
+            assert!(ended.is_err());
+        }
+        drop(app);
+        let ended = next_while_there(&mut reader, &mut feed, None, &mut heard).await;
+        assert!(ended.is_none());
     }
 }
