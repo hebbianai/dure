@@ -15,6 +15,9 @@ const COPY = {
 
 type CloudResultState = keyof typeof COPY;
 
+const isState = (state: unknown): state is CloudResultState =>
+	typeof state === "string" && Object.keys(COPY).includes(state);
+
 export interface CloudResult {
 	readonly branch: string;
 	/** Whether the project's branch holds the changes. */
@@ -34,6 +37,6 @@ export function readCloudResult(body: AgentTimelineItemBodyV1): CloudResult | un
 	const value = body.value as { branch?: unknown; state?: unknown } | null;
 	const { branch, state } = value ?? {};
 	if (typeof branch !== "string" || !branch) return undefined;
-	if (typeof state !== "string" || !Object.hasOwn(COPY, state)) return undefined;
-	return { branch, here: state === "here", copy: COPY[state as CloudResultState] };
+	if (!isState(state)) return undefined;
+	return { branch, here: state === "here", copy: COPY[state] };
 }

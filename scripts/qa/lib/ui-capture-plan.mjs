@@ -93,6 +93,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["cloud_sign_in", "cloud_environment_unavailable", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup"],
     about: "Codex Cloud turn failures with Dure's explanation below the reason",
   },
+  "chat-cloud-result": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["cloud_result_here", "cloud_result_here-narrow", "cloud_result_not_fetched", "cloud_result_different", "cloud_result_local_kept", "cloud_result_local_kept-narrow"],
+    about: "Where the changes of a cloud agent's turn are: in the project, not fetched, not what the agent named, and beside a branch of the project's own",
+  },
   "chat-queued-again": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
