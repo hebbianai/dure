@@ -165,6 +165,7 @@ impl Rest {
         shown.display_state = Some(self.display_state().to_owned());
         if self.after_failure {
             shown.settled_at_ms = None;
+            shown.stopped_at_ms = None;
         }
     }
 

@@ -157,6 +157,26 @@ describe("talkView", () => {
 			),
 		).toBe(true);
 	});
+	it("says which account Dure chose under the message that started the agent, and nowhere else", async () => {
+		query.mockResolvedValue(page([mine(1, "Fix it."), message(2, "On it."), mine(3, "Thanks.")]));
+		const first = { reason: "first", leftPercent: 43, name: "Home" };
+		for (const [notice, line] of [
+			[{ ...first, resetsAtMs: AT + 60_000 + 21.5 * 3_600_000 }, "Dure chose the account “Home”: 43% left this week, resets in 21 hr."],
+			[first, "Dure chose the account “Home”: 43% left this week."],
+			[{ ...first, resetsAtMs: AT }, "Dure chose the account “Home”."],
+			// A repeated start and one moved at a limit have no numbers of the chosen account.
+			[{ reason: "planned", name: "Home" }, "Dure chose the account “Home”."],
+		] as const) {
+			open({ launch: { seq: 1, notice } });
+			await settle();
+			// Dure says it, so it stands apart from the person's words.
+			const said = [...host.querySelectorAll(".talk__line")].filter((each) => each.textContent === line);
+			expect(said).toHaveLength(1);
+			expect(said[0].previousElementSibling?.textContent).toContain("Fix it.");
+			view?.dispose();
+			host.replaceChildren();
+		}
+	});
 	it("keeps the preceding message's receipt when the last message is waiting", async () => {
 		query.mockResolvedValue(page([
 			mine(1, "First"),
@@ -669,6 +689,26 @@ describe("talkView", () => {
 		await settle();
 		expect(note().textContent).toBe(t("talk.refused.unsent"));
 		expect(host.querySelector(".chat__hint")?.textContent).toContain("Laptop");
+	});
+
+	it.each([
+		["en", "login-fix didn't get this."],
+		["ko", "login-fix에게 전달되지 않았습니다."],
+	] as const)("shows a final refusal separately from pending delivery in %s", async (language, refusal) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		try {
+			query.mockResolvedValue(page([mine(1, "First", {
+				notDelivered: [{ agent: AGENT, limit: "delivery.failed" }],
+			})]));
+			open();
+			await settle();
+			expect(host.textContent).toContain(refusal);
+			expect(host.textContent).not.toContain(t("talk.delivery.other", { agent: "login-fix" }));
+			expect(host.querySelector(".talk__again")).toBeNull();
+			expect(sent("post")).toEqual([]);
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
 	});
 
 	it.each([

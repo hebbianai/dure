@@ -6,9 +6,11 @@ import { PageTitle } from "./PageTitle";
 import { AppUpdatesSection } from "./AppUpdatesSection";
 import { AgentSettings, InterfaceSettings } from "./GeneralPage";
 import { EnvironmentsPage } from "./EnvironmentsPage";
+import { SshHostsSection } from "./SshHostsSection";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { AgentToolingPage } from "@/components/settings/AgentToolingPage";
+import { PluginsSettingsSection } from "@/components/settings/PluginsSettingsSection";
 import { PrivacyPage } from "@/components/settings/PrivacyPage";
 import { MacosPermsPage } from "@/components/settings/MacosPermsPage";
 import { MobileConnectivityPage } from "@/components/settings/MobileConnectivityPage";
@@ -345,6 +347,7 @@ export function SettingsDialog({
                   <CloudPushes />
                   {([
                     ["agentTooling", t("settings.agentTooling.title"), () => <AgentToolingPage />],
+                    ["plugins", t("common.plugin"), () => <PluginsSettingsSection />],
                     ["usage", t("settings.stats.title"), () => <><UsageIndicators /><StatsPage /></>],
                   ] as const).map(([id, title, body]) => (
                     <Disclosure key={id} label={title} data-section={id}
@@ -409,6 +412,7 @@ export function SettingsDialog({
                   ) : (
                     <PageTitle title={t("settings.nav.servers")} />
                   )}
+                  <SshHostsSection first={!backends} onClose={onClose} />
                   <div data-section="environments" className="flex flex-col gap-6"><EnvironmentsPage onClose={onClose} /></div>
                 </>
               )}

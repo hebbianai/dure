@@ -41,7 +41,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.plugins.settingsTitle": "플러그인 설정",
 	"sidebar.plugins.sourcePolicyUnavailable": "플러그인 출처 정책을 사용할 수 없습니다.",
 	"sidebar.plugins.unavailable": "플러그인을 사용할 수 없습니다.",
-	"sidebar.rail.settings": "설정 (SSH·터미널·MCP·플러그인)",
+	"sidebar.rail.settings": "설정",
 	"sidebar.rail.updatesNeedAction": "조치가 필요한 업데이트 {count}개",
 	"sidebar.rail.updatesNeedAction.one": "조치가 필요한 업데이트 1개",
 	"sidebar.rail.hideSidebar": "사이드바 숨기기",
@@ -50,5 +50,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.moreEmpty": "모든 보기가 표시되어 있습니다. 아이콘을 오른쪽 클릭하면 숨길 수 있습니다.",
 	"sidebar.rail.hide": "숨기기",
 	"sidebar.rail.hideWhenNothingWaits": "기다리는 일이 없으면 숨기기",
+	"sidebar.rail.pin": "고정",
+	"sidebar.rail.pinItem": "{name} 고정",
 	"sidebar.recentFiles.title": "최근 파일",
 };

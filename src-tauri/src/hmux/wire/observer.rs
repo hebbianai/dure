@@ -82,6 +82,10 @@ pub struct ObserverAgentRuntimeState {
     /// Only beside `input_required`; omitted otherwise and by older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_reason: Option<&'static str>,
+    /// Why the provider's turn ended on an API error. Only beside `error`;
+    /// omitted otherwise and by older Hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_failure: Option<&'static str>,
 }
 
 /// The distinct messages the Host could not hand over because unsent text, or
@@ -369,6 +373,9 @@ pub(crate) fn project_agent_runtime_state(
             .input_reason
             .filter(|reason| *reason != hmux_session_protocol::AgentInputReason::Unknown)
             .map(hmux_session_protocol::AgentInputReason::as_str),
+        turn_failure: state
+            .turn_failure
+            .map(hmux_session_protocol::AgentTurnFailure::as_str),
     }
 }
 

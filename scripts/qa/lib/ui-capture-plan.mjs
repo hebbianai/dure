@@ -7,6 +7,12 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const chatContext = {
+  page: "scripts/qa/chat-next-turn-settings.fixture.html",
+  scenes: ["context-none", "context-12", "context-62", "context-85", "context-100", "context-tooltip"],
+  about: "Chat composer with conversation context usage and its tooltip",
+};
+
 const restingTerminal = {
   page: "scripts/qa/native-conversation-launch.fixture.html",
   scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
@@ -15,6 +21,11 @@ const restingTerminal = {
 const agentUpdate = {
   page: "scripts/qa/native-conversation-launch.fixture.html",
   scenes: ["large-update-en", "large-update-ko"],
+};
+
+const agentUpdateProgress = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["update-running-en", "update-stopped-en", "update-running-ko", "update-stopped-ko"],
 };
 
 const markdownSvg = {
@@ -137,6 +148,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["unread", "given", "told", "both", "toldBoth", "stopped"],
     about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, and a Chat whose person had pressed Stop in that turn",
   },
+  "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
+  "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
   "chat-unconfirmed": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
@@ -173,6 +186,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...agentUpdate,
     viewport: { width: 720, height: 760 },
     about: "The same large-window update offer at 720px",
+  },
+  "agent-update-progress": {
+    ...agentUpdateProgress,
+    viewport: { width: 1100, height: 760 },
+    about: "The corner's agent update progress with the hint on its × open, while the update runs and once it stopped, in English and Korean",
+  },
+  "agent-update-progress-narrow": {
+    ...agentUpdateProgress,
+    viewport: { width: 380, height: 760 },
+    about: "The same agent update progress and hint in a narrow window",
   },
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",
@@ -232,8 +255,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "ssh-config-routes": {
     page: "scripts/qa/ssh-config-routes.fixture.html",
     viewport: { width: 480, height: 1200 },
-    scenes: ["few", "many", "refused", "narrow", "empty", "dialog", "dialog-refused"],
-    about: "The SSH sidebar's config aliases and the routes they go through; Add Host on one",
+    scenes: ["dialog", "dialog-refused"],
+    about: "Add SSH Host dialog with config aliases and the routes they go through",
   },
   "space-pane-controls": {
     page: "scripts/qa/space-pane-controls.fixture.html",

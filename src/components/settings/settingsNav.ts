@@ -9,7 +9,7 @@ import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfi
 import { PROVIDERS, type AccountProfile, type Provider } from "@/types";
 
 // The same destinations serve the sidebar, search and links from older clients.
-export type PageId = "agents" | "accounts" | "providers" | "agentTooling" | "usage"
+export type PageId = "agents" | "accounts" | "providers" | "agentTooling" | "plugins" | "usage"
   | "terminal" | "shortcuts" | "notifications" | "mobile" | "workspaces"
   | "servers" | "backends" | "environments" | "appearance" | "general"
   | "storage" | "updates" | "privacy" | "macos";
@@ -57,6 +57,15 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           t("common.provider"), t("common.update"), "notify", "CLI", "provider"), ...at("install", t("settings.nav.keyword.otherAgents"), t("settings.providers.install.title"), t("common.install"))],
         agentTooling: [...labels("agentTooling"), t("common.install"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.checkpoint"),
           t("settings.nav.keyword.skills"), "Dure CLI", "hooks"],
+        plugins: [
+          t("common.plugin"),
+          t("sidebar.plugins.settingsTitle"),
+          t("settings.nav.keyword.extensions"),
+          t("settings.nav.keyword.pluginCatalog"),
+          "Plugins",
+          "Extensions",
+          "Plugin catalog",
+        ],
         usage: [...labels("stats"), ...usageProviders(accounts, usage).map(p => t("settings.appearance.usage.title", { provider: usageProviderName(p) })), t("settings.stats.activity.agentsStarted"), t("settings.stats.activity.workTime"), t("settings.stats.activity.prComposeOpened"),
           t("settings.stats.usage.overviewLabel"), t("settings.stats.tokens.compositionTitle"), t("settings.nav.rings")],
       }),
@@ -83,9 +92,17 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           t("team.flows.settings.leave"), t("team.flows.settings.freeze"), t("team.flows.start.join"), t("team.flows.start.create")],
       })] : []),
       page("servers", Server, t("settings.nav.servers"), {
-        ...(backends ? { backends: [t("settings.backends.title"), ...labels("backends"), "SSH", t("settings.backends.status.outdated"),
+        ...(backends ? { backends: [t("settings.backends.title"), ...labels("backends"), t("settings.backends.status.outdated"),
           t("settings.backends.status.behind"), t("settings.backends.messages.scope.any"), t("settings.backends.messages.scope.introduced"),
           t("settings.backends.relays.add"), t("settings.nav.serverMessages"), ...features] } : {}),
+        servers: [
+          t("ssh.hosts.title"),
+          t("common.addSshHost"),
+          t("ssh.ports.menu"),
+          t("settings.nav.keyword.portForwarding"),
+          "Port forwarding",
+          "SSH",
+        ],
         environments: [t("environments.title"), t("environments.suspend"), t("environments.resume"), t("environments.destroy"), "VM"],
       }),
     ] },

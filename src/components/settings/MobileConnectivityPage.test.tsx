@@ -120,6 +120,7 @@ describe("SSH servers for the next phone", () => {
 		expect(screen.queryByRole("button", { name: t("settings.mobile.install.pairCta") })).toBeNull();
 		expect(screen.getByText("1/3")).toBeTruthy();
 		expect(screen.queryByText(t("settings.mobile.subtitle"))).toBeNull();
+		expect(screen.getByText(t("settings.mobile.subtitleWithServers"))).toBeTruthy();
 		expect(screen.queryByRole("checkbox")).toBeNull();
 		const button = await openServers();
 		expect(screen.getByText("2/3")).toBeTruthy();

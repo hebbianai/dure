@@ -5,16 +5,21 @@ import {
 	Ellipsis,
 	Folder,
 	GitBranch,
-	History,
 	LayoutGrid,
 	MessagesSquare,
-	Plug,
+	Pin,
 	Settings,
 	Workflow,
 } from "lucide-react";
-import { type ComponentProps, type ComponentType, type ReactElement, type ReactNode, useSyncExternalStore } from "react";
+import {
+	type ComponentProps,
+	type ComponentType,
+	type ReactElement,
+	type ReactNode,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { PluginMark } from "@/components/plugins/PluginMark";
-import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useRailViews } from "@/components/sidebar/useRailViews";
 import { followLocalUnread, followWaitingCount, readLocalUnread, readWorkUnread } from "@/lib/agents/waitingCount";
 import { needYouOnly } from "@/lib/team/teamUnread";
@@ -46,6 +51,9 @@ import {
 	railItemSurface,
 } from "@/lib/sidebar/railTone";
 import { RAIL_VIEWS, type RailViewId } from "@/lib/sidebar/railViews";
+import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
+import { formatShortcutLabels } from "@/lib/settings/shortcutBindings";
+import { lastInputWasKeyboard } from "@/lib/ui/inputModality";
 import { cn } from "@/lib/utils";
 import {
 	appReleaseMessageKey,
@@ -76,16 +84,10 @@ const RAIL_ICONS: Record<RailViewId, ComponentType<{ className?: string }>> = {
 	work: Bot,
 	spaces: LayoutGrid,
 	channels: MessagesSquare,
-	recovery: History,
 	files: Folder,
-	ssh: SshRailIcon,
 	github: GitBranch,
 	automations: Workflow,
-	extension: Plug,
 };
-
-/** Plugins sits below the divider, after the plugins' own views. */
-const BELOW_DIVIDER: ReadonlySet<RailViewId> = new Set(["extension"]);
 
 /** What a click on the item you are already on will do. */
 function railToggleHint(sidebarOpen: boolean): string {
@@ -235,6 +237,7 @@ export function ActivityRail({
 		),
 	);
 	const views = useRailViews({ pluginContainers, waiting });
+	const [moreOpen, setMoreOpen] = useState(false);
 	const language = useStore((state) => state.language);
 	const lang = resolveLang(language);
 	const updateNotices = useUpdateNoticeSnapshot();
@@ -261,11 +264,6 @@ export function ActivityRail({
 		} else {
 			showPluginView(containerKey);
 		}
-	};
-	/** "More" opens what it lists and keeps its icon on the rail. */
-	const openFromMore = (key: string, open: () => void) => {
-		views.keep(key);
-		open();
 	};
 
 	const viewItem = (view: (typeof RAIL_VIEWS)[number]) => {
@@ -327,10 +325,8 @@ export function ActivityRail({
 		);
 	};
 
-	const placed = (place: "rail" | "more", below: boolean) =>
-		RAIL_VIEWS.filter(
-			(view) => views.place(view.id) === place && BELOW_DIVIDER.has(view.id) === below,
-		);
+	const placed = (place: "rail" | "more") =>
+		RAIL_VIEWS.filter((view) => views.place(view.id) === place);
 	// The open view's icon may be off the rail (hidden while open, or saved
 	// before it was): then "More", where it is listed, wears the chip.
 	const openInMore =
@@ -348,10 +344,26 @@ export function ActivityRail({
 		label: string,
 		open: () => void,
 	) => (
-		<DropdownMenuItem key={key} onSelect={() => openFromMore(key, open)}>
-			{icon}
-			{label}
-		</DropdownMenuItem>
+		<div key={key} className="group/more flex items-center gap-0.5">
+			<DropdownMenuItem className="min-w-0 flex-1" onSelect={open}>
+				{icon}
+				<span className="truncate">{label}</span>
+			</DropdownMenuItem>
+			<Titled title={t("sidebar.rail.pin")} side="right">
+				<button
+					type="button"
+					className="my-0.5 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 opacity-0 transition-opacity hover:bg-glass-menu-hover hover:text-popover-foreground focus-visible:bg-glass-menu-hover focus-visible:text-popover-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring group-hover/more:opacity-100 group-focus-within/more:opacity-100"
+					aria-label={t("sidebar.rail.pinItem", { name: label })}
+					onClick={(event) => {
+						event.stopPropagation();
+						views.keep(key);
+						setMoreOpen(false);
+					}}
+				>
+					<Pin className="size-3" />
+				</button>
+			</Titled>
+		</div>
 	);
 	const moreViewItem = (view: (typeof RAIL_VIEWS)[number]) => {
 		const Icon = RAIL_ICONS[view.id];
@@ -360,6 +372,11 @@ export function ActivityRail({
 		);
 	};
 	const moreLabel = t("sidebar.rail.more");
+	const settingsLabel = t("sidebar.rail.settings");
+	const settingsShortcut = formatShortcutLabels(useShortcutKeys("open-settings"));
+	const settingsTooltip = settingsShortcut
+		? `${settingsLabel} (${settingsShortcut})`
+		: settingsLabel;
 	return (
 		// 레일과 패널 사이 경계는 --border가 아니라 glass 헤어라인이다. 사이드바
 		// 전체가 하나의 표면이고 레일은 그 안의 구획이라, 창 바깥 테두리와 같은
@@ -385,28 +402,37 @@ export function ActivityRail({
 			)}
 			style={{ width: SIDEBAR_RAIL_WIDTH }}
 		>
-			{placed("rail", false).map(viewItem)}
+			{placed("rail").map(viewItem)}
 			{/* The divider parts the views from the plugins' own. It sits right
 			    below the views (2061:13945: 8px margin, a 24px line), not at the
-			    rail's foot. With no plugin view and no Plugins after it, the
-			    divider is alone and hides. */}
+			    rail's foot. With no plugin view after it, the divider is alone and
+			    hides. */}
 			<div className="flex flex-col items-center gap-1">
 				<div className="my-2 h-px w-6 bg-glass-hairline only:hidden" />
 				{views.plugins("rail").map(pluginItem)}
-				{placed("rail", true).map(viewItem)}
 			</div>
-			<DropdownMenu>
+			<DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
 				<DropdownMenuTrigger asChild>
 					<RailButton label={moreLabel} hint={moreLabel} selected={openInMore}>
 						<Ellipsis className={RAIL_ICON_SIZE} />
 					</RailButton>
 				</DropdownMenuTrigger>
-				<DropdownMenuContent side="right" align="start" className="w-auto min-w-44">
+				<DropdownMenuContent
+					side="right"
+					align="start"
+					className="w-auto min-w-44"
+					onCloseAutoFocus={(event) => {
+						const doc =
+							(event.currentTarget as HTMLElement | null)?.ownerDocument ??
+							document;
+						if (!lastInputWasKeyboard(doc)) event.preventDefault();
+					}}
+				>
 					{/* Alone only when every view the person can see is on the rail. */}
 					<DropdownMenuLabel className="hidden max-w-56 font-normal only:block">
 						{t("sidebar.rail.moreEmpty")}
 					</DropdownMenuLabel>
-					{placed("more", false).map(moreViewItem)}
+					{placed("more").map(moreViewItem)}
 					{views.plugins("more").map((contribution) => {
 						const containerKey = pluginSidebarContainerKey(contribution);
 						return moreItem(
@@ -416,7 +442,6 @@ export function ActivityRail({
 							() => showPluginView(containerKey),
 						);
 					})}
-					{placed("more", true).map(moreViewItem)}
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{updateCount > 0 ? (
@@ -449,7 +474,7 @@ export function ActivityRail({
 			) : null}
 			{/* Settings remains the final rail action. The update affordance, when
 			    present, owns the bottom spacer immediately above it. */}
-			<Titled title={t("sidebar.rail.settings")} side="right">
+			<Titled title={settingsTooltip} side="right">
 				<button
 					type="button"
 					className={cn(
@@ -457,7 +482,7 @@ export function ActivityRail({
 						railItemSurface(false),
 						updateCount === 0 && "mt-auto",
 					)}
-					aria-label={t("sidebar.rail.settings")}
+					aria-label={settingsLabel}
 					onClick={onOpenSettings}
 				>
 					<Settings className={RAIL_ICON_SIZE} />

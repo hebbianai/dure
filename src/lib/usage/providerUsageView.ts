@@ -49,6 +49,7 @@ import {
 	fmtReset,
 	fmtTokens,
 	highestPct,
+	independentPoolUsage,
 	limitReached,
 	type NamedLimitMeter,
 	type ProviderUsage,
@@ -77,6 +78,10 @@ export interface UsageMetricRow {
 export interface ProviderUsageView {
 	/** The fullest limit, for the badge ring; null without a reading. */
 	pct: number | null;
+	/** Another independent quota pool is exhausted while at least one pool
+	 *  still has room: surface the available pool in warning tone instead of a
+	 *  solid 100% danger ring. */
+	partialLimitReached?: boolean;
 	/** The badge tooltip. */
 	tip: string;
 	limits: UsageLimitRow[];
@@ -592,6 +597,7 @@ function antigravityUsageView({
 	const quotas =
 		providerAccountMeter("antigravity", u5, account?.id, account?.dir, nowSec)
 			?.separate ?? [];
+	const { pct, partialLimitReached } = independentPoolUsage(quotas);
 	const check = accountUsageCheck(
 		accountLoginUsage(u5.antigravityLogins, account?.id),
 	);
@@ -603,7 +609,8 @@ function antigravityUsageView({
 			});
 	const fallbackName = t("usage.limit.another");
 	return {
-		pct: highestPct(quotas),
+		pct,
+		partialLimitReached,
 		tip:
 			quotas.length > 0
 				? separateLimitTipLines(quotas, fallbackName).join("\n")

@@ -14,6 +14,7 @@ import {
   shellChromeClass,
   shellCornerRadius,
   shellEdgeOverlayClass,
+  secondaryTitleInset,
   trafficLightSpacerWidth,
   useWindowShellShape,
 } from "@/lib/workspace/window/windowShellShape";
@@ -127,6 +128,11 @@ describe("shell shape", () => {
   it("macOS가 아니면 신호등 자리가 없다 — 전체화면 여부와 무관하다", () => {
     expect(trafficLightSpacerWidth(false, false)).toBe(12);
     expect(trafficLightSpacerWidth(false, true)).toBe(12);
+  });
+
+  it("leaves room for window buttons in a secondary window's title strip on macOS alone", () => {
+    expect(secondaryTitleInset(true)).toBe(82);
+    expect(secondaryTitleInset(false)).toBe(12);
   });
 
   it("창 모드에서는 셸 반경을 시스템 반경에 맞춘다", async () => {

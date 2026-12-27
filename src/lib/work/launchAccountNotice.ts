@@ -6,7 +6,7 @@ import {
 } from "@/lib/agents/agentAccountChoices";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import { sentences, t } from "@/lib/i18n";
-import { compactDuration } from "@/lib/ui/moment";
+import { timeUntil } from "@/lib/ui/moment";
 import { accountLimitMessage } from "@/lib/agents/accountLimitNotice";
 import type { AccountProfile, Provider } from "@/types";
 import type { CloudPlace } from "./cloudPlace";
@@ -71,12 +71,6 @@ export function launchAccountNote(account: LaunchAccountNotice, replied: boolean
 			? t("work.new.accountFirstReply")
 			: undefined,
 	};
-}
-
-/** Whole days from two days on, then whole hours, at least one. */
-function timeUntil(ms: number): string {
-	const hours = Math.max(1, Math.floor((ms - Date.now()) / 3_600_000));
-	return compactDuration(hours >= 48 ? [[Math.floor(hours / 24), "day"]] : [[hours, "hour"]]);
 }
 
 /** When the note's reason ends, if it says a time. */

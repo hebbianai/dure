@@ -13,7 +13,6 @@ import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavail
 import { followingSuccessor } from "./send-successor.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
-import { chooseLiveAgent } from "./live-agent-choice.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
@@ -24,7 +23,7 @@ import {
   extractToClient, formatMessageStatus, formatToClient, messageStatus, sendToClient as sendToClientOutbox, sendToLinkedComputer,
 } from "./client-outbox-send.mjs";
 import {
-  ambiguousSendTarget, commandOn, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
+  sendTargetAgent, commandOn, findListedChatAgent, findUnlistedTarget, restingRefusal, sendThroughBackend, sendToRestingAgent,
 } from "./send-unlisted-target.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
@@ -131,7 +130,8 @@ erases every typed character with Backspace; input Dure cannot count (completion
 recall, a word erase) stays a draft until Enter. The message sent before yours holds the
 guard as well, until the agent has taken it: mostly at once, at most some seconds. If the
 agent dropped its Enter, as Claude Code does while it reads pictures the message names, a
-current session presses Enter for it again. The guard also holds while the agent
+current session presses Enter for it again. A message that stands there even then shows in
+dure ls as waiting, and after five minutes the agent's lead hears of it. The guard also holds while the agent
 reports a question or approval prompt it has not moved past, shows a dialog its program
 reports open or a first-run question it asks before it starts, has not got past its start
 (as when its account is not signed in), or has not taken the brief it was started with, so a message never becomes the answer only the user should give and
@@ -435,6 +435,8 @@ export function formatDelivery(agent, input, opts) {
 
 function printDelivery(agent, input, opts) {
   warnUnguarded("dure send", agent, input, opts.draftGuard);
+  if (opts.enter && input?.backgroundWork) process.stderr.write(
+    "Dure marks this agent busy with background work. It may read your message later. Use dure run for a separate task.\n");
   process.stdout.write(formatDelivery(agent, input, opts));
 }
 
@@ -493,17 +495,6 @@ async function listedSendTarget(listed, { enter, findListed }) {
     : { refusal: sendTargetUnavailable(`${INVALID_STRUCTURED_PROJECTION} Nothing was sent.`) };
 }
 
-/** The registered Agent a send names (chooseLiveAgent), or the name itself
- * as one its backend may know, or an exact Session ID. A name Agents in
- * several projects share means the sending Agent's own; one several running
- * Agents still share selects none. */
-async function sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }) {
-  const { agent, error } = await chooseLiveAgent({ selector: query, registry,
-    callerSessionId: environment.HMUX_SESSION_ID, retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend });
-  if (error) throw ambiguousSendTarget(error);
-  return agent ?? query;
-}
-
 /** The value `read()` returns; what it throws is the caller's input at fault. */
 async function fromInput(read) {
   try {
@@ -524,18 +515,24 @@ async function senderName(scope) {
 const printSendHelp = () => void process.stdout.write(SEND_HELP);
 
 export async function runSendCommand(args, dependencies) {
+  let missing;
   try {
     if (args[0] === "--to-client" && args[1] === "--status") return await runMessageStatus(args.slice(2), dependencies);
     const asked = checkMessageArgs(args, {
       leadingPositionals: args[0] === "--to-client" && args[1] === "--parent" ? 0 : 1, help: true,
     });
     if (asked === "help") return printSendHelp();
-    return await sendCommand(args, dependencies);
+    return await sendCommand(args, dependencies, (scope) => { missing = scope; });
   } catch (error) {
     // The option parser says whether JSON was asked for, as it does for a
     // receipt, also when the send failed before its own options were read:
     // for a message to a computer, from what follows its own flags, which
     // the shared parser would read otherwise (`--parent` takes a value there).
+    if (missing && error?.deliveryState === "not_sent" &&
+        ["dure_send_target_unavailable", "dure_send_target_not_found"].includes(error.code)) {
+      const { missingTargetHint } = await import("./handoff.mjs");
+      error.message += await missingTargetHint(missing);
+    }
     const json = Boolean(dependencies.parseOptions(ownOptions(args)).json);
     const fail = error?.exitCode === 2 ? (message) => dependencies.fail(message, 2) : dependencies.fail;
     return reportSendFailure(error, { json, fail });
@@ -599,7 +596,7 @@ async function sendCommand(args, {
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
   identify = identifyCaller, introduce = introduceCaller, messagesFrom = messagesFromBackend, callerBackend,
   ownBackend = appBackendContext,
-}) {
+}, onMissing) {
   const target = await fromInput(() => extractToClient(args));
   if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient });
   const { sender, replaceKey, remaining: unattributed } = await fromInput(() => extractSender(target.remaining));
@@ -652,6 +649,10 @@ async function sendCommand(args, {
       backend: lookupBackend, pickBackend: () => repickBackend(listed),
       onBackend: (next) => { lookupBackend = next; }, requestBackend, environment: caller,
     });
+    if (!opts.workspace && (found.notAgent || found.refusal?.code === "dure_send_target_not_found")) {
+      onMissing({ backend: lookupBackend, requestBackend, environment: caller, registry,
+        backendSpecified: opts.backendSpecified, target: listed, source });
+    }
     // An Agent ID or its beginning that names nothing here may name the agent
     // of the computer whose message came here, as its answer line does (#2924).
     const plain = !tracked && !opts.workspace && sender === undefined && replaceKey === undefined && !terminalOnly.length;

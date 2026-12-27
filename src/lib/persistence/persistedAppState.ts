@@ -38,7 +38,10 @@ import {
 } from "@/lib/terminal/terminalPrefs";
 import { DEFAULT_UI_PREFS, type UiPrefs } from "@/lib/settings/uiPrefs";
 import { seenFirstStartHints } from "@/lib/onboarding/firstStartHistory";
-import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
+import {
+  RAIL_VIEWS_EXPLICIT_VERSION,
+  normalizeRailViewMarks,
+} from "@/lib/sidebar/railViews";
 import { parseThemeDefinition, type ThemeDefinition } from "@/lib/theme/themeDefinition";
 import { normalizePersistedThemeScheme } from "@/lib/theme/themeIdCompatibility";
 import { normalizePersistedPaneLayouts } from "@/lib/workspace/layout/persistedPaneLayout";
@@ -267,8 +270,11 @@ function normalizeCanonicalPersistedState(
   const uiPrefs = { ...recordValue(raw.uiPrefs) };
   if (uiPrefs.firstStartHintsSeen !== undefined)
     uiPrefs.firstStartHintsSeen = seenFirstStartHints({ firstStartHintsSeen: uiPrefs.firstStartHintsSeen, onboardingDismissed: uiPrefs.onboardingDismissed === true });
-  const savedBeforeRailMarks = owns(raw, "uiPrefs") && !owns(uiPrefs, "railViews");
-  uiPrefs.railViews = normalizeRailViewMarks(uiPrefs.railViews, savedBeforeRailMarks);
+  uiPrefs.railViews = normalizeRailViewMarks(
+    uiPrefs.railViews,
+    uiPrefs.railViewsVersion,
+  );
+  uiPrefs.railViewsVersion = RAIL_VIEWS_EXPLICIT_VERSION;
   // Preferences of features that are gone.
   delete uiPrefs.surfaceOpacity;
   delete uiPrefs.slackTeamProfileId;

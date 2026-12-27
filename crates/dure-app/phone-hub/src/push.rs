@@ -781,15 +781,15 @@ impl Recorded {
     /// request the service would take. A link, or a file others can open, is
     /// refused.
     fn open(&self) -> std::io::Result<std::fs::File> {
-        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&self.path)?;
-        let found = file.metadata()?;
-        if !found.is_file() || found.mode() & 0o077 != 0 {
+        use dure_private_files::{Entry, create_private_file, open_without_following};
+        match create_private_file(&self.path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let file = open_without_following(&self.path, std::fs::OpenOptions::new().append(true))?;
+        let found = Entry::of(&file)?;
+        if !found.metadata().is_file() || !found.owner_only() {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
         Ok(file)
@@ -986,6 +986,7 @@ mod tests {
 
     /// What it records could be sent by whoever reads it: the file is this
     /// user's alone, and neither a link nor a file others can read takes it.
+    #[cfg(unix)]
     #[test]
     fn a_recording_service_writes_only_to_a_file_of_this_user_alone() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1863,10 +1864,13 @@ mod tests {
 
         let named = home.path().join(OVERRIDE_FILE);
         let name = |body: &str| {
-            use std::os::unix::fs::PermissionsExt as _;
             std::fs::write(&named, body).unwrap();
-            let mode = std::fs::Permissions::from_mode(0o600);
-            std::fs::set_permissions(&named, mode).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = std::fs::Permissions::from_mode(0o600);
+                std::fs::set_permissions(&named, mode).unwrap();
+            }
         };
         name(r#"{"hub_push_service_version": 1, "endpoint": "https://push.example.org/dure"}"#);
         alert_and_sync().await;

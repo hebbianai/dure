@@ -3,6 +3,7 @@ export const search: Record<string, string> = {
 	"search.appCommand.keyboardOnly": "仅限键盘快捷键",
 	"search.appCommand.label": "应用命令",
 	"search.appCommand.newTerminal": "打开新终端",
+	"search.appCommand.openSshTerminal": "打开 SSH 终端: {name}",
 	"search.appCommand.openTokenInspector": "打开令牌检查器",
 	"search.appCommand.showView": "在侧边栏显示{name}",
 	"search.appCommand.switchToSpace": "切换到 {name}",

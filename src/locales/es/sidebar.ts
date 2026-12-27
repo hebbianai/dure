@@ -41,7 +41,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.plugins.settingsTitle": "Configuración del complemento",
 	"sidebar.plugins.sourcePolicyUnavailable": "No hay ninguna política disponible para el origen de este complemento.",
 	"sidebar.plugins.unavailable": "Este complemento no está disponible.",
-	"sidebar.rail.settings": "Configuración (SSH · terminal · MCP · complementos)",
+	"sidebar.rail.settings": "Configuración",
 	"sidebar.rail.updatesNeedAction": "{count} actualizaciones requieren acción",
 	"sidebar.rail.updatesNeedAction.one": "1 actualización requiere acción",
 	"sidebar.rail.hideSidebar": "Ocultar barra lateral",
@@ -50,5 +50,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.moreEmpty": "Se muestran todas las vistas. Haz clic derecho en un icono para ocultarlo.",
 	"sidebar.rail.hide": "Ocultar",
 	"sidebar.rail.hideWhenNothingWaits": "Ocultar cuando no haya nada pendiente",
+	"sidebar.rail.pin": "Fijar",
+	"sidebar.rail.pinItem": "Fijar {name}",
 	"sidebar.recentFiles.title": "Archivo reciente",
 };

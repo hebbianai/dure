@@ -10,12 +10,20 @@ import { LANGUAGES } from "@/locales/languages";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { StartCurrentBackend } from "@/components/agents/StartCurrentBackend";
 import { ServerPhones } from "./ServerPhones";
-import { onOpenSettings } from "@/lib/settings/settingsBus";
+import { onOpenSettings, openSettingsPage } from "@/lib/settings/settingsBus";
+import { resetPluginViewCatalogForTests } from "@/components/plugins/usePluginViewCatalog";
 import type { PageId } from "./settingsNav";
 import { useStore } from "@/store";
 
-const reads = vi.hoisted(()=>({get:vi.fn(),servers:vi.fn(),trust:vi.fn(),home:vi.fn(async()=>({appRoot:"/demo"}))}));
+const reads = vi.hoisted(()=>({
+  get:vi.fn(),
+  servers:vi.fn(),
+  trust:vi.fn(),
+  home:vi.fn(async()=>({appRoot:"/demo"})),
+  plugins:vi.fn(async()=>({schema_version:2 as const,outcomes:[]})),
+}));
 vi.mock("@/lib/ipc/hmux",async original=>({...await original<typeof import("@/lib/ipc/hmux")>(),appHomeInfo:reads.home}));
+vi.mock("@/lib/ipc/plugins",async original=>({...await original<typeof import("@/lib/ipc/plugins")>(),durePluginCatalogV2:reads.plugins}));
 vi.mock("@/lib/ipc/dureBackendProfiles",async original=>({
   ...await original<typeof import("@/lib/ipc/dureBackendProfiles")>(),
   listDureBackendProfiles: async()=>[{id:"local",kind:"local",default:true},{id:"work-server",kind:"ssh"}],
@@ -33,6 +41,7 @@ beforeEach(()=>{
   reads.servers.mockReset().mockResolvedValue([]);
   reads.trust.mockReset();
   reads.home.mockClear();
+  reads.plugins.mockReset().mockResolvedValue({ schema_version: 2, outcomes: [] });
   useStore.setState({installedAgents:["claude","codex"],accounts:[]});
 });
 const installed = ()=>document.querySelector('[data-section="accounts"]');
@@ -55,7 +64,10 @@ vi.mock("@/components/settings/MobileConnectivityPage", () => ({
   ),
 }));
 
-vi.mock("./useBackendsPageState", () => ({ useBackendsPageShown: () => true }));
+const backendsShown = vi.hoisted(() => ({ value: true }));
+vi.mock("./useBackendsPageState", () => ({
+  useBackendsPageShown: () => backendsShown.value,
+}));
 vi.mock("./BackendsPage", () => ({
   BackendsPage: ({ shown }: { shown?: string }) => <div data-testid="shown-server">{shown}</div>,
 }));
@@ -76,6 +88,8 @@ vi.mock("@/components/team/TeamSpaceRoot", () => ({
 
 afterEach(() => {
   cleanup();
+  resetPluginViewCatalogForTests();
+  backendsShown.value = true;
   space.says = undefined;
   space.personal = undefined;
 });
@@ -393,9 +407,47 @@ describe("SettingsDialog", () => {
       useStore.setState({ uiPrefs: held });
     }
   });
+
+  it("shows registered SSH hosts on Servers even when Backends is hidden", () => {
+    backendsShown.value = false;
+    render(<SettingsDialog onClose={vi.fn()} initialPage="servers" />);
+
+    expect(
+      screen.getByRole("heading", { level: 3, name: t("ssh.hosts.title") }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: t("common.addSshHost") }),
+    ).toBeTruthy();
+  });
+
+  it("finds Servers when searching for SSH, port forwarding, or Add SSH host", () => {
+    backendsShown.value = false;
+    for (const query of [
+      "SSH",
+      t("settings.nav.keyword.portForwarding"),
+      t("common.addSshHost"),
+    ]) {
+      render(<SettingsDialog onClose={vi.fn()} />);
+      const input = screen.getByPlaceholderText(
+        t("settings.dialog.search.placeholder"),
+      );
+      fireEvent.change(input, { target: { value: query } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(
+        screen.getByRole("tab", {
+          name: t("settings.nav.servers"),
+          selected: true,
+        }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: t("common.addSshHost") }),
+      ).toBeTruthy();
+      cleanup();
+    }
+  });
 });
 
-it.each(["accounts","providers","agentTooling","usage"] as const)("opens and scrolls to the old %s destination", (initialPage) => {
+it.each(["accounts","providers","agentTooling","plugins","usage"] as const)("opens and scrolls to the old %s destination", (initialPage) => {
   const scrollIntoView = vi.fn();
   HTMLElement.prototype.scrollIntoView = scrollIntoView;
   try {
@@ -477,6 +529,9 @@ it.each([
   ["settings.nav.keyword.otherAgents", "[data-install-agents]"],
   ["settings.providers.rawFiles.title", "[data-provider-details]"],
   ["settings.agentTooling.title", "[data-section=agentTooling]"],
+  ["common.plugin", "[data-section=plugins]"],
+  ["settings.nav.keyword.extensions", "[data-section=plugins]"],
+  ["settings.nav.keyword.pluginCatalog", "[data-section=plugins]"],
   ["settings.stats.title", "[data-section=usage]"],
 ])("takes the %s search hit to its real control", async (key, selector) => {
   useStore.setState({ accounts: [{ id: "desk", provider: "claude", name: "Desk", dir: "/tmp/desk" }] });
@@ -526,4 +581,30 @@ it.each([
   expect(document.querySelector(selector)?.closest("details:not([open])")).toBeNull();
   expect(select.textContent).toContain(t("common.backend.thisComputer"));
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+});
+
+it("keeps Plugins collapsed on Agents until opened, and expands it for openSettingsPage('plugins')", async () => {
+  render(<SettingsDialog initialPage="agents" onClose={vi.fn()} />);
+  const pluginsDisclosure = document.querySelector<HTMLDetailsElement>('[data-section="plugins"]')!;
+  expect(pluginsDisclosure).toBeTruthy();
+  expect(pluginsDisclosure.open).toBe(false);
+  expect(reads.plugins).not.toHaveBeenCalled();
+
+  fireEvent.click(pluginsDisclosure.querySelector("summary")!);
+  await waitFor(() => expect(reads.plugins).toHaveBeenCalledOnce());
+  expect(screen.getByPlaceholderText(t("sidebar.plugins.search"))).toBeTruthy();
+  cleanup();
+  resetPluginViewCatalogForTests();
+  reads.plugins.mockClear();
+
+  const opened = vi.fn();
+  const stop = onOpenSettings(opened);
+  openSettingsPage("plugins");
+  stop();
+  expect(opened).toHaveBeenCalledWith("plugins", undefined);
+
+  render(<SettingsDialog initialPage={opened.mock.calls[0][0] as PageId} onClose={vi.fn()} />);
+  expect(screen.getByRole("tab", { name: t("common.agent"), selected: true })).toBeTruthy();
+  expect(document.querySelector<HTMLDetailsElement>('[data-section="plugins"]')?.open).toBe(true);
+  await waitFor(() => expect(reads.plugins).toHaveBeenCalledOnce());
 });

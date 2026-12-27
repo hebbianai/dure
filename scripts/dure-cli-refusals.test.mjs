@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatRefusalLines, inspectLocalRefusals } from "../cli/lib/local-refusals.mjs";
+import { refusalLink } from "../cli/lib/refusal-records.mjs";
 import { createDiagnosticReport, evaluateDiagnosticCheck, formatDiagnosticReport } from "../cli/lib/runtime-diagnostics.mjs";
 
 const NOW = Date.UTC(2026, 11, 27);
@@ -30,15 +31,16 @@ function store() {
   const db = new DatabaseSync(file);
   open.push(db);
   db.exec(`PRAGMA journal_mode = WAL;
-    CREATE TABLE agent_spawn_receipts (operation_id TEXT PRIMARY KEY, state TEXT, last_sequence INTEGER, created_at_ms INTEGER);
+    CREATE TABLE agent_spawn_receipts (operation_id TEXT PRIMARY KEY, idempotency_key TEXT, state TEXT, last_sequence INTEGER, created_at_ms INTEGER, receipt_json TEXT);
     CREATE TABLE agent_spawn_events (operation_id TEXT, sequence INTEGER, body_json TEXT, recorded_at_ms INTEGER);
     CREATE TABLE agent_runtime_transitions (operation_id TEXT PRIMARY KEY, agent_id TEXT, state TEXT, record_json TEXT, created_at_ms INTEGER)`);
   return {
     file,
     db,
-    start(id, state, events, at = NOW - DAY) {
+    start(id, state, events, at = NOW - DAY, profile = "native_cli") {
       const all = [{ kind: "planned", plan: { agentId: "secret-agent" } }, ...events];
-      db.prepare("INSERT INTO agent_spawn_receipts VALUES (?, ?, ?, ?)").run(id, state, all.length, at);
+      db.prepare("INSERT INTO agent_spawn_receipts VALUES (?, ?, ?, ?, ?, ?)")
+        .run(id, `key-${id}`, state, all.length, at, JSON.stringify({ plan: { launch: { interactionProfile: profile } } }));
       all.forEach((body, index) => db.prepare("INSERT INTO agent_spawn_events VALUES (?, ?, ?, ?)")
         .run(id, index + 1, JSON.stringify(body), at));
     },
@@ -54,6 +56,12 @@ function store() {
         },
       };
       db.prepare("INSERT INTO agent_runtime_transitions VALUES (?, ?, ?, ?, ?)").run(id, agent, state, JSON.stringify(body), at);
+    },
+    refusedBefore(...lines) {
+      fs.mkdirSync(path.join(path.dirname(file), "logs"), { recursive: true });
+      const text = lines.map((line) => (typeof line === "string" ? line : JSON.stringify({
+        at: NOW - DAY, release: "0.3.82", operation: "start", stage: "plan", reason: "agent_spawn_project_not_found", askedBy: "unknown", ...line })));
+      fs.writeFileSync(path.join(path.dirname(file), "logs", "refusals.jsonl"), `${text.join("\n")}\n`, { mode: 0o600 });
     },
     count: (options) => inspectLocalRefusals({ storePath: file, now: NOW, ...options }),
   };
@@ -121,6 +129,112 @@ describe("counting refused starts", () => {
     expect(await records.count()).toMatchObject({
       blockedActions: 1, rawRefusals: 1, nextTry: tries({ unknown: 1 }), reliability: { eligible: 2, needsReview: 1 },
     });
+  });
+});
+
+describe("counting starts refused before a record", () => {
+  it("makes the link the backend writes", () => {
+    // refusal_record/tests.rs has the same one.
+    expect(refusalLink("key")).toBe("aa9332a108bf4a39354a7b6027154eca");
+  });
+
+  it("joins the tries of one request, and the start it became", async () => {
+    const records = store();
+    const link = refusalLink;
+    records.start("planned-only", "applying", []);
+    records.start("got-through", "succeeded", [prepared, { kind: "succeeded" }]);
+    records.start("stopped-later", "retry_required", [failed("workspace_git_timeout")]);
+    records.refusedBefore(
+      { link: link("no-plan"), askedBy: "person" },
+      { link: link("no-plan"), askedBy: "person" },
+      { link: link("key-planned-only"), stage: "launch", askedBy: "agent" },
+      { link: link("key-got-through"), at: NOW - 2 * DAY },
+      { link: link("key-stopped-later"), at: NOW - 2 * DAY },
+      { link: link("too-old"), at: NOW - 31 * DAY },
+    );
+    const counted = await records.count();
+    expect(counted).toMatchObject({
+      blockedActions: 4, rawRefusals: 6, nextTry: tries({ succeeded: 1, refused: 2, notObserved: 1 }),
+      askedBy: { person: 1, agent: 1, unknown: 2 }, reliability: { eligible: 4, needsReview: 4 },
+    });
+    expect(counted.rows).toMatchObject([{ firstReason: "agent_spawn_project_not_found", release: "0.3.82", blockedActions: 4 }]);
+    expect(formatRefusalLines(counted)).toContain("  asked_by: 1 person, 1 agent, 2 unknown");
+  });
+
+  it("keeps the journal's reason for a start it refused first", async () => {
+    const records = store();
+    records.start("first", "retry_required", [failed("workspace_git_timeout")], NOW - 2 * DAY);
+    records.refusedBefore({ link: refusalLink("key-first") });
+    expect((await records.count()).rows).toMatchObject([{
+      firstReason: "workspace_git_timeout", release: "unknown", rawRefusals: 2, nextTry: tries({ refused: 1 }),
+    }]);
+  });
+
+  it("takes a refused plan and the start it stopped for one refusal", async () => {
+    const records = store();
+    const link = refusalLink("new");
+    records.refusedBefore({ link, stage: "preview", at: NOW - DAY - 1 }, { link });
+    expect(await records.count()).toMatchObject({ blockedActions: 1, rawRefusals: 1, nextTry: tries({ notObserved: 1 }) });
+  });
+
+  it("counts no terminal plan that went on as a chat, and no retry of an older start as a new one", async () => {
+    const records = store();
+    const refused = { stage: "preview", reason: "provider_runtime_integration_unavailable" };
+    records.start("chat", "succeeded", [prepared, { kind: "succeeded" }], NOW - DAY, "structured_protocol");
+    records.start("older", "retry_required", [prepared], NOW - 31 * DAY);
+    records.refusedBefore({ ...refused, link: refusalLink("key-chat") }, { link: refusalLink("key-older") });
+    expect(await records.count()).toMatchObject({ blockedActions: 0, reliability: { eligible: 1, needsReview: 0 } });
+    records.refusedBefore({ ...refused, link: refusalLink("no-chat-either") });
+    expect(await records.count()).toMatchObject({ blockedActions: 1 });
+  });
+
+  it("names lines it can't read and prints nothing from them", async () => {
+    const records = store();
+    records.refusedBefore("{", { link: "secret", reason: "Secret said /home/secret" }, { link: "secret", release: "secret" });
+    const counted = await records.count();
+    expect(counted).toMatchObject({ blockedActions: 1, rows: [{ release: "unknown" }] });
+    expect(counted.gaps).toContain("unreadable_records");
+    expect(JSON.stringify(counted)).not.toMatch(/secret/iu);
+  });
+});
+
+describe("counting refused messages", () => {
+  const send = (more) => ({ operation: "send", stage: "delivery", reason: "agent_conversation_runtime_unavailable", ...more });
+  const link = (id) => refusalLink(`send\0secret-session\0${id}`);
+
+  it("finds what became of a refused message where the store keeps it", async () => {
+    const records = store();
+    records.refusedBefore(...["started", "queued", "after-steer", "unanswered", "queued-unanswered", "queued-refused", "refused-by-provider", "never"].map((id) => send({ link: link(id) })),
+      send({ link: link("again"), askedBy: "person" }), send({ link: link("again"), at: NOW - DAY + 5 }));
+    // Without these tables, as in an older store, nothing is known of a next try.
+    expect(await records.count()).toMatchObject({ blockedActions: 9, nextTry: tries({ refused: 1, notObserved: 8 }) });
+    records.db.exec(`
+      CREATE TABLE agent_turn_effects (interaction_session_id TEXT, client_message_id TEXT, state TEXT, provider_receipt_json TEXT);
+      CREATE TABLE agent_queued_turns (interaction_session_id TEXT, client_message_id TEXT);
+      INSERT INTO agent_turn_effects VALUES
+        ('secret-session', 'started', 'accepted', '{}'), ('secret-session', 'again', 'accepted', '{}'),
+        ('secret-session', 'after-steer', 'failed', '{"errorCode":"turn_not_running"}'),
+        ('secret-session', 'unanswered', 'failed', '{"errorCode":"agent_conversation_turn_unconfirmed"}'),
+        ('secret-session', 'queued-unanswered', 'uncertain', NULL), ('secret-session', 'queued-refused', 'failed', '{}'),
+        ('secret-session', 'refused-by-provider', 'failed', NULL), ('another', 'never', 'accepted', '{}');
+      INSERT INTO agent_queued_turns VALUES ('secret-session', 'queued'), ('secret-session', 'after-steer-queued'),
+        ('secret-session', 'queued-unanswered'), ('secret-session', 'queued-refused')`);
+    const counted = await records.count();
+    expect(counted).toMatchObject({
+      blockedActions: 9, rawRefusals: 10, nextTry: tries({ succeeded: 3, refused: 2, unknown: 2, notObserved: 2 }),
+      askedBy: { person: 1, agent: 0, unknown: 8 }, reliability: { eligible: 0, needsReview: 0 },
+    });
+    expect(counted.rows).toMatchObject([{ operation: "send", firstReason: "agent_conversation_runtime_unavailable", release: "0.3.82" }]);
+    expect(JSON.stringify(counted)).not.toMatch(/secret/iu);
+  });
+
+  it("counts each message refused in a terminal by itself", async () => {
+    const records = store();
+    const refused = send({ reason: "agent_runtime_native_not_idle", askedBy: "person" });
+    records.refusedBefore(refused, refused);
+    const counted = await records.count();
+    expect(counted).toMatchObject({ blockedActions: 2, rawRefusals: 2, nextTry: tries({ notObserved: 2 }) });
+    expect(counted.gaps).not.toContain("unreadable_records");
   });
 });
 
@@ -198,7 +312,7 @@ describe("a store that can't be counted", () => {
     const records = store();
     records.db.exec("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE");
     expect(await records.count({ timeout: 10 })).toMatchObject({ coverage: "unavailable", gaps: ["store_locked"] });
-    records.db.exec("INSERT INTO agent_spawn_receipts VALUES ('later', 'applying', 1, 0); COMMIT");
+    records.db.exec("INSERT INTO agent_spawn_receipts VALUES ('later', 'key-later', 'applying', 1, 0, '{}'); COMMIT");
     expect(await records.count()).toMatchObject({ coverage: "partial" });
   });
 
