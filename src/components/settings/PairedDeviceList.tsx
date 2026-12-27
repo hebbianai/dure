@@ -231,10 +231,15 @@ function AccessRow({
 	else if (outcome === "unreachable" && reply?.enabled) message = t("settings.mobile.access.unconfirmed");
 	else if (unconfirmed) message = t("settings.mobile.access.mayRemain");
 	else if (outcome === "unreachable") message = t("settings.mobile.access.unreachable");
-	else if (byHand) message = t("settings.mobile.access.unmanaged");
-	else if (outcome === "connectionsPending" && reply?.enabled === installed) message = t(installed
-		? "settings.mobile.access.earlierRights"
-		: "settings.mobile.access.connections");
+	else {
+		const said = [
+			byHand && "settings.mobile.access.unmanaged",
+			outcome === "connectionsPending" && reply?.enabled === installed && (installed
+				? "settings.mobile.access.earlierRights"
+				: "settings.mobile.access.connections"),
+		] as const;
+		message = said.flatMap((key) => (key ? [t(key)] : [])).join(" ") || undefined;
+	}
 	const action = "h-6 px-0";
 
 	return (

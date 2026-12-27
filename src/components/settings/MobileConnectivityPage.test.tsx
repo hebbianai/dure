@@ -218,6 +218,19 @@ describe("Direct server access for a paired phone", () => {
 		expect(screen.queryByText(t("settings.mobile.access.connections"))).toBeNull();
 	});
 
+	it("says both that a key was added by hand and what the open connection keeps", async () => {
+		mobilePairingAccess.mockResolvedValue(listed([]));
+		mobilePairingSetAccess.mockResolvedValue("connectionsPending");
+		open();
+		const toggle = await build();
+		const records = listed(["build"]);
+		records[0].hosts[0].unmanaged = true;
+		mobilePairingAccess.mockResolvedValue(records);
+		fireEvent.click(toggle);
+		const said = await screen.findByText(new RegExp(t("settings.mobile.access.earlierRights")));
+		expect(said.textContent).toContain(t("settings.mobile.access.unmanaged"));
+	});
+
 	it("names a local runtime that needs updating without guessing any switch", async () => {
 		mobilePairingAccess.mockRejectedValue("hmux_pairing_update_required");
 		open();
