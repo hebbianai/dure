@@ -29,7 +29,7 @@ function table(rows) {
   return cells.map((line) => line.map((cell, i) => i ? cell.padStart(widths[i]) : fitCells(cell, widths[i])).join("  "));
 }
 
-function formatUsage(rows, hours, backend, { complete, resumable, unknownAccountCalls }) {
+function formatUsage(rows, hours, backend, providerId, { complete, resumable, unknownAccountCalls }) {
   const lines = [];
   const groups = new Map();
   for (const row of rows) {
@@ -46,17 +46,16 @@ function formatUsage(rows, hours, backend, { complete, resumable, unknownAccount
   if (!rows.length && complete && omitted) {
     return `No usage is known to be this account's in the last ${hours}h. ${omitted}`;
   }
-  if (!rows.length && !omitted) {
-    lines.push(complete ? `No usage found on ${backend} in the last ${hours}h.`
-      : "Usage could not be read completely. Try again.");
-  } else if (!complete) {
-    lines.push("Some logs could not be read completely.");
+  if (!complete) {
+    // Asking again goes on only with a scan that can resume.
+    const smaller = [hours > 1 && "a shorter span with --hours N", !providerId && "one provider at a time"].filter(Boolean);
+    lines.push((rows.length || omitted ? "Some logs could not be read completely." : "Usage could not be read completely.") +
+      (resumable ? " Try again." : smaller.length ? ` Try ${smaller.join(" or ")}.` : ""));
+  } else if (!rows.length) {
+    lines.push(`No usage found on ${backend} in the last ${hours}h.`);
   }
   if (rows.some((row) => row.uncertain)) lines.push("? marks uncertain attribution.");
   if (omitted) lines.push(omitted);
-  if (!complete && !resumable && (rows.length || omitted)) {
-    lines.push("Incomplete. This scan cannot resume." + (hours > 1 ? " Try a shorter span with --hours N." : ""));
-  }
   lines.push("Not counted: deleted logs and work on other computers.");
   return lines.join("\n");
 }
@@ -104,7 +103,7 @@ export async function showUsage({ providerId, accountId, hours, json }, { backen
     (a.accountId ?? "").localeCompare(b.accountId ?? "") || total(b) - total(a) || b.calls - a.calls);
   output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.usage", backend: backend.profile.id,
     ...best })
-    : formatUsage(rows, hours, backend.profile.id, best));
+    : formatUsage(rows, hours, backend.profile.id, providerId, best));
   return true;
 }
 

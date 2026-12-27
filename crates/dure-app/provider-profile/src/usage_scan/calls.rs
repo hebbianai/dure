@@ -245,13 +245,16 @@ impl Log {
                     if event.cumulative && self.baseline.is_none_or(|(t, _)| at >= t) {
                         self.baseline = Some((at, counts));
                     }
-                } else if !(event.cumulative
-                    && self
-                        .events
-                        .last()
-                        .is_some_and(|e| e.cumulative && e.counts == counts))
-                {
-                    self.push(event);
+                } else {
+                    // Codex can write a total twice, also across the
+                    // window's edge. A repeat would misalign a copied fork.
+                    let before = match self.events.last() {
+                        Some(e) => e.cumulative.then_some(e.counts),
+                        None => self.baseline.map(|(_, counts)| counts),
+                    };
+                    if !event.cumulative || before != Some(counts) {
+                        self.push(event);
+                    }
                 }
             }
         }

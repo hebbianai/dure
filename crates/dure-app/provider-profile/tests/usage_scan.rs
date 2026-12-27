@@ -769,6 +769,45 @@ fn cold_fork_reads_an_old_parent_total_without_reporting_its_calls() {
 }
 
 #[test]
+fn a_total_repeated_across_the_window_start_keeps_a_copied_fork_aligned() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("a.jsonl"),
+        thread_meta("a", "a", None)
+            + &token(1, 100, 100)
+            + &token(2, 240, 140)
+            + &token(4, 240, 140)
+            + &token(5, 300, 60)
+            + &token(6, 400, 100),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("b.jsonl"),
+        thread_meta("b", "b", Some("a"))
+            + &token(7, 100, 100)
+            + &token(7, 240, 140)
+            + &token(7, 240, 140)
+            + &token(7, 300, 60)
+            + &token(7, 400, 100)
+            + &token(8, 450, 50),
+    )
+    .unwrap();
+    let result = CallCache::default().scan(temp.path(), None, FROM + 3000, FROM + 60000);
+    let tokens = |name: &str| {
+        result
+            .calls
+            .iter()
+            .filter(|c| c.conversation == name)
+            .map(|c| (c.input + c.cached, c.uncertain))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tokens("a"), [(60, false), (100, false)]);
+    assert_eq!(tokens("b"), [(50, false)]);
+}
+
+#[test]
 fn a_fork_before_the_parents_retained_baseline_cannot_claim_certain_usage() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join(".codex/sessions");

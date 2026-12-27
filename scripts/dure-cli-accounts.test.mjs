@@ -532,7 +532,7 @@ test("usage rejects figures for a different login without repeating the offendin
 test("usage distinguishes unreadable logs from no calls and explains account omissions", async () => {
   const unreadable = usageFixture([], false);
   assert.equal(await runAccountsCommand(["usage"], unreadable.options), true);
-  assert.equal(unreadable.output[0], "Usage could not be read completely. Try again.\nNot counted: deleted logs and work on other computers.");
+  assert.equal(unreadable.output[0], "Usage could not be read completely. Try a shorter span with --hours N or one provider at a time.\nNot counted: deleted logs and work on other computers.");
   const f = fixture(() => ({ result: { schemaVersion: 1, rows: [sample], complete: true, fromMs: NOW - MINUTE, toMs: NOW,
     unknownAccountCalls: 15 } }), "vm", [usageCapability]);
   await runAccountsCommand(["usage", "--account", "work"], f.options);
@@ -646,18 +646,26 @@ test("usage gives only the account explanation when all five calls have unknown 
   assert.equal(f.output[0], "No usage is known to be this account's in the last 24h. Left out 5 calls with an unknown login.");
 });
 
-test("usage marks an incomplete non-resumable span and suggests a shorter request", async () => {
-  const f = usageFixture([sample], false);
-  await runAccountsCommand(["usage", "--hours", "720"], f.options);
-  assert.equal(f.requests.length, 1);
-  assert.match(f.output[0], /Incomplete.*cannot resume.*--hours/iu);
+test("usage that cannot go on says once what a smaller request is", async () => {
+  for (const [args, hint] of [
+    [["--hours", "720"], " Try a shorter span with --hours N or one provider at a time."],
+    [["claude", "--hours", "720"], " Try a shorter span with --hours N."],
+    [["--hours", "1"], " Try one provider at a time."],
+    [["claude", "--hours", "1"], ""],
+  ]) {
+    const f = usageFixture([sample], false);
+    await runAccountsCommand(["usage", ...args], f.options);
+    assert.equal(f.requests.length, 1);
+    assert.ok(f.output[0].includes(`\nSome logs could not be read completely.${hint}\n`), f.output[0]);
+    assert.equal(f.output[0].match(/completely|incomplete|resume/giu).length, 1);
+  }
 });
 
 test("an incomplete account count stays partial and never recommends an impossible shorter span", async () => {
   const f = progressingUsage([{ complete: false, resumable: false, unknownAccountCalls: 5 }]);
   await runAccountsCommand(["usage", "--hours", "1", "--account", "work"], f.options);
   assert.match(f.output[0], /Left out 5 calls with an unknown login/u);
-  assert.match(f.output[0], /Incomplete.*cannot resume/u);
+  assert.match(f.output[0], /Some logs could not be read completely\./u);
   assert.doesNotMatch(f.output[0], /No usage|shorter span|Try again/u);
   assert.match(ACCOUNTS_HELP, /shorter span/u);
 });
