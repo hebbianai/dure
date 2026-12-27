@@ -604,7 +604,7 @@ export const agents: Record<string, string> = {
 	"agents.account.keepOnAccountHint": "Al llegar a un límite de uso, esperar en lugar de cambiar",
 	"agents.account.keepOnAccountFailed": "No se pudo cambiar. Inténtalo de nuevo.",
 	"agents.account.interruptAndSwitchNow": "Interrumpir y cambiar ahora",
-	"agents.account.switchNowStops": "Detiene su trabajo en segundo plano:",
+	"agents.account.switchNowLeaves": "Su trabajo en segundo plano no se conserva:",
 	"agents.account.hostLoginsFailed": "No se pudieron leer las cuentas de {host}.",
 	"agents.account.loginOnHost": "Iniciar sesión en este host",
 	"agents.account.unnamedLogin": "Inicio de sesión sin nombre",

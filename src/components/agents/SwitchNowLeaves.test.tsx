@@ -5,7 +5,6 @@ import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwit
 import { t } from "@/lib/i18n";
 import type { BackgroundWorkList } from "@/lib/ipc/conversations";
 import { useStore } from "@/store";
-import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock("@/lib/ipc/conversations", async (original) => ({
@@ -29,6 +28,7 @@ function menu(pending = true, open = true) {
 	render(
 		<AgentCredentialSwitcher
 			agentId="agent-1"
+			workSession={{ workspaceId: "workspace-1", sessionId: "session-1" }}
 			provider="codex"
 			accounts={[home, work]}
 			currentAccount={home}
@@ -53,7 +53,6 @@ const switchNow = () =>
 
 beforeEach(() => {
 	useStore.setState({
-		agents: [agentFixture({ runtimeBinding: managedBindingFixture() })],
 		sessionAgentRuntimeState: {
 			"session-1": { lifecycle: "running", activity: "waiting" },
 		} as unknown as ReturnType<typeof useStore.getState>["sessionAgentRuntimeState"],
@@ -64,15 +63,15 @@ afterEach(() => {
 	mocks.read.mockReset();
 });
 
-describe("SwitchNowStops (#2961)", () => {
-	it("names the background work that switching now stops, and counts the rest", async () => {
+describe("SwitchNowLeaves (#2961)", () => {
+	it("names the background work that switching now loses, and counts the rest", async () => {
 		mocks.read.mockResolvedValue(running);
 		menu();
-		await screen.findByText(t("agents.account.switchNowStops"));
+		await screen.findByText(t("agents.account.switchNowLeaves"));
 		expect(switchNow()?.textContent).toBe(
 			[
 				t("agents.account.interruptAndSwitchNow"),
-				t("agents.account.switchNowStops"),
+				t("agents.account.switchNowLeaves"),
 				"Watch CI",
 				// One the provider gave no name is named by its kind.
 				t("agents.backgroundWork.kind.shell"),

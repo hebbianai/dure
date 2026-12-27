@@ -12,7 +12,7 @@ import { useState } from "react";
 import { AccountServersMenu } from "@/components/agents/AccountServersMenu";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import { RecoveryPinMenuItem } from "@/components/agents/RecoveryPinMenuItem";
-import { SwitchNowStops } from "@/components/agents/SwitchNowStops";
+import { SwitchNowLeaves } from "@/components/agents/SwitchNowLeaves";
 import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import {
@@ -35,6 +35,7 @@ import {
 	targetSignedOutFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
+import type { BackgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
 import type { PendingAccountSwitch } from "@/lib/agents/agentRuntimeAtRest";
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
@@ -45,6 +46,9 @@ import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 interface AgentCredentialSwitcherProps {
 	agentId?: string;
+	/** The agent's own session on this computer, whose background work the
+	 * menu names where a waiting switch can be made now. */
+	workSession?: BackgroundWorkSession | null;
 	model?: string | null;
 	provider: Provider;
 	accounts: readonly AccountChoice[];
@@ -104,6 +108,7 @@ interface AgentCredentialSwitcherProps {
 
 export function AgentCredentialSwitcher({
 	agentId,
+	workSession,
 	model,
 	provider,
 	accounts,
@@ -365,7 +370,7 @@ export function AgentCredentialSwitcher({
 							<span className="text-xs">
 								{t("agents.account.interruptAndSwitchNow")}
 							</span>
-							{agentId && <SwitchNowStops agentId={agentId} />}
+							{workSession && <SwitchNowLeaves session={workSession} />}
 						</span>
 					</DropdownMenuItem>
 					<DropdownMenuItem disabled={mutationDisabled} onSelect={onCancel}>
