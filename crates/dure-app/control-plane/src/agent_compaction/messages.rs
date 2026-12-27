@@ -45,6 +45,7 @@ impl Messages {
         self.arrivals
             .retain(|(seq, at, _)| *seq <= self.cursor && *at > now - WINDOW);
         let mut earlier = Vec::new();
+        let caught_up = deliveries.iter().all(|input| input.at_ms <= now);
         for input in deliveries {
             if input.at_ms <= now
                 && let Some(source) = source(&input)
@@ -56,7 +57,7 @@ impl Messages {
                 }
             }
         }
-        self.cursor = cursor;
+        self.cursor = if caught_up { cursor } else { self.cursor };
         self.arrivals
             .sort_unstable_by_key(|(seq, at, _)| (*at, *seq));
         let changed = before != (self.arrivals.len(), self.arrivals.last().map(|r| r.0));

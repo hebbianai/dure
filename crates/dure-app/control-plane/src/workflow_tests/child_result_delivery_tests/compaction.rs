@@ -455,7 +455,6 @@ async fn an_ancient_receipt_does_not_pull_old_deliveries_into_a_cold_read() {
     state.compactions = Default::default();
     let fact = facts(&state, &body).await;
     assert_eq!(fact["messageCount"], 46);
-    // One current page and one entirely old page, then stop.
     let cursor = crate::agent_compaction::checks::input_cursor(&state, id).await;
     let rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM agent_timeline_rows WHERE interaction_session_id=? AND timeline_epoch=? AND sequence>?",
@@ -463,7 +462,7 @@ async fn an_ancient_receipt_does_not_pull_old_deliveries_into_a_cold_read() {
         .bind(busy.coordinator.binding.interaction_session_id.as_str())
         .bind(busy.coordinator.binding.timeline_epoch.as_str())
         .bind(cursor).fetch_one(&db).await.unwrap();
-    assert_eq!(rows, 512);
+    assert_eq!(rows, 3 * 32); // Two pages for 46 inputs, then one entirely old page.
     assert_eq!(fact["toldAgent"], false);
 }
 
@@ -508,4 +507,24 @@ async fn a_resting_manager_cannot_delay_the_sixth_compaction_notice_to_the_agent
         crate::agent_compaction::checks::waiting_for(&state, id),
         None
     );
+}
+
+#[tokio::test]
+async fn a_terminal_inbox_remembers_the_notice_after_the_first_crossing_expires() {
+    let (_root, mut state, _, _) = fixture(vec![]).await;
+    prepare_exact_session_run(&state).await;
+    let id = manage_coordinator(&state).await;
+    let host = state.store.agent_checkpoint_binding_authority(&id).await;
+    let host = host.unwrap().unwrap();
+    report_child(&state, &host, "ready", "working", ("none", None), "1");
+    let now = crate::now_ms().unwrap();
+    let mut ends = Vec::new();
+    for at in [now, now + 7_200_000, now + 14_400_000] {
+        ends.extend([at; 6]);
+        manager_stops_for_test(&state, &id, &ends, at).await;
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM workflow_interactions WHERE interaction_id GLOB 'message.compaction-*'")
+            .fetch_one(&database(&state).await).await.unwrap();
+        assert_eq!(count, 1, "at {at}");
+        state.compactions = Default::default();
+    }
 }

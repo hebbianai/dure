@@ -92,6 +92,16 @@ pub(super) async fn previous(
         None
     };
     let mut latest = Vec::new();
+    let key = format!("message.{prefix}");
+    if let Some((started, at, text)) = state.store.last_notice(&key).await.map_err(|_| ())? {
+        latest.push(Prior {
+            at,
+            started,
+            number: 1,
+            outcome: Advice::Accepted,
+            agent: text.starts_with(dure_provider_profile::transcript::compaction::ADVICE_OPENING),
+        });
+    }
     for (binding, agent) in [(chat, true), (managing.as_ref(), false)] {
         let Some(binding) = binding else { continue };
         let session = &binding.interaction_session_id;

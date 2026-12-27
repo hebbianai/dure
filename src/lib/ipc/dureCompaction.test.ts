@@ -44,7 +44,7 @@ it("uses the running backend and the person's midnight on either side of a day c
 	}
 });
 
-it("reads and dismisses on the selected server's backend", async () => {
+it.each([undefined, "future"])("keeps server facts for %s", async (line) => {
 	const fact = {
 		figureSeconds: 2701,
 		todaySeconds: 2701,
@@ -59,7 +59,7 @@ it("reads and dismisses on the selected server's backend", async () => {
 			"backend-1",
 			"remote-a",
 		),
-		result: { schemaVersion: 1, compaction: fact },
+		result: { schemaVersion: 1, compaction: { ...fact, line } },
 	});
 	expect(
 		await readCompaction("remote-a", "remote-child", "one", invoke),

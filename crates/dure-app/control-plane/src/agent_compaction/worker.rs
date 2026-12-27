@@ -11,24 +11,19 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
         .service()
         .on_accepted_input(move |id| accepted.changed(id));
     state.wait_for_mutation_authority().await;
-    if let Ok(agents) = state.store.possible_chat_agents().await {
-        for agent in agents {
-            pending.mark(&agent.agent_id, Change::Bind);
-        }
-    }
     let mut after = None;
     while let Ok(page) = state
         .store
-        .agent_native_terminal_agents(after.as_ref(), 128)
+        .agent_runtime_idle_candidates(after.as_ref())
         .await
     {
         for agent in &page {
-            pending.mark(&agent.agent_id, Change::Bind);
+            pending.mark(agent, Change::Bind);
         }
-        if page.len() < 128 {
+        if page.len() < 64 {
             break;
         }
-        after = page.last().map(|a| a.agent_id.clone());
+        after = page.last().cloned();
     }
 
     // At most one job and one coalesced mark per Agent. A Host can take

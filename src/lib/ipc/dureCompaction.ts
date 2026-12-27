@@ -68,10 +68,6 @@ export async function readCompaction(
 			result.schemaVersion !== 1 ||
 			!fact ||
 			typeof fact.episode !== "string" ||
-			(fact.line !== undefined &&
-				fact.line !== "often" &&
-				fact.line !== "messages" &&
-				fact.line !== "long") ||
 			(fact.long !== undefined && typeof fact.long !== "boolean") ||
 			(fact.toldAgent !== undefined && typeof fact.toldAgent !== "boolean") ||
 			(fact.compactionCount !== undefined && !count(fact.compactionCount)) ||
@@ -91,7 +87,9 @@ export async function readCompaction(
 			)
 		)
 			return;
-		return fact as unknown as CompactionV1;
+		const { line, ...about } = fact;
+		const known = line === "often" || line === "messages" || line === "long";
+		return (known ? fact : about) as unknown as CompactionV1;
 	} catch (error) {
 		if (!dureBackendCapabilityMissing(error, operation)) throw error;
 	}

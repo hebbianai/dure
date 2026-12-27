@@ -137,7 +137,15 @@ pub struct DeliveredInput {
     pub header: Option<String>,
 }
 
+type InboxNotice = (i64, i64, String);
 impl crate::SqliteDomainStore {
+    pub async fn last_notice(&self, key: &str) -> Result<Option<InboxNotice>, DomainStoreErrorV1> {
+        sqlx::query_as("SELECT CAST(substr(interaction_id,length(?1)+1) AS INTEGER),
+            json_extract(record_json,'$.common.createdAtMs') AS opened, json_extract(record_json,'$.common.descriptionMarkdown')
+            FROM workflow_interactions WHERE interaction_id>=?1 AND interaction_id<?2 ORDER BY opened DESC LIMIT 1")
+            .bind(key).bind(format!("{key}{}", char::MAX)).fetch_optional(&self.pool).await.map_err(|e| map_sqlx("read_last_notice", e))
+    }
+
     /// The last accepted notice and the last attempt, if different. A
     /// later refusal cannot erase an acceptance. Restrict the primary key
     /// to this session and prefix before ranking the matching effects.
@@ -154,8 +162,8 @@ impl crate::SqliteDomainStore {
              SELECT client_message_id FROM (
                 SELECT * FROM matches WHERE state='accepted'
                 ORDER BY updated_at_ms DESC,client_message_id DESC LIMIT 1)
-             UNION SELECT client_message_id FROM (
-                SELECT * FROM matches ORDER BY updated_at_ms DESC,client_message_id DESC LIMIT 1)",
+             UNION ALL SELECT client_message_id FROM (
+                SELECT * FROM matches ORDER BY updated_at_ms DESC,client_message_id DESC LIMIT 1) WHERE state != 'accepted'",
         )
         .bind(session.as_str())
         .bind(prefix)
@@ -202,7 +210,7 @@ impl crate::SqliteDomainStore {
                 LEFT JOIN agent_person_inputs p ON p.interaction_session_id=e.interaction_session_id
                     AND p.client_message_id=e.client_message_id
                 WHERE t.interaction_session_id=?1 AND t.timeline_epoch=?2 AND t.sequence>?3 AND t.sequence<?4
-                ORDER BY t.sequence DESC LIMIT 256"#)
+                ORDER BY t.sequence DESC LIMIT 32"#)
                 .bind(binding.interaction_session_id.as_str()).bind(binding.timeline_epoch.as_str())
                 .bind(after).bind(before).fetch_all(&self.pool).await
                 .map_err(|e| map_sqlx("read_delivered_inputs",e))?;
@@ -211,7 +219,7 @@ impl crate::SqliteDomainStore {
             {
                 cursor = first.0;
             }
-            let more = page.len() == 256
+            let more = page.len() == 32
                 && page
                     .iter()
                     .any(|r| r.1.max(r.3.unwrap_or_default()) >= since);
