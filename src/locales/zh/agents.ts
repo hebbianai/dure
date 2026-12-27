@@ -934,7 +934,7 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.needsBackend": "需要这台电脑上更新的 Dure 后端。",
 	"agents.update.cardBodyOneServer": "{server} 上已安装 Dure {version}，但这个代理在此之前启动，还没有它的修复。",
 	"agents.update.cardBodyReleases": "已安装新版 Dure，但这些代理在此之前启动，还没有它的修复。",
-	"agents.update.cardLocalNetwork": "此外，在重启之前，macOS 可能会阻止这台 Mac 上的代理访问本地网络。",
+	"agents.update.cardLocalNetwork": "此外，这台 Mac 上的代理在重启之前，可能会被 macOS 阻止访问本地网络。",
 	"agents.update.lineReleases": "每个代理在空闲时逐个在其运行位置安装的 Dure 上重启，并继续同一个对话。它的账户、模型和权限保持不变。",
 	"agents.update.doneLineReleases": "现在它们都是最新的。",
 	"agents.update.settings.elsewhereDone": "其他位置的代理都是最新的。",

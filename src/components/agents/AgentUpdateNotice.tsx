@@ -13,7 +13,6 @@ import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
 	type AgentUpdateCandidate,
-	agentUpdateCounts,
 	automaticAgentUpdateStage,
 	oneRelease,
 } from "@/lib/agents/agentUpdate";
@@ -53,9 +52,9 @@ export type AgentUpdateCard =
 			kind: "automatic";
 			version: string | null;
 			line: string;
-			/** How many agents the run left to the person, once only those are
-			 * left; null while it goes on. */
-			left: number | null;
+			/** The agents the run left to the person, once only those are left;
+			 * null while it goes on. */
+			left: readonly AgentUpdateCandidate[] | null;
 	  }
 	| {
 			kind: "offer";
@@ -90,12 +89,14 @@ export function useAgentUpdateCard(): AgentUpdateCard | null {
 		const states = run.rows.map((row) => row.state);
 		const stage = automaticAgentUpdateStage(states);
 		if (!run.cardAnswered && stage !== "done") {
-			const counts = agentUpdateCounts(states);
 			return {
 				kind: "automatic",
 				version: oneRelease(run.rows),
 				line: agentUpdateStatusText(run, running, []),
-				left: stage === "left" ? counts.total - counts.updated : null,
+				left:
+					stage === "left"
+						? run.rows.filter((row) => row.state.kind !== "updated")
+						: null,
 			};
 		}
 	} else if (
@@ -147,11 +148,21 @@ function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>) {
 	);
 }
 
-/** Whether macOS may keep some of these agents off the local network until
- * they restart: it goes by the app process that started them, which the
- * update ended, and gives no sign of it (#4060). */
-function mayLackLocalNetwork(offered: readonly AgentUpdateCandidate[]) {
-	return isMacPlatform() && offered.some((agent) => agent.hostId === undefined);
+/** Says on a Mac that macOS may keep those of `agents` that run on it off
+ * the local network until they restart: it goes by the app process that
+ * started them, which the update ended, and gives no sign of it (#4060). */
+function LocalNetworkLine({
+	agents,
+}: {
+	agents: readonly AgentUpdateCandidate[];
+}) {
+	if (!isMacPlatform() || agents.every((agent) => agent.hostId !== undefined))
+		return null;
+	return (
+		<p className="mt-2 text-sm text-muted-foreground">
+			{t("agents.update.cardLocalNetwork")}
+		</p>
+	);
 }
 
 /** After an update, the agents that were running keep the build they started
@@ -170,11 +181,12 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 						? card.version === null
 							? t("agents.update.autoCardTitleReleases")
 							: t("agents.update.autoCardTitle", { version: card.version })
-						: card.left === 1
+						: card.left.length === 1
 							? t("agents.update.cardTitleOne")
-							: t("agents.update.cardTitleMany", { count: card.left })
+							: t("agents.update.cardTitleMany", { count: card.left.length })
 				}
 				line={card.line}
+				left={card.left ?? []}
 			/>
 		);
 	}
@@ -203,11 +215,7 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 						: t("agents.update.cardTitleMany", { count: card.count })}
 				</h2>
 				<p className="mt-3 text-sm text-muted-foreground">{offerBody(card)}</p>
-				{mayLackLocalNetwork(card.offered) && (
-					<p className="mt-2 text-sm text-muted-foreground">
-						{t("agents.update.cardLocalNetwork")}
-					</p>
-				)}
+				<LocalNetworkLine agents={card.offered} />
 				<div className="mt-4 flex flex-wrap items-center gap-2">
 					<Button type="button" size="sm" onClick={openAgentUpdate}>
 						{t("agents.update.open")}
@@ -294,9 +302,11 @@ function AgentUpdateProgressBar({
 function AutomaticAgentUpdateCard({
 	title,
 	line,
+	left,
 }: {
 	title: string;
 	line: string;
+	left: readonly AgentUpdateCandidate[];
 }) {
 	return (
 		<CornerNotice>
@@ -310,6 +320,7 @@ function AutomaticAgentUpdateCard({
 				<p role="status" className="mt-3 text-sm text-muted-foreground">
 					{line}
 				</p>
+				<LocalNetworkLine agents={left} />
 				<div className="mt-4 flex flex-wrap items-center gap-2">
 					<Button type="button" size="sm" onClick={openAgentUpdate}>
 						{t("agents.update.show")}
