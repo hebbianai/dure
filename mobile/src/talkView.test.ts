@@ -670,7 +670,7 @@ describe("talkView", () => {
 	});
 
 	it.each([
-		["en", "login-fix didn't get this message."],
+		["en", "login-fix didn't get this."],
 		["ko", "login-fix에게 전달되지 않았습니다."],
 	] as const)("shows a final refusal separately from pending delivery in %s", async (language, refusal) => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
