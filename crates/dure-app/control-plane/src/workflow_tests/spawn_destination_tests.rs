@@ -792,3 +792,112 @@ async fn a_git_read_that_timed_out_once_still_starts_the_agent_once() {
     assert_eq!(launches[0].working_directory, checkout.to_string_lossy());
     assert!(checkout.join(".git").is_file());
 }
+
+#[tokio::test]
+async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_start() {
+    let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    state.agent_providers = Arc::new(provider_extension::test_launcher_provider_registry(
+        "antigravity",
+        "/bin/sh",
+    ));
+    let repository = crate::workspace_git::tests::repository().await;
+    let project = repository.path().canonicalize().unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "setup".into(),
+        "Setup".into(),
+        project.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let mut folder = root.path().to_path_buf();
+    for name in [
+        "accounts",
+        "antigravity-work",
+        ".gemini",
+        "antigravity-cli",
+        "cache",
+    ] {
+        folder.push(name);
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let registered = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "antigravity".into(),
+                reference_id: "work".into(),
+                profile_directory_name: "antigravity-work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let key = "first-setup";
+    let mut wire = orchestration_backend_request(&state, "setup-preview", "", Value::Null);
+    wire.operation = "agent_spawn.preview".into();
+    wire.expected.required_capabilities = vec!["agent_spawn.preview.v2".into()];
+    wire.body = json!({
+        "schemaVersion":1, "idempotencyKey":key, "projectId":"setup",
+        "providerId":"antigravity", "agentName":"worker", "interactionPreference":"native_cli",
+        "executionProfile":{"kind":"credential_reference", "reference_id":"work", "credential_generation":registered.credential_generation},
+        "worktree":{"kind":"dedicated", "branch":"agent/setup"}, "promptDigest":null,
+    });
+    let file = folder.join("onboarding.json");
+    let refused = dispatch(&state, &wire).await.unwrap_err();
+    assert_eq!(refused.code, "antigravity_first_setup_open");
+    assert_eq!(refused.disposition, BackendFailureDispositionV1::Terminal);
+    assert_eq!(refused.details.unwrap()["accountId"], "work");
+    assert!(!file.exists());
+    assert!(
+        state
+            .store
+            .agent_spawn_receipt_by_idempotency_key(key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(launcher.requests().is_empty());
+    assert!(!project.join(".worktrees/setup").exists());
+    assert!(!project.join(".git/refs/heads/agent/setup").exists());
+
+    fs::write(&file, r#"{"onboardingComplete":true}"#).unwrap();
+    let preview = dispatch(&state, &wire).await.unwrap();
+    let planned: dure_app::AgentSpawnJournalReceiptV1 =
+        serde_json::from_value(preview["receipt"].clone()).unwrap();
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let apply = || {
+        apply_agent_spawn(
+            &state,
+            &authority,
+            agent_spawn_apply::AgentSpawnApplyBody {
+                schema_version: 1,
+                operation_id: planned.operation_id.clone(),
+                plan_token: planned.plan.plan_token.clone(),
+                expected_last_sequence: planned.last_sequence,
+                prompt: None,
+            },
+        )
+    };
+    fs::write(&file, r#"{"onboardingComplete":false}"#).unwrap();
+    assert_eq!(
+        apply().await.unwrap_err().code,
+        "antigravity_first_setup_open"
+    );
+    assert!(
+        state
+            .store
+            .workspace(&planned.plan.workspace_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    fs::write(&file, r#"{"onboardingComplete":true}"#).unwrap();
+    let applied = apply().await.unwrap();
+    assert_eq!(applied["receipt"]["state"], "succeeded", "{applied}");
+    assert!(project.join(".worktrees/setup/.git").is_file());
+    assert_eq!(launcher.requests().len(), 1);
+}

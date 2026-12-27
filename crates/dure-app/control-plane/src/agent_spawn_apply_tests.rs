@@ -4107,3 +4107,77 @@ fn a_refused_account_login_names_its_check() {
         "provider_credential_profile_unavailable"
     );
 }
+
+#[tokio::test]
+async fn a_late_first_setup_is_named_only_by_prompt_delivery() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap(),
+    );
+    let profiles = ProviderCredentialProfileRegistry::with_platform_home(
+        root.path().join("dure"),
+        Some(root.path().into()),
+        store.clone(),
+    );
+    let cache = root.path().join(".gemini/antigravity-cli/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let file = cache.join("onboarding.json");
+    std::fs::write(&file, "{").unwrap();
+    register_project(&store).await;
+    let providers =
+        crate::provider_extension::test_launcher_provider_registry("antigravity", "/bin/sh");
+    let mut request = request();
+    request.provider_id = ProviderIdV1::new("antigravity").unwrap();
+    request.interaction_preference = Some(AgentSpawnInteractionPreferenceV1::NativeCli);
+    let planned = agent_spawn_api::preview(
+        &store,
+        &providers,
+        "dure-local",
+        "generation-1",
+        project(),
+        request,
+        1,
+    )
+    .await
+    .unwrap();
+    let body = apply_body(&planned, "private prompt");
+    let launcher = RecordingLauncher::default();
+    let deliverer = FixturePromptDeliverer {
+        calls: Arc::new(AtomicUsize::new(0)),
+        uncertain: false,
+    };
+    std::fs::write(&file, r#"{"onboardingComplete":false}"#).unwrap();
+    let applied = apply(
+        &store,
+        planned,
+        &body,
+        Some(execution_with_prompt_target(
+            &launcher,
+            &deliverer,
+            &profiles,
+            &FixturePromptActivityObserver::observed(),
+            dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+        )),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(&applied.recovery, AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
+        error_code: Some(code), ..
+    } if code == "antigravity_first_setup_open"),
+        "{:?}",
+        applied.recovery
+    );
+    assert!(applied.completed.iter().any(|stage| matches!(
+        &stage.evidence,
+        AgentSpawnStageEvidenceV1::RuntimeLaunch {
+            initial_prompt_accepted: false,
+            startup_gate: None,
+            ..
+        }
+    )));
+    assert!(launcher.startup_gates.lock().unwrap().is_empty());
+    assert_eq!(deliverer.calls.load(Ordering::SeqCst), 0);
+}

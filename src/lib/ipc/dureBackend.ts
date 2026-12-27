@@ -1,6 +1,7 @@
 import { notePageRead } from "@/lib/workspace/performance/pageWork";
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "@/lib/i18n";
+import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import {
 	detailsWithoutJumpHost,
@@ -169,7 +170,13 @@ export class DureBackendRequestError extends Error {
 		super(
 			failedJumpHostIn(details)
 				? t("ipc.dureBackend.stoppedOnTheWay", { page: t("settings.nav.servers") })
-				: message,
+				: code === "antigravity_first_setup_open"
+					? t("ipc.dureRun.antigravityFirstSetup", {
+							account: isDureDomainIdV1(details?.accountId)
+								? details.accountId
+								: t("work.new.defaultAccount"),
+						})
+					: message,
 		);
 		this.name = "DureBackendRequestError";
 		this.details = detailsWithoutJumpHost(this, details);

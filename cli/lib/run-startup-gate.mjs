@@ -3,8 +3,10 @@
 // Antigravity, Codex's sign-in screen and its question about hooks that are new
 // or changed, and Claude's one-time question whether to turn on Code Mode.
 import { ownLoginWords, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { firstSetupMessage } from "./spawn-credential-refusal.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
+const FIRST_SETUP_OPEN = "antigravity_first_setup_open";
 const STARTUP_GATES = ["workspace_trust", "login", "code_mode", "hook_review"];
 
 /** The gate a prompt delivery that stopped at one names. */
@@ -109,6 +111,14 @@ function taskPastGate(receipt, gate) {
  * says only what becomes of it: `startWait`, where there is one, says that the
  * agent runs and what it waits on. Null for any other Run. */
 export function startupGateGuidance({ receipt, source, startWait }, presentation = null) {
+  if (receipt?.state === "prompt_delivery_uncertain" && receipt.recovery?.error_code === FIRST_SETUP_OPEN) {
+    const { agentId, request } = receipt.plan;
+    const session = launchEvidence(receipt)?.session;
+    const show = waitingTerminalCommands({ agentId, sessionId: session?.sessionId, workspaceId: session?.workspaceId,
+      backendProfileId: source?.profileId });
+    return firstSetupMessage(request.executionProfile?.reference_id) +
+      " Answer its questions in the agent's terminal (" + show + ") and do not send the task again.";
+  }
   if (holdsPrompt(receipt)) {
     const held = "Dure holds the task and types it once the agent takes one: do not send the task again.";
     return startWait ? held : `${STARTED_NOT_WORKING} ${held}`;
@@ -136,7 +146,7 @@ const WAITING_FOR_FOLDER_TRUST = "agent_spawn_waiting_for_folder_trust";
 const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === WAITING_FOR_FOLDER_TRUST;
 
 /** Whether a stage's failure code says that the start waits for an answer only a person gives. */
-export const waitsForPerson = (code) => code === WAITING_FOR_FOLDER_TRUST || gateNamedBy(code) !== null;
+export const waitsForPerson = (code) => code === WAITING_FOR_FOLDER_TRUST || code === FIRST_SETUP_OPEN || gateNamedBy(code) !== null;
 
 /** One sentence that holds wherever the Run is: its receipt doesn't say
  * whether that is a server. A phone hears of either from the app. */
@@ -147,7 +157,7 @@ const WHERE_ANSWERED = "They answer in the main window of their Dure app, for a 
  * its agent stands at a first-run gate, its Host holds the prompt until the
  * agent takes one, or Dure asks the person about its folder before the start. */
 export const startWaits = (receipt) => holdsPrompt(receipt) ||
-  receipt?.state !== "succeeded" && (waitsForFolderTrust(receipt) || gateNamedBy(receipt?.recovery?.error_code) !== null);
+  receipt?.state !== "succeeded" && waitsForPerson(receipt?.recovery?.error_code);
 
 /** Where a Run stands whose folder the person hasn't trusted, whoever started
  * it: Dure asks them in its own window and starts the agent on their answer,

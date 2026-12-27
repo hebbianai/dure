@@ -12,6 +12,9 @@ pub(crate) async fn drive_locked(
     drive_prepared(state, transition, None, cause)
         .await
         .map_err(|error| match error {
+            DriveError::FirstSetup(_) => {
+                crate::provider_credential_profile::FIRST_SETUP_OPEN.into()
+            }
             DriveError::Failed(error) => error,
             // As it answered before: the registry's code.
             DriveError::Login(failure) => failure.error.code().to_string(),
@@ -22,6 +25,7 @@ pub(crate) async fn drive_locked(
 /// target login its preparation refused, kept whole so that a request which
 /// drives an admitted change says which check it waits on (#2662).
 pub(super) enum DriveError {
+    FirstSetup(Option<String>),
     Failed(String),
     Login(Box<crate::provider_credential_profile::ProviderCredentialLaunchFailureV1>),
 }
@@ -46,6 +50,7 @@ impl From<&str> for DriveError {
 impl From<DriveError> for crate::BackendDispatchError {
     fn from(error: DriveError) -> Self {
         match error {
+            DriveError::FirstSetup(account) => Self::first_setup(account.as_deref()),
             DriveError::Failed(error) => error.into(),
             DriveError::Login(failure) => {
                 let refused = Self::from(failure.error.code());
@@ -72,6 +77,29 @@ pub(super) async fn drive_prepared(
     cause: Option<AgentStartCauseV1>,
 ) -> Result<TransitionDriveOutcome, DriveError> {
     let agent_id = transition.intent.source.agent_id.clone();
+    // A previous backend may have admitted this change before it could
+    // check first setup. Recheck before replay can stop the source.
+    let intent = &transition.intent;
+    if prepared_profile.is_none()
+        && (transition.state == AgentRuntimeTransitionStateV1::Admitted
+            || (transition.state == AgentRuntimeTransitionStateV1::SourceStopped
+                && transition.permits_target_effects()))
+        && state
+            .first_setup_on_resume(
+                &agent_id,
+                intent.target_provider_id(),
+                &intent.target_execution_profile,
+            )
+            .await
+            .map_err(store_error)?
+    {
+        return Err(DriveError::FirstSetup(
+            intent
+                .target_execution_profile
+                .reference_id()
+                .map(str::to_owned),
+        ));
+    }
     // The stop or wake the target launched after, when launched here.
     let mut launched_at_ms = None;
 

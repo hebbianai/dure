@@ -1,4 +1,8 @@
 export const ipc: Record<string, string> = {
+	"ipc.dureRun.antigravityFirstSetup":
+		"{account} の Antigravity の初期設定が完了していません。ターミナルで一度開いて質問に答えてから、エージェントをもう一度起動してください。",
+	"ipc.dureRun.antigravitySetupInTerminal":
+		"{account} の Antigravity の初期設定が完了していません。エージェントのターミナルで質問に答えてください。タスクは再送しないでください。",
 	"ipc.dureRun.providerNotFound":
 		"このエージェントを実行する場所に CLI がインストールされていないか、PATH にありません。インストールしてから、もう一度お試しください。",
 	"ipc.dureRun.providerNotExecutable":

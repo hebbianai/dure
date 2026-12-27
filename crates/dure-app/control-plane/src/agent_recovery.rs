@@ -535,6 +535,9 @@ fn kept_for_target_login(transition: &AgentRuntimeTransitionRecordV1) -> bool {
 /// Whether an apply refused before admission because the target's login
 /// itself is unavailable or changed since it was chosen.
 fn login_refused_before_admission(code: &str) -> bool {
+    if code == crate::provider_credential_profile::FIRST_SETUP_OPEN {
+        return true;
+    }
     [
         ProviderCredentialProfileErrorV1::Unavailable,
         ProviderCredentialProfileErrorV1::StaleGeneration,

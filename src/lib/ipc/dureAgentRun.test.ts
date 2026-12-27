@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import {
 	canonicalAddAgentRunIdempotencyKey,
 	createDureAgentRunTransport,
@@ -22,6 +22,30 @@ const routeAuthority = testDureBackendRouteAuthority(
 );
 
 describe("Dure Agent Run transport", () => {
+	it.each([
+		["en", "Antigravity's first setup is still open for work. Open it once in a terminal, answer its questions, then start the agent again."],
+		["ko", "work 계정의 Antigravity 첫 설정이 끝나지 않았습니다. 터미널에서 한 번 열어 질문에 답한 뒤 에이전트를 다시 시작하세요."],
+	] as const)("names the login that needs first setup in %s", async (lang, message) => {
+		const original = currentLang();
+		await ensureLangLoaded(lang);
+		setLang(lang);
+		try {
+			const code = "antigravity_first_setup_open";
+			const transport = createDureAgentRunTransport({
+				invokeCommand: async () => {
+					throw { code, message: "/private/other@example.com", details: { disposition: "terminal", accountId: "work" } };
+				},
+			});
+			await expect(transport.run({
+				...request,
+				providerId: "antigravity",
+				executionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "generation-1" },
+			}, routeAuthority)).rejects.toMatchObject({ code, message });
+		} finally {
+			setLang(original);
+		}
+	});
+
 	it("projects the run when the backend includes its checkout registration", async () => {
 		const fixture = createAgentRunBackendFixture();
 		const transport = createDureAgentRunTransport({
@@ -359,6 +383,42 @@ describe("Dure Agent Run transport", () => {
 			agentId: "agent-run-1",
 			sessionId: "session-run-1",
 			workspaceId: "workspace-run-1",
+		});
+	});
+
+	it("names a late first setup without suggesting another start", async ({ onTestFinished }) => {
+		const original = currentLang();
+		onTestFinished(() => { setLang(original); });
+		await ensureLangLoaded("en");
+		setLang("en");
+		const fixture = createAgentRunBackendFixture({
+			providerId: "antigravity",
+			mutateApplyResult(result) {
+				const receipt = result.receipt as { completed: unknown[] };
+				return {
+					...result,
+					receipt: {
+						...receipt,
+						state: "prompt_delivery_uncertain",
+						completed: receipt.completed.slice(0, 2),
+						recovery: {
+							kind: "do_not_replay_prompt",
+							attempt: 1,
+							error_code: "antigravity_first_setup_open",
+							error_detail: "/private/other@example.com",
+						},
+					},
+				};
+			},
+		});
+		const transport = createDureAgentRunTransport(fixture);
+		await expect(transport.run({
+			...request,
+			providerId: "antigravity",
+			executionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "generation-1" },
+		}, routeAuthority)).rejects.toMatchObject({
+			code: "agent_run_prompt_uncertain",
+			message: "Antigravity's first setup is still open for work. Answer its questions in the agent's terminal. Do not send the task again.",
 		});
 	});
 

@@ -28,6 +28,8 @@ mod marker;
 #[path = "provider_credential_profile_servers.rs"]
 pub(crate) mod servers;
 
+pub(crate) const FIRST_SETUP_OPEN: &str = "antigravity_first_setup_open";
+
 use crate::backend_log;
 use crate::backend_log::event::{self, AccountProvider, SystemCode};
 use crate::listed_sign_ins::{ListedSignIn, ListedSignIns};
@@ -1419,6 +1421,42 @@ where
         Ok(final_registration.profile)
     }
 
+    /// Read the same login agy would open, without preparing or changing it.
+    pub(crate) async fn first_setup_open(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> bool {
+        if provider.as_str() != "antigravity" {
+            return false;
+        }
+        let Ok(registration) = self
+            .inspect_registration(provider, profile, AccountLookup::Bound)
+            .await
+        else {
+            return false;
+        };
+        let home = match &registration {
+            Some(registered) => registered.directory.canonical_path.as_path(),
+            None => match self.launch_preparer.platform_home() {
+                Some(home) => home,
+                None => return false,
+            },
+        };
+        let [folder, login] = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_directories(home);
+        tokio::task::spawn_blocking(move || {
+            // SAFETY: geteuid only reads the process's effective user ID.
+            let owner = unsafe { libc::geteuid() };
+            dure_provider_hooks::start::first_setup_open(
+                "antigravity",
+                [&folder, &login],
+                Some(owner),
+            )
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     /// A Run can check for conflicts before it acquires a workspace. This
     /// does not grant launch authority: preparation resolves the account again.
     pub(crate) async fn check_launch_links(
@@ -2019,6 +2057,10 @@ where
                 continue;
             }
             let target = account.execution_profile();
+            if self.first_setup_open(provider_id, &target).await {
+                pool.set_aside.unusable.push(account.profile.clone());
+                continue;
+            }
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;

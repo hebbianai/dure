@@ -1282,6 +1282,14 @@ pub(super) async fn preflight_transition_target(
         }
     }
     .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?;
+    if profiles
+        .first_setup_open(target_provider, target_execution_profile)
+        .await
+    {
+        return Err(crate::BackendDispatchError::first_setup(
+            target_execution_profile.reference_id(),
+        ));
+    }
     match runtime_workspace(state, source).await.map_err(String::from) {
         Ok(_) => {}
         // A target start, terminal or chat, restores a checkout the schedule

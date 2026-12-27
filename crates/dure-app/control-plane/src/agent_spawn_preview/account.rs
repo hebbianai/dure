@@ -219,7 +219,11 @@ pub(crate) async fn candidate(
         )
         .then_some(launch.root)
     });
-    let may_stay = launch.is_some_and(|launch| launch.may_stay);
+    let may_stay = launch.is_some_and(|launch| launch.may_stay)
+        && !state
+            .credential_profiles
+            .first_setup_open(provider, source)
+            .await;
     let policy = state
         .store
         .provider_recovery_policy(provider)

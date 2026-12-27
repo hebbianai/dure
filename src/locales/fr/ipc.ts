@@ -1,4 +1,8 @@
 export const ipc: Record<string, string> = {
+	"ipc.dureRun.antigravityFirstSetup":
+		"La configuration initiale d’Antigravity reste à terminer pour {account}. Ouvrez Antigravity une fois dans un terminal, répondez aux questions, puis redémarrez l’agent.",
+	"ipc.dureRun.antigravitySetupInTerminal":
+		"La configuration initiale d’Antigravity reste à terminer pour {account}. Répondez aux questions dans le terminal de l’agent. Ne renvoyez pas la tâche.",
 	"ipc.dureRun.providerNotFound":
 		"Le CLI de cet agent n’est pas installé là où il s’exécuterait, ou n’est pas dans le PATH. Installez-le, puis réessayez.",
 	"ipc.dureRun.providerNotExecutable":

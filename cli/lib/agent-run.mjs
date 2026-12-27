@@ -478,6 +478,7 @@ async function startAgentRun({
   const started = newAgent ? await spawn(refusal ? undefined : interactionPreference, "apply",
     previewReport.receipt.plan.request.executionProfile) : await collectAgentSpawnQuery({
     action: "apply",
+    plannedRequest: previewReport.receipt.plan.request,
     operationId: previewReport.receipt.operationId,
     planToken: previewReport.receipt.plan.planToken,
     expectedLastSequence: previewReport.receipt.lastSequence,

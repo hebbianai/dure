@@ -306,6 +306,15 @@ pub(crate) async fn preview_agent_spawn_at(
         }
         None => None,
     };
+    if !cloud
+        && existing.is_none()
+        && state
+            .credential_profiles
+            .first_setup_open(&request.provider_id, &request.execution_profile)
+            .await
+    {
+        return Err(provider_credential_profile::FIRST_SETUP_OPEN.into());
+    }
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
     let receipt = if let Some((_, nonce, _)) = resolved {
         agent_spawn_api::preview_for_start(

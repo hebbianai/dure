@@ -936,6 +936,22 @@ struct ServiceState {
 }
 
 impl ServiceState {
+    /// An existing Agent can resume on this host or in the cloud. Only the
+    /// local runtime uses the account's interactive CLI setup.
+    async fn first_setup_on_resume(
+        &self,
+        agent: &AgentIdV1,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        Ok(provider.as_str() == "antigravity"
+            && !self.store.agent_runs_in_cloud(agent).await?
+            && self
+                .credential_profiles
+                .first_setup_open(provider, profile)
+                .await)
+    }
+
     /// A provider refused to plan a launch. When the refused check is the
     /// managed integration, also name the unmet requirement and the document
     /// (relative to the Dure home) so the caller can fix the host.
@@ -1114,6 +1130,13 @@ impl BackendDispatchError {
 
     fn terminal(code: &str) -> Self {
         Self::from(code).with_disposition(BackendFailureDispositionV1::Terminal)
+    }
+
+    fn first_setup(account: Option<&str>) -> Self {
+        let login = account.unwrap_or("the default account");
+        Self::terminal(provider_credential_profile::FIRST_SETUP_OPEN)
+            .with_message(&format!("Antigravity's first setup is still open for {login}. Open it once in a terminal, answer its questions, then start the agent again."))
+            .with_details(json!({ "accountId": account }))
     }
 
     fn with_message(mut self, message: &str) -> Self {
@@ -2509,6 +2532,12 @@ fn agent_spawn_preview_failure(
     body: &Value,
     code: String,
 ) -> BackendDispatchError {
+    if code == provider_credential_profile::FIRST_SETUP_OPEN {
+        return BackendDispatchError::first_setup(
+            body.pointer("/executionProfile/reference_id")
+                .and_then(Value::as_str),
+        );
+    }
     if let Some(detail) = crate::managed_structured_runtime::cloud::diagnostic(&code) {
         return BackendDispatchError::terminal(&code).with_message(detail);
     }
@@ -2755,6 +2784,18 @@ async fn apply_agent_spawn_once(
         // account before that stage, without interfering with later replays.
         if receipt.completed.is_empty() {
             let request = &receipt.plan.request;
+            if !matches!(
+                request.worktree,
+                dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
+            ) && state
+                .credential_profiles
+                .first_setup_open(&request.provider_id, &request.execution_profile)
+                .await
+            {
+                return Err(BackendDispatchError::first_setup(
+                    request.execution_profile.reference_id(),
+                ));
+            }
             state
                 .credential_profiles
                 .check_launch_links(&request.provider_id, &request.execution_profile)
@@ -4972,6 +5013,9 @@ fn agent_conversation_api_error(
 ) -> BackendDispatchError {
     use agent_conversation_api::AgentConversationApiErrorV1;
 
+    if let AgentConversationApiErrorV1::FirstSetupOpen(account) = &error {
+        return BackendDispatchError::first_setup(account.as_deref());
+    }
     let disposition = agent_conversation_disposition(&error);
     BackendDispatchError {
         code: error.code().into(),
@@ -5007,6 +5051,7 @@ fn agent_conversation_disposition(
 
     match error {
         AgentConversationApiErrorV1::RequestInvalid
+        | AgentConversationApiErrorV1::FirstSetupOpen(_)
         | AgentConversationApiErrorV1::WorkspaceUnavailable
         | AgentConversationApiErrorV1::NotFound
         | AgentConversationApiErrorV1::SteerUnsupported

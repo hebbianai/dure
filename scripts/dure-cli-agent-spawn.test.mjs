@@ -36,7 +36,7 @@ import {
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
-import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
+import { agentRunExitCode, collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { createPreviewWait } from "../cli/lib/agent-spawn-preview.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
 import { runReceiptGuidance } from "../cli/lib/run-presentation.mjs";
@@ -312,6 +312,43 @@ describe("agent spawn query contract", () => {
     expect(JSON.stringify(refused)).not.toContain("private path");
   });
 
+  it.each(["work", null])("names the Antigravity login with its first setup open (%s)", async (id) => {
+    const executionProfile = id ? { kind: "credential_reference", reference_id: id, credential_generation: "generation-1" }
+      : { kind: "provider_default" };
+    const report = await collectAgentSpawnQuery({
+      action: "preview",
+      ...request({ providerId: "antigravity", executionProfile }),
+      backend: { profile: profile() },
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: remoteRefusalDetails(profile(), { code: "antigravity_first_setup_open",
+            message: "/private/other@example.com", details: { disposition: "terminal" } }),
+        });
+      },
+    });
+    const words = "Antigravity's first setup is still open for " + (id ?? "the default account") +
+      ". Open it once in a terminal, answer its questions, then start the agent again." + (id ? "" : "\nagy");
+    expect(report.error.message).toBe(words);
+    expect(formatAgentSpawnQuery(report)).toContain(words);
+    expect(JSON.stringify(report)).not.toContain("other@example.com");
+  });
+
+  it("names the planned login when first setup opens between preview and apply", async () => {
+    const executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "g" };
+    const { report } = await collectAgentRun({
+      ...request({ providerId: "antigravity", executionProfile }), prompt,
+      backend: { profile: profile() },
+      requestBackend: async (_, { operation, body }) => {
+        if (operation === "agent_spawn.preview") return backendResult({ schemaVersion: 1, receipt: receipt(body) });
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "antigravity_first_setup_open", disposition: "terminal" },
+        });
+      },
+    });
+    expect(report.action).toBe("apply");
+    expect(formatAgentRun(report)).toContain("Antigravity's first setup is still open for work.");
+  });
+
   it("says what a refused account login means instead of a bare backend refusal", () => {
     const refused = (remoteCode) => formatAgentSpawnQuery({ kind: "dure.agent_spawn.error",
       error: { code: "backend_transport_remote_error", remoteCode, message: "the backend rejected the request" } });
@@ -577,6 +614,23 @@ describe("agent spawn query contract", () => {
           "Starting an agent there again asks them again.");
       delete value.checkoutRegistration;
       expect(runReceiptSummary(applied(value), headless).error.message).toContain("not to trust its folder.");
+    });
+
+    it("names a late first setup without adding a launch gate or replaying the prompt", async () => {
+      const value = trustGatedNativeReceipt();
+      delete value.completed[1].evidence.startup_gate;
+      value.completed[1].inputs.provider_id = "antigravity";
+      value.completed[1].evidence.session.providerId = "antigravity";
+      value.plan.request.providerId = "antigravity";
+      value.plan.request.executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "g" };
+      value.recovery.error_code = "antigravity_first_setup_open";
+      value.recovery.error_detail = "Antigravity has the task.";
+      const report = await stopped(value);
+      expect(agentRunExitCode({ ...report, action: "apply" })).toBe(4);
+      const text = formatAgentRun(report, { presentation: headless });
+      expect(text).toContain("Antigravity's first setup is still open for work.");
+      expect(text).toContain("do not send the task again");
+      expect(text).not.toContain("trust this folder");
     });
 
     it("leaves what becomes of the task to the detail for a question only the delivery names", async () => {

@@ -1054,8 +1054,16 @@ function runReceiptError(
 		// terminal (2026-09-01: this state used to be reported as success).
 		// Do not mark retry: "same_intent" because recovery is do_not_replay_prompt.
 		const code = receipt.recovery.errorCode ?? "agent_spawn_prompt_uncertain";
-		const message = t("ipc.dureRun.promptUncertain");
-		const detail = receipt.recovery.detail;
+		const setup = code === "antigravity_first_setup_open";
+		const login = receipt.plan.executionProfile;
+		const message = setup
+			? t("ipc.dureRun.antigravitySetupInTerminal", {
+					account: login.kind === "credential_reference"
+						? login.reference_id
+						: t("work.new.defaultAccount"),
+				})
+			: t("ipc.dureRun.promptUncertain");
+		const detail = setup ? null : receipt.recovery.detail;
 		let launchedRun: DureAgentRunResultV1 | undefined;
 		try {
 			launchedRun = parseLaunchedRun(

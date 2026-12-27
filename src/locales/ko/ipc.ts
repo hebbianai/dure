@@ -1,4 +1,8 @@
 export const ipc: Record<string, string> = {
+	"ipc.dureRun.antigravityFirstSetup":
+		"{account} 계정의 Antigravity 첫 설정이 끝나지 않았습니다. 터미널에서 한 번 열어 질문에 답한 뒤 에이전트를 다시 시작하세요.",
+	"ipc.dureRun.antigravitySetupInTerminal":
+		"{account} 계정의 Antigravity 첫 설정이 끝나지 않았습니다. 에이전트의 터미널에서 질문에 답하세요. 작업을 다시 보내지 마세요.",
 	"ipc.dureRun.providerNotFound":
 		"이 에이전트를 실행할 곳에 CLI가 설치되어 있지 않거나 PATH에 없습니다. 설치한 뒤 다시 시도하세요.",
 	"ipc.dureRun.providerNotExecutable":
