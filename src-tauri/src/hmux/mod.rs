@@ -85,7 +85,7 @@ use hmux_client::{
     LocalSessionObserver, ManagedAgentStateReporter, ManagedCreateChainStopReceiptV2,
     ManagedCreateReceipt, ManagedCreateReconcileRequest, ManagedCreateRequest, ManagedRehostReceipt,
     ManagedRehostSource, ManagedSessionStopper, ManagedStopReceipt,
-    ManagedStopRequest,
+    ManagedStopRequest, ReportWait,
     ObserverAttachOptions, ExecutionLocation, ExecutionLocationDescriptor, ExecutionLocationSource,
     PermissionMode,
     RecoveryDecision, RecoveryPolicyInput,
@@ -1008,7 +1008,14 @@ impl HmuxManager {
             .runtime
             .parent()
             .ok_or_else(|| "managed Hmux runtime has no parent directory".to_string())?;
-        let outcome = ManagedAgentStateReporter::new(&current.runtime, working_directory)
+        // A person waits for this inspection. It read the identity from the
+        // provider, and the next one reads and reports it again.
+        let reporter = ManagedAgentStateReporter::new(
+            &current.runtime,
+            working_directory,
+            ReportWait::OneTry,
+        );
+        let outcome = reporter
             .establish_conversation_identity(descriptor, conversation_id)
             .map_err(|error| format!("conversation_identity_host_projection_failed: {}", error))?;
         match outcome {

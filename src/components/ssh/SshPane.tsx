@@ -1,7 +1,7 @@
 import { ClampedText } from "@/components/ui/clamped-text";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { Titled } from "@/components/ui/tooltip";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { message as messageDialog } from "@tauri-apps/plugin-dialog";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Button } from "@/components/ui/button";
@@ -36,6 +36,7 @@ import { AddSshHostDialog, AddRemoteProjectDialog } from "@/components/ssh/SshHo
 import { RemotePortsDialog } from "@/components/ssh/RemotePortsDialog";
 import { useRemotePortsSupported } from "@/components/ssh/useRemotePorts";
 import { useSshConfigAliasRoutes } from "@/components/ssh/useSshConfigAliasRoutes";
+import { SshHostUnreachedDialog } from "@/components/ssh/SshHostUnreachedDialog";
 import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import {
@@ -62,6 +63,7 @@ import {
   sshHostRemovalSessionCount,
   type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
+import { SshHostUnreachedError } from "@/lib/agents/sshHostUnreached";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import {
   ContextMenu,
@@ -220,6 +222,35 @@ export function SshPane() {
         shown?.hostId === hostId ? { hostId, messagesStopFor } : shown,
       );
     });
+  };
+  /** The confirmed removal whose server could not be reached: only then can
+   * the Host go from this app alone. */
+  const [unreachedRemoval, setUnreachedRemoval] =
+    useState<SshHostRemovalPlan | null>(null);
+  /** Set at once, before a render can disable the buttons. */
+  const removalRuns = useRef(false);
+  const removeHost = async (plan: SshHostRemovalPlan, fromAppOnly = false) => {
+    if (removalRuns.current) return;
+    removalRuns.current = true;
+    setRemovingHost(true);
+    try {
+      await executeSshHostRemoval(plan, { fromAppOnly });
+      const left = await forgetSshHostBackendProfile(plan);
+      setUnreachedRemoval(null);
+      if (left)
+        await messageDialog(
+          t("ssh.removeHost.profileLeft", { error: left.message }),
+          { title: t("ssh.removeHost.failedTitle"), kind: "warning" },
+        );
+    } catch (error) {
+      const unreached = error instanceof SshHostUnreachedError;
+      setUnreachedRemoval(unreached ? plan : null);
+      if (!unreached) await sayHostWasKept(error);
+    } finally {
+      removalRuns.current = false;
+      setRemovingHost(false);
+      setConfirmingRemoveHost(null);
+    }
   };
   const [scan, setScan] = useState<SshConfigScan | null>(null);
   const aliasRoutes = useSshConfigAliasRoutes(scan);
@@ -469,25 +500,7 @@ export function SshPane() {
                 ].join(" ")}
                 confirmLabel={t("ssh.removeHost.confirmLabel")}
                 busy={removingHost}
-                onConfirm={() => {
-                  void (async () => {
-                    setRemovingHost(true);
-                    try {
-                      await executeSshHostRemoval(plan);
-                      const left = await forgetSshHostBackendProfile(plan);
-                      if (left)
-                        await messageDialog(
-                          t("ssh.removeHost.profileLeft", { error: left.message }),
-                          { title: t("ssh.removeHost.failedTitle"), kind: "warning" },
-                        );
-                    } catch (error) {
-                      await sayHostWasKept(error);
-                    } finally {
-                      setRemovingHost(false);
-                      setConfirmingRemoveHost(null);
-                    }
-                  })();
-                }}
+                onConfirm={() => void removeHost(plan)}
                 onCancel={() => setConfirmingRemoveHost(null)}
               />
             );
@@ -762,6 +775,14 @@ export function SshPane() {
       {prefill && <AddSshHostDialog prefill={prefill} onClose={() => setPrefill(null)} />}
       {portsHost && (
         <RemotePortsDialog host={portsHost} onClose={() => setPortsHost(null)} />
+      )}
+      {unreachedRemoval && (
+        <SshHostUnreachedDialog
+          plan={unreachedRemoval}
+          busy={removingHost}
+          onKeep={() => setUnreachedRemoval(null)}
+          onRemoveFromAppOnly={() => void removeHost(unreachedRemoval, true)}
+        />
       )}
       {projectHost && (
         <AddRemoteProjectDialog

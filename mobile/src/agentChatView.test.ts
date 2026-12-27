@@ -14,7 +14,15 @@ import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import type { AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const flush = (): Promise<unknown> =>
+  vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Lets a new card stand until it takes presses, on a clock the test moves,
+ * and says that `button` does. */
+async function stood(button: HTMLButtonElement | undefined): Promise<void> {
+  await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+  expect(button?.disabled).toBe(false);
+}
 
 /** Open a run of tools, as a tap does: its calls are listed then. */
 function openRun(run: Element | null | undefined): Element | null | undefined {
@@ -87,6 +95,7 @@ beforeEach(() => {
 afterEach(() => {
   controller?.dispose();
   controller = undefined;
+  vi.useRealTimers();
 });
 
 describe("the chat of a chat-owned agent", () => {
@@ -788,6 +797,7 @@ describe("the chat of a chat-owned agent", () => {
   });
 
   it("denies a permission request it knows by name only, and says where it is allowed", async () => {
+    vi.useFakeTimers();
     const { container, options } = open({
       fetch: vi.fn(async () =>
         answer(timeline({ pending: [{ request_id: "request-1", kind: "permission", tool_name: "Bash", display_name: null }] })),
@@ -804,7 +814,7 @@ describe("the chat of a chat-owned agent", () => {
     const [deny] = buttons;
     deny?.click();
     expect(options.act).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(deny?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+    await stood(deny);
     deny?.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({
@@ -816,6 +826,8 @@ describe("the chat of a chat-owned agent", () => {
   });
 
   describe("a connector to reconnect", () => {
+    beforeEach(() => vi.useFakeTimers());
+
     const url = "https://chatgpt.com/apps/github/connector_1";
     const why = "Reconnect GitHub on ChatGPT to restore access for this request.";
     const reconnect = (changes: object = {}) =>
@@ -833,8 +845,7 @@ describe("the chat of a chat-owned agent", () => {
         [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
           (found) => found.textContent === t(`agentChat.reconnect.${key}`),
         );
-      const ready = () =>
-        vi.waitFor(() => expect(button("decline")?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+      const ready = (key: string) => stood(button(key));
       return { card, button, ready, openLink, act: options.act };
     };
 
@@ -850,7 +861,7 @@ describe("the chat of a chat-owned agent", () => {
       const { button, ready, openLink, act } = await shown(reconnect());
       button("open")?.click();
       expect(openLink).not.toHaveBeenCalled();
-      await ready();
+      await ready("open");
       button("open")?.click();
       expect(openLink).toHaveBeenCalledExactlyOnceWith(url);
       await flush();
@@ -866,9 +877,27 @@ describe("the chat of a chat-owned agent", () => {
       });
     });
 
+    it("takes a press on any button once one of them looks ready, however long the card took to draw (#4341)", async () => {
+      // Every read of the clock is a little later than the one before it.
+      const clock = vi.spyOn(performance, "now");
+      let reads = 0;
+      clock.mockImplementation(() => Date.now() + 0.4 * ++reads);
+      try {
+        const { button, openLink } = await shown(reconnect());
+        for (let passed = 0; button("decline")?.disabled && passed < 2 * NEW_CARD_HOLD_MS; passed++) {
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        expect(button("decline")?.disabled).toBe(false);
+        button("open")?.click();
+        expect(openLink).toHaveBeenCalledExactlyOnceWith(url);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
     it("can be declined", async () => {
       const { button, ready, openLink, act } = await shown(reconnect());
-      await ready();
+      await ready("decline");
       button("decline")?.click();
       await flush();
       expect(act).toHaveBeenCalledExactlyOnceWith(
@@ -880,7 +909,7 @@ describe("the chat of a chat-owned agent", () => {
     it("offers no page it would not open, only a way to decline", async () => {
       for (const unsafe of ["http://chatgpt.com/apps", "https://chatgpt.com@example.test/", "javascript:alert(1)"]) {
         const { card, button, ready } = await shown(reconnect({ url: unsafe }));
-        await ready();
+        await ready("decline");
         expect([...(card?.querySelectorAll("button") ?? [])]).toEqual([button("decline")]);
         expect(card?.textContent).toContain(t("agentChat.pending.elsewhere"));
       }
@@ -981,9 +1010,10 @@ describe("the chat of a chat-owned agent", () => {
     });
 
     it("offers Allow once its card shows every file outside, and says that it showed them", async () => {
+      vi.useFakeTimers();
       const { buttons, labels, options } = await cardOf({ files: [outside, inside], whole_with_files: true });
       expect(labels).toEqual([deny, once]);
-      await vi.waitFor(() => expect(buttons[1]?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+      await stood(buttons[1]);
       buttons[1]?.click();
       await flush();
       expect(options.act).toHaveBeenCalledWith(
@@ -992,9 +1022,10 @@ describe("the chat of a chat-owned agent", () => {
     });
 
     it("says nothing of files with the Allow of a request that is whole without them", async () => {
+      vi.useFakeTimers();
       const { buttons, labels, options } = await cardOf({ files: [inside], whole: true });
       expect(labels).toEqual([deny, once]);
-      await vi.waitFor(() => expect(buttons[1]?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+      await stood(buttons[1]);
       buttons[1]?.click();
       await flush();
       expect(options.act).toHaveBeenCalledWith(
@@ -1099,6 +1130,7 @@ describe("the chat of a chat-owned agent", () => {
   });
 
   it("answers a question once every question has an answer", async () => {
+    vi.useFakeTimers();
     const { container, options } = open({
       fetch: vi.fn(async () =>
         answer(
@@ -1143,7 +1175,7 @@ describe("the chat of a chat-owned agent", () => {
     expect(option?.getAttribute("aria-pressed")).toBe("false");
     type("Mongo");
     expect(submit?.disabled).toBe(true);
-    await vi.waitFor(() => expect(submit?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+    await stood(submit);
     type("");
     expect(submit?.disabled).toBe(true);
     option?.click();

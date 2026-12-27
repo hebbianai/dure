@@ -36,6 +36,11 @@
  * them keeps to the change-only rule above.
  */
 
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
+import { readerMessageWaits } from "@/lib/team/recentConversations";
+import { agentNow } from "@/lib/work/agentNow";
+import { directOfAgent } from "@/lib/work/conversationList";
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
 import { agentPinOrder } from "@/lib/agents/agentPin";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
@@ -202,7 +207,7 @@ export function useHubSidebarLayoutForSpaces(
 			(agentId === undefined ? undefined : byAgent.get(agentId)) ??
 			(cwd === undefined ? undefined : byPath.get(cwd));
 	}, [agents]);
-	const lastSent = useRef<string>("");
+	const lastSent = useRef<{ encoded: string; state: string; at: number } | undefined>(undefined);
 
 	const projectIndex = useMemo(() => projectIndexFor(projects), [projects]);
 	const sshHostNameById = useMemo(
@@ -219,15 +224,27 @@ export function useHubSidebarLayoutForSpaces(
 		[projectIndex],
 	);
 
-	/** What its session does, and that its last turn failed where it rests
-	 * after that: the phone shows and counts such an agent as one in error. */
-	const displayStateOf = useMemo(
-		() => (agent: Agent) =>
-			shownAgentState(
+	const observers = useStore((state) => state.sessionAgentRuntimeObservers);
+	/** What its session does, including a failure before rest, plus the
+	 * same observations Work uses for a running turn. */
+	const stateOf = useMemo(
+		() => (agent: Agent) => {
+			const displayState = shownAgentState(
 				presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
 				restingAfterFailure[agent.id],
-			),
-		[displayStates, activity, restingAfterFailure],
+			);
+			if (displayState !== "working") return { displayState };
+			const runtime = runtimeStates[agent.sessionId];
+			const row = directOfAgent(directs, agentBackendProfileId(agent), agent.id);
+			const now = agentNow(displayState, {
+				runtime,
+				observed: hasSessionAgentRuntimeObservation(runtime, observers[agent.sessionId]),
+				askedAtMs: row && readerMessageWaits(row) ? row.newest.atMs : undefined,
+				activityAtMs: sessionActivity[agent.sessionId]?.at,
+			});
+			return { displayState, now };
+		},
+		[displayStates, activity, restingAfterFailure, runtimeStates, observers, directs, sessionActivity],
 	);
 
 	/** What the agent's backend recovery does and keeps for it, as the
@@ -316,7 +333,7 @@ export function useHubSidebarLayoutForSpaces(
 					...repository,
 					cwd: agent.worktreePath, hostId: project?.sshHostId,
 					hostLabel: project?.sshHostId ? sshHostNameById.get(project.sshHostId) : undefined,
-					displayState: displayStateOf(agent),
+					...stateOf(agent),
 					activityAt: agentRowActivityAt(sessionActivity[agent.sessionId], conversationActivityAt(agent.id, managedConversationId(agent))),
 					detail: agentRowPrompt(sessionActivity[agent.sessionId], conversationPrompt(agent.id, managedConversationId(agent))),
 					detailSource: "activity",
@@ -333,7 +350,7 @@ export function useHubSidebarLayoutForSpaces(
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accountOf, projectIndex, sshHostNameById, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, displayStateOf, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
+	}, [agents, accountOf, projectIndex, sshHostNameById, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, stateOf, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -352,9 +369,7 @@ export function useHubSidebarLayoutForSpaces(
 					...listed,
 					// What its session does: the row's own state marks a resting
 					// agent idle, which the phone can't tell from a live one.
-					...(agent && {
-						displayState: displayStateOf(agent),
-					}),
+					...(agent && stateOf(agent)),
 					...(agent ? pinOf(agent) : { pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)) }),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					question: agent && pendingQuestion(runtimeStates[agent.sessionId]),
@@ -366,7 +381,7 @@ export function useHubSidebarLayoutForSpaces(
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		});
-	}, [spaces, agents, displayStateOf, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
+	}, [spaces, agents, stateOf, accountOf, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder, pinOf]);
 
 	useEffect(() => {
 		// Only the main window sends. A popout desktop window renders App too,
@@ -382,8 +397,20 @@ export function useHubSidebarLayoutForSpaces(
 			serverBoxes(profiles, sshHosts),
 		);
 		const encoded = JSON.stringify(layout);
-		if (encoded === lastSent.current) return;
-		lastSent.current = encoded;
-		send(layout);
+		const last = lastSent.current;
+		if (encoded === last?.encoded) return;
+		// Only a report may wait. Keep the deadline relative to the last send
+		// on a monotonic clock, so new reports or a wall clock step cannot postpone it.
+		const state = JSON.stringify(layout, (key, value) =>
+			key === "programReport" && typeof value === "string" ? undefined : value,
+		);
+		const publish = () => {
+			lastSent.current = { encoded, state, at: performance.now() };
+			send(layout);
+		};
+		const delay = state === last?.state ? last.at + 5_000 - performance.now() : 0;
+		if (delay <= 0) return publish();
+		const timer = setTimeout(publish, delay);
+		return () => clearTimeout(timer);
 	}, [desktops, placed, unopened, sshHosts, profiles, send]);
 }

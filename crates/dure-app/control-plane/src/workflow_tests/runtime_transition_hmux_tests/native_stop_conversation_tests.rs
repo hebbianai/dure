@@ -1,7 +1,7 @@
 use super::*;
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentStateReport, ManagedAgentStateReporter,
-    ProviderConversationIdentity, SessionFence, SessionLifecycle,
+    ProviderConversationIdentity, ReportWait, SessionFence, SessionLifecycle,
 };
 
 #[tokio::test]
@@ -32,39 +32,41 @@ async fn close_after_conversation_report(bound_conversation: Option<&str>) {
         host_instance_id: source.host_instance_id.clone(),
         terminal_epoch: source.terminal_epoch.clone(),
     };
-    let report =
-        ManagedAgentStateReporter::new(&state.hmux_identity.runtime_executable_path, &hmux.root)
-            .with_discovery_root(&hmux.discovery)
-            .report_agent_state_for_fence(
-                hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id)
-                    .unwrap(),
-                AgentStateReport {
-                    approval_request: None,
-                    question_request: None,
-                    progress: None,
-                    identity_only: true,
-                    activity: AgentRuntimeActivity::Waiting,
-                    attention: AgentRuntimeAttention::None,
-                    turn_completed: false,
-                    turn_completion_id: None,
-                    causality: None,
-                    working_ttl_ms: None,
-                    conversation_identity: Some(ProviderConversationIdentity {
-                        provider_id: "codex".into(),
-                        conversation_id: CONVERSATION.into(),
-                        previous_conversation_id: None,
-                        expected_fence: Some(fence.clone()),
-                    }),
-                    expected_observation: None,
-                    background_work: false,
-                    scheduled_only: false,
-                    startup_gate: None,
-                    turn_failure: None,
-                    resolved_startup_gate: None,
-                },
-                fence,
-            )
-            .unwrap();
+    let report = ManagedAgentStateReporter::new(
+        &state.hmux_identity.runtime_executable_path,
+        &hmux.root,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&hmux.discovery)
+    .report_agent_state_for_fence(
+        hmux_client::ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+        AgentStateReport {
+            approval_request: None,
+            question_request: None,
+            progress: None,
+            identity_only: true,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::None,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: None,
+            working_ttl_ms: None,
+            conversation_identity: Some(ProviderConversationIdentity {
+                provider_id: "codex".into(),
+                conversation_id: CONVERSATION.into(),
+                previous_conversation_id: None,
+                expected_fence: Some(fence.clone()),
+            }),
+            expected_observation: None,
+            background_work: false,
+            scheduled_only: false,
+            startup_gate: None,
+            turn_failure: None,
+            resolved_startup_gate: None,
+        },
+        fence,
+    )
+    .unwrap();
     assert_eq!(report, hmux_client::AgentStateReportOutcome::Applied);
     let authority = state
         .store

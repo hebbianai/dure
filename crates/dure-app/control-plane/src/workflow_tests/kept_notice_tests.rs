@@ -1067,8 +1067,7 @@ async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
         "timed-interaction",
     )
     .await;
-    // Ahead enough that a loaded machine still asks before it comes.
-    let by_ms = crate::team::system_clock()() + 3_000;
+    let by_ms = crate::team::system_clock()() + 60 * 60 * 1_000;
     let mut asking = from("timed-agent", "Which day?");
     asking["ask"] = json!({
         "response": {
@@ -1103,14 +1102,15 @@ async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
         told.collect::<Vec<_>>()
     };
     let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
+    // The test moves the workspace's clock: the machine's speed decides nothing.
+    let before = opened.clone().with_reply_time(by_ms - 1);
+    let come = opened.with_reply_time(by_ms);
     let mut route = Route::default();
-    pass(&state, &opened, &mut route, &Runtimes).await.unwrap();
+    pass(&state, &before, &mut route, &Runtimes).await.unwrap();
     assert_eq!(ask().await["state"], "open");
     assert!(told().await.is_empty());
 
-    let left = by_ms - crate::team::system_clock()() + 100;
-    tokio::time::sleep(Duration::from_millis(u64::try_from(left).unwrap_or(0))).await;
-    pass(&state, &opened, &mut route, &Runtimes).await.unwrap();
+    pass(&state, &come, &mut route, &Runtimes).await.unwrap();
     let passed = ask().await;
     assert_eq!(passed["state"], "passed", "{passed}");
     assert_eq!(passed["otherwise"], "I'll take Monday");
@@ -1126,7 +1126,7 @@ async fn a_question_whose_time_came_passes_and_its_agent_is_told_once() {
     };
     assert!(line.contains("I'll take Monday"), "{line}");
     assert!(line.contains(&format!("message {}", kept["seq"])), "{line}");
-    pass(&state, &opened, &mut route, &Runtimes).await.unwrap();
+    pass(&state, &come, &mut route, &Runtimes).await.unwrap();
     assert_eq!(told().await.len(), 1, "told once");
 
     let choose = json!({
@@ -1152,7 +1152,7 @@ async fn a_question_whose_agent_cannot_hear_it_yet_waits_and_is_looked_at_again(
     use crate::phone_hub::personal_passed::pass_due;
     let (_root, state) = hosting().await;
     seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
-    let by_ms = crate::team::system_clock()() + 2_000;
+    let by_ms = crate::team::system_clock()() + 60 * 60 * 1_000;
     let mut asking = from(LEAD, "Which way?");
     asking["ask"] = json!({
         "response": {
@@ -1182,11 +1182,12 @@ async fn a_question_whose_agent_cannot_hear_it_yet_waits_and_is_looked_at_again(
         AgentInbox::of(&state, &recipient).await.is_err(),
         "an agent that launches can't hear it yet"
     );
-    let left = by_ms - crate::team::system_clock()() + 100;
-    tokio::time::sleep(Duration::from_millis(u64::try_from(left).unwrap_or(0))).await;
-    let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&state)
+        .await
+        .with_reply_time(by_ms);
     let home = dure_team::id::HomeId::new(state.scope_id.as_str()).unwrap();
     let mut refused = std::collections::BTreeSet::new();
+    let looked = crate::team::system_clock()();
     let passing = pass_due(&state, &opened, &home, 64, &mut refused)
         .await
         .unwrap();
@@ -1194,8 +1195,8 @@ async fn a_question_whose_agent_cannot_hear_it_yet_waits_and_is_looked_at_again(
     assert!(!passing.moved);
     let again = passing.next_ms.expect("it is looked at again");
     assert!(
-        again > now + 50_000 && again <= now + 60_000,
-        "{again} from {now}"
+        (looked + 60_000..=now + 60_000).contains(&again),
+        "{again} from {looked} to {now}"
     );
     assert_eq!(state_of().await, "open");
 

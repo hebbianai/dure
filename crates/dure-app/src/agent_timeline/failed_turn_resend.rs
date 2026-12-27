@@ -4,9 +4,12 @@
 //! The desktop chat reads the same rule from what it shows: the turn's rows
 //! (`onlyItsMessage` in `src/lib/agents/chat/agentChatProjection.ts`, held
 //! with this one to `testdata/failed-turn-resend-v1.json`) and an answer the
-//! failure cut off (`src/lib/agents/chat/failedTurnResend.ts`). The store
+//! failure cut off (`src/lib/agents/chat/failedTurnResend.ts`). The phone
+//! hub and the desktop chat read a turn as its reader shows it, without the
+//! rows [`InputShownOnce`] leaves out. The store
 //! gives messages again by what a turn held too, when it replaces a runtime
-//! whose provider ended in the turn ([`cut_turn_unread_messages`]).
+//! whose provider ended in the turn ([`cut_turn_unread_messages`]), and
+//! reads the rows as they are stored.
 //! Where no exit status says that they went unread, Dure's notice of the cut
 //! gives them ([`cut_turn_only_messages`]).
 
@@ -16,49 +19,66 @@ use super::{
     AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1,
     AgentPromptStateV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
     AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
-    AgentTimelineRowV1, prompt_take_up::prompt_state,
+    AgentTimelineRowV1, InputShownOnce, prompt_take_up::prompt_state,
 };
 use crate::AgentClientMessageIdV1;
 
-/// Whether `rows` show the whole turn that failed at `failure`, and it holds
-/// only the person's message that opened it. Sending that message again would
-/// otherwise repeat work the agent had begun, or leave out what else the turn
-/// was given.
+/// The person's message that opened the turn that failed at `failure`, where
+/// `rows` show the whole turn and it holds nothing else. Sending that message
+/// again would otherwise repeat work the agent had begun, or leave out what
+/// else the turn was given. Where the failure names its message's ID, the
+/// message is the one under that ID.
 ///
 /// `live_text` is the page's: a failure that cuts an answer off leaves what
 /// was written of it there, with no row. What the provider said about the
 /// failure itself is not work; any body this does not name is.
+///
+/// `shown` is what a reader shows of `rows` once, and a row it leaves out is
+/// not counted. A follow-up whose steer its provider refused stands in the
+/// journal of the turn it joined, and waits, or waited, in the queue instead.
+/// What a cut turn held and Dure gave again shows where it waits or ran.
 #[must_use]
-pub fn failed_turn_holds_only_its_message(
-    rows: &[AgentTimelineRowV1],
+pub fn failed_turn_only_message<'a>(
+    rows: &'a [AgentTimelineRowV1],
     live_text: &[AgentTimelineLiveTextV1],
     failure: &AgentTimelineItemIdV1,
-) -> bool {
+    shown: &InputShownOnce,
+) -> Option<&'a str> {
     if !live_text.is_empty() {
-        return false;
+        return None;
     }
-    let Some(end) = rows.iter().position(|row| &row.item.item_id == failure) else {
-        return false;
-    };
+    let end = rows.iter().position(|row| &row.item.item_id == failure)?;
     let prompt = rows[end].item.client_message_id.as_ref();
-    let mut message = false;
-    for row in rows[..end].iter().rev() {
+    let mut message = None;
+    for row in rows[..end]
+        .iter()
+        .rev()
+        .filter(|row| !shown.leaves_out(row))
+    {
         match &row.item.body {
             // The store writes the start before the message. One a runtime
             // repeats after it does not open the turn.
             AgentTimelineItemBodyV1::Lifecycle {
                 state: AgentTimelineLifecycleStateV1::TurnStarted,
                 ..
-            } if message => return true,
+            } if message.is_some() => return message,
+            // The message under the failure's own ID opened the turn. Any
+            // other is more than that: one steered in, also after a start
+            // its runtime repeated.
             AgentTimelineItemBodyV1::Message {
                 role: AgentTimelineMessageRoleV1::User,
-                ..
-            } if !message => message = true,
+                markdown,
+            } if message.is_none()
+                && prompt
+                    .is_none_or(|prompt| row.item.client_message_id.as_ref() == Some(prompt)) =>
+            {
+                message = Some(markdown.as_str());
+            }
             _ if no_work(row, prompt) => {}
-            _ => return false,
+            _ => return None,
         }
     }
-    false
+    None
 }
 
 /// Whether `row` is none of a turn's work: a state of the session, the turn
@@ -112,7 +132,7 @@ impl<'a> CutTurnMessages<'a> {
         // The store writes a turn's start before its message, under that
         // message's ID. A start its runtime repeats comes after it, and may
         // follow a steered message: the walk back from the failure that
-        // `failed_turn_holds_only_its_message` makes would end there.
+        // `failed_turn_only_message` makes would end there.
         let start = rows[..end].iter().position(|row| {
             row.item.client_message_id.as_ref() == Some(prompt)
                 && matches!(
@@ -299,8 +319,11 @@ mod tests {
         assert!(!vectors.cases.is_empty());
         for case in &vectors.cases {
             let failure = &case.rows.last().expect("a failure row").item.item_id;
+            // As the desktop's test reads them: nothing waits in the queue
+            // but what the rows say.
+            let shown = crate::input_shown_once(&case.rows, std::iter::empty());
             assert_eq!(
-                failed_turn_holds_only_its_message(&case.rows, &[], failure),
+                failed_turn_only_message(&case.rows, &[], failure, &shown).is_some(),
                 case.only_its_message,
                 "{}",
                 case.case
