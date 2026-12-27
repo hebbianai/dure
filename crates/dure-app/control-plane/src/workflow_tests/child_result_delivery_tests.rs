@@ -4275,7 +4275,7 @@ async fn compaction_counts_accepted_codex_inputs_and_recovers_the_notice_after_r
             let value = &fact["compaction"];
             assert_eq!(value["messageCount"], n);
             assert_eq!(value["line"].as_str(), (n > 45).then_some("messages"));
-            assert_eq!(value["showLine"], false);
+            assert!(value.get("compactionCount").is_none());
         }
         if n == 46 {
             crate::agent_compaction::report_current_for_test(&state, &binding.agent_id).await;

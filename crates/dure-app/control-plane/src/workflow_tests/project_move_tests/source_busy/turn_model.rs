@@ -194,9 +194,9 @@ async fn compaction_follows_the_bound_file_and_keeps_the_window_over_local_midni
         json!({"schemaVersion":1, "agentId":"coordinator-1","dayStartMs":now - 25 * 60_000});
     append(now - 26 * 60_000, 25 * 60_000);
     let first = dispatch(&state, &request).await.unwrap();
-    assert_eq!(first["compaction"]["heldSeconds"], 1500);
+    assert_eq!(first["compaction"]["figureSeconds"], 1500);
     assert_eq!(first["compaction"]["todayCount"], 0);
-    assert_eq!(first["compaction"]["showLine"], false);
+    assert!(first["compaction"].get("line").is_none());
 
     let mut feed = state.agent_runtime_changes.feed();
     let worker = tokio::spawn(run_loop(state.clone()));
@@ -207,13 +207,33 @@ async fn compaction_follows_the_bound_file_and_keeps_the_window_over_local_midni
         .unwrap();
     let answer = dispatch(&state, &request).await.unwrap();
     let fact = &answer["compaction"];
-    assert_eq!(fact["showLine"], true);
-    assert_eq!(fact["heldSeconds"], 2940);
+    assert_eq!(fact["line"], "long");
+    let keys: std::collections::BTreeSet<_> = fact
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from([
+            "line",
+            "long",
+            "compactionCount",
+            "todayCount",
+            "todaySeconds",
+            "figureSeconds",
+            "toldAgent",
+            "episode",
+            "untilMs",
+        ])
+    );
+    assert_eq!(fact["figureSeconds"], 2940);
     assert_eq!(fact["todayCount"], 1);
     assert_eq!(fact["todaySeconds"], 1440);
     request.body["hideEpisode"] = fact["episode"].clone();
     let hidden = dispatch(&state, &request).await.unwrap();
-    assert_eq!(hidden["compaction"]["showLine"], false);
+    assert!(hidden["compaction"].get("line").is_none());
     worker.abort();
 }
 

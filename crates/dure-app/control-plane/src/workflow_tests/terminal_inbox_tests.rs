@@ -17,7 +17,7 @@ use dure_team::host::Command;
 
 /// What the fixture Host reports of the agent's Session, with the provider's
 /// conversation, which the Host knows once the provider reported it.
-fn report(
+pub(super) fn report(
     state: &ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     activity: &str,

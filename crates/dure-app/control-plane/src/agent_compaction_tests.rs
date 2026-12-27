@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) async fn rows_read(state: &ServiceState, id: &AgentIdV1) -> usize {
+pub(crate) async fn input_cursor(state: &ServiceState, id: &AgentIdV1) -> i64 {
     state
         .compactions
         .existing(id)
@@ -8,7 +8,7 @@ pub(crate) async fn rows_read(state: &ServiceState, id: &AgentIdV1) -> usize {
         .lock()
         .await
         .messages
-        .rows_read
+        .cursor
 }
 
 pub(crate) async fn check_cold_permit(state: &ServiceState, id: AgentIdV1) {
@@ -101,7 +101,10 @@ async fn compaction_an_early_change_is_remembered_on_the_next_eligible_pass() {
     {
         let mut track = slot.lock().await;
         track.episode.update("work", &[], &[now; 46], now);
-        track.episode.retry_after = Some(now + 300_000);
+        track.episode.retry = Some(TerminalRetry {
+            agent: true,
+            after: now + 300_000,
+        });
     }
     service.pending.wait_for(&id, &id);
     assert!(!report_current(&state, &id, &slot, now + 1, true).await);
@@ -133,4 +136,15 @@ async fn host_reading(state: &ServiceState) -> crate::host_pass::HostReading {
         runtime: serde_json::from_value(reported.clone()).unwrap(),
         reported,
     }
+}
+
+pub(crate) fn waiting_for(state: &ServiceState, id: &AgentIdV1) -> Option<AgentIdV1> {
+    state
+        .compactions
+        .pending
+        .waiting
+        .lock()
+        .unwrap()
+        .get(id)
+        .map(|wait| wait.recipient.clone())
 }

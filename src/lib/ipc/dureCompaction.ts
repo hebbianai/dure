@@ -19,10 +19,8 @@ export interface CompactionV1 {
 	readonly messageCount?: number;
 	readonly toldAgent?: boolean;
 	readonly senders?: readonly Sender[];
-	readonly heldSeconds: number;
 	readonly todayCount: number;
 	readonly todaySeconds: number;
-	readonly showLine: boolean;
 	readonly figureSeconds: number;
 	readonly episode: string;
 	readonly untilMs: number;
@@ -70,7 +68,6 @@ export async function readCompaction(
 			result.schemaVersion !== 1 ||
 			!fact ||
 			typeof fact.episode !== "string" ||
-			typeof fact.showLine !== "boolean" ||
 			(fact.line !== undefined &&
 				fact.line !== "often" &&
 				fact.line !== "messages" &&
@@ -84,7 +81,6 @@ export async function readCompaction(
 			(fact.senders !== undefined &&
 				(!Array.isArray(fact.senders) || !fact.senders.every(validSender))) ||
 			![
-				fact.heldSeconds,
 				fact.todayCount,
 				fact.todaySeconds,
 				fact.figureSeconds,

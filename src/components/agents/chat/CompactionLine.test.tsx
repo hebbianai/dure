@@ -23,11 +23,10 @@ import { readCompaction } from "@/lib/ipc/dureCompaction";
 vi.mock("@/lib/ipc/dureCompaction", () => ({ readCompaction: vi.fn() }));
 beforeEach(() => setLang("en"));
 const facts = {
-	heldSeconds: 5400,
 	figureSeconds: 5400,
 	todaySeconds: 7800,
 	todayCount: 6,
-	showLine: true,
+	line: "long" as const,
 	episode: "one",
 	untilMs: Date.now() + 1800000,
 };
@@ -115,7 +114,7 @@ it("hides for the episode and leaves the About row", async () => {
 		</>,
 	);
 	await screen.findByText(button);
-	vi.mocked(readCompaction).mockResolvedValue({ ...facts, showLine: false });
+	vi.mocked(readCompaction).mockResolvedValue({ ...facts, line: undefined });
 	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
 	await waitFor(() => expect(screen.queryByText(button)).toBeNull());
 	expect(readCompaction).toHaveBeenCalledWith("local", "agent-1", "one");
@@ -242,7 +241,6 @@ it.each([
 		].slice(0, n);
 		vi.mocked(readCompaction).mockResolvedValue({
 			...facts,
-			showLine: false,
 			line: "often",
 			long: true,
 			compactionCount: 7,
@@ -281,7 +279,6 @@ it("only claims the agent was told after acceptance, and omits zero time in Abou
 	vi.mocked(readCompaction).mockResolvedValue({
 		...facts,
 		todaySeconds: 0,
-		showLine: false,
 		line: "messages",
 		messageCount: 52,
 		senders: [{ count: 52 }],
@@ -307,7 +304,7 @@ it("only claims the agent was told after acceptance, and omits zero time in Abou
 	).toBe("52");
 	expect(screen.getByText("6 times")).toBeTruthy();
 	expect(screen.queryByText(button)).toBeNull();
-	vi.mocked(readCompaction).mockResolvedValue({ ...facts, showLine: false });
+	vi.mocked(readCompaction).mockResolvedValue({ ...facts, line: undefined });
 	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
 	await waitFor(() => expect(screen.queryByText(/got 52/)).toBeNull());
 });
@@ -315,7 +312,7 @@ it("only claims the agent was told after acceptance, and omits zero time in Abou
 it("keeps the rolling message fact when no compaction happened today", async () => {
 	vi.mocked(readCompaction).mockResolvedValue({
 		...facts,
-		showLine: false,
+		line: undefined,
 		todayCount: 0,
 		todaySeconds: 0,
 		messageCount: 2,
@@ -442,11 +439,11 @@ it("refreshes the message count at the next window boundary even when hidden", a
 		vi.mocked(readCompaction)
 			.mockResolvedValueOnce({
 				...facts,
-				showLine: false,
+				line: undefined,
 				messageCount: 52,
 				untilMs: Date.now() + 3000,
 			})
-			.mockResolvedValue({ ...facts, showLine: false, messageCount: 51 });
+			.mockResolvedValue({ ...facts, line: undefined, messageCount: 51 });
 		render(<CompactionFacts profile="remote" agentId="agent-1" />);
 		await act(() => vi.advanceTimersByTimeAsync(0));
 		expect(screen.getByText("52")).toBeTruthy();

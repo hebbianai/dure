@@ -169,13 +169,12 @@ impl crate::SqliteDomainStore {
     /// A turn's other rows share its client ID, so join only the input row.
     /// Stop the forward cursor before an in-flight effect. The next pass
     /// replaces that suffix, including any concurrently accepted steers.
-    /// Return the cursor, deliveries and number of timeline rows fetched.
     pub async fn delivered_inputs(
         &self,
         binding: &dure_app::AgentInteractionBindingV1,
         after: i64,
         since: i64,
-    ) -> Result<(i64, Vec<DeliveredInput>, usize), DomainStoreErrorV1> {
+    ) -> Result<(i64, Vec<DeliveredInput>), DomainStoreErrorV1> {
         type InputRow = (
             i64,
             i64,
@@ -188,7 +187,6 @@ impl crate::SqliteDomainStore {
         );
         let mut before = i64::MAX;
         let mut cursor = after;
-        let mut rows_read = 0;
         let mut deliveries = Vec::new();
         loop {
             let page = sqlx::query_as::<_, InputRow>(
@@ -208,7 +206,6 @@ impl crate::SqliteDomainStore {
                 .bind(binding.interaction_session_id.as_str()).bind(binding.timeline_epoch.as_str())
                 .bind(after).bind(before).fetch_all(&self.pool).await
                 .map_err(|e| map_sqlx("read_delivered_inputs",e))?;
-            rows_read += page.len();
             if before == i64::MAX
                 && let Some(first) = page.first()
             {
@@ -240,6 +237,6 @@ impl crate::SqliteDomainStore {
                 break;
             }
         }
-        Ok((cursor, deliveries, rows_read))
+        Ok((cursor, deliveries))
     }
 }

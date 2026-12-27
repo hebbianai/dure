@@ -33,7 +33,12 @@ const HISTORY: i64 = 26 * 3_600_000;
 const PAGE: &str = follow::COMPACTION_PAGE;
 const COMMAND: &str = "/compact Summarize briefly: the goal, decisions made, open tasks and files changed. Leave out the history, tool output and finished steps. Don't carry an earlier summary forward in full.";
 
-/// A dismissal and one recipient belong to the episode, even across a
+struct TerminalRetry {
+    agent: bool,
+    after: i64,
+}
+
+/// A dismissal and one accepted notice belong to the episode, even across a
 /// change in the leading rule. Only the accepted input survives a restart.
 #[derive(Default)]
 struct Episode {
@@ -50,7 +55,7 @@ struct Episode {
     settled: bool,
     attempts: u8,
     refused: Option<dure_app::AgentTurnIdV1>,
-    retry_after: Option<i64>,
+    retry: Option<TerminalRetry>,
     told_agent: bool,
 }
 
@@ -164,7 +169,7 @@ impl Episode {
                 self.settled = false;
                 self.attempts = 0;
                 self.refused = None;
-                self.retry_after = None;
+                self.retry = None;
                 self.told_agent = false;
                 self.hidden = false;
             }
@@ -192,6 +197,17 @@ impl Episode {
             None
         }
     }
+    fn to_agent(&self, now: i64) -> bool {
+        self.rule(now) != Some("long")
+    }
+
+    // A terminal wait belongs to its recipient. For example, a sixth
+    // compaction addresses the agent even if its manager is still resting.
+    fn retry_after(&self, now: i64) -> Option<i64> {
+        let retry = self.retry.as_ref()?;
+        (retry.agent == self.to_agent(now)).then_some(retry.after)
+    }
+
     fn line(&self, now: i64) -> Option<&'static str> {
         self.rule(now).filter(|_| !self.hidden)
     }
@@ -613,12 +629,12 @@ impl Track {
         if !self.episode.needs_notice(now)
             || self
                 .episode
-                .retry_after
+                .retry_after(now)
                 .is_some_and(|at| !state_change || now < at)
         {
             return None;
         }
-        let agent = self.episode.rule(now) != Some("long");
+        let agent = self.episode.to_agent(now);
         let markdown = if agent {
             let reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
             let r = measure(&reader.stops, now, now);
@@ -664,7 +680,7 @@ async fn report_current(
     let pending = &state.compactions.pending;
     let Some(delivery) = track.delivery(id, now, state_change) else {
         if state_change
-            && let Some(at) = track.episode.retry_after
+            && let Some(at) = track.episode.retry_after(now)
             && now < at
             && let Some(waiting) = pending
                 .waiting
@@ -687,11 +703,17 @@ async fn report_current(
         return false;
     }
     let episode = &mut track.episode;
-    match outcome {
-        Advice::WaitForChange => episode.retry_after = Some(0),
-        Advice::RetryTerminal => episode.retry_after = Some(now + 300_000),
-        _ => episode.record(agent, number, outcome),
-    }
+    episode.retry = match outcome {
+        Advice::WaitForChange => Some(TerminalRetry { agent, after: 0 }),
+        Advice::RetryTerminal => Some(TerminalRetry {
+            agent,
+            after: now + 300_000,
+        }),
+        _ => {
+            episode.record(agent, number, outcome);
+            None
+        }
+    };
     if episode.settled {
         pending.forget(id);
     }
@@ -727,7 +749,7 @@ pub(super) async fn read(
     if track.update(state, id, now, true).await {
         state.agent_runtime_changes.announce(id);
     }
-    if track.live && track.episode.retry_after.is_none() && track.episode.needs_notice(now) {
+    if track.live && track.episode.retry_after(now).is_none() && track.episode.needs_notice(now) {
         state.compactions.pending.mark(id, Change::Report);
     }
     if let Some(key) = request.hide_episode
@@ -743,8 +765,6 @@ pub(super) async fn read(
     let count = track.messages.count();
     let line = episode.line(now);
     if reading.today_count > 0 || reading.count > 0 || count > 0 {
-        // Keep the original flag exclusive to the original action. A v1
-        // client with no load copy must never offer to compact for volume.
         let next = [
             episode.long,
             episode.often,
@@ -763,8 +783,7 @@ pub(super) async fn read(
         .min()
         .unwrap_or_default();
         let mut value = json!({
-            "heldSeconds":reading.held_ms/1000,"todayCount":reading.today_count,
-            "todaySeconds":reading.today_ms/1000,"showLine":line==Some("long"),
+            "todayCount":reading.today_count,"todaySeconds":reading.today_ms/1000,
             "figureSeconds":episode.figure,"episode":episode.key,"untilMs":next,
         });
         if let Some(rule) = line {
@@ -918,7 +937,10 @@ mod tracking_tests {
         let mut track = Track::default();
         track.episode.update("work", &[], &[now; 46], now);
         let id = AgentIdV1::new("worker").unwrap();
-        track.episode.retry_after = Some(now + 300_000);
+        track.episode.retry = Some(TerminalRetry {
+            agent: true,
+            after: now + 300_000,
+        });
         assert!(track.delivery(&id, now + 299_999, true).is_none());
         assert!(track.delivery(&id, now + 300_000, false).is_none());
         assert!(track.delivery(&id, now + 300_000, true).is_some());
@@ -960,11 +982,13 @@ pub(super) async fn manager_stops_for_test(
     let slot = state.compactions.track(id);
     let mut track = slot.lock().await;
     track.conversation = "test".into();
+    let mut previous = 0;
     track.reader.lock().unwrap().stops = ends
         .iter()
-        .map(|&end| Stop {
-            end,
-            start: end - 3_600_000,
+        .map(|&end| {
+            let start = previous.max(end - 3_600_000);
+            previous = end;
+            Stop { start, end }
         })
         .collect();
     track.update(state, id, now, true).await;

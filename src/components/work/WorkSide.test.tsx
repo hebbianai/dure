@@ -1114,8 +1114,8 @@ describe("WorkSide right panel", () => {
 		const managed = { ...agentA, runtimeBinding: managedBindingFixture({ sessionId: agentA.sessionId }) };
 		useStore.setState({ agents: [managed] });
 		vi.mocked(readCompaction).mockResolvedValue({
-			heldSeconds: 4320, figureSeconds: 4320, todaySeconds: 5820, todayCount: 17,
-			showLine: false, episode: "one", untilMs: Date.now() + 60_000, messageCount: 52,
+			figureSeconds: 4320, todaySeconds: 5820, todayCount: 17,
+			episode: "one", untilMs: Date.now() + 60_000, messageCount: 52,
 			senders: [{ name: "Billing export", count: 33 }, { count: 19 }],
 		});
 		useWorkSideStore.getState().openTab(directRow(managed).key, "about");

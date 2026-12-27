@@ -46,11 +46,9 @@ it("uses the running backend and the person's midnight on either side of a day c
 
 it("reads and dismisses on the selected server's backend", async () => {
 	const fact = {
-		heldSeconds: 2701,
 		figureSeconds: 2701,
 		todaySeconds: 2701,
 		todayCount: 1,
-		showLine: false,
 		episode: "one",
 		untilMs: 1800000000000,
 	};
@@ -78,12 +76,10 @@ it("rejects a malformed sender from a newer backend", async () => {
 		result: {
 			schemaVersion: 1,
 			compaction: {
-				heldSeconds: 0,
 				figureSeconds: 0,
 				episode: "episode",
 				todayCount: 0,
 				todaySeconds: 0,
-				showLine: false,
 				untilMs: 1800000000000,
 				line: "messages",
 				messageCount: 52,

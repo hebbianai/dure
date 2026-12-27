@@ -56,7 +56,7 @@ export function useCompaction({ agentId, profile }: Target) {
 			if (fact) {
 				const midnight = new Date().setHours(24, 0, 0, 0);
 				const at =
-					(fact.showLine || fact.line || fact.messageCount) && fact.untilMs > 0
+					(fact.line || fact.messageCount) && fact.untilMs > 0
 						? Math.min(midnight, fact.untilMs)
 						: midnight;
 				timer = setTimeout(() => void read(), Math.max(1000, at - Date.now()));
@@ -175,7 +175,7 @@ export function CompactionLine({
 	useEffect(() => {
 		if (!busy) setWaiting(undefined);
 	}, [busy]);
-	if (!fact?.showLine && !fact?.line) return null;
+	if (!fact?.line) return null;
 	const load = fact.line === "often" || fact.line === "messages";
 	const sources = loadSenders(fact);
 	const { episode } = fact;

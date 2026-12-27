@@ -14,9 +14,7 @@ enum Source {
 
 #[derive(Default)]
 pub(super) struct Messages {
-    #[cfg(test)]
-    pub(super) rows_read: usize,
-    cursor: i64,
+    pub(super) cursor: i64,
     arrivals: Vec<(i64, i64, Source)>,
     names: BTreeMap<AgentIdV1, String>,
 }
@@ -38,15 +36,11 @@ impl Messages {
         now: i64,
         since: i64,
     ) -> Option<(bool, Vec<i64>)> {
-        let (cursor, deliveries, _rows) = state
+        let (cursor, deliveries) = state
             .store
             .delivered_inputs(binding, self.cursor, since)
             .await
             .ok()?;
-        #[cfg(test)]
-        {
-            self.rows_read += _rows;
-        }
         let before = (self.arrivals.len(), self.arrivals.last().map(|r| r.0));
         self.arrivals
             .retain(|(seq, at, _)| *seq <= self.cursor && *at > now - WINDOW);
