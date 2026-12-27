@@ -30,6 +30,9 @@ import iconLock from "./assets/icon-lock.svg";
 import { t } from "./i18n";
 import type { RowMenuItem } from "./sessionRowMenu";
 
+/** What the menu changes: a setting of one of its kinds. */
+type MenuSetting = Extract<HubAgentSetting, { kind: HubAgentSettingKind }>;
+
 /** One menu item: what it says, and the change it asks the computer for. */
 export interface AgentSettingAction {
   readonly id: string;
@@ -42,7 +45,7 @@ export interface AgentSettingAction {
   /** A switch's state, for a kind the menu draws as one (checked when on);
    * absent for a kind whose item names the change instead. */
   readonly checked?: boolean;
-  readonly setting: HubAgentSetting;
+  readonly setting: MenuSetting;
   /** The report once the computer applied it. Already through `t()`. */
   readonly done: string;
 }

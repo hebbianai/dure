@@ -297,3 +297,31 @@ fn a_ledger_that_cannot_be_used_stops_nothing_else() {
     assert_eq!(settled, Ok(()));
     assert_eq!(end_made_trust(&homes.dure(), "agent-1"), Ok(false));
 }
+
+#[test]
+fn first_setup_needs_no_settings_to_trust_only_the_made_folder() {
+    for account in [None, Some("antigravity-work")] {
+        if cfg!(windows) && account.is_some() {
+            continue;
+        }
+        let homes = Homes::new();
+        let at = account.unwrap_or_default();
+        let settings = homes.file(at, AGY);
+        std::fs::remove_file(&settings).unwrap();
+        let folder = make(&homes, "new");
+        assert_eq!(
+            trust(&homes, "one", "antigravity", account, &folder),
+            Ok(true)
+        );
+        assert_eq!(homes.read(at, AGY), json!({"trustedWorkspaces": [folder]}));
+        assert!(
+            !settings
+                .parent()
+                .unwrap()
+                .join("cache/onboarding.json")
+                .exists()
+        );
+        take_back(&homes, "one").unwrap();
+        assert!(!trusted(&homes, "antigravity", at, &folder));
+    }
+}

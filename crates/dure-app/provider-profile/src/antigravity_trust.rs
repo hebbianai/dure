@@ -364,6 +364,39 @@ pub(crate) fn require_only_the_user_can_replace(worktree: &Path) -> Result<(), S
     Ok(())
 }
 
+/// A login can finish first setup before agy writes any settings. Give
+/// only the made-folder writer an empty document to edit. Publish it whole
+/// without replacing anything agy wrote meanwhile, even a dangling link.
+pub(crate) fn ensure_settings_for_made_folder(settings: &Path) -> Result<(), String> {
+    use std::io::Write;
+    if settings.try_exists().map_err(|error| error.to_string())? {
+        return Ok(());
+    }
+    let file = settings_file(settings);
+    if !settings
+        .parent()
+        .is_some_and(crate::trust_file::is_canonical)
+    {
+        return Err("agy settings folder is not canonical".into());
+    }
+    let _lock = file.lock(LOCK_WAIT)?;
+    let staged = crate::unique_sidecar_path(settings, "new")?;
+    let mut new =
+        dure_private_files::create_private_file(&staged).map_err(|error| error.to_string())?;
+    let published = new
+        .write_all(b"{}\n")
+        .and_then(|()| new.sync_all())
+        .and_then(|()| {
+            drop(new);
+            std::fs::hard_link(&staged, settings)
+        });
+    let _ = std::fs::remove_file(staged);
+    match published {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
 /// Adds `folder`, which the person chose as a project, to the folders agy
 /// trusts, and says whether it wrote.
 pub(crate) fn trust_folder(settings: &Path, folder: &str) -> Result<bool, String> {
