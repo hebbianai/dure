@@ -221,11 +221,12 @@ mod tests {
         let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
         let store = &state.store;
         let provider = ProviderIdV1::new("claude").unwrap();
-        let workspace_id = WorkspaceIdV1::new("workspace-1").unwrap();
+        let project_id = ProjectIdV1::new("phone-fifty-project-1").unwrap();
+        let workspace_id = WorkspaceIdV1::new("phone-fifty-workspace-1").unwrap();
         store
             .upsert_project(&ProjectRecordV1 {
-                project_id: ProjectIdV1::new("project-1").unwrap(),
-                root_path: "/workspace/project".into(),
+                project_id: project_id.clone(),
+                root_path: "/workspace/phone-fifty-project".into(),
                 display_name: "Project".into(),
                 created_at_ms: 1,
                 updated_at_ms: 1,
@@ -235,8 +236,8 @@ mod tests {
         store
             .upsert_workspace(&WorkspaceRecordV1 {
                 workspace_id: workspace_id.clone(),
-                project_id: ProjectIdV1::new("project-1").unwrap(),
-                root_path: "/workspace/project".into(),
+                project_id,
+                root_path: "/workspace/phone-fifty-project".into(),
                 base_commit_sha: None,
                 created_at_ms: 2,
                 updated_at_ms: 2,
@@ -314,7 +315,7 @@ mod tests {
                 .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
                     schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
                     binding,
-                    runtime_workspace_id: "workspace-1".into(),
+                    runtime_workspace_id: "phone-fifty-workspace-1".into(),
                     runner_principal: "runner-principal-1".into(),
                     runner_instance: "runner-instance-1".into(),
                     channel_epoch: "1".into(),
