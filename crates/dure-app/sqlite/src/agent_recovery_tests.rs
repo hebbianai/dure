@@ -983,7 +983,7 @@ async fn a_planned_start_counts_and_one_that_cannot_be_read_stops_no_choice() {
         ),
         ("receipt_json = 'not JSON'", b),
     ] {
-        sqlx::query(AssertSqlSafe(format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE agent_spawn_receipts SET {change}"
         )))
         .execute(&store.pool)
