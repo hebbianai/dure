@@ -779,7 +779,7 @@ mod tests {
     /// what `screens` lists goes on any route.
     #[test]
     fn what_windows_send_only_here_goes_on_no_other_route() {
-        use super::{WindowRefusal, window_may_send};
+        use super::{window_may_send, WindowRefusal};
         for operation in super::OPERATIONS.local.keys() {
             assert_eq!(
                 window_may_send(operation, Some("local"), true, false),
@@ -810,7 +810,7 @@ mod tests {
     /// consent; what reads or withdraws it may come from any window.
     #[test]
     fn only_a_full_window_asks_for_consent() {
-        use super::{FULL_WINDOWS_ONLY, WindowRefusal, window_may_send};
+        use super::{window_may_send, WindowRefusal, FULL_WINDOWS_ONLY};
         for operation in FULL_WINDOWS_ONLY {
             assert!(
                 super::OPERATIONS.local.contains_key(operation),
@@ -951,9 +951,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn account_choice_adds_to_the_start_capability_on_the_wire() {
-        use super::super::{ProfileEndpoint, SupportedOperation, serialize_request};
+        use super::super::{serialize_request, ProfileEndpoint, SupportedOperation};
         use dure_backend_client::test_support::ssh_selected;
-        use serde_json::{Value, json};
+        use serde_json::{json, Value};
 
         let v1 = "agent_spawn.account_choice.v1";
         let v2 = "agent_spawn.account_choice.v2";
@@ -995,12 +995,10 @@ mod tests {
         );
         let body = json!({"prepareOnly":true});
         let operation = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
-        assert!(
-            operation
-                .required(&selected, &body)
-                .unwrap()
-                .contains(&start)
-        );
+        assert!(operation
+            .required(&selected, &body)
+            .unwrap()
+            .contains(&start));
     }
 
     #[test]

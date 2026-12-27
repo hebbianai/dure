@@ -400,6 +400,21 @@ describe("dure stop acts on the one Agent it checked", () => {
       },
     });
     expect(remote.requestBackend.mock.calls.at(-1)[1].body.caller).toBeUndefined();
+
+    // A failing caller lookup never stops the stop itself.
+    const failedIdentify = fixture({ capabilities: [STAKE, CALLER_CAP, "client_outbox.v1"] });
+    expect((await failedIdentify.collect("lead", {
+      keep: true,
+      backendId: "devbox",
+      environment: env,
+      identify: async () => { throw new Error("local backend unreachable"); },
+    })).ok).toBe(true);
+    expect(failedIdentify.requestBackend.mock.calls.at(-1)[1]).toMatchObject({
+      operation: "agent_runtime.stop",
+      requiredCapabilities: ["agent_runtime.stop"],
+      body: { schemaVersion: 1, agentId: "agent-lead" },
+    });
+    expect(failedIdentify.requestBackend.mock.calls.at(-1)[1].body.callerClient).toBeUndefined();
   });
 });
 

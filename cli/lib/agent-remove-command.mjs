@@ -33,7 +33,8 @@ export async function stopCallerFields(backend, { environment = process.env, ide
     const caller = callerClaim(environment);
     return caller ? { body: { caller }, capabilities: [STOP_CALLER_CAPABILITY] } : { body: {}, capabilities: [] };
   }
-  const callerClient = await callerAsClient(backend, { environment, ...(identify ? { identify } : {}) });
+  const callerClient = await callerAsClient(backend, { environment, ...(identify ? { identify } : {}) })
+    .catch(() => undefined);
   return callerClient
     ? { body: { callerClient }, capabilities: [STOP_CALLER_CAPABILITY] }
     : { body: {}, capabilities: [] };
