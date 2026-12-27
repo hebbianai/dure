@@ -2,7 +2,6 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::Command;
@@ -333,7 +332,7 @@ fn canonical_open_path(
         return Err(unavailable(format!("{noun} must be absolute")));
     }
     let canonical =
-        fs::canonicalize(requested).map_err(|_| unavailable(format!("{noun} is unavailable")))?;
+        dunce::canonicalize(requested).map_err(|_| unavailable(format!("{noun} is unavailable")))?;
     let matches = match subject {
         ExternalOpenSubject::Workspace => canonical.is_dir(),
         ExternalOpenSubject::File => canonical.is_file(),
@@ -554,7 +553,7 @@ mod tests {
     fn the_declared_subject_must_match_the_filesystem_object() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("gallery.md");
-        fs::write(&file, "# gallery").unwrap();
+        std::fs::write(&file, "# gallery").unwrap();
         let directory = root.path().to_str().unwrap();
         let file = file.to_str().unwrap();
 

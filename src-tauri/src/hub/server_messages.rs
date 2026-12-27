@@ -224,6 +224,6 @@ fn why(error: TeamError) -> BackendFailure {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "server_messages_tests.rs"]
 mod tests;

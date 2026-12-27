@@ -1,6 +1,4 @@
 use super::*;
-use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
@@ -9,10 +7,7 @@ use tempfile::TempDir;
 fn fixture() -> (TempDir, PathBuf) {
     let temporary = tempfile::tempdir().expect("tempdir");
     let control_root = temporary.path().join("channel");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&control_root)
-        .expect("control root");
+    create_private_directory(&control_root).expect("control root");
     (temporary, control_root)
 }
 
