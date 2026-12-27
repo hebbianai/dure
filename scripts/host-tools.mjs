@@ -18,12 +18,16 @@
 //                            hold exactly the programs the app with these
 //                            resources lists. On macOS also check how the
 //                            programs for a Mac are signed.
+//   check-appimages PACKAGES VERSION
+//                            Linux with squashfs-tools: refuse unless each
+//                            AppImage lists what its Debian package lists.
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
 import {
+  checkAppImageHostTools,
   checkHostToolArchives,
   HOST_TOOLS,
   HOST_TOOLS_ROOT,
@@ -90,8 +94,11 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
       console.log(triples.length > 0
         ? `The archives hold the SSH Host programs the app lists: ${triples.join(", ")}`
         : "The app carries its SSH Host programs itself");
+    } else if (command === "check-appimages" && args.length === 2) {
+      checkAppImageHostTools(args[0], args[1]);
+      console.log("The AppImages list the SSH Host programs their Debian packages list");
     } else {
-      throw new Error("usage: host-tools.mjs pack [ARCHIVES] | pack-for-release | check RESOURCES FILES VERSION");
+      throw new Error("usage: host-tools.mjs pack [ARCHIVES] | pack-for-release | check RESOURCES FILES VERSION | check-appimages PACKAGES VERSION");
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

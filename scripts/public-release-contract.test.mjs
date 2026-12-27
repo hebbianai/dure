@@ -19,6 +19,7 @@ import {
   verifyUpdaterSignature,
 } from "./lib/public-release-contract.mjs";
 import { RELEASE_CARGO_WORKSPACES } from "./lib/release-candidate.mjs";
+import { debWithHostTools } from "./fixtures/host-tools-deb.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -252,20 +253,10 @@ const LINUX_FILES = [...LINUX_PACKAGES, ...BACKEND_PAYLOADS];
 
 const ENV = { ...process.env, COPYFILE_DISABLE: "1" };
 
-/** A Debian package whose installed files are the given SSH Host lists. */
 function debWith(lists) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-deb-"));
   roots.push(work);
-  const folder = path.join(work, "usr/lib/Dure/resources/hmux-remote");
-  for (const [triple, files] of Object.entries(lists)) {
-    fs.mkdirSync(path.join(folder, triple), { recursive: true });
-    fs.writeFileSync(path.join(folder, triple, "download.json"), JSON.stringify({ schemaVersion: 1, files }));
-  }
-  fs.mkdirSync(path.join(work, "usr"), { recursive: true });
-  execFileSync("tar", ["-czf", path.join(work, "data.tar.gz"), "-C", work, "./usr"], { env: ENV });
-  const data = fs.readFileSync(path.join(work, "data.tar.gz"));
-  const header = `${"data.tar.gz".padEnd(48)}${String(data.length).padEnd(10)}\`\n`;
-  return Buffer.concat([Buffer.from(`!<arch>\n${header}`), data, Buffer.alloc(data.length % 2)]);
+  return debWithHostTools(work, lists);
 }
 
 function signedLinuxPackages(fixture, names = LINUX_FILES, lists = fixture.linuxLists ?? {}) {

@@ -4,7 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { packHostTools } from "./host-tools.mjs";
-import { checkHostToolArchives, HOST_TOOLS, hostToolArchive } from "./lib/host-tools.mjs";
+import { debWithHostTools, writeHostToolLists } from "./fixtures/host-tools-deb.mjs";
+import {
+  appImageFileSystemOffset,
+  checkAppImageHostTools,
+  checkHostToolArchives,
+  HOST_TOOLS,
+  hostToolArchive,
+} from "./lib/host-tools.mjs";
 
 const triples = ["aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"];
 let root;
@@ -73,6 +80,38 @@ test("a staged platform too many or too few stops the build", async () => {
   expect(await packHostTools({ root })).toEqual(triples.slice(1));
   await expect(packHostTools({ root, archives: path.join(root, "archives") })).rejects.toThrow("host_tools_platforms_mismatch");
   expect(fs.existsSync(path.join(root, "archives"))).toBe(false);
+});
+
+test("an AppImage that lists other programs than its Debian package is not signed", () => {
+  const packages = path.join(root, "packages");
+  fs.mkdirSync(packages);
+  const lists = Object.fromEntries(triples.slice(1).map((triple) => [triple, { hmux: { size: 1, sha256: "a".repeat(64) } }]));
+  for (const arch of ["amd64", "arm64"]) {
+    const work = path.join(root, arch);
+    fs.mkdirSync(work);
+    fs.writeFileSync(path.join(packages, `Dure_1.2.3_${arch}.deb`), debWithHostTools(work, lists));
+  }
+  const check = (inside) => checkAppImageHostTools(packages, "1.2.3", (image, output, folder) =>
+    writeHostToolLists(path.join(output, folder), inside(path.basename(image))));
+  expect(() => check(() => lists)).not.toThrow();
+  const other = { ...lists, [triples[1]]: { hmux: { size: 1, sha256: "b".repeat(64) } } };
+  expect(() => check((image) => image.includes("aarch64") ? other : lists))
+    .toThrow("host_tools_linux_package_mismatch: Dure_1.2.3_aarch64.AppImage");
+  expect(() => check(() => ({}))).toThrow("host_tools_linux_package_mismatch");
+});
+
+test("an AppImage's file system starts after its program's section headers", () => {
+  const image = path.join(root, "Dure.AppImage");
+  const bytes = Buffer.alloc(300);
+  bytes.write("\x7fELF", 0, "latin1");
+  bytes.writeBigUInt64LE(100n, 0x28);
+  bytes.writeUInt16LE(64, 0x3a);
+  bytes.writeUInt16LE(2, 0x3c);
+  bytes.write("hsqs", 228, "latin1");
+  fs.writeFileSync(image, bytes);
+  expect(appImageFileSystemOffset(image)).toBe(228);
+  fs.writeFileSync(image, bytes.fill(0, 228));
+  expect(() => appImageFileSystemOffset(image)).toThrow("appimage_file_system_not_found");
 });
 
 test("an app that carries its programs has no archives", () => {

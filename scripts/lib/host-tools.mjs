@@ -87,6 +87,52 @@ export function debHostTools(deb) {
   }
 }
 
+/** Where an AppImage's file system starts: right after the ELF program that
+ * mounts it, which ends with its section headers. */
+export function appImageFileSystemOffset(image) {
+  const fd = fs.openSync(image, "r");
+  try {
+    const header = Buffer.alloc(64);
+    fs.readSync(fd, header, 0, 64, 0);
+    const offset = Number(header.readBigUInt64LE(0x28)) + header.readUInt16LE(0x3a) * header.readUInt16LE(0x3c);
+    const magic = Buffer.alloc(4);
+    if (Number.isSafeInteger(offset)) fs.readSync(fd, magic, 0, 4, offset);
+    if (header.toString("latin1", 0, 4) !== "\x7fELF" || magic.toString("latin1") !== "hsqs") {
+      throw new Error("appimage_file_system_not_found");
+    }
+    return offset;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+const unsquash = (image, output, folder) => execFileSync("unsquashfs",
+  ["-no-progress", "-offset", String(appImageFileSystemOffset(image)), "-dest", output, image, folder],
+  { stdio: ["ignore", "ignore", "inherit"] });
+
+/** Refuse unless each AppImage of `version` in `directory` lists the programs
+ * the Debian package of its architecture lists. That list is compared with the
+ * archives wherever a release is checked; an AppImage opens only on Linux, so
+ * this runs once, on the bytes the release then signs. */
+export function checkAppImageHostTools(directory, version, extract = unsquash) {
+  const folder = "usr/lib/Dure/resources/hmux-remote";
+  for (const [image, deb] of [["amd64", "amd64"], ["aarch64", "arm64"]].map(([a, d]) =>
+    [`Dure_${version}_${a}.AppImage`, `Dure_${version}_${d}.deb`])) {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "dure-appimage-host-tools-"));
+    try {
+      const output = path.join(work, "files");
+      extract(path.join(directory, image), output, folder);
+      const listed = appHostTools(path.join(output, folder));
+      if (!isDeepStrictEqual(listed, debHostTools(path.join(directory, deb)))) {
+        throw new Error(`host_tools_linux_package_mismatch: ${image}`);
+      }
+      requireHostToolTriples(Object.keys(listed), { publishes: false });
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+}
+
 /** Refuse unless `directory` has one archive of `version` for each platform the app lists,
  * no other, and each holds the listed programs. Returns the lists. */
 export function checkHostToolArchives(lists, directory, version) {

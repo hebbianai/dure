@@ -668,6 +668,18 @@ jobs:
           pattern: linux-packages-${{ needs.version.outputs.tag }}-{x86_64,aarch64}
           merge-multiple: true
           path: ${{ runner.temp }}/linux-packages
+      # The Debian packages' lists are compared with the archives in the draft,
+      # `verify` and `publish`, which also hold every package to these bytes.
+      - name: Check the AppImages' lists of the SSH host programs
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          if [ ! -f src-tauri/tauri.host-tools.conf.json ]; then
+            echo "This source's packages carry the programs; nothing to check."
+            exit 0
+          fi
+          command -v unsquashfs >/dev/null || { sudo apt-get update && sudo apt-get install -y squashfs-tools; }
+          node ../scripts/host-tools.mjs check-appimages "$RUNNER_TEMP/linux-packages" "${TAG#v}"
       - name: Sign the Linux packages
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
