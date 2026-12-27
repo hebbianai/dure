@@ -615,6 +615,7 @@ fn report_worker_state(
     hmux_client::ManagedAgentStateReporter::new(
         &fixture.state.hmux_identity.runtime_executable_path,
         &fixture.hmux.root,
+        hmux_client::ReportWait::Patient,
     )
     .with_discovery_root(&fixture.hmux.discovery)
     .report_agent_state_for_fence(

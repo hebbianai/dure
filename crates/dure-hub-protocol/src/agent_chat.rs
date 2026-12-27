@@ -470,9 +470,8 @@ pub struct AgentChatLatestFailure {
     /// phone may send again (`dure_app::AgentTimelineFailureV1::user_input`).
     /// Absent when the turn had none, when the page does not show that the
     /// turn, as the phone shows it, holds nothing else, such as work the
-    /// agent had begun (`dure_app::failed_turn_only_message`), while input
-    /// Dure queued again waits in the queue, or when it is too long to cross
-    /// whole.
+    /// agent had begun (`dure_app::failed_turn_only_message`), while anything
+    /// waits in the queue, or when it is too long to cross whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_input: Option<String>,
 }
