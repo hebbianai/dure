@@ -1,4 +1,4 @@
-import { endedWorkLines, WAITED, waitingLine } from "./account-switch-wait.mjs";
+import { leftWorkLines, WAITED, waitingLine } from "./account-switch-wait.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { formatLastTurnFailure } from "./last-turn-failure.mjs";
@@ -25,8 +25,8 @@ const unlistedLine = (reference, account) => `Account ${account} is not on the r
 const SOURCE_PREVIEW = {
   stopped: "This Agent is stopped. Apply restarts it with this account and its retained conversation.",
   running: "Apply restarts this Agent's provider process with this account and the same conversation. " +
-    "Background work the session started (shells, subagents or workflows) ends with the old process " +
-    "and is not resumed, so let it finish before you apply, or add --when-idle to switch as soon as it is idle.",
+    "The new process does not take over background work the session started (shells, subagents or workflows), " +
+    "and a script among it may run on by itself, so let it finish before you apply, or add --when-idle to switch as soon as it is idle.",
 };
 /** Only a Terminal session switches while it has something scheduled. */
 const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the switch, " +
@@ -146,7 +146,7 @@ export function formatRunAccountSwitch(report, reference) {
     ...(["preview", "completed"].includes(report.state) && report.recoveryListed === false
       ? [unlistedLine(reference, account)] : []),
     ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
-    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...endedWorkLines(report.endedWork),
+    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...leftWorkLines(report.leftWork),
     ...(report.restMade ? ["What else waited for the Agent was made as the command stopped waiting, since its session was idle."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
       namedMessage(report.error.message ?? "Account switch failed", reference)] : []),

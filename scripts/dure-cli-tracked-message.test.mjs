@@ -85,6 +85,19 @@ test("tracked send refuses a backend that cannot be used before looking up the S
   expect(request).not.toHaveBeenCalled();
 });
 
+test("tracked send carries the observed background work only to the sender", async () => {
+  const options = fixture();
+  options.querySession.mockResolvedValueOnce({ session: {
+    ...live.session, liveness: { exactGeneration: true, state: "alive" },
+    runtime: { ...live.session.runtime, agentRuntimeState: { activity: "working", attention: "none", backgroundWork: true } },
+  } });
+  const result = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello",
+    { ...options, request: async (_, method) => method.startsWith("dispatch.context") ? context : { deliveries: [] } });
+  expect(options.querySession).toHaveBeenCalledTimes(1);
+  expect(result.backgroundWork).toBe(true);
+  expect(result.receipt).not.toHaveProperty("backgroundWork");
+});
+
 test("tracked send exposes only the message handle, without read capabilities", async () => {
   const result = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...fixture(), request: async (_, method) => method.startsWith("dispatch.context") ? context : { deliveries: [] } });
   expect(result.receipt.kind).toBe("durable_message");

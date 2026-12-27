@@ -198,6 +198,46 @@ describe("counting starts refused before a record", () => {
   });
 });
 
+describe("counting refused messages", () => {
+  const send = (more) => ({ operation: "send", stage: "delivery", reason: "agent_conversation_runtime_unavailable", ...more });
+  const link = (id) => refusalLink(`send\0secret-session\0${id}`);
+
+  it("finds what became of a refused message where the store keeps it", async () => {
+    const records = store();
+    records.refusedBefore(...["started", "queued", "after-steer", "unanswered", "queued-unanswered", "queued-refused", "refused-by-provider", "never"].map((id) => send({ link: link(id) })),
+      send({ link: link("again"), askedBy: "person" }), send({ link: link("again"), at: NOW - DAY + 5 }));
+    // Without these tables, as in an older store, nothing is known of a next try.
+    expect(await records.count()).toMatchObject({ blockedActions: 9, nextTry: tries({ refused: 1, notObserved: 8 }) });
+    records.db.exec(`
+      CREATE TABLE agent_turn_effects (interaction_session_id TEXT, client_message_id TEXT, state TEXT, provider_receipt_json TEXT);
+      CREATE TABLE agent_queued_turns (interaction_session_id TEXT, client_message_id TEXT);
+      INSERT INTO agent_turn_effects VALUES
+        ('secret-session', 'started', 'accepted', '{}'), ('secret-session', 'again', 'accepted', '{}'),
+        ('secret-session', 'after-steer', 'failed', '{"errorCode":"turn_not_running"}'),
+        ('secret-session', 'unanswered', 'failed', '{"errorCode":"agent_conversation_turn_unconfirmed"}'),
+        ('secret-session', 'queued-unanswered', 'uncertain', NULL), ('secret-session', 'queued-refused', 'failed', '{}'),
+        ('secret-session', 'refused-by-provider', 'failed', NULL), ('another', 'never', 'accepted', '{}');
+      INSERT INTO agent_queued_turns VALUES ('secret-session', 'queued'), ('secret-session', 'after-steer-queued'),
+        ('secret-session', 'queued-unanswered'), ('secret-session', 'queued-refused')`);
+    const counted = await records.count();
+    expect(counted).toMatchObject({
+      blockedActions: 9, rawRefusals: 10, nextTry: tries({ succeeded: 3, refused: 2, unknown: 2, notObserved: 2 }),
+      askedBy: { person: 1, agent: 0, unknown: 8 }, reliability: { eligible: 0, needsReview: 0 },
+    });
+    expect(counted.rows).toMatchObject([{ operation: "send", firstReason: "agent_conversation_runtime_unavailable", release: "0.3.82" }]);
+    expect(JSON.stringify(counted)).not.toMatch(/secret/iu);
+  });
+
+  it("counts each message refused in a terminal by itself", async () => {
+    const records = store();
+    const refused = send({ reason: "agent_runtime_native_not_idle", askedBy: "person" });
+    records.refusedBefore(refused, refused);
+    const counted = await records.count();
+    expect(counted).toMatchObject({ blockedActions: 2, rawRefusals: 2, nextTry: tries({ notObserved: 2 }) });
+    expect(counted.gaps).not.toContain("unreadable_records");
+  });
+});
+
 describe("counting refused moves, restarts and sleeps", () => {
   it("joins a retry to the refused try its record names, and nothing else", async () => {
     const records = store();

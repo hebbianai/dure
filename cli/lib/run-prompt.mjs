@@ -17,6 +17,9 @@ File and stdin input keep the prompt off the command line.
 Choose one source. Do not also pass prompt text or --prompt.
 A prompt holds at most ${grouped(MAX_RUN_PROMPT_BYTES)} bytes (16 KiB); with --lead, the brief Dure adds counts too.
 ${LONGER_TEXT}
+--issue N checks a local Git project's claims when the backend supports them.
+It names other live owners and still starts the Run. A fresh terminal start
+with an automatic retry key also claims it. Numbers in the prompt have no effect.
 --lead starts a lead Run: the prompt is the goal, and the CLI prepends the bundled lead
 brief, which sends the agent to dure skills get dure-lead — split the goal into tracked
 issues, start one worker Run per item in its own worktree, watch them, merge what passes
