@@ -16,6 +16,8 @@ mod test_environment;
 #[cfg(windows)]
 mod codex_trust;
 #[cfg(windows)]
+mod dictation;
+#[cfg(windows)]
 mod dropped_files;
 #[cfg(windows)]
 mod durable_window_exit;
