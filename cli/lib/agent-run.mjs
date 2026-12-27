@@ -6,6 +6,7 @@ import {
   collectAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
+import { TERMINAL_ONLY_REFUSALS } from "./refusal-records.mjs";
 import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -134,11 +135,6 @@ export async function resolveAgentRunInterface(
       (!presenting || descriptor?.capabilities?.includes("agent.launch_preference_v1") === true),
   };
 }
-
-/** Refusals of a terminal plan that the provider's chat runtime does not
- * share: the host's managed terminal integration, and the provider CLI the
- * terminal runs, which the chat runtime does not use. */
-const TERMINAL_ONLY_REFUSALS = new Set(["provider_runtime_integration_unavailable", "provider_executable_unavailable"]);
 
 /** What `dure run` says when a Terminal default started in chat instead. */
 export function interactionFallbackNotice(fallback, providerId) {
@@ -279,6 +275,8 @@ export function collectAgentRun(options = {}) {
 
 async function startAgentRun({
   newAgent = false,
+  issue,
+  registry,
   appSelected = false,
   implicitProject = false,
   projectId,
@@ -392,7 +390,7 @@ async function startAgentRun({
     parent,
     sendDelivery,
     setupCommand,
-    includePresentationProject,
+    includePresentationProject: includePresentationProject || Boolean(issue && backend.profile?.transport.kind === "local"),
     prompt,
     idempotencyKey,
     backend,
@@ -476,6 +474,9 @@ async function startAgentRun({
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
   const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs,
     accountWarning: checkLead ? accountWarning : undefined });
+  const assignment = issue && await (await import("./run-issue.mjs")).prepareIssue({
+    issue, root: presentationProject?.root, backend, requestBackend, registry, deadlineMs, warn,
+  });
   if (accountNotice && !checkLead) hostWarnings.unshift(accountWarning(false));
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
@@ -492,6 +493,7 @@ async function startAgentRun({
     verbose,
   });
   const report = hostWarnings.length > 0 ? { ...started, hostWarnings } : started;
+  if (assignment) report.issue = await assignment(report, generatedKey);
   // The agent of this computer that started the Run is introduced to that
   // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {

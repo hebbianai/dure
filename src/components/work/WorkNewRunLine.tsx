@@ -29,11 +29,13 @@ import {
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { loginDirectoryAmong } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
+import { buildWorkNewRunSummary } from "@/lib/work/workNewRunSummary";
 import { readWorkRowName } from "@/lib/work/workRows";
 import type { useWorkNew } from "./useWorkNew";
-import { checkoutLine, WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
+import { WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
 
 type NewState = ReturnType<typeof useWorkNew>;
 
@@ -86,30 +88,34 @@ export function WorkNewRunLine({
 	const accountName = account
 		? accountChoiceLabel(account)
 		: t("agents.quickDispatch.defaultAccount");
+	const modelOption = models.options.find(
+		(option) => option.value === choices.model,
+	)?.label;
 	const model =
-		models.options.find((option) => option.value === choices.model)?.label ??
-		choices.model ??
-		t("agents.quickDispatch.autoModel");
+		modelOption ?? choices.model ?? t("agents.quickDispatch.autoModel");
+	const effortOption = efforts.find(
+		(option) => option.value === choices.effort,
+	)?.label;
 	const effort =
-		efforts.find((option) => option.value === choices.effort)?.label ??
-		choices.effort ??
-		t("agents.quickDispatch.autoEffort");
-	const place = choices.cloud || !state.isRepo ? undefined : checkoutLine(state.checkout);
-	const parts = [
-		choices.cloud && cloud ? t("work.cloud.on", { name: cloud.name }) : host,
-		...(place ? [place] : []),
-		...(environment ? [environment.name] : []),
-		`${accountName} · ${PROVIDERS[choices.provider].label}${weekly != null ? ` · ${t("work.new.weekUse", { percent: weekly })}` : ` · ${t("usage.account.notCheckedYet")}`}`,
-		...(choices.cloud
-			? []
-			: [
-					model,
-					effort,
-					choices.permission === "inherit"
-						? t("work.new.providerRules")
-						: launchPermissionLabel(choices.permission),
-				]),
-	];
+		effortOption ?? choices.effort ?? t("agents.quickDispatch.autoEffort");
+	const parts = buildWorkNewRunSummary({
+		provider: choices.provider,
+		hostId: choices.hostId,
+		hostName: host,
+		hasRemoteHosts: hosts.length > 0,
+		cloud: choices.cloud,
+		environmentName: environment?.name,
+		isRepo: state.isRepo,
+		checkout: state.checkout,
+		accountId: choices.accountId,
+		accountChoices,
+		weeklyPercent: weekly,
+		model: choices.model,
+		modelLabel: modelOption,
+		effort: choices.effort,
+		effortLabel: effortOption,
+		permission: choices.permission,
+	});
 	return (
 		<>
 			<DropdownMenu onOpenChange={state.catalog.onOpenChange}>
@@ -135,10 +141,16 @@ export function WorkNewRunLine({
 							<span className="flex min-w-0 flex-wrap justify-end gap-x-1">
 								{parts.map((part, index) => (
 									<span
-										key={`${index}:${part}`}
+										key={part.key}
 										className="max-w-full text-right [overflow-wrap:anywhere]"
 									>
-										{part}
+										<span
+											className={cn(
+												part.tone === "danger" && "text-destructive",
+											)}
+										>
+											{part.text}
+										</span>
 										{index < parts.length - 1 && <span aria-hidden="true"> ·</span>}
 									</span>
 								))}
@@ -310,6 +322,9 @@ export function WorkNewRunLine({
 									description: launchPermissionDescription(
 										value as LaunchPermissionSelection,
 									),
+									...(value === "bypass_approvals"
+										? { tone: "danger" as const }
+										: {}),
 								}))}
 								onChange={(permission) =>
 									change({
@@ -370,6 +385,13 @@ export function WorkNewRunLine({
 	);
 }
 
+interface RunChoiceOption {
+	value: string;
+	label: string;
+	description?: string;
+	tone?: "danger";
+}
+
 function RunChoice({
 	label,
 	value,
@@ -378,22 +400,50 @@ function RunChoice({
 }: {
 	label: string;
 	value: string | null;
-	options: readonly { value: string; label: string }[];
+	options: readonly RunChoiceOption[];
 	onChange(value: string): void;
 }) {
+	const selected = options.find((option) => option.value === (value ?? ""));
+	const hasDescriptions = options.some((option) => option.description);
 	return (
 		<DropdownMenuSub>
 			<DropdownMenuSubTrigger>
 				<span className="flex-1">{label}</span>
-				<span className="ml-3 max-w-40 truncate text-muted-foreground">
-					{options.find((option) => option.value === (value ?? ""))?.label}
+				<span
+					className={cn(
+						"ml-3 max-w-40 truncate",
+						selected?.tone === "danger"
+							? "text-destructive"
+							: "text-muted-foreground",
+					)}
+				>
+					{selected?.label}
 				</span>
 			</DropdownMenuSubTrigger>
-			<DropdownMenuSubContent>
+			<DropdownMenuSubContent
+				className={hasDescriptions ? "w-max min-w-44 max-w-80" : undefined}
+			>
 				<DropdownMenuRadioGroup value={value ?? ""} onValueChange={onChange}>
 					{options.map((option) => (
-						<DropdownMenuRadioItem key={option.value} value={option.value}>
-							{option.label}
+						<DropdownMenuRadioItem
+							key={option.value}
+							value={option.value}
+							className={cn(
+								option.description && "items-start",
+								option.tone === "danger" &&
+									"text-destructive focus:text-destructive",
+							)}
+						>
+							{option.description ? (
+								<span className="flex flex-col">
+									<span>{option.label}</span>
+									<span className="text-meta text-muted-foreground">
+										{option.description}
+									</span>
+								</span>
+							) : (
+								option.label
+							)}
 						</DropdownMenuRadioItem>
 					))}
 				</DropdownMenuRadioGroup>

@@ -13,17 +13,19 @@ import type {
 	StructuredAgentPaneRecoveryHeld,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import {
-	limitedToModel,
+	type FailureLimit,
+	stoppedByLimit,
 	type TurnFailurePresentation,
 	type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
-import { currentLang, t } from "@/lib/i18n";
+import { currentLang, resolveText, t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { cloudProvider } from "@/lib/work/cloudPlace";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
+import { cn } from "@/lib/utils";
 import type { Provider } from "@/types";
 
 /** Credential recoveries the owning pane can perform. Offered only for a
@@ -48,9 +50,8 @@ export interface ChatTurnFailureRecovery {
 	 * account, which the conversation's own notice says: it offers nothing
 	 * more. */
 	readonly answered?: boolean;
-	/** The one model whose own limit the latest failed turn reached; the
-	 * account has room for others (#4493). */
-	readonly limitedModel?: string;
+	/** The limit that stopped the latest failed turn (#4493). */
+	readonly limit?: FailureLimit;
 	/** The backend continues the failed turn on the same account at this
 	 * Unix millisecond, after the limit resets. */
 	readonly continuesAtMs?: number;
@@ -174,18 +175,38 @@ export function useSendUnconfirmedAgain(
 
 /** The one model whose own limit the surface's latest failed turn reached. */
 export function useLimitedModel(): string | undefined {
-	return useContext(ChatTurnFailureSurfaceContext)?.recovery?.limitedModel;
+	return useContext(ChatTurnFailureSurfaceContext)?.recovery?.limit?.model;
 }
 
-/** The latest failed turn as its surface words it: a limit it knows to be
- * one model's says so and offers another model. */
+/** The latest failed turn as its surface words it, with what it knows of the
+ * limit that stopped it. */
 export function useLatestTurnFailure<T extends TurnFailurePresentation>(
 	failure: T | undefined,
 ): T | undefined {
-	const model = useLimitedModel();
-	return failure && model
-		? { ...failure, ...limitedToModel(failure, model) }
+	const limit = useContext(ChatTurnFailureSurfaceContext)?.recovery?.limit;
+	return failure && limit
+		? { ...failure, ...stoppedByLimit(failure, limit, currentLang()) }
 		: failure;
+}
+
+/** What a failed turn's sentence leaves out, on a line of its own; the
+ * provider's own words in its tooltip where Dure's took their place. */
+export function TurnFailureDetailLine({
+	failure,
+	className,
+}: {
+	failure: TurnFailurePresentation;
+	className: string;
+}) {
+	return failure.detail ? (
+		<span
+			data-selectable
+			title={failure.said && resolveText(failure.said)}
+			className={cn("mt-0.5 basis-full break-words", className)}
+		>
+			{resolveText(failure.detail)}
+		</span>
+	) : null;
 }
 
 /** The account move recovery made for one failed item, when it made one. */

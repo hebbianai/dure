@@ -99,6 +99,7 @@ use crate::CliError;
 use clap::Args;
 mod caller;
 mod conversation;
+pub(crate) use conversation::this_users_transcript;
 mod downstream;
 mod fenced;
 mod session_paste;

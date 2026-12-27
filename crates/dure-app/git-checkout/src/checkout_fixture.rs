@@ -26,7 +26,9 @@ pub(crate) struct Repository {
 impl Repository {
     pub(crate) fn new() -> Self {
         let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().canonicalize().unwrap().join("repository");
+        let root = dunce::canonicalize(temporary.path())
+            .unwrap()
+            .join("repository");
         fs::create_dir(&root).unwrap();
         git(&root, &["init", "-b", "main"]);
         git(&root, &["config", "user.name", "Reclaim Test"]);

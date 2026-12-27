@@ -86,7 +86,7 @@ export function currentWindowFocusMockFactory() {
 /** Factory body for vi.mock("@/lib/ipc"). */
 export function ipcMockFactory() {
 	return {
-		readClipboardImage: mocks.readClipboardImage,
+		readClipboardFiles: mocks.readClipboardFiles,
 		routeSessionFiles: mocks.routeSessionFiles,
 		remoteHmuxCatalog: mocks.remoteCatalog,
 		remoteHmuxKnownHostTrust: mocks.remoteKnownHostTrust,
@@ -784,7 +784,7 @@ export function resetStructuredTerminalHarness(): void {
 		asciiRunCapability: "fixed_cell_advance" as const,
 	}));
 	mocks.invalidateMetrics.mockClear();
-	mocks.readClipboardImage.mockReset();
+	mocks.readClipboardFiles.mockReset().mockResolvedValue([]);
 	mocks.readClipboardText.mockReset();
 	mocks.saveTempImage.mockReset();
 	mocks.saveTempFiles.mockReset();

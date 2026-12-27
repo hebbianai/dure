@@ -244,6 +244,7 @@ describe("NativeSearchDialog", () => {
 			proInterface: true,
 			views: [],
 			shownView: null,
+			sshHosts: [],
 		};
 
 		it("shows every shortcut on the Shortcuts page with its keys", async () => {
@@ -328,24 +329,61 @@ describe("NativeSearchDialog", () => {
 			expect(closedWhenRun).toEqual([true]);
 		});
 
+		it("opens an SSH host terminal command once the palette has closed (#4620)", async () => {
+			mocks.readAppCommandContext.mockReturnValue({
+				...EVERYTHING,
+				sshHosts: [
+					{
+						id: "host-prod",
+						name: "prod",
+						address: "ubuntu@prod.example.com:22",
+					},
+				],
+			});
+			const closedWhenRun: boolean[] = [];
+			mocks.runAppCommand.mockImplementation(() => {
+				closedWhenRun.push(screen.queryByRole("dialog") === null);
+			});
+			render(<NativeSearchDialog request={{ revision: 1, initialQuery: "" }} />);
+			const input = await screen.findByRole("combobox");
+			fireEvent.change(input, { target: { value: "> ssh prod" } });
+			await screen.findByRole("option", {
+				selected: true,
+				name: containing(
+					t("search.appCommand.openSshTerminal", { name: "prod" }),
+				),
+			});
+			fireEvent.keyDown(input, { key: "Enter" });
+
+			await waitFor(() =>
+				expect(mocks.runAppCommand).toHaveBeenCalledWith(
+					expect.objectContaining({
+						command: "open-ssh-terminal",
+						hostId: "host-prod",
+					}),
+				),
+			);
+			expect(closedWhenRun).toEqual([true]);
+		});
+
 		it("opens a view by its name, on the rail or not, once the palette has closed (#2847)", async () => {
 			const sidebar = useWindowSidebarStore.getState();
 			sidebar.setTab("spaces");
 			if (sidebar.open) sidebar.toggle();
 			render(<NativeSearchDialog request={{ revision: 1, initialQuery: "" }} />);
 			const input = await screen.findByRole("combobox");
-			fireEvent.change(input, { target: { value: `> ${t("common.session")}` } });
+			fireEvent.change(input, { target: { value: `> ${t("common.file")}` } });
 			await screen.findByRole("option", {
 				selected: true,
 				name: containing(
-					t("search.appCommand.showView", { name: t("common.session") }),
+					t("search.appCommand.showView", { name: t("common.file") }),
 				),
 			});
 			fireEvent.keyDown(input, { key: "Enter" });
 
 			await waitFor(() =>
 				expect(useWindowSidebarStore.getState()).toMatchObject({
-					tab: "recovery",
+					tab: "files",
 					open: true,
 				}),
 			);
@@ -354,13 +392,16 @@ describe("NativeSearchDialog", () => {
 
 		it("opens a plugin's view by name only once the person can see it (#2847)", async () => {
 			mocks.pluginsEnabled = [];
+			useWindowSidebarStore.setState({ open: false, tab: "spaces" });
 			const view = render(<NativeSearchDialog request={{ revision: 1, initialQuery: "" }} />);
 			const input = await screen.findByRole("combobox");
 			fireEvent.change(input, { target: { value: "> sidebar" } });
 			const showBeads = t("search.appCommand.showView", { name: "Beads" });
+			const showGitHub = t("search.appCommand.showView", { name: "GitHub" });
 			await screen.findByRole("option", {
-				name: containing(t("search.appCommand.showView", { name: "GitHub" })),
+				name: containing(t("search.appCommand.showView", { name: t("common.file") })),
 			});
+			expect(screen.queryByRole("option", { name: containing(showGitHub) })).toBeNull();
 			expect(screen.queryByRole("option", { name: containing(showBeads) })).toBeNull();
 			view.unmount();
 

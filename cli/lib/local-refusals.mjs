@@ -4,6 +4,7 @@
 // counts and codes, never an agent, an account, an ID, a path or message text.
 import { existsSync } from "node:fs";
 import { hasTable, inSnapshot, openStoreReadOnly, readTransitionRecord } from "./backend-records.mjs";
+import { fellBackToChat, readRefusals, refusalLink } from "./refusal-records.mjs";
 import { waitsForPerson } from "./run-startup-gate.mjs";
 
 const WINDOW_DAYS = 30;
@@ -13,16 +14,25 @@ const TEXT_ROWS = 8;
 const REASON_CODE = /^[a-z0-9_]{1,128}$/u;
 /** What discarding a start writes as its last stage's failure (agent_spawn_discard.rs): no check stopped it. */
 const DISCARDED = "agent_spawn_discarded";
+/** The provider was asked and never confirmed the message (`agent_input_is_unconfirmed`). */
+const UNCONFIRMED = "agent_conversation_turn_unconfirmed";
 /** What the records can't say yet, so that nobody takes the counts for all. */
 const GAPS = [
-  // A start stopped before its first stage looks like a preview; a refused
-  // send, attachment, connection or disabled button leaves no record at all.
+  // A refused attachment, connection or disabled button, a request the backend
+  // refused before it read what it asks, and a message that another part refused:
+  // the CLI, a phone's hub before it asked the backend, or the agent's provider. A start
+  // stopped outside its stages, and a message the backend refused, have a record
+  // only from the release that began it.
   "refusals_before_a_record",
+  // Whether someone wanted the start, or only a look at its plan.
+  "refused_preview_or_start",
+  // Only messages and refusals outside a start's stages name these two.
   "deciding_release",
   // Who asked, or took the next step: a person, an agent or Dure itself. A
   // kept sleep can also be a restart someone asked for.
   "request_origin",
-  // A wait for an idle agent can ask again under a new request key.
+  // A wait for an idle agent can ask again under a new request key, and a
+  // message sent again from the app's composer is a new message.
   "retries_under_a_new_request",
 ];
 
@@ -54,27 +64,88 @@ function readStart(state, outcomes) {
   if (next) nextTry = refused.includes(next) ? "refused" : "unknown";
   else if (state === "succeeded") nextTry = "succeeded";
   else if (after.some((event) => event.kind === "retry_authorized")) nextTry = "unknown";
-  return { ...start, review: blocked.length > 0, refusals: counted.length, reason: reasonCode(first.error_code), nextTry };
+  return {
+    ...start, review: blocked.length > 0, refusals: counted.length, reason: reasonCode(first.error_code), nextTry,
+    release: first.release, askedBy: first.askedBy,
+  };
 }
 
-function readStarts(store, sinceMs) {
-  // Preview alone writes a receipt that holds only the plan.
+function readStarts(store, sinceMs, refusedBefore) {
   const receipts = store.prepare(`
-    SELECT operation_id, state FROM agent_spawn_receipts WHERE created_at_ms >= ? AND last_sequence > 1
+    SELECT operation_id, idempotency_key, state, last_sequence, receipt_json ->> '$.plan.launch.interactionProfile' AS profile
+    FROM agent_spawn_receipts WHERE created_at_ms >= ?
   `).all(sinceMs);
   const outcomes = new Map(receipts.map((receipt) => [receipt.operation_id, []]));
   const events = store.prepare(`
-    SELECT operation_id, kind, body ->> '$.stage' AS stage, body ->> '$.error_code' AS error_code,
+    SELECT operation_id, at, kind, body ->> '$.stage' AS stage, body ->> '$.error_code' AS error_code,
       body ->> '$.may_have_written' AS may_have_written
     FROM (
-      SELECT operation_id, sequence, body_json AS body, body_json ->> '$.kind' AS kind
+      SELECT operation_id, sequence, recorded_at_ms AS at, body_json AS body, body_json ->> '$.kind' AS kind
       FROM agent_spawn_events WHERE recorded_at_ms >= ? AND json_valid(body_json)
     )
     WHERE kind IN ('stage_committed', 'stage_failed', 'retry_authorized')
     ORDER BY operation_id, sequence
   `).all(sinceMs);
   for (const event of events) outcomes.get(event.operation_id)?.push(event);
-  return receipts.map((receipt) => readStart(receipt.state, outcomes.get(receipt.operation_id))).filter(Boolean);
+  const unplanned = new Map(refusedBefore);
+  const starts = receipts.map((receipt) => {
+    const link = refusalLink(receipt.idempotency_key);
+    const before = (refusedBefore.get(link) ?? [])
+      .filter((refusal) => !(receipt.profile === "structured_protocol" && fellBackToChat(refusal)));
+    unplanned.delete(link);
+    // Preview alone writes a receipt that holds only the plan.
+    if (receipt.last_sequence === 1 && before.length === 0) return null;
+    return readStart(receipt.state, [...outcomes.get(receipt.operation_id), ...before].sort((a, b) => a.at - b.at));
+  });
+  // A start counts by when it was first asked for.
+  if (unplanned.size > 0) {
+    for (const { idempotency_key } of store.prepare("SELECT idempotency_key FROM agent_spawn_receipts WHERE created_at_ms < ?").iterate(sinceMs)) {
+      unplanned.delete(refusalLink(idempotency_key));
+    }
+  }
+  return [...starts, ...[...unplanned.values()].map((refused) => readStart(null, refused))].filter(Boolean);
+}
+
+/** What the store keeps of the messages with these links: the backend writes no refusal of one it holds already, so a later try got it there. */
+function readTakenMessages(store, links) {
+  const became = new Map();
+  if (links.size === 0 || !["agent_turn_effects", "agent_queued_turns"].every((name) => hasTable(store, name))) return became;
+  const keep = ({ session, id }, nextTry) => {
+    // A message queued after its provider refused it in a running turn has a second ID.
+    for (const own of new Set([id, id.replace(/-queued$/u, "")])) {
+      const link = refusalLink(`send\0${session}\0${own}`);
+      if (links.has(link)) became.set(link, nextTry);
+    }
+  };
+  for (const queued of store.prepare("SELECT interaction_session_id AS session, client_message_id AS id FROM agent_queued_turns").iterate()) {
+    keep(queued, "succeeded");
+  }
+  // The turn that took a message says more than the queue it waited in.
+  for (const turn of store.prepare(`
+    SELECT turn.interaction_session_id AS session, turn.client_message_id AS id, turn.state,
+      turn.provider_receipt_json ->> '$.errorCode' AS error_code, queued.client_message_id IS NOT NULL AS was_queued
+    FROM agent_turn_effects AS turn
+    LEFT JOIN agent_queued_turns AS queued USING (interaction_session_id, client_message_id)
+  `).iterate()) {
+    if (turn.state === "accepted") keep(turn, "succeeded");
+    else if (turn.state !== "failed" || turn.error_code === UNCONFIRMED) keep(turn, "unknown");
+    // Else its provider refused it, maybe before the backend did.
+    else if (turn.was_queued) keep(turn, "refused");
+  }
+  return became;
+}
+
+/** Refused messages as actions, each from its refusals in order. */
+function readSends(store, sends) {
+  const became = readTakenMessages(store, new Set(sends.map(([first]) => first.link).filter(Boolean)));
+  return sends.map((refusals) => {
+    const [first] = refusals;
+    return {
+      operation: "send", eligible: false, review: false, refusals: refusals.length,
+      reason: first.error_code, release: first.release, askedBy: first.askedBy,
+      nextTry: refusals.length > 1 ? "refused" : became.get(first.link) ?? "notObserved",
+    };
+  });
 }
 
 function transitionOperation({ record, intent, movesAccount }) {
@@ -144,15 +215,21 @@ function add(total, action) {
   total.nextTry[action.nextTry] += 1;
 }
 
+function countAskedBy(blocked) {
+  const count = (who) => blocked.filter((action) => action.askedBy === who).length;
+  return { person: count("person"), agent: count("agent"), unknown: count(undefined) };
+}
+
 function summarize({ actions, sleeps, unreadable }) {
   const total = { blockedActions: 0, rawRefusals: 0, nextTry: noTries() };
   const rows = new Map();
   const blocked = actions.filter((action) => action.refusals > 0);
   for (const action of blocked) {
-    const key = `${action.operation} ${action.reason}`;
+    const release = action.release ?? "unknown";
+    const key = `${action.operation} ${action.reason} ${release}`;
     if (!rows.has(key)) {
       rows.set(key, {
-        operation: action.operation, firstReason: action.reason, release: "unknown",
+        operation: action.operation, firstReason: action.reason, release,
         blockedActions: 0, rawRefusals: 0, nextTry: noTries(),
       });
     }
@@ -166,6 +243,7 @@ function summarize({ actions, sleeps, unreadable }) {
     coverage: "partial",
     gaps: [...GAPS, ...(unreadable > 0 ? ["unreadable_records"] : [])],
     ...total,
+    askedBy: countAskedBy(blocked),
     rows: [...rows.values()].sort((a, b) => b.blockedActions - a.blockedActions || b.rawRefusals - a.rawRefusals),
     uncertainOutcomes: actions.filter((action) => action.uncertain).length,
     sleep: {
@@ -199,10 +277,14 @@ export async function inspectLocalRefusals({ storePath, now = Date.now(), timeou
         WHERE created_at_ms >= ? ORDER BY created_at_ms, operation_id
       `).all(sinceMs).map(readTransition);
       const transitions = read.filter(Boolean);
+      const refused = readRefusals(storePath, sinceMs);
       return summarize({
-        actions: [...readStarts(store, sinceMs), ...transitionActions(transitions)],
+        actions: [
+          ...readStarts(store, sinceMs, refused.starts), ...transitionActions(transitions),
+          ...readSends(store, refused.sends),
+        ],
         sleeps: transitions.filter((transition) => transition.operation === "sleep"),
-        unreadable: read.length - transitions.length,
+        unreadable: read.length - transitions.length + refused.unreadable,
       });
     });
   } catch (error) {
@@ -224,14 +306,15 @@ export function formatRefusalLines(refusals) {
   if (!refusals) return [];
   const head = ["refusals:", `  window: last ${refusals.windowDays} days`, `  coverage: ${refusals.coverage}`];
   if (refusals.coverage === "unavailable") return [...head, `  reason: ${refusals.gaps.join(", ")}`];
-  const { reliability, rows, sleep } = refusals;
+  const { askedBy, reliability, rows, sleep } = refusals;
   return [
     ...head,
     `  not_recorded: ${refusals.gaps.join(", ")}`,
     `  blocked_actions: ${refusals.blockedActions} (${refusals.rawRefusals} refusals)`,
     `  next_try: ${tries(refusals.nextTry)}`,
+    `  asked_by: ${askedBy.person} person, ${askedBy.agent} agent, ${askedBy.unknown} unknown`,
     ...rows.slice(0, TEXT_ROWS).map((row) => (
-      `  - ${row.operation} ${row.firstReason}: ${row.blockedActions} blocked; next try ${tries(row.nextTry)}`)),
+      `  - ${row.operation} ${row.firstReason}${row.release === "unknown" ? "" : ` (${row.release})`}: ${row.blockedActions} blocked; next try ${tries(row.nextTry)}`)),
     ...(rows.length > TEXT_ROWS ? [`  - ${rows.length - TEXT_ROWS} more with --json`] : []),
     `  uncertain_outcomes: ${refusals.uncertainOutcomes}`,
     `  sleep_refusals: ${sleep.continuingRefusals} (${sleep.rawRefusals} attempts)`,

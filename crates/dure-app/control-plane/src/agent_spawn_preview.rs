@@ -21,8 +21,9 @@ struct AgentSpawnPreviewBody {
     #[serde(default)]
     project_path: Option<String>,
     provider_id: ProviderIdV1,
-    #[serde(default = "default_agent_execution_profile")]
-    execution_profile: AgentExecutionProfileV1,
+    /// None names no account: the start takes the system login, or the first
+    /// listed account when Dure may choose.
+    execution_profile: Option<AgentExecutionProfileV1>,
     account_choice: Option<account::Choice>,
     agent_name: String,
     worktree: AgentSpawnPreviewWorktree,
@@ -97,8 +98,13 @@ pub(crate) async fn preview_agent_spawn_at(
     body: &Value,
     resolved: Option<(&project_catalog::ProjectAuthority, &str, bool)>,
 ) -> Result<Value, BackendDispatchError> {
-    let incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
+    let mut incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
+    let names_account = incoming.execution_profile.is_some();
+    let execution_profile = incoming
+        .execution_profile
+        .take()
+        .unwrap_or_else(default_agent_execution_profile);
     if incoming.schema_version != AGENT_SPAWN_SCHEMA_VERSION_V1
         || incoming.project_id.is_some() == incoming.project_path.is_some()
         || incoming
@@ -121,7 +127,7 @@ pub(crate) async fn preview_agent_spawn_at(
     if incoming.account_choice.is_some()
         && (resolved.is_none()
             || !matches!(
-                incoming.execution_profile,
+                execution_profile,
                 AgentExecutionProfileV1::ProviderDefault
                     | AgentExecutionProfileV1::CredentialReference {
                         credential_generation: Some(_),
@@ -149,7 +155,7 @@ pub(crate) async fn preview_agent_spawn_at(
         )?;
         if incoming.provider_id.as_str() == "antigravity"
             && !matches!(
-                &incoming.execution_profile,
+                &execution_profile,
                 AgentExecutionProfileV1::CredentialReference {
                     credential_generation: Some(_),
                     ..
@@ -242,7 +248,7 @@ pub(crate) async fn preview_agent_spawn_at(
         project_id: ProjectIdV1::new(project.projection().id.clone())
             .map_err(|_| "agent_spawn_request_invalid".to_string())?,
         provider_id: incoming.provider_id,
-        execution_profile: incoming.execution_profile,
+        execution_profile,
         agent_name: incoming.agent_name,
         worktree,
         provider_conversation_ref: incoming.provider_conversation_ref,
@@ -309,6 +315,7 @@ pub(crate) async fn preview_agent_spawn_at(
             account::choose(
                 state,
                 &mut request,
+                names_account,
                 choice,
                 existing.as_ref(),
                 project.root(),

@@ -36,6 +36,7 @@ import { Button } from "@/components/ui/button";
 import {
 	ChatTurnFailureActions,
 	recoveryMoveText,
+	TurnFailureDetailLine,
 	useChatRecoveryMove,
 	useLatestTurnFailure,
 } from "@/components/agents/chat/ChatTurnFailureActions";
@@ -408,10 +409,10 @@ function TimelineRow({
 								{t("agents.chat.cloudContactLost.said")}
 								<span
 									data-selectable
-									lang={messageLang(lost.cause)}
+									lang={lost.causeCode ? undefined : messageLang(lost.cause)}
 									className="mt-0.5 block text-[0.92em]"
 								>
-									{lost.cause}
+									{lost.causeCode ? t(`agents.chat.cloudContactLost.cause.${lost.causeCode}`) : lost.cause}
 								</span>
 								<span className="mt-0.5 block">
 									{t(
@@ -437,10 +438,11 @@ function TimelineRow({
 				body.state === "turn_failed"
 					? parseTurnFailureReason(body.detail)
 					: undefined;
+			const failure = reason && presentTurnFailure(reason);
 			return (
 				<CenteredNotice>
-					<span className={lifecycle.failed ? "text-destructive" : undefined}>
-						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
+					<span className={failure?.atLimit ? "text-status-warn" : lifecycle.failed ? "text-destructive" : undefined}>
+						{failure ? t(failure.copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
 						<span
@@ -559,7 +561,13 @@ function TurnFooter({
 			)}
 			{outcome && (
 				<span
-					className={turn.state === "failed" ? "text-destructive" : undefined}
+					className={
+						failure?.atLimit
+							? "text-status-warn"
+							: turn.state === "failed"
+								? "text-destructive"
+								: undefined
+					}
 				>
 					{failure
 						? t(failure.copy, failure.vars)
@@ -575,14 +583,7 @@ function TurnFooter({
 					<Copy aria-hidden="true" />
 				</IconButton>
 			)}
-			{failure?.detail && (
-				<span
-					data-selectable
-					className="mt-0.5 basis-full break-words text-muted-foreground/80"
-				>
-					{resolveText(failure.detail)}
-				</span>
-			)}
+			{failure && <TurnFailureDetailLine failure={failure} className="text-muted-foreground/80" />}
 			{move && (
 				<span data-recovery-move className="mt-0.5 basis-full">
 					{recoveryMoveText(move)}

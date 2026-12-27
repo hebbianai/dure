@@ -94,10 +94,10 @@ export function ShortcutsPage() {
   }, [capturing, setShortcutOverride]);
 
   const FILTERS: { id: ShortcutStatusFilter; label: string }[] = [
-    { id: "all", label: "All" },
-    { id: "modified", label: "Modified" },
-    { id: "unassigned", label: "Unassigned" },
-    { id: "conflicts", label: "Conflicts" },
+    { id: "all", label: t("settings.shortcuts.filter.all") },
+    { id: "modified", label: t("settings.shortcuts.filter.modified") },
+    { id: "unassigned", label: t("settings.shortcuts.filter.unassigned") },
+    { id: "conflicts", label: t("settings.shortcuts.filter.conflicts") },
   ];
 
   return (

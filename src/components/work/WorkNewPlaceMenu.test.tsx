@@ -8,9 +8,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { RepoBranchState } from "@/lib/agents/repoBranchLoad";
 import { listOf, t } from "@/lib/i18n";
+import { checkoutLine } from "@/lib/work/newAgentCheckout";
 import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
 import type { Project } from "@/types";
-import { checkoutLine, WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
+import { WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
 
 const read = vi.hoisted(() => vi.fn<() => Promise<RepoBranchState>>());
 vi.mock("@/lib/agents/repoBranchLoad", () => ({ readRepoBranchState: read }));
@@ -51,12 +52,12 @@ const enter = async (label: string) => {
 const options = () =>
 	screen.getAllByRole("menuitemradio").map((item) => item.textContent);
 
-it("offers a new worktree, the project's own checkout and each other worktree", async () => {
+it("offers a new worktree, the project's own checkout and each other worktree with plain-language descriptions", async () => {
 	const onChange = await open();
 	await enter(t("work.new.worksIn"));
 	expect(options()).toEqual([
-		t("work.new.newWorktree"),
-		`${t("work.new.ownCheckout")}/work/cedar`,
+		`${t("work.new.newWorktree")}${t("work.new.newWorktreeDescription")}`,
+		`${t("work.new.ownCheckout")}${t("work.new.ownCheckoutDescription")}/work/cedar`,
 		"agent/cache/work/cedar/.worktrees/cache",
 	]);
 	fireEvent.click(screen.getByRole("menuitemradio", { name: /agent\/cache/ }));
@@ -104,8 +105,8 @@ it("names who already works in a place, which can still be chosen", async () => 
 	);
 	await enter(t("work.new.worksIn"));
 	expect(options()).toEqual([
-		t("work.new.newWorktree"),
-		`${t("work.new.ownCheckout")}/work/cedar${t("work.new.agentsWorkHere", { names: listOf(["lead", "docs"]) })}`,
+		`${t("work.new.newWorktree")}${t("work.new.newWorktreeDescription")}`,
+		`${t("work.new.ownCheckout")}${t("work.new.ownCheckoutDescription")}/work/cedar${t("work.new.agentsWorkHere", { names: listOf(["lead", "docs"]) })}`,
 		`agent/cache${cache.path}${t("work.new.agentWorksHere", { name: "login-fix" })}`,
 	]);
 	fireEvent.click(screen.getByRole("menuitemradio", { name: /login-fix/ }));
@@ -122,7 +123,9 @@ it("says when the repository can't be read, keeps the usual choices, and tries a
 	});
 	expect(options()).toHaveLength(3);
 	expect(screen.queryByRole("status")).toBeNull();
-	expect(document.activeElement?.textContent).toBe(t("work.new.newWorktree"));
+	expect(document.activeElement?.textContent).toBe(
+		`${t("work.new.newWorktree")}${t("work.new.newWorktreeDescription")}`,
+	);
 });
 it("says on the run line only a place that isn't the usual one", () => {
 	expect(checkoutLine({ kind: "new" })).toBeUndefined();

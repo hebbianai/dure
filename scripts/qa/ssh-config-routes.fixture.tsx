@@ -1,15 +1,10 @@
-// The SSH sidebar's config aliases with the route each goes through, and the
-// Host dialog of one (#1225), over the canned backend of `pnpm ui:capture`.
-// `?scene=` picks what shows: `few` (the default) has a direct alias, a
-// ProxyJump chain, a ProxyCommand and aliases OpenSSH resolves elsewhere than
-// their own block says; `many` has two config files of them; `refused`
-// answers as a computer that cannot follow a proxy; `narrow` is `few` at the
-// sidebar's least width; `empty` has no config and no Hosts; `dialog` opens
-// Add Host on the ProxyJump alias, and `dialog-refused` does where this
-// computer can't follow it. `?lang=ko` reads it in Korean.
+// The Add SSH Host dialog with config aliases and the route each goes through
+// (#1225), over the canned backend of `pnpm ui:capture`.
+// `?scene=` picks what shows: `dialog` (the default) opens Add Host on the
+// ProxyJump alias, and `dialog-refused` does where this computer can't follow
+// it. `?lang=ko` reads it in Korean.
 import { createRoot } from "react-dom/client";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
-import { SshPane } from "@/components/ssh/SshPane";
 import { ensureLangLoaded, type Lang, setLang } from "@/lib/i18n";
 import type { SshAliasProxy } from "@/lib/ipc";
 import { sshConfigHostDraft, sshConfigHostId } from "@/lib/ssh/sshConfigRegistration";
@@ -18,7 +13,7 @@ import type { SshConfigHost, SshConfigScan, SshHostConfig } from "@/types";
 import "@/index.css";
 
 const query = new URLSearchParams(location.search);
-const scene = query.get("scene") ?? "few";
+const scene = query.get("scene") ?? "dialog";
 const lang = (query.get("lang") ?? "en") as Lang;
 const USER = "dure";
 
@@ -138,24 +133,13 @@ async function render() {
 	useStore.setState({ sshHosts: registered() });
 	const dialogFor = aliases.get("db") as Alias;
 	createRoot(document.getElementById("root") as HTMLElement).render(
-		scene.startsWith("dialog") ? (
-			// The dialog portals to the body; this marks the page rendered.
-			<div data-fixture-scene={scene}>
-				<AddSshHostDialog
-					prefill={sshConfigHostDraft(configHost(dialogFor), USER)}
-					onClose={() => {}}
-				/>
-			</div>
-		) : (
-			<aside
-				className="bg-sidebar text-sidebar-foreground"
-				// The sidebar's least width, and the width it opens at.
-				style={{ width: scene === "narrow" ? 207 : 300, height: "100vh", display: "flex" }}
-				data-fixture-scene={scene}
-			>
-				<SshPane />
-			</aside>
-		),
+		// The dialog portals to the body; this marks the page rendered.
+		<div data-fixture-scene={scene}>
+			<AddSshHostDialog
+				prefill={sshConfigHostDraft(configHost(dialogFor), USER)}
+				onClose={() => {}}
+			/>
+		</div>,
 	);
 }
 

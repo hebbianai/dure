@@ -705,7 +705,7 @@ struct Fixture {
 impl Fixture {
     async fn new(native: bool) -> Self {
         let temporary = tempfile::tempdir().unwrap();
-        let directory = temporary.path().canonicalize().unwrap();
+        let directory = dunce::canonicalize(temporary.path()).unwrap();
         let repository = directory.join("repository");
         std::fs::create_dir(&repository).unwrap();
         git(&repository, &["init", "-q"]);

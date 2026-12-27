@@ -3,7 +3,10 @@
 import { fireEvent, waitFor } from "@testing-library/react";
 import type { DockviewApi } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MouseTrackingMode } from "@/contracts/terminalStateProtocol";
+import {
+	MouseTrackingMode,
+	RowTermination,
+} from "@/contracts/terminalStateProtocol";
 import { t } from "@/lib/i18n";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { dockviewRegistry } from "@/lib/workspace/dock/dockRegistry";
@@ -601,6 +604,114 @@ describe("structured terminal links", () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
 		expect(links.openFileViewer).not.toHaveBeenCalled();
+		expect(links.openExternalUrl).not.toHaveBeenCalled();
+	});
+
+	it("marks and opens a wrapped https URL on plain hover and click when plainClickLinks is enabled", async () => {
+		const part1 = "  https://accounts.google.com/o/oauth2/auth?";
+		const part2 = "client_id=12345&redirect_uri=https%3A%2F%2F";
+		const part3 = "antigravity.google%2Foauth-callback&state=ok";
+		const fullUrl = `${part1.trimStart()}${part2}${part3}`;
+		const onRecords = installAttachMock();
+		const view = renderTerminalView({
+			runtimeWorkingDirectory: "/repo",
+			plainClickLinks: true,
+		});
+		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+		await deliverRecord(
+			onRecords[0],
+			viewportFrameRecord({
+				texts: [part1, part2, part3, "src/app.ts:4"],
+				logicalLineIds: [1n, 1n, 1n, 2n],
+				rowTerminations: [
+					RowTermination.SOFT_WRAP,
+					RowTermination.SOFT_WRAP,
+					RowTermination.HARD_BREAK,
+					RowTermination.HARD_BREAK,
+				],
+			}),
+		);
+		const viewport = terminalViewport(view.container);
+		vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(
+			new DOMRect(0, 0, 800, 80),
+		);
+
+		// Hovering any wrapped row marks all three rows without Cmd held.
+		hover(viewport, at(6, 1), {});
+		expect(viewport.dataset.terminalLinkHover).toBe("");
+		expect(underlines()).toEqual([
+			{ left: "20px", top: "19px", width: `${(part1.length - 2) * 10}px` },
+			{ left: "0px", top: "39px", width: `${part2.length * 10}px` },
+			{ left: "0px", top: "59px", width: `${part3.length * 10}px` },
+		]);
+
+		// Plain left-click on the second wrapped row opens the full URL.
+		click(viewport, at(6, 1), {});
+		await waitFor(() =>
+			expect(links.openExternalUrl).toHaveBeenCalledExactlyOnceWith(fullUrl),
+		);
+
+		// File paths still require Cmd/Ctrl even when plainClickLinks is enabled.
+		hover(viewport, at(2, 3), {});
+		expect(underlines()).toEqual([]);
+		expect(viewport.dataset.terminalLinkHover).toBeUndefined();
+		click(viewport, at(2, 3), {});
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(links.openFileViewer).not.toHaveBeenCalled();
+
+		// Cmd+Click still opens both file paths and URLs.
+		click(viewport, at(2, 3), { metaKey: true });
+		await waitFor(() => expect(links.openFileViewer).toHaveBeenCalledOnce());
+		click(viewport, at(6, 0), { metaKey: true });
+		await waitFor(() => expect(links.openExternalUrl).toHaveBeenCalledTimes(2));
+	});
+
+	it("preserves drag selection past click slop when plainClickLinks is enabled", async () => {
+		const url = "https://accounts.google.com/o/oauth2/auth?state=abc";
+		const viewport = await bootWithText([url], {
+			plainClickLinks: true,
+		});
+
+		// Dragging past click slop (6px) selects text instead of opening the URL,
+		// even if the pointer moves back near the origin before release.
+		fireEvent.pointerDown(viewport, {
+			pointerId: 41,
+			button: 0,
+			buttons: 1,
+			...at(2),
+		});
+		fireEvent.pointerMove(window, {
+			pointerId: 41,
+			button: 0,
+			buttons: 1,
+			...at(10),
+		});
+		expect(document.getSelection()?.toString().length).toBeGreaterThan(0);
+		fireEvent.pointerMove(window, {
+			pointerId: 41,
+			button: 0,
+			buttons: 1,
+			...at(2),
+		});
+		fireEvent.pointerUp(window, {
+			pointerId: 41,
+			button: 0,
+			buttons: 0,
+			...at(2),
+		});
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(links.openExternalUrl).not.toHaveBeenCalled();
+	});
+
+	it("keeps plain hover and plain click disabled for URLs when plainClickLinks is omitted", async () => {
+		const url = "https://accounts.google.com/o/oauth2/auth?state=abc";
+		const viewport = await bootWithText([url]);
+
+		hover(viewport, at(4), {});
+		expect(underlines()).toEqual([]);
+		expect(viewport.dataset.terminalLinkHover).toBeUndefined();
+		click(viewport, at(4), {});
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(links.openExternalUrl).not.toHaveBeenCalled();
 	});
 });

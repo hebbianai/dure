@@ -5,7 +5,7 @@
 // that this window can't reach it.
 import { ChevronRight } from "lucide-react";
 import { createContext, type ReactNode, useContext } from "react";
-import { ChatTurnFailureActions } from "@/components/agents/chat/ChatTurnFailureActions";
+import { ChatTurnFailureActions, TurnFailureDetailLine } from "@/components/agents/chat/ChatTurnFailureActions";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Titled } from "@/components/ui/tooltip";
@@ -97,10 +97,13 @@ export function FailedTurnBar({
 	// for it is there on hover.
 	const coded = detail && recoveries.includes("retry") ? detail : undefined;
 	return (
-		<WaitBar slot="team-agent-now" tone="danger" stacked>
+		<WaitBar slot="team-agent-now" tone={failure?.atLimit ? "attention" : "danger"} stacked>
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [&_button]:text-foreground">
 				<Titled title={coded}>
-					<span role="status" className="min-w-0 font-semibold text-status-error">
+					<span
+						role="status"
+						className={cn("min-w-0 font-semibold", failure?.atLimit ? "text-status-warn" : "text-status-error")}
+					>
 						{text}
 					</span>
 				</Titled>
@@ -108,11 +111,7 @@ export function FailedTurnBar({
 					<span className="shrink-0 text-muted-foreground tabular-nums">{momentLabel(atMs, Date.now())}</span>
 				)}
 				<Quote message={reported} emphasis />
-				{detail && !coded && (
-					<span data-selectable className="mt-0.5 basis-full break-words text-muted-foreground">
-						{detail}
-					</span>
-				)}
+				{failure && !coded && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
 				{children}
 				<ChatTurnFailureActions failure={{ recoveries }}>
 					{openWork && (
@@ -277,6 +276,12 @@ export function TeamAgentNow({
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
 	const state = now.kind === "away" && (
 		<span className="shrink-0">
+			{now.restsAfterFailure && !crashed && (
+				<>
+					<span className="text-status-error">{t("agents.chat.lifecycle.turn_failed")}</span>
+					{" · "}
+				</>
+			)}
 			{resting && !crashed
 				? resting
 				: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}

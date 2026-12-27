@@ -139,5 +139,9 @@ export interface StartedNewAgent {
 	conversation: string;
 	seq: number;
 	place: string;
+	/** Distinct worktree path when the agent launched in a separate copy. */
+	worktreePath?: string;
+	/** True when the agent launched in a cloud destination. */
+	cloud?: true;
 	accountNotice?: LaunchAccountNotice;
 }

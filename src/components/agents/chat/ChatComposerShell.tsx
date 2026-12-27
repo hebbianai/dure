@@ -5,6 +5,7 @@ import { ChatComposerDictationButton, ChatComposerDictationLine } from "@/compon
 import { useComposerPlace } from "@/components/agents/chat/useComposerPlace";
 import { useDictation } from "@/components/agents/chat/useDictation";
 import { Button } from "@/components/ui/button";
+import { DureLoader } from "@/components/ui/dure-loader";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Textarea } from "@/components/ui/textarea";
 import { useShownToPerson } from "@/components/workspace/PaneShownContext";
@@ -69,6 +70,7 @@ export function ChatComposerShell({
 	to,
 	input,
 	controls,
+	besideAction,
 	action,
 	below,
 	layout = "centered",
@@ -86,6 +88,7 @@ export function ChatComposerShell({
 	to?: ReactNode;
 	input: ChatComposerInputProps;
 	controls?: ReactNode;
+	besideAction?: ReactNode;
 	action: ReactNode;
 	/** A quiet line under the box. */
 	below?: ReactNode;
@@ -187,6 +190,7 @@ export function ChatComposerShell({
 								{controls}
 							</div>
 							<div className="flex shrink-0 items-center gap-1 self-end pl-2">
+								{besideAction}
 								<ChatComposerDictationButton dictation={dictation} disabled={locked} />
 								{action}
 							</div>
@@ -254,7 +258,15 @@ export function ChatComposerReason({
 	);
 }
 
-export function ChatComposerSendButton({ disabled, label }: { disabled: boolean; label?: string }) {
+export function ChatComposerSendButton({
+	disabled,
+	label,
+	busy = false,
+}: {
+	disabled: boolean;
+	label?: string;
+	busy?: boolean;
+}) {
 	return (
 		<Button
 			type="submit"
@@ -262,8 +274,9 @@ export function ChatComposerSendButton({ disabled, label }: { disabled: boolean;
 			className="rounded-full"
 			title={label ?? t("agents.chat.send")}
 			disabled={disabled}
+			aria-busy={busy || undefined}
 		>
-			<ArrowUp aria-hidden="true" />
+			{busy ? <DureLoader decorative /> : <ArrowUp aria-hidden="true" />}
 		</Button>
 	);
 }

@@ -23,6 +23,9 @@ export interface StructuredTerminalViewProps extends TerminalKillActionProps {
 	 * against the session's reported working folder, or this one until then. */
 	readonly runtimeWorkingDirectory?: string;
 	readonly inputDisabled?: boolean;
+	/** Opens http(s) URLs on a plain primary click and marks them on hover
+	 * without holding Cmd/Ctrl. Opt-in for dedicated sign-in terminals. */
+	readonly plainClickLinks?: boolean;
 	readonly paneApi?: IDockviewPanelProps["api"];
 	readonly presentationRole?: TerminalPresentationRole;
 	readonly onSplit?: (direction: "right" | "below") => void;

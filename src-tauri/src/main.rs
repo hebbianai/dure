@@ -28,10 +28,6 @@ mod file_drafts;
 #[cfg(windows)]
 mod files;
 #[cfg(windows)]
-#[allow(
-    dead_code,
-    reason = "the Windows shell records main for the quick message commands; it gates no other command by window yet (#1470)"
-)]
 mod full_window;
 #[cfg(windows)]
 mod ghx;
@@ -120,10 +116,6 @@ mod traffic_lights;
 #[cfg(windows)]
 mod webview_recovery;
 #[cfg(windows)]
-#[allow(
-    dead_code,
-    reason = "the quick message box keeps the main window's storage; the Windows shell sets no development storage"
-)]
 mod webview_storage;
 #[cfg(windows)]
 mod windows;

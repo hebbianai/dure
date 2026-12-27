@@ -20,26 +20,55 @@ describe("resource monitor preference", () => {
   });
 });
 
-describe("rail view marks (#2847)", () => {
-  it("start empty on a new install and stay empty once it saved", () => {
+describe("rail view marks (#2847, #4620)", () => {
+  it("start empty at v2 on a new install and stay empty once saved", () => {
     const fresh = normalizePersistedState(undefined);
     expect(fresh.uiPrefs.railViews).toEqual({});
-    expect(normalizePersistedState(persistedSlice(fresh)).uiPrefs.railViews).toEqual({});
+    expect(fresh.uiPrefs.railViewsVersion).toBe(2);
+    const reloaded = normalizePersistedState(persistedSlice(fresh));
+    expect(reloaded.uiPrefs.railViews).toEqual({});
+    expect(reloaded.uiPrefs.railViewsVersion).toBe(2);
   });
 
-  it("keep every icon of an install that saved before the rail had marks", () => {
-    const restored = normalizePersistedState({ uiPrefs: { theme: "light" } });
-    expect(restored.uiPrefs.railViews).toMatchObject({
-      recovery: "shown",
-      ssh: "shown",
-      automations: "shown",
+  it("clears legacy auto-shown marks once on upgrade while keeping hidden marks and subsequent explicit pins", () => {
+    const legacyPreMarks = normalizePersistedState({ uiPrefs: { theme: "light" } });
+    expect(legacyPreMarks.uiPrefs.railViews).toEqual({});
+    expect(legacyPreMarks.uiPrefs.railViewsVersion).toBe(2);
+
+    const legacyV1 = normalizePersistedState({
+      uiPrefs: {
+        railViews: {
+          work: "shown",
+          spaces: "shown",
+          recovery: "shown",
+          ssh: "shown",
+          extension: "hidden",
+          files: "hidden",
+        },
+      },
     });
-    // Saved once, the kept marks are the person's from then on.
+    expect(legacyV1.uiPrefs.railViews).toEqual({ files: "hidden" });
+    expect(legacyV1.uiPrefs.railViewsVersion).toBe(2);
+
+    // Explicit pins saved after upgrading to v2 persist across reloads,
+    // while retired ssh/recovery/extension marks are dropped.
     const saved = persistedSlice({
-      ...restored,
-      uiPrefs: { ...restored.uiPrefs, railViews: { ssh: "hidden" } },
+      ...legacyV1,
+      uiPrefs: {
+        ...legacyV1.uiPrefs,
+        railViews: {
+          files: "hidden",
+          spaces: "shown",
+          ssh: "shown",
+          recovery: "hidden",
+          extension: "shown",
+        },
+      },
     });
-    expect(normalizePersistedState(saved).uiPrefs.railViews).toEqual({ ssh: "hidden" });
+    expect(normalizePersistedState(saved).uiPrefs.railViews).toEqual({
+      files: "hidden",
+      spaces: "shown",
+    });
   });
 });
 
