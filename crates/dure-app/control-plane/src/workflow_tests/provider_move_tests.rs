@@ -391,7 +391,9 @@ async fn a_move_to_another_providers_login_keeps_the_organization_rule() {
 /// even when both accounts are personal plans (#4643).
 #[tokio::test]
 async fn a_move_to_another_providers_login_respects_recovery_groups() {
-    use dure_app::{ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1};
+    use dure_app::{
+        ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
+    };
 
     for (case, group_source) in [("source grouped", true), ("target grouped", false)] {
         let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
@@ -473,9 +475,12 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
 /// (#4643).
 #[tokio::test]
 async fn a_move_to_another_provider_refuses_when_policy_or_accounts_cannot_be_read() {
-    for (case, table) in [
-        ("unreadable policy", "provider_recovery_policies"),
-        ("unreadable accounts", "provider_credential_profiles"),
+    for (case, drop_sql) in [
+        ("unreadable policy", "DROP TABLE provider_recovery_policies"),
+        (
+            "unreadable accounts",
+            "DROP TABLE provider_credential_profiles",
+        ),
     ] {
         let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
         let state = &fixture.state;
@@ -490,10 +495,7 @@ async fn a_move_to_another_provider_refuses_when_policy_or_accounts_cannot_be_re
             .execute(&mut conn)
             .await
             .unwrap();
-        sqlx::query(&format!("DROP TABLE {table}"))
-            .execute(&mut conn)
-            .await
-            .unwrap();
+        sqlx::query(drop_sql).execute(&mut conn).await.unwrap();
         sqlx::Connection::close(conn).await.unwrap();
 
         let error = agent_runtime_transition_apply::apply(

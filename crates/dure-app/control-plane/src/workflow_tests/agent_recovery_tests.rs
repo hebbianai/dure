@@ -3962,8 +3962,9 @@ async fn recovery_group_boundary_table_for_limit_and_signed_out() {
                             event: dure_app::AgentProviderEventIdentityV1 {
                                 runtime: binding.runtime,
                                 sequence: 2,
-                                event_id: "signed-out-event".into(),
                             },
+                            source_fingerprint: "signed-out-fixture".into(),
+                            recorded_at_ms: failed_at,
                             mutations: vec![dure_app::AgentTimelineMutationV1::Append {
                                 item: dure_app::AgentTimelineItemDraftV1 {
                                     item_id: dure_app::AgentTimelineItemIdV1::new(
@@ -3980,7 +3981,6 @@ async fn recovery_group_boundary_table_for_limit_and_signed_out() {
                                     created_at_ms: failed_at,
                                 },
                             }],
-                            observed_at_ms: failed_at,
                         })
                         .await
                         .unwrap();

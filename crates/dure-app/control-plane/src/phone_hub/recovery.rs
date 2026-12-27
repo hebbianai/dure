@@ -149,7 +149,7 @@ mod tests {
         AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentIdV1,
         AgentInteractionProfileV1, AgentNativeTurnFailureV1, AgentRecordV1,
         AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _, AgentTurnFailureReasonV1,
-        CatalogStore as _, ProjectIdV1, ProjectRecordV1, ProviderCredentialProfileV1, ProviderIdV1,
+        DomainStore as _, ProjectIdV1, ProjectRecordV1, ProviderCredentialProfileV1, ProviderIdV1,
         ProviderPermissionModeV1, ProviderRecoveryAccountV1, ProviderRecoveryGroupV1,
         ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _, RuntimeKindIdV1,
         SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,

@@ -2,6 +2,7 @@
 //! conversation on one of that provider's logins, and stays the same Agent.
 
 use super::*;
+use dure_app::{ProviderCredentialProfileStore as _, ProviderRecoveryStore as _};
 
 /// The target's launch selection for a move `body` asks of `source`, or a
 /// refusal of a move this backend can't make, and of one the organization
@@ -122,7 +123,7 @@ pub(super) async fn admit(
             return Err(crate::BackendDispatchError::terminal(
                 "agent_runtime_transition_request_invalid",
             )
-            .with_message(dure_app::outside_group_refusal(&target_name, &source_name)));
+            .with_message(&dure_app::outside_group_refusal(&target_name, &source_name)));
         }
         dure_app::RecoveryMoveBoundaryV1::OtherOrganization => {
             return Err(crate::BackendDispatchError::terminal(
