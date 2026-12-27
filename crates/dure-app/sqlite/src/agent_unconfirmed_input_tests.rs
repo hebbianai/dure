@@ -890,11 +890,28 @@ async fn an_input_is_unconfirmed_once_its_hand_over_ended_without_an_answer() {
         Some(true)
     );
 
-    // The turn's first message, whose hand-over is still being made. Told of
-    // it once more, the store knows that nobody learned how it ended.
+    // The turn's first message, whose hand-over is still being made: it
+    // waits, also when the store is told of it once more. Once its runtime
+    // was replaced under it, nobody learned how the hand-over ended, and
+    // such a message is never given again.
     assert!(!unconfirmed(&first).await);
-    let replay = store.record_agent_turn_intent(&first, None).await.unwrap();
-    assert_eq!(replay.state, AgentTurnEffectStateV1::Uncertain);
+    store.record_agent_turn_intent(&first, None).await.unwrap();
+    assert!(!unconfirmed(&first).await);
+    store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: 1,
+            interaction_session_id: first.interaction_session_id.clone(),
+            expected_binding_revision: 1,
+            source: runtime(1),
+            source_execution_profile: interaction_binding().execution_profile,
+            target: runtime(2),
+            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            provider_conversation_ref: Some("conversation-1".into()),
+            replaced_at_ms: 400,
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
     assert!(unconfirmed(&first).await);
 }
 
