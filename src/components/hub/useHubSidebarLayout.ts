@@ -292,7 +292,8 @@ export function useHubSidebarLayoutForSpaces(
 		() => (agent: Agent) => {
 			const counted = turns[agent.id];
 			return {
-				settledAtMs: settled.get(agent),
+				settledAtMs: settled.finished.get(agent),
+				stoppedAtMs: settled.stopped.get(agent),
 				read: readMarksKnown[agent.id] && counted ? agentResultRead(counted, readMarks[agent.id]) : undefined,
 			};
 		},

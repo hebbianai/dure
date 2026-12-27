@@ -40,6 +40,8 @@ import { type ComposerItem, type ComposerProblem, createComposerPictures, pictur
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./actionId";
+import type { Launch } from "./homeListing";
+import { launchRow } from "./launchLine";
 import { keepReadingCards } from "./requestCardsScroll";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, type PersonalTalk, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
@@ -87,6 +89,8 @@ export interface TalkViewOptions {
 	readonly unanswered?: () => Unanswered | undefined;
 	/** What the person did on its questions' cards, kept past this screen. */
 	readonly questionDrafts?: Map<number, QuestionDraft>;
+	/** The account Dure chose for the agent, said under the message that started it. */
+	readonly launch?: Launch;
 	/** What the agent asks the person now, drawn above the box (#3113), or
 	 * nothing. Asked again on `asked`. */
 	readonly asks?: () => HTMLElement | undefined;
@@ -455,7 +459,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			viewer: person,
 		});
 		frame.keepPlace(() => {
-			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? []));
+			frame.showRows(rows.flatMap((item, index) => [logRow(item, rows[index + 1]) ?? [], launchRow(item, options.launch, now()) ?? []].flat()));
 			paintTerminal();
 			images.prune();
 		});
