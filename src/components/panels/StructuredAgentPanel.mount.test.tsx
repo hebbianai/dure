@@ -937,7 +937,7 @@ describe("StructuredAgentPanel mount", () => {
 			capturedAtMs: at,
 		});
 		mocks.accounts = [
-			{ id: "acc-agy", provider: "antigravity", name: "Team", dir: "/accounts/agy" },
+			{ id: "acc-agy", provider: "antigravity", name: "Team", dir: "/accounts/antigravity-team" },
 		];
 		useStore.setState({ accounts: mocks.accounts as never });
 		mocks.usageRecent.mockResolvedValue({

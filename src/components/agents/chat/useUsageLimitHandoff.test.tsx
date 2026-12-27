@@ -913,8 +913,8 @@ it.each(["terminal", "chat"])("keeps a %s agent's limit without a cause to its m
 	const at = Date.now();
 	const [full, free] = [`agy-${kind}-full`, `agy-${kind}-free`];
 	// Read before the stop, so the stop outranks it for what it stopped.
-	const usage = (accountId: string, gemini: number, claude: number) => ({
-		accountId,
+	const usage = (credentialId: string, gemini: number, claude: number) => ({
+		credentialId,
 		usage: {
 			capturedAtMs: at - 600_000,
 			groupWindows: ([["Gemini Models", gemini], ["Claude and GPT models", claude]] as const).map(([group, usedPercent]) => ({
