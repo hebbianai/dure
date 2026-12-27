@@ -68,8 +68,8 @@ pub use cloud_push::{
 };
 pub use codex_sandbox::codex_sandboxed_by_settings;
 pub use trust_grants::{
-    AnsweredPhone, FolderTrustGrant, TrustAnsweredOn, folder_trust_grants, grant_folder_trust,
-    grant_project_trust, project_asks, take_back_folder_trust,
+    AnsweredPhone, FolderTrustGrant, ProjectTrust, TrustAnsweredOn, folder_trust_grants,
+    grant_folder_trust, grant_project_trust, project_trust, take_back_folder_trust,
 };
 pub use trust_made::{end_made_trust, settle_made_trust, trust_made_folder};
 
