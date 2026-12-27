@@ -273,6 +273,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.runtimeOutdated": "ターン失敗: このモデルには、このバージョンの Dure に含まれるものより新しい Claude ランタイムが必要です。",
 	"agents.chat.turnFailure.runtimeReplaced": "ターン失敗: セッションランタイムが置き換えられました。",
 	"agents.chat.recovery.switchTo": "「{name}」に切り替え…",
+	"agents.chat.turnFailure.thisModelLimit": "このアカウントは、このモデルの使用量の上限に達しました。",
 	"agents.chat.recovery.goOn": "続ける",
 	"agents.chat.recovery.goOnMessage": "止まったところから続けてください。",
 	"agents.chat.recovery.goOnWith": "{provider}で続ける",

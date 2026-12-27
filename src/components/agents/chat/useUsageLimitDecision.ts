@@ -21,7 +21,7 @@ import {
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { usageRecent } from "@/lib/ipc";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
-import { reportsQuotaGroups } from "@/lib/usage/quotaGroup";
+import { reportsQuotaGroups, shareQuota } from "@/lib/usage/quotaGroup";
 import type { Provider } from "@/types";
 
 const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
@@ -30,29 +30,36 @@ const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
 	"authentication_failed",
 ]);
 
-/** Accounts the provider itself reported at their limit, keyed by
- * `limitKey`, valued by when. Outranks an older poll so a pane never hops
+/** Limits the provider itself reported, by login
+ * (`<provider>:<credentialId>`), then by the model that hit it, or `null` for
+ * every model, valued by when. Outranks an older poll so a pane never hops
  * back onto the account it just left. */
-const reportedLimitAtSec = new Map<string, number>();
-
-/** What a reported limit says is full: the account, or with a provider that
- * limits each group of its models, the account for the model that ran. None
- * while that model isn't known (#1925). */
-function limitKey(
-	provider: Provider,
-	credentialId: string,
-	model: string | null | undefined,
-): string | undefined {
-	if (!reportsQuotaGroups(provider)) return `${provider}:${credentialId}`;
-	return model ? `${provider}:${credentialId}:${model}` : undefined;
-}
+const reportedLimits = new Map<string, Map<string | null, number>>();
 
 /** The login each agent's latest failure was first seen on: the limit it
- * reports is that login's, also once the agent runs on another (#2662). */
+ * reports is that login's, also once the agent runs on another (#2662). Its
+ * `model` is the first one known since; `undefined` until then. */
 const failureLogins = new Map<
 	string,
-	{ readonly failureAtMs: number; readonly key: string }
+	{
+		readonly failureAtMs: number;
+		readonly login: string;
+		readonly model: string | null | undefined;
+	}
 >();
+
+/** When the provider last reported a limit of `login` that also stops
+ * `model`: any, or one its quota shares (#1925). */
+function reportedLimitAt(
+	login: string,
+	model: string | null | undefined,
+	groups: readonly string[],
+): number | undefined {
+	const times = [...(reportedLimits.get(login) ?? [])]
+		.filter(([limited]) => limited === null || (model && shareQuota(limited, model, groups)))
+		.map(([, at]) => at);
+	return times.length > 0 ? Math.max(...times) : undefined;
+}
 
 /** Another provider's login a stop at the limit can go on with, as the same
  * agent (#2857): offered only when no account of the agent's own provider
@@ -153,13 +160,18 @@ export function useUsageLimitDecision({
 		) {
 			// An actual limit failure outranks an older usage reading.
 			const seen = failureLogins.get(agentId);
-			const key =
-				seen?.failureAtMs === failureCreatedAtMs
-					? seen.key
-					: limitKey(provider, currentCredentialId, model);
-			if (key !== undefined) {
-				failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, key });
-				reportedLimitAtSec.set(key, failureCreatedAtMs / 1000);
+			const first = seen?.failureAtMs === failureCreatedAtMs ? seen : undefined;
+			const login = first?.login ?? `${provider}:${currentCredentialId}`;
+			const limited =
+				first?.model !== undefined
+					? first.model
+					: reportsQuotaGroups(provider)
+						? (model ?? undefined)
+						: null;
+			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, login, model: limited });
+			if (limited !== undefined) {
+				const times = reportedLimits.get(login) ?? new Map<string | null, number>();
+				reportedLimits.set(login, times.set(limited, failureCreatedAtMs / 1000));
 			}
 		}
 		let current = true;
@@ -169,16 +181,21 @@ export function useUsageLimitDecision({
 				if (!current) return;
 				const nowSec = Date.now() / 1000;
 				const currentPool = poolRef.current;
-				const observations = accountUsageObservations(
+				const read = accountUsageObservations(
 					provider,
 					report,
 					currentPool,
 					nowSec,
 					model,
-				).map((observation) => {
-					const key = limitKey(provider, observation.credentialId, model);
-					const reportedAt =
-						key === undefined ? undefined : reportedLimitAtSec.get(key);
+				);
+				// An account not read yet has the groups its provider's others name.
+				const groups = [...new Set(read.flatMap((account) => account.quotaGroups ?? []))];
+				const observations = read.map((observation) => {
+					const reportedAt = reportedLimitAt(
+						`${provider}:${observation.credentialId}`,
+						model,
+						groups,
+					);
 					return reportedAt !== undefined &&
 						nowSec - reportedAt <= DEFAULT_FRESH_WITHIN_SEC
 						? observationAfterReportedLimit(observation, reportedAt)

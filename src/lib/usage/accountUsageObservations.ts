@@ -6,7 +6,7 @@
  * capture time, or is not fresh comes back with observedAtSec null, so the
  * policy can distinguish observed headroom from an unobserved account. */
 
-import { fullAccountWindow } from "../../../cli/lib/contracts/account-switch-limit.mjs";
+import { fullAccountWindow, quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountUsageObservation } from "@/lib/agents/usageLimitHandoffPolicy";
 import type { UsageRecentReport } from "@/lib/ipc";
 import {
@@ -58,6 +58,12 @@ function loginReading(
 	const nowMs = nowSec * 1000;
 	const limit = fullAccountWindow(usage, model, nowMs);
 	const groups = usage.groupWindows ?? [];
+	const quotaGroups = [...new Set([...(usage.quotaGroups ?? []), ...groups.map((window) => window.group)])];
+	const group = quotaGroupForModel(model, quotaGroups);
+	// The account's room for this model is its group's fullest window.
+	const groupUsed = groups
+		.filter((window) => window.group === group)
+		.reduce<number | null>((used, window) => Math.max(used ?? 0, window.usedPercent), null);
 	const full = new Set(groups.filter((window) => window.usedPercent >= 100).map((window) => window.group));
 	// A full window over every model stops the account, whatever its model,
 	// and so does a full quota group while no other group is known to have room.
@@ -72,7 +78,7 @@ function loginReading(
 	const seconds = (ms: number | null | undefined) =>
 		ms == null ? null : ms / 1000;
 	return {
-		usedPercent: usage.fiveHour?.usedPercent ?? null,
+		usedPercent: usage.fiveHour?.usedPercent ?? groupUsed,
 		usedPercentWeekly: usage.weekly?.usedPercent ?? null,
 		resetsAtSec: earliestReset(
 			seconds(usage.fiveHour?.resetsAtMs),
@@ -81,6 +87,7 @@ function loginReading(
 		observedAtSec: seconds(usage.capturedAtMs),
 		...(limit && { full: limitedModel === undefined ? {} : { model: limitedModel } }),
 		...(modelWindows.length > 0 && { modelWindows }),
+		...(quotaGroups.length > 0 && { quotaGroups }),
 	};
 }
 

@@ -22,6 +22,10 @@ pub const AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1: &str = "turn_failure_cause"
 /// its own words.
 pub const AGENT_PROVIDER_ERROR_CODE_V1: &str = "provider_assistant_error";
 
+/// The cause's `error` when the quota of the model that ran is used up, while
+/// the provider does not say whether its other models have room (#1925).
+pub const AGENT_MODEL_QUOTA_CAUSE_V1: &str = "model_quota_exhausted";
+
 /// The provider's own class for a failure and the HTTP status of the request
 /// that failed, each `null` when the provider gave none.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

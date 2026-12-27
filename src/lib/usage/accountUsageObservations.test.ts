@@ -214,11 +214,13 @@ it("reads an Antigravity account by the quota group of the agent's model (#1925)
 			pool,
 			NOW,
 			model,
-		)[0]?.full;
-	expect(read("gemini-4-neon", 40)).toEqual({ model: "Gemini Models" });
-	expect(read("claude-opus-5", 40)).toBeUndefined();
-	expect(read(null, 40)).toBeUndefined();
+		)[0];
+		const full = (model: string | null, claudeUsed: number | null) => read(model, claudeUsed)?.full;
+		expect(read("claude-opus-5", 40)?.usedPercent).toBe(40);
+	expect(full("gemini-4-neon", 40)).toEqual({ model: "Gemini Models" });
+	expect(full("claude-opus-5", 40)).toBeUndefined();
+	expect(full(null, 40)).toBeUndefined();
 	// Room for other models is said only where a reading shows it.
-	expect(read("gemini-4-neon", 100)).toEqual({});
-	expect(read("gemini-4-neon", null)).toEqual({});
+	expect(full("gemini-4-neon", 100)).toEqual({});
+	expect(full("gemini-4-neon", null)).toEqual({});
 });

@@ -431,13 +431,16 @@ fn failure_words(update: &Value) -> Option<&str> {
     (!words.is_empty()).then_some(words)
 }
 
+/// agy's sentence for a used-up quota, which it says of the model that ran.
+const MODEL_QUOTA_WORDS: &str = "You have exhausted your quota on this model.";
+
 /// Why a turn that ended with `words` failed, and what to show of them. agy
 /// 1.6.4 types no limit, so its two ways to word one are read here: its own
 /// sentence for a quota the provider typed as used up, and the provider's
 /// refusal inside agy's wording, of which the provider's message is shown.
 /// Any other words are a failure (#1925).
 fn failure_reason(words: &str) -> (AgentTurnFailureReasonV1, &str) {
-    if words == "You have exhausted your quota on this model." {
+    if words == MODEL_QUOTA_WORDS {
         return (AgentTurnFailureReasonV1::UsageLimit, words);
     }
     let refused = words
@@ -461,19 +464,29 @@ fn failure_reason(words: &str) -> (AgentTurnFailureReasonV1, &str) {
 }
 
 /// How a turn ended, from its `session/prompt` answer and the `failure` its
-/// last message told, and the error row a failure adds: the reason as its
-/// code and the agent's own words.
+/// last message told, and the rows a failure adds, each with its name: for a
+/// quota of the model that ran, that cause, and an error with the reason as
+/// its code and the agent's own words.
 pub(super) fn turn_end(
     answer: &Result<Value, JsonRpcSocketClientError>,
     failure: Option<String>,
-) -> (TurnBoundary, Option<AgentTimelineItemBodyV1>) {
+) -> (TurnBoundary, Vec<(&'static str, AgentTimelineItemBodyV1)>) {
     let failed = |reason: AgentTurnFailureReasonV1, message: &str| {
+        let cause = (message == MODEL_QUOTA_WORDS).then(|| {
+            let cause = AgentTurnFailureCauseV1 {
+                error: Some(AGENT_MODEL_QUOTA_CAUSE_V1.into()),
+                status: None,
+                required_runtime_version: None,
+            };
+            ("cause", cause.into_body("provider.antigravity"))
+        });
+        let error = AgentTimelineItemBodyV1::Error {
+            code: reason.as_token().into(),
+            message: message.into(),
+        };
         (
             TurnBoundary::Failed(reason),
-            Some(AgentTimelineItemBodyV1::Error {
-                code: reason.as_token().into(),
-                message: message.into(),
-            }),
+            cause.into_iter().chain([("error", error)]).collect(),
         )
     };
     let reason = match answer {
@@ -495,9 +508,9 @@ pub(super) fn turn_end(
                 let (reason, words) = failure_reason(&words);
                 return failed(reason, words);
             }
-            None => return (TurnBoundary::Completed, None),
+            None => return (TurnBoundary::Completed, Vec::new()),
         },
-        Some("cancelled") => return (TurnBoundary::Canceled, None),
+        Some("cancelled") => return (TurnBoundary::Canceled, Vec::new()),
         Some("max_tokens") => "The model reached its output limit before it finished.".into(),
         Some("max_turn_requests") => {
             "The agent made as many model requests as one turn allows.".into()

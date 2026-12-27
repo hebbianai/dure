@@ -623,12 +623,12 @@ where
         self.journal.append_once(closed).await?;
         // The conversation itself ends a turn whose start failed.
         if self.journal.runs_turn(&turn.client_message_id).await? {
-            let (boundary, error) = turn_end(&answer, failure);
+            let (boundary, bodies) = turn_end(&answer, failure);
             let mut rows = Vec::new();
-            if let Some(body) = error {
+            for (name, body) in bodies {
                 rows.push(item(
                     &self.session,
-                    &format!("error:{}", turn.turn_id),
+                    &format!("{name}:{}", turn.turn_id),
                     Some(turn),
                     body,
                     at,

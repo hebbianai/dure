@@ -814,10 +814,57 @@ it("offers an Antigravity account by the quota group of the agent's model (#1925
 	expect(await decided("agy-old", "gemini-4-neon")).toMatchObject({ kind: "refused", code: "no_available_account" });
 	vi.mocked(usageRecent).mockResolvedValueOnce(readings(100));
 	expect(await decided("agy-old", "claude-sonnet-5")).toMatchObject({ kind: "handoff", targetCredentialId: "agy-next" });
-	// The limits just met on the first account were of those two models: a
-	// third one still goes there, and the same model never goes back.
-	vi.mocked(usageRecent).mockResolvedValueOnce(readings(10));
-	expect(await decided("agy-next", "gpt-6")).toMatchObject({ kind: "handoff", targetCredentialId: "agy-old" });
-	vi.mocked(usageRecent).mockResolvedValueOnce(readings(10));
-	expect(await decided("agy-next", "gemini-4-neon")).toMatchObject({ kind: "refused", code: "no_available_account" });
+	// The first account has now met the limits of both groups, so nothing goes
+	// back there: neither the same model nor another of the same group.
+	for (const model of ["gemini-4-neon", "gemini-3.1-pro", "claude-sonnet-5", "gpt-6"]) {
+		vi.mocked(usageRecent).mockResolvedValueOnce(readings(10));
+		expect(await decided("agy-next", model), model).toMatchObject({ kind: "refused", code: "no_available_account" });
+	}
+});
+
+it("offers an unread Antigravity account after a limit of its other group, and the one with most room first (#1925)", async () => {
+	const at = Date.now();
+	const usage = (credentialId: string, gemini: number) => ({
+		credentialId,
+		usage: {
+			capturedAtMs: at - 60_000,
+			groupWindows: ["Gemini Models", "Claude and GPT models"].map((group) => ({
+				group,
+				window: "5h",
+				usedPercent: group === "Gemini Models" ? gemini : 0,
+				resetsAtMs: at + 3_600_000,
+				capturedAtMs: at - 60_000,
+			})),
+			quotaGroups: ["Gemini Models", "Claude and GPT models"],
+		},
+	});
+	vi.mocked(usageRecent).mockResolvedValue({
+		antigravityLogins: [usage("agy-b", 90), usage("agy-c", 10)],
+	} as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const account = (id: string) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` });
+	const pool = ["agy-a", "agy-b", "agy-c"].map(account);
+	const base = { ...input(), provider: "antigravity" as const, pool };
+	// The model is learned only after the agent moved on: the limit stays the
+	// first account's.
+	const props: HandoffInput = { ...base, currentCredentialId: "agy-a", model: null };
+	const pane = renderHook((current: HandoffInput) => useUsageLimitHandoff(current), { initialProps: props });
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	pane.rerender({ ...props, currentCredentialId: "agy-b", model: "gemini-4-neon" });
+	await waitFor(() =>
+		expect(pane.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-c" } }),
+	);
+	pane.unmount();
+	const next = async (currentCredentialId: string, model: string, from = pool) => {
+		const other = { ...input(), provider: "antigravity" as const, pool: from, currentCredentialId, model };
+		const shown = renderHook(() => useUsageLimitHandoff(other));
+		await waitFor(() => expect(shown.result.current.view.kind).toBe("decided"));
+		const { view } = shown.result.current;
+		shown.unmount();
+		return view.kind === "decided" ? view.decision : undefined;
+	};
+	// agy-b was never at its limit; agy-a, unread, was with its Gemini models.
+	const two = [account("agy-a"), account("agy-b")];
+	expect(await next("agy-c", "gemini-4-neon", [account("agy-c"), ...two])).toMatchObject({ targetCredentialId: "agy-b" });
+	expect(await next("agy-b", "gpt-6", two)).toMatchObject({ kind: "handoff", targetCredentialId: "agy-a" });
+	expect(await next("agy-b", "gemini-3.1-pro", two)).toMatchObject({ kind: "refused" });
 });

@@ -180,6 +180,13 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	},
 ];
 
+/** The provider says the quota of the model that ran is used up, and nothing
+ * of its others (dure_app::AGENT_MODEL_QUOTA_CAUSE_V1). */
+const THIS_MODEL_LIMIT: FailureCopy = {
+	...REASON_COPY.usage_limit,
+	copy: "agents.chat.turnFailure.thisModelLimit",
+};
+
 function causeDetail(
 	cause: TurnFailureCause | undefined,
 	reason: TurnFailureReason,
@@ -202,7 +209,9 @@ export function presentTurnFailure(
 	const refined =
 		reason === "provider_error" && cause
 			? PROVIDER_ERROR_CAUSES.find((rule) => rule.matches(cause))
-			: undefined;
+			: reason === "usage_limit" && cause?.error === "model_quota_exhausted"
+				? THIS_MODEL_LIMIT
+				: undefined;
 	const { copy, recoveries } = refined ?? REASON_COPY[reason];
 	return { copy, detail: causeDetail(cause, reason, copy), recoveries };
 }

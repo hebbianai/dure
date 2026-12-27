@@ -265,6 +265,9 @@ fn said(page: &AgentTimelinePageV1) -> Vec<String> {
             AgentTimelineItemBodyV1::Error { code, message } => {
                 Some(format!("Error {code}: {message}"))
             }
+            body @ AgentTimelineItemBodyV1::ProviderEvidence { .. } => {
+                AgentTurnFailureCauseV1::read(body).map(|cause| format!("Cause {:?}", cause.error))
+            }
             _ => None,
         })
         .collect()
@@ -380,6 +383,7 @@ fn failure(message: &str, words: &str) -> Value {
 #[tokio::test]
 async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_words() {
     const QUOTA: &str = "You have exhausted your quota on this model.";
+    const CAUSE: &str = "Cause Some(\"model_quota_exhausted\")";
     let (temporary, service, binding, acp, attached) =
         attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
     let attached = attached.unwrap();
@@ -397,7 +401,12 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
     let failed = format!("Error usage_limit: {QUOTA}");
     assert_eq!(
         said(&page),
-        ["User: Prompt 1", "Assistant: I will start", failed.as_str()]
+        [
+            "User: Prompt 1",
+            "Assistant: I will start",
+            CAUSE,
+            failed.as_str()
+        ]
     );
 
     // A warning the agent goes on after is its text, in its place, and so is
@@ -420,7 +429,7 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
         ["TurnCompleted".to_owned(), "TurnCanceled".to_owned()]
     );
     assert_eq!(
-        said(&page)[3..],
+        said(&page)[4..],
         [
             "User: Prompt 2",
             "Assistant: \n⚠ Careful\n",
@@ -461,7 +470,10 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
     let attached = attached.unwrap();
     let page = until(&service, &binding, |page| turn_ends(page).len() == 4).await;
     assert_eq!(turn_ends(&page)[3], "TurnFailed usage_limit");
-    assert_eq!(said(&page)[9..], ["User: Prompt 4", failed.as_str()]);
+    assert_eq!(
+        said(&page)[10..],
+        ["User: Prompt 4", CAUSE, failed.as_str()]
+    );
 
     // A limit inside agy's wording shows the provider's sentence. Any other
     // words are a failure, though they speak of a quota.
@@ -511,6 +523,8 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
             said(&page).last().unwrap(),
             &format!("Error {reason}: {shown}")
         );
+        // Only agy's own sentence is about the model that ran.
+        assert_eq!(said(&page).iter().filter(|row| *row == CAUSE).count(), 2);
     }
 }
 
