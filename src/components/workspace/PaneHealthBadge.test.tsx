@@ -13,15 +13,18 @@ it.each([
 	["connectionError", "Connection error", true],
 	["notResponding", "Not responding", true],
 ] as const)(
-	"says %s in its text and first in its tooltip, so a header that shows only the glyph still says it",
+	"says %s in its text and the state first in its tooltip, so a header that shows only the glyph still says it",
 	async (chip, word, warns) => {
 		render(
 			<PaneHealthBadge
 				chip={chip}
-				facts={[
-					{ id: "session", label: "web-dev" },
-					{ id: "epoch", label: "epoch", value: "1" },
-				]}
+				detail={{
+					says: "This is what happened.",
+					facts: [
+						{ id: "reason", label: "Reason: it broke" },
+						{ id: "session", label: "Session name: web-dev" },
+					],
+				}}
 			/>,
 		);
 
@@ -34,13 +37,17 @@ it.each([
 		).toBe(warns);
 		await hoverHint(text);
 		const bubble = document.querySelector("[data-slot='tooltip-content']");
+		// The facts stand in the tooltip's quiet part, under the sentence.
+		const description = bubble?.querySelector(
+			"[data-slot='tooltip-description']",
+		);
 		expect(
 			bubble?.querySelector("[data-slot='tooltip-label']")?.textContent,
-		).toBe(word);
+		).toBe("This is what happened.");
 		expect(
-			[...(bubble?.querySelectorAll("[data-slot='hover-fact']") ?? [])].map(
+			[...(description?.querySelectorAll("[data-slot='hover-fact']") ?? [])].map(
 				(fact) => [...fact.children].map((part) => part.textContent),
 			),
-		).toEqual([["web-dev"], ["epoch", "1"]]);
+		).toEqual([["Reason: it broke"], ["Session name: web-dev"]]);
 	},
 );

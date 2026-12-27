@@ -1401,7 +1401,8 @@ describe("PaneChrome", () => {
     const hint = await hoverHint(badge);
     expect(hint).toContain("web-dev");
     expect(hint).toContain("0.1.1+abcdef123456");
-    expect(hint).toContain("standalone");
+    expect(hint).toContain("세션 종류: 독립형");
+    expect(hint).toMatch(/^이 pane은 세션에 연결되어 있지 않습니다\./);
   });
 
   it("keeps the hard-state badge nameless even without metadata", () => {
@@ -2706,7 +2707,9 @@ describe("PaneChrome", () => {
     });
     // Hard pane failures keep the compact label; session details stay in title.
     const stuck = screen.getByText("연결 오류");
-    expect(await hoverHint(stuck)).toContain("codex-1");
+    const hint = await hoverHint(stuck);
+    expect(hint).toContain("codex-1");
+    expect(hint).toContain("이유: structured terminal reconnect exhausted");
   });
 
   it("presents the credential replacement gap as connecting instead of an error", () => {

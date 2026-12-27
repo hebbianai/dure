@@ -56,7 +56,7 @@ import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { paneHealthChip } from "@/lib/workspace/pane/paneHealthChip";
 import {
   hmuxPaneSessionLabel,
-  paneHealthFacts,
+  paneHealthDetail,
 } from "@/lib/workspace/pane/paneHealthDetail";
 import { PROVIDERS, type Agent } from "@/types";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
@@ -645,10 +645,10 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
       {!rehostActions.rehostBusy && healthChip ? (
         <PaneHealthBadge
           chip={healthChip}
-          facts={paneHealthFacts({
+          detail={paneHealthDetail({
+            chip: healthChip,
             sessionLabel: displayedHmuxLabel,
             metadata: displayedHmuxMetadata,
-            healthState: hmuxHealthState,
             health: hmuxHealth,
           })}
         />
