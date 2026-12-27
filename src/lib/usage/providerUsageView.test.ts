@@ -701,6 +701,7 @@ describe("the Antigravity usage view", () => {
 		const view = antigravity();
 		// Gemini's week, although the other group is used up.
 		expect(view.pct).toBe(72);
+		expect(view.room).toBe("some");
 		expect(
 			view.limits.map(({ label, value, reset, reached }) => [
 				label,

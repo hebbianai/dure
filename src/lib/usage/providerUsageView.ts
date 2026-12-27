@@ -8,6 +8,7 @@ import {
 	loginGeneralLimits,
 	loginResetWindows,
 	loginSeparateMeters,
+	groupRoom,
 	providerAccountMeter,
 	separateLimitSummary,
 	withCodexCheck,
@@ -49,6 +50,7 @@ import {
 	fmtAgo,
 	fmtReset,
 	fmtTokens,
+	type GroupRoom,
 	highestPct,
 	limitReached,
 	type NamedLimitMeter,
@@ -86,6 +88,8 @@ export interface ProviderUsageView {
 	 * group of models the group with the most room (separateLimitSummary);
 	 * null without a reading. */
 	pct: number | null;
+	/** Which groups of models have room, where the limits are per group. */
+	room?: GroupRoom;
 	limits: UsageLimitRow[];
 	metrics: UsageMetricRow[];
 	notices: string[];
@@ -570,6 +574,7 @@ function antigravityUsageView({
 			});
 	return {
 		pct: (meter && separateLimitSummary(meter)?.pct) ?? null,
+		room: meter ? groupRoom(meter) : undefined,
 		limits: separateLimitRows(meter?.separate ?? [], t("usage.limit.another")),
 		metrics: [{ label: t("usage.agents.working"), value: String(working) }],
 		notices: [source],

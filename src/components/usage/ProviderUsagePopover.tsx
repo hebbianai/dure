@@ -70,6 +70,7 @@ export function ProviderUsagePopover({
 			triggerRef={trigger}
 			restoreFocusOnClose={!addingAccount}
 			pct={view.pct}
+			room={view.room}
 			hover={usageHover(view, name, account?.name)}
 			dataSlot={`${provider}-usage-popover`}
 		>

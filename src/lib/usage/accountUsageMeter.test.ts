@@ -3,6 +3,7 @@ import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
 import {
 	claudeAccountMeter,
 	codexAccountMeter,
+	groupRoom,
 	providerAccountMeter,
 	providerAccountWeeklyUse,
 	separateLimitSummary,
@@ -448,12 +449,12 @@ describe("account usage meters", () => {
 		});
 
 		it.each([
-			["one group is full and one has room", 100, 52, "Gemini Models", 52],
-			["both groups are full", 100, 100, "Gemini Models", 100],
-			["the roomier group is named second", 8, 90, "Claude and GPT models", 8],
+			["one group is full and one has room", 100, 52, "Gemini Models", 52, "some"],
+			["both groups are full", 100, 100, "Gemini Models", 100, "none"],
+			["the roomier group is named second", 8, 90, "Claude and GPT models", 8, "all"],
 		])(
 			"sums the login up by the group with the most room when %s",
-			(_, claude, gemini, group, pct) => {
+			(_, claude, gemini, group, pct, room) => {
 				const meter = providerAccountMeter(
 					"antigravity",
 					report([
@@ -475,6 +476,7 @@ describe("account usage meters", () => {
 					group,
 					pct,
 				});
+				expect(meter && groupRoom(meter)).toBe(room);
 			},
 		);
 

@@ -20,6 +20,7 @@ import {
 	codexModelMeters,
 	type CodexMeter,
 	fmtReset,
+	type GroupRoom,
 	limitReached,
 	type NamedLimitMeter,
 	type ProviderUsage,
@@ -336,6 +337,16 @@ export function limitsByGroup(meter: AccountUsageMeter): NamedLimitMeter[] {
 		limits.set(key, fullest ? fuller(fullest, limit) : limit);
 	}
 	return [...limits.values()];
+}
+
+/** Which groups of models have room; undefined for an account that has no
+ * limits per group. */
+export function groupRoom(meter: AccountUsageMeter): GroupRoom | undefined {
+	const groups = limitsByGroup(meter).filter(({ group }) => group !== undefined);
+	if (groups.length === 0) return undefined;
+	const full = groups.filter(({ pct }) => limitReached(pct)).length;
+	if (full === 0) return "all";
+	return full < groups.length ? "some" : "none";
 }
 
 /** What sums up an account with no limit over every model: its fullest

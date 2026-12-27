@@ -76,6 +76,33 @@ describe("UsageMeterPopover", () => {
 		expect(bubble?.querySelector("button, a, [tabindex]")).toBeNull();
 	});
 
+	it.each([52, 0])(
+		"draws amber, never red, while one group is used up and another is at %i%%",
+		(pct) => {
+			render(
+				<UsageMeterPopover
+					provider="antigravity"
+					pct={pct}
+					room="some"
+					hover={hover}
+				>
+					{null}
+				</UsageMeterPopover>,
+			);
+			const slot = (name: string) =>
+				document.querySelector(`[data-slot="usage-meter-${name}"]`);
+			expect(slot("ring")?.getAttribute("data-level")).toBe("warning");
+			expect(slot("ring-track")?.getAttribute("class")).toContain(
+				"stroke-status-warn",
+			);
+			// No share to draw at 0%: a zero-length stroke would leave a dot.
+			expect(slot("ring-value")?.getAttribute("stroke")).toBe(
+				pct > 0 ? "var(--status-warn)" : undefined,
+			);
+			expect(slot("label")?.textContent).toBe(`${pct}%`);
+		},
+	);
+
 	it("opened from the keyboard, focuses its first control", () => {
 		pressKey(document, "Enter");
 		open();

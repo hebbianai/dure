@@ -7,18 +7,20 @@ import { t } from "@/lib/i18n";
 import { MENU_GLASS_FILL_CLASS, MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
 import { keepPointerOpenFocusOnSurface } from "@/lib/ui/pointerOpenFocus";
 import type { UsageHover } from "@/lib/usage/usageHover";
-import { compactUsageIndicator } from "@/lib/usage/usageMeter";
+import { compactUsageIndicator, type GroupRoom } from "@/lib/usage/usageMeter";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 
 function UsageMeter({
 	provider,
 	pct,
+	room,
 }: {
 	provider: Provider;
 	pct: number | null;
+	room?: GroupRoom;
 }) {
-	const indicator = compactUsageIndicator(pct);
+	const indicator = compactUsageIndicator(pct, room);
 	const ringColor =
 		indicator.level === "danger"
 			? "var(--status-error)"
@@ -49,9 +51,15 @@ function UsageMeter({
 						fill="none"
 						strokeWidth="2"
 						strokeDasharray={indicator.pct == null ? "2 3" : undefined}
-						className="stroke-muted-foreground/30"
+						// One group of models is used up while another has room: an
+						// amber track, which still shows at 0%.
+						className={
+							room === "some"
+								? "stroke-status-warn/50"
+								: "stroke-muted-foreground/30"
+						}
 					/>
-					{indicator.pct != null && (
+					{indicator.pct != null && indicator.pct > 0 && (
 						<circle
 							data-slot="usage-meter-ring-value"
 							cx="12"
@@ -90,6 +98,7 @@ function UsageMeter({
 export function UsageMeterPopover({
 	provider,
 	pct,
+	room,
 	hover,
 	children,
 	dataSlot = "usage-provider-popover",
@@ -98,6 +107,7 @@ export function UsageMeterPopover({
 }: {
 	provider: Provider;
 	pct: number | null;
+	room?: GroupRoom;
 	hover: UsageHover;
 	children: ReactNode;
 	dataSlot?: string;
@@ -121,7 +131,7 @@ export function UsageMeterPopover({
 						aria-label={label}
 						aria-describedby={descriptionId}
 					>
-						<UsageMeter provider={provider} pct={pct} />
+						<UsageMeter provider={provider} pct={pct} room={room} />
 						<span id={descriptionId} className="sr-only">
 							{hover.spoken.join(". ")}
 						</span>

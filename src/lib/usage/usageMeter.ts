@@ -89,15 +89,27 @@ export interface CompactUsageIndicator {
   showLabel: boolean;
 }
 
+/** Which groups of models have room left, for a login limited per group. */
+export type GroupRoom = "all" | "some" | "none";
+
 /** DesktopBar의 compact usage ring 파생값. 상단은 위험도만 빠르게 알리고,
- *  정상 구간의 정확한 수치와 reset/token 정보는 tooltip/popover에 남긴다. */
-export function compactUsageIndicator(pct: number | null): CompactUsageIndicator {
+ *  정상 구간의 정확한 수치와 reset/token 정보는 tooltip/popover에 남긴다.
+ *  A login limited per group of models (`room`) is in danger only once no
+ *  group has room; one used-up group beside others is a warning at any share. */
+export function compactUsageIndicator(
+  pct: number | null,
+  room?: GroupRoom,
+): CompactUsageIndicator {
   if (pct == null || !Number.isFinite(pct)) {
     return { pct: null, level: "unknown", showLabel: false };
   }
   const clamped = Math.min(100, Math.max(0, pct));
-  if (clamped >= DANGER_USAGE_PCT) return { pct: clamped, level: "danger", showLabel: true };
-  if (clamped >= 60) return { pct: clamped, level: "warning", showLabel: true };
+  if (clamped >= DANGER_USAGE_PCT && (!room || room === "none")) {
+    return { pct: clamped, level: "danger", showLabel: true };
+  }
+  if (clamped >= 60 || room === "some") {
+    return { pct: clamped, level: "warning", showLabel: true };
+  }
   return { pct: clamped, level: "normal", showLabel: false };
 }
 
