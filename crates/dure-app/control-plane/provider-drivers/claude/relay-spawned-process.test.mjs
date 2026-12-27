@@ -279,6 +279,11 @@ test("the host sends nothing to a relay that doesn't prove itself first", async 
 	setPrivateMode(root, 0o700);
 	const endpoint = fixtureEndpoint(root, "relay.sock");
 	const proof = relayProof(standInCapability, endpoint);
+	// The relay's half has the same example, in claude_process_relay/windows.rs.
+	assert.equal(
+		relayProof(standInCapability, "\\\\.\\pipe\\dure-00112233445566778899aabbccddeeff"),
+		"ca8459f36f23d0538e708739ba6f5d1728aed7588338be4c76a4073206498414",
+	);
 	let says;
 	let received;
 	let peer;
