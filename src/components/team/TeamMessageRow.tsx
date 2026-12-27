@@ -356,7 +356,7 @@ export function TeamMessageRow({
 					message={{ ...message, notDelivered }}
 					busy={busy}
 					sendsAgain={sendAgain && reachesOnly}
-					onSendAgain={(agent) => void request(async () => sendAgain?.(conversation, seq, agent) ?? { taken: false })}
+					onSendAgain={sendAgain && ((agent) => void request(() => sendAgain(conversation, seq, agent)))}
 				/>
 				{!deleted && !sentSecret && !(missed && (message.receipt ?? "sent") === "sent") && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
 					<p className="mt-1 text-[11px] text-muted-foreground" role="status">
