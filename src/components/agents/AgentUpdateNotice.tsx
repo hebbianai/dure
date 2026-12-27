@@ -148,9 +148,10 @@ function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>) {
 	);
 }
 
-/** Says on a Mac that macOS may keep those of `agents` that run on it off
- * the local network until they restart: it goes by the app process that
- * started them, which the update ended, and gives no sign of it (#4060). */
+/** Says on a Mac that macOS may stop those of `agents`, a card's, that run on
+ * it from reaching other computers on the local network until they restart: it
+ * goes by the app process that started them, which the update ended, and gives
+ * no sign of it (#4060). */
 function LocalNetworkLine({
 	agents,
 }: {
@@ -160,7 +161,11 @@ function LocalNetworkLine({
 		return null;
 	return (
 		<p className="mt-2 text-sm text-muted-foreground">
-			{t("agents.update.cardLocalNetwork")}
+			{t(
+				agents.length === 1
+					? "agents.update.cardLocalNetworkOne"
+					: "agents.update.cardLocalNetworkMany",
+			)}
 		</p>
 	);
 }

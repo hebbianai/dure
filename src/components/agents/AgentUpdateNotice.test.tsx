@@ -183,7 +183,7 @@ describe("Update agents", () => {
 		renderCorner();
 
 		await screen.findByRole("button", { name: t("agents.update.open") });
-		expect(screen.queryByText(t("agents.update.cardLocalNetwork"))).toBeNull();
+		expect(screen.queryByText(t("agents.update.cardLocalNetworkOne"))).toBeNull();
 	});
 
 	it("opens the list first, and restarts nothing until the person says so", async () => {
@@ -661,10 +661,10 @@ describe("Update agents after each update", () => {
 		renderAutomatic();
 
 		await waitFor(() => expect(autoTitle()).toBeTruthy());
-		expect(screen.queryByText(t("agents.update.cardLocalNetwork"))).toBeNull();
+		expect(screen.queryByText(t("agents.update.cardLocalNetworkOne"))).toBeNull();
 		await act(async () => leaveToPerson());
 		expect(
-			await screen.findByText(t("agents.update.cardLocalNetwork")),
+			await screen.findByText(t("agents.update.cardLocalNetworkOne")),
 		).toBeTruthy();
 	});
 
@@ -906,12 +906,12 @@ describe("Update agents for agents on servers", () => {
 		renderAll();
 
 		expect(
-			within(await card(2)).getByText(t("agents.update.cardLocalNetwork")),
+			within(await card(2)).getByText(t("agents.update.cardLocalNetworkMany")),
 		).toBeTruthy();
 
 		act(() => seedAgentHostBuild(builder, "0.2.153"));
 		expect(
-			within(await card(1)).queryByText(t("agents.update.cardLocalNetwork")),
+			within(await card(1)).queryByText(t("agents.update.cardLocalNetworkOne")),
 		).toBeNull();
 	});
 
