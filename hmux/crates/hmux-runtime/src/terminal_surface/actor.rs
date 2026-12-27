@@ -176,16 +176,18 @@ impl ServerState {
         if rows == 0 || columns == 0 {
             return Err(OperationReceiptReason::InvalidTerminalDimensions.into());
         }
-        if self.provider_exit_observed.load(Ordering::Acquire) {
-            return Err(TerminalSurfaceProposalError::Operation(
-                OperationReceiptReason::HostExiting,
-            ));
-        }
         let mut mutation =
             TerminalSurfaceMutation::begin(&self.terminal_surfaces, &self.viewport_publication)
                 .map_err(|_| {
                     TerminalSurfaceProposalError::Operation(OperationReceiptReason::HostExiting)
                 })?;
+        // Checked under the lock: a resize let in before the exit must not move
+        // the last picture's revision once that picture is taken.
+        if self.provider_exit_observed.load(Ordering::Acquire) {
+            return Err(TerminalSurfaceProposalError::Operation(
+                OperationReceiptReason::HostExiting,
+            ));
+        }
         let surface = mutation.actor_mut().surfaces.entry(client_id).or_default();
         if let Some(generation) = geometry_generation {
             if generation <= surface.geometry_generation {
