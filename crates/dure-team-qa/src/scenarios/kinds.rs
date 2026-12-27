@@ -18,6 +18,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
         HubRequest::StageSessionFileV1 { session_id: id() },
         HubRequest::Catalog,
         HubRequest::Attach {
+            attach_outcome: false,
             writable: true,
             box_id: id(),
         },

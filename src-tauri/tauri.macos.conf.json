@@ -24,6 +24,7 @@
   },
   "bundle": {
     "macOS": {
+      "minimumSystemVersion": "11.0",
       "dmg": {
         "background": "icons/dmg-background.tiff",
         "windowSize": { "width": 680, "height": 420 },
@@ -31,6 +32,7 @@
         "applicationFolderPosition": { "x": 500, "y": 200 }
       },
       "files": {
+        "Resources/resources/dictation": "resources/dictation",
         "Resources/resources/dure-cli": "resources/dure-cli"
       }
     },

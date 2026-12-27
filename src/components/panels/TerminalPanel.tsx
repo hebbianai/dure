@@ -93,7 +93,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
   const paneContext = `pane=${props.api.id} session=${sessionId}${
     effectiveCwd ? ` cwd=${effectiveCwd}` : ""
   }`;
-  useDetachedTerminalPane(props.api.id, isHmux ? paneContext : undefined);
+  useDetachedTerminalPane(props.api.id, paneContext, isHmux ? binding : undefined);
   const paramsRef = useRef(props.params);
   paramsRef.current = props.params;
   const remoteTransitionInFlight = useRef(false);

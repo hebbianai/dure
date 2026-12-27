@@ -799,7 +799,7 @@ async fn a_stop_deletes_the_change_once_it_stopped_the_agent_and_not_before() {
                 advance: if stops {
                     AgentRuntimeCloseAdvanceV1::Stopped
                 } else {
-                    AgentRuntimeCloseAdvanceV1::SourceRetained
+                    AgentRuntimeCloseAdvanceV1::source_retained(None)
                 },
                 advanced_at_ms: 120,
             })
