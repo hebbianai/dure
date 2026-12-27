@@ -39,7 +39,7 @@ function expectation(state, expected) {
       detail: expected.words,
       actions: [expected.signIn, expected.manageAccounts],
     },
-    "no-cause": { sentence: expected.providerError, detail: null, actions: [] },
+    "no-cause": { sentence: expected.providerError, detail: null, actions: [expected.goOn] },
   }[state];
 }
 

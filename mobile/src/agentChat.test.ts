@@ -269,6 +269,7 @@ describe("a failed turn in the chat", () => {
 
   it.each([
     ["usage_limit", undefined, undefined, "agents.chat.turnFailure.usageLimit", null],
+    ["usage_limit", { error: "model_quota_exhausted" }, undefined, "agents.chat.turnFailure.thisModelLimit", null],
     ["rate_limit", { error: "rate_limit", status: 429 }, "Rate limited", "agents.chat.turnFailure.rateLimit", "HTTP 429 · Rate limited"],
     ["authentication_failed", { error: "authentication_failed", status: 401 }, "API Error: 401 OAuth token has expired.",
       "agents.chat.turnFailure.authenticationFailed", "API Error: 401 OAuth token has expired."],
@@ -289,6 +290,8 @@ describe("a failed turn in the chat", () => {
     const items = failedTurn("prompt-a", 1, { reason, cause, words });
     const failure = turnFailures(failedTimeline(items)).get(4);
     expect(failure).toMatchObject({ copy, detail });
+    // A limit takes the phone's limit card, with Switch account.
+    expect(failure?.atLimit).toBe(reason === "usage_limit" || reason === "rate_limit" ? true : undefined);
     expect(en[copy]).toBeDefined();
     expect(ko[copy]).toBeDefined();
     // What the provider reported and said is drawn with the failure.

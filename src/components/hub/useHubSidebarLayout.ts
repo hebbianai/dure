@@ -271,7 +271,7 @@ export function useHubSidebarLayoutForSpaces(
 		() => (agent: Agent) => ({
 			continuesAtMs: recoveryWaits[agent.id],
 			limitResetsAtMs:
-				recoveryLimits[agent.id] ??
+				recoveryLimits[agent.id]?.resetsAtMs ??
 				(stateOf(agent).displayState === "error" ? chatLimits[agent.id] : undefined),
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],

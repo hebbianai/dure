@@ -276,6 +276,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.turnFailure.runtimeOutdated": "El turno falló: este modelo necesita un runtime de Claude más reciente que el que incluye esta versión de Dure.",
 	"agents.chat.turnFailure.runtimeReplaced": "El turno falló: se reemplazó el entorno de la sesión.",
 	"agents.chat.recovery.switchTo": "Cambiar a «{name}»…",
+	"agents.chat.turnFailure.thisModelLimit": "Esta cuenta alcanzó su límite para este modelo.",
 	"agents.chat.recovery.goOn": "Continuar",
 	"agents.chat.recovery.goOnMessage": "Continúa desde donde te detuviste.",
 	"agents.chat.recovery.goOnWith": "Continuar con {provider}",

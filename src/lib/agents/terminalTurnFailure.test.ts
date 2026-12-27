@@ -22,3 +22,32 @@ it("reads the Host's error episode as a failed turn, where the Host says why and
 	expect(terminalTurnFailure({ ...runtime, attentionSinceUnixMs: undefined })).toBeUndefined();
 	expect(terminalTurnFailure(undefined)).toBeUndefined();
 });
+
+it("reads Claude's open limit dialog as a usage limit only when the backend's limitsReached matches that episode (#4592)", () => {
+	const dialog = {
+		lifecycle: "running",
+		terminalEpoch: "epoch-1",
+		attention: "input_required",
+		attentionId: "dialog-1",
+		attentionSinceUnixMs: 42,
+		inputReason: "terminal_dialog",
+	} as const;
+	const limit = { terminalEpoch: "epoch-1", attentionId: "dialog-1" };
+	expect(terminalTurnFailure(dialog, limit)).toEqual({
+		itemId: "dialog-1",
+		createdAtMs: 42,
+		reason: "usage_limit",
+	});
+	// Missing, mismatched, non-dialog, or undated episodes never read as a limit.
+	for (const [candidate, reached] of [
+		[dialog, undefined],
+		[dialog, { terminalEpoch: "epoch-2", attentionId: "dialog-1" }],
+		[dialog, { terminalEpoch: "epoch-1", attentionId: "dialog-2" }],
+		[{ ...dialog, inputReason: undefined }, limit],
+		[{ ...dialog, attention: "approval_required" }, limit],
+		[{ ...dialog, lifecycle: "exited" }, limit],
+		[{ ...dialog, attentionSinceUnixMs: undefined }, limit],
+	] as const) {
+		expect(terminalTurnFailure(candidate, reached)).toBeUndefined();
+	}
+});

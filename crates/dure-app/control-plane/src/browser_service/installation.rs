@@ -4,6 +4,7 @@ use super::*;
 use dure_browser_engine::{ENGINE_DISTRIBUTION, require_platform};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::Stdio;
 use std::time::Duration;
@@ -124,6 +125,7 @@ async fn install(path: &Path) -> Result<(), &'static str> {
     let archive = staging.path().join("chromium.zip");
     download(&engine, &executable).await?;
     download(&chromium, &archive).await?;
+    #[cfg(unix)]
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
         .map_err(|_| "browser_installation_storage_failed")?;
     let mut extract = Command::new("/usr/bin/ditto");
@@ -136,9 +138,9 @@ async fn install(path: &Path) -> Result<(), &'static str> {
     .await?;
     let chromium_path = staging.path().join(&chromium.executable);
     let canonical =
-        std::fs::canonicalize(&chromium_path).map_err(|_| "browser_installation_invalid")?;
+        dunce::canonicalize(&chromium_path).map_err(|_| "browser_installation_invalid")?;
     let canonical_root =
-        std::fs::canonicalize(staging.path()).map_err(|_| "browser_installation_invalid")?;
+        dunce::canonicalize(staging.path()).map_err(|_| "browser_installation_invalid")?;
     if !canonical.starts_with(canonical_root) {
         return Err("browser_installation_invalid");
     }
