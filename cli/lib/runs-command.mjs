@@ -233,7 +233,7 @@ the Agent there at its limit unless recovery was turned on for it (recovery on).
 ACCOUNT is a registered account's name or ID; dure recovery get PROVIDER on
 the same --backend lists both with usage. --account default selects provider defaults.
 First register the account on that backend. In the desktop app, use
-Settings → Agents → AI provider accounts. Busy work is retained, never interrupted or silently resent.
+Settings → Agents. Busy work is retained, never interrupted or silently resent.
 A busy refusal names its reason (a running turn, background work, a pending
 approval or unsent input) and changes nothing; retry the same command when idle.
 A session the backend could not stop safely is kept as it was, and the refusal

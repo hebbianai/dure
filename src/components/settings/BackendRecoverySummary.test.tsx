@@ -10,7 +10,7 @@ const registriesMock = vi.hoisted(() => ({
 	value: new Map<string, unknown>(),
 }));
 vi.mock("@/lib/agents/backendLoginRegistry", () => ({
-	useBackendLoginRegistries: () => registriesMock.value,
+	useBackendLoginRegistries: () => ({ registries: registriesMock.value }),
 }));
 
 import { BackendRecoverySummary } from "./BackendRecoverySummary";
