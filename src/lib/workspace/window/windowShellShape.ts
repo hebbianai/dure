@@ -130,6 +130,13 @@ export function trafficLightSpacerWidth(
   return TRAFFIC_LIGHT_RESERVE;
 }
 
+/** How far in a secondary window's title strip starts (px): after the macOS
+ *  window buttons drawn over it. The other desktops draw theirs in a caption of
+ *  their own. */
+export function secondaryTitleInset(macPlatform = isMacPlatform()): number {
+  return trafficLightSpacerWidth(macPlatform, false);
+}
+
 /**
  * 사이드바가 접혔을 때 토글 버튼 박스의 왼쪽 여백(px).
  *

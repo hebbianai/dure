@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 	startWebviewKeyboardFocus: vi.fn(() => vi.fn()),
 	startWindowSync: vi.fn(() => vi.fn()),
 	useRootDarkClass: vi.fn(),
+	useNativeWindowTheme: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -26,6 +27,10 @@ vi.mock("@/lib/workspace/window/windows", () => ({
 }));
 vi.mock("@/lib/theme/themePreference", () => ({
 	useRootDarkClass: mocks.useRootDarkClass,
+}));
+vi.mock("@/lib/platform/windowAppearance", () => ({
+	nativeWindowTitle: (title: string) => title,
+	useNativeWindowTheme: mocks.useNativeWindowTheme,
 }));
 vi.mock("@/components/settings/useAppLanguage", () => ({
 	useAppLanguage: () => "ko",
@@ -71,9 +76,10 @@ describe("SecondaryWindowShell", () => {
 });
 
 describe("useSecondaryWindowBoot", () => {
-	it("wires dark class, language key, focus recovery, store sync and the title", () => {
+	it("wires dark class, native window colours, language key, focus recovery, store sync and the title", () => {
 		const { rerender } = render(<BootHarness title="Diff — a" />);
 		expect(mocks.useRootDarkClass).toHaveBeenCalled();
+		expect(mocks.useNativeWindowTheme).toHaveBeenCalled();
 		expect(screen.getByTestId("lang").textContent).toBe("ko");
 		expect(mocks.startWebviewKeyboardFocus).toHaveBeenCalledOnce();
 		expect(mocks.startWindowSync).toHaveBeenCalledOnce();
