@@ -339,10 +339,10 @@ impl TryFrom<Action> for BrowserAction {
                 return Err("browser_scroll_invalid");
             }
             Action::Drag { source, target } => {
-                if let (Some(source), Some(target)) = (source.reference(), target.reference())
-                    && source.snapshot != target.snapshot
-                {
-                    return Err("browser_drag_snapshot_mismatch");
+                if let (Some(source), Some(target)) = (source.reference(), target.reference()) {
+                    if source.snapshot != target.snapshot {
+                        return Err("browser_drag_snapshot_mismatch");
+                    }
                 }
             }
             Action::Fill { text, .. } | Action::InsertText { text } | Action::TypeText { text }

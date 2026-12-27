@@ -57,10 +57,10 @@ pub(super) fn select<'a>(
         let name = node["name"]["value"].as_str().unwrap_or_default();
         let native_node = node["backendDOMNodeId"].as_i64().filter(|id| *id > 0);
         let cursor = native_node.and_then(|node| cursors.get(&node));
-        if ["labeltext", "generic"].contains(&role.as_str())
-            && let Some(promoted) = cursor.and_then(|cursor| cursor.hidden_role.as_ref())
-        {
-            role = promoted.clone();
+        if ["labeltext", "generic"].contains(&role.as_str()) {
+            if let Some(promoted) = cursor.and_then(|cursor| cursor.hidden_role.as_ref()) {
+                role = promoted.clone();
+            }
         }
         let backend = native_node.filter(|_| reference_role(&role, name) || cursor.is_some());
         let children = node["childIds"].as_array();

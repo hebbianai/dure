@@ -46,8 +46,7 @@ pub(super) fn unconfirmed(reason: impl std::fmt::Debug) -> BrowserEngineError {
 pub(super) fn lock(file: &File, busy: &'static str) -> Result<(), BrowserEngineError> {
     // An OS lock complements the durable name. It fences live owners and
     // concurrent recovery; losing it alone never proves writer retirement.
-    file.try_lock()
-        .map_err(|_| BrowserEngineError::before(busy))
+    fs2::FileExt::try_lock_exclusive(file).map_err(|_| BrowserEngineError::before(busy))
 }
 
 /// A file whose exclusive lock ends when this guard drops.
@@ -82,7 +81,7 @@ impl Deref for LockedFile {
 
 impl Drop for LockedFile {
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        let _ = fs2::FileExt::unlock(&self.0);
     }
 }
 

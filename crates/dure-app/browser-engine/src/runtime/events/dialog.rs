@@ -39,15 +39,15 @@ impl Monitor {
         let mut host = self.host.lock().await;
         let main_source = host.network().page_source(&target).as_ref() == Some(&network_source);
         if detached {
-            if params["reason"] == "remove"
-                && let Some(page) = host.page_for_target(&target)
-            {
-                let id = hmux_session_protocol::browser_resource::BrowserFrameId::new(field(
-                    params, "frameId",
-                )?)
-                .map_err(|_| "browser_frame_invalid")?;
-                host.frame_removed(&page, &id)
+            if params["reason"] == "remove" {
+                if let Some(page) = host.page_for_target(&target) {
+                    let id = hmux_session_protocol::browser_resource::BrowserFrameId::new(field(
+                        params, "frameId",
+                    )?)
                     .map_err(|_| "browser_frame_invalid")?;
+                    host.frame_removed(&page, &id)
+                        .map_err(|_| "browser_frame_invalid")?;
+                }
             }
             return Ok(true);
         }

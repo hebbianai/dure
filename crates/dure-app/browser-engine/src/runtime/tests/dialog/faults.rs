@@ -101,14 +101,16 @@ async fn fault(fault: Fault) {
                 }
                 incoming = chrome.next() => {
                     let Some(Ok(message)) = incoming else { break; };
-                    if !reject && effect.is_some() && let Ok(text) = message.to_text() {
-                        let response: Value = serde_json::from_str(text).unwrap();
-                        if intercepted.as_ref().is_some_and(|id| response["id"] == *id) {
-                            effect.take().unwrap().send(response).unwrap();
-                            if delayed { held_reply = Some(message); }
-                            // Keep the ordered close event and all later
-                            // traffic. Delay or lose only this actual reply.
-                            continue;
+                    if !reject && effect.is_some() {
+                        if let Ok(text) = message.to_text() {
+                            let response: Value = serde_json::from_str(text).unwrap();
+                            if intercepted.as_ref().is_some_and(|id| response["id"] == *id) {
+                                effect.take().unwrap().send(response).unwrap();
+                                if delayed { held_reply = Some(message); }
+                                // Keep the ordered close event and all later
+                                // traffic. Delay or lose only this actual reply.
+                                continue;
+                            }
                         }
                     }
                     if client.send(message).await.is_err() { break; }

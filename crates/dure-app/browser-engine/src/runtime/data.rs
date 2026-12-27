@@ -127,10 +127,10 @@ enum DataQuery {
 impl TryFrom<DataQuery> for BrowserDataQuery {
     type Error = &'static str;
     fn try_from(value: DataQuery) -> Result<Self, Self::Error> {
-        if let DataQuery::Storage { key: Some(key), .. } = &value
-            && key.len() > 64 * 1024
-        {
-            return Err("browser_storage_key_invalid");
+        if let DataQuery::Storage { key: Some(key), .. } = &value {
+            if key.len() > 64 * 1024 {
+                return Err("browser_storage_key_invalid");
+            }
         }
         Ok(Self(value))
     }

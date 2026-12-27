@@ -249,11 +249,10 @@ fn key_parameters(event: &BrowserKeyboardDispatch) -> Value {
         params["text"] = text.into();
         params["unmodifiedText"] = text.into();
     }
-    if event.down()
-        && cfg!(target_os = "macos")
-        && let Some(command) = mac_editing_command(code, modifiers)
-    {
-        params["commands"] = json!([command]);
+    if event.down() && cfg!(target_os = "macos") {
+        if let Some(command) = mac_editing_command(code, modifiers) {
+            params["commands"] = json!([command]);
+        }
     }
     params
 }

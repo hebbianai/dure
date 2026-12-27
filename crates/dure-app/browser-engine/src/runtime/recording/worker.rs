@@ -176,10 +176,8 @@ async fn record(
     if !stopped {
         error = Some("browser_recording_stop_outcome_unknown");
     }
-    if stopped
-        && !retiring
-        && error.is_none()
-        && let Err(code) = tokio::time::timeout(
+    if stopped && !retiring && error.is_none() {
+        if let Err(code) = tokio::time::timeout(
             Duration::from_secs(30),
             super::super::stream::append(&mut cdp, &native.session, &native.stream, &mut bytes),
         )
@@ -188,8 +186,9 @@ async fn record(
             "browser_recording_stream_timeout",
         )))
         .map_err(stream_error)
-    {
-        error = Some(code);
+        {
+            error = Some(code);
+        }
     }
     let closed = cdp
         .request(

@@ -351,13 +351,13 @@ async fn browser_exit_cannot_autolaunch_a_replacement_for_the_next_action() {
     assert!(browser_retired.is_ok(), "{browser_retired:?}");
     assert!(retired.is_ok(), "retirement: {retired:?}");
     let (before, action, after) = result.unwrap();
-    if let Ok(response) = &after
-        && response.success
-    {
-        assert_eq!(
-            response.data["cdpUrl"], before,
-            "the engine silently recreated Chromium: {action:?}"
-        );
+    if let Ok(response) = &after {
+        if response.success {
+            assert_eq!(
+                response.data["cdpUrl"], before,
+                "the engine silently recreated Chromium: {action:?}"
+            );
+        }
     }
     assert!(action.is_err() || action.as_ref().is_ok_and(|response| !response.success));
 }
