@@ -148,19 +148,21 @@ export function agentRestartText(
 
 /** What an agent's pane says of its row in the Update agents run, in the
  * list's words. One that waits for its current work to end also names
- * Refresh, which restarts it now and stops that work; Refresh is no way past
- * the other reasons. While the run stops at another agent, `stoppedAt`, it
+ * Refresh, which restarts it now and stops that work. The large window
+ * has no Refresh action. While the run stops at another agent, `stoppedAt`, it
  * asks nothing, and says so. */
 export function agentUpdatePaneText(
 	state: AgentUpdateRowState,
 	versions: { from: string; to: string },
 	stoppedAt?: string,
+	surface: "pane" | "large_window" = "pane",
 ): string {
 	if (stoppedAt !== undefined) {
 		return t("agents.update.stoppedLine", { name: stoppedAt });
 	}
 	const text = agentUpdateRowText(state, versions);
-	return state.kind === "waiting" &&
+	return surface === "pane" &&
+		state.kind === "waiting" &&
 		(state.reason === "agent_working" ||
 			state.reason === "agent_background_work" ||
 			state.reason === "asked_to_finish")
@@ -173,6 +175,7 @@ export function agentPaneRowText(
 	candidate: AgentUpdateCandidate,
 	state: AgentUpdateRowState,
 	stoppedAt?: string,
+	surface: "pane" | "large_window" = "pane",
 ): string {
 	return candidate.restart
 		? agentRestartText(candidate, state, stoppedAt)
@@ -180,6 +183,7 @@ export function agentPaneRowText(
 				state,
 				{ from: candidate.fromVersion, to: candidate.toVersion },
 				stoppedAt,
+				surface,
 			);
 }
 

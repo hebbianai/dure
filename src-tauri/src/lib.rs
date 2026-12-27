@@ -19,6 +19,7 @@ mod account_usage_collector;
 mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
+mod cloud_push;
 mod codex_usage_reader;
 mod codex_trust;
 mod conv;
@@ -224,6 +225,7 @@ const APP_FEATURES: &[&str] = &[
     // accepts or declines it (#1787).
     "ssh.host-key-asks-v1",
     "folder-trust.answers-v1",
+    "cloud-push.allowed-v1",
     "folder-trust.server-answers-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
@@ -1431,20 +1433,29 @@ async fn usage_stats(days: u64) -> Result<usage::UsageStats, String> {
         .map_err(|error| format!("usage stats task failed: {error}"))
 }
 
+#[derive(Serialize)]
+struct AccountDirectory {
+    dir: String,
+    created: bool,
+}
+
 /// 프로바이더 계정 프로필용 설정 디렉토리 생성.
 /// Claude/Codex overlay는 accounts 모듈의 검토된 allowlist만 canonical과
 /// 공유한다. Kimi는 기존 whole-directory alias를 유지한다.
 #[tauri::command(async)]
-fn create_account_dir(provider: String, name: String) -> Result<String, String> {
+fn create_account_dir(provider: String, name: String) -> Result<AccountDirectory, String> {
     let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let (app_root, _) = app_home::app_root_resolution()?;
-    let dir = accounts::create_account_profile_directory_at_app_root(
+    let (dir, created) = accounts::create_account_profile_directory_with_status(
         &provider,
         &app_root,
         std::path::Path::new(&home),
         &name,
     )?;
-    Ok(dir.to_string_lossy().into_owned())
+    Ok(AccountDirectory {
+        dir: dir.to_string_lossy().into_owned(),
+        created,
+    })
 }
 
 // ---------- macOS 권한 (설정 창) ----------
@@ -1812,8 +1823,12 @@ mod tests {
 
         let profile = create_account_dir("codex".into(), "work".into()).unwrap();
 
+        assert!(profile.created);
+        let kept = create_account_dir("codex".into(), "work".into()).unwrap();
+        assert!(!kept.created);
+        assert_eq!(kept.dir, profile.dir);
         assert_eq!(
-            std::path::PathBuf::from(profile),
+            std::path::PathBuf::from(profile.dir),
             std::fs::canonicalize(dure_home.join("accounts/codex-work")).unwrap(),
         );
         assert!(home.join(".codex").is_dir());
@@ -2604,11 +2619,15 @@ pub fn run() {
             session_credentials::credential_session_bindings,
             claude_collector::claude_collector_status,
             codex_trust::trust_project_folder,
+            cloud_push::cloud_push_allow,
+            cloud_push::cloud_push_grants,
+            cloud_push::cloud_push_take_back,
             folder_trust::folder_trust_give,
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,
             folder_trust::phone::folder_question_names,
             folder_trust::server::server_folder_trust_give,
+            folder_trust::server::server_projects_trust,
             folder_trust::server::server_folder_trust_given,
             folder_trust::server::server_folder_trust_take_back,
             design_mode::design_mode_open_browser,
@@ -2621,6 +2640,7 @@ pub fn run() {
             telemetry::telemetry_track,
             claude_collector::claude_collector_install,
             login_identity::account_login_identity,
+            accounts::codex_sign_in_warning,
             create_account_dir,
             provider_wiring::provider_wiring_status,
             provider_wiring::provider_wiring_file,

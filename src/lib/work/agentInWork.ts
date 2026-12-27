@@ -1,6 +1,7 @@
 // One of the app's agents in Work: its row, and where Work answers what it
 // asks, so its alert and the in-app list open the same place (#3113, #4173).
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { olderBackendOf } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import { nativeAgentRequests } from "@/lib/agents/chat/nativeAgentRequests";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { agentKey } from "@/lib/work/conversationList";
@@ -25,5 +26,5 @@ export function answersOnlyInTerminal(
 	if (agentSessionWindowTarget(agent)?.kind !== "terminal") return false;
 	if (!runtime) return undefined;
 	if (runtime.lifecycle === "exited" || runtime.attention === "none") return false;
-	return !nativeAgentRequests(runtime, undefined).answersHere;
+	return !nativeAgentRequests(runtime, undefined, olderBackendOf(agent)).answersHere;
 }

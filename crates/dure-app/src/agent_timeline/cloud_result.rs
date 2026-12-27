@@ -46,6 +46,10 @@ pub const AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1: &str = "cloud_push_request"
 pub struct AgentCloudPushRequestV1 {
     pub branch: String,
     pub repository: AgentCloudRepositoryV1,
+    /// The person lets agents push to this repository, so Dure asked for a
+    /// push as in a private one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allowed: bool,
 }
 
 /// Who sees a push to the project's repository. Dure asks for one unless the
@@ -59,6 +63,43 @@ pub enum AgentCloudRepositoryV1 {
     Internal,
     Public,
     Unknown,
+}
+
+pub const AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1: &str = "cloud_changes_waiting";
+
+/// A cloud agent's turn ended with changes that it did not push, so they are
+/// only in the cloud. The person can have them pushed to `branch`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCloudChangesWaitingV1 {
+    pub branch: String,
+    pub repository: AgentCloudRepositoryV1,
+    /// Its `owner/name` on GitHub, which a lasting yes is given for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl AgentCloudChangesWaitingV1 {
+    /// What `body` holds; `None` for any other body.
+    #[must_use]
+    pub fn read(body: &AgentTimelineItemBodyV1) -> Option<Self> {
+        read_dure_evidence(body, AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1)
+    }
+
+    #[must_use]
+    pub fn into_body(self) -> AgentTimelineItemBodyV1 {
+        dure_evidence(AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1, self)
+    }
+
+    /// What the agent that started this one hears. It can't answer for the
+    /// person, so it is told whose decision a push is.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!(
+            "Its changes are still in the cloud: it didn't push them. If your own task calls for a push, ask it to push to `{}`. Otherwise that is for the person to decide.",
+            self.branch
+        )
+    }
 }
 
 impl AgentCloudPushRequestV1 {
@@ -76,24 +117,27 @@ fn dure_evidence(kind: &str, value: impl Serialize) -> AgentTimelineItemBodyV1 {
     }
 }
 
+fn read_dure_evidence<T: serde::de::DeserializeOwned>(
+    body: &AgentTimelineItemBodyV1,
+    expected: &str,
+) -> Option<T> {
+    match body {
+        AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace,
+            kind,
+            value,
+        } if namespace == AGENT_DURE_EVIDENCE_NAMESPACE_V1 && kind == expected => {
+            serde_json::from_value(value.clone()).ok()
+        }
+        _ => None,
+    }
+}
+
 impl AgentCloudResultV1 {
     /// The result `body` holds; `None` for any other body.
     #[must_use]
     pub fn read(body: &AgentTimelineItemBodyV1) -> Option<Self> {
-        let AgentTimelineItemBodyV1::ProviderEvidence {
-            namespace,
-            kind,
-            value,
-        } = body
-        else {
-            return None;
-        };
-        if namespace != AGENT_DURE_EVIDENCE_NAMESPACE_V1
-            || kind != AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1
-        {
-            return None;
-        }
-        serde_json::from_value(value.clone()).ok()
+        read_dure_evidence(body, AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1)
     }
 
     #[must_use]
@@ -135,6 +179,7 @@ mod tests {
         let request = AgentCloudPushRequestV1 {
             branch: "codex/dure-1".into(),
             repository: AgentCloudRepositoryV1::Private,
+            allowed: false,
         };
         assert_eq!(
             serde_json::to_value(request.into_body()).unwrap(),
