@@ -274,6 +274,9 @@ async fn what_holds_a_terminal_agents_change_is_read_from_its_session() {
         .await;
         for session in fs::read_dir(&state.hmux_identity.discovery_root).unwrap() {
             let path = session.unwrap().path();
+            if !path.is_file() {
+                continue;
+            }
             let Ok(mut shown) = serde_json::from_slice::<Value>(&fs::read(&path).unwrap()) else {
                 continue;
             };
