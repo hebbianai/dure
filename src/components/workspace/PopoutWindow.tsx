@@ -29,6 +29,7 @@ import { installDesktopVisibilityLeasePublisher } from "@/lib/workspace/desktop/
 import { t } from "@/lib/i18n";
 import { PopoutResizeHandles } from "@/components/workspace/PopoutResizeHandles";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
+import { startSavingWindowFrame } from "@/lib/workspace/window/windowSavedFrameRuntime";
 import { shellChromeClass, useWindowShellShape } from "@/lib/workspace/window/windowShellShape";
 import { cn } from "@/lib/utils";
 
@@ -56,6 +57,8 @@ export function PopoutWindowRoot({ desktopId }: { desktopId: string }) {
     const state = useStore.getState();
     if (state.activeSpaceId !== desktopId) state.setActiveSpace(desktopId, "reveal");
   }, [desktopId]);
+  // The window comes back where the person left it, at the size they gave it.
+  useEffect(() => startSavingWindowFrame(), []);
   // 이 창에도 pane 단축키를 단다 — 창마다 keydown 리스너가 별개라 App에만
   // 설치하면 분리 창에서는 ⌘W·⌘D·⌥⌘화살표·폰트 조절이 전부 죽는다.
   // 대상 데스크탑을 명시해 다른 창의 pane을 조작하는 사고를 막는다.
