@@ -444,8 +444,8 @@ export const BACKEND_RECOVERY = {
     retain: "Retain this exact revision and request key." },
   runtime_permission: { subject: "launch settings", label: "Restart", transition: true,
     guidance: "The backend restarts this Agent with the permission mode you chose and keeps its conversation, account, " +
-      "model and effort. While it works the backend refuses and stops nothing. Background work it started ends with " +
-      "its old process." },
+      "model and effort. While it works the backend refuses and stops nothing. The new process does not take over " +
+      "background work it started, and a script among it may run on by itself." },
   runtime_repair: { subject: "unfinished runtime change", label: "Restart", transition: true,
     guidance: "A change to this Agent's runtime, such as an account switch, did not start its provider, so nothing is running and its queued input waits. The backend restarts it as it was before that change, with the same account, mode, folder and conversation, through the app's repair.",
     retain: "Retain this exact operation, revision and request key." },

@@ -107,6 +107,9 @@ typedef struct {
   uint16_t row;
   uint16_t column;
   uint8_t width;
+  /* The blank left at the end of a row where a wide character didn't fit. It
+     holds nothing of the line, so the engine's offsets don't count it. */
+  uint8_t spacer_head;
   const uint8_t *grapheme;
   size_t grapheme_len;
   HmuxGhosttyCellStyle style;
@@ -993,6 +996,8 @@ static int hmux_project_grid_row(void *userdata,
         .row = row_index,
         .column = column,
         .width = width,
+        .spacer_head =
+            wide == GHOSTTY_CELL_WIDE_SPACER_HEAD && column + 1 == columns,
         .grapheme = grapheme,
         .grapheme_len = grapheme_len,
         .style = projected_style,
@@ -1105,10 +1110,27 @@ int hmux_ghostty_screen_anchor_project(
       has_more_before, has_more_after, cursor_row, cursor_column);
 }
 
+typedef int (*HmuxGhosttyIndexRowCallback)(void *userdata,
+                                           uint16_t row,
+                                           uint8_t wraps,
+                                           uint8_t continues,
+                                           uint8_t spacer_head);
+
 typedef struct {
-  HmuxGhosttyRowCallback row_callback;
+  HmuxGhosttyIndexRowCallback row_callback;
   void *userdata;
 } HmuxGhosttyTrackedRowIndex;
+
+/* The width class of the row's cell at `x`. */
+static int hmux_cell_wide(GhosttyGridRef *reference, uint16_t x,
+                          GhosttyCellWide *wide) {
+  reference->x = x;
+  GhosttyCell cell = 0;
+  int result = ghostty_grid_ref_cell(reference, &cell);
+  if (result != GHOSTTY_SUCCESS) return result;
+  *wide = GHOSTTY_CELL_WIDE_NARROW;
+  return ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, wide);
+}
 
 static int hmux_index_grid_row(void *userdata,
                                uint16_t row,
@@ -1117,18 +1139,22 @@ static int hmux_index_grid_row(void *userdata,
                                const GhosttyGridRef *reference,
                                uint16_t columns) {
   HmuxGhosttyTrackedRowIndex *index = userdata;
-  (void)reference;
-  (void)columns;
-  if (index == NULL || index->row_callback == NULL) {
+  if (index == NULL || index->row_callback == NULL || reference == NULL ||
+      columns == 0) {
     return HMUX_GHOSTTY_SHIM_ERROR;
   }
-  return index->row_callback(index->userdata, row, wraps, continues);
+  GhosttyGridRef last = *reference;
+  GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+  const int result = hmux_cell_wide(&last, columns - 1, &wide);
+  if (result != GHOSTTY_SUCCESS) return result;
+  return index->row_callback(index->userdata, row, wraps, continues,
+                             wide == GHOSTTY_CELL_WIDE_SPACER_HEAD);
 }
 
 int hmux_ghostty_screen_anchor_index_rows(
     void *anchor,
     size_t maximum_rows,
-    HmuxGhosttyRowCallback row_callback,
+    HmuxGhosttyIndexRowCallback row_callback,
     void *userdata,
     size_t *visited_rows,
     uint8_t *has_more_before,
@@ -1358,6 +1384,8 @@ int hmux_ghostty_core_project_active(
           .row = row_index,
           .column = column,
           .width = width,
+          .spacer_head = wide == GHOSTTY_CELL_WIDE_SPACER_HEAD &&
+                         column + 1 == header->columns,
           .grapheme = grapheme.ptr,
           .grapheme_len = grapheme.len,
           .style = projected_style,
@@ -1926,17 +1954,6 @@ static int hmux_row_has_text(GhosttyGridRef *reference, uint16_t columns,
     if (result != GHOSTTY_SUCCESS) return result;
   }
   return GHOSTTY_SUCCESS;
-}
-
-/* The width class of the row's cell at `x`. */
-static int hmux_cell_wide(GhosttyGridRef *reference, uint16_t x,
-                          GhosttyCellWide *wide) {
-  reference->x = x;
-  GhosttyCell cell = 0;
-  int result = ghostty_grid_ref_cell(reference, &cell);
-  if (result != GHOSTTY_SUCCESS) return result;
-  *wide = GHOSTTY_CELL_WIDE_NARROW;
-  return ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, wide);
 }
 
 /* Rows at the end of the normal screen's history without text, which the
