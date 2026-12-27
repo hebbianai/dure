@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { unconfirmedMessage } from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
-import { cn } from "@/lib/utils";
 
 /** Dure's word, under a person's message, that its delivery could not be
  * confirmed (#4301): the sentence and the act the composer's own unconfirmed
@@ -26,7 +25,7 @@ export function ChatDeliveryUnconfirmed({
 	const message =
 		newest && markdown !== undefined ? unconfirmedMessage(markdown) : undefined;
 	return (
-		<div className="mt-1.5 flex justify-end">
+		<div className="mt-2 flex justify-end">
 			<ChatAlert
 				tone="warn"
 				surface="strip"
@@ -39,18 +38,21 @@ export function ChatDeliveryUnconfirmed({
 						{t("ipc.agentConversation.deliveryUnconfirmed")}
 					</span>
 					{send && message !== undefined && (
-						<Button
-							type="button"
-							size="xs"
-							variant="outline"
-							wrap
-							// Like the notice's own action slot: the control must not set
-							// the row's height, or the sentence sits below its glyph.
-							className={cn(CHAT_QUIET_ACTION, "-my-[0.2em]")}
-							onClick={() => send(message)}
-						>
-							{t("agents.chat.retrySend")}
-						</Button>
+						// One line tall: the control hangs on the sentence's line and
+						// never sets the row's height, so the sentence stays level
+						// with its glyph.
+						<span className="flex h-[1lh] max-w-full min-w-0 items-center">
+							<Button
+								type="button"
+								size="xs"
+								variant="outline"
+								wrap
+								className={CHAT_QUIET_ACTION}
+								onClick={() => send(message)}
+							>
+								{t("agents.chat.retrySend")}
+							</Button>
+						</span>
 					)}
 				</div>
 			</ChatAlert>
