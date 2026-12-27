@@ -43,6 +43,7 @@ const {
 	answerSshHostKeyAsk,
 	askOnSshKeyCard,
 	sshHostKeyCheckOf,
+	sshHostUnreached,
 	sshHostTrustedKeysOf,
 	sshKeyCardAnswered,
 	takeBackSshHostKeys,
@@ -129,6 +130,28 @@ describe("questions about a Host's key", () => {
 			advice: "Dure could not check this Host's key.",
 			detail: "ssh_host_key_check_task_failed: gone",
 		});
+	});
+
+	it.each([
+		[true, { state: "unchecked", advice: "a", detail: null, unreached: true }],
+		[false, { state: "unchecked", advice: "a", detail: "the route stopped" }],
+		[false, { state: "known", fingerprint: "SHA256:k", keyType: "ssh-ed25519" }],
+		[false, { state: "unknown", fingerprint: "SHA256:k", keyType: "ssh-ed25519" }],
+		[false, { state: "changed", fingerprint: "SHA256:k", keyType: "ssh-ed25519" }],
+	])("say a Host is unreached (%s) by what the check typed: %o", async (unreached, check) => {
+		backend.keyCheck.mockResolvedValueOnce(check);
+		await expect(sshHostUnreached(host)).resolves.toBe(unreached);
+		// Without the Host's ID, so that an unknown key raises no card.
+		expect(backend.keyCheck).toHaveBeenLastCalledWith(
+			expect.objectContaining({ host: "vm.example.test", hostId: undefined }),
+		);
+	});
+
+	it("say no Host is unreached that this app can't check", async () => {
+		backend.keyCheck.mockRejectedValueOnce(new Error("could not be reached"));
+		await expect(sshHostUnreached(host)).resolves.toBe(false);
+		backend.supports.mockResolvedValue(false);
+		await expect(sshHostUnreached(host)).resolves.toBe(false);
 	});
 
 	it("take a fingerprint only from an app that can, never checking without it", async () => {

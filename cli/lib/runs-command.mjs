@@ -245,8 +245,10 @@ or later. Where it can't be taken back the command says that it still waits. Onl
 a command that is killed outright leaves the switch waiting unsaid: until its
 --timeout, or for as long as a change that replaced its own waits. It is refused
 inside the Agent it would switch, which cannot become idle while the command waits,
-and by a backend too old to keep a switch. An Agent that another switch already
-holds, or that runs on the account already, is asked once, without waiting.
+and by a backend too old to keep a switch. An Agent that runs on the account already
+is asked once, without waiting. So is one that another switch already holds: if
+the answer ends that switch the command waits after all, and if not it says how to
+cancel it.
 A preview says what already waits for the Agent. Naming the account the Agent runs
 on while a switch waits takes that switch back.
 After response loss, retry only with the exact runtime switch command it returns.

@@ -1412,6 +1412,7 @@ impl CatalogSource for LocalSessions {
                 held_hosts: true,
                 chat_sessions: shown.chat_sessions(chats.agents, &self.box_id, &self.box_label),
                 hub_catalog_version: HUB_CATALOG_VERSION,
+                now_unix_ms: None,
                 layout: layout.to_catalog_layout(),
                 // Every host takes a grant (#660 S3). With no service to use,
                 // the registration answers `not_configured`.

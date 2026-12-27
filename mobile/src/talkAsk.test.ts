@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
@@ -11,7 +11,7 @@ import type { HubProbeSession } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
-import { needsYouKey, renderApprovalRow, type WaitActions } from "./workWaits";
+import { needsYouKey, placeWaits, renderApprovalRow, type WaitActions } from "./workWaits";
 
 const now = 1_700_000_000_000;
 const approval: PendingApproval = {
@@ -144,6 +144,12 @@ describe("the conversation an alert opens on (#3113)", () => {
 });
 
 describe("the card above the box (#3113)", () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => vi.useRealTimers());
+
+	/** Lists `card` as home does, which starts its hold on the test's clock. */
+	const place = (card: Parameters<typeof needsYouKey>[0]) =>
+		placeWaits([card], { keys: { cards: [], answers: {} }, folders: { cards: [], answers: {} } });
 	const actions = () => ({
 		open: vi.fn<WaitActions["open"]>(),
 		openTerminal: vi.fn<NonNullable<WaitActions["openTerminal"]>>(),
@@ -219,7 +225,7 @@ describe("the card above the box (#3113)", () => {
 		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
 	});
 
-	it("answers a terminal agent's one-choice question above the box, and leads to its terminal (#2011)", async () => {
+	it("answers a terminal agent's one-choice question above the box, and leads to its terminal (#2011)", () => {
 		const question: PendingQuestion = {
 			attentionId: "attention-8",
 			request: {
@@ -236,6 +242,7 @@ describe("the card above the box (#3113)", () => {
 		const list = listOf([agent("asks", "input", { question_answer: true, presentation: { question } })], ["asks"]);
 		const card = talkAsk(list, talkKey("asks"))!;
 		const act = { ...actions(), answerQuestion: vi.fn<NonNullable<WaitActions["answerQuestion"]>>() };
+		place(card);
 		const node = renderTalkAsk(card, {}, act)!;
 		expect(buttons(node)).toEqual(["Staging", "Production", t("chat.openTerminal")]);
 		// The terminal stands apart, under what it is for, and is no answer.
@@ -243,14 +250,15 @@ describe("the card above the box (#3113)", () => {
 			t("chat.question.wordsInTerminal") + t("chat.openTerminal"),
 		);
 		const production = node.querySelectorAll("button")[1];
-		await vi.waitFor(() => expect(production.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(production.disabled).toBe(false);
 		production.click();
 		expect(act.answerQuestion).toHaveBeenCalledWith(card, "Production");
 		const sent = { [needsYouKey(card)]: { attentionId: question.attentionId, state: "sent" as const } };
 		expect(renderTalkAsk(card, sent, act)).toBeUndefined();
 	});
 
-	it("renders a chat-owned agent's approval and single-choice question inline above the box (#2471)", async () => {
+	it("renders a chat-owned agent's approval and single-choice question inline above the box (#2471)", () => {
 		const chatApproval = agent("chat-a", "blocked", { agent_chat: true, approval_answer: false });
 		const chatQuestion = agent("chat-q", "input", { agent_chat: true, approval_answer: false });
 		const keyOf = (id: string) => rowKey(listOf([agent(id, "blocked", { agent_chat: true })], [id]), id);
@@ -296,10 +304,12 @@ describe("the card above the box (#3113)", () => {
 		).toBeUndefined();
 
 		// Its answer goes the way the Work list's does, past the same owner check.
+		place(approvalCard);
 		const pressed = document.createElement("div");
 		pressed.append(renderTalkAsk(approvalCard, {}, act)!);
 		const deny = [...pressed.querySelectorAll("button")].find((node) => node.textContent === t("agentChat.permission.deny"))!;
-		await vi.waitFor(() => expect(deny.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(deny.disabled).toBe(false);
 		deny.click();
 		expect(act.answerChat).toHaveBeenCalledWith(approvalCard, "req-a", { kind: "permission", allow: false });
 

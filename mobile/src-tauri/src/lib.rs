@@ -2792,6 +2792,7 @@ fn describe(
     catalog: &dure_hub_protocol::catalog::HubCatalog,
 ) -> HubProbe {
     HubProbe {
+        now_unix_ms: catalog.now_unix_ms,
         id: id.to_string(),
         box_label: box_label.to_string(),
         device_id: ack.device_id,
@@ -2982,6 +2983,8 @@ pub struct HubRow {
 /// 폰 화면이 그리는 것.
 #[derive(Debug, Serialize)]
 pub struct HubProbe {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now_unix_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_spawn: Option<dure_hub_protocol::agent_spawn::AgentSpawnCapability>,
     /// 이 결과가 어느 저장된 컴퓨터의 것인지. [`HubRow::id`] 와 같은 값이고,
@@ -3637,6 +3640,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             layout: None,
@@ -3687,6 +3691,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             layout: None,
@@ -3855,6 +3860,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: vec![HubCatalogEntry {
                 session_id: "session-1".into(),
                 session_name: Some("codex-14".into()),
@@ -3956,6 +3962,7 @@ mod tests {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::HUB_CATALOG_VERSION,
+            now_unix_ms: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             layout: None,
@@ -3988,6 +3995,32 @@ mod tests {
             newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
         describe("hub-1", "Laptop", false, ack, catalog)
+    }
+
+    #[test]
+    fn catalog_answer_clock_reaches_the_phone_only_when_sent() {
+        let catalog = catalog_with_a_chat_agent();
+        let older = serde_json::to_value(probe_of(&catalog)).unwrap();
+        assert!(older.get("now_unix_ms").is_none());
+        let mut wire = serde_json::to_value(catalog).unwrap();
+        wire["now_unix_ms"] = serde_json::json!(1_750_000_000_000_u64);
+        let newer = serde_json::from_value(wire).unwrap();
+        let mut shown = serde_json::to_value(probe_of(&newer)).unwrap();
+        assert_eq!(shown["now_unix_ms"].take(), 1_750_000_000_000_u64);
+        shown.as_object_mut().unwrap().remove("now_unix_ms");
+        assert_eq!(shown, older);
+    }
+
+    #[test]
+    fn working_turn_reaches_the_phone_for_chat_agents() {
+        let mut catalog = catalog_with_a_chat_agent();
+        let wire = serde_json::json!({
+            "displayState": "working", "workingSinceMs": 42,
+            "progressUnconfirmed": true, "programReport": "Running tests"
+        });
+        catalog.chat_sessions[0].presentation = Some(serde_json::from_value(wire.clone()).unwrap());
+        let shown = serde_json::to_value(probe_of(&catalog)).unwrap();
+        assert_eq!(shown["sessions"][0]["presentation"], wire);
     }
 
     /// Which account a computer reached its boxes as, and where its chat

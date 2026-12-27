@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computerClock } from "./computerClock";
+import { computerClock, turnClock } from "./computerClock";
 
 const COMPUTER_NOW = 1_793_600_000_000;
 const MINUTE = 60_000;
@@ -25,5 +25,23 @@ describe("computerClock", () => {
     expect(computer()).toBe(COMPUTER_NOW + 7 * MINUTE);
     phone += 90_000;
     expect(computer()).toBe(COMPUTER_NOW + 7 * MINUTE + 90_000);
+  });
+});
+
+describe("turnClock", () => {
+  it("never goes back for an answer that was longer on its way, and takes a real change", () => {
+    let phone = COMPUTER_NOW;
+    const clock = turnClock(COMPUTER_NOW, () => phone);
+    phone += 2_000;
+    clock.answer(COMPUTER_NOW + 500);
+    expect(clock.now()).toBe(COMPUTER_NOW + 2_000);
+    clock.answer(COMPUTER_NOW + 2_100);
+    expect(clock.now()).toBe(COMPUTER_NOW + 2_100);
+    // The computer's clock was set back.
+    clock.answer(COMPUTER_NOW - 5 * MINUTE);
+    expect(clock.now()).toBe(COMPUTER_NOW - 5 * MINUTE);
+    // A computer that stops sending its clock dates nothing.
+    clock.answer(undefined);
+    expect(clock.now()).toBeUndefined();
   });
 });
