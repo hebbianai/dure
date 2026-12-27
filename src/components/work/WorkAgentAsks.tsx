@@ -13,6 +13,7 @@ import {
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
 } from "@/components/agents/chat/ChatTurnFailureActions";
+import { useGoOn } from "@/components/agents/chat/useGoOn";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import {
 	NativeAgentRequestCards,
@@ -29,10 +30,15 @@ import { signsInOnItsHost } from "@/components/work/WorkAccount";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkFailedTurnSwitch } from "@/components/work/useWorkFailedTurnSwitch";
+import { useWorkGoOnWithModel } from "@/components/work/useWorkGoOnWithModel";
 import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
-import { useGoOn, WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
+import { useTerminalGoOn, WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
 import { currentLang, t } from "@/lib/i18n";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import {
+	type AgentDisplayState,
+	isFailedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -46,7 +52,6 @@ import {
 	stoppedByLimit,
 	type TurnFailurePresentation,
 } from "@/lib/agents/chat/turnFailureReason";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
@@ -127,7 +132,7 @@ function TerminalAgentAsks({
 	}
 	const matchedLimit = matchedLimitReached(runtime, limitReached);
 	const failure =
-		state === "error" || state === "input"
+		isFailedDisplayState(state) || state === "input"
 			? terminalTurnFailure(runtime, matchedLimit)
 			: undefined;
 	if (failure && stoppedAtLimit(failure.reason)) {
@@ -169,7 +174,7 @@ function ChatAgentAsks({
 	line: ReactNode;
 }) {
 	const { state } = useAgentDisplayState(agent);
-	if (state === "error") return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} />;
+	if (isFailedDisplayState(state)) return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} />;
 	return ASKS.has(state) ? (
 		<ChatAgentSessionAsks agent={agent} profile={profile} line={line} />
 	) : (
@@ -198,6 +203,8 @@ function ChatAgentFailedTurn({
 	const move = useWorkFailedTurnSwitch(agent, failure, session.page?.recovery, model);
 	const recovery = { ...useWorkTurnRecovery(agent, failure?.createdAtMs), ...move.recovery };
 	const goOn = useGoOn(agent, failure?.itemId);
+	// A cloud conversation has no launch selection to change here.
+	const goOnWithModel = useWorkGoOnWithModel(agent, launchSelection && move.recovery.limit, goOn);
 	// No turn failed: the agent's runtime ended, or a message waits for it.
 	const exit = currentProviderExit(session);
 	if (exit)
@@ -225,7 +232,7 @@ function ChatAgentFailedTurn({
 		<FailedTurnCard
 			said={said}
 			failedAtMs={failure.createdAtMs}
-			recovery={recovery}
+			recovery={{ ...recovery, goOnWithModel }}
 			move={move}
 			choosesModel={launchSelection !== undefined}
 			// Why a send did not go is said under the failure.
@@ -262,7 +269,8 @@ function TerminalAgentFailedTurn({
 		launch?.loaded ? launch.model : null,
 		fallbackResetAtMs,
 	);
-	const recovery = { ...useWorkTurnRecovery(agent, failure.createdAtMs), ...move.recovery };
+	const goOnWithModel = useWorkGoOnWithModel(agent, move.recovery.limit, useTerminalGoOn(agent));
+	const recovery = { ...useWorkTurnRecovery(agent, failure.createdAtMs), ...move.recovery, goOnWithModel };
 	return (
 		<FailedTurnCard
 			said={presentTurnFailure(failure.reason, failure.cause)}

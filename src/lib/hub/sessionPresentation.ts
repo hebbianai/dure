@@ -90,9 +90,10 @@ export interface SessionPresentation
 	 * the shared needs-person and row rules, as the desktop does. Absent
 	 * while no wait is known. */
 	readonly continuesAtMs?: number;
-	/** When the Agent's model group's usage limit resets while recovery is off
-	 * and nothing continues it by itself (`agent_recovery.waits`'s
-	 * `limitsReached`). Shown on the phone only while in the future. Absent
+	/** When the usage limit that stopped the Agent resets: a terminal Agent's
+	 * model group's, while recovery is off and nothing continues it by itself
+	 * (`agent_recovery.waits`'s `limitsReached`), or a Chat Agent's, while it
+	 * is in error (`chatLimitsReached`, #4588). Shown on the phone only while in the future. Absent
 	 * otherwise and from older desktops. */
 	readonly limitResetsAtMs?: number;
 	/** Since when the Agent rests (`agent_runtime.resting.list`, #3928): its
@@ -111,6 +112,11 @@ export interface SessionPresentation
 	 * newest direct message, or since when the agent was quiet. Absent
 	 * otherwise and from older desktops. */
 	readonly stoppedAtMs?: number;
+	/** The computer's backend doesn't know how the last turn of this agent in a
+	 * cloud ended (`observedCloudTurnUnconfirmed`, #4607): the hub says it, not
+	 * this desktop's sidebar. Absent once the turn is settled, for an agent
+	 * that isn't in a cloud and from older computers. */
+	readonly cloudTurnUnconfirmed?: true;
 	/** The Agent's open approval or question is still its lead's to answer
 	 * (`leadAnswersUntil`, #4149): the person isn't needed yet. Its
 	 * `displayState` still says the request. Absent otherwise and from older

@@ -156,6 +156,12 @@ fn progress_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bo
     Ok(serde_json::Value::deserialize(input)?.as_bool())
 }
 
+/// A fact that is only ever told as `true`: any other value tells nothing,
+/// and must not cost the phone the rest of the catalog either.
+fn told_true<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    Ok(progress_flag(input)?.filter(|told| *told))
+}
+
 fn program_report<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
     use crate::notice::{MAX_NOTICE_CODE_POINTS, is_unseen_character};
     let serde_json::Value::String(text) = serde_json::Value::deserialize(input)? else {
@@ -336,12 +342,18 @@ pub struct SessionPresentation {
     /// known, and from older desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_at_ms: Option<u64>,
-    /// When the Agent's model group's usage limit resets, in Unix
-    /// milliseconds, while recovery is off and nothing continues it by itself
-    /// (`agent_recovery.waits`'s `limitsReached`). The phone shows it only
-    /// while the reset time is in the future. Absent otherwise and from older
-    /// desktops; an older phone ignores it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// When the usage limit that stopped the Agent resets, in Unix
+    /// milliseconds: a terminal Agent's model group's, while recovery is off
+    /// and nothing continues it by itself (`agent_recovery.waits`'s
+    /// `limitsReached`), or a Chat Agent's, while it is in error (its
+    /// `chatLimitsReached`, #4588). The phone shows it only while the reset
+    /// time is in the future. Absent otherwise and from older desktops, and
+    /// an odd value reads as absent; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
     pub limit_resets_at_ms: Option<u64>,
     /// Since when the Agent rests, in Unix milliseconds (#3928): its backend
     /// stopped it while it was idle and kept its conversation, and a message
@@ -407,6 +419,18 @@ pub struct SessionPresentation {
         deserialize_with = "known_unix_ms"
     )]
     pub stopped_at_ms: Option<u64>,
+    /// `true` while the computer's backend doesn't know how the last turn of
+    /// this agent in a cloud ended (#4607): the agent's client can be gone
+    /// while that turn still runs there. The phone then keeps the row of one
+    /// that ended in its place, as the desktop does. Absent once the turn is
+    /// settled, for an agent that isn't in a cloud and from older computers;
+    /// an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "told_true"
+    )]
+    pub cloud_turn_unconfirmed: Option<bool>,
     /// The Agent's open approval or question is still its lead's to answer
     /// (#4149): the agent that started it has a minute, then the person is
     /// needed. Its state still says the request. Absent otherwise and from
@@ -1313,6 +1337,21 @@ mod tests {
                 .get("limitResetsAtMs")
                 .is_none()
         );
+
+        for odd in [
+            "null",
+            "0",
+            "-1",
+            "1.5",
+            "8640000000000001",
+            r#""soon""#,
+            "{}",
+        ] {
+            let read = serde_json::from_str::<SessionPresentation>(&format!(
+                r#"{{"displayState":"error","limitResetsAtMs":{odd}}}"#
+            ));
+            assert_eq!(read.unwrap().limit_resets_at_ms, None, "{odd}");
+        }
     }
 
     #[test]
@@ -1453,6 +1492,46 @@ mod tests {
                 serde_json::to_value(&received.sessions[0].presentation).unwrap(),
                 serde_json::json!({"agentId": "a"})
             );
+        }
+    }
+
+    /// Only `true` is ever told of an unconfirmed cloud turn: a value this
+    /// phone can't read is none, and costs neither the row nor the catalog
+    /// (#4607).
+    #[test]
+    fn an_unconfirmed_cloud_turn_is_optional_in_both_directions() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OlderRow {
+            agent_id: String,
+        }
+
+        let received = |presentation: &serde_json::Value| {
+            let mut wire = serde_json::to_value(catalog()).unwrap();
+            wire["sessions"][0]["presentation"] = presentation.clone();
+            let frame = frame::encode(&wire, MAX_CATALOG_BYTES).unwrap();
+            let received = read(&mut frame.as_slice()).unwrap();
+            assert_eq!(received.hub_catalog_version, 5);
+            serde_json::to_value(&received.sessions[0].presentation).unwrap()
+        };
+        let told = serde_json::json!({"agentId": "a", "cloudTurnUnconfirmed": true});
+        let older = serde_json::json!({"agentId": "a"});
+        assert_eq!(received(&told), told);
+        assert_eq!(
+            serde_json::from_value::<OlderRow>(told).unwrap().agent_id,
+            "a"
+        );
+        assert_eq!(received(&older), older);
+        for odd in [
+            serde_json::json!(null),
+            serde_json::json!(false),
+            serde_json::json!("true"),
+            serde_json::json!(1),
+            serde_json::json!({}),
+            serde_json::json!([true]),
+        ] {
+            let row = serde_json::json!({"agentId": "a", "cloudTurnUnconfirmed": odd});
+            assert_eq!(received(&row), older, "{odd}");
         }
     }
 

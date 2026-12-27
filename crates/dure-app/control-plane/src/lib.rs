@@ -14,6 +14,7 @@ pub mod acp_connection_driver;
 mod acp_timeline_bridge;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
+mod agent_compaction;
 pub mod agent_conversation;
 mod agent_conversation_activity;
 pub mod agent_conversation_api;
@@ -80,6 +81,7 @@ mod backend_runtime_root;
 mod backend_scope;
 mod bounded_log;
 mod browser_service;
+mod chat_limits;
 mod child_result_delivery;
 mod child_result_notices;
 mod child_result_policy;
@@ -923,6 +925,7 @@ struct ServiceState {
     native_limits: agent_recovery::LimitEpisodes,
     /// What each Agent's latest turn ran on, for the listings.
     turn_models: agent_turn_model::TurnModels,
+    compactions: agent_compaction::Compactions,
     limit_moves: phone_hub::LimitMoves,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     rehost_watches: managed_rehost_recovery::RehostWatches,
@@ -2809,6 +2812,9 @@ async fn apply_agent_spawn_once(
     }
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
+        if applied.plan.request.provider_id.as_str() == "claude" {
+            state.compactions.runtime_changed(&applied.plan.agent_id);
+        }
         // A child started before the update can still have a held note.
         if has_note {
             agent_start::finish_note(state, &applied).await?;
@@ -4499,6 +4505,7 @@ async fn dispatch_authorized(
         | "provider_recovery.observe_usage"
         | "agent_recovery.read"
         | "agent_recovery.waits"
+        | provider_recovery_api::FAULT_SETTLE_OPERATION
         | provider_recovery_api::PIN_GET_OPERATION
         | provider_recovery_api::PIN_PUT_OPERATION => {
             boxed_operation(|| {
@@ -4677,6 +4684,9 @@ async fn dispatch_authorized(
         agent_start::CLOUD_ENVIRONMENTS => {
             boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
         }
+        agent_start::CHOOSE_PLACE => {
+            boxed_operation(|| agent_start::choose_place(state, &request.body)).await
+        }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {
                 return Err(
@@ -4729,7 +4739,17 @@ async fn dispatch_authorized(
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_list_request_invalid".to_string())?;
             boxed_operation(|| {
-                agent_spawn_api::list(&state.store, state.pull_requests.observations(), body)
+                let follows = request
+                    .expected
+                    .required_capabilities
+                    .iter()
+                    .any(|name| name == pull_requests::follow::CAPABILITY);
+                agent_spawn_api::list(
+                    &state.store,
+                    state.pull_requests.observations(),
+                    follows,
+                    body,
+                )
             })
             .await
             .map_err(Into::into)
@@ -4851,7 +4871,10 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_compaction::OPERATION
         | agent_turn_model::OPERATION
+        | pull_requests::follow::GET
+        | pull_requests::follow::SET
         | agent_keep_awake::GET_OPERATION
         | agent_keep_awake::SET_OPERATION
         | "agent_runtime.idle.configure"

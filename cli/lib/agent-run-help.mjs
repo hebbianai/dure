@@ -12,7 +12,7 @@ export const RUN_HELP = `dure run — backend-owned Run + optional connected-cli
 Usage:
   dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
-           [--cloud [--env NAME|ID|default] [--push | --no-push] | --worktree NAME [--base-commit SHA] [--branch REF]]
+           [--cloud [--env NAME|ID|default] [--push | --no-push] | --cloud-if-possible | --worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
@@ -66,6 +66,12 @@ the project choice with *. Use --env NAME or the complete published configuratio
 its scope. Omit --env to reuse the last successful choice for this project and login. Use
 --env default to return to Default. Follow up with dure send, dure read and dure runs.
 Local worktree, setup, permission, model, effort, terminal and inbox options do not apply.
+--cloud-if-possible lets Dure choose: the cloud of the Run's provider when it can run the task, and
+otherwise this computer, as without the option. One line says which and why. Dure goes by what it
+can check: the project is on GitHub with everything pushed, the cloud was used for it before (Codex)
+or is ready for it (Claude), an account has room, and no option needs a computer. It doesn't judge
+the task, so leave the option out when the work needs this computer's apps, devices, services,
+logins or system. Dure decides once, before the start, and a retry with the same key keeps the place.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.
 --name NAME names the agent, in plain words if you like: "Phone messages" gets the handle

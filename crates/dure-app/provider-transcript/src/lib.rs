@@ -19,6 +19,7 @@ mod backend_page;
 mod claude_local_command;
 mod claude_pasted_content;
 mod claude_project;
+pub mod compaction;
 mod conversation_summary;
 pub mod final_turn;
 pub use final_turn::provider_final_response;
@@ -671,11 +672,14 @@ pub fn activity_page_from_file(
 /// name (one renamed over it). Its device and inode, or its volume and file
 /// index on Windows; comparable within one process.
 pub fn file_identity(path: &Path) -> std::io::Result<String> {
+    Ok(handle_identity(&same_file::Handle::from_path(path)?))
+}
+
+fn handle_identity(handle: &same_file::Handle) -> String {
     use std::hash::{Hash, Hasher};
-    let handle = same_file::Handle::from_path(path)?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     handle.hash(&mut hasher);
-    Ok(format!("{:016x}", hasher.finish()))
+    format!("{:016x}", hasher.finish())
 }
 
 fn activity_window(
@@ -1797,8 +1801,11 @@ pub struct LimitMessage {
 /// usage limit among them, stopped a turn, as Claude does, which
 /// [`read_limit_message_roots`] and [`read_api_error_roots`] read.
 pub fn writes_api_errors(provider: &str) -> bool {
-    provider == "claude"
+    API_ERROR_WRITERS.contains(&provider)
 }
+
+/// The providers [`writes_api_errors`] says it of.
+pub const API_ERROR_WRITERS: &[&str] = &["claude"];
 
 /// Claude's message that an API error ended the conversation's turn: its own
 /// class for the error and the HTTP status of the request that failed, each

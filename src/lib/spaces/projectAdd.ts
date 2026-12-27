@@ -4,7 +4,7 @@
  */
 
 import { nanoid } from "nanoid";
-import { pathBasename, withoutTrailingSlash } from "@/lib/files/paths";
+import { pathBasename, pathKey } from "@/lib/files/paths";
 import {
 	trustProjectFolder,
 	gitExecLocal,
@@ -72,10 +72,10 @@ export function projectAtPath(
 	path: string,
 	sshHostId?: string,
 ): Project | undefined {
-	const normalized = withoutTrailingSlash(path);
+	const key = pathKey(path);
 	return projects.find(
 		(project) =>
-			withoutTrailingSlash(project.path) === normalized &&
+			pathKey(project.path) === key &&
 			(sshHostId
 				? project.kind === "ssh" && project.sshHostId === sshHostId
 				: project.kind === "local"),

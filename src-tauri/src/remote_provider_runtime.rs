@@ -422,7 +422,7 @@ pub(crate) fn launch_command(
     Ok(vec!["/bin/sh".to_string(), "-lc".to_string(), launch])
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[cfg(unix)]

@@ -23,9 +23,13 @@ const PROJECT_TRUST: &str = "folder_trust.projects.v1";
 /// Tells before a project move is offered that none can work. Without it the
 /// move is offered and its preview says so (#3893).
 const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
+const AGENT_LOAD: &str = "agent_runtime.load.v1";
 /// Which agent holds a conversation chosen from a history (#4193). Without it
 /// the choice goes by the app's own records, as before.
 const CONVERSATION_HOLDER: &str = "agent_runtime.conversation.resolve.v1";
+/// What a person chose for an agent that goes on by itself (#4529). Asked only
+/// of a backend that lists such agents, so one that lists none isn't missing it.
+const FAULT_CHOICE: &str = "account_recovery.fault.v1";
 
 // A newer backend alone must not enable an unshipped writer. Keep the same
 // rule in the request gate and the list used to describe a profile's fit.
@@ -394,7 +398,9 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | FOLDER_QUESTIONS
                     | PROJECT_TRUST
                     | MOVE_AVAILABILITY
+                    | AGENT_LOAD
                     | CONVERSATION_HOLDER
+                    | FAULT_CHOICE
             ) && enabled_in_build(capability)
         })
 }
@@ -719,6 +725,10 @@ mod tests {
         for operation in listed.app.keys() {
             assert!(!operation.contains(".servers."), "{operation}");
         }
+        assert_eq!(
+            super::window_operation_capability("agent_runtime.load.v1", false),
+            Some(super::AGENT_LOAD)
+        );
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
@@ -732,7 +742,9 @@ mod tests {
             super::FOLDER_QUESTIONS,
             super::PROJECT_TRUST,
             super::MOVE_AVAILABILITY,
+            super::AGENT_LOAD,
             super::CONVERSATION_HOLDER,
+            super::FAULT_CHOICE,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",
@@ -918,6 +930,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn account_choice_adds_to_the_start_capability_on_the_wire() {
         use super::super::{serialize_request, ProfileEndpoint, SupportedOperation};

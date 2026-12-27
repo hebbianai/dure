@@ -167,3 +167,228 @@ async fn a_request_for_too_many_agents_is_refused() {
         "agent_runtime_inspect_request_invalid"
     );
 }
+
+fn boundary(end: i64, duration_ms: i64) -> Value {
+    let at = chrono::DateTime::from_timestamp_millis(end)
+        .unwrap()
+        .to_rfc3339();
+    json!({
+        "type":"system","subtype":"compact_boundary","timestamp":at,
+        "compactMetadata":{"durationMs":duration_ms}
+    })
+}
+
+#[tokio::test]
+async fn agent_load_follows_the_bound_file_and_keeps_the_window_over_local_midnight() {
+    use crate::agent_compaction::{OPERATION, run_loop};
+    let (root, _destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = std::sync::Arc::new(state);
+    let now = crate::now_ms().unwrap();
+    let mut request = orchestration_backend_request(&state, "load", "", Value::Null);
+    assert_eq!(OPERATION, "agent_runtime.load.v1");
+    request.operation = OPERATION.into();
+    request.expected.required_capabilities = vec![OPERATION.into()];
+    request.body =
+        json!({"schemaVersion":1, "agentId":"coordinator-1","dayStartMs":now - 25 * 60_000});
+    append_records(root.path(), &[boundary(now - 26 * 60_000, 25 * 60_000)]);
+    let first = dispatch(&state, &request).await.unwrap();
+    assert_eq!(first["load"]["heldUpSeconds"], 1500);
+    assert_eq!(first["load"]["todayCompactionCount"], 0);
+    assert!(first["load"].get("line").is_none());
+    assert!(first["load"].get("episode").is_none());
+
+    let mut feed = state.agent_runtime_changes.feed();
+    let worker = tokio::spawn(run_loop(state.clone()));
+    append_records(root.path(), &[boundary(now, 24 * 60_000)]);
+    tokio::time::timeout(std::time::Duration::from_secs(5), feed.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let answer = dispatch(&state, &request).await.unwrap();
+    let fact = &answer["load"];
+    assert_eq!(fact["line"], "long");
+    let keys: std::collections::BTreeSet<_> = fact
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from([
+            "line",
+            "long",
+            "compactionCount",
+            "todayCompactionCount",
+            "todayHeldUpSeconds",
+            "heldUpSeconds",
+            "toldAgent",
+            "episode",
+            "untilMs",
+        ])
+    );
+    assert_eq!(fact["heldUpSeconds"], 2940);
+    assert_eq!(fact["todayCompactionCount"], 1);
+    assert_eq!(fact["todayHeldUpSeconds"], 1440);
+    assert!(fact["episode"].as_str().is_some_and(|key| !key.is_empty()));
+    request.body["hideEpisode"] = fact["episode"].clone();
+    let hidden = dispatch(&state, &request).await.unwrap();
+    assert!(hidden["load"].get("line").is_none());
+    assert_eq!(hidden["load"]["episode"], fact["episode"]);
+    request.body["future"] = json!(true);
+    assert!(dispatch(&state, &request).await.is_err());
+    worker.abort();
+}
+
+#[tokio::test]
+async fn agent_load_reuses_the_runtime_inspection_error_on_a_bad_clock() {
+    let (_root, _destination, state) = claude_agent(None).await;
+    let error = crate::agent_compaction::read(
+        &state,
+        &json!({"schemaVersion":1,"agentId":"coordinator-1","dayStartMs":0}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "agent_runtime_inspect_request_invalid");
+}
+
+#[tokio::test]
+async fn compaction_start_pass_follows_unmanaged_terminals_without_a_view() {
+    let (root, _destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let now = crate::now_ms().unwrap();
+    append_records(root.path(), &[boundary(now, 20)]);
+    let state = std::sync::Arc::new(state);
+    let mut feed = state.agent_runtime_changes.feed();
+    let worker = tokio::spawn(crate::agent_compaction::run_loop(state.clone()));
+    tokio::time::timeout(std::time::Duration::from_secs(8), feed.next())
+        .await
+        .unwrap()
+        .unwrap();
+    worker.abort();
+}
+
+#[tokio::test]
+async fn compaction_restart_recognizes_the_typed_notice_in_claudes_record() {
+    terminal_restart(AgentInteractionProfileV1::NativeCli, &[5, 3, 1]).await;
+    terminal_restart(AgentInteractionProfileV1::NativeCli, &[10, 8, 6, 4, 2]).await;
+}
+
+#[tokio::test]
+async fn compaction_chat_recovers_a_receipt_from_its_former_terminal() {
+    terminal_restart(AgentInteractionProfileV1::StructuredProtocol, &[5, 3, 1]).await;
+}
+
+#[tokio::test]
+async fn compaction_startup_limits_cold_reads_as_well_as_binding() {
+    let (root, _destination, state) = claude_agent(None).await;
+    append_records(root.path(), &[boundary(crate::now_ms().unwrap(), 20)]);
+    crate::agent_compaction::checks::check_cold_permit(
+        &state,
+        AgentIdV1::new("coordinator-1").unwrap(),
+    )
+    .await;
+}
+
+async fn terminal_restart(mode: AgentInteractionProfileV1, ages: &[i64]) {
+    let (root, _destination, mut state, _) = setup_provider_mode(Vec::new(), "claude", mode).await;
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let now = crate::now_ms().unwrap();
+    for &hours in ages {
+        let stop = boundary(now - hours * 3_600_000, 20);
+        append_records(root.path(), &vec![stop.clone(); 6]);
+        if hours == ages[0] {
+            append_records(
+                root.path(),
+                &[
+                    json!({"type":"user","timestamp":stop["timestamp"],"message":{"role":"user",
+                "content":"Dure · coordinator-1\n\nDure: you may have too much to do. In the last 3 hours you compacted 6 times."}}),
+                ],
+            );
+        }
+    }
+    let body = json!({"schemaVersion":1,"agentId":"coordinator-1","dayStartMs":now});
+    let answer = crate::agent_compaction::read(&state, &body).await.unwrap();
+    assert_eq!(answer["load"]["line"], "often");
+    assert_eq!(answer["load"]["toldAgent"], true);
+}
+
+async fn open_question() -> (TempDir, TempDir, ServiceState) {
+    let (root, destination, mut state) = claude_agent(None).await;
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({"activity":"working","attention":"input_required","attention_id":"question-1"}),
+        false,
+        None,
+    );
+    (root, destination, state)
+}
+
+#[tokio::test]
+async fn compaction_open_question_blocks_neither_another_agent_nor_its_own_view() {
+    let (root, _destination, mut state) = open_question().await;
+    let path = &state.hmux_identity.executable_path;
+    let script = fs::read_to_string(path).unwrap();
+    let gate = root.path().join("block");
+    let calls = root.path().join("calls");
+    write_fixture_executable(
+        path,
+        format!(
+            "#!/bin/sh\necho attempt >> '{}'\nwhile test -f '{}'; do sleep 0.05; done\n{}",
+            calls.display(),
+            gate.display(),
+            script
+        ),
+    );
+    state.hmux_identity = resolve_hmux_toolchain_identity(
+        path,
+        &state.hmux_identity.runtime_executable_path,
+        &state.hmux_identity.discovery_root,
+    )
+    .unwrap();
+    make_fixture_mutation_authority(&mut state);
+    let now = crate::now_ms().unwrap();
+    let boundary = boundary(now, 20);
+    append_records(root.path(), &vec![boundary.clone(); 5]);
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    let state = std::sync::Arc::new(state);
+    let mut feed = state.agent_runtime_changes.feed();
+    state.compactions.runtime_changed(&id);
+    let worker = tokio::spawn(crate::agent_compaction::run_loop(state.clone()));
+    let wait = std::time::Duration::from_secs(8);
+    tokio::time::timeout(wait, feed.next())
+        .await
+        .unwrap()
+        .unwrap();
+    let attempts = || fs::read_to_string(&calls).unwrap().lines().count();
+    let before = attempts();
+    fs::write(&gate, "").unwrap();
+    append_records(root.path(), std::slice::from_ref(&boundary));
+    tokio::time::timeout(wait, async {
+        while attempts() == before {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    crate::agent_compaction::verify_unblocked_for_test(&state, &id).await;
+    fs::remove_file(&gate).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let after = attempts();
+    append_records(root.path(), &[boundary]);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(attempts(), after);
+    worker.abort();
+}
+
+#[tokio::test]
+async fn compaction_an_open_question_starts_no_pause() {
+    let (_root, _destination, state) = open_question().await;
+    crate::agent_compaction::checks::check_no_terminal_pause(
+        &state,
+        &AgentIdV1::new("coordinator-1").unwrap(),
+    )
+    .await;
+}

@@ -357,6 +357,24 @@ checked commit and links to failed checks. `--json` keeps `pullRequests[].checks
 even after a close or merge. A repository the backend can't ask about gets
 one line saying why.
 
+`dure runs follow-checks NAME` shows the agent, branch, open pull requests
+and whether Dure tells the agent about failed checks. It is off by default.
+The agent needs its own branch. Dure skips the repository's default branch
+once GitHub identifies it. Add `on` even before a pull request opens,
+or `off` to stop and cancel any message still waiting. Dure
+sends one message per failing commit on each open pull request, including
+a failure that still stands when you switch it on. A new commit, changed
+checks, a close, a merge or the end of the watch cancels a waiting message.
+If Dure cancels it and the failure returns, Dure can send it again, even
+after a reopening.
+A message you cancel stays cancelled. While GitHub cannot answer, Dure
+leaves queued messages in place and waits before sending anything new.
+The message waits for the next turn and wakes a resting agent. It grants
+no extra permission to push, publish, answer or merge. `dure runs show NAME`
+says what was sent, what waits and when a person is needed (`run.followChecks` in
+`--json`). If a terminal without an inbox may already have received the
+text before a crash, Dure reports uncertainty and avoids typing it twice.
+
 A child that stopped at its provider's usage or rate limit says so, with when the
 limit resets if that is known. The parent hears nothing while account recovery
 moves the child to another account, for up to ten minutes. Otherwise the Message
@@ -810,11 +828,16 @@ over and ends the wait.
 An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
 `--json`, `chatRuntime.turnFailure` for a chat agent; Claude reports its 5-hour,
-weekly and per-model limits as `rate_limit`). For a chat agent that recovery does
-not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
-2d 3h`, `chatRuntime.limitResetsAtMs`), when its provider or this machine's usage
+weekly and per-model limits as `rate_limit`). For a chat agent, or a
+Claude or Antigravity terminal, that recovery does not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
+2d 3h`, `limitStop.resetsAtMs`), when its provider or this machine's usage
 readings say. Do not send it work before the limit resets, unless it moved to
-another account since: that message starts a turn that stops the same way. On
+another account or model since: that message starts a turn that stops the same way.
+Where the limit is one group of models', as with Antigravity, `CONTINUES` names
+the group (`no, Gemini Models limit resets in 2h 10m`, `limitStop.models`). The
+login's other models still run: `dure runtime switch AGENT_ID chat|terminal --model
+MODEL` keeps the conversation and goes on with one of them, then `dure send` it a
+message. On
 current Hosts a `--track` message waits
 instead while this machine's usage readings show the limit has not reset; its
 wake is held until then and delivered within minutes after the reset, which

@@ -9,7 +9,7 @@ import type { AttentionEpisodeKind } from "@/lib/agents/agentAttentionStore";
 import {
 	type AgentAttentionSource,
 	deriveAttentionResolution,
-	type SignOutSighting,
+	type EpisodeSighting,
 } from "@/lib/agents/agentAttentionWatch";
 import type {
 	AgentDisplayState,
@@ -161,7 +161,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 	let approvalSignatures = new Map<string, string>();
 	let turnCompletedCounts = new Map<string, string>();
 	let waitingSince = new Map<string, number>();
-	let signOutsSeen = new Map<string, SignOutSighting>();
+	let episodesSeen = new Map<string, EpisodeSighting>();
 	let before: HmuxAgentRuntimeState | undefined;
 	return item.steps.map((step, index) => {
 		const hmux = desktopReading(step.reading);
@@ -184,7 +184,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 				approvalSignatures,
 				turnCompletedCounts,
 				waitingSince,
-				signOutsSeen,
+				episodesSeen,
 				nowMs: START_MS + (step.signOutAgeMs ?? index),
 			},
 		);
@@ -217,7 +217,7 @@ function replay(item: Case): { readonly shows: Shows; readonly told: Due[] }[] {
 		approvalSignatures = resolved.approvalSignatures;
 		turnCompletedCounts = resolved.turnCompletedCounts;
 		waitingSince = resolved.waitingSince;
-		signOutsSeen = resolved.signOutsSeen;
+		episodesSeen = resolved.episodesSeen;
 		before = hmux;
 		return { shows, told };
 	});
@@ -249,10 +249,13 @@ describe("the shared table of Host readings", () => {
 			for (const step of item.steps) {
 				const word = step.shows.displayState as AgentDisplayState;
 				expect(Object.keys(AGENT_STATUS_MARK)).toContain(word);
-				expect(["signedOut", "unknown"]).not.toContain(word);
+				expect(["signedOut", "limit", "unknown"]).not.toContain(word);
 				expect(
 					presentedDisplayState({
-						displayState: word as Exclude<AgentDisplayState, "signedOut">,
+						displayState: word as Exclude<
+							AgentDisplayState,
+							"signedOut" | "limit"
+						>,
 						...(step.shows.signedOut ? { signedOut: true } : {}),
 					}),
 				).toBe(step.shows.signedOut ? "signedOut" : word);

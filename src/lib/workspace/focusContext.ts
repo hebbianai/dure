@@ -1,3 +1,4 @@
+import { pathBasename } from "@/lib/files/paths";
 import { sessionKindExecutionProfile } from "@/lib/terminal/sessionKindExecutionProfile";
 import { agentIdFromPane } from "@/lib/workspace/layout/agentPaneParameters";
 import type { SerializedPanelRef } from "@/lib/workspace/layout/layoutLifecycle";
@@ -40,8 +41,6 @@ export function focusContextForPane(
 	terminalLabel: string,
 ): FocusContext | null {
 	if (!pane) return null;
-	const segment = (path: string) =>
-		path.replace(/\/+$/, "").split("/").filter(Boolean).pop() || path;
 	if (pane.component === "agent") {
 		const agentId = agentIdFromPane(pane);
 		const agent = state.agents.find((candidate) => candidate.id === agentId);
@@ -55,7 +54,7 @@ export function focusContextForPane(
 			cwd: agent.worktreePath,
 			source: sessionKindExecutionProfile(agent.sessionKind).transport,
 			hostId: project?.sshHostId,
-			label: segment(agent.worktreePath),
+			label: pathBasename(agent.worktreePath),
 		};
 	}
 	const params = pane.params as {
@@ -70,7 +69,7 @@ export function focusContextForPane(
 			key: pane.id,
 			cwd,
 			source: "local",
-			label: cwd ? segment(cwd) : terminalLabel,
+			label: cwd ? pathBasename(cwd) : terminalLabel,
 		};
 	}
 	if (pane.component === "ssh") {
@@ -80,7 +79,7 @@ export function focusContextForPane(
 			cwd,
 			source: "ssh",
 			hostId: params.hostId,
-			label: cwd ? segment(cwd) : "ssh",
+			label: cwd ? pathBasename(cwd) : "ssh",
 		};
 	}
 	return null;

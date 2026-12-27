@@ -4,7 +4,10 @@ import type {
 } from "@/lib/agents/accountRecoveryContract";
 import type { AgentReadMarks, AgentTurns } from "@/lib/agents/agentReadMarks";
 import { shallow } from "zustand/shallow";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type {
+	AgentDisplayState,
+	RestingAfterFailure,
+} from "@/lib/agents/agentStateModel";
 import type { SessionRuntimeStoreSlice } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 
 export type SpacesRuntimeRecords = Pick<
@@ -29,7 +32,7 @@ type AttentionRecords = {
 	recoveryLimits: Record<string, RecoveryLimitReached>;
 	switchingAccount: Record<string, true>;
 	restingSince: Record<string, number>;
-	restingAfterFailure: Record<string, true>;
+	restingAfterFailure: Record<string, RestingAfterFailure>;
 	waitsForLead: Record<string, true>;
 };
 
