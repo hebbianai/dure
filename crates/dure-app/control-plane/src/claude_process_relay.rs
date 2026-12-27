@@ -486,34 +486,25 @@ impl ExecutableIdentity {
             u64::try_from(value)
                 .map_err(|_| RelayError::contract("launch_command_identity_invalid"))
         };
-        let (device, changed) = (
-            Self::decimal(&self.device)?,
-            [
-                Self::decimal(&self.changed_seconds)?,
-                Self::decimal(&self.changed_nanoseconds)?,
-            ],
-        );
-        // Node, which wrote the identity down, tells the drive by the lower
-        // half of its number on Windows, and when a file changed by a time
-        // that isn't at hand here.
-        let same_drive =
-            device == state.device || cfg!(windows) && device == state.device & 0xffff_ffff;
-        let unchanged = cfg!(windows)
-            || changed
-                == [
-                    counted(state.changed_seconds)?,
-                    counted(state.changed_nanoseconds)?,
-                ];
+        // Node wrote the identity down. On Windows it gives the lower half of
+        // the drive's number, as `state` does; another one may give all of it.
+        let device = Self::decimal(&self.device)?;
+        let device = if cfg!(windows) {
+            device & u64::from(u32::MAX)
+        } else {
+            device
+        };
         if !entry.metadata().is_file()
             || entry.is_link()
             || !crate::may_run(entry.metadata())
             || entry.others_may_write()
             || !entry.is_the_systems() && !entry.is_this_accounts()
             || entry.links() != 1
-            || !unchanged
-            || !same_drive
+            || state.device != device
             || state.inode != Self::decimal(&self.inode)?
             || state.size != Self::decimal(&self.size)?
+            || counted(state.changed_seconds)? != Self::decimal(&self.changed_seconds)?
+            || counted(state.changed_nanoseconds)? != Self::decimal(&self.changed_nanoseconds)?
             || counted(state.modified_seconds)? != Self::decimal(&self.modified_seconds)?
             || counted(state.modified_nanoseconds)? != Self::decimal(&self.modified_nanoseconds)?
         {
