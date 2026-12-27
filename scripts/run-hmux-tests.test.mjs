@@ -695,8 +695,9 @@ describe("Hmux test guardian", () => {
       );
       // A run of libraries names the runtime binary too. Without it no target in the
       // run uses anyhow as a normal dependency, only the prost-derive proc macro
-      // does, so cargo builds anyhow with the build-override profile and rebuilds
-      // prost-derive, prost, terminal-state-protocol and hmux-host.
+      // does, so cargo builds anyhow with the build-override profile. Whenever that
+      // differs from the dependencies' profile, as their debug info once did, cargo
+      // rebuilds prost-derive, prost, terminal-state-protocol and hmux-host.
       if (command.includes(" --lib")) expect(command).toMatch(/ --lib (--bins|--bin hmux-runtime) /);
     }
     // The two ghostty parts cut the crates' test programs by name, so between
