@@ -157,6 +157,7 @@ async function cancelUninstall() {
   const warning = await eventually("the uninstaller warns about open terminals", () =>
     powershell(`
       Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+      Add-Type -Namespace Smoke -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr command, IntPtr control);'
       $ui = [Windows.Automation.AutomationElement]
       $all = [Windows.Automation.Condition]::TrueCondition
       foreach ($window in $ui::RootElement.FindAll('Children', $all)) {
@@ -164,9 +165,9 @@ async function cancelUninstall() {
         $text = $parts | Where-Object { $_.Current.Name -like 'Terminals still open*' } | Select-Object -First 1
         if (-not $text) { continue }
         $box = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($text)
-        $cancel = $box.FindAll('Children', $all) | Where-Object { $_.Current.Name -eq 'Cancel' } | Select-Object -First 1
         $text.Current.Name
-        $cancel.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        # What a press of its Cancel button sends: WM_COMMAND with IDCANCEL.
+        [void][Smoke.User32]::PostMessage([IntPtr]$box.Current.NativeWindowHandle, 0x111, [IntPtr]2, [IntPtr]::Zero)
         break
       }`),
   );
