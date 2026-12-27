@@ -229,18 +229,30 @@ export async function collectAgentRemoval(options) {
   // When any listed name changed, pass the selected Agent's exact ID so the
   // app cannot interpret the word for another Agent.
   const selector = choice?.agent && namesChanged(now) ? choice.agent.id : whole.agentId ?? typed;
-  const targetRemote = Boolean(options.targetRemote)
-    || (backendId !== undefined && backendId !== "local")
-    || Boolean(choice?.agent && agentNamedBackend(choice.agent));
-  return removeSelectedAgent({ ...options, resolveBackend, selector, targetRemote, ...runFallback });
+  const targetKnownLocal = options.targetKnownLocal
+    ?? knownLocalTarget({ backendId, choice, registry: now, selector });
+  return removeSelectedAgent({ ...options, resolveBackend, selector, targetKnownLocal, ...runFallback });
+}
+
+/** Whether the stop target is known to run on this computer's local backend.
+ * Only then can `/hmux/stop` skip looking up `callerClient`; any remote or
+ * unlisted target fetches `callerClient` when running inside an agent, and the
+ * app selects `caller` or `callerClient` from its exact route authority. */
+function knownLocalTarget({ backendId, choice, registry, selector, agentId }) {
+  if (backendId !== undefined) return backendId === "local";
+  const agent = choice?.agent
+    ?? (registry?.state === "available" && (agentId || selector)
+      ? matchingAgents(registry, agentId ?? selector).find((entry) => !agentId || entry.id === agentId)
+      : undefined);
+  return agent ? (agentPlacement(agent) ?? "local") === "local" : false;
 }
 
 async function removeSelectedAgent(request) {
   const { appServer, requestApp = loopbackFetch, selector, agentId, resolveBackend, requestBackend, command,
-    registry, strict, scopedBackend, environment = process.env, identify = identifyCaller, targetRemote = false } = request;
+    registry, strict, scopedBackend, environment = process.env, identify = identifyCaller } = request;
   const caller = appServer ? callerClaim(environment) : null;
-  const isRemote = targetRemote || (request.backendId !== undefined && request.backendId !== "local");
-  const callerClient = caller && isRemote ? await identify({ caller }).catch(() => undefined) : undefined;
+  const local = request.targetKnownLocal ?? knownLocalTarget({ backendId: request.backendId, registry, selector, agentId });
+  const callerClient = caller && !local ? await identify({ caller }).catch(() => undefined) : undefined;
   const { receipt, httpOk } = appServer
     ? await requestAppStop(appServer, { ...request, caller: caller ?? undefined, callerClient }, requestApp)
     : { receipt: appServerMissingReceipt(), httpOk: false };

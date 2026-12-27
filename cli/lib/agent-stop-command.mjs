@@ -230,7 +230,7 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   // The Agent just checked, and no other, by its ID.
   return { ...await collectAgentRemoval({ selector: id, targetPanelId, appServer, requestApp, requestBackend,
     command: "stop", environment, identify,
-    targetRemote: Boolean(backend && backend.profile?.transport?.kind !== "local"),
+    targetKnownLocal: backend ? backend.profile?.transport?.kind === "local" : undefined,
     resolveBackend: async () => backend ?? resolveBackend(undefined) }), notice: NOTICE,
     ...(stake === null ? { stakeUnknown: backend ? "backend_too_old" : "no_backend" } : {}) };
 }

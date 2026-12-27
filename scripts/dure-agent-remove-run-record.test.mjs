@@ -33,7 +33,7 @@ function stopWith(results, runs = [run]) {
   const bodies = () => requestBackend.mock.calls.map(([, request]) => request.body);
   return { requestBackend, operations, bodies,
     stop: (selector = run.agentId) => collectRunRecordRemoval({ selector, appReceipt,
-      resolveBackend: async () => backend, requestBackend }) };
+      resolveBackend: async () => backend, requestBackend, environment: {} }) };
 }
 
 describe("removing a Run the app has not opened", () => {
@@ -61,7 +61,7 @@ describe("removing a Run the app has not opened", () => {
   it("reports an app it cannot reach as a failed stop instead of exiting, and reaches no backend", async () => {
     const resolveBackend = vi.fn(async () => backend);
     const report = await collectAgentRemoval({ selector: "project/worker", appServer: { port: 1, token: "t" },
-      resolveBackend, requestApp: async () => { throw new Error("connect ECONNREFUSED"); } });
+      resolveBackend, requestApp: async () => { throw new Error("connect ECONNREFUSED"); }, environment: {} });
     expect(report).toEqual({ apiVersion: "dure.agent-stop/v1", ok: false, error: { code: "app_server_request_failed",
       message: "App server request failed: connect ECONNREFUSED" } });
     expect(resolveBackend).not.toHaveBeenCalled();
@@ -78,7 +78,7 @@ describe("removing a Run the app has not opened", () => {
     };
     const f = stopWith({ "dispatch.stop.status": stopResult({ status: "workspace_preserved", runtime: {} }, 3) });
     const stop = (selector) => collectAgentRemoval({ selector, appServer: { port: 4321, token: "app-token" },
-      resolveBackend: async () => backend, requestApp, requestBackend: f.requestBackend });
+      resolveBackend: async () => backend, requestApp, requestBackend: f.requestBackend, environment: {} });
     expect(await stop("agent-presented")).toMatchObject({ ok: true, agent: { id: "agent-presented" } });
     expect(f.operations()).toEqual([]);
     expect(await stop(run.agentId)).toMatchObject({ ok: true, agent: { id: run.agentId },
@@ -113,7 +113,7 @@ describe("removing a Run the app has not opened", () => {
     });
     const remove = (selector, registry = { state: "available", agents: [] }, backendId) => collectAgentRemoval({
       selector, appServer: { port: 4321, token: "app-token" }, registry, resolveBackend: async () => backend, requestApp,
-      requestBackend, backendId });
+      requestBackend, backendId, environment: {} });
     expect(await remove("123456")).toMatchObject({ ok: true, agent: { id: `agent-${part("12345678")}` } });
     const refused = await remove("970661");
     expect(refused).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous" } });
@@ -161,7 +161,7 @@ describe("removing a Run the app has not opened", () => {
     const requestApp = async () => new Response(JSON.stringify(appReceipt), { status: 409 });
     for (const resolveBackend of [async () => { throw new Error("no profile"); }, async () => ({ error: { code: "x" } })]) {
       const report = await collectAgentRemoval({ selector: "970661", appServer: { port: 4321, token: "t" },
-        registry: { state: "available", agents: [] }, resolveBackend, requestApp,
+        registry: { state: "available", agents: [] }, resolveBackend, requestApp, environment: {},
         requestBackend: async () => { throw new Error("unreachable"); } });
       expect(report).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: false });
     }
@@ -411,24 +411,60 @@ describe("removing a Run the app has not opened", () => {
       }
     });
 
-    it("forwards caller to /hmux/stop when the app presents the Agent", async () => {
-      const appBodies = [];
-      const report = await collectAgentRemoval({
-        selector: "agent-presented",
+    it("forwards caller to /hmux/stop without identify for known-local listed Agents, and includes callerClient for remote and bulk removals", async () => {
+      const validClientId = "client-1234567890abcdef";
+      const localIdentify = vi.fn(async () => ({ clientId: validClientId, agentId: "agent-lead" }));
+      const localBodies = [];
+      const localReport = await collectAgentRemoval({
+        selector: "local-worker",
+        registry: {
+          state: "available",
+          agents: [{ id: "agent-local-1", name: "local-worker", runtimeBinding: { source: "local", hostId: "local" } }],
+        },
         appServer: { port: 4321, token: "t" },
         resolveBackend: async () => backend,
+        requestBackend: vi.fn(async () => ({ result: { schemaVersion: 1, runs: [], nextCursor: null } })),
         requestApp: async (_url, init) => {
-          appBodies.push(JSON.parse(init.body));
+          localBodies.push(JSON.parse(init.body));
           return new Response(JSON.stringify({
             ok: true,
-            agent: { id: "agent-presented" },
+            agent: { id: "agent-local-1" },
             dispatchStop: { status: "workspace_preserved" },
           }), { status: 200 });
         },
         environment: { DURE_AGENT_ID: "agent-lead" },
+        identify: localIdentify,
       });
-      expect(report.ok).toBe(true);
-      expect(appBodies).toEqual([{ name: "agent-presented", confirm: true, caller: { agentId: "agent-lead" } }]);
+      expect(localReport.ok).toBe(true);
+      expect(localIdentify).not.toHaveBeenCalled();
+      expect(localBodies).toEqual([{ name: "local-worker", confirm: true, caller: { agentId: "agent-lead" } }]);
+
+      // Bulk removal (`agentId` with no registry) calls identify and forwards callerClient.
+      const bulkIdentify = vi.fn(async () => ({ clientId: validClientId, agentId: "agent-lead" }));
+      const bulkBodies = [];
+      const bulkReport = await collectAgentRemoval({
+        agentId: "agent-remote-1",
+        appServer: { port: 4321, token: "t" },
+        resolveBackend: async () => backend,
+        requestApp: async (_url, init) => {
+          bulkBodies.push(JSON.parse(init.body));
+          return new Response(JSON.stringify({
+            ok: true,
+            agent: { id: "agent-remote-1" },
+            dispatchStop: { status: "workspace_preserved" },
+          }), { status: 200 });
+        },
+        environment: { DURE_AGENT_ID: "agent-lead" },
+        identify: bulkIdentify,
+      });
+      expect(bulkReport.ok).toBe(true);
+      expect(bulkIdentify).toHaveBeenCalledOnce();
+      expect(bulkBodies).toEqual([{
+        agentId: "agent-remote-1",
+        confirm: true,
+        caller: { agentId: "agent-lead" },
+        callerClient: { clientId: validClientId, agentId: "agent-lead" },
+      }]);
     });
   });
 });

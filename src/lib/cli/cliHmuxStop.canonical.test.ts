@@ -295,6 +295,7 @@ describe("CLI canonical Agent cleanup", () => {
 	});
 
 	it("forwards caller on local routes and callerClient on ssh routes without leaking local caller", async () => {
+		const validClientId = "client-1234567890abcdef";
 		backend.status.mockResolvedValue({
 			receipt: receipt("planned"),
 			routeAuthority: authority,
@@ -304,7 +305,7 @@ describe("CLI canonical Agent cleanup", () => {
 			{
 				name: agent.id,
 				caller: { agentId: "agent-lead" },
-				callerClient: { clientId: "client-1", agentId: "agent-lead" },
+				callerClient: { clientId: validClientId, agentId: "agent-lead" },
 			},
 			"local-caller",
 			runtime(),
@@ -338,7 +339,7 @@ describe("CLI canonical Agent cleanup", () => {
 			{
 				name: agent.id,
 				caller: { agentId: "agent-lead" },
-				callerClient: { clientId: "client-1", agentId: "agent-lead" },
+				callerClient: { clientId: validClientId, agentId: "agent-lead" },
 			},
 			"ssh-caller",
 			runtime(),
@@ -347,7 +348,25 @@ describe("CLI canonical Agent cleanup", () => {
 		expect(backend.apply).toHaveBeenCalledWith(
 			receipt("planned"),
 			sshAuthority,
-			{ callerClient: { clientId: "client-1", agentId: "agent-lead" } },
+			{ callerClient: { clientId: validClientId, agentId: "agent-lead" } },
+		);
+
+		// A malformed callerClient (such as a short clientId the backend would
+		// reject) is dropped instead of failing the stop.
+		backend.apply.mockClear();
+		useStore.setState({ agents: [agent] });
+		const badClientResult = await handleCliHmuxStop(
+			{
+				name: agent.id,
+				callerClient: { clientId: "client-1", agentId: "agent-lead" },
+			},
+			"ssh-bad-caller",
+			runtime(),
+		);
+		expect(badClientResult?.ok).toBe(true);
+		expect(backend.apply).toHaveBeenCalledWith(
+			receipt("planned"),
+			sshAuthority,
 		);
 	});
 });

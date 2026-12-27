@@ -39,7 +39,7 @@ function fixture({ stake = nothing, capabilities = [STAKE], stop = { schemaVersi
     return { result: answer };
   });
   const collect = (selector, options = {}) => collectAgentStop({ selector, registry: { state: registryState, agents, clientPresentation: savedClientPresentation(panes) },
-    appServer: { port: 4321, token: "t" }, requestBackend,
+    appServer: { port: 4321, token: "t" }, requestBackend, environment: {},
     requestApp: async (_url, init) => {
       app.push(JSON.parse(init.body));
       return new Response(JSON.stringify({ ok: true, agent: { id: run.agentId, name: run.name },
@@ -382,12 +382,13 @@ describe("dure stop acts on the one Agent it checked", () => {
     });
 
     // Remote SSH backend with client_outbox.v1 gets callerClient instead of local caller.
+    const validClientId = "client-1234567890abcdef";
     const remote = fixture({ capabilities: [STAKE, CALLER_CAP, "client_outbox.v1"] });
     expect((await remote.collect("lead", {
       keep: true,
       backendId: "devbox",
       environment: env,
-      identify: async () => ({ clientId: "client-1", agentId: "agent-parent" }),
+      identify: async () => ({ clientId: validClientId, agentId: "agent-parent" }),
     })).ok).toBe(true);
     expect(remote.requestBackend.mock.calls.at(-1)[1]).toMatchObject({
       operation: "agent_runtime.stop",
@@ -395,7 +396,7 @@ describe("dure stop acts on the one Agent it checked", () => {
       body: {
         schemaVersion: 1,
         agentId: "agent-lead",
-        callerClient: { clientId: "client-1", agentId: "agent-parent" },
+        callerClient: { clientId: validClientId, agentId: "agent-parent" },
       },
     });
     expect(remote.requestBackend.mock.calls.at(-1)[1].body.caller).toBeUndefined();

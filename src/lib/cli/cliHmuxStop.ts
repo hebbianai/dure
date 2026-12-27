@@ -11,12 +11,12 @@ import {
 	resolveAgentByName,
 	resolveExactAgent,
 } from "@/lib/hmux/identity/hmuxAgentTarget";
+import { validSpawnParentClient } from "../../../cli/lib/contracts/spawn-parent.mjs";
 import type { DureAgentStopCallerV1 } from "@/lib/ipc/dureAgentStop";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import {
 	isDureBackendProfileIdV1,
 	isDureDomainIdV1,
-	isDureWireTokenV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import { cleanupExitedManagedAgentRegistration } from "@/lib/sessions/cleanup/exitedManagedAgentCleanupRuntime";
@@ -166,16 +166,11 @@ function parseStopCaller(
 		}
 		return undefined;
 	}
-	const client = asRecord(params.callerClient);
-	if (
-		client &&
-		isDureWireTokenV1(client.clientId) &&
-		isDureDomainIdV1(client.agentId)
-	) {
+	if (validSpawnParentClient(params.callerClient)) {
 		return {
 			callerClient: {
-				clientId: client.clientId,
-				agentId: client.agentId,
+				clientId: params.callerClient.clientId,
+				agentId: params.callerClient.agentId,
 			},
 		};
 	}
