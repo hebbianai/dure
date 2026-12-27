@@ -16,6 +16,7 @@ import { nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import { nativeFinalResponse } from "@/lib/agents/nativeFinalResponse";
 import { t } from "@/lib/i18n";
 import { readProviderConversationTranscript } from "@/lib/ipc/conversations";
+import type { AgentRehostSurface } from "@/lib/workspace/window/agentSessionWindowRehost";
 import type { Agent } from "@/types";
 
 /** Both docked and detached panes keep the same native terminal mounted and
@@ -27,7 +28,7 @@ export function NativeAgentResponseView({
 	agent,
 	disabled = false,
 	shown,
-	paneId,
+	rehost,
 	launchSelection,
 	setView,
 	children,
@@ -36,9 +37,8 @@ export function NativeAgentResponseView({
 	disabled?: boolean;
 	/** The pane is its group's shown tab. */
 	shown?: boolean;
-	/** The pane this view presents the agent in, when it is one in this
-	 * window. */
-	paneId?: string;
+	/** The source pane's update strip and action, local or mirrored. */
+	rehost?: AgentRehostSurface;
 	/** The launch pills the toolbar shows over the terminal; the
 	 * Conversation's composer shows them instead while it is presented. */
 	launchSelection?: AgentLaunchSelectionSurface;
@@ -146,7 +146,7 @@ export function NativeAgentResponseView({
 							state={state}
 							chat={chat}
 							shown={shown}
-							paneId={paneId}
+							rehost={rehost}
 							launchSelection={launchSelection}
 							onContinueInTerminal={() => {
 								void setView("terminal").catch((error) =>
