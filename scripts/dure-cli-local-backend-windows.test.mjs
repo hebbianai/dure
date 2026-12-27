@@ -1,11 +1,13 @@
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { appHome, loadBackendProfiles, parseBackendProfiles, requireBackendProfileNoFollowFlag } from "../cli/lib/backend-profiles.mjs";
-import { exchangeLocalBackendRequest } from "../cli/lib/backend-transport.mjs";
-import { descriptorSocketPath, resolveLocalBackendExecutable, syncDirectory } from "../cli/lib/local-backend.mjs";
+import { exchangeLocalBackendRequest, performBackendProfileRequest } from "../cli/lib/backend-transport.mjs";
+import { validDescriptorSocket, resolveLocalBackendExecutable, syncDirectory } from "../cli/lib/local-backend.mjs";
 import { localBackendServiceEnvironment } from "../cli/lib/local-backend-environment.mjs";
 import { profileForDescriptor } from "../cli/lib/local-backend-profile.mjs";
 import { openStartReport, serviceStartLimitMs, startedProcess, untilServiceReady } from "../cli/lib/local-backend-service-wait.mjs";
@@ -14,7 +16,7 @@ import { ownerDirectory, regularProgram, retryOwnerWrite } from "../cli/lib/owne
 import { readOwnerFile } from "../cli/lib/owner-file-read.mjs";
 
 const generation = "local-v1-0123456789abcdef0123456789abcdef";
-const name = "\\\\.\\pipe\\dure-fb3b22a188559572d372d11b29717274";
+const name = "\\\\.\\pipe\\dure-" + randomBytes(16).toString("hex");
 const pipe = { kind: "windows_named_pipe", name };
 const windows = "win32";
 const roots = [];
@@ -28,38 +30,26 @@ function fixture() {
   roots.push(root);
   const backend = join(root, "backend");
   mkdirSync(backend);
-  return { root, key: join(backend, "local-names") };
+  return { root, key: join(backend, "owner-record") };
 }
 
 describe("Windows local backend", () => {
-  it("binds the pipe to all 32 raw bytes, the generation socket name and a zero", () => {
-    const { root, key } = fixture();
-    const address = (version = 5) => descriptorSocketPath(root, generation, version, windows);
-    const invalid = expect.objectContaining({ code: "local_backend_descriptor_invalid" });
-    expect(address).toThrow(invalid);
-    for (const size of [0, 31, 33]) {
-      writeFileSync(key, Buffer.alloc(size));
-      expect(address).toThrow(invalid);
-    }
-    writeFileSync(key, Buffer.from(Array.from({ length: 32 }, (_, i) => i)));
-    expect(address()).toBe(name);
-    for (const version of [1, 2, 3, 4, 6]) expect(() => address(version)).toThrow(invalid);
+  it("accepts only the complete lowercase Windows pipe name in schema 5", () => {
+    const valid = (socketPath, schemaVersion = 5) =>
+      validDescriptorSocket("unused", { generation, schemaVersion, socketPath }, windows);
+    expect(valid(name)).toBe(true);
+    for (const version of [1, 2, 3, 4, 6]) expect(valid(name, version)).toBe(false);
+    for (const other of [null, [name], name + "0", name + "\n", name.slice(0, -1), name.slice(0, -1) + "A",
+      name.replace("dure-", "other-"), "/tmp/dure.sock"]) expect(valid(other)).toBe(false);
     expect(profileForDescriptor({ socketPath: name, generation }, [], windows).transport.endpoint).toEqual(pipe);
-    linkSync(key, join(root, "another"));
-    expect(address).toThrow(invalid);
   });
 
-  it("verifies the catalog pipe against this home and generation before connecting", () => {
-    const { root, key } = fixture();
-    const configPath = join(root, "backend-profiles.json");
+  it("accepts a Windows catalog without reading other backend files", () => {
+    const configPath = join(fixture().root, "backend-profiles.json");
     const profile = profileForDescriptor({ socketPath: name, generation }, [], windows);
     const source = JSON.stringify({ schemaVersion: 1, kind: "dure.backend_profiles", profiles: [profile] });
     writeFileSync(configPath, source, { mode: 0o600 });
-    const load = () => loadBackendProfiles({ configPath, platform: windows });
-    writeFileSync(key, Buffer.from(Array.from({ length: 32 }, (_, i) => i)));
-    expect(load().profiles[0].transport.endpoint).toEqual(pipe);
-    writeFileSync(key, Buffer.alloc(32));
-    expect(load).toThrow(expect.objectContaining({ code: "backend_profiles_endpoint_invalid" }));
+    expect(loadBackendProfiles({ configPath, platform: windows }).profiles[0].transport.endpoint).toEqual(pipe);
     expect(() => parseBackendProfiles(source, { platform: "linux" }))
       .toThrow(expect.objectContaining({ code: "backend_profiles_endpoint_invalid" }));
   });
@@ -160,31 +150,111 @@ describe("Windows local backend", () => {
     expect(service).toBeNull();
   });
 
-  it.each(["EBUSY", "ENOENT", "after write", "timeout"])("bounds pipe retries without replay (%s)", async (failure) => {
-    const write = vi.fn();
-    const connect = vi.fn(() => {
-      const socket = Object.assign(new EventEmitter(), { destroy() {}, write });
-      queueMicrotask(() => {
-        if (failure === "after write" || connect.mock.calls.length === 2 && failure === "EBUSY") socket.emit("connect");
-        if (write.mock.calls.length && failure === "EBUSY") socket.emit("end");
-        else socket.emit("error", { code: failure === "ENOENT" ? failure : "EBUSY" });
-      });
-      return socket;
-    });
-    const result = await exchangeLocalBackendRequest(pipe, Buffer.from("request"), {
-      platform: windows, deadlineMs: failure === "timeout" ? 45 : 500, connect,
-    });
-    expect(result.kind).toBe(failure === "timeout" ? "timeout" : failure === "EBUSY" ? "success" : "unavailable");
-    if (failure !== "timeout") expect(connect).toHaveBeenCalledTimes(failure === "EBUSY" ? 2 : 1);
-    expect(write).toHaveBeenCalledTimes(["EBUSY", "after write"].includes(failure) ? 1 : 0);
-  });
-
   it("does not connect to another address or to a pipe from Unix", async () => {
     const connect = vi.fn();
+    const spawnProcess = vi.fn();
     for (const [platform, endpoint] of [["linux", pipe], [windows, { ...pipe, name: name + "0" }],
       [windows, { kind: "unix_socket", path: name }]]) {
-      await exchangeLocalBackendRequest(endpoint, Buffer.alloc(0), { platform, connect, deadlineMs: 50 });
+      await exchangeLocalBackendRequest(endpoint, Buffer.alloc(0), { platform, generation, spawnProcess, connect, deadlineMs: 50 });
     }
     expect(connect).not.toHaveBeenCalled();
+    expect(spawnProcess).not.toHaveBeenCalled();
+  });
+});
+
+describe("Windows local gateway", () => {
+  const profile = profileForDescriptor({ socketPath: name, generation }, [], windows);
+  const request = { operation: "backend.ping", body: { schemaVersion: 1 }, requestId: "test" };
+  const replaced = JSON.parse(readFileSync(new URL("../cli/lib/backend-gateway-replaced-status.json", import.meta.url)));
+  const options = { platform: windows, deadlineMs: 3_000, environment: { SystemRoot: process.env.SystemRoot } };
+  const perform = (overrides) => performBackendProfileRequest(profile, request, { ...options, ...overrides });
+
+  function fakeGateway(source) {
+    const children = [];
+    const spawnProcess = vi.fn((_program, argv, launch) => {
+      const child = spawn(process.execPath, ["-e", source, "--", ...argv], launch);
+      children.push(child);
+      return child;
+    });
+    return { spawnProcess, children };
+  }
+
+  it("passes the exact gateway arguments and one request on stdin to each sibling process", async () => {
+    const gateway = fakeGateway(`
+      const input = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      console.log(JSON.stringify({
+        schemaVersion: 1, apiVersion: "dure.backend-transport/v1", kind: "dure.backend.response",
+        requestId: input.requestId, backend: {
+          id: input.expected.backendId, generation: input.expected.generation,
+          protocol: input.expected.protocol.minimum, capabilities: [], observedAtMs: Date.now(),
+        },
+        result: { argv: process.argv.slice(1), operation: input.operation, body: input.body },
+      }));
+    `);
+    const results = await Promise.all([perform(gateway), perform(gateway)]);
+    expect(gateway.children).toHaveLength(2);
+    expect(gateway.children[0].pid).not.toBe(gateway.children[1].pid);
+    for (const [program, , launch] of gateway.spawnProcess.mock.calls) {
+      expect(program).toBe(join(import.meta.dirname, "..", "cli", "dure-control-plane.exe"));
+      expect(launch.windowsHide).toBe(true);
+      expect(launch.shell).toBeFalsy();
+    }
+    for (const reply of results) {
+      expect(reply.result).toEqual({
+        argv: ["gateway", "--socket-hex", Buffer.from(name, "utf8").toString("hex"), "--expected-generation", generation],
+        operation: request.operation, body: request.body,
+      });
+    }
+  });
+
+  it.each([0, 1, replaced])("maps a gateway exiting with %i before any answer", async (code) => {
+    const gateway = fakeGateway("process.exit(" + code + ")");
+    await expect(perform(gateway)).rejects.toMatchObject({
+      code: code === replaced ? "backend_transport_generation_mismatch" : "backend_transport_unavailable",
+    });
+    expect(gateway.spawnProcess).toHaveBeenCalledOnce();
+  });
+
+  it("does not treat a truncated answer as an unavailable endpoint", async () => {
+    const gateway = fakeGateway('process.stdout.write("{", () => process.exit(1));');
+    const chunks = [];
+    await expect(perform({
+      ...gateway, clearResponse: true, onStdout: (chunk) => chunks.push(chunk),
+    })).rejects.toMatchObject({ code: "backend_transport_malformed_response" });
+    expect(chunks).toEqual([Buffer.alloc(1)]);
+    expect(gateway.spawnProcess).toHaveBeenCalledOnce();
+  });
+
+  it("accepts only an absolute gateway override, independent of casing", async () => {
+    const gateway = fakeGateway("process.exit(1)");
+    for (const value of ["relative.exe", "C:\\Dure CLI\\gateway.exe"]) {
+      await expect(perform({
+        ...gateway, environment: { ...options.environment, Dure_Control_Plane_Bin: value },
+      })).rejects.toMatchObject({ code: "backend_transport_unavailable" });
+    }
+    expect(gateway.spawnProcess).toHaveBeenCalledOnce();
+    expect(gateway.spawnProcess.mock.calls[0][0]).toBe("C:\\Dure CLI\\gateway.exe");
+  });
+
+  it("reports a missing program as unavailable", async () => {
+    const missing = join(fixture().root, "missing.exe");
+    const spawnProcess = vi.fn((_, args, launch) => spawn(missing, args, launch));
+    await expect(perform({ spawnProcess })).rejects.toMatchObject({ code: "backend_transport_unavailable" });
+    expect(spawnProcess).toHaveBeenCalledOnce();
+  });
+
+  it.each(["timeout", "aborted", "output_limit"])("ends its own waiting process on %s", async (reason) => {
+    const controller = new AbortController();
+    const gateway = fakeGateway(reason === "timeout" ? "setInterval(() => {}, 1000);" :
+      'process.stdout.write("partial"); setInterval(() => {}, 1000);');
+    const onStdout = vi.fn(() => { if (reason === "aborted") controller.abort(); });
+    await expect(perform({
+      ...gateway, onStdout, signal: controller.signal, deadlineMs: reason === "timeout" ? 800 : 3_000,
+      maxResponseBytes: reason === "output_limit" ? 3 : 100,
+    })).rejects.toMatchObject({ code: "backend_transport_" + reason });
+    if (reason === "aborted") expect(onStdout).toHaveBeenCalled();
+    expect(gateway.children).toHaveLength(1);
+    expect(gateway.children[0].killed).toBe(true);
+    expect(gateway.children[0].exitCode !== null || gateway.children[0].signalCode !== null).toBe(true);
   });
 });

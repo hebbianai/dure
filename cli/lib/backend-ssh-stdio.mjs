@@ -1,14 +1,17 @@
 import { spawn } from "./program-launch.mjs";
 import { isReadable } from "node:stream";
 
-/** Settle only after close, so the connection can release its SSH material.
+export { exchangeCommandStdio as exchangeSshStdio };
+
+/** Local gateways and SSH share the same bounded, cancellable child.
+ * Settle only after close, so the connection can release its SSH material.
  * `input` is a Buffer or a readable stream, such as a large file range.
  * `onStdout(chunk)` hears what the command prints as it arrives, for an input
  * that answers it. */
-export function exchangeSshStdio(
+export function exchangeCommandStdio(
   argv,
   input,
-  { deadlineMs, maxResponseBytes, signal, onStdout, spawnProcess = spawn },
+  { deadlineMs, maxResponseBytes, signal, onStdout, spawnProcess = spawn, environment, clearResponse },
 ) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
@@ -20,6 +23,7 @@ export function exchangeSshStdio(
     let stdoutSize = 0;
     let stderrSize = 0;
     const stdout = [];
+    const sensitive = clearResponse ? Buffer.alloc(maxResponseBytes) : null;
     const stop = (kind) => {
       if (failure) return;
       failure = kind;
@@ -35,28 +39,32 @@ export function exchangeSshStdio(
     const finish = (code, closeSignal) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+      if (sensitive && (failure || code !== 0)) sensitive.fill(0);
       resolve({
         kind: failure ?? (code === 0 ? "success" : "nonzero"),
         ...(failure ? {} : { code, signal: closeSignal }),
-        stdout: Buffer.concat(stdout),
+        stdout: sensitive?.subarray(0, stdoutSize) ?? Buffer.concat(stdout),
       });
     };
     try {
       child = spawnProcess(argv[0], argv.slice(1), {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        ...(environment && { env: environment }),
       });
       child.stdout.on("data", (chunk) => {
-        if (failure) return;
-        stdoutSize += chunk.byteLength;
-        if (stdoutSize > maxResponseBytes) {
-          stop("output_limit");
-          return;
+        try {
+          if (failure) return;
+          if (stdoutSize + chunk.length > maxResponseBytes) return stop("output_limit");
+          if (sensitive) chunk.copy(sensitive, stdoutSize);
+          else stdout.push(Buffer.from(chunk));
+          stdoutSize += chunk.length;
+          onStdout?.(chunk);
+        } finally {
+          if (sensitive) chunk.fill(0);
         }
-        stdout.push(Buffer.from(chunk));
-        onStdout?.(chunk);
       });
-      // SSH stderr is not returned: count it without retaining credential or path diagnostics.
+      // Count stderr without retaining credentials or path diagnostics.
       child.stderr.on("data", (chunk) => {
         if (failure) return;
         stderrSize += chunk.byteLength;

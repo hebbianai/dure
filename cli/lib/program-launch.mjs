@@ -1,6 +1,6 @@
 import * as childProcess from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { posix, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { getSystemErrorMap } from "node:util";
 
 // The one place the CLI starts programs (scripts/lib/program-launch-boundary.mjs
@@ -36,6 +36,15 @@ export function environmentValue(env, name, platform = process.platform) {
   for (const key in env) keys.push(key);
   const key = keys.sort().find((candidate) => candidate.toUpperCase() === name);
   return key === undefined ? undefined : env[key];
+}
+
+/** Startup and local gateway calls use the same CLI installation. */
+export function controlPlaneProgram(environment, platform, cliScriptPath) {
+  const override = environmentValue(environment, "DURE_CONTROL_PLANE_BIN", platform);
+  if (override) return absoluteProgramPath(override, platform) ? override : null;
+  const paths = platform === "win32" ? win32 : posix;
+  const name = platform === "win32" ? "dure-control-plane.exe" : "dure-control-plane";
+  return cliScriptPath ? paths.join(paths.dirname(cliScriptPath), name) : join(import.meta.dirname, "..", name);
 }
 
 /** A regular file this process may run: on Windows any, elsewhere one with X_OK. */

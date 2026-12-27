@@ -6,7 +6,8 @@ import {
   savedSshDestination,
 } from "./backend-ssh-dial.mjs";
 import { PROFILE_SSH_OPTIONS } from "./backend-ssh-options.mjs";
-import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
+import { controlPlaneProgram } from "./program-launch.mjs";
+import { exchangeCommandStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import {
   BackendTransportError,
@@ -100,8 +101,8 @@ function failBackendLacks(profile, code, details) {
  * Only the gateway's own command gives that status meaning. */
 function gatewayFoundReplacement(profile, exchange) {
   return (
-    profile.transport.kind === "ssh" &&
-    profile.transport.endpoint.kind === "unix_socket" &&
+    ((profile.transport.kind === "ssh" && profile.transport.endpoint.kind === "unix_socket") ||
+      (profile.transport.kind === "local" && profile.transport.endpoint.kind === "windows_named_pipe")) &&
     exchange?.kind === "nonzero" &&
     !exchange.signal &&
     exchange.code === GATEWAY_BACKEND_REPLACED_STATUS
@@ -572,6 +573,10 @@ export function buildSshStdinShellArgv(
   return buildSshCommandArgv(profile, resolvedReferences, SSH_STDIN_SHELL, options);
 }
 
+function gatewayArguments(path, generation) {
+  return ["gateway", "--socket-hex", Buffer.from(path, "utf8").toString("hex"), "--expected-generation", generation];
+}
+
 export function buildBackendSshArgv(
   profile,
   resolvedReferences,
@@ -591,58 +596,40 @@ export function buildBackendSshArgv(
         capability: SSH_GATEWAY_CAPABILITY,
       });
     }
-    argv.push(
-      "--",
-      host,
-      DURE_CONTROL_PLANE_GATEWAY,
-      "gateway",
-      "--socket-hex",
-      Buffer.from(profile.transport.endpoint.path, "utf8").toString("hex"),
-      "--expected-generation",
-      profile.expected.generation,
-    );
+    argv.push("--", host, DURE_CONTROL_PLANE_GATEWAY,
+      ...gatewayArguments(profile.transport.endpoint.path, profile.expected.generation));
   } else {
     fail("backend_transport_endpoint_unsupported");
   }
   return argv;
 }
 
-export function exchangeLocalBackendRequest(
-  endpoint,
-  input,
-  {
-    connect,
-    clearResponse = false,
-    deadlineMs,
-    lstat = lstatSync,
-    platform = process.platform,
-    maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
-    signal,
-  },
-) {
+export async function exchangeLocalBackendRequest(endpoint, input, {
+  connect, clearResponse = false, deadlineMs, lstat = lstatSync, platform = process.platform,
+  maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES, signal, generation,
+  environment = process.env, spawnProcess, onStdout,
+}) {
+  const unavailable = { kind: "unavailable", stdout: Buffer.alloc(0) };
+  if (!record(endpoint) || !localEndpointSupported(endpoint, platform) || !Buffer.isBuffer(input) ||
+      !Number.isSafeInteger(deadlineMs) || deadlineMs < 1) return unavailable;
+  if (signal?.aborted) return { kind: "aborted", stdout: Buffer.alloc(0) };
+  if (platform === "win32") {
+    // Only the native gateway can verify the pipe owner and restrict impersonation.
+    const program = controlPlaneProgram(environment, platform);
+    if (!program || !validGeneration(generation)) return unavailable;
+    const argv = [program, ...gatewayArguments(endpoint.name, generation)];
+    const result = await exchangeCommandStdio(argv, input, {
+      deadlineMs, maxResponseBytes, signal, environment, spawnProcess, onStdout, clearResponse,
+    });
+    return result.kind === "success" && !result.stdout.length ? unavailable : result;
+  }
   return new Promise((resolve) => {
-    if (
-      !record(endpoint) ||
-      !localEndpointSupported(endpoint, platform) ||
-      !Buffer.isBuffer(input) ||
-      !Number.isSafeInteger(deadlineMs) ||
-      deadlineMs < 1
-    ) {
-      resolve({ kind: "unavailable", stdout: Buffer.alloc(0) });
-      return;
-    }
-    if (signal?.aborted) {
-      resolve({ kind: "aborted", stdout: Buffer.alloc(0) });
-      return;
-    }
     let socket;
-    let retry;
     let settled = false;
     const finish = (kind) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      clearTimeout(retry);
       signal?.removeEventListener("abort", onAbort);
       socket?.destroy();
       resolve({ kind, stdout: reply.finish(kind) });
@@ -651,30 +638,17 @@ export function exchangeLocalBackendRequest(
     const onAbort = () => finish("aborted");
     const timer = setTimeout(() => finish("timeout"), deadlineMs);
     signal?.addEventListener("abort", onAbort, { once: true });
-    const attempt = () => {
-      if (settled) return;
-      let connected = false;
-      const failed = (error) => {
-        // A busy pipe has no free instance. Never repeat a write, even
-        // when the connection fails before any response arrives.
-        if (platform !== "win32" || connected || error?.code !== "EBUSY") return finish("unavailable");
-        socket?.destroy();
-        if (!settled) retry = setTimeout(attempt, 10);
-      };
-      try {
-        socket = reply.open(platform === "win32" ? endpoint.name : endpoint.path, connect);
-        socket.once("connect", () => {
-          connected = true;
-          if (platform !== "win32" && !ownerOnlySocket(endpoint.path, lstat)) return finish("peer_untrusted");
-          if (!settled) socket.write(input);
-        });
-        socket.once("end", () => finish("success"));
-        socket.on("error", failed);
-      } catch (error) {
-        failed(error);
-      }
-    };
-    attempt();
+    try {
+      socket = reply.open(endpoint.path, connect);
+      socket.on("connect", () => {
+        if (!ownerOnlySocket(endpoint.path, lstat)) return finish("peer_untrusted");
+        if (!settled) socket.write(input);
+      });
+      socket.on("end", () => finish("success"));
+      socket.on("error", () => finish("unavailable"));
+    } catch {
+      finish("unavailable");
+    }
   });
 }
 
@@ -707,7 +681,7 @@ export function exchangeSshBackendRequest(
   ) {
     return Promise.resolve({ kind: "unavailable", stdout: Buffer.alloc(0) });
   }
-  return exchangeSshStdio(argv, input, {
+  return exchangeCommandStdio(argv, input, {
     deadlineMs, maxResponseBytes, signal, onStdout, spawnProcess,
   });
 }
@@ -747,6 +721,7 @@ export async function performBackendProfileRequest(
   {
     deadlineMs: requestedDeadlineMs,
     localExchange = exchangeLocalBackendRequest,
+    platform = process.platform, environment, spawnProcess, onStdout,
     clearResponse = false,
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
     now = Date.now,
@@ -793,6 +768,7 @@ export async function performBackendProfileRequest(
   let exchange;
   if (profile.transport.kind === "local") {
     exchange = await localExchange(profile.transport.endpoint, bytes, {
+      ...(platform === "win32" && { platform, generation: profile.expected.generation, environment, spawnProcess, onStdout }),
       clearResponse,
       deadlineMs,
       maxResponseBytes,
@@ -824,6 +800,10 @@ export async function performBackendProfileRequest(
   try {
     if (exchange?.kind !== "success") {
       if (gatewayFoundReplacement(profile, exchange)) failBackendReplaced(profile);
+      // A partial reply must not trigger recovery for an absent endpoint.
+      if (profile.transport.kind === "local" && exchange?.kind === "nonzero" && exchange.stdout?.length) {
+        fail("backend_transport_malformed_response");
+      }
       mapExchangeFailure(
         exchange ?? { kind: "unavailable" },
         profile.transport.kind,

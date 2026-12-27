@@ -1,30 +1,31 @@
-import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { copyFileSync, existsSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 export const windows = process.platform === "win32";
 export const program = (name) => windows ? name + ".exe" : name;
 export const address = ({ transport: { endpoint } }) => endpoint.name ?? endpoint.path;
 
-// Each server gets its own key. When a test loads the catalog from disk,
-// the fixture plays the backend and publishes its key there first.
-export function localEndpoint(path, generation = "generation-local-1", root) {
+export function localEndpoint(path) {
   if (!windows) return { kind: "unix_socket", path };
-  const key = root && join(root, "backend", "local-names");
-  const bytes = key && existsSync(key) ? readFileSync(key) : randomBytes(32);
-  if (key && !existsSync(key)) {
-    mkdirSync(join(root, "backend"), { recursive: true });
-    writeFileSync(key, bytes);
+  return { kind: "windows_named_pipe", name: "\\\\.\\pipe\\dure-" + randomBytes(16).toString("hex") };
+}
+
+// Stand in for the native gateway only inside the disposable Node executable.
+// The CLI talks exclusively to its stdin/stdout. The fixture owns the pipe.
+export function gatewayEnvironment(root, platform = process.platform) {
+  const env = {};
+  if (platform === "win32") {
+    env.DURE_CONTROL_PLANE_BIN = join(root, "dure-control-plane.exe");
+    nodeProgram(env.DURE_CONTROL_PLANE_BIN, "process.exit(64);", env, platform);
   }
-  const hash = (data) => createHash("sha256").update(data).digest("hex").slice(0, 32);
-  const digest = hash(Buffer.concat([bytes, Buffer.from("cp." + hash(generation) + ".sock\0")]));
-  return { kind: "windows_named_pipe", name: "\\\\.\\pipe\\dure-" + digest };
+  return env;
 }
 
 // Windows cannot launch a script by its shebang. Give the fixture its own
 // executable identity and run its code before Node looks for a main script.
-export function nodeProgram(executable, source, environment) {
-  if (!windows) {
+export function nodeProgram(executable, source, environment, platform = process.platform) {
+  if (platform !== "win32") {
     writeFileSync(executable, "#!" + process.execPath + "\n" + source, { mode: 0o700 });
     return;
   }
@@ -34,7 +35,23 @@ export function nodeProgram(executable, source, environment) {
     'const { basename } = require("node:path");',
     'if (basename(process.execPath) === ' + JSON.stringify(basename(executable)) + ' || basename(process.execPath) === "client-control-plane.exe") {',
     '  process.argv.splice(1, 1, __filename, basename(process.argv[1]));',
+    '  if (process.argv[2] === "gateway") {',
+    // Node resolved the main argument before running this preload. Point it
+    // back here so an async gateway has time to finish after the preload.
+    '    require("node:module").registerHooks({ resolve(name, context, next) {',
+    '      if (!context.parentURL && basename(name) === "gateway") {',
+    '        return { shortCircuit: true, url: require("node:url").pathToFileURL(__filename).href };',
+    '      }',
+    '      return next(name, context);',
+    '    } });',
+    '    if (process.argv[3] !== "--socket-hex" || process.argv[5] !== "--expected-generation") process.exit(64);',
+    '    const pipe = require("node:net").connect(Buffer.from(process.argv[4], "hex").toString("utf8"));',
+    '    pipe.on("error", () => process.exit(1));',
+    '    process.stdin.pipe(pipe, { end: false });',
+    '    pipe.pipe(process.stdout);',
+    '  } else {',
     source,
+    "  }",
     "}",
   ].join("\n"));
   environment.NODE_OPTIONS = "--require=" + JSON.stringify(preload.replaceAll("\\", "/"));

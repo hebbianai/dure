@@ -31,7 +31,7 @@ afterEach(() => {
 
 const endpoints = new Map();
 function makeLocalProfile(generation, { defaultProfile = true, capabilities = ["agent_spawn.list"] } = {}) {
-  if (!endpoints.has(generation)) endpoints.set(generation, localEndpoint(`/tmp/cp.${generation}.sock`, generation));
+  if (!endpoints.has(generation)) endpoints.set(generation, localEndpoint(`/tmp/cp.${generation}.sock`));
   return {
     id: LOCAL_PROFILE_ID,
     default: defaultProfile,
