@@ -870,6 +870,7 @@ describe("Finished on the phone", () => {
 				atMs,
 				direct: {
 					...talk(id, test.minutes ?? 1440, "Done", { ...test, mine: test.person }),
+					...(test.received && { messagesReceived: true as const }),
 					key: id, source: { profile: "alpha" }, notSent: test.notSent,
 				},
 			}),
