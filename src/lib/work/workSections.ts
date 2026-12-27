@@ -128,9 +128,13 @@ export function rowChoices(row: WorkConversationRow, choices: WorkListChoices) {
 	const { key, agent, direct } = row;
 	const message = latest(row);
 	const declined = folderDeclined(direct);
-	// An agent that never ran can't take unsent words, so they must not hold a declined row.
-	const attention = agent?.needsPerson || (!declined && (row.startWaits || direct?.notSent)) || (direct?.asking ?? 0) > 0;
 	const mark = choices.hidden[key];
+	// A mark that names a start was made on a declined one. It says so until the start is read again.
+	const markedDeclined = !agent && !direct?.failedStart && mark !== undefined
+		&& mark !== stamp(message) && hiddenMessage(mark) === stamp(message);
+	// An agent that never ran can't take unsent words, so they must not hold a declined row.
+	const unsentHolds = direct?.notSent && !markedDeclined;
+	const attention = agent?.needsPerson || (!declined && (row.startWaits || unsentHolds)) || (direct?.asking ?? 0) > 0;
 	// A phone's cached conversation, or the desktop's after a restart, has no failure annotation yet.
 	const cached = !agent && direct && !direct.failedStart && mark !== undefined;
 	return {

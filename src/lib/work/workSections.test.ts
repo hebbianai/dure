@@ -109,6 +109,14 @@ describe("Work sections", () => {
 		const declined = failed("folder_not_trusted");
 		expect(rowChoices(declined, noChoices)).toMatchObject({ hidden: false, canHide: true });
 		expect(changeRow(noChoices, declined, { operation: "hide" }).hidden).toEqual({ "local\na": '["dm",1]@10' });
+		// After a restart the desktop hasn't read the start again, but still keeps the unsent words.
+		const { failedStart: _, ...unread } = declined.direct!;
+		const restarted: WorkConversationRow = { ...declined, waits: false, startWaits: false, direct: unread };
+		const hidden = changeRow(noChoices, declined, { operation: "hide" });
+		expect(rowChoices(restarted, hidden)).toMatchObject({ hidden: true, canHide: true });
+		expect(rowChoices(restarted, noChoices)).toMatchObject({ hidden: false, canHide: false });
+		const newer = { ...restarted, direct: { ...unread, newest: { ...unread.newest, seq: 2 } } };
+		expect(rowChoices(newer, hidden)).toMatchObject({ hidden: false, canHide: false });
 		const other = failed("runtime_launch");
 		expect(rowChoices(other, noChoices).canHide).toBe(false);
 		expect(rowChoices({ ...other, direct: { ...other.direct!, notSent: false } }, noChoices).canHide).toBe(false);
