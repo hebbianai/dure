@@ -15,6 +15,7 @@ import type { PageId } from "@/components/settings/settingsNav";
 import {
   onCloseSettings,
   onOpenSettings,
+  openSettingsPage,
   type OpenSettingsTarget,
 } from "@/lib/settings/settingsBus";
 import {
@@ -25,11 +26,6 @@ import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
 import { useEffectiveSidebarTab } from "@/components/workspace/useInterfaceMode";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 
-const LazyDurePluginsPane = lazy(() =>
-  import("@/components/sidebar/DurePluginsPane").then((module) => ({
-    default: module.DurePluginsPane,
-  })),
-);
 const LazyPluginSidebarContent = lazy(() =>
   import("@/components/plugins/PluginSidebarContent").then((module) => ({
     default: module.PluginSidebarContent,
@@ -71,7 +67,6 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
   const sidebarOpen = useWindowSidebarStore((state) => state.open);
   // Basic-mode downgrade shared with the rail — chip and panel agree.
   const sidebarTab = useEffectiveSidebarTab();
-  const setSidebarTab = useWindowSidebarStore((state) => state.setTab);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 설정 청크 유휴 프리로드 — fallback 없는 lazy 모달이 첫 클릭에도 즉시 뜬다.
   useEffect(() => {
@@ -209,12 +204,11 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
         {sidebarOpen && sidebarTab === "spaces" && <SpacesPane />}
         {sidebarOpen && sidebarTab === "channels" && <TeamChannelsSidebar />}
         {sidebarOpen && sidebarTab === "files" && <FilesPane />}
-        {sidebarOpen && sidebarTab === "extension" && <LazyDurePluginsPane />}
         {sidebarOpen && sidebarTab === "plugin" && (
           <LazyPluginSidebarContent
             contribution={activePluginView}
             loadState={pluginCatalogLoadState}
-            onOpenCatalog={() => setSidebarTab("extension")}
+            onOpenCatalog={() => openSettingsPage("plugins")}
             onRetry={() => void refreshPluginViewCatalog()}
           />
         )}
