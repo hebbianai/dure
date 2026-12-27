@@ -468,6 +468,12 @@ describe("provider launch defaults backend projection", () => {
 			codex: { permissionMode: "bypass_approvals" },
 			claude: { permissionMode: "bypass_approvals" },
 		});
+		await updateProviderLaunchPermissionDefault(["claude", "codex"], false);
+		expect(puts).toHaveLength(4);
+		expect(puts[3]?.defaults).toEqual({
+			codex: { permissionMode: "require_approvals" },
+			claude: { permissionMode: "require_approvals" },
+		});
 	});
 
 	it("lands two switches flipped together, one write after the other", async () => {

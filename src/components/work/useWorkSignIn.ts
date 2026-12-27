@@ -153,7 +153,11 @@ export function useWorkSignIn(
 				inTerminal
 					? t("terminal.failure.create", { detail })
 					: target.login && dureBackendReachFailure(cause) === "unreachable"
-						? t("agents.signIn.failed.unreachable", { server: target.login.server })
+						? target.login.profileId === "local"
+							? t("agents.signIn.local.failed.unreachable")
+							: t("agents.signIn.failed.unreachable", {
+									server: target.login.server ?? target.login.profileId,
+								})
 						: detail,
 			);
 			return false;

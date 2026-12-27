@@ -28,7 +28,8 @@ import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
-import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { checkHome } from "./lib/home-check.mjs";
 import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { loadSessionClientProjection } from "./lib/client-registry.mjs";
@@ -175,6 +176,7 @@ function prepareInvocation() {
   ) {
     fail("DURE_APP_CHANNEL may contain only lowercase letters, digits, and hyphens.");
   }
+  checkHome(invocationArguments, fail);
 }
 
 // Callers take a name's one match as the Agent: a registry read in part is none.
@@ -2793,31 +2795,26 @@ async function terminalLaunchIntegrationDependency() {
 }
 
 async function cmdEnvironmentDoctor(opts) {
-  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }, { skillsDependency }] = await Promise.all([
-    import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
-    import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/environment-doctor-lines.mjs"),
-    import("./lib/skills-dependency.mjs"),
+  const { reportEnvironment } = await import("./lib/environment-doctor-lines.mjs");
+  await reportEnvironment(environmentDependencies, opts);
+}
+
+async function environmentDependencies() {
+  const [{ backendReleaseDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { skillsDependency }] = await Promise.all([
+    import("./lib/backend-release.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
+    import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/skills-dependency.mjs"),
   ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
-  const report = {
-    schemaVersion: 1,
-    cli: { path: process.argv[1] ?? null },
-    dependencies: [
-      await orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
-      await terminalLaunchIntegrationDependency(),
-      claudeChatRuntime.claudeChatRuntimeDependency(
-        await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
-      ),
-      skillsDependency({ home: homedir() }),
-      await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
-      lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
-    ],
-  };
-  if (opts.json) {
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    return;
-  }
-  for (const line of environmentDoctorLines(report)) process.stdout.write(`${line}\n`);
+  return [
+    await orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
+    await terminalLaunchIntegrationDependency(),
+    claudeChatRuntime.claudeChatRuntimeDependency(
+      await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
+    ),
+    skillsDependency({ home: homedir() }),
+    await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
+    lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
+  ];
 }
 
 async function cmdIntegration(_sub, opts) {
@@ -3494,7 +3491,7 @@ error, panic, or ended without an exit record).
 The refusals section counts the starts, account moves and restarts of the last 30
 days that a check stopped here, by first reason, and whether the next try got
 through. It reads this computer's own records, sends nothing and names what the
-records don't hold.
+records don't hold. A start stopped before it left any other record is kept 30 days.
 Without --check, diagnostic findings do not change the exit status.`;
 
 /** 유지보수 커맨드 — 레지스트리 불필요(앱이 안 돌았어도 동작해야 한다). */
