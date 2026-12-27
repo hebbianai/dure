@@ -126,6 +126,13 @@ pub(crate) struct AgentFaultOverV1 {
     pub(crate) outcome: AgentFaultOutcomeV1,
 }
 
+impl AgentFaultOverV1 {
+    /// The agent was just told to go on, and its turn has yet to start.
+    pub(crate) fn went_on(&self) -> bool {
+        self.outcome == AgentFaultOutcomeV1::WentOn
+    }
+}
+
 #[derive(Debug)]
 struct Decided {
     terminal_epoch: String,
