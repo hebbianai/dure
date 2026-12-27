@@ -149,7 +149,7 @@ export function succeededStructuredReceipt(spawnIntent = request()) {
       repository_id: plan.authority.repositoryId,
       policy: plan.request.worktree,
     },
-    evidence: plan.request.worktree.kind === "cloud"
+    evidence: ["cloud", "project_root"].includes(plan.request.worktree.kind)
       ? { stage: "worktree", workspace_id: plan.workspaceId, disposition: "adopted_existing" }
       : dedicatedWorkspaceEvidence(plan),
   };

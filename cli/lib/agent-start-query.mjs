@@ -25,6 +25,12 @@ export function cloudTask(task, push) {
 }
 
 export function cloudRunProblem(providerId, opts) {
+  if (opts.cloudIfPossible) {
+    if (opts.cloud) return "Pass --cloud or --cloud-if-possible, not both.";
+    if (opts.listEnvironments || opts.environmentId !== undefined || opts.push) {
+      return "--env, --push, --no-push and --list-environments require --cloud.";
+    }
+  }
   if (!opts.cloud) {
     if (opts.listEnvironments) return "--list-environments requires --cloud.";
     if (opts.environmentId !== undefined) return "--env requires --cloud.";

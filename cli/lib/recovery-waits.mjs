@@ -1,6 +1,7 @@
 // The client side of a backend's `agent_recovery.waits` answer: every Agent its
-// recovery continues by itself once the usage limit that stopped it resets, and
-// every terminal Agent a limit stopped that nothing continues.
+// recovery continues by itself, once the usage limit that stopped it resets or
+// after a passing fault cut its answer off, and every terminal Agent a limit
+// stopped that nothing continues.
 // The backend's recovery record owns each wait; reading the list never
 // starts, stops or resends anything.
 import { performBackendProfileRequest } from "./backend-transport.mjs";
