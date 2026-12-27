@@ -79,3 +79,12 @@ test("the last foreground command must not start before all messages arrive", as
   expect((await exerciseStandIn(undefined, 4000)).ok).toBe(true);
   expect((await exerciseStandIn(undefined, 2000)).ok).toBe(false);
 });
+
+test("two queued messages can arrive together, each exactly once", async () => {
+  const result = await exerciseStandIn((mode, inputs) => {
+    const third = inputs.pop();
+    inputs[1].content = inputs[1].content.replace("</USER_REQUEST>",
+      third.content.replace("<USER_REQUEST>", ""));
+  });
+  expect(result.ok).toBe(true);
+});

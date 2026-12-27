@@ -409,6 +409,7 @@ enum DeliveryOutcome {
 
 #[derive(Clone)]
 struct FakePromptDeliverer {
+    attempted: Arc<StdMutex<Vec<tokio::time::Instant>>>,
     outcomes: Arc<StdMutex<VecDeque<DeliveryOutcome>>>,
     requests: Arc<StdMutex<Vec<WorkflowPromptDeliveryRequestV1>>>,
 }
@@ -1104,6 +1105,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
 impl FakePromptDeliverer {
     fn new(outcomes: impl IntoIterator<Item = DeliveryOutcome>) -> Self {
         Self {
+            attempted: Default::default(),
             outcomes: Arc::new(StdMutex::new(outcomes.into_iter().collect())),
             requests: Arc::new(StdMutex::new(Vec::new())),
         }
@@ -1117,6 +1119,10 @@ impl FakePromptDeliverer {
 impl WorkflowPromptDeliverer for FakePromptDeliverer {
     fn deliver(&self, request: WorkflowPromptDeliveryRequestV1) -> WorkflowPromptDeliveryFutureV1 {
         let terminal_epoch = request.session.terminal_epoch.clone();
+        self.attempted
+            .lock()
+            .unwrap()
+            .push(tokio::time::Instant::now());
         self.requests.lock().unwrap().push(request);
         let outcome = self.outcomes.lock().unwrap().pop_front().unwrap();
         Box::pin(async move {

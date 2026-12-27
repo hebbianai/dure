@@ -34,7 +34,10 @@ function received(rows, words) {
   return rows.flatMap((row, index) => {
     if (row.type !== "USER_INPUT" || row.source !== "USER_EXPLICIT" || row.status !== "DONE") return [];
     const body = row.content?.split("</USER_REQUEST>")[0] ?? "";
-    return words.filter((word) => body.includes(`> ${word}\n`)).map((word) => ({ word, index }));
+    return body.split(/\r?\n/u).flatMap((line) => {
+      const word = line.startsWith("> ") ? line.slice(2) : "";
+      return words.includes(word) ? [{ word, index }] : [];
+    });
   });
 }
 
@@ -79,7 +82,6 @@ export async function exerciseWork(program, print, settle = sleep) {
         const rows = run.rows();
         const inputs = received(rows, words);
         assert.deepEqual(inputs.map(({ word }) => word), words);
-        assert.equal(new Set(inputs.map(({ index }) => index)).size, 3);
         if (!beforeLast) {
           assert.ok(Date.parse(rows[inputs[2].index].created_at) < run.lastStarted());
         }

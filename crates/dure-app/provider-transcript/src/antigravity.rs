@@ -114,6 +114,7 @@ pub struct AntigravityWorkInputs {
     recorded: std::collections::BTreeSet<String>,
     complete_from_ms: Option<i64>,
     latest_digest_ms: Option<i64>,
+    latest_input_ms: Option<i64>,
 }
 
 struct CachedInputs {
@@ -176,7 +177,8 @@ impl AntigravityWorkInputs {
                 inputs.complete_from_ms = None;
                 continue;
             };
-            if let Some(wake) = crate::InboxWake::read(unwrap_user_request(raw)) {
+            inputs.latest_input_ms = inputs.latest_input_ms.max(timestamp());
+            for wake in crate::InboxWake::joined(unwrap_user_request(raw)) {
                 if wake.messages > 1 {
                     // Legacy digests named a whole backlog with one reference.
                     inputs.latest_digest_ms = inputs.latest_digest_ms.max(timestamp());
@@ -197,6 +199,13 @@ impl AntigravityWorkInputs {
             inputs: Arc::clone(&inputs),
         });
         Some(inputs)
+    }
+
+    /// A resumed agy can keep its old queue invisible until the next
+    /// explicit input. Restored messages retain their pre-stop timestamps.
+    #[must_use]
+    pub fn has_input_since(&self, at_ms: i64) -> bool {
+        self.latest_input_ms.is_some_and(|at| at >= at_ms)
     }
 
     /// The reference survives message edits and changed attachment paths.

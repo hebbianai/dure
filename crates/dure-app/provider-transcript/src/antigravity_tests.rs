@@ -384,3 +384,39 @@ fn a_readable_tail_after_old_damage_covers_new_work_and_is_cached() {
         assert_eq!(inputs.recorded("absent", 0), None);
     }
 }
+
+#[test]
+fn joined_inputs_keep_each_wake_but_only_new_input_reveals_the_resumed_queue() {
+    let brain = tempfile::tempdir().unwrap();
+    let wake = |reference| {
+        crate::InboxWake::with_person_messages(
+            &crate::InboxWake::for_message(reference),
+            "the words",
+        )
+    };
+    let text = format!("{}\n\n{}", wake("000000000002"), wake("000000000003"));
+    let step = |text: &str, time| {
+        json!({
+            "type":"USER_INPUT", "source":"USER_EXPLICIT", "status":"DONE",
+            "created_at":time, "content":format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>")
+        })
+    };
+    let read = || AntigravityWorkInputs::read(brain.path(), "joined").unwrap();
+    let resumed = chrono::DateTime::parse_from_rfc3339("2026-12-27T17:05:30.2+09:00")
+        .unwrap()
+        .timestamp_millis();
+    let queued = step(&text, "2026-12-27T17:05:28.2+09:00");
+    write_log(brain.path(), "joined", std::slice::from_ref(&queued));
+    let before = read();
+    assert!(!before.has_input_since(resumed));
+    write_log(
+        brain.path(),
+        "joined",
+        &[queued, step(".", "2026-12-27T17:05:41.9+09:00")],
+    );
+    let after = read();
+    assert!(after.has_input_since(resumed));
+    assert_eq!(after.recorded("000000000002", 0), Some(true));
+    assert_eq!(after.recorded("000000000003", 0), Some(true));
+    assert_eq!(after.recorded("000000000004", 0), Some(false));
+}

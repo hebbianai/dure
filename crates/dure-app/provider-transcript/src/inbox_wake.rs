@@ -93,6 +93,27 @@ impl InboxWake {
         lines.join("\n")
     }
 
+    /// A provider may put consecutive submissions in a single user input.
+    /// Only a whole wake can open a segment. Quoted lines in a preview
+    /// begin with `> ` and never delimit another wake.
+    pub(crate) fn joined(text: &str) -> Vec<Self> {
+        let mut wakes = Vec::new();
+        let mut start = 0;
+        for (at, _) in text.match_indices(PREFIX) {
+            if at > 0 && text.as_bytes()[at - 1] == b'\n' {
+                let Some(wake) = Self::read(text[start..at].trim_end()) else {
+                    return Vec::new();
+                };
+                wakes.push(wake);
+                start = at;
+            }
+        }
+        if let Some(wake) = Self::read(text[start..].trim_end()) {
+            wakes.push(wake);
+        }
+        wakes
+    }
+
     /// The wake `text` is, when Dure wrote it. Any other text, a person's
     /// that quotes a wake included, is none.
     #[must_use]

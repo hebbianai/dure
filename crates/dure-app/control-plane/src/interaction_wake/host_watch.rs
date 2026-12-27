@@ -62,6 +62,7 @@ struct WatchState {
 /// Shared state between `interaction_wake` and its [`HostReader`].
 #[derive(Default)]
 pub(crate) struct QueuedWakeWatch {
+    pub(super) inputs: super::work::Inputs,
     state: Mutex<WatchState>,
     flush: Notify,
 }

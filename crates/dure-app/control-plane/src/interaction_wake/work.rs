@@ -1,8 +1,11 @@
 //! One Work message, from its durable delivery to the same conversation's
-//! recorded input. The provider's queue disappears with its process.
+//! recorded input. A resumed queue can be invisible until the next input.
 use super::*;
+mod pace;
 use dure_app::{AgentRuntimeSelectionV1, ProviderIdV1};
 use dure_provider_profile::transcript::AntigravityWorkInputs;
+pub(super) use pace::Inputs;
+use pace::Pace;
 
 pub(crate) fn queues(provider: &ProviderIdV1) -> bool {
     dure_provider_hooks::program_status::queued_message_key(provider.as_str()).is_some()
@@ -66,12 +69,10 @@ pub(super) async fn answered_on_resume(
 
 /// Resolve the account through the one binding for this exact replacement.
 /// Missing, ambiguous or stale authority never proves an input was lost.
-pub(super) async fn recorded_on_resume(
+async fn resume_inputs(
     state: &ServiceState,
     request: &WorkflowPromptDeliveryRequestV1,
-    reference: &str,
-    sent_at_ms: i64,
-) -> Option<bool> {
+) -> Option<Arc<AntigravityWorkInputs>> {
     let session = &request.session;
     let owners = crate::agent_runtime_session_lookup::session_owners(
         state,
@@ -95,9 +96,113 @@ pub(super) async fn recorded_on_resume(
     {
         return None;
     }
-    inputs(state, &selection, conversation)
-        .await?
-        .recorded(wake_reference(reference), sent_at_ms)
+    inputs(state, &selection, conversation).await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Order {
+    Normal,
+    BeforeReplay,
+    Resumed { moved_at: i64, expired: bool },
+}
+
+/// A reference is positive evidence at once. Absence only counts after a
+/// completed input from the new process. A new message takes precedence,
+/// otherwise an idle, guarded punctuation-only prompt releases the queue.
+pub(super) async fn recorded_on_resume(
+    state: &ServiceState,
+    request: &WorkflowPromptDeliveryRequestV1,
+    message: &person::WorkMessage,
+    reference: &str,
+    order: Order,
+    pace: &mut Pace,
+) -> Result<bool, &'static str> {
+    let Order::Resumed { moved_at, expired } = order else {
+        return Ok(false);
+    };
+    let session = &request.session;
+    let receipt = wake_reference(reference);
+    let mut log = resume_inputs(state, request).await;
+    let evidence = |inputs: &AntigravityWorkInputs| inputs.recorded(receipt, message.sent_at_ms);
+    if log.as_deref().and_then(evidence) == Some(false)
+        && !log
+            .as_ref()
+            .is_some_and(|inputs| inputs.has_input_since(moved_at))
+        && !expired
+    {
+        if !pace.submitted() {
+            let Some(conversation) = request.intent.provider_conversation_id() else {
+                return Err(WORK_REBOUND_WAKE_REASON);
+            };
+            let mut next = request.clone();
+            next.intent = WorkflowPromptDeliveryIntentV1::ExistingConversation {
+                provider_conversation_id: conversation.to_owned(),
+            };
+            next.handoff = ".".into();
+            next.delivery_idempotency_key = format!("work-next:{reference}");
+            if let Err(failure) = state.workflow_prompt_deliverer.deliver(next).await
+                && !failure.may_have_written
+            {
+                return Err(WORK_REBOUND_WAKE_REASON);
+            }
+            pace.wrote();
+        }
+        // The old timestamps appeared 300 ms after the new input in QA.
+        // Give the provider time to append the entire group, even if a
+        // partial line temporarily makes the tail unreadable.
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            log = resume_inputs(state, request).await;
+            if log
+                .as_ref()
+                .is_some_and(|inputs| inputs.has_input_since(moved_at))
+            {
+                break;
+            }
+        }
+    }
+    match log.as_deref().and_then(evidence) {
+        Some(true) => Ok(true),
+        Some(false) if log.is_some_and(|inputs| inputs.has_input_since(moved_at)) => Ok(false),
+        None if answered_on_resume(state, message).await => Ok(true),
+        _ => Err(ambiguous(state, session, expired).await),
+    }
+}
+
+/// If the replacement has fresh Work waiting, let the oldest such message
+/// release its restored queue. Never promote another sender or skip a hold.
+pub(super) async fn first_waiting(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Option<DeliveryReceipt> {
+    let queued = state
+        .store
+        .queued_orchestration_wakes(RETRYABLE_WAKE_REASONS, i64::MAX, 0, WAKE_RETRY_LIMIT)
+        .await
+        .ok()?;
+    let first = queued
+        .iter()
+        .filter(|entry| &entry.session == session)
+        .filter(|entry| {
+            !entry
+                .delivery
+                .wake
+                .as_ref()
+                .and_then(|wake| wake.reason_code.as_ref())
+                .is_some_and(|code| {
+                    matches!(code.as_str(), WORK_REBOUND_WAKE_REASON | CHECK_AT_REST)
+                })
+        })
+        .min_by_key(|entry| entry.delivery.event_cursor)?;
+    let messages = state
+        .store
+        .orchestration_wake_messages(first.delivery.receipt_id.as_str())
+        .await
+        .ok()?;
+    messages
+        .iter()
+        .any(|item| dure_app_sqlite::owner_work_message(&item.interaction))
+        .then(|| first.delivery.clone())
 }
 
 pub(crate) use dure_app_sqlite::WORK_CHECK_AT_REST as CHECK_AT_REST;

@@ -13,6 +13,8 @@ pub struct QueuedOrchestrationWakeV1 {
     pub session: WorkflowSessionGenerationV1,
     pub delivery: DeliveryReceipt,
     pub opened_at_ms: i64,
+    /// The session move time for a Work receipt, independent of later retries.
+    pub held_at_ms: Option<i64>,
     /// The Message the delivery is of.
     pub interaction_id: Option<String>,
 }
@@ -42,7 +44,7 @@ pub(crate) async fn queued(
     }
     let reasons = vec!["?"; reason_codes.len()].join(", ");
     let query = format!(
-        "SELECT authority.worker_session_json,
+        "SELECT authority.worker_session_json, delivery.wake_held_at_ms,
                 json_extract(delivery.delivery_json, '$.receipt') AS receipt_json,
                 json_extract(event.event_json, '$.recordedAtMs') AS opened_at_ms,
                 json_extract(event.event_json, '$.kind.interactionId') AS interaction_id
@@ -97,6 +99,9 @@ pub(crate) async fn queued(
                 )?,
                 delivery: decode_domain(column("receipt_json")?, "orchestration delivery receipt")?,
                 opened_at_ms: row.try_get("opened_at_ms").map_err(|error| {
+                    storage("corrupt_queued_orchestration_wake", error.to_string())
+                })?,
+                held_at_ms: row.try_get("wake_held_at_ms").map_err(|error| {
                     storage("corrupt_queued_orchestration_wake", error.to_string())
                 })?,
                 interaction_id: row.try_get("interaction_id").unwrap_or(None),

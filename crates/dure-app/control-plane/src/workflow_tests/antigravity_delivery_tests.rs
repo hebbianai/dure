@@ -41,7 +41,12 @@ async fn burst() -> (Mentioned, ResourceId) {
 }
 
 fn recorded(text: &str) -> String {
+    recorded_at(text, crate::now_ms().unwrap())
+}
+
+fn recorded_at(text: &str, at: i64) -> String {
     let step = json!({
+        "created_at":chrono::DateTime::from_timestamp_millis(at).unwrap().to_rfc3339(),
         "source": "USER_EXPLICIT",
         "type": "USER_INPUT",
         "status": "DONE",
@@ -63,6 +68,15 @@ async fn waits(mentioned: &Mentioned, conversation: &ResourceId) -> Vec<bool> {
 #[tokio::test]
 async fn antigravity_work_burst_keeps_each_persons_words_in_order_until_recorded() {
     let (mentioned, conversation) = burst().await;
+    // agy can strand the next submission when these come 50–60 ms apart.
+    {
+        let times = mentioned.wakes.attempted.lock().unwrap();
+        assert!(
+            times
+                .windows(2)
+                .all(|pair| pair[1] - pair[0] >= std::time::Duration::from_secs(1))
+        );
+    }
     assert_eq!(waits(&mentioned, &conversation).await, [true; 3]);
     let requests = mentioned.wakes.requests();
     let mut content = String::new();
@@ -85,8 +99,9 @@ async fn resume_gives_only_unrecorded_work_messages_again_in_their_original_orde
             content.push_str(&recorded(&request.handoff));
         }
         content.push_str("{\"type\":\"GENERIC\",\"status\":\"CANCELED\"}\n");
-        fs::write(transcript(&mentioned), content).unwrap();
         let now = crate::now_ms().unwrap();
+        content.push_str(&recorded_at("next input", now + 1_000));
+        fs::write(transcript(&mentioned), content).unwrap();
         let state = &mentioned.state;
         let resumed =
             super::super::super::inbox_digest_tests::resume_inbox(state, &first[0].session, now)
@@ -122,7 +137,7 @@ async fn an_incomplete_record_holds_the_burst_until_the_first_message_can_be_che
     assert_eq!(mentioned.wakes.requests().len(), 3);
     assert_eq!(waits(&mentioned, &conversation).await, [true; 3]);
 
-    fs::write(&path, recorded(&first[0].handoff)).unwrap();
+    fs::write(&path, recorded_at(&first[0].handoff, now + 1_000)).unwrap();
     flush_session_wakes(state, now + 700, &sessions, &mut Default::default()).await;
     let all = mentioned.wakes.requests();
     assert_eq!(all.len(), 5);
@@ -188,8 +203,9 @@ async fn two_minutes_after_rest_an_ambiguous_first_message_releases_the_next_two
         .unwrap()
         .to_rfc3339();
     let tail = json!({"type":"GENERIC", "created_at":timestamp});
-    fs::write(transcript(&mentioned), format!("broken\n{tail}\n")).unwrap();
     let now = crate::now_ms().unwrap();
+    let next = recorded_at("next input", now + 1_000);
+    fs::write(transcript(&mentioned), format!("broken\n{tail}\n{next}")).unwrap();
     let resumed =
         super::super::super::inbox_digest_tests::resume_inbox(state, &first[0].session, now).await;
     let path = state
@@ -290,6 +306,12 @@ async fn a_later_post_settles_only_ambiguous_inputs_on_resume() {
         let first = mentioned.wakes.requests();
         if ambiguous {
             fs::write(transcript(&mentioned), "incomplete").unwrap();
+        } else {
+            fs::write(
+                transcript(&mentioned),
+                recorded_at("next input", crate::now_ms().unwrap() + 60_000),
+            )
+            .unwrap();
         }
         post(
             &mentioned,
@@ -315,5 +337,64 @@ async fn a_later_post_settles_only_ambiguous_inputs_on_resume() {
             assert_eq!(after.session, resumed);
         }
         assert_eq!(waits(&mentioned, &conversation).await, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_resumed_queue_is_visible_only_after_the_next_input() {
+    for fresh in [false, true] {
+        let (mentioned, conversation) = burst().await;
+        let first = mentioned.wakes.requests();
+        let state = &mentioned.state;
+        let now = crate::now_ms().unwrap();
+        let resumed =
+            super::super::super::inbox_digest_tests::resume_inbox(state, &first[0].session, now)
+                .await;
+        let sessions = BTreeSet::from([SessionWatchKey::of_session(&resumed)]);
+        if fresh {
+            post(&mentioned, &conversation, None, "next", "one more request").await;
+            assert!(
+                mentioned
+                    .pass(&mut Route::default(), &Turns::new(counted(1, true)))
+                    .await
+                    .moved
+            );
+        }
+        let provider = async {
+            loop {
+                if let Some(next) = mentioned.wakes.requests().get(3) {
+                    if fresh {
+                        assert!(next.handoff.contains("one more request"));
+                    } else {
+                        assert_eq!(next.handoff, ".");
+                    }
+                    // 28.1, 28.2 and 28.3 were queued. Only 300 ms after
+                    // the next input (41.9) do the old timestamps appear.
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    let mut rows = recorded_at(&first[0].handoff, now - 1_300);
+                    let joined = format!("{}\n\n{}", first[1].handoff, first[2].handoff);
+                    rows.push_str(&recorded_at(&joined, now - 1_200));
+                    rows.push_str(&recorded_at(&next.handoff, now + 12_500));
+                    fs::write(transcript(&mentioned), rows).unwrap();
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let flush = async {
+            for _ in 0..2 {
+                flush_session_wakes(state, now + 12_500, &sessions, &mut Default::default()).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::join!(provider, flush);
+        })
+        .await
+        .unwrap();
+        assert_eq!(mentioned.wakes.requests().len(), 4);
+        assert_eq!(
+            waits(&mentioned, &conversation).await,
+            vec![false; if fresh { 4 } else { 3 }]
+        );
     }
 }

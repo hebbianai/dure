@@ -66,8 +66,15 @@ pub(super) async fn wake_exact_session_delivery(
         .wake_capability
         .clone()
         .ok_or_else(|| BackendDispatchError::from("orchestration_wake_capability_missing"))?;
-    deliveries[delivery_index] =
-        claim_and_deliver(state, session, context, delivery, wake_capability).await?;
+    deliveries[delivery_index] = claim_and_deliver(
+        state,
+        session,
+        context,
+        delivery,
+        wake_capability,
+        work::Order::Normal,
+    )
+    .await?;
     Ok(())
 }
 
@@ -92,7 +99,9 @@ async fn claim_and_deliver(
     context: &DispatchContextReceipt,
     delivery: &DeliveryReceipt,
     wake_capability: CapabilityRef,
+    order: work::Order,
 ) -> Result<DeliveryReceipt, BackendDispatchError> {
+    let mut pace = state.wake_watch.inputs.acquire(session).await;
     let wake = delivery
         .wake
         .as_ref()
@@ -112,18 +121,9 @@ async fn claim_and_deliver(
     if !claim.applied {
         return Ok(claim.delivery);
     }
-    let after_window = wake
-        .reason_code
-        .as_ref()
-        .is_some_and(|reason| reason.as_str() == work::CHECK_AT_REST);
-    let check_record = after_window
-        || wake
-            .reason_code
-            .as_ref()
-            .is_some_and(|reason| reason.as_str() == WORK_REBOUND_WAKE_REASON);
+    let check_record = matches!(order, work::Order::Resumed { .. });
     let reference = claim.delivery.receipt_id.as_str();
-    let prepared =
-        prepare_claim(state, session, context, &claim, claimed_at_ms, check_record).await;
+    let prepared = prepare_claim(state, session, context, &claim, claimed_at_ms, order).await;
     let PreparedClaim {
         request,
         digest,
@@ -149,18 +149,17 @@ async fn claim_and_deliver(
             .await;
         }
     };
-    let recorded = if let Some(message) = message.filter(|_| check_record) {
-        match work::recorded_on_resume(state, &request, reference, message.sent_at_ms).await {
-            Some(taken) => taken,
-            None if work::answered_on_resume(state, &message).await => true,
-            None => {
+    let recorded = if let (Some(message), Some(pace)) = (message, pace.as_deref_mut()) {
+        match work::recorded_on_resume(state, &request, &message, reference, order, pace).await {
+            Ok(taken) => taken,
+            Err(reason) => {
                 return record_queued_wake(
                     state,
                     session,
                     context,
                     &claim.delivery,
                     wake_capability,
-                    work::ambiguous(state, session, after_window).await,
+                    reason,
                     claimed_at_ms,
                 )
                 .await;
@@ -174,7 +173,19 @@ async fn claim_and_deliver(
     let effect_ref = if recorded {
         wake_effect_ref(["work-input", reference, request.handoff.as_str()])?
     } else {
-        match state.workflow_prompt_deliverer.deliver(request).await {
+        if let Some(pace) = pace.as_mut() {
+            pace.before_write().await;
+        }
+        let result = state.workflow_prompt_deliverer.deliver(request).await;
+        if let Some(pace) = pace.as_mut()
+            && result
+                .as_ref()
+                .err()
+                .is_none_or(|failure| failure.may_have_written)
+        {
+            pace.wrote();
+        }
+        match result {
             Ok(evidence) => wake_effect_ref(evidence.delivery_identity_parts())?,
             Err(failure) if !failure.may_have_written => {
                 return record_queued_wake(
@@ -228,7 +239,7 @@ async fn prepare_claim(
     context: &DispatchContextReceipt,
     claim: &TransitionDeliveryWakeReceipt,
     claimed_at_ms: i64,
-    check_record: bool,
+    order: work::Order,
 ) -> Result<PreparedClaim, &'static str> {
     let reference = claim.delivery.receipt_id.as_str();
     let queued_input = work::queues(&session.provider_id);
@@ -243,11 +254,14 @@ async fn prepare_claim(
     };
     let (single, message) = single.map_or((None, None), |(text, message)| (Some(text), message));
     let separate = message.is_some();
-    if check_record && !separate {
+    if !matches!(order, work::Order::Normal) && !separate {
         return Err(person::UNAVAILABLE);
     }
     if let Some(backlog) = &claim.backlog {
-        if separate && backlog.named != claim.delivery.receipt_id {
+        if separate
+            && backlog.named != claim.delivery.receipt_id
+            && !matches!(order, work::Order::BeforeReplay)
+        {
             return Err("workflow_prompt_provider_busy");
         }
         if !separate && unread::waits_for_earlier_read(backlog, claimed_at_ms) {
@@ -943,12 +957,47 @@ async fn retry_queued_wake(
         .wake_capability
         .clone()
         .ok_or_else(|| BackendDispatchError::from("orchestration_wake_capability_missing"))?;
+    let reason = queued
+        .delivery
+        .wake
+        .as_ref()
+        .and_then(|wake| wake.reason_code.as_ref())
+        .map(|code| code.as_str());
+    let order = if matches!(reason, Some(WORK_REBOUND_WAKE_REASON | work::CHECK_AT_REST)) {
+        if let Some(first) = work::first_waiting(state, &queued.session).await
+            && addressed_to(&first, &context)
+        {
+            let submitted = claim_and_deliver(
+                state,
+                &queued.session,
+                &context,
+                &first,
+                wake_capability.clone(),
+                work::Order::BeforeReplay,
+            )
+            .await?;
+            if !submitted
+                .wake
+                .as_ref()
+                .is_some_and(|wake| wake.state == DeliveryWakeState::Triggered)
+            {
+                return Ok(());
+            }
+        }
+        work::Order::Resumed {
+            moved_at: queued.held_at_ms.unwrap_or(i64::MAX),
+            expired: reason == Some(work::CHECK_AT_REST),
+        }
+    } else {
+        work::Order::Normal
+    };
     claim_and_deliver(
         state,
         &queued.session,
         &context,
         &queued.delivery,
         wake_capability,
+        order,
     )
     .await
     .map(drop)
