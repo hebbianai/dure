@@ -136,6 +136,14 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 	["delivery.write_failed", "talk.delivery.writeFailed"],
 ]);
 
+/** The agent never got it, or may not have: "Sent" would say the opposite. */
+const MISSED: ReadonlySet<string> = new Set([
+	"delivery.unconfirmed",
+	"delivery.person_prompt",
+	"delivery.agent_exited",
+	"delivery.write_failed",
+]);
+
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
 function after(answer: string, typed: string): string | undefined {
 	if (answer === "") return typed;
@@ -339,7 +347,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			message.deletedAtMs === undefined &&
 			!continues;
 		const stamp = [];
-		if (receipt) stamp.push(t(`talk.receipt.${message.receipt ?? "sent"}`));
+		const state = message.receipt ?? "sent";
+		const missed = message.notDelivered?.some(({ reason }) => MISSED.has(reason));
+		if (receipt && !(missed && state === "sent")) stamp.push(t(`talk.receipt.${state}`));
 		if (last || receipt)
 			stamp.push(
 				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),

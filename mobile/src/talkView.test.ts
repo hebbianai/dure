@@ -629,6 +629,8 @@ describe("talkView", () => {
 		open();
 		await settle();
 		expect(host.textContent).toContain(t(key, { agent: "login-fix" }));
+		// "Sent" under "didn't get this" would say the opposite.
+		expect(host.textContent?.includes(t("talk.receipt.sent"))).toBe(limit === "delivery.moon_phase");
 		expect(sent("post")).toEqual([]);
 	});
 
