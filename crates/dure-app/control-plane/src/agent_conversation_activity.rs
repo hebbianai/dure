@@ -84,8 +84,8 @@ pub(crate) enum ActivityLifecycle {
 /// where its conversation holds that.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TurnFailure {
-    reason: AgentTurnFailureReasonV1,
-    cause: Option<AgentTurnFailureCauseV1>,
+    pub(crate) reason: AgentTurnFailureReasonV1,
+    pub(crate) cause: Option<AgentTurnFailureCauseV1>,
 }
 
 impl TurnFailure {

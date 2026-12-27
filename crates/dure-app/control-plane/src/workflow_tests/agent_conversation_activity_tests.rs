@@ -6,11 +6,12 @@ use super::child_result_delivery_tests::ChatConversation;
 use super::*;
 use crate::agent_conversation_activity::{
     ActivityEvent, ActivityFeed, ActivityLifecycle, AgentActivityV1, FAILURE_CAPABILITY,
-    SINCE_CAPABILITY, WAIT_CAPABILITY,
+    SINCE_CAPABILITY, TurnFailure, WAIT_CAPABILITY,
 };
 use dure_app::{
     AgentPendingRequestKindV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
     AgentTimelineMessageRoleV1, AgentTimelineMutationV1, AgentTurnFailureCauseV1,
+    AgentTurnFailureReasonV1,
 };
 use tokio::sync::broadcast;
 use tokio::time::Duration;
@@ -266,7 +267,8 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
     assert_quiet(&mut feed, state).await;
 
     // A failed turn is an error named by its failure; the sequence stays at
-    // the last finished turn. It is dated by that failure (#4550).
+    // the last finished turn. It is dated by that failure, and says why it
+    // failed (#4550).
     let failed_at = u64::try_from(conversation.at_ms()).unwrap();
     conversation
         .commit(
@@ -282,6 +284,10 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
         next_change(&mut feed, state).await,
         AgentActivityV1 {
             attention_since_ms: Some(failed_at),
+            turn_failure: Some(TurnFailure {
+                reason: AgentTurnFailureReasonV1::ProviderError,
+                cause: None,
+            }),
             ..reading(
                 binding,
                 ActivityLifecycle::Running,
