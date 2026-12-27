@@ -2,7 +2,10 @@ import { message as messageDialog } from "@tauri-apps/plugin-dialog";
 import type { IDockviewPanelProps } from "dockview-react";
 import { useCallback, useEffect, useRef } from "react";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
-import type { HmuxSessionExitReceipt } from "@/lib/terminal/structuredTerminalRecord";
+import {
+  endedByItself,
+  type HmuxSessionExitReceipt,
+} from "@/lib/terminal/structuredTerminalRecord";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { useDetachedTerminalPane } from "@/components/terminal/useDetachedTerminalPane";
 import { PaneRehostBoundary } from "@/components/workspace/PaneRehostBoundary";
@@ -258,12 +261,16 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
         return;
       }
       const { binding: current, sessionId: ended } = paramsRef.current;
-      const standalone = current?.runtime === "hmux_standalone_v1";
       // A remote pane may go back to the shell its agent was started from.
-      if (!(standalone && current.source === "local") && handleRemoteHmuxExit()) return;
-      // A managed shell comes back by itself. Shown again, the pane reports
-      // the same end once more: the event id tells it once.
-      if (standalone) {
+      if (
+        !(current?.runtime === "hmux_standalone_v1" && current.source === "local") &&
+        handleRemoteHmuxExit()
+      ) {
+        return;
+      }
+      // Shown again, the pane reports the same end once more: the event id
+      // tells it once.
+      if (endedByItself(receipt)) {
         void notifyTerminalEvent(ended, "exited", t("app.notifications.terminalEnded"), `terminal-ended:${ended}`);
       }
     },

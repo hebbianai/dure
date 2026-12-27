@@ -70,6 +70,16 @@ export function decodeHmuxSessionExitReceipt(
 	};
 }
 
+/** The program ended without being asked to. A Host says in its reason that it
+ * ended the program itself, for whoever closed, replaced or moved the
+ * session; an attach refused because the session is long over has no code. */
+export function endedByItself(receipt: HmuxSessionExitReceipt): boolean {
+	return (
+		receipt.exitCode !== undefined &&
+		!/^provider (?:Job )?terminated by /.test(receipt.reason ?? "")
+	);
+}
+
 export type StructuredTerminalCarrierRecord =
 	| {
 			readonly kind: "terminal";

@@ -806,30 +806,23 @@ describe("TerminalPanel", () => {
     expect(props.api.close).not.toHaveBeenCalled();
   });
 
-  it("tells that a free terminal ended, and not that a managed shell did", () => {
-    render(
-      <TerminalPanel
-        {...panelProps({
-          sessionId: "ended-shell",
-          binding: hmuxStandaloneBinding("ended-shell", "workspace"),
-        })}
-      />,
+  it.each([
+    hmuxStandaloneBinding("ended-shell", "workspace"),
+    hmuxManagedBinding("ended-shell", "dure-local-shells-v1"),
+  ])("tells that a $runtime shell ended by itself", (binding) => {
+    render(<TerminalPanel {...panelProps({ sessionId: "ended-shell", binding })} />);
+    // Closing, converting or upgrading a terminal makes its Host end it, and
+    // an attach to a session that is long over says no exit code.
+    act(() =>
+      mocks.hmuxExitHandler?.({ exitCode: 1, reason: "provider terminated by Hmux Host; terminal output drain timed out" }),
     );
-    act(() => mocks.hmuxExitHandler?.({ exitCode: 3 }));
+    act(() => mocks.hmuxExitHandler?.({ exitCode: 1, reason: "provider Job terminated by Host" }));
+    act(() => mocks.hmuxExitHandler?.({ reason: "hmux_session_exited" }));
+    expect(mocks.notifyTerminalEvent).not.toHaveBeenCalled();
+    act(() => mocks.hmuxExitHandler?.({ exitCode: 3, reason: "provider exited with status 3" }));
     expect(mocks.notifyTerminalEvent.mock.calls).toEqual([
       ["ended-shell", "exited", "This terminal ended", "terminal-ended:ended-shell"],
     ]);
-    cleanup();
-    render(
-      <TerminalPanel
-        {...panelProps({
-          sessionId: "managed-shell",
-          binding: hmuxManagedBinding("managed-shell", "workspace"),
-        })}
-      />,
-    );
-    act(() => mocks.hmuxExitHandler?.({ exitCode: 3 }));
-    expect(mocks.notifyTerminalEvent).toHaveBeenCalledOnce();
   });
 
   // A remote standalone shell is bound to its SSH host; its title must name
