@@ -173,6 +173,47 @@ impl SqliteDomainStore {
         .map_err(|error| map_sqlx("read_agent_input_taken", error))
     }
 
+    /// Whether nobody knows if a provider of the agent took the input (#4301):
+    /// a hand-over of it, under its own ID, a second one or an edit's, ended
+    /// without an answer, none was taken, and none waits in the queue to be
+    /// given again. One that is still being made is not known to have ended.
+    pub async fn agent_input_unconfirmed(
+        &self,
+        agent: &AgentIdV1,
+        original: &AgentClientMessageIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        // A retry an older backend queued behind it is no input that waits.
+        let waits = not_unconfirmed_fallback_sql(5);
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"
+            SELECT COALESCE(MAX(unconfirmed) AND NOT MAX(settled), 0) FROM (
+                SELECT effect.state = 'uncertain'
+                       OR json_extract(effect.provider_receipt_json, '$.errorCode') IS ?5 AS unconfirmed,
+                       effect.state = 'accepted'
+                       AND json_extract(effect.provider_receipt_json, '$.errorCode') IS NOT ?5 AS settled
+                FROM agent_interaction_sessions AS session
+                JOIN agent_turn_effects AS effect USING (interaction_session_id)
+                WHERE session.agent_id = ?1
+                  AND (effect.client_message_id IN (?2, ?3) OR effect.client_message_id GLOB ?4)
+                UNION ALL
+                SELECT 0, queued.state = 'queued' AND {waits}
+                FROM agent_interaction_sessions AS session
+                JOIN agent_queued_turns AS queued USING (interaction_session_id)
+                WHERE session.agent_id = ?1
+                  AND (queued.client_message_id IN (?2, ?3) OR queued.client_message_id GLOB ?4)
+            )
+            "#
+        )))
+        .bind(agent.as_str())
+        .bind(original.as_str())
+        .bind(dure_app::refused_steer_queue_id(original.as_str()))
+        .bind(format!("{}*", dure_app::edited_input_prefix(original.as_str())))
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_input_unconfirmed", error))
+    }
+
     /// The same snapshot as a tail read when reattaching a per-turn client.
     /// A crash can leave just a prepared effect, with no confirmed start to
     /// find in the timeline. Report its words with the loss of contact once.

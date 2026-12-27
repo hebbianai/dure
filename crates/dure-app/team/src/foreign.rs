@@ -84,6 +84,7 @@ impl Foreign<'_> {
                 newest,
                 messages_withdrawn: _,
                 messages_received: _,
+                messages_unconfirmed: _,
                 unread,
                 asking,
                 last_read_seq: _,

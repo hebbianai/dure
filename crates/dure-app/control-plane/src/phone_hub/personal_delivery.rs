@@ -163,49 +163,72 @@ pub(crate) async fn read_chat_input(
 }
 
 /// Keep the preview and its author intact. Only what the records prove ends
-/// the wait for a message that the person wrote last: it was withdrawn, or
-/// its agent has it.
+/// the wait for a message that the person wrote last: it was withdrawn, its
+/// agent has it, or nobody knows whether its agent has something they wrote
+/// since its last answer (#4301). That last one hides the other two: Dure
+/// gives no such message again by itself, so its row waits for the person.
 ///
 /// A record that can't be read marks nothing on its row: that message then
 /// reads as waiting, and never costs the person the list.
 pub(super) async fn annotate_recent(state: &ServiceState, opened: &Opened, page: &mut RecentPage) {
     for row in &mut page.items {
-        if let Ok(Some(received)) = all_settled(state, opened, row).await {
-            row.messages_received = received;
-            row.messages_withdrawn = !received;
+        let Ok(since) = all_settled(state, opened, row).await else {
+            continue;
+        };
+        row.messages_unconfirmed = since.unconfirmed;
+        if !since.waits && !since.unconfirmed {
+            row.messages_received = since.received;
+            row.messages_withdrawn = !since.received;
         }
     }
 }
 
-/// [`settled`] for all the person wrote since the last answer, newest first.
+/// What the records say of messages the person wrote.
+#[derive(Default)]
+struct Since {
+    /// One of them still waits, or nothing proves that it doesn't.
+    waits: bool,
+    /// The agent has one of them. Where none waits, the rest were withdrawn.
+    received: bool,
+    /// Nobody knows whether the agent has one of them.
+    unconfirmed: bool,
+}
+
+/// [`settled`] for all the person wrote since the last answer, newest first,
+/// as far back as the first one of which nobody knows whether it arrived.
 async fn all_settled(
     state: &ServiceState,
     opened: &Opened,
     row: &Recent,
-) -> Result<Option<bool>, BackendDispatchError> {
+) -> Result<Since, BackendDispatchError> {
+    let unknown = Since {
+        waits: true,
+        ..Since::default()
+    };
     let Some(newest) = row.newest.as_ref().filter(|m| m.author == opened.person) else {
-        return Ok(None);
+        return Ok(unknown);
     };
     let Some(agent) = row.with.iter().find_map(|party| party.agent_id.as_ref()) else {
-        return Ok(None);
+        return Ok(unknown);
     };
     let id = AgentIdV1::new(agent.as_str()).map_err(unreadable)?;
     let check = |seqs| settled(state, opened, &row.conversation, &id, seqs);
-    let Some(mut received) = check(vec![newest.seq]).await? else {
-        return Ok(None);
-    };
-    // An earlier input may still wait, or need an answer. Walk back to the
-    // last reply.
+    let mut since = check(vec![newest.seq]).await?;
+    if since.unconfirmed {
+        return Ok(since);
+    }
+    // An earlier input may still wait, need an answer, or have ended with
+    // nobody knowing whether it arrived. Walk back to the last reply.
     let Some(reply) = opened
         .reply_status(row.conversation.clone())
         .await
         .map_err(personal_error)?
     else {
-        return Ok(None);
+        return Ok(unknown);
     };
     let mut end = newest.seq;
     let start = reply.answered.saturating_add(1);
-    while end > start {
+    while end > start && !since.unconfirmed {
         let first = end.saturating_sub(MAX_PAGE_ITEMS as u64).max(start);
         let earlier = opened
             .reply_inputs(
@@ -217,76 +240,97 @@ async fn all_settled(
             .await
             .map_err(personal_error)?;
         let seqs = earlier.iter().map(|message| message.seq).collect();
-        let Some(more) = check(seqs).await? else {
-            return Ok(None);
-        };
-        received |= more;
+        let more = check(seqs).await?;
+        since.waits |= more.waits;
+        since.received |= more.received;
+        since.unconfirmed |= more.unconfirmed;
         end = first;
     }
-    Ok(Some(received))
+    Ok(since)
 }
 
-/// None while one of the messages still waits, or nothing proves that it
-/// doesn't. Else whether the agent has any of them: the rest were withdrawn.
+/// What the records say of the messages `seqs`. One whose delivery nothing
+/// tells of waits.
 async fn settled(
     state: &ServiceState,
     opened: &Opened,
     conversation: &ResourceId,
     agent: &AgentIdV1,
     seqs: Vec<u64>,
-) -> Result<Option<bool>, BackendDispatchError> {
+) -> Result<Since, BackendDispatchError> {
     let count = seqs.len();
     let deliveries = opened
         .message_deliveries(conversation.clone(), seqs)
         .await
         .map_err(personal_error)?;
-    if deliveries.len() != count {
-        return Ok(None);
-    }
-    let mut received = false;
+    let mut since = Since {
+        waits: deliveries.len() != count,
+        ..Since::default()
+    };
     for delivery in deliveries {
         if delivery.agent.as_str() != agent.as_str() {
-            return Ok(None);
-        }
-        if has(state, opened, agent, &delivery).await? {
-            received = true;
+            since.waits = true;
             continue;
         }
-        let ids = mention_ids(&opened.organization, &delivery.id);
-        let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
-        if !state
-            .store
-            .agent_input_withdrawn(agent, &input)
-            .await
-            .map_err(unreadable)?
-        {
-            return Ok(None);
+        match has(state, opened, agent, &delivery).await? {
+            Has::Yes => since.received = true,
+            Has::Unconfirmed => since.unconfirmed = true,
+            Has::No => {
+                let ids = mention_ids(&opened.organization, &delivery.id);
+                let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
+                since.waits |= !state
+                    .store
+                    .agent_input_withdrawn(agent, &input)
+                    .await
+                    .map_err(unreadable)?;
+            }
         }
     }
-    Ok(Some(received))
+    Ok(since)
 }
 
-/// Whether the agent has the message, by the records that own its delivery,
+/// Whether the agent has a message, by the records that own its delivery,
 /// also once it runs no more: a start's by its journal, a Chat's by what its
 /// provider took, a terminal's by its inbox or what was typed into it.
+enum Has {
+    Yes,
+    /// It waits, or was withdrawn.
+    No,
+    /// Its hand-over ended and nobody knows whether the agent has it, as the
+    /// conversation says under it (`delivery.unconfirmed`).
+    Unconfirmed,
+}
+
+impl Has {
+    fn or_unconfirmed(has: bool, unconfirmed: bool) -> Self {
+        match (has, unconfirmed) {
+            (true, _) => Self::Yes,
+            (false, true) => Self::Unconfirmed,
+            (false, false) => Self::No,
+        }
+    }
+}
+
+/// [`Has`] of one message. It asks no Host.
 async fn has(
     state: &ServiceState,
     opened: &Opened,
     agent: &AgentIdV1,
     delivery: &Delivery,
-) -> Result<bool, BackendDispatchError> {
+) -> Result<Has, BackendDispatchError> {
     if agent_start::is_note_delivery(&delivery.id) {
-        return Ok(delivery.state == DeliveryState::Taken
+        let taken = delivery.state == DeliveryState::Taken
             || state
                 .store
                 .agent_spawn_receipt_by_agent_id(agent)
                 .await
                 .map_err(unreadable)?
-                .is_some_and(|start| agent_spawn_apply::terminal_prompt_taken(&start, None)));
+                .is_some_and(|start| agent_spawn_apply::terminal_prompt_taken(&start, None));
+        return Ok(Has::or_unconfirmed(taken, false));
     }
     // What the route hasn't handed on yet waits there.
     if delivery.state != DeliveryState::Taken {
-        return Ok(false);
+        return Ok(Has::No);
     }
     let ids = mention_ids(&opened.organization, &delivery.id);
     let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
@@ -296,7 +340,13 @@ async fn has(
         .await
         .map_err(unreadable)?
     {
-        return Ok(taken);
+        let unconfirmed = !taken
+            && state
+                .store
+                .agent_input_unconfirmed(agent, &input)
+                .await
+                .map_err(unreadable)?;
+        return Ok(Has::or_unconfirmed(taken, unconfirmed));
     }
     let progress = state
         .store
@@ -310,7 +360,15 @@ async fn has(
             .still_unconfirmed(vec![delivery.clone()])
             .await
             .map_err(personal_error)?;
-        return Ok(unconfirmed.is_empty());
+        if unconfirmed.is_empty() {
+            return Ok(Has::Yes);
+        }
+        // The notice stands for an attempt. One that is being typed, that
+        // its Host holds or that it let go for a known reason waits.
+        let attempt = state.typed_messages.attempt(&ids.input_id);
+        let unconfirmed = attempt != Attempt::Typing
+            && attempt_reason(state, delivery, attempt).await == Some(UNCONFIRMED);
+        return Ok(Has::or_unconfirmed(false, unconfirmed));
     }
     let queues = state
         .store
@@ -319,8 +377,8 @@ async fn has(
         .map_err(unreadable)?
         .is_some_and(|selection| work::queues(&selection.provider_id));
     let receipts = match inbox_has(opened, delivery, queues, &progress) {
-        InboxHas::Yes => return Ok(true),
-        InboxHas::No => return Ok(false),
+        InboxHas::Yes => return Ok(Has::Yes),
+        InboxHas::No => return Ok(Has::No),
         InboxHas::Written(receipts) => receipts,
     };
     let inputs = match last_terminal(state, agent).await {
@@ -329,7 +387,8 @@ async fn has(
     };
     // The list asks only for messages after the last answer. The record alone
     // decides those, so no row waits for a Host.
-    Ok(program_has(opened, delivery, &receipts, inputs.as_deref(), false).await)
+    let recorded = program_has(opened, delivery, &receipts, inputs.as_deref(), false).await;
+    Ok(Has::or_unconfirmed(recorded, unconfirmed_wake(&progress)))
 }
 
 /// Whether an agent has a message, by its inbox.
@@ -489,6 +548,19 @@ async fn chat_wait(
     }))
 }
 
+/// Whether a wake of the message ended with nobody knowing if the program
+/// it was written to took it.
+fn unconfirmed_wake(progress: &[OrchestrationMessageProgressV1]) -> bool {
+    let mut wakes = progress
+        .iter()
+        .filter_map(|entry| entry.receipt.wake.as_ref());
+    wakes.any(|wake| {
+        wake.reason_code.as_ref().is_some_and(|reason| {
+            reason.as_str() == agent_orchestration::contract::UNCONFIRMED_WAKE_REASON
+        })
+    })
+}
+
 /// Why the message waits by its inbox, with the receipts under which a
 /// program that keeps a queue may have it all the same.
 async fn inbox_wait(
@@ -513,20 +585,15 @@ async fn inbox_wait(
         InboxHas::No => Vec::new(),
         InboxHas::Written(receipts) => receipts,
     };
-    let mut wakes = progress.iter().map(|entry| entry.receipt.wake.as_ref());
     if queues && delivery.sender.author == opened.person {
-        let unconfirmed = wakes.flatten().any(|wake| {
-            wake.reason_code.as_ref().is_some_and(|reason| {
-                reason.as_str() == agent_orchestration::contract::UNCONFIRMED_WAKE_REASON
-            })
-        });
-        let reason = if unconfirmed {
+        let reason = if unconfirmed_wake(&progress) {
             UNCONFIRMED
         } else {
             "delivery.waiting"
         };
         return Some((reason, receipts));
     }
+    let mut wakes = progress.iter().map(|entry| entry.receipt.wake.as_ref());
     // On a watched post a claim can be in flight. Only an explicit
     // deferral adds a wait to the event.
     let deferred = wakes
@@ -740,17 +807,28 @@ async fn attempted(
     );
     let mut told = Vec::new();
     for delivery in uncertain {
-        let reason = match attempt(&delivery) {
-            Attempt::Accepted => continue,
-            Attempt::Held => "delivery.waiting",
-            Attempt::LetGo(why) if still_runs_in(state, &delivery, &why.terminal_epoch).await => {
-                let_go_reason(why.reason)
-            }
-            Attempt::LetGo(_) | Attempt::Typing | Attempt::Unknown => UNCONFIRMED,
-        };
-        told.push((delivery, reason));
+        if let Some(reason) = attempt_reason(state, &delivery, attempt(&delivery)).await {
+            told.push((delivery, reason));
+        }
     }
     Ok((told, waiting))
+}
+
+/// What a stored attempt whose notice still stands says of its delivery, for
+/// a conversation and for the list. Nothing once its Host accepted it.
+async fn attempt_reason(
+    state: &ServiceState,
+    delivery: &Delivery,
+    attempt: Attempt,
+) -> Option<&'static str> {
+    Some(match attempt {
+        Attempt::Accepted => return None,
+        Attempt::Held => "delivery.waiting",
+        Attempt::LetGo(why) if still_runs_in(state, delivery, &why.terminal_epoch).await => {
+            let_go_reason(why.reason)
+        }
+        Attempt::LetGo(_) | Attempt::Typing | Attempt::Unknown => UNCONFIRMED,
+    })
 }
 
 /// Takes the stored attempts out of `notices`: whom each was made for.

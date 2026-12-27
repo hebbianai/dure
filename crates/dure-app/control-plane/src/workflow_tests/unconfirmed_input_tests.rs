@@ -203,6 +203,84 @@ async fn work_shows_a_queued_message_whose_steer_got_no_answer_as_unconfirmed() 
     assert_eq!(said_unconfirmed(&chat).await, queued);
 }
 
+/// The Work list's row says so where nobody knows whether the agent has
+/// something the person wrote since its last answer (#4301). It said that
+/// their message waits, and Dure gives no such message again by itself. A
+/// later message of theirs does not hide it, whether that one waits or the
+/// agent has it, and the agent's answer ends it.
+#[tokio::test]
+async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed() {
+    let chat = Chat::working().await;
+    let binding = &chat.conversation.binding;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    chat.state
+        .phone_hub
+        .host(std::sync::Weak::new())
+        .await
+        .unwrap();
+    personal::switch(&chat.state, true).await;
+    let direct = personal::request(
+        &chat.state,
+        "team.personal_open",
+        json!({ "schemaVersion": 1, "agentId": binding.agent_id }),
+    )
+    .await
+    .unwrap();
+    let dm = serde_json::from_value(direct["conversation"].clone()).unwrap();
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&chat.state).await;
+    let row = || async {
+        let list = crate::workflow_tests::kept_notice_tests::recent(&chat.state).await;
+        list["items"][0].clone()
+    };
+    let says = |row: &Value| {
+        [
+            "messagesUnconfirmed",
+            "messagesReceived",
+            "messagesWithdrawn",
+        ]
+        .map(|fact| row.get(fact).is_some())
+    };
+    let write = async |id: &str| {
+        personal::command(&chat.state, None, &personal::post(&dm, TEXT, id))
+            .await
+            .unwrap();
+        pass(&chat.state, &opened, &mut Route::default(), &Runtimes)
+            .await
+            .unwrap();
+    };
+    write("first").await;
+    assert_eq!(chat.queue().await.len(), 1);
+    // It waits in the agent's queue: the row says nothing of its delivery.
+    assert_eq!(says(&row().await), [false; 3]);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    let unconfirmed = row().await;
+    assert_eq!(unconfirmed["messagesUnconfirmed"], true, "{unconfirmed}");
+    assert_eq!(says(&unconfirmed), [true, false, false], "{unconfirmed}");
+
+    // A later message that waits in the queue.
+    chat.provider.unanswered.store(false, Ordering::SeqCst);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    write("second").await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(says(&row().await), [true, false, false]);
+    // The agent has that one: the row still doesn't say that it has all.
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(says(&row().await), [true, false, false]);
+
+    let agent = Some(binding.agent_id.as_str());
+    let answer = personal::post(&dm, "got it", "answer");
+    personal::command(&chat.state, agent, &answer)
+        .await
+        .unwrap();
+    assert_eq!(says(&row().await), [false; 3]);
+}
+
 /// What the conversation keeps of the steer that carried the input `id`.
 async fn steer_error(chat: &Chat, id: &str) -> String {
     let effect = chat

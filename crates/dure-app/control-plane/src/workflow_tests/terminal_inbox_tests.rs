@@ -346,11 +346,18 @@ async fn an_answer_clears_uncertainty_on_pages_events_and_phones() {
     pass_once(&state).await;
     let unconfirmed = json!("delivery.unconfirmed");
     check_views(&state, &dm, &cursor, unconfirmed.clone(), unconfirmed).await;
+    // The list's row says so too, until the agent answers (#4301).
+    let listed = async || {
+        let recent = super::kept_notice_tests::recent(&state).await;
+        recent["items"][0]["messagesUnconfirmed"].clone()
+    };
+    assert_eq!(listed().await, true);
     let reply = command(&state, Some(agent.as_str()), &post(&dm, "got it", "reply"))
         .await
         .unwrap();
     assert_eq!(reply["reply"]["reply"], "posted", "{reply}");
     check_views(&state, &dm, &cursor, Value::Null, Value::Null).await;
+    assert_eq!(listed().await, Value::Null);
     // A search hit doesn't tell the stored attempt either.
     let search = dure_team::host::Query::Search {
         text: "edited".into(),

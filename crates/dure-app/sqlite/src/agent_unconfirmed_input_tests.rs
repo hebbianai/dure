@@ -816,6 +816,104 @@ async fn a_drain_left_unconfirmed_says_so_under_its_message_and_queues_nothing()
     }
 }
 
+/// The list of conversations asks, by agent, whether nobody knows if a
+/// provider took an input (#4301). Not while it waits or is being handed
+/// over. Yes once its hand-over ended without an answer, as a steer or as a
+/// turn's first message. No more once an edit of it waits, which will be
+/// given, or once a provider took one.
+#[tokio::test]
+async fn an_input_is_unconfirmed_once_its_hand_over_ended_without_an_answer() {
+    use dure_app::AgentQueuedInputRouteV1::Backend;
+    let person = Some(dure_app::AgentInputOriginV1::Person);
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unconfirmed-read.sqlite")).await;
+    let agent = interaction_binding().agent_id;
+    let unconfirmed = async |of: &AgentStartTurnIntentV1| {
+        let read = store.agent_input_unconfirmed(&agent, &of.client_message_id);
+        read.await.unwrap()
+    };
+    let (first, input) = (start_turn(), queued_input(1));
+    assert!(!unconfirmed(&first).await);
+    store.record_agent_turn_intent(&first, None).await.unwrap();
+    assert!(!unconfirmed(&first).await);
+    store
+        .queue_agent_input(&input, person, Backend(None))
+        .await
+        .unwrap();
+    assert!(!unconfirmed(&input).await);
+    store
+        .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!unconfirmed(&input).await);
+    store
+        .complete_agent_turn_effect(&left_unconfirmed(&input))
+        .await
+        .unwrap();
+    assert!(unconfirmed(&input).await);
+
+    let edit = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("edited-turn").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(format!(
+            "{}1",
+            dure_app::edited_input_prefix(input.client_message_id.as_str())
+        ))
+        .unwrap(),
+        ..input.clone()
+    };
+    store
+        .queue_agent_input(&edit, person, Backend(None))
+        .await
+        .unwrap();
+    assert!(!unconfirmed(&input).await);
+    store
+        .prepare_queued_agent_steer(&edit.interaction_session_id, &edit.runtime, 300)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            state: AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({"accepted": true})),
+            updated_at_ms: 301,
+            ..left_unconfirmed(&edit)
+        })
+        .await
+        .unwrap();
+    assert!(!unconfirmed(&input).await);
+    assert_eq!(
+        store
+            .agent_input_taken(&agent, &input.client_message_id)
+            .await
+            .unwrap(),
+        Some(true)
+    );
+
+    // The turn's first message, whose hand-over is still being made. Told of
+    // it once more, the store knows that nobody learned how it ended.
+    assert!(!unconfirmed(&first).await);
+    let replay = store.record_agent_turn_intent(&first, None).await.unwrap();
+    assert_eq!(replay.state, AgentTurnEffectStateV1::Uncertain);
+    assert!(unconfirmed(&first).await);
+}
+
+/// A retry an older backend queued behind an unconfirmed input is never
+/// given, so the input stays one of which nobody knows whether it arrived.
+#[tokio::test]
+async fn an_old_unconfirmed_fallback_leaves_its_input_unconfirmed() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unconfirmed-read-old.sqlite")).await;
+    let input = seed_old_fallback(&store, None).await;
+    let agent = interaction_binding().agent_id;
+    assert!(
+        store
+            .agent_input_unconfirmed(&agent, &input.client_message_id)
+            .await
+            .unwrap()
+    );
+}
+
 /// Dure's own input that joined a running turn has no sender to tell: one
 /// its provider left unconfirmed stays as it was, with no row and nothing
 /// queued.
