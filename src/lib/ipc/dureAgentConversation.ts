@@ -88,6 +88,20 @@ function readEnvelope(
 			(read.page.place && read.page.binding.providerId === "claude")
 		)
 			read.page.stops = false;
+		const login = record(result.failedOn);
+		const credentialId = login?.credentialReferenceId;
+		if (
+			read.page.latestFailure &&
+			typeof login?.providerId === "string" &&
+			(credentialId === null || typeof credentialId === "string")
+		)
+			read.page.latestFailure = {
+				...read.page.latestFailure,
+				login: {
+					provider: login.providerId,
+					...(credentialId !== null && { credentialId }),
+				},
+			};
 	}
 	return read;
 }

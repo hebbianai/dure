@@ -288,6 +288,149 @@ fn a_workflow_notification_by_task_id_ends_it() {
 }
 
 #[test]
+fn cut_off_workflows_lists_running_resumed_stopped_and_unhandled_failed_runs() {
+    let mut s = Session::new();
+    let launch =
+        |s: &mut Session, at: u64, call: &str, task: &str, run: &str, name: Option<&str>| {
+            let mut result = json!({"status": "async_launched", "taskId": task, "runId": run});
+            if let Some(name) = name {
+                result["workflowName"] = json!(name);
+            }
+            s.tool_use(at, call, "Workflow", json!({"script": "x"}))
+                .tool_result(at + 5, call, result);
+        };
+    let notify = |s: &mut Session, at: u64, task: &str, status: &str| {
+        s.push(json!({
+            "type": "user",
+            "timestamp": iso(at),
+            "message": {
+                "role": "user",
+                "content": format!("<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n</task-notification>")
+            }
+        }));
+    };
+
+    // Earlier completed and handled-failed workflows must not be reported.
+    launch(&mut s, T0, "tu-done", "t-done", "wf_done", Some("done-run"));
+    notify(&mut s, T0 + 1_000, "t-done", "completed");
+    launch(
+        &mut s,
+        T0 + 2_000,
+        "tu-old-fail",
+        "t-old-fail",
+        "wf_old-fail",
+        Some("old-fail"),
+    );
+    notify(&mut s, T0 + 3_000, "t-old-fail", "failed");
+    // A turn that finished cleanly after the earlier failure.
+    s.push(json!({
+        "type": "assistant",
+        "timestamp": iso(T0 + 4_000),
+        "message": { "stop_reason": "end_turn", "content": [{"type": "text", "text": "Handled"}] }
+    }));
+
+    // Explicitly TaskStopped before the outage: not cut off.
+    launch(
+        &mut s,
+        T0 + 5_000,
+        "tu-task-stop",
+        "t-task-stop",
+        "wf_task-stop",
+        Some("manual-stop"),
+    );
+    s.tool_use(
+        T0 + 6_000,
+        "tu-stop-call",
+        "TaskStop",
+        json!({"task_id": "t-task-stop"}),
+    );
+
+    // Completed via its side file: not cut off.
+    launch(
+        &mut s,
+        T0 + 7_000,
+        "tu-side-done",
+        "t-side-done",
+        "wf_side-done",
+        Some("side-done"),
+    );
+    s.write_side("workflows/wf_side-done.json", r#"{"status":"completed"}"#);
+
+    // Unsafe ID is skipped.
+    launch(
+        &mut s,
+        T0 + 8_000,
+        "tu-unsafe",
+        "t-unsafe",
+        "../wf_bad",
+        Some("bad"),
+    );
+
+    // 1) Failed after the last finished turn (e.g. auth error killed subagents).
+    launch(
+        &mut s,
+        T0 + 10_000,
+        "tu-auth-fail",
+        "t-auth-fail",
+        "wf_auth-fail",
+        Some("review-all"),
+    );
+    notify(&mut s, T0 + 15_000, "t-auth-fail", "failed");
+
+    // 2) Marked stopped on resume at/after cut_off_from ("didn't finish before the previous session ended").
+    launch(
+        &mut s,
+        T0 + 11_000,
+        "tu-resumed",
+        "t-resumed",
+        "wf_resumed-stop",
+        Some("audit-batch"),
+    );
+    notify(&mut s, T0 + 21_000, "t-resumed", "stopped");
+
+    // 3) Still running without any end notification yet (and no name).
+    launch(
+        &mut s,
+        T0 + 12_000,
+        "tu-still",
+        "t-still",
+        "wf_still-running",
+        None,
+    );
+
+    // 4) Started in the new session after started_unix_ms: must not be reported.
+    launch(
+        &mut s,
+        T0 + 25_000,
+        "tu-new",
+        "t-new",
+        "wf_new-session",
+        Some("fresh"),
+    );
+
+    s.write();
+    let cut_off =
+        read_claude_cut_off_workflows_at(&s.file, T0 + 20_000, T0 + 22_000, &Limits::default());
+    assert_eq!(
+        cut_off,
+        vec![
+            CutOffWorkflow {
+                id: "wf_still-running".into(),
+                label: None,
+            },
+            CutOffWorkflow {
+                id: "wf_resumed-stop".into(),
+                label: Some("audit-batch".into()),
+            },
+            CutOffWorkflow {
+                id: "wf_auth-fail".into(),
+                label: Some("review-all".into()),
+            },
+        ]
+    );
+}
+
+#[test]
 fn task_stop_ends_an_item() {
     let mut s = Session::new();
     shell(&mut s, T0, "tu-1", "b1", "Long build");

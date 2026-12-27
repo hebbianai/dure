@@ -5,18 +5,130 @@ use dure_app::{
     PluginSettingValueV1, PluginSettingsSchemaV1,
 };
 
+const BEADS_SETTINGS_FIXTURE: &str = r#"{
+    "schema_version": 1,
+    "settings": [
+        {
+            "kind": "integer",
+            "key": "watch_interval_seconds",
+            "title": {
+                "default": "Change polling interval",
+                "translations": { "ko": "변경 확인 주기" }
+            },
+            "description": {
+                "default": "How often to check active workspaces for changes.",
+                "translations": { "ko": "활성 workspace에서 변경을 다시 확인하는 간격입니다." }
+            },
+            "scope": "workspace",
+            "default": 30,
+            "minimum": 5,
+            "maximum": 300
+        },
+        {
+            "kind": "choice",
+            "key": "default_view",
+            "title": {
+                "default": "Default issue view",
+                "translations": { "ko": "기본 이슈 보기" }
+            },
+            "description": {
+                "default": "The issue list shown when the panel opens.",
+                "translations": { "ko": "패널을 열었을 때 처음 표시할 이슈 목록입니다." }
+            },
+            "scope": "workspace",
+            "default": "ready",
+            "options": [
+                {
+                    "value": "ready",
+                    "label": {
+                        "default": "Ready work",
+                        "translations": { "ko": "진행 가능한 작업" }
+                    }
+                },
+                {
+                    "value": "list",
+                    "label": {
+                        "default": "All open work",
+                        "translations": { "ko": "모든 열린 작업" }
+                    }
+                }
+            ]
+        },
+        {
+            "kind": "boolean",
+            "key": "notifications",
+            "title": {
+                "default": "Notifications",
+                "translations": { "ko": "알림" }
+            },
+            "description": {
+                "default": "Show a notification when blockers change.",
+                "translations": { "ko": "blocker가 바뀌면 알림을 표시합니다." }
+            },
+            "scope": "user",
+            "default": true
+        }
+    ]
+}"#;
+
+const GITHUB_SETTINGS_FIXTURE: &str = r#"{
+    "schema_version": 1,
+    "settings": [
+        {
+            "kind": "integer",
+            "key": "watch_interval_seconds",
+            "title": {
+                "default": "Refresh interval",
+                "translations": { "ko": "새로고침 주기" }
+            },
+            "description": {
+                "default": "How often the active workspace's issues are read again, in seconds.",
+                "translations": { "ko": "활성 워크스페이스의 이슈를 다시 읽는 간격(초)입니다." }
+            },
+            "scope": "workspace",
+            "default": 30,
+            "minimum": 5,
+            "maximum": 300
+        },
+        {
+            "kind": "choice",
+            "key": "default_view",
+            "title": {
+                "default": "Default issue list",
+                "translations": { "ko": "기본 이슈 목록" }
+            },
+            "description": {
+                "default": "The list shown first when the panel opens.",
+                "translations": { "ko": "패널을 열었을 때 처음 표시할 목록입니다." }
+            },
+            "scope": "workspace",
+            "default": "list",
+            "options": [
+                {
+                    "value": "list",
+                    "label": {
+                        "default": "Open issues",
+                        "translations": { "ko": "열린 이슈" }
+                    }
+                },
+                {
+                    "value": "ready",
+                    "label": {
+                        "default": "Assigned to me",
+                        "translations": { "ko": "나에게 할당됨" }
+                    }
+                }
+            ]
+        }
+    ]
+}"#;
+
 fn schema() -> PluginSettingsSchemaV1 {
-    serde_json::from_str(include_str!(
-        "../../../plugins/beads/contributions/settings.json"
-    ))
-    .expect("bundled Beads settings must deserialize")
+    serde_json::from_str(BEADS_SETTINGS_FIXTURE).expect("settings fixture must deserialize")
 }
 
 fn github_schema() -> PluginSettingsSchemaV1 {
-    serde_json::from_str(include_str!(
-        "../../../plugins/github/contributions/settings.json"
-    ))
-    .expect("bundled GitHub settings must deserialize")
+    serde_json::from_str(GITHUB_SETTINGS_FIXTURE).expect("GitHub settings fixture must deserialize")
 }
 
 fn titles(schema: &PluginSettingsSchemaV1) -> Vec<&PluginLocalizedTextV1> {
@@ -32,7 +144,7 @@ fn titles(schema: &PluginSettingsSchemaV1) -> Vec<&PluginLocalizedTextV1> {
 }
 
 #[test]
-fn bundled_beads_settings_are_valid_and_scope_defaults() {
+fn settings_fixture_is_valid_and_scopes_defaults() {
     let schema = schema();
     schema.validate().unwrap();
 

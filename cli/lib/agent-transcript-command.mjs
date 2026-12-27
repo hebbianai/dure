@@ -2,6 +2,7 @@ import {
   collectAgentTranscript,
   formatAgentTranscript,
 } from "./agent-transcript.mjs";
+import { recordedAgentBackend, requestWithin } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentPlacement, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -10,6 +11,7 @@ import { claudeCloudSession } from "./contracts/claude-cloud.mjs";
 import { cloudPushRequest } from "./contracts/cloud-push-request.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { listedNow } from "./listed-agent-names.mjs";
 import { resolveRunAgent } from "./run-agent-selection.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
 import { unfinishedLaunch } from "./run-children.mjs";
@@ -115,6 +117,29 @@ export function listedTranscriptAgent(registry, query, { workspaceId, backendId,
     };
   }
   return { agent: matches[0] };
+}
+
+const TRANSCRIPT_NAME_DEADLINE_MS = 2500;
+
+/** Resolves a listed Agent for `dure transcript` under the names its backends
+ * keep now (#2690), returning `{ agent, error, registry }`. With `backendId`
+ * only that backend is asked; otherwise recorded backends are asked within a
+ * short deadline so native transcripts never start or hang on a backend. */
+export async function resolveListedTranscriptAgent(registry, query, {
+  workspaceId,
+  backendId,
+  short = true,
+  backend,
+  backendOf = recordedAgentBackend,
+  requestBackend = requestWithin({ deadlineMs: TRANSCRIPT_NAME_DEADLINE_MS }),
+} = {}) {
+  const now = await listedNow({
+    registry,
+    selector: query,
+    ...(backend !== undefined ? { backend } : { backendOf }),
+    requestBackend,
+  });
+  return { ...listedTranscriptAgent(now, query, { workspaceId, backendId, short }), registry: now };
 }
 
 /** The Agent a selector names on the backend, by the same rules as dure runs,
