@@ -41,6 +41,7 @@ mod agent_manager_choices;
 mod agent_mutes;
 mod agent_names;
 mod agent_person_inputs;
+pub use agent_person_inputs::DeliveredInput;
 mod agent_queue;
 mod agent_queued_steer;
 mod agent_read_marks;

@@ -1,5 +1,7 @@
-//! One follow per running Claude conversation, including children whose
-//! manager has no view open. File events are coalesced per agent. No scan.
+//! One follow per running Claude conversation. Coalesce file writes and
+//! accepted inputs by agent, including conversations without an open view.
+mod messages;
+mod notice;
 use crate::{
     BackendDispatchError, ServiceState,
     agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds},
@@ -9,10 +11,11 @@ use crate::{
 };
 use dure_app::AgentIdV1;
 use dure_provider_profile::transcript::{
-    compaction::{Reader, Stop, WINDOW, measure},
+    compaction::{Reader, Reading, Stop, WINDOW, measure},
     follow::{self, FollowMessage, FollowPage, FollowSink, FollowedConversation},
     newest_conversation_file,
 };
+use notice::{agent_notice, duration, notice_prefix, notify};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -26,44 +29,105 @@ pub(super) const OPERATION: &str = "agent_runtime.compaction.v1";
 const PAGE: &str = follow::COMPACTION_PAGE;
 const COMMAND: &str = "/compact Summarize briefly: the goal, decisions made, open tasks and files changed. Leave out the history, tool output and finished steps. Don't carry an earlier summary forward in full.";
 
-/// Only these two decisions cannot be recovered from the transcript.
+/// A dismissal and one recipient belong to the episode, even across a
+/// change in the leading rule. Only the accepted input survives a restart.
 #[derive(Default)]
 struct Episode {
     conversation: String,
     key: String,
     until: i64,
+    started: i64,
+    often: i64,
+    messages: i64,
+    long: i64,
     figure: i64,
+    last_stop: Option<i64>,
     hidden: bool,
     told: bool,
+    told_agent: bool,
+}
+
+/// The first crossing we can see on a cold read. This also keeps inbox
+/// IDs stable when a later receipt or a seventh boundary arrived meanwhile.
+/// At most six boundaries need testing: then frequency itself holds.
+fn first_crossing(stops: &[Stop], arrivals: &[i64], now: i64) -> i64 {
+    let mut first = arrivals.get(45).copied().unwrap_or(now);
+    let mut recent: Vec<_> = stops
+        .iter()
+        .copied()
+        .filter(|s| s.end > now - WINDOW && s.end <= now)
+        .collect();
+    recent.sort_unstable_by_key(|s| s.end);
+    for (i, stop) in recent.iter().take(6).enumerate() {
+        if measure(&recent[..=i], stop.end, stop.end).until.is_some() {
+            first = first.min(stop.end);
+            break;
+        }
+    }
+    first
 }
 
 impl Episode {
+    #[cfg(test)]
     fn observe(&mut self, conversation: &str, stops: &[Stop], now: i64) {
+        self.update(conversation, stops, &[], now);
+    }
+
+    /// Arrivals are chronological. Between completions counters only fall,
+    /// so each rule has a precise expiry and needs no polling.
+    fn update(&mut self, conversation: &str, stops: &[Stop], arrivals: &[i64], now: i64) {
         if self.conversation != conversation {
             *self = Self {
                 conversation: conversation.into(),
                 ..Self::default()
             };
         }
-        let Some(end) = stops.iter().map(|s| s.end).filter(|end| *end <= now).max() else {
-            self.until = 0;
-            return;
-        };
+        let end = stops
+            .iter()
+            .map(|s| s.end)
+            .filter(|e| *e <= now)
+            .max()
+            .unwrap_or_default();
         let reading = measure(stops, end, end);
-        if let Some(until) = reading.until {
-            if self.key.is_empty() || end >= self.until + WINDOW {
-                self.key = format!("{conversation}:{end}");
+        let often = reading.often_until.unwrap_or_default();
+        let long = reading.long_until.unwrap_or_default();
+        let messages = arrivals.iter().rev().nth(45).map_or(0, |at| at + WINDOW);
+        let until = often.max(long).max(messages);
+        let latest = end.max(arrivals.last().copied().unwrap_or_default());
+        if until > now {
+            if self.key.is_empty() || latest >= self.until + WINDOW {
+                self.started = first_crossing(stops, arrivals, now);
+                self.key = format!("{conversation}:{}", self.started);
                 self.told = false;
+                self.told_agent = false;
                 self.hidden = false;
             }
             self.until = until;
+        }
+        self.often = often;
+        self.messages = messages;
+        self.long = long;
+        // An input arriving later must not tick the displayed duration
+        // down as earlier intervals leave the reader's time horizon.
+        if self.last_stop != Some(end) {
+            self.last_stop = Some(end);
             self.figure = reading.held_ms / 1000;
         }
     }
-    async fn report(&mut self, state: &ServiceState, id: &AgentIdV1, now: i64) {
-        if self.needs_notice(now) && notify(state, id, self).await {
-            self.told = true;
+
+    fn rule(&self, now: i64) -> Option<&'static str> {
+        if self.often > now {
+            Some("often")
+        } else if self.messages > now {
+            Some("messages")
+        } else if self.long > now {
+            Some("long")
+        } else {
+            None
         }
+    }
+    fn line(&self, now: i64) -> Option<&'static str> {
+        self.rule(now).filter(|_| !self.hidden)
     }
     fn hide(&mut self, key: &str) {
         if self.key == key {
@@ -71,10 +135,10 @@ impl Episode {
         }
     }
     fn shows(&self, now: i64) -> bool {
-        now < self.until && !self.hidden
+        self.line(now).is_some()
     }
     fn needs_notice(&self, now: i64) -> bool {
-        now < self.until && !self.told
+        self.rule(now).is_some() && !self.told
     }
 }
 
@@ -124,6 +188,9 @@ struct Track {
     reader: Arc<Mutex<Reader>>,
     episode: Episode,
     day_start: Option<i64>,
+    chat: Option<dure_app::AgentInteractionBindingV1>,
+    messages: messages::Messages,
+    live: bool,
 }
 impl Drop for Track {
     fn drop(&mut self) {
@@ -162,14 +229,7 @@ impl Compactions {
     }
 
     pub(super) fn runtime_changed(&self, id: &AgentIdV1) {
-        if self
-            .tracks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(id)
-        {
-            self.pending.mark(id, Change::Bind);
-        }
+        self.pending.mark(id, Change::Bind);
     }
 
     fn track(&self, id: &AgentIdV1) -> Arc<AsyncMutex<Track>> {
@@ -185,6 +245,18 @@ impl Compactions {
 /// A Run was discovered, its conversation changed or its file grew.
 pub(super) async fn run_loop(state: Arc<ServiceState>) {
     let pending = &state.compactions.pending;
+    let accepted = pending.clone();
+    state
+        .agent_conversations
+        .service()
+        .on_accepted_input(move |id| accepted.mark(id, Change::Bind));
+    if state.is_mutation_authority()
+        && let Ok(agents) = state.store.possible_chat_agents().await
+    {
+        for agent in agents {
+            pending.mark(&agent.agent_id, Change::Bind);
+        }
+    }
     loop {
         pending.ready.notified().await;
         let changed = std::mem::take(
@@ -209,12 +281,17 @@ pub(super) async fn run_loop(state: Arc<ServiceState>) {
                 continue;
             }
             let Ok(now) = now_ms() else { continue };
-            let changed = track.update(now).await;
+            let changed = track.update(&state, now, change != Change::Append).await;
             if changed || change == Change::Ended {
                 state.agent_runtime_changes.announce(&id);
             }
-            if (changed || change != Change::Append) && track.follow.is_some() {
-                track.episode.report(&state, &id, now).await;
+            if track.live
+                && (changed
+                    || change != Change::Append
+                    || (track.chat.is_none() && track.episode.rule(now) == Some("often")))
+                && track.report(&state, &id, now).await
+            {
+                state.agent_runtime_changes.announce(&id);
             }
         }
     }
@@ -222,30 +299,45 @@ pub(super) async fn run_loop(state: Arc<ServiceState>) {
 
 impl Track {
     async fn bind(&mut self, state: &ServiceState, id: &AgentIdV1, live_only: bool) -> bool {
-        let Some((selection, conversation, live)) = agent_turn_model::current(state, id).await
+        let Some(agent_turn_model::CurrentConversation {
+            selection,
+            id: conversation,
+            runs: live,
+            chat,
+        }) = agent_turn_model::current(state, id).await
         else {
             // A transition need not be a new conversation. Keep the two
             // decisions until a different conversation is observed.
+            self.live = false;
             self.unfollow();
             return false;
         };
         if !live {
+            self.live = false;
             self.unfollow();
             if live_only {
                 return false;
             }
         }
-        if self.conversation != conversation {
+        if self.conversation != conversation
+            || self
+                .chat
+                .as_ref()
+                .zip(chat.as_ref())
+                .is_some_and(|(a, b)| a.timeline_epoch != b.timeline_epoch)
+        {
             *self = Self::default();
             self.conversation = conversation.clone();
         }
-        if self.follow.is_some() {
+        self.live = live;
+        self.chat = chat;
+        if self.follow.is_some() || selection.provider_id.as_str() != "claude" {
             return true;
         }
         let Ok(roots) =
             crate::agent_runtime_native_io::native_transcript_roots(state, &selection).await
         else {
-            return false;
+            return self.chat.is_some();
         };
         let sink = Sink(id.clone(), state.compactions.pending.clone());
         let found = tokio::task::spawn_blocking(move || {
@@ -270,35 +362,82 @@ impl Track {
         })
         .await;
         let Ok(Some((path, watch))) = found else {
-            return false;
+            return self.chat.is_some();
         };
         self.path = path;
         self.follow = watch;
         true
     }
 
-    async fn update(&mut self, now: i64) -> bool {
+    async fn update(&mut self, state: &ServiceState, now: i64, refresh: bool) -> bool {
         let since = self
             .day_start
             .unwrap_or(now)
             .min(now - WINDOW)
             .max(now - 26 * 3_600_000);
-        let reader = self.reader.clone();
-        let path = self.path.clone();
-        let changed = tokio::task::spawn_blocking(move || {
-            reader
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .read(&path, since)
-                .is_ok_and(|read| read.changed)
-        })
-        .await
-        .unwrap_or(false);
-        if changed {
+        let mut changed = false;
+        if !self.path.as_os_str().is_empty() {
+            let reader = self.reader.clone();
+            let path = self.path.clone();
+            changed = tokio::task::spawn_blocking(move || {
+                reader
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .read(&path, since)
+                    .is_ok_and(|r| r.changed)
+            })
+            .await
+            .unwrap_or(false);
+        }
+        if (changed || refresh)
+            && let Some(binding) = &self.chat
+        {
+            let prefix = notice_prefix(&binding.agent_id, &self.conversation);
+            changed |= self.messages.read(state, binding, now, &prefix).await;
+        }
+        if changed || refresh {
             let reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
-            self.episode.observe(&self.conversation, &reader.stops, now);
+            self.episode.update(
+                &self.conversation,
+                &reader.stops,
+                &self.messages.times(),
+                now,
+            );
+            if self.episode.needs_notice(now)
+                && self
+                    .messages
+                    .heard
+                    .is_some_and(|at| at + WINDOW > self.episode.started)
+            {
+                self.episode.told = true;
+                self.episode.told_agent = true;
+            }
         }
         changed
+    }
+
+    async fn report(&mut self, state: &ServiceState, id: &AgentIdV1, now: i64) -> bool {
+        if !self.episode.needs_notice(now) {
+            return false;
+        }
+        let agent = self.episode.rule(now) != Some("long");
+        let markdown = if agent {
+            let reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+            let r = measure(&reader.stops, now, now);
+            agent_notice(&r, &self.messages.breakdown(), reader.commands(now))
+        } else {
+            format!(
+                "This agent spent {} of the last 3 hours compacting its conversation instead of working.\n\nCompact with a short summary when the turn ends: `dure send {} -- \"{COMMAND}\"`",
+                duration(self.episode.figure),
+                id.as_str()
+            )
+        };
+        if let Some(recipient) = notify(state, id, &self.episode, agent, markdown).await {
+            self.episode.told = true;
+            self.episode.told_agent = recipient == notice::Recipient::Agent;
+            return true;
+        }
+        false
     }
 }
 
@@ -321,7 +460,7 @@ pub(super) async fn read(
         .filter(|r: &Request| {
             r.schema_version == 1 && (now - 26 * 3_600_000..=now + 60_000).contains(&r.day_start_ms)
         })
-        .ok_or_else(|| BackendDispatchError::terminal("agent_compaction_request_invalid"))?;
+        .ok_or_else(|| BackendDispatchError::terminal("agent_runtime_inspect_request_invalid"))?;
     let id = &request.agent_id;
     let slot = state.compactions.track(id);
     let mut track = slot.lock().await;
@@ -330,11 +469,11 @@ pub(super) async fn read(
         return Ok(answer);
     }
     track.day_start = Some(request.day_start_ms);
-    if track.update(now).await {
-        if track.episode.needs_notice(now) && track.follow.is_some() {
-            state.compactions.pending.mark(id, Change::Report);
-        }
+    if track.update(state, now, true).await {
         state.agent_runtime_changes.announce(id);
+    }
+    if track.live && track.episode.needs_notice(now) {
+        state.compactions.pending.mark(id, Change::Report);
     }
     if let Some(key) = request.hide_episode
         && track.episode.shows(now)
@@ -346,69 +485,59 @@ pub(super) async fn read(
     let reader = track.reader.lock().unwrap_or_else(PoisonError::into_inner);
     let reading = measure(&reader.stops, now, request.day_start_ms);
     let episode = &track.episode;
-    if reading.today_count > 0 || reading.held_ms > 0 {
-        answer["compaction"] = json!({
+    let arrivals = track.messages.times();
+    let line = episode.line(now);
+    if reading.today_count > 0 || reading.count > 0 || !arrivals.is_empty() {
+        // Keep the original flag exclusive to the original action. A v1
+        // client with no load copy must never offer to compact for volume.
+        let next = [
+            episode.long,
+            episode.often,
+            episode.messages,
+            arrivals.first().map_or(0, |t| t + WINDOW),
+            reader
+                .stops
+                .iter()
+                .filter(|s| s.end <= now && s.end > now - WINDOW)
+                .map(|s| s.end + WINDOW)
+                .min()
+                .unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|at| *at > now)
+        .min()
+        .unwrap_or_default();
+        let mut value = json!({
             "heldSeconds":reading.held_ms/1000,"todayCount":reading.today_count,
-            "todaySeconds":reading.today_ms/1000,"showLine":episode.shows(now) && reading.until.is_some(),
-            "figureSeconds":episode.figure,"episode":episode.key,"untilMs":episode.until,
+            "todaySeconds":reading.today_ms/1000,"showLine":line==Some("long"),
+            "figureSeconds":episode.figure,"episode":episode.key,"untilMs":next,
         });
+        if let Some(rule) = line {
+            value["line"] = json!(rule);
+        }
+        if !track.path.as_os_str().is_empty() {
+            value["compactionCount"] = json!(reading.count);
+            value["long"] = json!(reading.long_until.is_some());
+        }
+        if track.chat.is_some() {
+            value["messageCount"] = json!(arrivals.len());
+            value["senders"] = json!(track.messages.breakdown());
+        }
+        value["toldAgent"] = json!(episode.told_agent);
+        answer["compaction"] = value;
     }
     Ok(answer)
 }
 
-/// The existing inbox deduplicates the stable input ID across retries.
-/// Neither a manager choice alone nor a sleeping manager warrants a wake.
-async fn notify(state: &ServiceState, id: &AgentIdV1, episode: &Episode) -> bool {
-    let Ok(Some(_)) = crate::agent_manager::run_parent(&state.store, id).await else {
-        return false;
-    };
-    let Ok(Some(manager)) = crate::agent_manager::manager_of(&state.store, id).await else {
-        return false;
-    };
-    if !matches!(
-        crate::run_links::child_runtime(state, &manager).await,
-        Ok(crate::run_links::ChildRuntime::Chat(_) | crate::run_links::ChildRuntime::Terminal(..))
-    ) {
-        return false;
-    }
-    let parent = ChildParent::Agent {
-        agent_id: manager,
-        session: None,
-    };
-    let Ok(Some(inbox)) = AgentInbox::of(state, &parent).await else {
-        return false;
-    };
-    let id = id.as_str();
-    let minutes = episode.figure / 60;
-    let duration = match (minutes / 60, minutes % 60) {
-        (0, m) if episode.figure % 60 != 0 => format!("{m} min {} sec", episode.figure % 60),
-        (0, m) => format!("{m} min"),
-        (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} min"),
-    };
-    let markdown = format!(
-        "This agent spent {duration} of the last 3 hours compacting its conversation instead of working.\n\nCompact with a short summary when the turn ends: `dure send {id} -- \"{COMMAND}\"`"
-    );
-    use sha2::{Digest, Sha256};
-    let key = format!("{:x}", Sha256::digest(format!("{id}:{}", episode.key)));
-    let ids = InboxMessageIds {
-        interaction_id: format!("message.compaction.{key}"),
-        input_id: format!("compaction-{key}"),
-    };
-    inbox
-        .deliver(
-            state,
-            InboxMessage {
-                ids,
-                title: format!("Compacting · {id}"),
-                markdown,
-                from: None,
-                hearing: Hearing::NextStep,
-                chat_notice: None,
-            },
-        )
+#[cfg(test)]
+pub(super) async fn report_current_for_test(state: &ServiceState, id: &AgentIdV1) {
+    state
+        .compactions
+        .track(id)
+        .lock()
         .await
-        .is_ok()
+        .report(state, id, now_ms().unwrap())
+        .await;
 }
 
 #[cfg(test)]
@@ -424,7 +553,7 @@ pub(super) async fn report_for_test(state: &ServiceState, id: &AgentIdV1) {
         }],
         now,
     );
-    track.episode.report(state, id, now).await;
+    track.report(state, id, now).await;
 }
 
 #[cfg(test)]
@@ -488,5 +617,43 @@ mod tests {
         assert_eq!(memory.figure, 3600);
         assert!(memory.shows(end + 899_999));
         assert!(!memory.shows(end + 900_000));
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+    #[test]
+    fn often_precedes_messages_then_long_and_switching_rules_keeps_the_episode() {
+        let now = 10 * WINDOW;
+        let long = Stop {
+            start: now - 3_600_000,
+            end: now,
+        };
+        let mut memory = Episode::default();
+        let mut events = vec![long];
+        memory.update("chat", &events, &[], now);
+        assert_eq!(memory.line(now), Some("long"));
+        let arrivals = vec![now; 46];
+        memory.update("chat", &events, &arrivals, now);
+        assert_eq!(memory.line(now), Some("messages"));
+        memory.told = true;
+        let key = memory.key.clone();
+        memory.hide(&key);
+        events.extend(
+            [Stop {
+                start: now,
+                end: now,
+            }; 5],
+        );
+        memory.update("chat", &events, &arrivals, now);
+        assert_eq!(memory.rule(now), Some("often"));
+        assert_eq!(memory.line(now), None);
+        assert_eq!(memory.key, key);
+        assert!(!memory.needs_notice(now));
+        let next = now + 2 * WINDOW;
+        memory.update("chat", &[], &[next; 46], next);
+        assert_eq!(memory.line(next), Some("messages"));
+        assert!(memory.needs_notice(next));
     }
 }

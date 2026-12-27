@@ -406,3 +406,37 @@ async fn schema_seventy_seven_gains_person_inputs_and_drops_them_with_the_conver
         .unwrap();
     assert!(marks(&store).await.is_empty());
 }
+
+#[tokio::test]
+async fn delivery_tail_counts_acceptance_once_even_if_opened_while_prepared() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("store.sqlite")).await;
+    let binding = interaction_binding();
+    store
+        .record_agent_turn_intent(&input("test"), PERSON)
+        .await
+        .unwrap();
+    let (cursor, pending) = store.delivered_inputs(&binding, 0, 0).await.unwrap();
+    assert!(pending.is_empty());
+    started(&store, "test", AgentTurnEffectStateV1::Accepted).await;
+    let (after, accepted) = store.delivered_inputs(&binding, cursor, 0).await.unwrap();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].at_ms, 150);
+    assert!(accepted[0].person);
+    assert!(
+        store
+            .delivered_inputs(&binding, after, 0)
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    assert!(
+        store
+            .delivered_inputs(&binding, 0, 151)
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+    );
+}

@@ -216,17 +216,30 @@ async fn source(
     Some((selection, authority, runs))
 }
 
-/// The same binding and provider conversation for both transcript readers.
-pub(super) async fn current(
-    state: &ServiceState,
-    id: &AgentIdV1,
-) -> Option<(AgentRuntimeSelectionV1, String, bool)> {
+pub(super) struct CurrentConversation {
+    pub selection: AgentRuntimeSelectionV1,
+    pub id: String,
+    pub runs: bool,
+    pub chat: Option<dure_app::AgentInteractionBindingV1>,
+}
+
+/// A chat has a delivery journal even before a provider names its file.
+pub(super) async fn current(state: &ServiceState, id: &AgentIdV1) -> Option<CurrentConversation> {
     let (selection, authority, runs) = source(state, id).await?;
-    if selection.provider_id.as_str() != "claude" {
-        return None;
-    }
-    let conversation = conversation(state, &selection, &authority, runs, None).await?;
-    Some((selection, conversation, runs))
+    let chat = match &authority {
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => Some(binding.clone()),
+        _ if selection.provider_id.as_str() != "claude" => return None,
+        _ => None,
+    };
+    let id = conversation(state, &selection, &authority, runs, None)
+        .await
+        .or_else(|| chat.as_ref().map(|b| b.timeline_epoch.to_string()))?;
+    Some(CurrentConversation {
+        selection,
+        id,
+        runs,
+        chat,
+    })
 }
 
 /// The conversation the Agent runs now: a running terminal's as its Host says,

@@ -30,7 +30,7 @@ fn strictly_more_than_a_quarter_and_only_inside_the_window() {
 }
 
 #[test]
-fn forty_fast_compactions_are_quiet_and_today_begins_on_the_persons_clock() {
+fn forty_fast_compactions_are_frequent_and_today_begins_on_the_persons_clock() {
     let stops: Vec<_> = (0..40)
         .map(|i| Stop {
             start: END - i * 60_000 - 10_000,
@@ -38,7 +38,8 @@ fn forty_fast_compactions_are_quiet_and_today_begins_on_the_persons_clock() {
         })
         .collect();
     let reading = measure(&stops, END, END - 65_000);
-    assert_eq!(reading.until, None);
+    assert_eq!(reading.until, Some(END - 5 * 60_000 + WINDOW));
+    assert_eq!(reading.long_until, None);
     assert_eq!((reading.today_count, reading.today_ms), (2, 15_000));
     assert_eq!(measure(&stops, END + 5000, END + 1).today_count, 0);
 }
@@ -49,17 +50,17 @@ fn boundary() -> serde_json::Value {
 }
 
 #[test]
-fn only_main_foreground_boundaries_with_a_duration_count() {
+fn all_main_boundaries_count_but_only_foreground_time_is_lost() {
     assert_eq!(stop("claude", &boundary()), Some(stopped(2701)));
     let mut record = boundary();
     record["compactMetadata"]["precomputed"] = json!(true);
-    assert_eq!(stop("claude", &record), None);
+    assert_eq!(stop("claude", &record), Some(stopped(0)));
     let mut record = boundary();
     record["isSidechain"] = json!(true);
     assert_eq!(stop("claude", &record), None);
     let mut record = boundary();
     record["compactMetadata"]["durationMs"] = json!(null);
-    assert_eq!(stop("claude", &record), None);
+    assert_eq!(stop("claude", &record), Some(stopped(0)));
     for (provider, record) in [
         (
             "codex",
@@ -142,4 +143,34 @@ fn opening_about_after_a_headless_read_extends_history_without_rereading_the_tai
         reader.read(file.path(), END - 8 * 3_600_000).unwrap().bytes,
         0
     );
+}
+
+#[test]
+fn five_background_compactions_are_quiet_and_six_are_frequent() {
+    for count in 4..=6 {
+        let r = measure(&vec![stopped(0); count], END, END - WINDOW);
+        assert_eq!((r.count, r.today_count, r.today_ms), (count, count, 0));
+        assert_eq!(r.until.is_some(), count > 5);
+        assert_eq!(r.long_until, None);
+    }
+    assert_eq!(measure(&[stopped(2699)], END, END).until, None);
+    assert_eq!(measure(&[stopped(0); 6], END + WINDOW, END).count, 0);
+}
+
+#[test]
+fn counts_main_tool_calls_once_even_across_appends_and_ignores_results() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let mut call = json!({"type":"assistant","timestamp":boundary()["timestamp"],
+        "message":{"content":[{"type":"tool_use"},{"type":"text"},{"type":"tool_use"}]}});
+    writeln!(file, "{call}").unwrap();
+    let mut reader = Reader::default();
+    assert!(!reader.read(file.path(), END - WINDOW).unwrap().changed);
+    call["isSidechain"] = json!(true);
+    writeln!(file, "{call}").unwrap();
+    call["isSidechain"] = json!(false);
+    call["type"] = json!("user");
+    writeln!(file, "{call}").unwrap();
+    reader.read(file.path(), END - WINDOW).unwrap();
+    assert_eq!(reader.commands(END), 2);
+    assert_eq!(reader.commands(END + WINDOW), 0);
 }

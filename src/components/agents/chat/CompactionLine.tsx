@@ -18,6 +18,8 @@ import {
 import { IconButton } from "@/components/ui/icon-button";
 import {
 	compactionDuration,
+	loadSentence,
+	loadSenders,
 	onCompactionChange,
 	shortCompactCommand,
 } from "@/lib/agents/compaction";
@@ -48,10 +50,13 @@ function useCompaction({ agentId, profile }: Target) {
 			if (request !== revision) return;
 			setReading({ profile, agentId, fact });
 			clearTimeout(timer);
-			// Only the two boundaries need a wake. No ticking figure or file polling.
+			// Only wake at midnight or a window boundary, never tick the figure.
 			if (fact) {
 				const midnight = new Date().setHours(24, 0, 0, 0);
-				const at = fact.showLine ? Math.min(midnight, fact.untilMs) : midnight;
+				const at =
+					fact.showLine || fact.line
+						? Math.min(midnight, fact.untilMs)
+						: midnight;
 				timer = setTimeout(() => void read(), Math.max(1000, at - Date.now()));
 			}
 			hide.current = () => {
@@ -82,9 +87,13 @@ export function CompactionToday(target: Target) {
 		<div className="flex min-h-8 items-center py-1 text-xs">
 			<dt>
 				{t(
-					fact.todayCount === 1
-						? "agents.compaction.once"
-						: "agents.compaction.today",
+					fact.todaySeconds
+						? fact.todayCount === 1
+							? "agents.compaction.once"
+							: "agents.compaction.today"
+						: fact.todayCount === 1
+							? "agents.compaction.onceCount"
+							: "agents.compaction.todayCount",
 					{
 						count: fact.todayCount,
 						duration: compactionDuration(fact.todaySeconds),
@@ -149,7 +158,9 @@ export function CompactionLine({
 	useEffect(() => {
 		if (!busy) setWaiting(undefined);
 	}, [busy]);
-	if (!fact?.showLine) return null;
+	if (!fact?.showLine && !fact?.line) return null;
+	const load = fact.line === "often" || fact.line === "messages";
+	const sources = load && loadSenders(fact);
 	const { episode } = fact;
 	const confirm = async () => {
 		if (!command || !send || sending || disabled) return;
@@ -169,22 +180,31 @@ export function CompactionLine({
 	return (
 		<WaitBar tone="quiet" slot="compaction-line">
 			<span className="min-w-0 flex-1 self-center [overflow-wrap:anywhere]">
-				{waiting === episode && busy
-					? t("agents.compaction.waiting")
-					: t("agents.compaction.line", {
-							duration: compactionDuration(fact.figureSeconds),
-						})}{" "}
-				{failed && t("agents.nativeChat.error.unconfirmed")}
-				{command && send && waiting !== episode && (
-					<Button
-						variant="link"
-						size="xs"
-						className="h-auto max-w-full whitespace-normal px-0 py-0 text-xs"
-						disabled={disabled || sending}
-						onClick={() => setAsking(episode)}
-					>
-						{t("agents.compaction.action")}
-					</Button>
+				{load ? (
+					<>
+						<span className="block">{loadSentence(fact)}</span>
+						{sources && <span className="block">{sources}</span>}
+					</>
+				) : (
+					<>
+						{waiting === episode && busy
+							? t("agents.compaction.waiting")
+							: t("agents.compaction.line", {
+									duration: compactionDuration(fact.figureSeconds),
+								})}{" "}
+						{failed && t("agents.nativeChat.error.unconfirmed")}
+						{command && send && waiting !== episode && (
+							<Button
+								variant="link"
+								size="xs"
+								className="h-auto max-w-full whitespace-normal px-0 py-0 text-xs"
+								disabled={disabled || sending}
+								onClick={() => setAsking(episode)}
+							>
+								{t("agents.compaction.action")}
+							</Button>
+						)}
+					</>
 				)}
 			</span>
 			<IconButton
@@ -194,7 +214,7 @@ export function CompactionLine({
 				<X />
 			</IconButton>
 			<Dialog
-				open={asking === episode}
+				open={!load && asking === episode}
 				onOpenChange={(open) => {
 					if (!open) setAsking(undefined);
 				}}

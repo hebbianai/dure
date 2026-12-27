@@ -26,7 +26,7 @@ export async function compactNative(
 					current.lifecycle !== "running"
 				) {
 					stop();
-					reject(new Error("agent_runtime_changed"));
+					reject(new Error("agent_runtime_native_changed"));
 					return;
 				}
 				if (

@@ -199,3 +199,100 @@ it("removes yesterday's About row at local midnight", async () => {
 		vi.useRealTimers();
 	}
 });
+
+it.each([
+	[0, ""],
+	[1, "In that time it got 18 messages: 18 from roadmap-2662."],
+	[2, "In that time it got 29 messages: 18 from roadmap-2662 and 11 from you."],
+	[
+		4,
+		"In that time it got 42 messages: 18 from roadmap-2662, 11 from you and 13 from 2 other agents.",
+	],
+] as const)(
+	"shows the frequent line and %i senders without an action",
+	async (n, expected) => {
+		const senders = [
+			{ name: "roadmap-2662", count: 18 },
+			{ count: 11 },
+			{ name: "ops", count: 7 },
+			{ name: "reviews", count: 6 },
+		].slice(0, n);
+		vi.mocked(readCompaction).mockResolvedValue({
+			...facts,
+			showLine: false,
+			line: "often",
+			long: true,
+			compactionCount: 7,
+			toldAgent: true,
+			senders,
+			messageCount: senders.reduce((sum, s) => sum + s.count, 0),
+		});
+		render(
+			<ChatComposer
+				session={chatComposerSessionFixture("claude")}
+				disabled={false}
+			/>,
+		);
+		await screen.findByText(
+			"Compacted 7 times in the last 3 hours, for 1 h 30 min in all. It may have too much to do, so Dure told it.",
+		);
+		if (expected) expect(screen.getByText(expected)).toBeTruthy();
+		else expect(screen.queryByText(/In that time/)).toBeNull();
+		expect(screen.queryByText(button)).toBeNull();
+	},
+);
+
+it("only claims the agent was told after acceptance, and omits zero time in About", async () => {
+	vi.mocked(readCompaction).mockResolvedValue({
+		...facts,
+		todaySeconds: 0,
+		showLine: false,
+		line: "messages",
+		messageCount: 52,
+		senders: [{ count: 52 }],
+		toldAgent: false,
+	});
+	render(
+		<>
+			<ChatComposer
+				session={chatComposerSessionFixture("codex")}
+				disabled={false}
+			/>
+			<CompactionToday profile="local" agentId="agent-1" />
+		</>,
+	);
+	await screen.findByText(
+		"Got 52 messages in the last 3 hours. It may have too much to do.",
+	);
+	expect(screen.getByText("52 from you.")).toBeTruthy();
+	expect(screen.getByText("Compacting today: 6 times")).toBeTruthy();
+	expect(screen.queryByText(button)).toBeNull();
+	vi.mocked(readCompaction).mockResolvedValue({ ...facts, showLine: false });
+	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+	await waitFor(() => expect(screen.queryByText(/Got 52/)).toBeNull());
+});
+
+it("drops a waiting command if the terminal was replaced", async () => {
+	const { compactNative } = await import("@/lib/agents/chat/compactNative");
+	const agent = managedAgentFixture({ provider: "claude" });
+	const runtime = {
+		activity: "working",
+		lifecycle: "running",
+		attention: "none",
+		terminalEpoch: "before",
+		revision: "1",
+		observedThroughOutputSeq: "1",
+		source: "provider_event",
+	} as const;
+	useStore.setState({
+		sessionAgentRuntimeState: { [agent.sessionId]: runtime },
+	});
+	const result = compactNative(agent, "local", runtime, command);
+	useStore.setState({
+		sessionAgentRuntimeState: {
+			[agent.sessionId]: { ...runtime, terminalEpoch: "after" },
+		},
+	});
+	await expect(result).rejects.toThrow("agent_runtime_native_changed");
+	expect(sendNativeAgentPrompt).not.toHaveBeenCalled();
+});

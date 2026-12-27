@@ -269,6 +269,8 @@ pub struct AgentConversationNotificationV1 {
     pub kinds: Vec<AgentConversationNotificationKindV1>,
 }
 
+type AcceptedInput = Box<dyn Fn(&dure_app::AgentIdV1) + Send + Sync>;
+
 /// Detached provider-neutral conversation authority. Broadcast messages are
 /// invalidation hints only; reconnect always fetches the durable store first.
 pub struct AgentConversationService<S> {
@@ -279,6 +281,9 @@ pub struct AgentConversationService<S> {
     /// token bursts.
     state_notifications: broadcast::Sender<AgentConversationNotificationV1>,
     backend_home: Option<std::path::PathBuf>,
+    // Admission publishes the row before the provider replies. Load depends
+    // on the subsequent acceptance, including a steer into a running turn.
+    accepted_inputs: std::sync::OnceLock<AcceptedInput>,
 }
 
 impl<S> AgentConversationService<S>
@@ -293,6 +298,7 @@ where
             notifications,
             state_notifications,
             backend_home: None,
+            accepted_inputs: Default::default(),
         }
     }
 
@@ -961,6 +967,7 @@ where
                 deferred,
             )
             .await?;
+        self.accepted(&binding, &completed);
         if outcome.is_err() || admission.is_some() {
             self.publish_after_commit(
                 intent.interaction_session_id.clone(),
@@ -1042,6 +1049,21 @@ where
             .await
     }
 
+    pub(super) fn on_accepted_input(
+        &self,
+        notify: impl Fn(&dure_app::AgentIdV1) + Send + Sync + 'static,
+    ) {
+        let _ = self.accepted_inputs.set(Box::new(notify));
+    }
+
+    fn accepted(&self, binding: &AgentInteractionBindingV1, receipt: &AgentTurnEffectReceiptV1) {
+        if receipt.state == AgentTurnEffectStateV1::Accepted
+            && let Some(listener) = self.accepted_inputs.get()
+        {
+            listener(&binding.agent_id);
+        }
+    }
+
     async fn execute_prepared_steer<P>(
         &self,
         provider: &P,
@@ -1065,18 +1087,22 @@ where
             .exact_binding(&intent.interaction_session_id, &intent.runtime)
             .await?;
         match provider.steer_turn(&binding, intent).await {
-            Ok(provider_receipt) => Ok(self
-                .store
-                .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
-                    schema_version: intent.schema_version,
-                    interaction_session_id: intent.interaction_session_id.clone(),
-                    runtime: intent.runtime.clone(),
-                    client_message_id: intent.client_message_id.clone(),
-                    state: AgentTurnEffectStateV1::Accepted,
-                    provider_receipt: Some(provider_receipt),
-                    updated_at_ms: now_ms()?,
-                })
-                .await?),
+            Ok(provider_receipt) => {
+                let receipt = self
+                    .store
+                    .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                        schema_version: intent.schema_version,
+                        interaction_session_id: intent.interaction_session_id.clone(),
+                        runtime: intent.runtime.clone(),
+                        client_message_id: intent.client_message_id.clone(),
+                        state: AgentTurnEffectStateV1::Accepted,
+                        provider_receipt: Some(provider_receipt),
+                        updated_at_ms: now_ms()?,
+                    })
+                    .await?;
+                self.accepted(&binding, &receipt);
+                Ok(receipt)
+            }
             Err(error) => {
                 let error = unanswered.records(error);
                 self.store

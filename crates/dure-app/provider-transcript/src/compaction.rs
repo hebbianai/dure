@@ -1,4 +1,4 @@
-//! Time the provider says a completed compaction took away from an agent.
+//! Completed compactions, including those that took no time away, and tool calls.
 use crate::TranscriptFile;
 use serde_json::Value;
 use std::{io, path::Path};
@@ -32,15 +32,16 @@ fn stop(provider: &str, value: &Value) -> Option<Stop> {
     {
         return None;
     }
-    let meta = value.get("compactMetadata")?;
+    let meta = &value["compactMetadata"];
     // Assumption: without precomputed, Claude blocked for durationMs.
     // Precomputed summaries were written while the agent kept working.
-    if meta.get("precomputed") == Some(&Value::Bool(true)) {
-        return None;
-    }
-    let ms = meta.get("durationMs")?.as_i64()?;
+    let ms = if meta.get("precomputed") == Some(&Value::Bool(true)) {
+        0
+    } else {
+        meta["durationMs"].as_i64().unwrap_or_default().max(0)
+    };
     let end = timestamp(value)?;
-    (ms > 0).then_some(Stop {
+    Some(Stop {
         start: end.checked_sub(ms)?,
         end,
     })
@@ -48,10 +49,14 @@ fn stop(provider: &str, value: &Value) -> Option<Stop> {
 
 #[derive(Debug, Default)]
 pub struct Reading {
+    pub count: usize,
     pub held_ms: i64,
     pub today_ms: i64,
     pub today_count: usize,
     /// First instant at which only 45 minutes remain, absent another stop.
+    pub long_until: Option<i64>,
+    /// The sixth most recent boundary leaves the window.
+    pub often_until: Option<i64>,
     pub until: Option<i64>,
 }
 
@@ -64,6 +69,12 @@ pub fn measure(stops: &[Stop], now: i64, midnight: i64) -> Reading {
     let mut before = now;
     let mut expires = None;
     for stop in stops {
+        if stop.end > now - WINDOW {
+            reading.count += 1;
+            if reading.count == 6 {
+                reading.often_until = Some(stop.end + WINDOW);
+            }
+        }
         let end = stop.end.min(before);
         before = before.min(stop.start);
         if stop.end >= midnight {
@@ -77,13 +88,14 @@ pub fn measure(stops: &[Stop], now: i64, midnight: i64) -> Reading {
         reading.held_ms += ms;
     }
     if reading.held_ms > LIMIT {
-        reading.until = expires;
+        reading.long_until = expires;
     }
+    reading.until = reading.long_until.max(reading.often_until);
     reading
 }
 
 /// The offset includes any partial last line. No prompt or tool output is
-/// kept after the line ends. Overlong lines cannot be boundary records.
+/// kept after the line ends. Bound unfinished records even for large tool payloads.
 #[derive(Default)]
 pub struct Reader {
     identity: Option<String>,
@@ -97,6 +109,7 @@ pub struct Reader {
     partial: Vec<u8>,
     skipping: bool,
     pub stops: Vec<Stop>,
+    tools: Vec<(i64, usize)>,
 }
 
 #[derive(Default)]
@@ -106,6 +119,14 @@ pub struct Read {
 }
 
 impl Reader {
+    pub fn commands(&self, now: i64) -> usize {
+        self.tools
+            .iter()
+            .filter(|(at, _)| *at > now - WINDOW && *at <= now)
+            .map(|(_, n)| *n)
+            .sum()
+    }
+
     pub fn read(&mut self, path: &Path, since: i64) -> io::Result<Read> {
         let mut file = TranscriptFile::open(path)?;
         let identity = file.identity()?;
@@ -142,6 +163,7 @@ impl Reader {
             }
             read.changed = previous != self.stops.len();
         }
+        self.tools.retain(|(at, _)| *at >= since);
         self.earlier.retain(|s| s.end >= since - 26 * 3_600_000);
         self.stops.retain(|s| {
             if s.end >= since {
@@ -204,22 +226,37 @@ impl Reader {
         }
         self.start = start;
         self.stops.extend(older.stops);
+        self.tools.extend(older.tools);
         Ok(bytes)
     }
 
     fn append(&mut self, bytes: &[u8]) {
         for part in bytes.split_inclusive(|byte| *byte == b'\n') {
-            self.skipping |= self.partial.len() + part.len() > BLOCK;
+            self.skipping |= self.partial.len() + part.len() > 16 * BLOCK;
             if !self.skipping {
                 self.partial.extend_from_slice(part);
             }
             if part.ends_with(b"\n") {
                 if !self.skipping
-                    && self.partial.windows(16).any(|w| w == b"compact_boundary")
-                    && let Ok(record) = serde_json::from_slice(&self.partial)
-                    && let Some(stop) = stop("claude", &record)
+                    && let Ok(line) = std::str::from_utf8(&self.partial)
+                    && (line.contains("compact_boundary") || line.contains("tool_use"))
+                    && let Ok(record) = serde_json::from_str::<Value>(line)
                 {
-                    self.stops.push(stop);
+                    if let Some(stop) = stop("claude", &record) {
+                        self.stops.push(stop);
+                    } else if record["type"] == "assistant"
+                        && record["isSidechain"] != true
+                        && let Some(at) = timestamp(&record)
+                        && let Some(parts) = record["message"]["content"].as_array()
+                    {
+                        let calls = parts
+                            .iter()
+                            .filter(|p| p["type"] == "tool_use" || p["type"] == "server_tool_use")
+                            .count();
+                        if calls > 0 {
+                            self.tools.push((at, calls));
+                        }
+                    }
                 }
                 self.partial.clear();
                 self.skipping = false;

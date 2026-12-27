@@ -71,3 +71,27 @@ it("reads and dismisses on the selected server's backend", async () => {
 		body: { agentId: "remote-child", hideEpisode: "one" },
 	});
 });
+
+it("rejects a malformed sender from a newer backend", async () => {
+	const invoke = vi.fn().mockResolvedValue({
+		...agentRuntimeBackendEnvelope(),
+		result: {
+			schemaVersion: 1,
+			compaction: {
+				heldSeconds: 0,
+				figureSeconds: 0,
+				episode: "episode",
+				todayCount: 0,
+				todaySeconds: 0,
+				showLine: false,
+				untilMs: 1800000000000,
+				line: "messages",
+				messageCount: 52,
+				senders: [{ name: {}, count: 52 }],
+			},
+		},
+	});
+	expect(
+		await readCompaction("local", "agent", undefined, invoke),
+	).toBeUndefined();
+});

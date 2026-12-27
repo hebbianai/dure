@@ -216,3 +216,15 @@ async fn compaction_follows_the_bound_file_and_keeps_the_window_over_local_midni
     assert_eq!(hidden["compaction"]["showLine"], false);
     worker.abort();
 }
+
+#[tokio::test]
+async fn compaction_reuses_the_runtime_inspection_error_on_a_bad_clock() {
+    let (_root, _destination, state) = claude_agent(None).await;
+    let error = crate::agent_compaction::read(
+        &state,
+        &json!({"schemaVersion":1,"agentId":"coordinator-1","dayStartMs":0}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "agent_runtime_inspect_request_invalid");
+}

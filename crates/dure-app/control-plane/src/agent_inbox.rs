@@ -300,6 +300,44 @@ impl AgentInbox {
         self.deliver_with(state, message, false, None).await
     }
 
+    /// An advisory notice is never a reason to start a turn. Use the
+    /// NextStep steer alone: when no turn can take it the sender keeps it
+    /// for the next turn, rather than putting work in the dispatch queue.
+    pub(crate) async fn advise(self, state: &ServiceState, message: InboxMessage) -> bool {
+        match &self {
+            Self::Conversation(binding) => {
+                let Ok(intent) = input_intent(binding, message.ids.input_id, message.markdown)
+                else {
+                    return false;
+                };
+                let api = &state.agent_conversations;
+                if api.steer_background_input(&intent).await.is_err() {
+                    return false;
+                }
+                matches!(api.kept(&intent.interaction_session_id, &intent.client_message_id).await,
+                    Ok(Some(AgentInputReceiptV1::Turn { receipt }))
+                    if receipt.state == dure_app::AgentTurnEffectStateV1::Accepted)
+            }
+            Self::Terminal(session) | Self::Session(session) => {
+                let target = AgentSpawnParentV1 {
+                    workspace_id: session.workspace_id.clone(),
+                    session_id: session.session_id.clone(),
+                };
+                if !inspect(state, &target)
+                    .await
+                    .is_ok_and(|now| now.is_agent_working())
+                {
+                    return false;
+                }
+                let typed = matches!(self, Self::Terminal(_)).then(|| message.ids.input_id.clone());
+                self.deliver(state, message).await.is_ok()
+                    && typed
+                        .is_none_or(|key| state.typed_messages.attempt(&key) == Attempt::Accepted)
+            }
+            Self::Resting(_) => false,
+        }
+    }
+
     /// A Work delivery carries its receipt through a possible wake. Only
     /// the terminal fallback needs it: the other inboxes persist the IDs.
     pub(crate) async fn deliver_with(

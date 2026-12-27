@@ -7,7 +7,18 @@ import { asRecord } from "@/lib/payloadGuards";
 
 const operation = "agent_runtime.compaction.v1";
 
+interface Sender {
+	readonly name?: string;
+	readonly count: number;
+}
+
 export interface CompactionV1 {
+	readonly line?: "often" | "messages" | "long";
+	readonly long?: boolean;
+	readonly compactionCount?: number;
+	readonly messageCount?: number;
+	readonly toldAgent?: boolean;
+	readonly senders?: readonly Sender[];
 	readonly heldSeconds: number;
 	readonly todayCount: number;
 	readonly todaySeconds: number;
@@ -15,6 +26,20 @@ export interface CompactionV1 {
 	readonly figureSeconds: number;
 	readonly episode: string;
 	readonly untilMs: number;
+}
+
+function count(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validSender(value: unknown) {
+	const sender = asRecord(value);
+	return (
+		sender &&
+		count(sender.count) &&
+		sender.count > 0 &&
+		(sender.name === undefined || typeof sender.name === "string")
+	);
 }
 
 export async function readCompaction(
@@ -46,6 +71,18 @@ export async function readCompaction(
 			!fact ||
 			typeof fact.episode !== "string" ||
 			typeof fact.showLine !== "boolean" ||
+			(fact.line !== undefined &&
+				fact.line !== "often" &&
+				fact.line !== "messages" &&
+				fact.line !== "long") ||
+			(fact.long !== undefined && typeof fact.long !== "boolean") ||
+			(fact.toldAgent !== undefined && typeof fact.toldAgent !== "boolean") ||
+			(fact.compactionCount !== undefined && !count(fact.compactionCount)) ||
+			(fact.messageCount !== undefined && !count(fact.messageCount)) ||
+			(fact.line === "often" && !fact.compactionCount) ||
+			(fact.line === "messages" && !fact.messageCount) ||
+			(fact.senders !== undefined &&
+				(!Array.isArray(fact.senders) || !fact.senders.every(validSender))) ||
 			![
 				fact.heldSeconds,
 				fact.todayCount,

@@ -126,3 +126,90 @@ pub(crate) async fn wrote_since_on(
     .await
     .map_err(|error| map_sqlx("read_agent_person_input", error))
 }
+
+/// An input's acceptance, without message bodies or tool output.
+pub struct DeliveredInput {
+    pub sequence: i64,
+    pub id: String,
+    pub at_ms: i64,
+    pub person: bool,
+    pub notice: Option<dure_app::AgentNoticeV1>,
+    pub header: Option<String>,
+}
+
+impl crate::SqliteDomainStore {
+    /// Start at the current epoch's tail and page backwards by primary key.
+    /// A turn's other rows share its client ID, so join only the input row.
+    /// Stop the forward cursor before an in-flight effect. The next pass
+    /// replaces that suffix, including any concurrently accepted steers.
+    pub async fn delivered_inputs(
+        &self,
+        binding: &dure_app::AgentInteractionBindingV1,
+        after: i64,
+        since: i64,
+    ) -> Result<(i64, Vec<DeliveredInput>), DomainStoreErrorV1> {
+        type InputRow = (
+            i64,
+            i64,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+            bool,
+            Option<String>,
+            Option<String>,
+        );
+        let mut before = i64::MAX;
+        let mut cursor = after;
+        let mut deliveries = Vec::new();
+        loop {
+            let page = sqlx::query_as::<_, InputRow>(
+                r#"SELECT t.sequence, t.created_at_ms, e.state, e.updated_at_ms, e.client_message_id,
+                       p.client_message_id IS NOT NULL,
+                       CASE WHEN e.state = 'accepted' THEN json_extract(t.body_json,'$.notice') END,
+                       CASE WHEN e.state = 'accepted' AND e.client_message_id GLOB 'dure-send-*'
+                            THEN substr(json_extract(t.body_json,'$.markdown'),1,
+                                min(320,instr(json_extract(t.body_json,'$.markdown'),']'))) END
+                FROM agent_timeline_rows t
+                LEFT JOIN agent_turn_effects e ON t.item_id GLOB 'user-message-*'
+                    AND e.interaction_session_id=t.interaction_session_id AND e.client_message_id=t.client_message_id
+                LEFT JOIN agent_person_inputs p ON p.interaction_session_id=e.interaction_session_id
+                    AND p.client_message_id=e.client_message_id
+                WHERE t.interaction_session_id=?1 AND t.timeline_epoch=?2 AND t.sequence>?3 AND t.sequence<?4
+                ORDER BY t.sequence DESC LIMIT 256"#)
+                .bind(binding.interaction_session_id.as_str()).bind(binding.timeline_epoch.as_str())
+                .bind(after).bind(before).fetch_all(&self.pool).await
+                .map_err(|e| map_sqlx("read_delivered_inputs",e))?;
+            if before == i64::MAX
+                && let Some(first) = page.first()
+            {
+                cursor = first.0;
+            }
+            let more = page.len() == 256
+                && page
+                    .iter()
+                    .any(|r| r.1.max(r.3.unwrap_or_default()) >= since);
+            for (sequence, _, state, at, id, person, notice, header) in page {
+                before = sequence;
+                if state.as_deref() == Some("prepared") {
+                    cursor = sequence - 1;
+                }
+                if let (Some("accepted"), Some(at_ms), Some(id)) = (state.as_deref(), at, id)
+                    && at_ms >= since
+                {
+                    deliveries.push(DeliveredInput {
+                        sequence,
+                        at_ms,
+                        id,
+                        person,
+                        header,
+                        notice: notice.and_then(|v| serde_json::from_str(&v).ok()),
+                    });
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        Ok((cursor, deliveries))
+    }
+}

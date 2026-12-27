@@ -4245,3 +4245,146 @@ async fn a_running_manager_hears_the_compaction_and_command_once() {
         id.as_str()
     )));
 }
+
+#[tokio::test]
+async fn compaction_counts_accepted_codex_inputs_and_recovers_the_notice_after_restart() {
+    use crate::agent_compaction::read;
+    let (_root, mut state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let busy = BusyCoordinator::start(&state).await;
+    let binding = &busy.coordinator.binding;
+    let request = json!({"schemaVersion":1, "agentId":binding.agent_id, "dayStartMs":crate::now_ms().unwrap() - 60_000});
+    for n in 0..=47 {
+        let (id, text) = if n == 0 {
+            ("storage-warning".into(), "Dure: storage is low.")
+        } else {
+            (
+                format!("dure-send-{n}"),
+                "[dure send · from roadmap-2662 · label mine] hello",
+            )
+        };
+        let intent = crate::agent_inbox::input_intent(binding, id, text.into()).unwrap();
+        state
+            .agent_conversations
+            .deliver_input(&intent, None)
+            .await
+            .unwrap();
+        if n >= 44 {
+            let fact = read(&state, &request).await.unwrap();
+            let value = &fact["compaction"];
+            assert_eq!(value["messageCount"], n);
+            assert_eq!(value["line"].as_str(), (n > 45).then_some("messages"));
+            assert_eq!(value["showLine"], false);
+        }
+        if n == 46 {
+            crate::agent_compaction::report_current_for_test(&state, &binding.agent_id).await;
+            assert_eq!(
+                read(&state, &request).await.unwrap()["compaction"]["toldAgent"],
+                true
+            );
+            state.compactions = Default::default();
+        }
+    }
+    crate::agent_compaction::report_current_for_test(&state, &binding.agent_id).await;
+    let fact = read(&state, &request).await.unwrap();
+    assert_eq!(fact["compaction"]["toldAgent"], true);
+    assert_eq!(
+        fact["compaction"]["senders"],
+        json!([{"name":"roadmap-2662","count":47}])
+    );
+    assert!(fact["compaction"].get("compactionCount").is_none());
+    let steers = busy.provider.steered();
+    let warnings: Vec<_> = steers
+        .iter()
+        .filter(|s| s.starts_with("Dure: you may"))
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("In the last 3 hours you got 46 messages: 46 from roadmap-2662."));
+    assert!(busy.queue(&state).await.is_empty());
+}
+
+#[tokio::test]
+async fn compaction_counts_person_and_child_but_never_wakes_an_idle_conversation() {
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let mut busy = BusyCoordinator::start(&state).await;
+    let binding = busy.coordinator.binding.clone();
+    report_child(
+        &state,
+        &busy.authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    for i in 0..45 {
+        let intent = crate::agent_inbox::input_intent(
+            &binding,
+            format!("own-{i}"),
+            "[dure send · from pasted] hello".into(),
+        )
+        .unwrap();
+        state
+            .agent_conversations
+            .steer_input(&intent, Some(dure_app::AgentInputOriginV1::Person))
+            .await
+            .unwrap();
+    }
+    busy.end_turn(&state).await;
+    let body = json!({"schemaVersion":1,"agentId":binding.agent_id,"dayStartMs":crate::now_ms().unwrap()-60_000});
+    let fact = crate::agent_compaction::read(&state, &body).await.unwrap();
+    assert_eq!(
+        fact["compaction"]["senders"],
+        json!([{"count":45},{"name":"fix-12","count":1}])
+    );
+    assert_eq!(fact["compaction"]["line"], "messages");
+    crate::agent_compaction::report_current_for_test(&state, &binding.agent_id).await;
+    assert_eq!(busy.provider.steered().len(), 46);
+    assert!(busy.provider.inputs().is_empty());
+    assert!(busy.queue(&state).await.is_empty());
+    assert_eq!(
+        crate::agent_compaction::read(&state, &body).await.unwrap()["compaction"]["toldAgent"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn compaction_worker_hears_deliveries_without_a_view_or_another_turn() {
+    let (_root, mut state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let busy = BusyCoordinator::start(&state).await;
+    let mut feed = state.agent_runtime_changes.feed();
+    let worker = tokio::spawn(crate::agent_compaction::run_loop(state.clone()));
+    for i in 0..46 {
+        let intent = crate::agent_inbox::input_intent(
+            &busy.coordinator.binding,
+            format!("dure-send-{i}"),
+            "[dure send · from ops] work".into(),
+        )
+        .unwrap();
+        state
+            .agent_conversations
+            .deliver_input(&intent, None)
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while busy.provider.steered().len() < 47 {
+            feed.next().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+    assert!(busy.queue(&state).await.is_empty());
+    assert_eq!(busy.provider.steered().len(), 47);
+    assert!(busy.provider.steered()[46].starts_with(
+        "Dure: you may have too much to do. In the last 3 hours you got 46 messages: 46 from ops."
+    ));
+}
