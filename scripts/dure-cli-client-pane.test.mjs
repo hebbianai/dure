@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { requestAppControl } from "../cli/lib/app-control-client.mjs";
 import { parseClientPresentationCommand } from "../cli/lib/client-presentation-command.mjs";
 import { keyWaitOutcome } from "../cli/lib/app-ssh-host-key-wait.mjs";
@@ -21,6 +21,15 @@ import { dispatchCliPaneActionRequest } from "../src/lib/cli/cliPaneActions";
 import { dispatchCliDesktopPaneRequest } from "../src/lib/cli/cliDesktopPaneLifecycle";
 import { chatPaneActionEntry } from "../src/lib/workspace/pane/chatPaneActions";
 import { registerPaneActions } from "../src/lib/workspace/pane/paneActionRegistry";
+
+// Both load the app's store, which needs a browser. No Space here has the pane.
+vi.mock("@/lib/workspace/dock", () => ({
+  resolvePaneById: async (paneId) => {
+    const { PaneCommandError } = await import("../src/lib/workspace/pane/paneCommandError");
+    throw new PaneCommandError("pane_not_found", `pane ${paneId} was not found`);
+  },
+}));
+vi.mock("@/lib/workspace/window/spaceWindow", () => ({ thisWindowShows: () => true }));
 
 const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const temporaryRoots = [];
