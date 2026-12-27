@@ -81,7 +81,7 @@ describe("decideUsageLimitHandoff", () => {
 			kind: "refused",
 			code: "no_other_account",
 			nextAction: "add another account for this provider in " +
-				[en["settings.dialog.title"], en["common.agent"], en["settings.accounts.title"]].join(" › "),
+				[en["settings.dialog.title"], en["common.agent"]].join(" › "),
 			retryable: false,
 		});
 	});
