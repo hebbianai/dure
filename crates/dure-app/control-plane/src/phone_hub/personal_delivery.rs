@@ -605,11 +605,10 @@ fn held_by_host(delivery: &Delivery, start: &AgentSpawnJournalReceiptV1) -> bool
 /// What became of such a prompt for a reader that asks no Host and reads no
 /// conversation: the list always, and a page whose Host can't be asked. What
 /// this backend heard the start's Host say for good stands. Nobody will know
-/// more once that Host is gone, as its agent was stopped or a Host pass read
-/// it gone. While it may run, only it can tell the rest, and a watch of it
-/// that was lost proves nothing. Of an agent that runs elsewhere by now, its
-/// Host and its conversation tell, which a page asks: the reply route settles
-/// a prompt that the conversation shows.
+/// more once that Host is gone: its agent was stopped or runs in another
+/// terminal, or a Host pass read it gone. While it may run, only it can tell
+/// the rest, and a watch of it that was lost proves nothing. The reply route
+/// settles a prompt that the agent's conversation shows.
 async fn first_prompt_heard(
     state: &ServiceState,
     start: &AgentSpawnJournalReceiptV1,
@@ -630,13 +629,16 @@ async fn first_prompt_heard(
             agent_spawn_apply::first_prompt_of_stopped(state, start, Ask::Nobody).await
         }
         ChildRuntime::Terminal(_, authority)
-            if authority.terminal_epoch == session.terminal_epoch =>
+            if authority.terminal_epoch == session.terminal_epoch
+                && !state.host_absences.archives(&authority) =>
         {
             match heard {
                 FirstPrompt::LetGo(_) => heard,
-                _ if state.host_absences.archives(&authority) => FirstPrompt::Unknown,
                 _ => FirstPrompt::NotSaid,
             }
+        }
+        ChildRuntime::Terminal(_, authority) => {
+            agent_spawn_apply::first_prompt_left(state, start, &authority)
         }
         _ => FirstPrompt::NotSaid,
     }

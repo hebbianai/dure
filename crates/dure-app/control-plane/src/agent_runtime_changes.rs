@@ -32,9 +32,6 @@ pub(crate) async fn announce(state: &ServiceState, agent_id: &AgentIdV1) {
     state.compactions.runtime_changed(agent_id);
     state.agent_runtime_changes.announce(agent_id);
     state.pull_requests.observations().failures.resume(agent_id);
-    // What the Work list says of a message can turn on where its Agent runs,
-    // or on its stop: open lists and pages read again.
-    state.phone_hub.personal_progress.invalidate();
     let _ = state
         .agent_conversations
         .publish_runtime_change(agent_id)

@@ -1062,11 +1062,6 @@ async fn a_note_whose_agent_was_stopped_may_not_have_been_received() {
     assert_eq!(start.line().await, "delivery.unconfirmed");
     assert_eq!(start.first_prompt().await, json!({"state": "unknown"}));
     assert_eq!(start.row().await, (false, true));
-    // A stop announces the agent's runtime change, as a move does: open
-    // lists read again.
-    let told = start.state.phone_hub.personal_progress.changes();
-    crate::agent_runtime_changes::announce(&start.state, &run.plan.agent_id).await;
-    assert!(told.has_changed().unwrap());
 }
 
 /// The Work list asks no Host. It says of a held note what this backend heard
@@ -1125,11 +1120,10 @@ async fn the_work_list_asks_no_host_of_a_held_note() {
 }
 
 /// The agent runs in another terminal now, as after a move to another
-/// account: its Host and its conversation can still tell, and the list, which
-/// asks neither, waits. Once that agent is stopped, nobody knows more of a
-/// note the start's Host held than that it was typed.
+/// account or a Resume: the start's Host is gone, and nobody knows more of a
+/// note it held than that it was typed. A stop changes nothing of that.
 #[tokio::test]
-async fn the_work_list_waits_for_a_held_note_whose_agent_moved_until_it_stops() {
+async fn the_work_list_says_that_nobody_knows_of_a_held_note_whose_agent_moved() {
     use crate::first_prompt::{FirstPrompt, settle_all};
     use hmux_session_protocol::FreshPromptLetGoReason::PersonPrompt;
 
@@ -1146,18 +1140,22 @@ async fn the_work_list_waits_for_a_held_note_whose_agent_moved_until_it_stops() 
         let agent = &run.plan.agent_id;
         crate::workflow_tests::first_prompt_tests::runs_elsewhere_now(&start.state, agent).await;
         let written = heard == Some(FirstPrompt::Written);
-        let line = |unknown: &str| {
-            if written { Value::Null } else { json!(unknown) }
+        let line = if written {
+            Value::Null
+        } else {
+            json!("delivery.unconfirmed")
         };
-        assert_eq!(start.line().await, line("delivery.waiting"), "{heard:?}");
-        assert_eq!(start.row().await, (written, false), "{heard:?}");
-        crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
-        assert_eq!(
-            start.line().await,
-            line("delivery.unconfirmed"),
-            "{heard:?}"
-        );
-        assert_eq!(start.row().await, (written, !written), "{heard:?}");
+        for stopped in [false, true] {
+            if stopped {
+                crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
+            }
+            assert_eq!(start.line().await, line, "{heard:?} {stopped}");
+            assert_eq!(
+                start.row().await,
+                (written, !written),
+                "{heard:?} {stopped}"
+            );
+        }
     }
 }
 

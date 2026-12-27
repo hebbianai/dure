@@ -1907,11 +1907,25 @@ pub(crate) async fn first_prompt_of_stopped(
                 let host = host.ok().flatten();
                 first_prompt_on(state, receipt, &source, &authority, host.as_ref()).await
             }
-            Ask::Nobody => first_prompt_said(state, receipt, &authority, None),
+            Ask::Nobody => first_prompt_left(state, receipt, &authority),
         },
         _ => state.first_prompts.standing(&session.terminal_epoch, None),
     };
     match known {
+        FirstPrompt::NotSaid | FirstPrompt::Held => FirstPrompt::Unknown,
+        known => known,
+    }
+}
+
+/// [`first_prompt`] of an agent whose terminal is `authority`'s, once the
+/// start's Host is gone, for a reader that asks nobody: what that Host said
+/// to this backend before it stopped, or that nobody knows.
+pub(crate) fn first_prompt_left(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> FirstPrompt {
+    match first_prompt_said(state, receipt, authority, None) {
         FirstPrompt::NotSaid | FirstPrompt::Held => FirstPrompt::Unknown,
         known => known,
     }
