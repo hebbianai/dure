@@ -4897,7 +4897,9 @@ async fn report_after_loss(
 }
 
 async fn delivery_pass(state: &ServiceState, deliveries: &mut ChildResultDeliveries) {
-    child_result_delivery::tick(state, deliveries).await.unwrap();
+    child_result_delivery::tick(state, deliveries)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -4930,7 +4932,10 @@ async fn a_kept_held_reading_does_not_hide_the_first_prompt_loss_at_exit() {
     );
     let message = parent_message(&state, &context, &id).await;
     let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
-    assert!(body.contains("dure runs resume") && body.contains("keeps no copy"), "{body}");
+    assert!(
+        body.contains("dure runs resume") && body.contains("keeps no copy"),
+        "{body}"
+    );
     parent_reads_inbox(&state, &context, "read-exit").await;
     delivery_pass(&state, &mut deliveries).await;
     assert_eq!(prompts.requests().len(), before + 1);
@@ -4991,7 +4996,11 @@ async fn a_chat_lead_loses_the_queued_approval_when_only_the_told_loss_remains()
     provider.lack_steering();
     report_after_loss(&state, &authority, &child, "4", true, "0").await;
     delivery_pass(&state, &mut deliveries).await;
-    let queue = || state.store.read_queued_agent_turns(&lead.binding.interaction_session_id, 0);
+    let queue = || {
+        state
+            .store
+            .read_queued_agent_turns(&lead.binding.interaction_session_id, 0)
+    };
     let waiting = queue().await.unwrap().inputs;
     assert_eq!(waiting.len(), 1);
     let mut restarted = ChildResultDeliveries::new(&state);
