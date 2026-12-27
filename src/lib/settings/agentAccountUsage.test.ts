@@ -36,6 +36,18 @@ it("uses the selected model's quota group to decide whether an account is full",
 	expect(claude?.used).toBe(10);
 });
 
+it("places an account by the fullest share its rows show when limits are not per group", () => {
+	const seen = reading({
+		capturedAt: now - 60,
+		separateLimits: [
+			{ name: "Spark", fiveHour: { usedPercent: 10, resetsAt: now + 300 }, weekly: { usedPercent: 60, resetsAt: now + 600 } },
+		],
+	});
+	const use = agentAccountUsage("codex", "desk", now, null, seen);
+	expect(use?.lines.map(({ pct }) => pct)).toEqual([60]);
+	expect(use?.used).toBe(60);
+});
+
 it("does not infer remaining room from a weekly reading after its short window reset", () => {
 	const mixed = reading({
 		capturedAt: now - 60,

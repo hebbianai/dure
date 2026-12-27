@@ -183,6 +183,25 @@ describe("the usage ring's hover", () => {
 		});
 	});
 
+	it("does not group limits that the provider gave no name", () => {
+		const limit = (limitId: string, usedPercentWeekly: number) => ({
+			limitId,
+			limitName: null,
+			usedPercent: null,
+			usedPercentWeekly,
+			resetsAt: null,
+			weeklyResetsAt: NOW + DAY,
+		});
+		const { groups } = hover("codex", {
+			codex: { ...tokens, rateLimits: [limit("one", 10), limit("two", 60)] },
+		});
+		expect(groups.map(({ name }) => name)).toEqual([undefined]);
+		expect(groups[0].facts.map(({ value }) => value)).toEqual([
+			"10% used",
+			"60% used",
+		]);
+	});
+
 	it("keeps one limit of a model in a single row that names the model", () => {
 		const { groups } = claude({
 			weekly: { usedPercent: 10, resetsAt: null },

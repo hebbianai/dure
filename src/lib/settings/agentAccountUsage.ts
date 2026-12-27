@@ -116,8 +116,8 @@ export function agentAccountUsage(
 	const highest = full ? 100 : Math.max(five ?? -1, week ?? -1);
 	// Limits per group of models count by the group with the most room, as the ring's do.
 	const summary = meter && separateLimitSummary(meter);
-	const used =
-		highest >= 0 ? highest : (summary?.pct ?? Math.max(-1, ...lines.map((line) => line.pct ?? -1)));
+	const room = summary?.group === undefined ? null : summary.pct;
+	const used = highest >= 0 ? highest : (room ?? Math.max(-1, ...lines.map((line) => line.pct ?? -1)));
 	return { lines, note, unchecked, used, full: !!full };
 }
 

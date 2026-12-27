@@ -167,8 +167,8 @@ function generalLimitRows(
 	return rows;
 }
 
-/** Separate budgets, such as each model's own, stay one compact row each:
- * the weekly window when the provider reports one. */
+/** Separate budgets, such as each model's own: a row for each window. Only a
+ * name the provider gave makes a group, so limits without one stay apart. */
 function separateLimitRows(
 	meters: readonly NamedLimitMeter[],
 	fallbackName: string,
@@ -196,7 +196,7 @@ function separateLimitRows(
 				pct: view.pct,
 				reset: resetIn(view.resetLabel),
 				resetsIn: usageResetsInLabel(view.resetLabel),
-				group: view.name,
+				group: meter.limitName ? view.name : null,
 				period: usageWindowLabel(view.window),
 			});
 		});
