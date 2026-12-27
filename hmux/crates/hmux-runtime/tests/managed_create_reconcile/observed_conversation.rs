@@ -10,19 +10,19 @@ use hmux_client::{
     ProviderConversationIdentity, ReportWait, SessionDescriptor,
 };
 
-const OBSERVED: &str = "observed-conversation";
+pub(super) const OBSERVED: &str = "observed-conversation";
 
-struct FreshFixture {
+pub(super) struct FreshFixture {
     name: &'static str,
     programs: HeldPrograms,
     state: tempfile::TempDir,
-    discovery_root: std::path::PathBuf,
+    pub(super) discovery_root: std::path::PathBuf,
     cwd: std::path::PathBuf,
-    request: ManagedCreateRequest,
+    pub(super) request: ManagedCreateRequest,
 }
 
 impl FreshFixture {
-    fn new(name: &'static str) -> Self {
+    pub(super) fn new(name: &'static str) -> Self {
         let state = tempfile::tempdir().unwrap();
         let discovery_root = state.path().join("discovery");
         let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
@@ -81,7 +81,7 @@ impl FreshFixture {
     }
 
     /// Start the fresh session; its provider then names its conversation.
-    fn observed_source(&self) -> SessionDescriptor {
+    pub(super) fn observed_source(&self) -> SessionDescriptor {
         let source = self
             .creator()
             .create(self.request.clone())
@@ -157,7 +157,7 @@ impl FreshFixture {
             .lifecycle
     }
 
-    fn release(&self, live: &SessionDescriptor) {
+    pub(super) fn release(&self, live: &SessionDescriptor) {
         self.programs.let_go();
         wait_for_exited(&self.discovery_root, &live.workspace_id, &live.session_id);
     }
