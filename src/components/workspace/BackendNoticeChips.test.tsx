@@ -57,7 +57,7 @@ describe("BackendNoticeChips", () => {
 		expect(container.childElementCount).toBe(0);
 	});
 
-	it("opens Settings → Backends from an outdated backend's chip", () => {
+	it("opens Settings → Servers from an outdated backend's chip", () => {
 		useBackendCompatibilityStore.setState({
 			backends: [
 				{

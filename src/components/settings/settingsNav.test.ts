@@ -4,11 +4,46 @@ import type { UsageRecentReport } from "@/lib/ipc";
 import { servedLogin } from "@/test/loginUsageFixture";
 import { type PageId, settingsNavigationGroups } from "./settingsNav";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import { LANGUAGES } from "@/locales/languages";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
 
 describe("Settings by subject", () => {
   const nav = settingsNavigationGroups(true, true, true);
+  it.each(LANGUAGES)("takes Settings page names from their titles in $id", async ({ id }) => {
+    const previous = currentLang();
+    await ensureLangLoaded(id);
+    setLang(id);
+    try {
+      const messages = {
+        "settings.nav.privacy": ["settings.privacy.notice.body"],
+        "settings.nav.phone": [
+          "team.notice.hostingRoute", "team.notice.hostingRouteSettings", "team.notice.hostingHub",
+          "onboarding.firstSteps.phone.body", "onboarding.firstSteps.phone.action",
+        ],
+        "team.flows.settings.title": [
+          "team.notice.foundingUnsettled", "team.notice.hostingOff", "team.notice.personalOff",
+        ],
+        "settings.nav.appearance": ["team.notice.personalOff"],
+        "settings.nav.servers": [
+          "settings.mobile.servers.showInBackends", "agents.nativeChat.error.showBackends",
+          "settings.mobile.answers.serverId", "ipc.dureBackend.stoppedOnTheWay", "workspace.backendRelease.action",
+          "agents.hostBackend.unreachable", "agents.hostBackend.gone", "agents.hostBackend.replaced",
+          "agents.hostBackend.outdated", "agents.hostBackend.moved", "agents.hostBackend.shared",
+        ],
+      };
+      for (const [title, keys] of Object.entries(messages)) {
+        const page = t(title);
+        for (const key of keys) {
+          expect.soft(t(key), key).toContain("{page}");
+          expect.soft(t(key, { page }), key).toContain(page);
+        }
+      }
+    } finally {
+      setLang(previous);
+    }
+  });
+
   it("lists the same destinations in both interface modes", () => {
     expect(nav.map(group => group.items.map(item => item.id))).toEqual([
       ["agents", "terminal", "shortcuts", "notifications"],

@@ -259,6 +259,9 @@ pub enum SubmitWrite {
     /// may be lost as a brief's while the program still starts
     /// (`brief_submit`).
     Admitted,
+    /// A targeted prompt for a provider that queues successive messages
+    /// during a single step without reporting each submit.
+    Queueable,
     /// A fresh agent's brief, admitted for its sender. If the program came to
     /// its prompt only after it, its Enter may never have been read
     /// (`brief_submit`).
@@ -276,6 +279,9 @@ pub enum DraftGuardScope {
     /// All of it, their unsubmitted draft included.
     #[default]
     Whole,
+    /// The provider's queue key. All the usual guards apply, and the
+    /// working program must still have the sender's submit outstanding.
+    QueuedPrompt,
     /// All but their unsubmitted draft, which the write's text joins and its
     /// submit sends with it (`over_draft`): an open question or approval
     /// prompt, a dialog, a first-run question or a brief on its way still
@@ -361,6 +367,9 @@ pub(super) enum SubmittedInput {
     /// no turn was reported in time, the dialog's close acknowledges it
     /// (`turnless_submit`). Text the Host counted makes the Enter a `Prompt`.
     UncountedInDialog,
+    /// An admitted message queued during work. A provider report is
+    /// still required, but a further queueable message can follow it.
+    QueuedPrompt,
     /// The provider's own prompt, typed text, or anything admitted for a
     /// sender. Only a provider report proves the provider read it, unless
     /// the program shows it started no turn (`turnless_submit`).
@@ -409,7 +418,7 @@ impl SubmittedInput {
             // A rest ingested before keys that recalled a prompt reached the
             // provider's prompt says nothing of them.
             InputAcknowledgement::ProgramAtRest => self == Self::DialogAnswer,
-            InputAcknowledgement::DialogClosed => self != Self::Prompt,
+            InputAcknowledgement::DialogClosed => self < Self::QueuedPrompt,
         }
     }
 
@@ -978,6 +987,13 @@ impl TerminalReplay {
         let now = Instant::now();
         match scope {
             DraftGuardScope::Whole => self.input_reserved_for_person_at(now),
+            DraftGuardScope::QueuedPrompt => {
+                self.input_reserved_for_person_at(now)
+                    || !self.queued_line_cleared(now)
+                    || self.pending_controller_input
+                        != PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
+                    || !self.working_prompt()
+            }
             DraftGuardScope::OverDraft => self.keys_held_for_person_at(now),
         }
     }
@@ -1358,7 +1374,10 @@ impl TerminalReplay {
         // and text submitted with its Enter use the fresh attempt up,
         // whatever the provider reported, unless its sign-in took the text.
         match write {
-            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::Resubmit => {
+            SubmitWrite::Admitted
+            | SubmitWrite::Queueable
+            | SubmitWrite::Brief
+            | SubmitWrite::Resubmit => {
                 self.spend_fresh_prompt();
             }
             SubmitWrite::OrdinaryText if !self.sign_in_takes_text(Instant::now()) => {
@@ -1368,7 +1387,13 @@ impl TerminalReplay {
         }
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
-        let submitted = self.submitted_input(write);
+        let (submitted, write) = match write {
+            SubmitWrite::Queueable if self.working_prompt() => {
+                (SubmittedInput::QueuedPrompt, SubmitWrite::Queueable)
+            }
+            SubmitWrite::Queueable => (SubmittedInput::Prompt, SubmitWrite::Admitted),
+            _ => (self.submitted_input(write), write),
+        };
         let pressed_at = self.enter_reached_line(write);
         self.follow_sent_message(write, pressed_at.as_ref());
         if self.submits_a_persons_line(write) {
@@ -1488,7 +1513,10 @@ impl TerminalReplay {
                 ControllerDraft::Counted(text) => text.chars() > 1 && !text.is_digits(),
                 ControllerDraft::Uncounted { .. } | ControllerDraft::Empty => false,
             },
-            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::Resubmit => false,
+            SubmitWrite::Admitted
+            | SubmitWrite::Queueable
+            | SubmitWrite::Brief
+            | SubmitWrite::Resubmit => false,
         }
     }
 
@@ -1566,7 +1594,11 @@ impl TerminalReplay {
             self.past_start_question = true;
             match self.pending_controller_input.unacknowledged_submit() {
                 Some(SubmittedInput::DialogAnswer) => self.record_controller_write(),
-                Some(SubmittedInput::UncountedInDialog | SubmittedInput::Prompt) => {
+                Some(
+                    SubmittedInput::UncountedInDialog
+                    | SubmittedInput::QueuedPrompt
+                    | SubmittedInput::Prompt,
+                ) => {
                     self.line_view.turn_started();
                 }
                 None => {}

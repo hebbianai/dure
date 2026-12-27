@@ -72,7 +72,7 @@ use super::osc_scanner::{OscFilter, OscScanEvent, OscScanner, OscTerminator};
 use super::provider_prompt::REPORT_DELAY;
 use super::{TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
-    AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
+    AgentProvider, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
 use open_review::OpenReviews;
@@ -308,6 +308,10 @@ impl ProgramStatus {
         self.records.mark_direct_launch();
     }
 
+    pub(super) fn managed_shell(&mut self, provider: AgentProvider) {
+        self.records.mark_managed_shell(provider);
+    }
+
     /// Process inspection found no agent in the terminal. The finding stays
     /// current until `current_until`.
     pub(super) fn seen_without_agent(&mut self, current_until: Instant) {
@@ -318,8 +322,8 @@ impl ProgramStatus {
     /// earlier command may have reported and returns whether any record was
     /// removed. A dialog the agent kept stays dated from its report; one that
     /// was removed is no longer open.
-    pub(super) fn agent_started(&mut self, now: Instant) -> bool {
-        let removed = self.records.keep_for_starting_agent(now);
+    pub(super) fn agent_started(&mut self, now: Instant, observed: Option<AgentProvider>) -> bool {
+        let removed = self.records.keep_for_starting_agent(now, observed);
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
         let _ = follow_blocked(&self.records, &mut self.open_dialog, now);
@@ -792,7 +796,7 @@ mod tests {
         direct.direct_launch();
         direct.ingest(PROBE, opened);
         direct.ingest(BLOCKED, opened);
-        direct.agent_started(started);
+        direct.agent_started(started, None);
         assert_eq!(
             direct.blocked_since(),
             Some(opened),
@@ -806,7 +810,7 @@ mod tests {
         chained.ingest(PROBE, opened);
         chained.ingest(BLOCKED, opened);
         chained.ingest(PROBE, opened);
-        assert!(chained.agent_started(started));
+        assert!(chained.agent_started(started, None));
         assert_eq!(
             chained.blocked_since(),
             None,
