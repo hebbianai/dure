@@ -44,6 +44,7 @@ const button = "Compact with a short summary";
 
 afterEach(() => {
 	cleanup();
+	vi.restoreAllMocks();
 	vi.resetAllMocks();
 });
 
@@ -651,15 +652,16 @@ it("does not dismiss the returned actions on the second click of a double-click"
 	fireEvent.click(await screen.findByRole("button", { name: "Hide" }), {
 		detail: 1,
 	});
+	// The replacement line can arrive after a slow backend round trip.
+	clock.mockReturnValue(800);
 	await screen.findByText(button);
 	const hide = screen.getByRole("button", { name: "Hide" });
 	fireEvent.click(hide, { detail: 2 });
 	fireEvent.click(hide, { detail: 1 });
 	expect(readAgentLoad).toHaveBeenCalledTimes(2);
 	expect(screen.getByText("Start fresh with a handover")).toBeTruthy();
-	clock.mockReturnValue(601);
+	clock.mockReturnValue(1301);
 	fireEvent.click(hide, { detail: 1 });
-	clock.mockRestore();
 	expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "long");
 });
 

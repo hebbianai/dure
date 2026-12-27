@@ -6,7 +6,14 @@ import { compactNative } from "@/lib/agents/chat/compactNative";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { Agent } from "@/types";
 import { X } from "lucide-react";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import {
+	createContext,
+	useContext,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { WaitBar } from "@/components/team/WaitBar";
 import { Button, ConfirmationButton } from "@/components/ui/button";
 import {
@@ -206,14 +213,17 @@ export function AgentLoadLine({
 	const [sending, setSending] = useState(false);
 	const [failed, setFailed] = useState(false);
 	const [resendFailed, setResendFailed] = useState<string>();
-	const dismissedAt = useRef(-Infinity);
+	const hadHandover = useRef(false);
+	const returnedAt = useRef(-Infinity);
 	useEffect(() => {
 		if (!busy) setWaiting(undefined);
 	}, [busy]);
 	const status =
 		started && started.fact === fact ? started.status : fact?.handover;
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (status) setAsking(undefined);
+		else if (hadHandover.current) returnedAt.current = performance.now();
+		hadHandover.current = !!status;
 	}, [status]);
 	if (status) {
 		const key = status.episode ?? fact?.episode;
@@ -270,7 +280,6 @@ export function AgentLoadLine({
 								: t("agents.compaction.hide")
 						}
 						onClick={() => {
-							dismissedAt.current = performance.now();
 							if (started?.fact === fact && status.state === "failed")
 								setStarted(undefined);
 							else if (key) hide.current(key);
@@ -369,10 +378,7 @@ export function AgentLoadLine({
 				title={t("agents.compaction.hide")}
 				onClick={(event) => {
 					// A replacement button can restart the browser's click count.
-					if (
-						event.detail < 2 &&
-						performance.now() - dismissedAt.current >= 500
-					)
+					if (event.detail < 2 && performance.now() - returnedAt.current >= 500)
 						hide.current();
 				}}
 			>
