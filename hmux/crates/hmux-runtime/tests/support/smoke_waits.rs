@@ -1,6 +1,6 @@
 //! Waits the multi-process smokes share.
 
-#[path = "state_wait.rs"]
+#[path = "../../../hmux-client/src/state_wait.rs"]
 mod state_wait;
 pub use state_wait::STATE_WAIT;
 

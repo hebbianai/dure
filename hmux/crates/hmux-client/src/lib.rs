@@ -95,7 +95,6 @@ mod standalone_terminate;
 mod state_gc;
 // The runtime's multi-process tests wait with the same bound.
 #[cfg(test)]
-#[path = "../../hmux-runtime/tests/support/state_wait.rs"]
 mod state_wait;
 #[cfg(feature = "terminal-state-stream")]
 mod terminal_surface;
