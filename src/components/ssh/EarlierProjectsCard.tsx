@@ -8,6 +8,7 @@ import { KeepWhole } from "@/components/common/KeepWhole";
 import { useHeldAnswers } from "@/components/common/useHeldAnswers";
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { folderTrustNames, goOnWhereTrusted } from "@/lib/agents/folderQuestions";
 import { t } from "@/lib/i18n";
 import { trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
@@ -100,37 +101,45 @@ function EarlierProjectsCard({
 					/>
 				</h2>
 			</div>
-			<ul className="mt-3 max-h-56 overflow-y-auto rounded-md bg-muted px-2.5 py-1">
-				{projects.map(({ folder, name: project, paths }) => (
-					<li key={folder}>
-						<label className="flex items-start gap-2 py-1.5">
-							<input
-								type="checkbox"
-								className="mt-0.5 shrink-0"
-								checked={!leftOut.has(folder)}
-								disabled={busy || taken}
-								onChange={({ target: { checked } }) => {
-									const after = new Set(leftOut);
-									if (checked) after.delete(folder);
-									else after.add(folder);
-									onProgress({ leftOut: after });
-								}}
-							/>
-							<span className="min-w-0 flex-1">
-								<span className="block text-sm break-words">{project}</span>
-								{[folder, ...paths.filter((path) => path !== folder)].map((path) => (
-									<span key={path} className="block">
-										<FilePath
-											path={visiblePath(path)}
-											className="text-xs leading-4 text-muted-foreground"
-										/>
-									</span>
-								))}
-							</span>
-						</label>
-					</li>
-				))}
-			</ul>
+			{/* Trust covers the rows out of sight too, so it shows that there are more. */}
+			<ScrollArea
+				edgeFade
+				type="auto"
+				className="mt-3 rounded-md bg-muted"
+				viewportClassName="max-h-56"
+			>
+				<ul className="px-2.5 py-1">
+					{projects.map(({ folder, name: project, paths }) => (
+						<li key={folder}>
+							<label className="flex items-start gap-2 py-1.5">
+								<input
+									type="checkbox"
+									className="mt-0.5 shrink-0"
+									checked={!leftOut.has(folder)}
+									disabled={busy || taken}
+									onChange={({ target: { checked } }) => {
+										const after = new Set(leftOut);
+										if (checked) after.delete(folder);
+										else after.add(folder);
+										onProgress({ leftOut: after });
+									}}
+								/>
+								<span className="min-w-0 flex-1">
+									<span className="block text-sm break-words">{project}</span>
+									{[folder, ...paths.filter((path) => path !== folder)].map((path) => (
+										<span key={path} className="block text-xs leading-4">
+											<FilePath
+												path={visiblePath(path)}
+												className="text-xs leading-4 text-muted-foreground"
+											/>
+										</span>
+									))}
+								</span>
+							</label>
+						</li>
+					))}
+				</ul>
+			</ScrollArea>
 			<p
 				id={effectId}
 				className={cn("mt-3 text-sm", taken ? "text-status-warn" : "text-muted-foreground")}
