@@ -2182,10 +2182,9 @@ fn rebind_worker_session_state(
 
     let mut reannounced = Vec::new();
     if moved_session && endpoint.wake_capability.is_some() {
-        // The terminal loses these prompts on exit even after accepting
-        // their text. Reopen each original receipt, in cursor order, in
-        // this same move. The sender checks the conversation before any
-        // write. Leave ordinary inbox coalescing alone.
+        // A prompt accepted by the terminal may survive an exit or be
+        // lost. Reopen each original receipt in cursor order in this move.
+        // The sender checks the resumed conversation before replay.
         let mut work = BTreeSet::new();
         if queues_input {
             let ids: BTreeSet<_> = state

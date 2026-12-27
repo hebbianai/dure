@@ -53,13 +53,14 @@ impl InboxWake {
     /// input. This line asks it to continue without naming any delivery.
     pub const RESUME: &str = "Dure: go on with the messages that waited while you were stopped. If there are none, wait.";
 
-    /// Show the resume line as Dure's own wake. Its non-hex name cannot
-    /// match a delivery, and it supplies no evidence of a Work message.
+    /// Existing clients show one unnamed wake as an inbox message. Its
+    /// non-hex name cannot match a delivery, and the instruction itself
+    /// supplies no evidence of a Work message.
     pub(crate) fn for_transcript(text: &str) -> Option<Self> {
         if text == Self::RESUME {
             return Some(Self {
                 reference: "resume".into(),
-                messages: 0,
+                messages: 1,
             });
         }
         Self::read(text)

@@ -427,7 +427,8 @@ fn joined_inputs_keep_each_wake_but_only_new_input_reveals_the_resumed_queue() {
     assert_eq!(resume.text, crate::InboxWake::RESUME);
     assert!(matches!(
         resume.origin,
-        Some(crate::TranscriptEntryOrigin::InboxWake { messages: 0, .. })
+        Some(crate::TranscriptEntryOrigin::InboxWake { ref reference, messages: 1 })
+            if reference == "resume"
     ));
     assert_eq!(after.recorded("resume", 0), Some(false));
 }

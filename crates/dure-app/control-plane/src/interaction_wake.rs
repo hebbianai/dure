@@ -830,12 +830,8 @@ pub(crate) async fn flush_session_wakes(
     let due = queued
         .iter()
         .filter(|entry| sessions.contains(&SessionWatchKey::of_session(&entry.session)))
-        .filter(|entry| !checking_at_rest(entry, now))
-        .take(WAKE_RETRY_ATTEMPTS_PER_TICK);
-    for entry in due {
-        attempted.insert(entry.delivery.receipt_id.to_string(), now);
-        let _ = retry_queued_wake(state, entry).await;
-    }
+        .filter(|entry| !checking_at_rest(entry, now));
+    retry_round(state, now, attempted, due).await;
 }
 
 /// `attempted` remembers attempts that left no wake transition, such as a
@@ -876,26 +872,42 @@ pub(crate) async fn retry_queued_wakes(
                     .copied()
                     .unwrap_or(0),
             );
-        let checking = queued
-            .delivery
-            .wake
-            .as_ref()
-            .and_then(|wake| wake.reason_code.as_ref())
-            .is_some_and(|reason| {
-                matches!(
-                    reason.as_str(),
-                    WORK_REBOUND_WAKE_REASON | work::CHECK_AT_REST
-                )
-            });
-        checking || now - last_attempt >= retry_interval_ms(now - queued.opened_at_ms)
+        now - last_attempt >= retry_interval_ms(now - queued.opened_at_ms)
     });
-    let due: Vec<_> = due
-        .filter(|entry| !checking_at_rest(entry, now))
-        .take(WAKE_RETRY_ATTEMPTS_PER_TICK)
-        .collect();
+    let due: Vec<_> = due.filter(|entry| !checking_at_rest(entry, now)).collect();
+    retry_round(state, now, attempted, due).await;
+}
+
+/// An exact exit leaves every receipt on that generation waiting for the
+/// next session move. Remember the interval, but reserve the eight attempts
+/// for other sessions. An unreachable Host alone never proves exit.
+async fn retry_round<'a>(
+    state: &ServiceState,
+    now: i64,
+    attempted: &mut HashMap<String, i64>,
+    due: impl IntoIterator<Item = &'a QueuedOrchestrationWakeV1>,
+) {
+    let mut exited = BTreeSet::new();
+    let mut remaining = WAKE_RETRY_ATTEMPTS_PER_TICK;
     for queued in due {
         attempted.insert(queued.delivery.receipt_id.to_string(), now);
-        let _ = retry_queued_wake(state, queued).await;
+        let session = SessionWatchKey::of_session(&queued.session);
+        if exited.contains(&session) {
+            continue;
+        }
+        if let Err(error) = retry_queued_wake(state, queued).await
+            && error.code == "orchestration_generation_conflict"
+            && error
+                .details
+                .is_some_and(|details| details["reasonCode"] == "hmux_session_exited")
+        {
+            exited.insert(session);
+            continue;
+        }
+        remaining -= 1;
+        if remaining == 0 {
+            break;
+        }
     }
 }
 
