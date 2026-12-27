@@ -943,6 +943,9 @@ struct ServiceState {
     /// What usage readings decided about native error episodes with no
     /// reason, which the Host pass keeps to the open ones.
     native_limits: agent_recovery::LimitEpisodes,
+    /// What the sources of the latest changes had running in the background
+    /// right before their stop, for the sessions that follow them.
+    left_work: agent_runtime_transition_apply::left_work::LeftWorkNotes,
     /// What each Agent's latest turn ran on, for the listings.
     turn_models: agent_turn_model::TurnModels,
     compactions: agent_compaction::Compactions,

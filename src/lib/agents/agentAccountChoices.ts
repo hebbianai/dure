@@ -175,6 +175,23 @@ export function appAccountReadings(
 	return readings;
 }
 
+/** A registry whose readings keep only sign-in status and signed-out detail,
+ * leaving usage numbers to this computer's own usage report (#2658). */
+export function signedInOnlyRegistry(
+	registry: BackendLoginRegistry | undefined,
+): BackendLoginRegistry | undefined {
+	if (!registry?.logins) return registry;
+	return {
+		...registry,
+		logins: new Map(
+			[...registry.logins].map(([generation, { signedIn, signedOut }]) => [
+				generation,
+				{ signedIn, ...(signedOut ? { signedOut } : {}), usage: null },
+			]),
+		),
+	};
+}
+
 /** A backend's registered logins from its registry snapshot, with what it
  * observed of each when it was asked to. `accounts` are this computer's,
  * offered only on its own backend. */

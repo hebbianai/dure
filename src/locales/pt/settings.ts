@@ -912,6 +912,7 @@ export const settings: Record<string, string> = {
 	"settings.accounts.removeFromApp": "Remover do app",
 	"settings.accounts.removeAccount": "Remover conta",
 	"settings.accounts.activeSignedOut": "Sessão encerrada. Novos agentes usam esta conta, então entre novamente ou escolha outra.",
+	"settings.accounts.activeSignedOutDetail": "{status} Novos agentes usam esta conta, então entre novamente ou escolha outra.",
 	"settings.storage.appState.name": "Estado do app",
 	"settings.storage.appHome.name": "Home do app",
 	"settings.privacy.diagnostics.desc": "Quando o app encontra um erro, reúne os detalhes em um arquivo que você pode revisar. Você mesmo o lê e então escolhe: copiar, salvar ou enviar para a equipe do Dure. Enviar também transmite suas anotações, os valores de ambiente que aquela caixa de diálogo lista e um token aleatório por instalação para limitar a frequência. Nada sai desta máquina até você escolher.",

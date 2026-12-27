@@ -38,6 +38,7 @@ pub(crate) use at_rest::{
     try_locked as try_at_rest_locked,
 };
 mod inspection;
+pub(crate) mod left_work;
 pub(crate) mod project_move;
 mod provider_handover;
 mod provider_move;
@@ -701,6 +702,12 @@ async fn stop_structured_source(
         .ok_or_else(|| {
             SourceStopFailure::Failed("agent_runtime_structured_profile_unavailable".into())
         })?;
+    if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+        &transition.intent.source_authority
+    {
+        let provider = left_work::chat_process(state, binding).await;
+        left_work::note(state, &transition.intent.operation_id, provider).await;
+    }
     if let Err(error) = runtime.stop_replacement_source(transition).await {
         let busy = match (&error.kind, &transition.intent.source_authority) {
             (

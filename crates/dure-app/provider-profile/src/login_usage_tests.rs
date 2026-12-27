@@ -161,6 +161,59 @@ fn the_default_login_reads_its_own_entries_and_an_unknown_provider_nothing() {
     );
 }
 
+#[test]
+fn signed_out_detail_preserves_earliest_timestamp_and_clears_on_newer_status_line() {
+    const NOW_S: i64 = NOW_MS / 1000;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let profile = home.join("accounts/claude-work");
+    fs::write(
+        home.join(CLAUDE_USAGE_CHECK),
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 1,
+            "snapshots": [{
+                "credentialId": "acc-work",
+                "capturedAt": NOW_S - 3600,
+                "attemptedAt": NOW_S - 100,
+                "error": "claude_usage_not_signed_in",
+                "signedOut": { "since": NOW_S - 900, "lastSeen": "login_refused" },
+                "windows": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let reference_ids = ["acc-work".to_owned()];
+    let location = LoginUsageLocation {
+        application_home: home,
+        profile_directory: Some(&profile),
+        reference_ids: &reference_ids,
+    };
+    let read = read_login_usage("claude", &location, NOW_MS);
+    assert_eq!(
+        read.usage.signed_out,
+        Some(LoginSignedOutV1 {
+            since_ms: Some((NOW_S - 900) * 1000),
+            last_seen: Some(SignedOutObservation::LoginRefused),
+        })
+    );
+
+    // A newer statusLine reading supersedes the earlier signed-out check.
+    let status_dir = home.join(CLAUDE_STATUS_LINE_READINGS);
+    fs::create_dir_all(&status_dir).unwrap();
+    fs::write(
+        status_dir.join("claude-work.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "captured_at": NOW_S - 50,
+            "rate_limits": { "five_hour": { "used_percentage": 5.0, "resets_at": NOW_S + 3600 } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let recovered = read_login_usage("claude", &location, NOW_MS);
+    assert_eq!(recovered.usage.signed_out, None);
+}
+
 /// An Antigravity login whose folder is not known is read by its IDs: its
 /// check records the failed attempt there, and the app says the check
 /// failed rather than that nothing was observed.
