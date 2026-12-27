@@ -306,8 +306,9 @@ main's last 30 first-parent commits that passes this, so neither a head that
 isn't checked yet nor one whose check failed holds it, and no merge waits for a
 release. Main's head at dispatch, the workflow commit, runs the release tooling
 (`isReleaseTooling` in `scripts/lib/release-gate.mjs`: workflows, scripts but
-tests, Cargo's configuration, the toolchain and package pins); while none of
-those files differs from the source's, the source's check covers it, and
+tests, fixtures and the architecture-fitness baseline, Cargo's configuration,
+the toolchain and package pins); while none of those files differs from the
+source's, the source's check covers it, and
 otherwise it needs the same check itself (`release_beta_workflow_ci_required`).
 Publication relies on that source job, which it
 requires to have succeeded, and doesn't read main's runs again. A Beta's tag
