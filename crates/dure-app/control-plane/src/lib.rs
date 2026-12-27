@@ -211,6 +211,7 @@ mod structured_provider_runtime;
 mod team;
 #[cfg(test)]
 mod timeline_bridge_test_support;
+mod timeline_turns;
 mod work_claim;
 mod workspace_git;
 

@@ -10,6 +10,11 @@ use crate::{
 
 pub const AGENT_GOAL_SCHEMA_VERSION_V1: u16 = 1;
 
+/// Detail recorded when an active goal is paused because its agent now runs
+/// in a terminal, where automatic goal continuation does not run.
+pub const AGENT_GOAL_PAUSED_IN_TERMINAL_DETAIL: &str =
+    "Paused because this agent went on in the terminal. Goals go on only in Chat.";
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentGoalStatusV1 {
@@ -127,8 +132,9 @@ pub trait AgentGoalStore: Send + Sync {
 
     /// Applies the stop rule of [`Self::prepare_agent_goal_turn`] alone, for
     /// a goal whose conversation has no provider to start its next turn: when
-    /// the conversation stopped the active goal at `expected_revision`, the
-    /// goal is settled as that preparation would settle it and returned.
+    /// the agent now runs in a terminal or its conversation stopped the active
+    /// goal at `expected_revision`, the goal is settled as that preparation
+    /// would settle it and returned.
     fn settle_stopped_agent_goal<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,
