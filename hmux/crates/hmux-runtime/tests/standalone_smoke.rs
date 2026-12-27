@@ -2121,6 +2121,7 @@ fn exit_tail_reaches_only_opted_in_readers_and_writers_before_exit() {
                 .unwrap();
             assert!(!pinned.viewport().follow_tail);
         }
+        assert_eq!(surface.current_frame().viewport().exit_tail, None);
         let before = surface.current_frame().text().to_owned();
         surfaces.push((surface, requested, scroll, before));
     }
@@ -2143,6 +2144,7 @@ fn exit_tail_reaches_only_opted_in_readers_and_writers_before_exit() {
         }
         let last = surface.current_frame();
         assert_eq!(last.viewport().applied_intent_seq, u64::from(scroll));
+        assert_eq!(last.viewport().exit_tail, requested.then_some(true));
         assert_eq!(last.viewport().follow_tail, requested);
         if requested {
             assert!(last.text().contains("FINAL_OUTPUT"));

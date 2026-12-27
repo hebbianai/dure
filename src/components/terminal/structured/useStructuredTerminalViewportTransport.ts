@@ -12,7 +12,7 @@ import type { StructuredAgentRuntimeAttachmentFence } from "@/lib/agents/structu
 import { hmux, type HmuxStructuredTerminalAccess } from "@/lib/ipc";
 import {
 	endedTerminalViewport,
-	isExitTailCandidate,
+	shouldHoldExitTail,
 	type InstalledTerminalViewportFrame,
 	primeStructuredTerminalViewport,
 	reduceStructuredTerminalViewportRecord,
@@ -300,9 +300,15 @@ export function useStructuredTerminalViewportTransport({
 				correlationId: observerId,
 			});
 		};
+		// Keep the writer pinned until Exit. A broken stream has no Exit to
+		// consume the marked picture, so present it before retiring the reader.
+		let exitTail: typeof replica | undefined;
 		const finalizeAttachment = (): Promise<void> => {
 			runtimeObservation.dispose();
 			if (attachmentLive) {
+				if (exitTail && commitPresentation(attachment, exitTail)) {
+					replicaRef.current = exitTail;
+				}
 				attachmentLive = false;
 				attachmentAbortController.abort();
 				cancelPendingPresentation(attachment);
@@ -368,10 +374,7 @@ export function useStructuredTerminalViewportTransport({
 			failed: false,
 		};
 		eventCursorRef.current = createTerminalViewportEventCursor();
-		const freshReplica =
-			createTerminalViewportFrameReplica<InstalledTerminalViewportFrame>(
-				observerId,
-			);
+		const freshReplica = createTerminalViewportFrameReplica<InstalledTerminalViewportFrame>(observerId);
 		endedTailRef.current = undefined;
 		replicaRef.current = freshReplica;
 		if (!retainLastCompletePresentation) {
@@ -379,9 +382,6 @@ export function useStructuredTerminalViewportTransport({
 			setReplica(freshReplica);
 		}
 
-		// Keep the writer pinned until Exit decides which view to present.
-		// Otherwise a paint or a Space switch can retire it before Exit arrives.
-		let exitTail: typeof freshReplica | undefined;
 		const consumeTerminalRecord = (
 			decoded: DecodedTerminalStateRecord,
 			present = true,
@@ -482,7 +482,7 @@ export function useStructuredTerminalViewportTransport({
 				if (reduction.status === "invalid") throw new Error(reduction.reason);
 				if (reduction.status === "applied") {
 					exitTail = undefined;
-					if (isExitTailCandidate(replicaRef.current, reduction.replica, selectedCapabilitiesRef.current)) {
+					if (shouldHoldExitTail(replicaRef.current, reduction.replica, selectedCapabilitiesRef.current)) {
 						exitTail = reduction.replica;
 						return true;
 					}
@@ -643,9 +643,10 @@ export function useStructuredTerminalViewportTransport({
 			// Nothing follows these records, so a frame still waiting for its
 			// paint is the session's last screen: show it before the end.
 			const exited = record.kind === "control" && record.body?.kind === "exit";
-			if (exited && exitTail) {
-				if (onScreen()) endedTailRef.current = endedTerminalViewport(exitTail);
+			if (exitTail && (exited || record.kind === "closed")) {
+				if (exited && onScreen()) endedTailRef.current = endedTerminalViewport(exitTail);
 				else replicaRef.current = exitTail;
+				exitTail = undefined;
 			}
 			if ((exited || record.kind === "closed") && replicaRef.current.frame) {
 				commitPresentation(attachment, exited ? endedTerminalViewport(replicaRef.current) : replicaRef.current);
