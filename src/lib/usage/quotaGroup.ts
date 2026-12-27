@@ -2,7 +2,7 @@ import { fullGroupWindow, quotaFamilyWord, quotaGroupForModel } from "../../../c
 export { quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
 import { accountLoginUsage, USAGE_OBSERVATION_FRESH_FOR_SECONDS } from "@/lib/usage/accountUsageSnapshots";
-import type { RegisteredLoginUsage } from "@/lib/usage/registeredLoginUsage";
+import type { ModelGroups, ObservedModelGroups, RegisteredLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import type { Provider } from "@/types";
 
 /** Where a usage report keeps a provider's quotas per group of models, for
@@ -51,23 +51,6 @@ export function exhaustedQuotaGroup(
 ): { group: string; resetsAt: number } | null {
 	const full = fullGroupWindow(usage, model, nowSec * 1000);
 	return full ? { group: full.group, resetsAt: full.resetsAtMs / 1000 } : null;
-}
-
-/** The groups of models a login's limits cover: every one its latest reading
- * names, and those it shows room in, where another model goes on with the
- * same login (#4621). */
-export interface ModelGroups {
-	readonly names: readonly string[];
-	readonly withRoom: readonly string[];
-}
-
-/** Those groups around the model an agent runs. */
-export interface ObservedModelGroups extends ModelGroups {
-	/** The group of that model. */
-	readonly own: string;
-	/** The used-up ones, and when each runs again, where that is known. */
-	readonly full: readonly { readonly group: string; readonly resetsAtMs?: number }[];
-	readonly readAtMs: number | null;
 }
 
 /** The groups of `usage` around `model`; none for a login without limits per

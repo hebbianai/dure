@@ -10,7 +10,8 @@ import { t } from "@/lib/i18n";
 import type { TeamNotice } from "@/lib/team/teamModel";
 import { noticeKey, noticeText } from "@/lib/team/teamNotices";
 import { showErrorToast } from "@/lib/toast";
-import { type ModelGroups, modelWithRoom } from "@/lib/usage/quotaGroup";
+import { modelWithRoom } from "@/lib/usage/quotaGroup";
+import type { ModelGroups } from "@/lib/usage/registeredLoginUsage";
 import type { Provider } from "@/types";
 
 /** The groups of the login that `limit` stopped, where one beside the used-up

@@ -27,7 +27,7 @@ import {
 	nonNegativeInteger,
 	asRecord as record,
 } from "@/lib/payloadGuards";
-import type { ModelGroups } from "@/lib/usage/quotaGroup";
+import type { ModelGroups } from "@/lib/usage/registeredLoginUsage";
 import type { Provider } from "@/types";
 import { preparationCheck } from "../../../../cli/lib/contracts/agent-login-failures.mjs";
 

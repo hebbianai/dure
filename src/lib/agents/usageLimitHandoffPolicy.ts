@@ -6,7 +6,7 @@
  * the account while that observation remains fresh. */
 
 import { USAGE_OBSERVATION_FRESH_FOR_SECONDS } from "@/lib/usage/accountUsageSnapshots";
-import type { ObservedModelGroups } from "@/lib/usage/quotaGroup";
+import type { ObservedModelGroups } from "@/lib/usage/registeredLoginUsage";
 
 export interface AccountUsageObservation {
 	readonly credentialId: string;

@@ -1,5 +1,5 @@
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
-import type { ModelGroups } from "@/lib/usage/quotaGroup";
+import type { ModelGroups } from "@/lib/usage/registeredLoginUsage";
 
 /** The shared turn-failure vocabulary (dure_app::AgentTurnFailureReasonV1),
  * carried by every provider bridge as the `turn_failed` lifecycle detail.
