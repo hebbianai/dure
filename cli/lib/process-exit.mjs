@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 
 // The bundled Node can hang forever in its fast exit path. process.exit(), an
@@ -21,6 +23,13 @@ export class CommandExit extends Error {
     this.name = "CommandExit";
     this.exitCode = exitCode;
   }
+}
+
+/** Whether Node was started with the module of `meta`, its `import.meta`. Node
+ * before 24.2, which a server may have, doesn't say so itself. */
+export function isEntryPoint(meta) {
+  if (meta.main !== undefined) return meta.main;
+  return process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(meta.url));
 }
 
 /** Runs a process entry point and leaves through normal isolate teardown

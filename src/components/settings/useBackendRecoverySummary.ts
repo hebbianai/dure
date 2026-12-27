@@ -23,7 +23,7 @@ export function useBackendRecoverySummary(
 	const agents = useStore((state) => state.agents);
 	const agentActivity = useStore((state) => state.agentActivity);
 	const displayStates = useAgentAttention((state) => state.displayStates);
-	const registries = useBackendLoginRegistries(
+	const { registries } = useBackendLoginRegistries(
 		profileId,
 		active ? providers : [],
 		{ open: active, observe: false },

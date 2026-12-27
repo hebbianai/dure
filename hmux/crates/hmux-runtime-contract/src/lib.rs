@@ -28,9 +28,9 @@ pub use standalone_create::{
     StandaloneCreateRequest,
 };
 
-pub use provider_exit_diagnostic::HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV;
-#[cfg(unix)]
-pub use provider_exit_diagnostic::leave_provider_exit_diagnostic;
+pub use provider_exit_diagnostic::{
+    HMUX_PROVIDER_EXIT_DIAGNOSTIC_FILE_ENV, leave_provider_exit_diagnostic,
+};
 
 pub use question_answers::{
     AttentionResponseInput, MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND, ManagedQuestionWaitRequest,

@@ -523,6 +523,15 @@ async fn an_agent_whose_provider_exited_is_not_started() {
         waits["atRest"]
     );
     assert_eq!(selection(&state, &agent_id).await.revision, 1);
+
+    // The command that waits for it asks in its place, which is a person
+    // asking now: that starts the Agent, and nothing waits any more (#2961).
+    let replaces = json!({"replaces": waits["atRest"]["changeId"]});
+    let started = ask(&state, "exited-asked", &body, replaces).await.unwrap();
+    assert_eq!(started["receipt"]["selectionRevision"], 2, "{started}");
+    assert_eq!(hmux.requests().len(), 2);
+    assert_eq!(held(&state, &agent_id).await, None);
+    stop(&state, &agent_id, "exited-close").await;
 }
 
 #[tokio::test]

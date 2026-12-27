@@ -2897,7 +2897,19 @@ fn describe(
             .map(hub_key_asks::HubProbeKeyAsk::from)
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
-        folder_questions: catalog.folder_questions.clone(),
+        // The screen draws both alike: each on a server says so itself, and one
+        // that doesn't would read as the computer's own folder.
+        folder_questions: catalog
+            .folder_questions
+            .iter()
+            .chain(
+                catalog
+                    .server_folder_questions
+                    .iter()
+                    .filter(|asked| asked.server.is_some()),
+            )
+            .cloned()
+            .collect(),
         folder_answer: catalog.folder_answer,
         agent_spawn: catalog.agent_spawn.clone(),
         personal: catalog.personal.is_some_and(|served| served.readable()),
@@ -3671,6 +3683,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -3713,6 +3726,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -3799,8 +3813,12 @@ mod tests {
             "../../../crates/dure-hub-protocol/testdata/folder-question-v1.json"
         ))
         .unwrap();
-        let catalog: dure_hub_protocol::catalog::HubCatalog =
+        let mut catalog: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog"].clone()).unwrap();
+        // One on no server is nobody's: it isn't shown as this computer's folder.
+        let mut nameless = catalog.server_folder_questions[0].clone();
+        nameless.server = None;
+        catalog.server_folder_questions.push(nameless);
         let ack = dure_hub_protocol::hello::HubHelloAck {
             attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -3811,9 +3829,12 @@ mod tests {
         let value =
             serde_json::to_value(describe("hub-1", "Laptop", false, ack, &catalog)).unwrap();
         assert_eq!(value["folder_answer"], true);
+        let asked = |field: &str| vector["catalog"][field].as_array().unwrap().clone();
         assert_eq!(
             value["folder_questions"],
-            vector["catalog"]["folder_questions"]
+            serde_json::Value::from(
+                [asked("folder_questions"), asked("server_folder_questions")].concat()
+            )
         );
     }
 
@@ -3845,6 +3866,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -3926,6 +3948,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,
@@ -4002,6 +4025,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,

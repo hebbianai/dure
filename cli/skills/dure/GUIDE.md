@@ -338,10 +338,15 @@ still reaches the parent under the Run's notification policy.
 Links in an answer are what the child says. What GitHub says comes from the
 backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
 30 days and records when a pull request opened, closed, reopened or merged.
+Checks first appear when they pass or fail on an open pull request. Dure
+keeps the last result and its commit until it sees another result or sees
+checks running again. A push with no check rollup adds no event.
 After all pull requests close without merging, it checks every ten minutes
 for up to seven days after the last close. `dure runs list` shows the latest
-state in the `PULL REQUEST` column. `dure runs show` gives the link and times
-(`pullRequests` in `--json`). A repository the backend can't ask about gets
+state and, while open, the checks in the `PULL REQUEST` column. `dure runs show`
+gives the link and times. While the pull request is open, it also shows the
+checked commit and links to failed checks. `--json` keeps `pullRequests[].checks`
+even after a close or merge. A repository the backend can't ask about gets
 one line saying why.
 
 A child that stopped at its provider's usage or rate limit says so, with when the
@@ -406,7 +411,7 @@ the same operation instead of creating a second agent.
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
 the person in its main window, for a server in the app on the computer that added
-it. On their own computer, their paired phone asks too. The receipt's error is
+it. The phone paired with that computer asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -699,7 +704,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
+In the desktop app, first add an unregistered account under **Settings → Agents**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
@@ -751,9 +756,12 @@ workflows) ends with it and is not resumed. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
-command waits for that. The app shows the switch as waiting. Stderr names what it
-waits on, and again when that differs ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
-switches later; only a command killed outright leaves it waiting until its timeout.
+command waits for that. If a terminal session exits meanwhile, the Agent starts
+again on the new account, unless it was stopped or removed in Dure. The app shows
+the switch as waiting. Stderr names what it waits on, and again when that differs
+ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back,
+so nothing switches later; only a command killed outright leaves it waiting until
+its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.
@@ -1095,7 +1103,7 @@ Runs that come due meanwhile are recorded as skipped, and Don't trust pauses the
 schedule. Only the person can answer: never try to, and never enable a schedule
 that they paused so.
 Where no app can ask, a Claude run without a trust decision in its account fails
-with `schedule_claude_project_trust_required`; bypass approvals does not grant
+with `schedule_claude_project_trust_required`; choosing “Don't ask” does not grant
 folder trust. Never answer a trust or other startup prompt yourself. While the
 app is open there, Dure asks at the next run: use a new run-once key or wait for
 the next scheduled occurrence.

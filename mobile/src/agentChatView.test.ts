@@ -1685,6 +1685,25 @@ describe("the chat of a chat-owned agent", () => {
     }
   });
 
+  it.each(["cloud_sign_in", "cloud_environment_unavailable"])(
+    "offers to send the task again once the person did the step %s names",
+    async (code) => {
+      const page = timeline({
+        provider_id: "codex",
+        items: [
+          { kind: "message", sequence: 1, role: "user", text: "Fix the build", client_message_id: "prompt" },
+          { kind: "error", sequence: 2, code, message: "Fallback", client_message_id: "prompt" },
+          { kind: "status", sequence: 3, state: "turn_failed", reason: "provider_error", client_message_id: "prompt" },
+        ],
+        latest_failure: { sequence: 3, user_input: "Fix the build" },
+      });
+      const { container } = open({ fetch: vi.fn(async () => answer(page)) });
+      await flush();
+      expect([...container.querySelectorAll(".agent-chat__failure-actions button")].map((b) => b.textContent))
+        .toEqual([t("chat.retry")]);
+    },
+  );
+
   it("translates a cloud error alone and keeps a provider's own words", async () => {
     const page = timeline({
       items: [

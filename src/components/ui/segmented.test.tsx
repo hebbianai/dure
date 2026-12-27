@@ -32,6 +32,17 @@ const renderSegmented = (
 describe("Segmented", () => {
   afterEach(cleanup);
 
+  it("leaves mixed values unselected with one keyboard entry point", () => {
+    const onChange = vi.fn();
+    render(<Segmented<Value> variant="pills" value={undefined} options={[...OPTIONS]} onChange={onChange} />);
+    const radios = screen.getAllByRole("radio");
+    expect(radios.map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "false", "false"]);
+    expect(radios.map((r) => r.tabIndex)).toEqual([0, -1, -1]);
+    fireEvent.keyDown(radios[0], { key: "ArrowRight" });
+    expect(onChange).toHaveBeenCalledWith("b");
+    expect(document.activeElement).toBe(radios[1]);
+  });
+
   it("radiogroup 시맨틱 — 트랙은 radiogroup, 칸은 radio + aria-checked", () => {
     renderSegmented();
     const track = screen.getByRole("radiogroup");

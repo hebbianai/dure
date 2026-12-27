@@ -2,7 +2,7 @@
 //!
 //! | State | Next ask |
 //! |---|---|
-//! | Active repository (a Run started or a pull request opened in 24 h) | 60 s |
+//! | Active (Run started, PR opened/reopened or still-running checks observed in 24 h) | 60 s |
 //! | Otherwise | 10 min |
 //! | Failed or timed out | doubles from 1 min up to 30 min |
 //! | No GitHub remote | 6 h |
