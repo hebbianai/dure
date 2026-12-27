@@ -4,18 +4,21 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import {
 	beginCloudStepWait,
 	CLOUD_STEP_WAIT_MS,
-	cloudStepWait,
 	endCloudStepWait,
 	environmentStep,
+	goesOn,
+	openCloudStepWait,
 	type PublishedEnvironment,
 	updateCloudStepWait,
 	useCloudStepWait,
 } from "@/lib/agents/chat/cloudStepWait";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { useCloudStep, useCloudStepOwner } from "@/lib/agents/chat/cloudStep";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { useLoginSignedInAt } from "@/lib/agents/loginIdentity";
 import { readCloudStep } from "@/lib/work/cloudPlace";
 import { openNewCloudAgent } from "@/lib/work/openNewCloudAgent";
+import { isFullWindow, isMainWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
 const EVERY_MS = 15_000;
@@ -56,10 +59,14 @@ export function useCloudStepCheck(
 	const generation =
 		profile?.kind === "credential_reference" ? profile.credential_generation : undefined;
 	const provider = agent?.provider;
-	const knows = provider !== undefined && (!forEnvironment || Boolean(referenceId && generation));
+	// A sign-in opens in a workspace window, which alone learns that it worked.
+	const knows =
+		provider !== undefined && (forEnvironment ? Boolean(referenceId && generation) : isFullWindow());
 	const wait = useCloudStepWait(itemId);
 	const open = !started && asks !== undefined && knows && backendProfileId === "local";
-	const waiting = open && wait !== undefined && !wait.sent && !wait.other;
+	// Not now, said of this account and project anywhere, ends it too.
+	const asked = useCloudStep(useCloudStepOwner(session.draftIdentity), asks) !== undefined;
+	const waiting = open && asked && wait !== undefined && goesOn(wait);
 	const sinceMs = wait?.sinceMs;
 	const resendRef = useRef(resend);
 	resendRef.current = resend;
@@ -76,7 +83,7 @@ export function useCloudStepCheck(
 	useEffect(() => {
 		if (!waiting || !canSend || !itemId || sinceMs === undefined) return;
 		const send = () => {
-			if (!resendRef.current) return;
+			if (!resendRef.current || !openCloudStepWait(itemId)) return;
 			updateCloudStepWait(itemId, { sent: true });
 			resendRef.current();
 		};
@@ -97,7 +104,9 @@ export function useCloudStepCheck(
 					agentId,
 				);
 				if (!current || !catalog) return;
-				const before = cloudStepWait(itemId)?.before;
+				const goingOn = openCloudStepWait(itemId);
+				if (!goingOn) return;
+				const { before } = goingOn;
 				if (!before) return updateCloudStepWait(itemId, { before: catalog.map(({ id }) => id) });
 				const step = environmentStep(environmentId, before, catalog);
 				if (step === "ready") send();
@@ -120,16 +129,17 @@ export function useCloudStepCheck(
 	}, [waiting, canSend, itemId, sinceMs, forEnvironment, signedInAtMs, provider, referenceId, generation, agentId]);
 
 	if (!open || !itemId) return undefined;
-	const other = wait?.other;
+	const other = wait?.ended ? undefined : wait?.other;
 	const projectId = agent?.projectId;
 	return {
 		begin: () => beginCloudStepWait(itemId),
 		end: () => endCloudStepWait(itemId),
-		waiting,
+		// Without what was published before, Dure couldn't tell what is new.
+		waiting: waiting && (!forEnvironment || wait?.before !== undefined),
 		canSend,
 		other,
 		newAgent:
-			other && provider && referenceId && projectId
+			other && provider && referenceId && projectId && isMainWindow()
 				? () => openNewCloudAgent({ provider, accountId: referenceId, projectId, environmentId: other.id })
 				: undefined,
 	};

@@ -576,7 +576,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.cloudStep.waiting": "Codex Cloud에서 받을 수 있게 되면 Dure가 메시지를 보냅니다.",
 	"agents.chat.cloudStep.sent": "Codex Cloud가 준비되어 Dure가 메시지를 다시 보냈습니다.",
 	"agents.chat.cloudStep.other": "“{name}” 환경이 게시됐지만 이 에이전트는 다른 환경을 씁니다. 그 환경을 쓰려면 새 에이전트를 시작하세요.",
-	"agents.chat.cloudStep.newAgent": "“{name}”으로 새 에이전트",
+	"agents.chat.cloudStep.newAgent": "“{name}” 환경으로 새 에이전트",
 	"agents.chat.cloudResult.here": "변경 사항이 이 프로젝트의 {branch} 브랜치에 있습니다.",
 	"agents.chat.cloudResult.notFetched": "Dure가 변경 사항을 가져오지 못했습니다. origin에 {branch} 브랜치가 있는지 확인하세요.",
 	"agents.chat.cloudResult.different": "Dure가 변경 사항을 가져오지 않았습니다. origin의 {branch} 브랜치가 에이전트가 푸시했다고 한 내용과 다릅니다. 에이전트에게 확인을 요청하세요.",

@@ -19,6 +19,7 @@ export function openNewCloudAgent({
 		provider,
 		accountId,
 		projectId,
+		folderPath: undefined,
 		hostId: null,
 		cloud: { kind: "cloud" as const, environmentId },
 	};

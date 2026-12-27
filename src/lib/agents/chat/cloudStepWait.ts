@@ -10,12 +10,14 @@ export interface PublishedEnvironment {
 
 interface CloudStepWait {
 	readonly sinceMs: number;
-	/** What was published when the button was pressed. */
+	/** What was published when the button was pressed, once Dure could read it. */
 	readonly before?: readonly string[];
 	/** Published since, though the agent uses another one. */
 	readonly other?: PublishedEnvironment;
 	/** Dure sent the message again. */
 	readonly sent?: true;
+	/** Nothing is looked for any more. What was published stays known. */
+	readonly ended?: true;
 }
 
 /** What this window waits for, by the failed turn's item. */
@@ -24,13 +26,23 @@ const useWaits = create<Readonly<Record<string, CloudStepWait>>>(() => ({}));
 export const useCloudStepWait = (itemId: string | undefined) =>
 	useWaits((waits) => (itemId === undefined ? undefined : waits[itemId]));
 
-export const cloudStepWait = (itemId: string) => useWaits.getState()[itemId];
+/** The wait as it is now, when it still goes on. */
+export function openCloudStepWait(itemId: string): CloudStepWait | undefined {
+	const wait = useWaits.getState()[itemId];
+	return wait && goesOn(wait) && Date.now() - wait.sinceMs < CLOUD_STEP_WAIT_MS ? wait : undefined;
+}
 
-/** A later press looks for longer, against what the first one found. */
+export const goesOn = ({ sent, ended, other }: CloudStepWait) => !sent && !ended && !other;
+
+/** A later press looks for longer, against what the first one found and what
+ * the person was told of since. */
 export function beginCloudStepWait(itemId: string): void {
-	useWaits.setState((waits) => ({
-		[itemId]: { sinceMs: Date.now(), before: waits[itemId]?.before },
-	}));
+	useWaits.setState((waits) => {
+		const { before, other } = waits[itemId] ?? {};
+		return {
+			[itemId]: { sinceMs: Date.now(), before: other ? [...(before ?? []), other.id] : before },
+		};
+	});
 }
 
 /** Changes a wait that still goes on. */
@@ -38,9 +50,7 @@ export function updateCloudStepWait(itemId: string, patch: Partial<CloudStepWait
 	useWaits.setState((waits) => (waits[itemId] ? { [itemId]: { ...waits[itemId], ...patch } } : waits));
 }
 
-export function endCloudStepWait(itemId: string): void {
-	useWaits.setState(({ [itemId]: _, ...others }) => others, true);
-}
+export const endCloudStepWait = (itemId: string) => updateCloudStepWait(itemId, { ended: true });
 
 /** What the published environments say of the step. Only one that is new since
  * `before` does: the cloud refused the task with the others there. */

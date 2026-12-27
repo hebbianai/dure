@@ -791,7 +791,12 @@ describe("a failed turn's actions", () => {
 			const other = { id: "asenvcfg_other", name: "Other" };
 			const old = { id: "asenvcfg_old", name: "Old" };
 			const agent = { id: "agent-1", provider: "codex", projectId: "project-1" } as Agent;
+			let turns = 0;
 			const asked = (value = environment()) => {
+				// A failed turn of its own: what Dure waits for is kept by it.
+				const itemId = `cloud-step-${++turns}`;
+				value.page!.rows[value.page!.rows.length - 1]!.item.itemId = itemId;
+				value.page!.latestFailure = { ...value.page!.latestFailure!, itemId };
 				value.page!.binding = {
 					...value.page!.binding,
 					executionProfile: {
@@ -894,6 +899,44 @@ describe("a failed turn's actions", () => {
 				published(old, mine);
 				await pass(60_000);
 				expect(value.resendFailedTurn).not.toHaveBeenCalled();
+			});
+
+			it("waits for the agent's own environment after another one was named", async () => {
+				published(old);
+				const value = asked();
+				render(<AgentChatSurface session={value} />);
+				await press(t("agents.chat.cloudStep.setUp"));
+				published(old, other);
+				await pass(15_000);
+				await press(t("agents.chat.cloudStep.setUp"));
+				expect(says("agents.chat.cloudStep.waiting")).toBe(true);
+				published(old, other, mine);
+				await pass(15_000);
+				expect(value.resendFailedTurn).toHaveBeenCalledOnce();
+			});
+
+			it("says that it waits only once it knows what was published before", async () => {
+				mocks.readCloudStep.mockRejectedValue(new Error("offline"));
+				render(<AgentChatSurface session={asked()} />);
+				await press(t("agents.chat.cloudStep.setUp"));
+				expect(says("agents.chat.cloudStep.environment")).toBe(true);
+				published(old);
+				await pass(15_000);
+				expect(says("agents.chat.cloudStep.waiting")).toBe(true);
+			});
+
+			it("sends nothing in a Chat that opens again after the ten minutes", async () => {
+				const value = asked(cloudSession("cloud_sign_in", "authentication_failed", "Fallback"));
+				const recovery = recoveryHandlers();
+				const { unmount } = render(<AgentChatSurface session={value} recovery={recovery} />);
+				await press(recovery.signIn!.label);
+				unmount();
+				act(() => noteLoginSignedIn({ provider: "codex" }));
+				await pass(10 * 60_000);
+				render(<AgentChatSurface session={value} recovery={recovery} />);
+				await pass(1_000);
+				expect(value.resendFailedTurn).not.toHaveBeenCalled();
+				expect(says("agents.chat.cloudStep.signIn")).toBe(true);
 			});
 
 			it("sends the message once the sign-in worked, not for an earlier one", async () => {
