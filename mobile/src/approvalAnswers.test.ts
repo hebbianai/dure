@@ -279,8 +279,12 @@ describe("a chat-owned agent's own card", () => {
 	};
 	const answers = () => native.hubAgentChatAction.mock.calls.map(([, , action]) => [action.requestId, action.answer]);
 
+	// The lists hold a new card by one clock that lives through these tests.
+	// Started again at zero, it would put an earlier test's card in the future.
+	let clock = 0;
 	beforeEach(() => {
 		vi.useFakeTimers();
+		vi.advanceTimersByTime(clock);
 		vi.clearAllMocks();
 		localStorage.clear();
 		Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
@@ -309,6 +313,7 @@ describe("a chat-owned agent's own card", () => {
 		dispose?.();
 		dispose = undefined;
 		root.remove();
+		clock = performance.now();
 		vi.useRealTimers();
 	});
 
