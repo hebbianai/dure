@@ -2321,7 +2321,8 @@ describe("public CI change planning", () => {
       // Files outside a part that its tests start, read or compile in.
       ["cli/lib/accounts-command.mjs", ["runAppTests"], ["runAppTests"]],
       ["cli/lib/managed-rehost-status.mjs", ["runAppTests", "runHmuxChecks"], ["runAppTests", "runHmuxChecks"]],
-      ["src-tauri/resources/managed-claude-hook.py", ["runDesktopChecks", "runHmuxChecks"], ["runDesktopChecks", "runHmuxChecks"]],
+      ["src-tauri/resources/managed-claude-hook.py", ["runAppTests", "runDesktopChecks", "runHmuxChecks"], ["runAppTests", "runDesktopChecks", "runHmuxChecks"]],
+      ["src-tauri/src/managed_hook_rendering.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       ["src-tauri/src/dure_backend_transport/operations.json", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       ["mobile/push-service/service.mjs", ["runAppTests"], ["runAppTests", "runDesktopChecks"]],
       ["crates/dure-hub-protocol/src/lib.rs", ["runAppTests"], all],
