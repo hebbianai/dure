@@ -49,6 +49,18 @@ function requireMetadata(infoPlist, key, expected) {
   }
 }
 
+/** The app runs these from Contents/MacOS, where they are links to the one
+ * copy in the CLI payload (#4117); an app built before that carries files. */
+export function requireHmuxPrograms(macosDirectory) {
+  for (const program of ["hmux", "hmux-runtime"]) {
+    const file = path.join(macosDirectory, program);
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || (stat.mode & 0o111) === 0) {
+      throw new Error(`release_bundle_program_missing: ${file} is not an executable file`);
+    }
+  }
+}
+
 export function inspectReleaseBundle(bundleRoot) {
   const macosDirectory = path.join(bundleRoot, "macos");
   const dmgDirectory = path.join(bundleRoot, "dmg");
@@ -114,6 +126,8 @@ export function inspectReleaseBundle(bundleRoot) {
       `release_bundle_executable_invalid: ${executable} is not Mach-O`,
     );
   }
+
+  requireHmuxPrograms(path.dirname(executable));
 
   return Object.freeze({
     app,
