@@ -464,6 +464,30 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
     assert_eq!(said(&page)[9..], ["User: Prompt 4", failed.as_str()]);
 }
 
+/// agy 1.6.4 says that a group of its models is used up in the words of such
+/// a message alone, as observed with a model that answers 429 (#4621).
+#[tokio::test]
+async fn a_turn_a_usage_limit_ended_fails_for_that_reason() {
+    const LIMIT: &str = "agent executor error: generating and executing: Error 429, Message: \
+        5-hour third-party usage limit reached. Switch to Gemini models or wait for your limit \
+        to reset. Resets in 4h26m29s., Status: RESOURCE_EXHAUSTED, Details: []";
+    let (_temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(failure("step-1", LIMIT));
+    acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
+        .await;
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
+    assert_eq!(turn_ends(&page), ["TurnFailed usage_limit"]);
+    assert_eq!(
+        said(&page),
+        ["User: Prompt 1".to_owned(), format!("Error usage_limit: {LIMIT}")]
+    );
+}
+
 /// A warning the timeline holds as live text, replayed whole to a reattach,
 /// is shown once when the turn goes on after it.
 #[tokio::test]
