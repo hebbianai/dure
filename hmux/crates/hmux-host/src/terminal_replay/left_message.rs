@@ -11,16 +11,21 @@
 //! local command puts a picker or a panel in the prompt's place. So a message
 //! that has stood at the prompt for `LEFT_MESSAGE_SETTLE`, with no key since,
 //! is one whose Enter was dropped. The Host then writes that Enter again,
-//! once, as for a fresh brief (`brief_submit`). A second Enter that reached a
+//! as for a fresh brief (`brief_submit`), and never twice. A second Enter that reached a
 //! program slow to take the first finds an empty prompt and does nothing.
 //! Text that begins with `/` is left alone: a slow command may open a picker,
 //! which would take that Enter. So is a program that reports no status of its
 //! own, and a line whose prompt no rule closes, which the Host cannot tell
 //! from other text.
 //!
+//! The line is read as the program draws, and only once a frame is complete
+//! (`synchronized_update`): half of one would show neither the message nor an
+//! empty prompt.
+//!
 //! While the message stands, it holds other senders back as a person's unsent
 //! text does: also after the Host's Enter, and once a key left it to the
-//! person.
+//! person. The Windows Host writes no Enter of its own, so there it holds them
+//! until the person sends or clears it.
 //!
 //! The prompt shows empty until large pictures are read, so the Host goes on
 //! looking until it has been empty for `MESSAGE_TAKEN`.
@@ -43,7 +48,10 @@ pub(super) const MESSAGE_TAKEN: Duration = Duration::from_secs(10);
 pub(super) struct SentMessage {
     /// The prompt it was typed at, if a rule closes it there.
     typed_at: Option<PromptFrame>,
-    /// Since when every look found it standing at the prompt.
+    /// What its prompt showed in the last complete frame drawn since, if that
+    /// frame showed the prompt.
+    line: Option<MessageLine>,
+    /// Since when every such frame showed the message standing there.
     stands_since: Option<Instant>,
     empty_looks: SteadyLooks,
     enter: HostEnter,
@@ -54,8 +62,9 @@ pub(super) struct SentMessage {
 enum HostEnter {
     /// Not written: the message may still need it.
     Unwritten,
-    /// Claimed, and on its way.
-    Claimed,
+    /// Claimed, and on its way. One refused at the writer is due again a
+    /// while later: once written, it is `Spent`.
+    Claimed { at: Instant },
     /// Written, or a key left the message to the person.
     Spent,
 }
@@ -78,6 +87,7 @@ impl TerminalReplay {
         };
         self.sent_message = Some(SentMessage {
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
+            line: None,
             stands_since: None,
             empty_looks: SteadyLooks::default(),
             enter,
@@ -91,41 +101,62 @@ impl TerminalReplay {
         }
     }
 
-    /// Looks for the message at the prompt, once per periodic tick.
-    pub(super) fn look_for_sent_message(&mut self, now: Instant) {
-        let line = self.sent_message_line();
-        let Some(sent) = &mut self.sent_message else {
+    /// Reads the line the message was typed at from what the program drew by
+    /// `now`, unless it is still drawing a frame.
+    pub(super) fn read_sent_message_line(&mut self, now: Instant) {
+        if self.synchronized_update.is_open() {
+            return;
+        }
+        let Some(sent) = &self.sent_message else {
             return;
         };
-        sent.stands_since = match line {
-            Some(MessageLine::Text { .. }) => sent.stands_since.or(Some(now)),
-            Some(MessageLine::Empty) | None => None,
-        };
-        let empty = line == Some(MessageLine::Empty);
-        if sent.empty_looks.seen_for(empty, MESSAGE_TAKEN, now) {
-            self.sent_message = None;
+        let line = self.cursor_row().ok().and_then(|row| {
+            self.line_view
+                .message_line(&row, sent.typed_at.as_ref(), |above| {
+                    self.terminal.row_cells(above).ok()
+                })
+        });
+        if let Some(sent) = &mut self.sent_message {
+            sent.line = line;
+            sent.stands_since = match line {
+                Some(MessageLine::Text { .. }) => sent.stands_since.or(Some(now)),
+                Some(MessageLine::Empty) | None => None,
+            };
         }
     }
 
-    /// Whether a message was left on the line and still stands there.
+    /// Stops following a message whose prompt has shown empty long enough,
+    /// looking once per periodic tick.
+    pub(super) fn settle_sent_message(&mut self, now: Instant) {
+        if let Some(sent) = &mut self.sent_message {
+            let empty = sent.line == Some(MessageLine::Empty);
+            if sent.empty_looks.seen_for(empty, MESSAGE_TAKEN, now) {
+                self.sent_message = None;
+            }
+        }
+    }
+
+    /// Whether a sender's message stands on the line after its Enter.
     pub(super) fn message_left_on_line(&self) -> bool {
         self.sent_message
             .as_ref()
             .is_some_and(|sent| sent.stands_since.is_some())
-            && matches!(self.sent_message_line(), Some(MessageLine::Text { .. }))
     }
 
     /// Claims the Host's own Enter for a message left on the line, if it is
-    /// due; answers `true` only once.
+    /// due.
     pub(super) fn claim_left_message(&mut self, now: Instant) -> bool {
+        let settled = |since: Instant| now.saturating_duration_since(since) >= LEFT_MESSAGE_SETTLE;
         let due = self.sent_message.as_ref().is_some_and(|sent| {
-            sent.enter == HostEnter::Unwritten
-                && sent.stands_since.is_some_and(|since| {
-                    now.saturating_duration_since(since) >= LEFT_MESSAGE_SETTLE
-                })
+            sent.stands_since.is_some_and(settled)
+                && match sent.enter {
+                    HostEnter::Unwritten => true,
+                    HostEnter::Claimed { at } => settled(at),
+                    HostEnter::Spent => false,
+                }
         }) && self.left_message_takes_enter();
         if let Some(sent) = self.sent_message.as_mut().filter(|_| due) {
-            sent.enter = HostEnter::Claimed;
+            sent.enter = HostEnter::Claimed { at: now };
         }
         due
     }
@@ -134,7 +165,7 @@ impl TerminalReplay {
     pub(super) fn left_message_admitted(&self) -> bool {
         self.sent_message
             .as_ref()
-            .is_some_and(|sent| sent.enter == HostEnter::Claimed)
+            .is_some_and(|sent| matches!(sent.enter, HostEnter::Claimed { .. }))
             && self.left_message_takes_enter()
     }
 
@@ -142,16 +173,9 @@ impl TerminalReplay {
     fn left_message_takes_enter(&self) -> bool {
         self.program_state().is_some()
             && self.enter_reaches_agents_line()
-            && self.sent_message_line() == Some(MessageLine::Text { command: false })
-    }
-
-    /// What the screen shows where the message was typed, if it shows that
-    /// prompt.
-    fn sent_message_line(&self) -> Option<MessageLine> {
-        let typed_at = self.sent_message.as_ref()?.typed_at.as_ref();
-        self.line_view
-            .message_line(&self.cursor_row().ok()?, typed_at, |row| {
-                self.terminal.row_cells(row).ok()
-            })
+            && self
+                .sent_message
+                .as_ref()
+                .is_some_and(|sent| sent.line == Some(MessageLine::Text { command: false }))
     }
 }

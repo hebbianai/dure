@@ -505,6 +505,15 @@ impl LineView {
         self.prompt.submitted.clone()
     }
 
+    /// The Host's own Enter submits the line an earlier Enter left there.
+    /// Returns where that line started, if the Host knows.
+    pub(super) fn submitted_again(&mut self) -> Option<LineAnchor> {
+        self.text_undrawn = true;
+        self.drew_since_submit = false;
+        self.empty_looks = SteadyLooks::default();
+        self.prompt.submitted.clone()
+    }
+
     /// An Enter, or a key a dialog took as its answer, submitted no text the
     /// Host knows of. A turn that follows proves no prompt: text the Host
     /// stopped following may stand before the cursor.

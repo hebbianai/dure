@@ -1223,6 +1223,7 @@ impl TerminalReplay {
         if presentation_changed {
             self.line_view.program_drew();
         }
+        self.read_sent_message_line(received_at);
         self.follow_startup_editor();
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
@@ -2105,8 +2106,8 @@ impl TerminalReplay {
         // may end a draft whose keys put nothing there, or whose text the
         // program took off the line; the program back at its empty prompt
         // may end a person's hold on the keys after their Enter, and the wait
-        // of an Enter that started no turn. A sender's message may still stand
-        // there after its Enter. A dialog the program reports open,
+        // of an Enter that started no turn, and shows that it took a sender's
+        // message. A dialog the program reports open,
         // or prompts the person's input holds, is raised once its grace is up. A
         // prompt the provider dropped at its limit leaves the agent there, and
         // a turn whose end it never reports ends as its program rests.
@@ -2114,7 +2115,7 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
-        self.look_for_sent_message(now);
+        self.settle_sent_message(now);
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
         }

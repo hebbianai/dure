@@ -71,8 +71,9 @@ fn the_enter_of_a_message_left_on_the_line_is_written_again_once() {
                 0,
                 "{case}"
             );
-            let later = start + LEFT_MESSAGE_SETTLE;
-            assert_eq!(claims_over(&mut replay, later, LONG), 1, "{case}");
+            let later = start + LEFT_MESSAGE_SETTLE + TICK;
+            assert!(replay.claim_resubmit(later), "{case}");
+            assert!(!replay.claim_resubmit(later), "{case}");
             assert!(replay.resubmit_admitted(), "{case}");
 
             submits(&mut replay, SubmitWrite::Resubmit);
@@ -93,7 +94,7 @@ fn a_message_of_several_rows_is_found_too() {
         let mut replay = at_its_prompt(IDLE);
         submits(&mut replay, SubmitWrite::Admitted);
         shows(&mut replay, lines);
-        assert_eq!(claims_over(&mut replay, Instant::now(), LONG), 1);
+        assert!(replay.claim_resubmit(Instant::now() + LONG));
     }
 }
 
@@ -106,8 +107,7 @@ fn a_message_that_reaches_the_line_late_is_found() {
     let start = Instant::now();
     assert_eq!(claims_over(&mut replay, start, MESSAGE_TAKEN / 2), 0);
     shows(&mut replay, LEFT);
-    let shown = start + MESSAGE_TAKEN / 2;
-    assert_eq!(claims_over(&mut replay, shown, LONG), 1);
+    assert!(replay.claim_resubmit(start + LONG));
 }
 
 /// Once the program took the message, text on the line is not that message.
@@ -184,7 +184,7 @@ fn an_enter_that_may_answer_something_else_is_not_written() {
 fn a_claimed_enter_is_not_written_once_the_line_changed() {
     let claimed = || {
         let mut replay = left_on_the_line(IDLE);
-        assert_eq!(claims_over(&mut replay, Instant::now(), LONG), 1);
+        assert!(replay.claim_resubmit(Instant::now() + LONG));
         replay
     };
     let mut taken = claimed();
@@ -208,7 +208,6 @@ fn a_message_left_on_the_line_holds_other_senders() {
         } else {
             replay.record_controller_key_input();
         }
-        claims_over(&mut replay, Instant::now(), TICK);
         assert!(replay.input_reserved_within(DraftGuardScope::Whole));
         assert!(!replay.input_reserved_within(DraftGuardScope::OverDraft));
         assert!(replay.unsent_text_holds_prompts());
@@ -220,4 +219,56 @@ fn a_message_left_on_the_line_holds_other_senders() {
         assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
         assert!(!replay.unsent_text_holds_prompts());
     }
+}
+
+/// The Host's Enter is pressed after the text, where no line starts: the next
+/// message is found at the same prompt once the first began its turn.
+#[test]
+fn a_second_message_left_on_the_line_is_found_like_the_first() {
+    let mut replay = left_on_the_line(IDLE);
+    for _ in 0..2 {
+        assert!(replay.claim_resubmit(Instant::now() + LONG));
+        submits(&mut replay, SubmitWrite::Resubmit);
+        shows(&mut replay, EMPTY);
+        draws(&mut replay, WORKING);
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        submits(&mut replay, SubmitWrite::Admitted);
+        shows(&mut replay, LEFT);
+        assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+    }
+    assert!(replay.claim_resubmit(Instant::now() + LONG));
+}
+
+/// A frame the program has not finished shows neither the message nor an empty
+/// prompt, so what the last whole one showed stands.
+#[test]
+fn a_frame_still_being_drawn_changes_nothing() {
+    let mut replay = left_on_the_line(IDLE);
+    let start = Instant::now();
+    assert!(replay.claim_resubmit(start + LONG));
+    draws(&mut replay, b"\x1b[?2026h\x1b[H\x1b[2J");
+    assert!(replay.input_reserved_within(DraftGuardScope::Whole));
+    assert!(replay.resubmit_admitted());
+    draws(&mut replay, &input_box(30, 100, EMPTY));
+    assert!(replay.message_left_on_line());
+    draws(&mut replay, b"\x1b[?2026l");
+    assert!(!replay.message_left_on_line());
+    assert!(!replay.resubmit_admitted());
+}
+
+/// An Enter refused at the writer is claimed again; a written one never is.
+#[test]
+fn a_claimed_enter_that_was_not_written_is_due_again() {
+    let mut replay = left_on_the_line(IDLE);
+    let claimed = Instant::now() + LONG;
+    assert!(replay.claim_resubmit(claimed));
+    assert!(!replay.claim_resubmit(claimed + LEFT_MESSAGE_SETTLE / 2));
+    assert!(replay.claim_resubmit(claimed + LEFT_MESSAGE_SETTLE));
+    submits(&mut replay, SubmitWrite::Resubmit);
+    shows(&mut replay, LEFT);
+    assert!(!replay.claim_resubmit(claimed + 2 * LONG));
 }
