@@ -1,7 +1,7 @@
 import { hmuxSessionDiagnosticDetail } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
 import type { HmuxSessionSummary } from "@/lib/ipc";
-import type { HoverFact } from "@/lib/ui/hoverFacts";
+import type { HoverFact, HoverFactGroup } from "@/lib/ui/hoverFacts";
 import type { PaneHealthChip } from "@/lib/workspace/pane/paneHealthChip";
 import { paneHealthReasonWords } from "@/lib/workspace/pane/paneHealthReason";
 
@@ -40,15 +40,16 @@ const SAYS = {
 export interface PaneHealthDetail {
 	/** The state in one sentence, then what the person can do, if anything. */
 	readonly says: string;
-	/** What a person who reports the problem passes on, one line each. */
-	readonly facts: readonly HoverFact[];
+	/** The reason; then what a person who reports the problem passes on, one
+	 * line each, the codes last. */
+	readonly groups: readonly HoverFactGroup[];
 }
 
 /** The chip itself says only that something is wrong; the state in a sentence,
  *  the reason, the session's name, type, host build and retirement policy, and
  *  the whole health diagnostic — control-plane detail, epoch and sequence
  *  receipts — stay here (Pinpoint report 2026-07-31). A reason that has words
- *  keeps the text it came as in a line of its own. */
+ *  keeps the text it came as in a line of its own, with the other codes. */
 export function paneHealthDetail(input: {
 	chip: PaneHealthChip;
 	sessionLabel: string;
@@ -58,34 +59,58 @@ export function paneHealthDetail(input: {
 	const { chip, metadata, health } = input;
 	const says = t(SAYS[chip]);
 	const words = health?.reason && paneHealthReasonWords(health.reason);
-	const facts: [id: string, says: string | number | undefined, name?: string][] = [
-		["reason", words || health?.reason, t("workspace.health.field.reason")],
-		["details", words && health?.reason, t("common.details")],
-		["session", input.sessionLabel, t("workspace.paneInfo.field.sessionName")],
+	// One line of text, not a column for the value: a reason or a build is too
+	// long for that, and wraps with its label.
+	const fact = (
+		id: string,
+		value: string | number | undefined,
+		label?: string,
+	): HoverFact[] =>
+		value === undefined || value === ""
+			? []
+			: [
+					{
+						id,
+						label: label
+							? t("workspace.health.fact", { label, value: String(value) })
+							: String(value),
+					},
+				];
+	const code = (...of: Parameters<typeof fact>) =>
+		fact(...of).map((one) => ({ ...one, code: true }));
+	const reasonLabel = t("workspace.health.field.reason");
+	const groups = [
+		words
+			? fact("reason", words, reasonLabel)
+			: code("reason", health?.reason, reasonLabel),
 		[
-			"class",
-			metadata &&
-				t(
-					metadata.sessionClass === "managed"
-						? "workspace.sessionClass.managed"
-						: "workspace.sessionClass.standalone",
-				),
-			t("workspace.paneInfo.field.sessionClass"),
+			...fact("session", input.sessionLabel, t("workspace.paneInfo.field.sessionName")),
+			...fact(
+				"class",
+				metadata &&
+					t(
+						metadata.sessionClass === "managed"
+							? "workspace.sessionClass.managed"
+							: "workspace.sessionClass.standalone",
+					),
+				t("workspace.paneInfo.field.sessionClass"),
+			),
+			...fact("host", metadata?.hostBuildVersion, t("workspace.paneInfo.field.hostBuild")),
+			...fact(
+				"retirement",
+				metadata?.retirementPolicy && t("workspace.pane.autoCleanupOnLastClose"),
+			),
+			...fact("state", t(PANE_HEALTH_WORD[chip]), t("workspace.paneInfo.field.paneConnection")),
+			...fact("epoch", health?.terminalEpoch, t("workspace.health.field.terminalEpoch")),
+			...fact("received", health?.receivedSequence, t("workspace.paneInfo.field.receivedSeq")),
+			...fact("presented", health?.presentedSequence, t("workspace.paneInfo.field.presentedSeq")),
+			...code("details", words && health?.reason, t("common.details")),
+			...code(
+				"diagnostic",
+				hmuxSessionDiagnosticDetail(metadata),
+				t("workspace.paneInfo.field.diagnostic"),
+			),
 		],
-		["host", metadata?.hostBuildVersion, t("workspace.paneInfo.field.hostBuild")],
-		[
-			"retirement",
-			metadata?.retirementPolicy && t("workspace.pane.autoCleanupOnLastClose"),
-		],
-		["state", t(PANE_HEALTH_WORD[chip]), t("workspace.paneInfo.field.paneConnection")],
-		[
-			"diagnostic",
-			hmuxSessionDiagnosticDetail(metadata),
-			t("workspace.paneInfo.field.diagnostic"),
-		],
-		["epoch", health?.terminalEpoch, t("workspace.health.field.terminalEpoch")],
-		["received", health?.receivedSequence, t("workspace.paneInfo.field.receivedSeq")],
-		["presented", health?.presentedSequence, t("workspace.paneInfo.field.presentedSeq")],
 	];
 	return {
 		says:
@@ -95,18 +120,6 @@ export function paneHealthDetail(input: {
 						resume: t("terminal.recovery.resume"),
 					})}`
 				: says,
-		facts: facts.flatMap(([id, value, label]) => {
-			if (value === undefined || value === "") return [];
-			// One line of text, not a column for the value: a reason or a build is
-			// too long for that, and wraps with its label.
-			return [
-				{
-					id,
-					label: label
-						? t("workspace.health.fact", { label, value: String(value) })
-						: String(value),
-				},
-			];
-		}),
+		groups: groups.filter((facts) => facts.length > 0).map((facts) => ({ facts })),
 	};
 }

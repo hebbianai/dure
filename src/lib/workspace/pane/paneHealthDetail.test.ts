@@ -29,7 +29,7 @@ describe("hmuxPaneSessionLabel", () => {
 
 const nothing = { sessionLabel: "Hmux", metadata: undefined, health: undefined };
 const lines = (detail: ReturnType<typeof paneHealthDetail>) =>
-	detail.facts.map(({ label }) => label);
+	detail.groups.flatMap(({ facts }) => facts.map(({ label }) => label));
 
 describe("paneHealthDetail", () => {
 	beforeEach(() => setLang("en"));
@@ -79,17 +79,24 @@ describe("paneHealthDetail", () => {
 		});
 		expect(lines(detail)).toEqual([
 			"Reason: The connection to the session closed.",
-			"Details: transport_closed",
 			"Session name: web-dev",
 			"Session type: Standalone",
 			"Host build: 0.1.1+abcdef123456",
 			"Auto-clean up after closing the last pane",
 			"Pane connection: Connection error",
-			"Diagnostic: stale_transport · hmux_stale_transport · health check failed · refresh_session_census",
 			"Terminal epoch: 1",
 			"Received seq: 5",
 			"Presented seq: 4",
+			"Details: transport_closed",
+			"Diagnostic: stale_transport · hmux_stale_transport · health check failed · refresh_session_census",
 		]);
+		// The reason stands alone, and only the codes wrap as codes.
+		expect(detail.groups.map(({ facts }) => facts.length)).toEqual([1, 10]);
+		expect(
+			detail.groups.flatMap(({ facts }) =>
+				facts.filter(({ code }) => code).map(({ id }) => id),
+			),
+		).toEqual(["details", "diagnostic"]);
 	});
 
 	it("says a managed session's type in words", () => {

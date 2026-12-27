@@ -20,9 +20,14 @@ it.each([
 				chip={chip}
 				detail={{
 					says: "This is what happened.",
-					facts: [
-						{ id: "reason", label: "Reason: it broke" },
-						{ id: "session", label: "Session name: web-dev" },
+					groups: [
+						{ facts: [{ id: "reason", label: "Reason: it broke" }] },
+						{
+							facts: [
+								{ id: "session", label: "Session name: web-dev" },
+								{ id: "details", label: "Details: it_broke", code: true },
+							],
+						},
 					],
 				}}
 			/>,
@@ -48,6 +53,6 @@ it.each([
 			[...(description?.querySelectorAll("[data-slot='hover-fact']") ?? [])].map(
 				(fact) => [...fact.children].map((part) => part.textContent),
 			),
-		).toEqual([["Reason: it broke"], ["Session name: web-dev"]]);
+		).toEqual([["Reason: it broke"], ["Session name: web-dev"], ["Details: it_broke"]]);
 	},
 );

@@ -33,7 +33,7 @@ export function PaneHealthBadge({
 		<Titled
 			// As wide as the facts below it, and it wraps like them.
 			title={<span className="block max-w-64">{detail.says}</span>}
-			description={<HoverFacts groups={[detail]} />}
+			description={<HoverFacts groups={detail.groups} />}
 		>
 			<span className="flex h-[22px] max-w-40 shrink-0 items-center gap-2 truncate rounded-md border border-glass-hairline bg-glass-pane px-2 text-meta leading-4 font-medium text-muted-foreground @max-[460px]/pane-chrome:border-0 @max-[460px]/pane-chrome:bg-transparent @max-[460px]/pane-chrome:pr-0 @max-[460px]/pane-chrome:pl-1">
 				{/* The 5px dot belongs to session activity; inside a chip it would

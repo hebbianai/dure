@@ -1,4 +1,5 @@
 import { Fragment } from "react";
+import { BreakableCode } from "@/components/common/BreakableCode";
 import type { HoverFact, HoverFactGroup } from "@/lib/ui/hoverFacts";
 import { cn } from "@/lib/utils";
 
@@ -55,14 +56,14 @@ export function HoverFacts({
 	);
 }
 
-function Fact({ label, detail, value, share }: HoverFact) {
+function Fact({ label, code, detail, value, share }: HoverFact) {
 	return (
 		<span
 			data-slot="hover-fact"
 			className="col-span-3 grid grid-cols-subgrid items-baseline"
 		>
 			<span className={cn(!value && (detail ? "col-span-1" : "col-span-3"))}>
-				{label}
+				{code ? <BreakableCode>{label}</BreakableCode> : label}
 			</span>
 			{detail && (
 				<span
