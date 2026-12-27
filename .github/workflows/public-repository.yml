@@ -1062,10 +1062,12 @@ jobs:
           - { set: workspace, slice: 2/2 }
           - { set: library, slice: 1/2 }
           - { set: library, slice: 2/2 }
-          - { set: programs, slice: 1/4 }
-          - { set: programs, slice: 2/4 }
-          - { set: programs, slice: 3/4 }
-          - { set: programs, slice: 4/4 }
+          - { set: programs, slice: 1/6 }
+          - { set: programs, slice: 2/6 }
+          - { set: programs, slice: 3/6 }
+          - { set: programs, slice: 4/6 }
+          - { set: programs, slice: 5/6 }
+          - { set: programs, slice: 6/6 }
     # Hosted, as the job that builds the programs.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
