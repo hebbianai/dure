@@ -256,18 +256,17 @@ export function useStructuredTerminalViewportTransport({
 		isCurrentAttachment,
 		recoverAttachment,
 		// Mirrors the live stream's exit record delivery below — one receipt
-		// shape, whichever side of the attach the exit fact arrived on. Only a
-		// managed pane has an exited presentation to converge into, and only a
-		// surface that consumes exit receipts can carry the fact.
+		// shape, whichever side of the attach the exit fact arrived on. Local
+		// standalone shells still use their error-driven respawn.
 		presentSessionExit: useCallback(
 			(_attachment: StructuredTerminalAttachmentIdentity, reason: string) => {
-				if (binding.runtime !== "hmux_managed_v1") return false;
+				if (binding.runtime !== "hmux_managed_v1" && binding.source !== "ssh") return false;
 				const onExit = onExitRef.current;
 				if (!onExit) return false;
 				onExit({ reason });
 				return true;
 			},
-			[binding.runtime],
+			[binding.runtime, binding.source],
 		),
 		reportFailureForAttachment: failure.reportForAttachment,
 		reportTerminalForAttachment: failure.reportTerminalForAttachment,

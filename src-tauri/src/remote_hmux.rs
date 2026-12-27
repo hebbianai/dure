@@ -237,6 +237,8 @@ pub(crate) struct RemoteHmuxCatalogReceipt {
     schema_version: u16,
     host_id: String,
     sessions: Vec<RemoteHmuxCatalogSession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    absent_standalone: Option<hmux_client::SessionCatalogIdentity>,
 }
 
 /// 상자 하나를 맞춘 결과.
@@ -863,18 +865,39 @@ fn remote_session_fence(session: &RemoteHmuxCatalogSession) -> Result<SessionFen
 #[tauri::command]
 pub(crate) async fn remote_hmux_catalog(
     request: RemoteHmuxTargetRequest,
+    standalone: Option<hmux_client::SessionCatalogIdentity>,
 ) -> Result<RemoteHmuxCatalogReceipt, String> {
     let host_id = request.host_id.clone();
-    let (sessions, _) = tauri::async_runtime::spawn_blocking(move || {
-        list_remote_sessions(&request, GatewayLogin::Person, CATALOG_TIMEOUT)
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let config = build_config(&request)?.opened_for(GatewayLogin::Person);
+        let remaining = || CATALOG_TIMEOUT.saturating_sub(started.elapsed());
+        let mut sessions = list_sessions_with_facts_over_ssh(config.clone(), remaining())
+            .map_err(|error| format!("{}: {error}", error.code()))?;
+        // A listing skips unreadable entries. Ask only on a miss, within the
+        // original deadline, and never treat a failed lookup as absence.
+        let mut absent_standalone = None;
+        if let Some(key) = standalone.filter(|key| {
+            !sessions.iter().any(|row| {
+                row.session_id == key.session_id() && row.workspace_id == key.workspace_id()
+            })
+        }) {
+            if hmux_ssh_transport::session_absent_over_ssh(config, &key, remaining())
+                .map_err(|error| format!("{}: {error}", error.code()))?
+            {
+                absent_standalone = Some(key);
+                sessions.clear();
+            }
+        }
+        Ok(RemoteHmuxCatalogReceipt {
+            schema_version: 1,
+            host_id,
+            sessions: sessions.into_iter().map(Into::into).collect(),
+            absent_standalone,
+        })
     })
     .await
-    .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))??;
-    Ok(RemoteHmuxCatalogReceipt {
-        schema_version: 1,
-        host_id,
-        sessions: sessions.into_iter().map(Into::into).collect(),
-    })
+    .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))?
 }
 
 /// 이 상자의 hmux 를 이 앱이 들고 있는 빌드로 맞춘다.
@@ -2937,6 +2960,7 @@ mod tests {
     #[test]
     fn catalog_receipts_serialize_only_non_secret_remote_identity() {
         let receipt = RemoteHmuxCatalogReceipt {
+            absent_standalone: None,
             schema_version: 1,
             host_id: "host-1".into(),
             sessions: vec![RemoteCatalogSession {

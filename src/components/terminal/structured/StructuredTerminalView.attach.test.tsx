@@ -1615,6 +1615,105 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(view.queryByText(/No such file or directory/)).toBeNull();
 	});
 
+	describe("an SSH shell with no exit in this window", () => {
+		const sessionId = "standalone_source";
+		const workspaceId = "workspace_source";
+		const paneHealthId = "desktop-a:term:ssh";
+		const onHmuxSessionExit = vi.fn();
+		const open = () => renderTerminalView({
+			sessionId,
+			binding: remoteHmuxStandaloneBinding(sessionId, workspaceId, "host-rts", "cold"),
+			paneHealthId,
+			onHmuxSessionExit,
+		});
+
+		beforeEach(() => {
+			onHmuxSessionExit.mockReset();
+			clearHmuxPaneHealth(paneHealthId);
+			installAttachMock();
+		});
+
+		it.each([
+			["after restart", { lifecycle: "exited", hostLiveness: "absent" }],
+			["in a second window on an older Host", { lifecycle: "exited", hostLiveness: undefined }],
+			["when its exact Host is gone", { hostLiveness: "absent" }],
+		] as const)("shows an ended shell %s", async (_, facts) => {
+			const catalog = await mocks.remoteCatalog();
+			mocks.remoteCatalog.mockResolvedValue({
+				...catalog,
+				sessions: [{ ...catalog.sessions[0], ...facts }],
+			});
+			const view = open();
+			await waitFor(() => expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended"));
+			expect(onHmuxSessionExit).toHaveBeenCalledExactlyOnceWith({
+				reason: "remote_hmux_session_exited",
+			});
+			expect(mocks.attach).not.toHaveBeenCalled();
+			expect(view.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
+		});
+
+		it("ends on confirmed absence of this exact session after cleanup", async () => {
+			const absentStandalone = { sessionId, workspaceId };
+			mocks.remoteCatalog.mockResolvedValue({
+				schemaVersion: 1, hostId: "host-rts", sessions: [], absentStandalone,
+			});
+			open();
+			await waitFor(() => expect(onHmuxSessionExit).toHaveBeenCalledOnce());
+			expect(mocks.remoteCatalog).toHaveBeenCalledWith(expect.anything(), absentStandalone);
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+			expect(mocks.attach).not.toHaveBeenCalled();
+		});
+
+		it("takes a typed exit during native attach when the listing was still ready", async () => {
+			installAttachMock(() => Promise.reject({
+				code: "hmux_session_exited", message: "ended during attach", retryDirective: "never",
+			}));
+			open();
+			await waitFor(() => expect(onHmuxSessionExit).toHaveBeenCalledWith({ reason: "ended during attach" }));
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+		});
+
+		it.each(["unreachable", "timeout", "login refused", "remote_hmux_session_exited"])(
+			"keeps a connection failure on %s", async (message) => {
+				mocks.remoteCatalog.mockRejectedValue(new Error(message));
+				const view = open();
+				await view.findByText(TERMINAL_CONNECTION_FAILURE);
+				expect(onHmuxSessionExit).not.toHaveBeenCalled();
+				expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("error");
+			},
+		);
+
+		it.each([undefined, { sessionId, workspaceId: "another" }])(
+			"keeps an unconfirmed catalog miss retryable (%j)", async (absentStandalone) => {
+				mocks.remoteCatalog.mockResolvedValue({
+					schemaVersion: 1, hostId: "host-rts", sessions: [], absentStandalone,
+				});
+				const view = open();
+				await view.findByText(TERMINAL_CONNECTION_FAILURE);
+				expect(onHmuxSessionExit).not.toHaveBeenCalled();
+				expect(mocks.attach).not.toHaveBeenCalled();
+			},
+		);
+
+		it("shows the final screen when the server delivers one before the exit", async () => {
+			const records = installAttachMock();
+			const view = renderTerminalView({
+				sessionId,
+				binding: remoteHmuxStandaloneBinding(sessionId, workspaceId, "host-rts", "live"),
+				paneHealthId,
+				onHmuxSessionExit,
+			});
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(records[0], { texts: ["disk full"] });
+			await deliverRecord(records[0], new TextEncoder().encode(JSON.stringify({
+				kind: "control", body: { kind: "exit", payload: { exit_code: 3 } },
+			})));
+			await waitFor(() => expect(onHmuxSessionExit).toHaveBeenCalledWith({ exitCode: 3 }));
+			expect(visibleTerminalText(view.container)).toContain("disk full");
+			expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
+		});
+	});
+
 	// A session that exited while unattached (its Host gone, socket unlinked)
 	// refuses attach with hmux_session_exited. That is the same session fact a
 	// live stream reports as an exit record, so it must converge through the
@@ -1667,7 +1766,7 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(mocks.attach).toHaveBeenCalledOnce();
 	});
 
-	// A standalone shell has no exited presentation to converge into — its
+	// A local standalone shell has no exited presentation to converge into — its
 	// exited-session recovery is the error-driven respawn, which needs the
 	// failure to stay visible instead of vanishing into an exit receipt.
 	it("keeps the visible failure for a standalone session-exited refusal", async () => {

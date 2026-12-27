@@ -586,7 +586,7 @@ const LENGTH_PREFIX_BYTES: usize = 4;
 /// not the attach protocol and not the catalog record, and coupling any two of
 /// the three would make one of them un-evolvable.
 const GATEWAY_REQUEST_VERSION_MINIMUM: u16 = 1;
-const GATEWAY_REQUEST_VERSION_MAXIMUM: u16 = hmux_ssh_transport::FAILURE_LISTING_REQUEST_VERSION;
+const GATEWAY_REQUEST_VERSION_MAXIMUM: u16 = hmux_ssh_transport::SESSION_PRESENCE_REQUEST_VERSION;
 const GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY: u16 = 2;
 const GATEWAY_REQUEST_VERSION_ABANDON_UNPRESENTED_CREATION: u16 = 3;
 /// A listing that also carries what each session was launched to run and
@@ -690,6 +690,7 @@ struct GatewayRequestDocument {
 enum GatewayRequest {
     /// What `--list` emits, asked for over the stream.
     ListSessions,
+    SessionPresence(hmux_client::SessionCatalogIdentity),
     /// Create or reconcile one Dure-scoped remote shell. Accepted only where
     /// the gateway's caller may start sessions (`caller::Caller`): the
     /// person's own login, or a phone's key paired with `--allow-create`.
@@ -923,7 +924,8 @@ fn gateway_request_is_supported(document: &GatewayRequestDocument) -> bool {
             GatewayRequest::SourceControlStatus(_) | GatewayRequest::SourceControlFileDiff(_) => {
                 false
             }
-            GatewayRequest::ResolveSession(_)
+            GatewayRequest::SessionPresence(_)
+            | GatewayRequest::ResolveSession(_)
             | GatewayRequest::ConversationTranscript(_)
             | GatewayRequest::ConversationImages(_)
             | GatewayRequest::ConversationAttachments(_)
@@ -971,6 +973,9 @@ fn gateway_request_is_supported(document: &GatewayRequestDocument) -> bool {
             &document.request,
             GatewayRequest::SourceControlStatus(request) if request.want.is_some()
         ),
+        hmux_ssh_transport::SESSION_PRESENCE_REQUEST_VERSION => {
+            matches!(document.request, GatewayRequest::SessionPresence(_))
+        }
         session_resolution::GATEWAY_REQUEST_VERSION => {
             matches!(document.request, GatewayRequest::ResolveSession(_))
         }
@@ -995,6 +1000,34 @@ fn gateway_request_is_supported(document: &GatewayRequestDocument) -> bool {
         }
         _ => false,
     }
+}
+
+fn session_presence(
+    catalog: &LocalSessionCatalog,
+    session: hmux_client::SessionCatalogIdentity,
+    pinned_session: Option<&str>,
+    pinned_workspace: Option<&str>,
+) -> Result<hmux_ssh_transport::SessionPresence, GatewayRefusal> {
+    if pinned_session.is_some_and(|id| id != session.session_id())
+        || pinned_workspace.is_some_and(|id| id != session.workspace_id())
+    {
+        return Err(GatewayRefusal::new(
+            ErrorCode::AuthorizationDenied,
+            "session outside this gateway's scope",
+        ));
+    }
+    let selector = SessionSelector::new(session.session_id(), Some(session.workspace_id().into()));
+    let absent = match catalog.find(&selector) {
+        Ok(_) => false,
+        Err(error) if error.is_session_absent() => true,
+        Err(_) => {
+            return Err(GatewayRefusal::new(
+                ErrorCode::StaleDiscovery,
+                "could not inspect this session",
+            ));
+        }
+    };
+    Ok(hmux_ssh_transport::SessionPresence { session, absent })
 }
 
 fn resolve_current_session(
@@ -2516,6 +2549,18 @@ where
                     Err(error)
                 }
             };
+        }
+        FirstDocument::Request {
+            request: GatewayRequest::SessionPresence(session),
+            ..
+        } => {
+            let answer = session_presence(catalog, session, session_identifier, workspace_id)
+                .map_err(|refusal| refuse(&sink, refusal))?;
+            return write_gateway_document(
+                lock_sink(&sink)?.output_mut(),
+                &answer,
+                "session presence",
+            );
         }
         FirstDocument::Request {
             request: GatewayRequest::ResolveSession(request),
@@ -5988,12 +6033,51 @@ mod tests {
         assert!(stopped["session"].get("failure").is_none());
     }
 
-    /// The failure listing is admitted at its own version, the current
-    /// ceiling, and that version reads no other request's body.
+    #[test]
+    fn only_the_exact_absence_request_is_admitted_at_version_18() {
+        assert_eq!(
+            GATEWAY_REQUEST_VERSION_MAXIMUM,
+            hmux_ssh_transport::SESSION_PRESENCE_REQUEST_VERSION
+        );
+        let request = serde_json::json!({
+            "session_presence": { "sessionId": "shell", "workspaceId": "work" }
+        });
+        for version in 1..=19 {
+            let document = serde_json::json!({
+                "gateway_request_version": version,
+                "request": request,
+            });
+            assert_eq!(
+                matches!(
+                    classify_first_document(&serde_json::to_vec(&document).unwrap()),
+                    FirstDocument::Request { .. }
+                ),
+                version == 18
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_or_out_of_scope_session_is_not_absent() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = LocalSessionCatalog::new(root.path().join("discovery"));
+        let session = hmux_client::SessionCatalogIdentity::new("work", "shell").unwrap();
+        assert!(
+            session_presence(&catalog, session.clone(), None, None)
+                .unwrap()
+                .absent
+        );
+        assert!(session_presence(&catalog, session.clone(), Some("other"), None).is_err());
+        assert!(session_presence(&catalog, session.clone(), None, Some("other")).is_err());
+        std::fs::write(catalog.discovery_root(), b"not a directory").unwrap();
+        assert!(session_presence(&catalog, session, None, None).is_err());
+    }
+
+    /// The failure listing is admitted at its own version, and that version
+    /// reads no other request's body.
     #[test]
     fn the_failure_listing_is_admitted_only_at_its_own_version() {
         use hmux_ssh_transport::FAILURE_LISTING_REQUEST_VERSION as OWN;
-        assert_eq!(GATEWAY_REQUEST_VERSION_MAXIMUM, OWN);
         let listing = format!(r#"{{"gateway_request_version":{OWN},"request":"list_sessions"}}"#);
         assert!(matches!(
             classify_first_document(listing.as_bytes()),

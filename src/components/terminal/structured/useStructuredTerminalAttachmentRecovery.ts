@@ -38,10 +38,9 @@ interface StructuredTerminalAttachmentRecoveryOptions {
 		attachment: StructuredTerminalAttachmentIdentity,
 	) => AttachmentRecoveryDisposition;
 	/** Present a session-exited attach refusal through the same exit receipt a
-	 * live stream would deliver, when the surface can consume it — a managed
-	 * pane's exit presentation owns the pane from there. Returns false when no
-	 * such presentation exists (a standalone shell, a surface without an exit
-	 * consumer) so the caller keeps the failure visible instead. */
+	 * live stream would deliver. Managed panes and SSH shells can consume it.
+	 * Keep the failure visible for local shell recovery and surfaces without
+	 * an exit consumer. */
 	readonly presentSessionExit: (
 		attachment: StructuredTerminalAttachmentIdentity,
 		reason: string,

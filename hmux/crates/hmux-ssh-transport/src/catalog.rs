@@ -61,6 +61,16 @@ pub const FAILURE_LISTING_REQUEST_VERSION: u16 = 17;
 /// The catalog that answers [`FAILURE_LISTING_REQUEST_VERSION`]: v4 plus each
 /// session's `failure`.
 pub const FAILURE_CATALOG_VERSION: u16 = 5;
+/// An exact lookup after a broad listing omitted a saved shell.
+pub const SESSION_PRESENCE_REQUEST_VERSION: u16 = 18;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPresence {
+    pub session: hmux_client::SessionCatalogIdentity,
+    pub absent: bool,
+}
+
 const MAX_CATALOG_SESSIONS: usize = 1_024;
 pub const MAX_REMOTE_SESSION_INPUT_BYTES: usize = 48 * 1024;
 const LENGTH_PREFIX_BYTES: usize = 4;
@@ -329,6 +339,7 @@ struct GatewayRequestDocument {
 #[serde(rename_all = "snake_case")]
 enum GatewayRequest {
     ListSessions,
+    SessionPresence(hmux_client::SessionCatalogIdentity),
     CreateStandalone(RemoteStandaloneCreateRequest),
     AbandonUnpresentedCreation(RemoteUnpresentedCreationAbandonRequest),
     WriteSessionInput(RemoteSessionInputRequest),
@@ -505,6 +516,42 @@ pub fn list_sessions_with_facts_over_ssh(
         }
     }
     list_sessions_from_top(ssh, limit, Some((transport, connection, deadline)), None)
+}
+
+/// A listing can skip unreadable manifests. Only an exact, correlated answer
+/// proves absence. An older gateway leaves the original catalog miss intact.
+pub fn session_absent_over_ssh(
+    ssh: SshExecConfig,
+    session: &hmux_client::SessionCatalogIdentity,
+    timeout: Duration,
+) -> Result<bool, CatalogError> {
+    let request = encode_request(GatewayRequest::SessionPresence(session.clone()))?;
+    let (payload, answered) = exchange::ask::<CatalogError>(
+        ssh,
+        &request,
+        Limit::total(timeout)?,
+        FrameLimits::default().max_frame_bytes,
+    )?;
+    let absent = match decode_presence(payload.as_deref(), session) {
+        Err(error) if error.is_unsupported_protocol_version() => return Ok(false),
+        result => result?,
+    };
+    answered.finish::<CatalogError>()?;
+    Ok(absent)
+}
+
+fn decode_presence(
+    payload: Option<&[u8]>,
+    session: &hmux_client::SessionCatalogIdentity,
+) -> Result<bool, CatalogError> {
+    let answer: SessionPresence =
+        decode_answer(payload, FirstReading::Refusal, "session presence")?;
+    if &answer.session != session {
+        return Err(CatalogError::Response(
+            "session presence identity mismatch".into(),
+        ));
+    }
+    Ok(answer.absent)
 }
 
 fn listing_for_request_version(request_version: u16) -> Option<Listing> {
@@ -946,6 +993,7 @@ fn encode_request_with_listing_version(
     listing_version: u16,
 ) -> Result<Vec<u8>, CatalogError> {
     let gateway_request_version = match &request {
+        GatewayRequest::SessionPresence(_) => SESSION_PRESENCE_REQUEST_VERSION,
         GatewayRequest::ListSessions => listing_version,
         // The version comes from the shape, not from this build's ceiling: one
         // version admits exactly one shape on the far side.
@@ -1492,6 +1540,23 @@ mod tests {
                 "request": "list_sessions"
             })
         );
+    }
+
+    #[test]
+    fn absence_requires_an_exact_affirmative_answer() {
+        let session = hmux_client::SessionCatalogIdentity::new("work", "shell").unwrap();
+        let other = hmux_client::SessionCatalogIdentity::new("another", "shell").unwrap();
+        for absent in [false, true] {
+            let payload = serde_json::to_vec(&SessionPresence {
+                session: session.clone(),
+                absent,
+            })
+            .unwrap();
+            assert_eq!(decode_presence(Some(&payload), &session).unwrap(), absent);
+            assert!(decode_presence(Some(&payload), &other).is_err());
+        }
+        assert!(decode_presence(None, &session).is_err());
+        assert!(decode_presence(Some(b"{}"), &session).is_err());
     }
 
     #[test]
