@@ -434,7 +434,8 @@ It is integrity evidence, **not native acceptance**.
 `verify` and `publish` also refuse, before any download, a draft that people must
 not get:
 - `release_source_outside_main`: its source isn't in `main`'s history. A draft
-  built from a branch proves a build and is never published.
+  built from a branch proves a build and is never published. `metadata-only` and
+  `stable` refuse one too, so no feed offers it if somebody made it public by hand.
 - `release_source_lacks_published`: its source doesn't contain the source of the
   newest published release, so it would take away what people already have.
 

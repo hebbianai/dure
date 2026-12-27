@@ -46,6 +46,22 @@ function useConversationWait(profile: string | undefined, onAgain?: () => void) 
 	};
 }
 
+/** Missing from the recent page does not mean this agent has never written.
+ * Each new page rejoins Work's rows. Finding a match unmounts this reader. */
+export function useFindWorkConversation(profile: string) {
+	const list = directConversations();
+	// A new status or another host's messages need not render a running
+	// session again. Only a known incomplete list needs this wait.
+	const source = useSyncExternalStore(list.subscribe, () =>
+		list.getState().sources.find((each) => each.profile === profile && each.next),
+	);
+	const cursor = source?.state === "ready" ? source.next : undefined;
+	useEffect(() => {
+		if (cursor) void list.more(profile);
+	}, [list, profile, cursor]);
+	return source ? () => void list.more(profile) : undefined;
+}
+
 /** In place of a conversation that is not read (#2651): that it is being
  * read, and, once that will not end by itself, why in plain words with the
  * way to try again. "Reading…" never stays. */

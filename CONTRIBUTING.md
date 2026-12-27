@@ -1015,8 +1015,10 @@ the code that differs on macOS, the test guardian's fault matrix and the lints;
 app for macOS too, and `hmux-client` as the phone builds it for iOS
 (`pnpm hmux:mobile`). `app:verify`
 checks the generated extension contracts and formats, lints and tests the
-`crates/dure-app` workspace and its provider driver; CI runs the lints and the
-tests, in six parts, side by side. A test that starts a real backend, or measures
+`crates/dure-app` workspace and its provider driver; CI runs the lints
+and the tests side by side: it builds three sets of tests once
+(`pnpm app:verify:workspace`, `app:verify:library` and `app:verify:programs`) and runs
+them in [slices](docs/maintainers/ci.md#app-core-tests). A test that starts a real backend, or measures
 its size, runs with `--profile dev`, which optimizes the backend as `cargo build`
 does; a plain `cargo test` leaves it unoptimized and much larger.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the

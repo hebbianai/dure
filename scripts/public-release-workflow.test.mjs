@@ -685,6 +685,7 @@ test("Linux packages stay off until the repository variable switches them on", (
     "tauri-config": "src-tauri/tauri.beta.conf.json",
     "artifact-prefix": "linux-packages-${{ needs.version.outputs.tag }}",
     telemetry: true,
+    "published-host-tools": true,
     "release-dependencies": "${{ needs.source.outputs.release_of_main == 'true' }}",
   });
   expect(packages.permissions).toEqual({ contents: "read", actions: "read" });
@@ -899,7 +900,12 @@ test("linux-sign downloads exactly both packages in parallel, bounded, with one 
   expect([...new Set(uploaded.map(tag))].filter((name) => path.matchesGlob(name, tag(first.with.pattern))).sort())
     .toEqual(["linux-packages-v1.2.3-aarch64", "linux-packages-v1.2.3-x86_64"]);
   expect(steps.indexOf(retry)).toBe(steps.indexOf(first) + 1);
-  expect(steps.indexOf(retry) + 1).toBe(steps.findIndex((step) => step.name === "Sign the Linux packages"));
+  // What is downloaded is checked, and those bytes are signed next.
+  const check = steps.findIndex((step) => step.name === "Check the AppImages' lists of the SSH host programs");
+  expect(steps.indexOf(retry) + 1).toBe(check);
+  expect(steps[check]["continue-on-error"]).toBeUndefined();
+  expect(steps[check].run).toContain('node ../scripts/host-tools.mjs check-appimages "$RUNNER_TEMP/linux-packages"');
+  expect(check + 1).toBe(steps.findIndex((step) => step.name === "Sign the Linux packages"));
   // Both bounded attempts fit inside the job deadline with room to sign and upload.
   expect(workflow.jobs["linux-sign"]["timeout-minutes"]).toBeGreaterThanOrEqual(2 * 10 + 20);
   expect(workflow.jobs["linux-sign"]["timeout-minutes"]).toBeLessThan(120);
