@@ -883,6 +883,25 @@ describe("the Work list", () => {
     expect(mark("asks")?.getAttribute("aria-label")).toBe(t("home.talks.asks"));
   });
 
+  it("lets a row wait while nobody knows whether its agent has the person's message, with the words it had (#4301)", () => {
+    const mine = (id: string, patch: Partial<TeamRecentConversation> = {}) =>
+      said(id, "Do it.", 2, { newest: { seq: 4, atMs: NOW - 2 * MINUTE, author: "prn-reader", text: "Do it.", files: 0 }, ...patch });
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("newer", "waiting", 9), agent("lost", "waiting", 9), agent("waits", "waiting", 9)]),
+        said: inbox([said("newer", "Ready.", 1), mine("lost", { messagesUnconfirmed: true }), mine("waits")]),
+      }),
+      noActions,
+    );
+    const mark = (id: string) => rowOf(screen, id)?.querySelector<HTMLElement>(".work-row__unread");
+    expect(mark("lost")?.getAttribute("aria-label")).toBe(t("work.waiting"));
+    expect(mark("waits")).toBeFalsy();
+    // It stands before newer words, as everything that waits for the person does.
+    const order = [...screen.querySelectorAll("[data-session-id]")].map((row) => row.getAttribute("data-session-id"));
+    expect(order.indexOf("lost")).toBeLessThan(order.indexOf("newer"));
+    expect(order.indexOf("newer")).toBeLessThan(order.indexOf("waits"));
+  });
+
   it("puts the conversation the person just started with New on top", () => {
     const screen = renderHomeScreen(
       model({

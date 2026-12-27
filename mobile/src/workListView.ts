@@ -8,7 +8,7 @@
 
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { isMonoRowDetail } from "@/lib/spaces/rowInfoLine";
-import { waitsForPerson } from "@/lib/team/recentConversations";
+import { readerMessageUnconfirmed, waitsForPerson } from "@/lib/team/recentConversations";
 import type { UnifiedRow } from "./allSessions";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconMessage from "./assets/icon-message-square.svg";
@@ -139,7 +139,9 @@ function time(item: WorkItem, now: number): HTMLElement | undefined {
 /** What the orange mark says, for a screen reader. */
 function unreadText(item: WorkItem): string {
 	const row = item.talk?.row;
-	if (!row || !waitsForPerson(row)) return item.card ? t("work.waiting") : t("home.talks.asks");
+	// A row that waits because nobody knows whether its agent has a message
+	// of the person's asks them nothing (#4301).
+	if (!row || !waitsForPerson(row)) return item.card || (row && readerMessageUnconfirmed(row)) ? t("work.waiting") : t("home.talks.asks");
 	if ((row.asking ?? 0) > 0) return t("home.talks.asks");
 	return row.unread === 1 ? t("home.talks.unread.one") : t("home.talks.unread.other", { n: row.unread });
 }
