@@ -205,6 +205,10 @@ pub(crate) struct AgentActivityV1 {
     /// conversation itself.
     #[serde(skip)]
     pub(crate) cloud_turn_unconfirmed: bool,
+    /// Whether a usage or rate limit stopped the Agent's last turn (#4724).
+    /// Read for the phone hub's feed alone; never sent over the socket.
+    #[serde(skip)]
+    pub(crate) at_limit: bool,
 }
 
 impl AgentActivityV1 {
@@ -617,6 +621,7 @@ async fn activity(
             .await
             .map_err(unavailable)?;
     let mut unconfirmed = false;
+    let mut at_limit = false;
     let mut attention_since_ms = None;
     let mut held_until_ms = None;
     let mut turn_failure = None;
@@ -630,13 +635,17 @@ async fn activity(
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
-        runtimes.note_limit_stop(&binding.agent_id, stopped_at_limit(&page));
+        let limited = stopped_at_limit(&page);
+        runtimes.note_limit_stop(&binding.agent_id, limited);
         if in_cloud {
             unconfirmed = cloud_turn_unconfirmed(&page, true);
             let older = page.rows.len().saturating_sub(ACTIVITY_ROWS);
             page.rows.drain(..older);
         }
         let outcome = ConversationOutcome::read(&page, runtimes);
+        at_limit = limited
+            && outcome.activity.attention == ConversationAttention::Error
+            && outcome.activity.person_wait.is_none();
         if !outcome.activity.working && outcome.activity.attention == ConversationAttention::None {
             held_until_ms = page
                 .latest_failure
@@ -723,6 +732,7 @@ async fn activity(
         reason_check,
         wait_kind,
         cloud_turn_unconfirmed: unconfirmed,
+        at_limit,
     })
 }
 
@@ -933,6 +943,7 @@ mod tests {
             reason_check: None,
             wait_kind: None,
             cloud_turn_unconfirmed: false,
+            at_limit: false,
         };
         assert_eq!(
             event_body(
@@ -994,6 +1005,7 @@ mod tests {
             reason_check: None,
             wait_kind: Some("login"),
             cloud_turn_unconfirmed: false,
+            at_limit: false,
         };
         let body = event_body(
             "request-1",
@@ -1045,6 +1057,7 @@ mod tests {
             reason_check: check,
             wait_kind,
             cloud_turn_unconfirmed: false,
+            at_limit: false,
         };
         let sent = |agent: AgentActivityV1| {
             event_body(
@@ -1152,6 +1165,7 @@ mod tests {
             wait_kind: Some("resume"),
             // The app reads this from the conversation: no form sends it.
             cloud_turn_unconfirmed: true,
+            at_limit: true,
         };
         let form = |capabilities: &[&str]| {
             Form::asked(&capabilities.iter().map(|&it| it.into()).collect::<Vec<_>>())

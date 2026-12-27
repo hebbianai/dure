@@ -7,7 +7,7 @@ use crate::agent_conversation::continuation::cut_turn::cut_to_tell;
 use crate::agent_conversation_outcome::{
     ConversationOutcome, LEFT_ENDED, OUTCOME_TAIL_ROWS, read_tail,
 };
-use crate::agent_recovery::owns_unfinished_attempt;
+use crate::agent_recovery::holds_turn;
 use crate::agent_runtime_transition_apply::source_background_work::pending_scheduled_prompts;
 use crate::chat_host_move::close_ended_session;
 use crate::structured_provider_runtime::{SourceDriver, StructuredProviderRuntime};
@@ -67,11 +67,7 @@ async fn work_waits(
     }
     // Account recovery does not restart a Chat whose exit is recorded: its
     // failed turn waits for the next start.
-    if outcome.provider_exit.is_none()
-        && owns_unfinished_attempt(state, agent_id)
-            .await
-            .map_err(|_| ())?
-    {
+    if outcome.provider_exit.is_none() && holds_turn(state, agent_id).await.map_err(|_| ())? {
         return Ok(true);
     }
     let now = now_ms().map_err(|_| ())?;

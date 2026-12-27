@@ -341,10 +341,13 @@ async fn a_lead_hears_once_that_recovery_gave_up_on_a_passing_fault() {
         .prepare_agent_recovery(
             &run.child.plan.agent_id,
             now,
-            Some(AgentNativeFailureObservationV1 {
-                passes: true,
-                ..(&failure).into()
-            }),
+            Some(
+                AgentNativeFailureObservationV1 {
+                    passes: true,
+                    ..(&failure).into()
+                }
+                .into(),
+            ),
         )
         .await
         .unwrap()

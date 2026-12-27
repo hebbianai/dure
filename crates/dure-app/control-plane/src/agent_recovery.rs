@@ -13,7 +13,8 @@
 //! account's usage reading decides whether it was that limit, and when the
 //! group runs again: then the agent waits on its own account, since its
 //! conversation cannot move, or with recovery off its limit is shown until
-//! the group runs again.
+//! the group runs again. Its Chat names the limit but no reset, which the
+//! same reading gives.
 //!
 //! A turn that a passing fault cut off needs no other account and no policy:
 //! the same terminal goes on after a short wait (`passing_fault`).
@@ -34,8 +35,9 @@ use target_wait::{TargetFacts, TargetStep};
 use crate::provider_login_observation::shown_limit_scope;
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
+    AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1,
+    AgentFailureObservationV1, AgentIdV1, AgentInteractionProfileV1,
+    AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
     AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentQueuedTurnStore,
     AgentRecoveryAttemptV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1, AgentRecoveryStopV1,
     AgentRecoveryStore, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1,
@@ -959,19 +961,30 @@ async fn advance_locked(
         state.rehost_watches.wait(&authority);
         return Ok(AgentRecoveryHoldV1::Owned);
     }
+    let observed = match &native {
+        Some(failure) => Some(AgentFailureObservationV1::Native(
+            AgentNativeFailureObservationV1 {
+                failure,
+                last_turn_finished_at_ms,
+                passes,
+            },
+        )),
+        None if resumes_attempt => None,
+        None => match observe_chat_quota(state, agent_id, observed_at_ms).await? {
+            ChatQuotaV1::Nothing => None,
+            ChatQuotaV1::Unread => {
+                return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                    observed_at_ms + QUOTA_READING_LOOK_MS,
+                ));
+            }
+            ChatQuotaV1::ResetsAt(resets_at_ms) => {
+                Some(AgentFailureObservationV1::QuotaReset(resets_at_ms))
+            }
+        },
+    };
     let prepared = state
         .store
-        .prepare_agent_recovery(
-            agent_id,
-            observed_at_ms,
-            native
-                .as_ref()
-                .map(|failure| AgentNativeFailureObservationV1 {
-                    failure,
-                    last_turn_finished_at_ms,
-                    passes,
-                }),
-        )
+        .prepare_agent_recovery(agent_id, observed_at_ms, observed)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     let Some(record) = prepared else {
@@ -1674,6 +1687,148 @@ async fn observe_native_failure(
         reached,
         policy_revision: Some(policy.revision),
     })
+}
+
+/// The longest that recovery holds a Chat turn stopped at a quota for a usage
+/// reading that decides it: a night, since the app reads every 15 min but not
+/// while the computer sleeps.
+const QUOTA_READING_WAIT_MS: i64 = 12 * 60 * 60 * 1_000;
+/// How often it looks meanwhile.
+const QUOTA_READING_LOOK_MS: i64 = 60 * 1_000;
+/// How long after the stop a reading that still shows room may lag behind it.
+const QUOTA_READING_LAG_MS: i64 = 15 * 60 * 1_000;
+
+/// What the account's usage reading says of the quota a Chat turn stopped at.
+enum ChatQuotaV1 {
+    /// No such turn waits for a decision, or no reading will decide it.
+    Nothing,
+    /// No reading shows the quota used up yet; a newer one may.
+    Unread,
+    ResetsAt(i64),
+}
+
+/// When the quota that stopped a Chat Agent's last turn resets. A provider
+/// that limits each group of its models (agy, #1925) ends such a turn without
+/// its reset, and the latest reading may be from before the group ran out: an
+/// attempt made then would find nothing to wait for and stop. A reading taken
+/// well after the stop that shows room says that the quota has reset.
+async fn observe_chat_quota(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    observed_at_ms: i64,
+) -> Result<ChatQuotaV1, &'static str> {
+    let Some(binding) = state
+        .store
+        .agent_interaction_for_agent(agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+        .filter(|binding| reads_quota_groups(&binding.provider_id))
+    else {
+        return Ok(ChatQuotaV1::Nothing);
+    };
+    let AgentRuntimeObservedV1::Stable { selection, .. } = read_locked(state, agent_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+    else {
+        return Ok(ChatQuotaV1::Nothing);
+    };
+    // The person's own agy login is never read (`read_login_usage`).
+    if selection.interaction_profile != AgentInteractionProfileV1::StructuredProtocol
+        || selection.execution_profile == AgentExecutionProfileV1::ProviderDefault
+    {
+        return Ok(ChatQuotaV1::Nothing);
+    }
+    let policy = state
+        .store
+        .provider_recovery_policy(&binding.provider_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    let page = crate::agent_conversation_outcome::read_tail(
+        &state.store,
+        &binding,
+        crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS,
+    )
+    .await
+    .map_err(|_| "agent_recovery_store_failed")?;
+    let (Some(policy), Some(page)) = (policy, page) else {
+        return Ok(ChatQuotaV1::Nothing);
+    };
+    // Recovery starts no Chat whose process ended (`MayStartV1::OnNextStart`).
+    if crate::agent_conversation_outcome::ConversationOutcome::from_page(&page)
+        .provider_exit
+        .is_some()
+    {
+        return Ok(ChatQuotaV1::Nothing);
+    }
+    let Some(failure) = page.latest_failure.filter(|failure| {
+        failure.reason == AgentTurnFailureReasonV1::UsageLimit
+            && policy.permits(failure.created_at_ms, None, true)
+            // A change that replaced the runtime since took the turn over.
+            && (selection.selected_by_operation_id.is_none()
+                || failure.created_at_ms >= selection.updated_at_ms)
+            && page
+                .recovery
+                .as_ref()
+                .is_none_or(|attempt| attempt.failure_item_id != failure.item_id)
+    }) else {
+        return Ok(ChatQuotaV1::Nothing);
+    };
+    if state
+        .store
+        .waited_for_a_reset(&binding, &failure)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+    {
+        return Ok(ChatQuotaV1::Nothing);
+    }
+    let reading = state
+        .credential_profiles
+        .observe_profile_login(
+            &binding.provider_id,
+            &selection.execution_profile,
+            observed_at_ms,
+        )
+        .await;
+    let model = selection.model.as_ref().map(|model| model.as_str());
+    let waited_ms = observed_at_ms.saturating_sub(failure.created_at_ms);
+    let has_room_since = reading
+        .as_ref()
+        .filter(|reading| reading.group_has_room(model))
+        .and_then(|reading| reading.usage.captured_at_ms)
+        .filter(|read_at_ms| *read_at_ms >= failure.created_at_ms + QUOTA_READING_LAG_MS);
+    Ok(match group_limit(reading.as_ref(), model, observed_at_ms) {
+        Ok(used_up) => ChatQuotaV1::ResetsAt(used_up.resets_at_ms),
+        Err(LimitDecisionV1::Undecided { .. }) => match has_room_since {
+            Some(read_at_ms) => ChatQuotaV1::ResetsAt(read_at_ms),
+            None if waited_ms < QUOTA_READING_WAIT_MS => ChatQuotaV1::Unread,
+            None => ChatQuotaV1::Nothing,
+        },
+        Err(_) => ChatQuotaV1::Nothing,
+    })
+}
+
+/// Whether recovery holds the Chat Agent's stopped turn for a usage reading
+/// that says when its quota resets. No attempt records that yet, also not
+/// between that reading and recovery's next look.
+pub(crate) async fn awaits_quota_reading(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    observed_at_ms: i64,
+) -> Result<bool, &'static str> {
+    observe_chat_quota(state, agent_id, observed_at_ms)
+        .await
+        .map(|quota| !matches!(quota, ChatQuotaV1::Nothing))
+}
+
+/// Whether recovery is going to continue the Agent's stopped turn: it has an
+/// unfinished attempt, or waits for the reading that starts one.
+pub(crate) async fn holds_turn(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<bool, &'static str> {
+    let now = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+    Ok(owns_unfinished_attempt(state, agent_id).await?
+        || awaits_quota_reading(state, agent_id, now).await?)
 }
 
 /// How long after its first look recovery still looks for the message Claude

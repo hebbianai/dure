@@ -202,6 +202,28 @@ impl<'a> From<&'a AgentNativeTurnFailureV1> for AgentNativeFailureObservationV1<
     }
 }
 
+/// What the owner observed of a failure that the store itself doesn't hold.
+#[derive(Clone, Copy, Debug)]
+pub enum AgentFailureObservationV1<'a> {
+    /// The settled failure the Host of a native terminal Agent showed.
+    Native(AgentNativeFailureObservationV1<'a>),
+    /// When the quota that a Chat Agent's last turn stopped at resets, by its
+    /// account's usage reading: agy reports no reset with the turn (#1925).
+    QuotaReset(i64),
+}
+
+impl<'a> From<AgentNativeFailureObservationV1<'a>> for AgentFailureObservationV1<'a> {
+    fn from(native: AgentNativeFailureObservationV1<'a>) -> Self {
+        Self::Native(native)
+    }
+}
+
+impl<'a> From<&'a AgentNativeTurnFailureV1> for AgentFailureObservationV1<'a> {
+    fn from(failure: &'a AgentNativeTurnFailureV1) -> Self {
+        Self::Native(failure.into())
+    }
+}
+
 /// Where the one continuation prompt of a native recovery stands. It is
 /// claimed before the prompt is written, so a prompt that may already have
 /// been written is never written again.
@@ -681,13 +703,13 @@ pub trait AgentRecoveryStore: Send + Sync {
 
     /// Resumes the Agent's unfinished attempt, or reads its current failure
     /// and selects from its owning backend's explicitly configured pool in
-    /// the same transaction. `native` is the settled failure the Host showed
-    /// for a native terminal Agent; a conversation's failure is its own.
+    /// the same transaction. `observed` is what the owner saw of that failure
+    /// beyond the store; a conversation's failure is its own.
     fn prepare_agent_recovery<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,
         observed_at_ms: i64,
-        native: Option<AgentNativeFailureObservationV1<'a>>,
+        observed: Option<AgentFailureObservationV1<'a>>,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryAttemptV1>>;
 
     fn agent_recovery<'a>(
