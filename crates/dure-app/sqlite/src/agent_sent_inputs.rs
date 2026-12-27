@@ -4,10 +4,11 @@
 //! for the next turn. The transaction that queues the input writes its row,
 //! and the one that takes or withdraws it deletes the row. One that joins a
 //! running turn keeps its row until that steer's outcome is recorded, which
-//! reads who sent it (#4301). The person's own input has its mark in
-//! `agent_person_inputs` instead. Input queued before the table, and a
-//! message given again after its turn was cut, has none and waits like the
-//! backend's own.
+//! reads who sent it (#4301); where its runtime is replaced before that, the
+//! row stays with the input, which no longer waits, and nothing reads it.
+//! The person's own input has its mark in `agent_person_inputs` instead.
+//! Input queued before the table, and a message given again after its turn
+//! was cut, has none and waits like the backend's own.
 
 use dure_app::{AgentStartTurnIntentV1, DomainStoreErrorV1};
 use sqlx::SqliteConnection;
@@ -23,7 +24,8 @@ CREATE TABLE IF NOT EXISTS agent_sent_inputs (
 )
 "#;
 
-/// Marks `intent`, which the caller's transaction has just queued.
+/// Marks `intent`, which the caller's transaction has just queued, or has
+/// just claimed for a running turn.
 pub(crate) async fn record_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,

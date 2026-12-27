@@ -906,6 +906,46 @@ async fn a_direct_steer_left_unconfirmed_adds_no_row() {
     assert!(said_unconfirmed(&store).await.is_empty());
 }
 
+/// Input that leaves the queue any other way loses the mark of what a client
+/// sent in that write: one that is withdrawn, and one that begins a turn of
+/// its own.
+#[tokio::test]
+async fn a_sent_input_that_is_withdrawn_or_begins_a_turn_leaves_no_mark() {
+    let route = dure_app::AgentQueuedInputRouteV1::Sent;
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("withdrawn-sent.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    store.queue_agent_input(&input, None, route).await.unwrap();
+    assert_eq!(sent_marks(&store).await, 1);
+    let withdrawn = dure_app::AgentCancelQueuedTurnV1 {
+        schema_version: 1,
+        interaction_session_id: input.interaction_session_id.clone(),
+        client_message_id: input.client_message_id.clone(),
+        notice_revision: None,
+    };
+    store
+        .cancel_queued_agent_turn(&withdrawn, 200)
+        .await
+        .unwrap();
+    assert_eq!(sent_marks(&store).await, 0);
+
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("started-sent.sqlite")).await;
+    let input = queued_input(1);
+    store.queue_agent_input(&input, None, route).await.unwrap();
+    assert_eq!(sent_marks(&store).await, 1);
+    let started = store
+        .prepare_queued_agent_turn(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap();
+    assert!(started.is_some());
+    assert_eq!(sent_marks(&store).await, 0);
+}
+
 /// The claim says whether someone sent the input it took, so that its caller
 /// knows what an unanswered steer of it is: the person's own and what a
 /// client sent are someone's, the backend's own delivery is not.
