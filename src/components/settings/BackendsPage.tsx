@@ -69,9 +69,7 @@ import {
 	forgetNotBegunRemoval,
 	useBackendRemovalStore,
 } from "@/lib/platform/backendRemoval";
-import {
-	type BackendStatus,
-} from "@/lib/platform/backendStatus";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
