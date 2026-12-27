@@ -13,7 +13,7 @@ export const work: Record<string, string> = {
 	"work.limit.again": "请稍后再试。",
 	"work.limit.unknown": "无法确认移动结果。请先检查工作，再重试。",
 	"work.title": "工作",
-	"work.list.empty": "还没有智能体。在任何项目中启动的智能体都会显示在这里。",
+	"work.list.empty": "还没有智能体。启动的智能体都会显示在这里。",
 	"work.list.starting": "正在启动代理。准备就绪后会显示在这里。",
 	"work.list.startingOn": "正在 {host} 上启动代理。准备就绪后会显示在这里。",
 	"work.row.section": "分组",

@@ -14,7 +14,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.limit.again": "Try again in a moment.",
 	"work.limit.unknown": "Couldn’t confirm the move. Check Work before trying again.",
 	"work.title": "Work",
-	"work.list.empty": "No agents yet. Agents you start in any project appear here.",
+	"work.list.empty": "No agents yet. Agents you start appear here.",
 	"work.list.starting": "An agent is starting. It appears here when it's ready.",
 	"work.list.startingOn": "An agent is starting on {host}. It appears here when it's ready.",
 	"work.row.section": "Section",

@@ -87,7 +87,7 @@ const SHORTCUT_COMMANDS = {
 	"toggle-sidebar": { keywords: ["hide", "show", "panel"] },
 	"open-settings": { keywords: ["preferences"] },
 	"close-pane": { keywords: ["tab"], applies: hasActivePane },
-	"new-desktop": { keywords: ["space", "workspace"] },
+	"new-desktop": { keywords: ["desktop", "space", "workspace"] },
 	"switch-desktop": {
 		keywords: ["space", "workspace", "tab", "go"],
 		perSpace: {
@@ -156,7 +156,7 @@ const MENU_COMMANDS = {
 	},
 	"open-onboarding": {
 		title: "common.openGettingStarted",
-		keywords: ["guide", "start", "tutorial"],
+		keywords: ["guide", "start", "tutorial", "agent"],
 	},
 	"open-token-inspector": {
 		title: "search.appCommand.openTokenInspector",

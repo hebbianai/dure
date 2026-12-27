@@ -13,7 +13,7 @@ export const work: Record<string, string> = {
 	"work.limit.again": "少し待ってからやり直してください。",
 	"work.limit.unknown": "移動を確認できませんでした。再試行する前に作業を確認してください。",
 	"work.title": "作業",
-	"work.list.empty": "まだエージェントがありません。どのプロジェクトで開始したエージェントもここに表示されます。",
+	"work.list.empty": "まだエージェントがありません。開始したエージェントがここに表示されます。",
 	"work.list.starting": "エージェントを起動しています。準備ができるとここに表示されます。",
 	"work.list.startingOn": "{host} でエージェントを起動しています。準備ができるとここに表示されます。",
 	"work.row.section": "セクション",
