@@ -361,12 +361,10 @@ pub fn run() {
     // box is the app's own.
     let builder = full_window::configure(tauri::Builder::default());
     let builder = crate::dictation::configure(builder);
+    let builder = crate::windows_hmux::configure(builder);
     // And a window whose web process ended loads its page again.
     let builder = crate::webview_recovery::configure(builder);
     let app = crate::quick_message::configure(builder)
-        .manage(std::sync::Arc::new(
-            crate::windows_hmux::WindowsHmuxState::default(),
-        ))
         .manage(crate::durable_writes::DurableWrites::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
