@@ -122,6 +122,22 @@ impl Claude {
         pool.close().await;
     }
 
+    /// What the hub's rows read of recovery now, for this Agent: when it goes
+    /// on, why it was cut off while it waits, and whether it was just told to.
+    async fn on_a_row(&self) -> (Option<u64>, Option<Option<String>>, Option<bool>) {
+        let now = u64::try_from(now_ms().unwrap()).unwrap();
+        let read = crate::phone_hub::recovery::recovery(self.state(), now).await;
+        let over = read.faults_over.expect("recovery was read");
+        let id = self.agent_id.as_str();
+        assert_eq!(read.continues_at_ms.get(id), None, "no usage limit");
+        let wait = read.fault_waits.get(id);
+        (
+            wait.and_then(|wait| wait.continues_at_ms),
+            wait.map(|wait| wait.fault.cause.clone()),
+            over.get(id).map(|over| over.went_on),
+        )
+    }
+
     /// The person presses "Go on now" (`go_on`) or "Leave it stopped" on what
     /// `listed` shows; whether that still applied.
     async fn settle(&self, listed: &Value, go_on: bool) -> bool {
@@ -181,8 +197,15 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
         json!([{"agentId": claude.agent_id, "attemptId": listed["waits"][0]["attemptId"],
             "cause": "connection_lost", "unreached": false}])
     );
+    let lost = Some(Some("connection_lost".to_owned()));
+    assert_eq!(
+        claude.on_a_row().await,
+        (u64::try_from(at).ok(), lost.clone(), None)
+    );
 
     claude.wait_is_over().await;
+    // A row never carries a time that has passed.
+    assert_eq!(claude.on_a_row().await, (None, lost, None));
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
     let typed = claude.prompts.requests();
     assert_eq!(typed.len(), 1);
@@ -202,6 +225,7 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
         lists["faultsOver"],
         json!([over(&claude, "cut-1", "went_on")])
     );
+    assert_eq!(claude.on_a_row().await, (None, None, Some(true)));
     assert_eq!(
         claude.calls_after("cut-1", 90_000, 0).await,
         FaultCallV1::NotYet
@@ -435,6 +459,8 @@ async fn a_person_makes_it_go_on_before_its_time() {
     );
     assert!(claude.prompts.requests().is_empty());
     assert_eq!(claude.waits().await["faults"][0]["unreached"], true);
+    // Its next look at the provider is no time it goes on at.
+    assert_eq!(claude.on_a_row().await.0, None);
 
     tokio::spawn(answer_each(new_network().await));
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
@@ -443,6 +469,77 @@ async fn a_person_makes_it_go_on_before_its_time() {
     assert!(!claude.settle(&listed, true).await);
     assert!(!claude.settle(&listed, false).await);
     assert_eq!(claude.waits().await["faults"], json!([]));
+}
+
+/// A phone's press counts as the desktop's does (#4529): only for the attempt
+/// that waits, only while the phone is paired, and once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_settles_only_the_attempt_that_waits() {
+    use dure_hub_protocol::fault_choice::{FaultChoiceOutcome, HubFaultChoiceResult};
+    use dure_hub_protocol::hello::HubRequest;
+    use dure_phone_hub::fault_choice::FaultChoices as _;
+
+    let claude = cut_off().await;
+    claude.advance().await.unwrap();
+    let Claude {
+        hosts,
+        prompts,
+        agent_id,
+        ..
+    } = claude;
+    let (state, phone) = super::phone_hub_chat_tests::hosted(hosts.state).await;
+    let waits = async || state.store.agent_recovery_waits().await.unwrap();
+    let before = waits().await;
+    let attempt_id = before[0].attempt_id.clone();
+    // The agent's row names that attempt, and once it is over none.
+    let named = async || {
+        let choices = crate::phone_hub::fault_choices::of(&state);
+        let named = tokio::task::spawn_blocking(move || {
+            choices.waiting(dure_phone_hub::fault_choice::WAITING_BUDGET)
+        });
+        named.await.unwrap()
+    };
+    let agent = agent_id.as_str().to_owned();
+    assert_eq!(named().await, [(agent, attempt_id.clone())].into());
+    let press = async |attempt_id: &str, go_on| {
+        let answer: HubFaultChoiceResult = phone
+            .ask(HubRequest::SettleFaultV1 {
+                attempt_id: attempt_id.into(),
+                go_on,
+            })
+            .await;
+        answer.outcome
+    };
+
+    // The phone may do nothing any more, or was removed after the press.
+    state.phone_hub.permit_nothing(true).await;
+    for go_on in [true, false] {
+        assert_eq!(
+            press(&attempt_id, go_on).await,
+            FaultChoiceOutcome::Unavailable
+        );
+    }
+    state.phone_hub.permit_nothing(false).await;
+    // Nor does a press for another wait change this one.
+    assert_eq!(press("attempt-0", false).await, FaultChoiceOutcome::Over);
+    assert_eq!(waits().await, before);
+
+    for _ in 0..2 {
+        assert_eq!(press(&attempt_id, true).await, FaultChoiceOutcome::Settled);
+        let after = waits().await;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].attempt_id, attempt_id);
+        assert!(after[0].resume_at_ms <= now_ms().unwrap());
+    }
+
+    assert_eq!(press(&attempt_id, false).await, FaultChoiceOutcome::Settled);
+    // It is over: neither the same press again nor the other one counts.
+    for go_on in [false, true] {
+        assert_eq!(press(&attempt_id, go_on).await, FaultChoiceOutcome::Over);
+        assert_eq!(waits().await, []);
+    }
+    assert!(named().await.is_empty());
+    assert!(prompts.requests().is_empty());
 }
 
 /// "Leave it stopped" holds for this error, however often the Host shows it.

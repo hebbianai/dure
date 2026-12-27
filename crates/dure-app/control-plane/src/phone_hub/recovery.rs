@@ -1,10 +1,11 @@
 //! What this backend's account recovery does for its agents, as the hub's
 //! rows say it beside their state (`dure_phone_hub::watched_rows`,
 //! #1246 S4): where it moves an expired sign-in, and when the same account
-//! continues an agent after its usage limit resets. Beside them, since when an
-//! agent rests (#3928), as `agent_runtime.resting.list` says, and whose request
-//! is still its lead's to answer (`lead_wait.rs`), and when the limit a chat
-//! agent stopped at resets (`chat_limits.rs`). All are the backend's
+//! continues an agent after its usage limit resets or a passing fault
+//! (#4529). Beside them, since when an agent rests (#3928), as
+//! `agent_runtime.resting.list` says, and whose request is still its lead's to
+//! answer (`lead_wait.rs`), and when the limit a chat agent stopped at resets
+//! (`chat_limits.rs`). All are the backend's
 //! records, not a Host's reading, read from the store as the recovery API
 //! lists them (`provider_recovery_api.rs`). The alert watch reads a
 //! sign-out's move from the same record, by the same rule and from the same
@@ -13,12 +14,15 @@
 
 use super::chats::BackendChats;
 use super::lead_wait::wait_for_leads;
-use dure_app::{AgentRecoveryStore as _, AgentSignedOutSwitchV1};
+use crate::ServiceState;
+use crate::agent_recovery::passing_fault;
+use dure_app::{AgentRecoveryStore as _, AgentRecoveryWaitV1, AgentSignedOutSwitchV1};
 use dure_app_sqlite::SqliteDomainStore;
+use dure_hub_protocol::catalog::SessionRecoveryFault;
 use dure_phone_hub::host::AgentRecovery;
-use dure_phone_hub::row_state::SignOutMove;
+use dure_phone_hub::row_state::{FaultOver, SignOutMove};
 use dure_phone_hub::seats::SessionKey;
-use dure_phone_hub::watched_rows::{Recovery, Rest};
+use dure_phone_hub::watched_rows::{FaultWait, Recovery, Rest};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -32,7 +36,7 @@ impl AgentRecovery for BackendChats {
             let resting = tokio::time::timeout(within / 2, resting_sessions(&backend.store));
             let leads = wait_for_leads(&backend, within / 2);
             let now_ms = super::alerts::now_ms();
-            let recovery = recovery(&backend.store, now_ms);
+            let recovery = recovery(&backend, now_ms);
             let limits =
                 crate::chat_limits::resets(&backend, i64::try_from(now_ms).unwrap_or(i64::MAX));
             let limits = tokio::time::timeout(within / 2, limits);
@@ -50,32 +54,74 @@ impl AgentRecovery for BackendChats {
 
 /// Recovery's records at `now_ms`, by Agent id. A list the store cannot
 /// read now is empty.
-pub(super) async fn recovery(store: &SqliteDomainStore, now_ms: u64) -> Recovery {
+pub(crate) async fn recovery(state: &ServiceState, now_ms: u64) -> Recovery {
     let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
-    let sign_out_moves = store
+    let sign_out_moves = state
+        .store
         .agent_signed_out_switches(now)
         .await
         .unwrap_or_default()
         .into_iter()
         .map(|switch| (switch.agent_id.as_str().to_owned(), sign_out_move(switch)))
         .collect();
-    let continues_at_ms = store
-        .agent_recovery_waits()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|wait| {
-            Some((
-                wait.agent_id.as_str().to_owned(),
-                u64::try_from(wait.resume_at_ms).ok()?,
-            ))
-        })
-        .collect();
+    let waits = state.store.agent_recovery_waits().await;
+    let faults_over = match &waits {
+        Ok(waits) => faults_over(state, waits, now).await,
+        Err(_) => None,
+    };
+    let mut continues_at_ms = HashMap::new();
+    let mut fault_waits = HashMap::new();
+    for wait in waits.unwrap_or_default() {
+        let agent_id = wait.agent_id.as_str().to_owned();
+        if wait.repairs_passing_fault {
+            fault_waits.insert(agent_id, fault_wait(state, &wait, now));
+        } else if let Ok(at) = u64::try_from(wait.resume_at_ms) {
+            continues_at_ms.insert(agent_id, at);
+        }
+    }
     Recovery {
         sign_out_moves,
         continues_at_ms,
+        fault_waits,
+        faults_over,
         ..Recovery::default()
     }
+}
+
+fn fault_wait(state: &ServiceState, wait: &AgentRecoveryWaitV1, now_ms: i64) -> FaultWait {
+    let fault = state.native_limits.fault(&wait.agent_id);
+    let unreached = fault.as_ref().is_some_and(|fault| fault.unreached);
+    FaultWait {
+        continues_at_ms: u64::try_from(wait.resume_at_ms)
+            .ok()
+            .filter(|_| !unreached && wait.resume_at_ms > now_ms),
+        fault: SessionRecoveryFault {
+            cause: fault
+                .and_then(|fault| fault.cause)
+                .map(|cause| cause.as_str().to_owned()),
+            attempt_id: None,
+        },
+    }
+}
+
+async fn faults_over(
+    state: &ServiceState,
+    waits: &[AgentRecoveryWaitV1],
+    now_ms: i64,
+) -> Option<HashMap<String, FaultOver>> {
+    let over = passing_fault::over(state, waits, now_ms).await.ok()?;
+    let named = over.into_iter().map(|over| {
+        let went_on = over.went_on();
+        (
+            over.agent_id.as_str().to_owned(),
+            FaultOver {
+                terminal_epoch: over.terminal_epoch,
+                attention_id: over.attention_id,
+                went_on,
+            },
+        )
+    });
+    Some(named.collect())
 }
 
 /// The terminal Sessions whose Agent rests. Empty when the store cannot be

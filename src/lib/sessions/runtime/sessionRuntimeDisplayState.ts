@@ -20,14 +20,15 @@ export type SessionRuntimeDisplayState =
  * activity, as it always did on these surfaces. */
 export function sessionRuntimeDisplayState(
 	runtime:
-		| Pick<
+		| (Pick<
 				HmuxAgentRuntimeState,
 				| "lifecycle"
 				| "activity"
 				| "attention"
 				| "startupGate"
 				| "backgroundWork"
-		  >
+		  > &
+				Partial<Pick<HmuxAgentRuntimeState, "turnFailure">>)
 		| undefined,
 ): SessionRuntimeDisplayState | undefined {
 	if (!runtime) return undefined;

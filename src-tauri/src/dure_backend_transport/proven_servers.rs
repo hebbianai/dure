@@ -128,7 +128,7 @@ impl ProvenServers {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::one_machine::tests::{both, home, server, FIRST, SECOND};
     use super::super::{DureBackendRouteV1, DureBackendTransportState};

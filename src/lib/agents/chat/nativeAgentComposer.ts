@@ -81,6 +81,7 @@ const COMPOSER_BY_DISPLAY_STATE: Readonly<
 	waiting: "prompt",
 	working: "prompt",
 	error: "prompt",
+	limit: "prompt",
 	blocked: "attention",
 	input: "attention",
 	signedOut: "unavailable",

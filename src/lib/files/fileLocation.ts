@@ -59,6 +59,16 @@ export function isOnAnotherShare(path: string, from = ""): boolean {
 	return share !== undefined && share !== networkShare(from);
 }
 
+/** The server a Windows path starts with, however little follows its name. */
+const SERVER =
+	/^(?:[\\/]{2}(?:[?.][\\/]+UNC[\\/]+)?(?![?.](?:[\\/]|$))|[\\/]\?\?[\\/]+UNC[\\/]+)([^\\/]+)/i;
+
+/** The server a network path names, as written. Undefined where it names none
+ * yet, and for a path on the computer itself. */
+export function serverOfPath(path: string): string | undefined {
+	return SERVER.exec(path)?.[1];
+}
+
 export function isRootedPath(path: string): boolean {
 	return path.startsWith("/") || WINDOWS_ROOT.test(path);
 }

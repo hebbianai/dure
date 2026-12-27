@@ -37,6 +37,7 @@ pub mod attach;
 pub mod background_work;
 pub mod catalog;
 pub mod conversation;
+pub mod fault_choice;
 pub mod file_diff;
 pub mod fingerprint;
 pub mod folder_browser;

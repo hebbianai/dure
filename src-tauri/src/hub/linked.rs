@@ -12,13 +12,13 @@ use super::screen::{round_trip, ScreenRoundTrip};
 use dure_phone_hub::roundtrip::PendingRoundTrips;
 use dure_phone_hub::screen_link::screen::{answer_round_trip, refuse_older_session_file};
 use dure_phone_hub::screen_link::wire::OLDER_SESSION_FILE;
+use dure_phone_hub::screen_link::LinkStream;
 use dure_phone_hub::screen_link::ScreenKind;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use tauri::{AppHandle, Runtime};
 
 /// One kind's answer to a question the screen link hands over.
-type Answer = Box<dyn Fn(UnixStream) + Send + Sync>;
+type Answer = Box<dyn Fn(LinkStream) + Send + Sync>;
 
 /// Every round trip this desktop answers over the screen link, by the name
 /// the hub asks it by.
@@ -50,7 +50,7 @@ impl LinkedRoundTrips {
 
     /// Answer the question of kind `serves` on `stream`. False when it is no
     /// round trip this desktop answers.
-    pub(super) fn answer(&self, serves: &str, stream: UnixStream) -> bool {
+    pub(super) fn answer(&self, serves: &str, stream: LinkStream) -> bool {
         let Some((_, answer)) = self.0.iter().find(|(kind, _)| *kind == serves) else {
             return false;
         };
@@ -86,7 +86,7 @@ fn linked<T: ScreenKind + 'static, R: Runtime>(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
@@ -98,6 +98,7 @@ mod tests {
     use dure_phone_hub::roundtrip::RoundTrip;
     use dure_phone_hub::screen_link::wire::RoundTripRequest;
     use std::io::Write as _;
+    use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
     use tauri::Listener as _;
 
