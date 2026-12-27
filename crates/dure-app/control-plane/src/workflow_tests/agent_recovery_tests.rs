@@ -4158,7 +4158,7 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
         fs::write(
             home.join("codex-usage-snapshots.json"),
             json!({"schemaVersion":1, "snapshots":[
-                reading("work", 5.0, 160), reading("home", 57.0, 22)
+                reading("work", 5.0, 160), reading("home", 20.0, 22)
             ]})
             .to_string(),
         )
@@ -4209,7 +4209,7 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
         preview("unpicked", "work", "automatic").await,
         (
             login("home"),
-            json!({"reason":"first", "leftPercent":43, "resetsAtMs":(now+22*3600)*1000})
+            json!({"reason":"first", "leftPercent":80, "resetsAtMs":(now+22*3600)*1000})
         )
     );
     assert_eq!(
