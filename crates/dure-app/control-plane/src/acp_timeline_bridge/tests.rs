@@ -393,8 +393,8 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
     acp.update(unnamed(""));
     acp.end_prompt(end_turn()).await;
     let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
-    assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
-    let failed = format!("Error provider_error: {QUOTA}");
+    assert_eq!(turn_ends(&page), ["TurnFailed usage_limit"]);
+    let failed = format!("Error usage_limit: {QUOTA}");
     assert_eq!(
         said(&page),
         ["User: Prompt 1", "Assistant: I will start", failed.as_str()]
@@ -449,7 +449,7 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
         )]),
         ..Agent::in_mode("default")
     };
-    let (_acp, attached) = attach_again(
+    let (acp, attached) = attach_again(
         &temporary,
         &service,
         &current,
@@ -458,10 +458,60 @@ async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_wo
         settings(ProviderPermissionModeV1::Default),
     )
     .await;
-    let _attached = attached.unwrap();
+    let attached = attached.unwrap();
     let page = until(&service, &binding, |page| turn_ends(page).len() == 4).await;
-    assert_eq!(turn_ends(&page)[3], "TurnFailed provider_error");
+    assert_eq!(turn_ends(&page)[3], "TurnFailed usage_limit");
     assert_eq!(said(&page)[9..], ["User: Prompt 4", failed.as_str()]);
+
+    // A limit inside agy's wording shows the provider's sentence. Any other
+    // words are a failure, though they speak of a quota.
+    let refused = |status: &str, message: &str| {
+        format!(
+            "agent executor error: generating and executing: \
+             Error {status}, Message: {message}, Status: RESOURCE_EXHAUSTED, Details: []"
+        )
+    };
+    let server = refused("500", "quota reached");
+    for (index, (words, reason, shown)) in [
+        (
+            refused("429", "5-hour usage limit reached"),
+            "usage_limit",
+            "5-hour usage limit reached",
+        ),
+        (
+            refused("429", "individual quota reached"),
+            "usage_limit",
+            "individual quota reached",
+        ),
+        (
+            refused("429", "Too many requests"),
+            "rate_limit",
+            "Too many requests",
+        ),
+        (server.clone(), "provider_error", server.as_str()),
+        (
+            "Could not read the quota settings.".into(),
+            "provider_error",
+            "Could not read the quota settings.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        send(&service, &binding, &attached, index + 5).await;
+        until_agent(&acp, |agent| agent.prompt.is_some()).await;
+        acp.update(failure(&format!("step-{}", index + 12), &words));
+        acp.end_prompt(end_turn()).await;
+        let page = until(&service, &binding, |page| {
+            turn_ends(page).len() == index + 5
+        })
+        .await;
+        assert_eq!(turn_ends(&page)[index + 4], format!("TurnFailed {reason}"));
+        assert_eq!(
+            said(&page).last().unwrap(),
+            &format!("Error {reason}: {shown}")
+        );
+    }
 }
 
 /// A warning the timeline holds as live text, replayed whole to a reattach,

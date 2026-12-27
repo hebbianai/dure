@@ -431,6 +431,34 @@ fn failure_words(update: &Value) -> Option<&str> {
     (!words.is_empty()).then_some(words)
 }
 
+/// Why a turn that ended with `words` failed, and what to show of them. agy
+/// 1.6.4 types no limit, so its two ways to word one are read here: its own
+/// sentence for a quota the provider typed as used up, and the provider's
+/// refusal inside agy's wording, of which the provider's message is shown.
+/// Any other words are a failure (#1925).
+fn failure_reason(words: &str) -> (AgentTurnFailureReasonV1, &str) {
+    if words == "You have exhausted your quota on this model." {
+        return (AgentTurnFailureReasonV1::UsageLimit, words);
+    }
+    let refused = words
+        .split_once("Error 429, Message: ")
+        .and_then(|(_, rest)| rest.split_once(", Status: RESOURCE_EXHAUSTED"));
+    match refused {
+        Some((message, _)) => {
+            let used_up = ["limit reached", "quota reached"]
+                .iter()
+                .any(|limit| message.contains(limit));
+            let reason = if used_up {
+                AgentTurnFailureReasonV1::UsageLimit
+            } else {
+                AgentTurnFailureReasonV1::from_http_status(Some(429))
+            };
+            (reason, message)
+        }
+        None => (AgentTurnFailureReasonV1::ProviderError, words),
+    }
+}
+
 /// How a turn ended, from its `session/prompt` answer and the `failure` its
 /// last message told, and the error row a failure adds: the reason as its
 /// code and the agent's own words.
@@ -462,7 +490,10 @@ pub(super) fn turn_end(
     };
     let stopped = match reason {
         Some("end_turn") => match failure {
-            Some(words) => words,
+            Some(words) => {
+                let (reason, words) = failure_reason(&words);
+                return failed(reason, words);
+            }
             None => return (TurnBoundary::Completed, None),
         },
         Some("cancelled") => return (TurnBoundary::Canceled, None),
