@@ -3,6 +3,7 @@ import { Workspace } from "@/components/workspace/Workspace";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import {
   neighborDesktopIds,
+  onDesktopPrewarmHint,
   onDesktopPrewarmRequest,
 } from "@/lib/workspace/desktop/desktopPrewarm";
 import {
@@ -64,6 +65,7 @@ function reconcileDesktopTiers(
   activeSpaceId: string | undefined,
   hardwareProfile: WorkspaceHardwareProfile,
   protectedRetainId?: string,
+  requestedId?: string,
   warmCandidates: readonly string[] = [],
   retainCandidates: readonly string[] = [],
   protectedWarmCandidates: readonly string[] = [],
@@ -163,6 +165,7 @@ function reconcileDesktopTiers(
     valid: spaces.map((desktop) => desktop.id),
     active: activeSpaceId,
     protectedRetainId,
+    requestedId,
     // Speculative neighbors are useful only in spare capacity. Measured visit
     // frequency comes last because candidates are ordered low→high priority:
     // an idle/neighbor hint must not park the renderer for the desktop the
@@ -224,6 +227,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
   const previousActiveRef = useRef<string | undefined>(undefined);
   const visitedDesktopIdsRef = useRef(new Set<string>());
   const protectedRetainRef = useRef<string | undefined>(undefined);
+  const requestedRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
@@ -288,6 +292,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
         activeSpaceId,
         hardwareProfile,
         protectedRetainRef.current,
+        requestedRef.current,
       );
       return sameTiers(next, current) ? current : next;
     });
@@ -315,6 +320,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
             activeIdRef.current,
             hardwareProfileRef.current,
             protectedRetainRef.current,
+            requestedRef.current,
             warm,
             retain,
             protectedWarm,
@@ -394,7 +400,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
   // 그 시간에 콜드 마운트를 앞당겨 전환 시점에는 warm이 되게 한다.
   useEffect(
     () =>
-      onDesktopPrewarmRequest((desktopId) => {
+      onDesktopPrewarmHint((desktopId) => {
         if (tiersRef.current.mounted.includes(desktopId)) return;
         requestReconcile({
           warmCandidates: [desktopId],
@@ -402,6 +408,35 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
         });
       }),
     [requestReconcile],
+  );
+
+  // Something needs this Space now, so it doesn't wait for the lane. It mounts
+  // warm like a hint where there is room, and otherwise takes a retained place.
+  useEffect(
+    () =>
+      onDesktopPrewarmRequest((desktopId) => {
+        requestedRef.current = desktopId;
+        setTiers((current) => {
+          if (current.mounted.includes(desktopId)) return current;
+          const reconcile = (candidates: readonly string[]) =>
+            reconcileDesktopTiers(
+              current.mounted,
+              spacesRef.current,
+              activeIdRef.current,
+              hardwareProfileRef.current,
+              protectedRetainRef.current,
+              desktopId,
+              candidates,
+              candidates,
+            );
+          const spare = acceptWorkspacePrewarmTiers(
+            current,
+            reconcile([desktopId]),
+          );
+          return spare.mounted.includes(desktopId) ? spare : reconcile([]);
+        });
+      }),
+    [],
   );
 
   // 이웃 웜: 종전의 별도 idle 타이머(250/800ms) 대신 레인이 실행 프레임을
@@ -423,6 +458,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
       activeSpaceId,
       hardwareProfile,
       protectedRetainRef.current,
+      requestedRef.current,
     );
   }
   return tiers;

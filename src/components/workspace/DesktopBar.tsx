@@ -23,7 +23,7 @@ import {
 import { markDesktopStartsEmpty } from "@/lib/workspace/dock/terminalOpen";
 import { canDropPaneOnSpace, dropPanesOnSpace } from "@/lib/spaces/spacesPaneTabDrop";
 import { setDragState } from "@/lib/workspace/pane/paneDragState";
-import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
+import { hintDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
 import { onNewDesktopRequest } from "@/lib/workspace/desktop/newDesktopActivation";
 import { allowsManualReorder, desktopStripTabs } from "@/lib/workspace/desktop/desktopTabOrder";
 import {
@@ -418,7 +418,7 @@ export function DesktopBar() {
                   }
                   prewarmTimer.current = setTimeout(() => {
                     prewarmTimer.current = undefined;
-                    requestDesktopPrewarm(d.id);
+                    hintDesktopPrewarm(d.id);
                   }, 120);
                 }}
                 onMouseLeave={() => {

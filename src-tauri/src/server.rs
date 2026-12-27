@@ -190,7 +190,7 @@ fn delivering_window_label(
 fn claimed_request_timeout(action: &str) -> Duration {
     match action {
         "agent.present" | "browser.present" | "hmux.attach" | "pane.act" | "pane.open"
-        | "pane.move" => PANE_OPERATION_CLAIMED_REQUEST_TIMEOUT,
+        | "pane.move" | "pane.state" => PANE_OPERATION_CLAIMED_REQUEST_TIMEOUT,
         "hmux.create" => HMUX_CREATE_CLAIMED_REQUEST_TIMEOUT,
         "hmux.upgrade" => HMUX_UPGRADE_CLAIMED_REQUEST_TIMEOUT,
         "hmux.rehost" | "agent.reuse" => HMUX_REHOST_CLAIMED_REQUEST_TIMEOUT,
@@ -2106,6 +2106,11 @@ mod tests {
     fn pane_actions_keep_their_claim_through_runtime_transitions() {
         assert_eq!(
             claimed_request_timeout("pane.act"),
+            PANE_OPERATION_CLAIMED_REQUEST_TIMEOUT
+        );
+        // A state may open the pane's Space first.
+        assert_eq!(
+            claimed_request_timeout("pane.state"),
             PANE_OPERATION_CLAIMED_REQUEST_TIMEOUT
         );
         assert_eq!(

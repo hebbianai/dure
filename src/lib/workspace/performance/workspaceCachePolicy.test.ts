@@ -847,6 +847,40 @@ describe("selectWorkspaceCacheTiers", () => {
     expect(acceptWorkspacePrewarmTiers(current, rendererSwap)).toBe(current);
   });
 
+  it.each([2, 4, 12])("mounts a requested Space without a terminal when all %i places are taken", (places) => {
+    const ids = Array.from({ length: places }, (_, index) => `s${index}`);
+    const active = ids[places - 1];
+    const select = (current: readonly string[], requestedId?: string) =>
+      selectWorkspaceCacheTiers({
+        current,
+        valid: [...ids, "cold", "colder"],
+        active,
+        requestedId,
+        // Visited often, so they claim warm places on every reconcile.
+        warmCandidates: ids,
+        terminalSurfaces: Object.fromEntries([...ids, "cold", "colder"].map((id) => [id, 1])),
+        budget: {
+          maxWorkspaces: Math.min(places, 6),
+          maxTerminalSurfaces: 14,
+          retainedWorkspaces: places,
+          retainedTerminalModelBytes: 1024 ** 3,
+          reason: "balanced",
+        },
+      });
+    const full = select(ids);
+    expect(full.mounted).toHaveLength(places);
+
+    const opened = select(full.mounted, "cold");
+    expect(opened.frozen).toContain("cold");
+    expect(opened.mounted).toContain(active);
+    expect(opened.mounted).toHaveLength(places);
+    // It stays through later reconciles, until another Space is asked for.
+    expect(select(opened.mounted, "cold").mounted).toContain("cold");
+    const next = select(opened.mounted, "colder");
+    expect(next.mounted).toContain("colder");
+    expect(next.mounted).toHaveLength(places);
+  });
+
   it("startup 프리웜은 프리웜 가격으로 전량 승인되고 retained 캡은 유계다", () => {
     const budget = deriveWorkspaceCacheBudget(
       { logicalCores: 16 },

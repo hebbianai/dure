@@ -1,7 +1,7 @@
 import type { DockviewApi } from "dockview-react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { onDesktopPrewarmRequest } from "@/lib/workspace/desktop/desktopPrewarm";
-import { mountPaneSpace, mountSpace } from "@/lib/workspace/desktop/mountSpace";
+import { mountSpace } from "@/lib/workspace/desktop/mountSpace";
 import { dockviewRegistry } from "@/lib/workspace/dock/dockRegistry";
 import { useStore } from "@/store";
 
@@ -24,7 +24,6 @@ beforeEach(() => {
 			{ id: "front", name: "Front" },
 			{ id: "cold", name: "Cold" },
 		],
-		layouts: { cold: { panels: { "term:cold": { id: "term:cold" } } } },
 	} as never);
 	// The deck mounts what is asked for.
 	stop = onDesktopPrewarmRequest((spaceId) => {
@@ -50,10 +49,4 @@ it("opens no Space that is gone or that only its own window shows", async () => 
 	shows.mockReturnValue(false);
 	await expect(mountSpace("cold")).resolves.toBeUndefined();
 	expect(asked).toEqual([]);
-});
-
-it("finds the Space of a saved pane", async () => {
-	await expect(mountPaneSpace("term:cold", 100)).resolves.toBe(true);
-	await expect(mountPaneSpace("term:unknown", 100)).resolves.toBe(false);
-	expect(asked).toEqual(["cold"]);
 });

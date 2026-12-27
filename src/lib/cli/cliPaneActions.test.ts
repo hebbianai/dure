@@ -12,10 +12,10 @@ vi.mock("./cliPaneDiagnostics", () => ({
 
 const wakePaneSpace = vi.hoisted(() => vi.fn((_paneId: string) => false));
 vi.mock("@/lib/workspace/desktop/wakePaneSpace", () => ({ wakePaneSpace }));
-const mountPaneSpace = vi.hoisted(() =>
-	vi.fn(async (_paneId: string, _timeoutMs: number) => false),
-);
-vi.mock("@/lib/workspace/desktop/mountSpace", () => ({ mountPaneSpace }));
+const resolvePaneById = vi.hoisted(() => vi.fn(async (_paneId: string, _mayMount: unknown): Promise<unknown> => undefined));
+vi.mock("@/lib/workspace/dock", () => ({ resolvePaneById }));
+const thisWindowShows = vi.hoisted(() => vi.fn(() => true));
+vi.mock("@/lib/workspace/window/spaceWindow", () => ({ thisWindowShows }));
 
 function dependencies(
 	overrides: Partial<CliPaneActionDependencies> = {},
@@ -105,30 +105,40 @@ describe("dispatchCliPaneActionRequest", () => {
 		const reconnect = vi.fn(async () => {});
 		const claimsAtMount: number[] = [];
 		const deps = dependencies();
-		mountPaneSpace.mockImplementationOnce(async () => {
+		wakePaneSpace.mockClear();
+		resolvePaneById.mockImplementationOnce(async () => {
 			claimsAtMount.push(deps.claim.mock.calls.length);
 			unregister = registerPaneActions({ owner: {}, paneId: "term:cold", status: "detached", actions: { reconnect } });
-			return true;
 		});
 		await dispatchCliPaneActionRequest(
 			{ reqId: "cold", action, params: { targetPanelId: "term:cold", actionId: "reconnect" } },
 			deps,
 		);
-		// A state has two seconds once it is claimed, so the Space opens first.
-		expect(claimsAtMount).toEqual([0]);
+		expect(claimsAtMount).toEqual([1]);
+		expect(deps.claim).toHaveBeenCalledOnce();
+		// A popout Space stays with its own window.
+		expect(resolvePaneById).toHaveBeenLastCalledWith("term:cold", thisWindowShows);
+		// Reading a Space it opened starts none of its terminals.
+		expect(wakePaneSpace).not.toHaveBeenCalled();
 		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true, pane: { paneId: "term:cold" } });
 		expect(reconnect).toHaveBeenCalledTimes(action === "pane.act" ? 1 : 0);
 	});
-	it("answers within the server's five seconds when the opened Space never shows the pane", async () => {
-		mountPaneSpace.mockClear();
-		mountPaneSpace.mockResolvedValueOnce(true);
-		let waited = 0;
-		const deps = dependencies({ delay: async (milliseconds) => { waited += milliseconds; } });
+	it("opens nothing for a request another window answered", async () => {
+		resolvePaneById.mockClear();
+		const deps = dependencies({ claim: vi.fn().mockResolvedValue(false) });
+		await dispatchCliPaneActionRequest(
+			{ reqId: "taken", action: "pane.state", params: { targetPanelId: "term:elsewhere" } },
+			deps,
+		);
+		expect(resolvePaneById).not.toHaveBeenCalled();
+		expect(deps.complete).not.toHaveBeenCalled();
+	});
+	it("says so when the opened Space never shows the pane", async () => {
+		const deps = dependencies();
 		await dispatchCliPaneActionRequest(
 			{ reqId: "never", action: "pane.state", params: { targetPanelId: "term:never" } },
 			deps,
 		);
-		expect(waited + (mountPaneSpace.mock.calls[0]?.[1] ?? Infinity)).toBeLessThan(5_000);
 		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: false, error: { code: "pane_not_found" } });
 	});
 	it("wakes nothing for an action the pane offers without its terminal", async () => {

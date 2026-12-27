@@ -1387,7 +1387,8 @@ To tidy a Space, `dure spaces show <space-id>` lists every saved pane with its
 session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, without
 opening anything. `client pane state` and `pane act` open the Space of a pane no
 window has opened yet, and `pane create` opens the Space it names; none of them
-brings it to the front. Status `detached` is a mounted pane that
+brings it to the front. In a Space it has just opened, `pane state` starts no
+terminal, so a pane there can read `detached`. That status is a mounted pane that
 shows no terminal now: it is too small and shows a status card, it is hidden
 behind another tab or window, or its large window has the terminal. That
 says nothing about the session (`dure ls` does), and the actions the pane lists

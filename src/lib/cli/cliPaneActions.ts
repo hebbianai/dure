@@ -1,4 +1,5 @@
 import { unmountedPaneActionRefusal } from "@/lib/workspace/pane/paneAction";
+import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import {
 	type PaneActionSnapshot,
 	paneActionSnapshot,
@@ -30,9 +31,6 @@ const NOT_MOUNTED_GRACE_MS = 900;
  * 45 s for an action. */
 const WAKE_TIMEOUT_MS = { "pane.state": 1_200, "pane.act": 3_000 };
 const WAKE_RECHECK_MS = 50;
-/** For a Space this window hasn't opened yet. The request isn't claimed then,
- * and the server waits 5 s for a claim. */
-const MOUNT_TIMEOUT_MS = 2_500;
 const REGISTER_TIMEOUT_MS = 1_000;
 
 /** How long this window leaves the request to a window that can say more. Two
@@ -70,10 +68,16 @@ async function mountPane(
 	paneId: string,
 	dependencies: CliPaneActionDependencies,
 ): Promise<PaneActionSnapshot | undefined> {
-	const { mountPaneSpace } = await import(
-		"@/lib/workspace/desktop/mountSpace"
-	);
-	if (!(await mountPaneSpace(paneId, MOUNT_TIMEOUT_MS))) return undefined;
+	const [{ resolvePaneById }, { thisWindowShows }] = await Promise.all([
+		import("@/lib/workspace/dock"),
+		import("@/lib/workspace/window/spaceWindow"),
+	]);
+	try {
+		await resolvePaneById(paneId, thisWindowShows);
+	} catch (error) {
+		if (error instanceof PaneCommandError) return undefined;
+		throw error;
+	}
 	for (let waitedMs = 0; waitedMs < REGISTER_TIMEOUT_MS; waitedMs += WAKE_RECHECK_MS) {
 		const snapshot = paneActionSnapshot(paneId);
 		if (snapshot) return snapshot;
@@ -135,9 +139,14 @@ export async function dispatchCliPaneActionRequest(
 		await dependencies.delay(graceMs - waitedMs);
 		waitedMs = graceMs;
 	}
-	snapshot ??= await mountPane(paneId, dependencies);
-	if (!snapshot) {
+	// Claimed first: another window may have answered, and this one must not
+	// mount a second copy of its Space.
+	const opened = !snapshot;
+	if (opened) {
 		if (!(await dependencies.claim(reqId))) return true;
+		snapshot = await mountPane(paneId, dependencies);
+	}
+	if (!snapshot) {
 		await dependencies.complete(
 			reqId,
 			notMountedPayload(paneId, action === "pane.act"),
@@ -148,8 +157,9 @@ export async function dispatchCliPaneActionRequest(
 
 	const rests = snapshot.status === "detached";
 	if (action === "pane.state") {
-		if (!(await dependencies.claim(reqId))) return true;
-		if (rests) await wakePane(paneId, WAKE_TIMEOUT_MS[action], dependencies);
+		if (!opened && !(await dependencies.claim(reqId))) return true;
+		// Reading a Space it just opened starts none of its terminals.
+		if (rests && !opened) await wakePane(paneId, WAKE_TIMEOUT_MS[action], dependencies);
 		const { readCliPaneDiagnostics } = await import("./cliPaneDiagnostics");
 		const current = paneActionSnapshot(paneId);
 		await dependencies.complete(
@@ -166,7 +176,7 @@ export async function dispatchCliPaneActionRequest(
 	}
 	const actionId = String(params.actionId ?? "").trim();
 	let run = preparePaneAction(paneId, actionId, params.arguments);
-	if (!(await dependencies.claim(reqId))) return true;
+	if (!opened && !(await dependencies.claim(reqId))) return true;
 	// What the pane offers without its terminal needs no wake.
 	if (rests && !snapshot.actions.includes(actionId)) {
 		await wakePane(paneId, WAKE_TIMEOUT_MS[action], dependencies);
