@@ -421,7 +421,7 @@ export const team: Record<string, string> = {
 	"team.notice.hostingOff": "このコンピュータではチームチャットがオフです。設定 → {page}でオンにできます。",
 	"team.notice.hostingHub": "ワークスペースをホストする前に、設定 → {page}でこのコンピュータのスマートフォン接続を確認してください。",
 	"team.notice.hostingGone": "このコンピュータはそのワークスペースをもうホストしていません。",
-	"team.flows.menu.settings": "設定 → {page}…",
+	"team.flows.menu.settings": "ワークスペースの設定…",
 	"team.space.title": "チームチャット",
 	"team.space.beta": "Beta",
 	"team.space.description": "Dure からチームメイトとチャットできます。",

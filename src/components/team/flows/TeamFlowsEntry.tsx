@@ -66,7 +66,7 @@ export function TeamFlowsMenuItems() {
 				{t("team.flows.menu.join")}
 			</DropdownMenuItem>
 			<DropdownMenuItem onSelect={() => openSettingsPage("workspaces")}>
-				{t("team.flows.menu.settings", { page: t("team.flows.settings.title") })}
+				{t("team.flows.menu.settings")}
 			</DropdownMenuItem>
 		</>
 	);

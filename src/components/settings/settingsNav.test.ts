@@ -20,7 +20,7 @@ describe("Settings by subject", () => {
           "onboarding.firstSteps.phone.body", "onboarding.firstSteps.phone.action",
         ],
         "team.flows.settings.title": [
-          "team.notice.foundingUnsettled", "team.notice.hostingOff", "team.notice.personalOff", "team.flows.menu.settings",
+          "team.notice.foundingUnsettled", "team.notice.hostingOff", "team.notice.personalOff",
         ],
         "settings.nav.appearance": ["team.notice.personalOff"],
         "settings.nav.servers": [

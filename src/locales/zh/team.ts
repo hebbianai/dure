@@ -421,7 +421,7 @@ export const team: Record<string, string> = {
 	"team.notice.hostingOff": "这台电脑上的团队聊天已关闭。你可以在“设置 → {page}”中打开。",
 	"team.notice.hostingHub": "托管工作区前，请先在“设置 → {page}”中检查这台电脑的手机连接。",
 	"team.notice.hostingGone": "这台电脑不再托管那个工作区。",
-	"team.flows.menu.settings": "设置 → {page}…",
+	"team.flows.menu.settings": "工作区设置…",
 	"team.space.title": "团队聊天",
 	"team.space.beta": "Beta",
 	"team.space.description": "在 Dure 中与团队成员聊天。",

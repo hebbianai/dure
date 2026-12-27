@@ -421,7 +421,7 @@ export const team: Record<string, string> = {
 	"team.notice.hostingOff": "O chat da equipe está desativado neste computador. Você pode ativá-lo em Configurações → {page}.",
 	"team.notice.hostingHub": "Antes de hospedar um espaço de trabalho, verifique o acesso pelo celular deste computador em Configurações → {page}.",
 	"team.notice.hostingGone": "Este computador não hospeda mais esse espaço de trabalho.",
-	"team.flows.menu.settings": "Configurações → {page}…",
+	"team.flows.menu.settings": "Configurações do espaço de trabalho…",
 	"team.space.title": "Chat da equipe",
 	"team.space.beta": "Beta",
 	"team.space.description": "Converse com sua equipe pelo Dure.",

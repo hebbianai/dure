@@ -421,7 +421,7 @@ export const team: Record<string, string> = {
 	"team.notice.hostingOff": "이 컴퓨터에서 팀 채팅이 꺼져 있습니다. 설정 → {page}에서 켤 수 있습니다.",
 	"team.notice.hostingHub": "워크스페이스를 호스팅하려면 먼저 설정 → {page}에서 이 컴퓨터의 휴대폰 연결을 확인하세요.",
 	"team.notice.hostingGone": "이 컴퓨터는 더 이상 그 워크스페이스를 호스팅하지 않습니다.",
-	"team.flows.menu.settings": "설정 → {page}…",
+	"team.flows.menu.settings": "워크스페이스 설정…",
 	"team.space.title": "팀 채팅",
 	"team.space.beta": "Beta",
 	"team.space.description": "Dure에서 팀원과 채팅합니다.",

@@ -417,7 +417,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notice.hostingOff": "Team chat is off on this computer. You can turn it on in Settings → {page}.",
 	"team.notice.hostingHub": "Phone access on this computer needs attention in Settings → {page} before it can host a workspace.",
 	"team.notice.hostingGone": "This computer doesn't host that workspace any more.",
-	"team.flows.menu.settings": "Settings → {page}…",
+	"team.flows.menu.settings": "Workspace settings…",
 	"team.space.title": "Team chat",
 	"team.space.beta": "Beta",
 	"team.space.description": "Chat with teammates from Dure.",
