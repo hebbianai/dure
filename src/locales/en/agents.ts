@@ -173,6 +173,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.permission.standardHint": "Use the provider’s normal permission behavior.",
 	"agents.permission.autoEditHint": "Approve edits automatically; other actions follow the provider’s permission rules.",
 	"agents.permission.bypassHint": "Agents can edit files and run commands without asking and may run outside the sandbox.",
+	"agents.permission.bypassConfirm": "Let agents run without asking",
 	"agents.catalog.loadFailed": "Could not load models. Reopen this menu to retry.",
 	"agents.catalog.modelNeedsNewerRuntime": "Needs {program} {needed}",
 	"agents.catalog.chatRuntimeVersion": "This Chat runs {program} {running}",

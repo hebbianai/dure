@@ -201,18 +201,16 @@ function AccountRow({
 			>
 				{active && <span className="size-2 rounded-full bg-primary" />}
 			</span>
-			<div className="min-w-0 [overflow-wrap:anywhere]">
-				<div className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
-					{editor ?? <span>{login.name}</span>}
-					{active && !editor && (
-						<Badge size="sm" variant="secondary">
-							{t("common.active")}
-						</Badge>
-					)}
-				</div>
-				{desc && <div className="text-xs text-muted-foreground">{desc}</div>}
+			<div className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm font-medium [overflow-wrap:anywhere]">
+				{editor ?? <span>{login.name}</span>}
+				{active && !editor && (
+					<Badge size="sm" variant="secondary">
+						{t("common.active")}
+					</Badge>
+				)}
 			</div>
-			<div className="col-start-2 flex min-w-0 justify-start @md:col-start-3 @md:justify-end">{trailing}</div>
+			{desc && <div className="col-start-2 col-end-[-1] text-xs text-muted-foreground [overflow-wrap:anywhere]">{desc}</div>}
+			<div className="col-start-2 flex min-w-0 justify-start @md:col-start-3 @md:row-start-1 @md:justify-end">{trailing}</div>
 			{/* Every row keeps the menu's column, so the usage column lines up. */}
 			<span
 				aria-hidden={menu ? undefined : true}
@@ -474,10 +472,10 @@ export function AccountsPage({
 						if (open) setOpened(provider);
 						else if (!open) setOpened((current) => (current === provider ? undefined : current));
 					}}
-					summaryClassName="py-3 [&>span]:flex-1 [&>span]:whitespace-normal [&>span]:overflow-visible"
+					summaryClassName="items-start py-3 [&>svg]:mt-1 [&>span]:flex-1 [&>span]:whitespace-normal [&>span]:overflow-visible"
 					bodyClassName="mt-0 flex flex-col gap-3 pb-4"
 					label={
-						<span className="flex flex-wrap items-center gap-x-4 gap-y-1 [overflow-wrap:anywhere]">
+						<span className="flex flex-wrap items-center gap-x-2 gap-y-1 @lg:gap-x-4">
 							<span className="flex items-center gap-2 text-sm">
 								<ProviderGlyph provider={provider} className="size-5 shrink-0" />
 								<span>{PROVIDERS[provider].label}</span>
@@ -485,8 +483,13 @@ export function AccountsPage({
 							{embedded && (
 								<>
 									{local && manageable && (
-										<span className="text-muted-foreground">
-											{t("settings.agents.next")} · {next}
+										<span className="@container/next min-w-12 flex-1 text-muted-foreground">
+											<Titled title={next}>
+												<span className="flex gap-1">
+													<span className="sr-only shrink-0 @min-[8rem]/next:not-sr-only">{t("settings.agents.next")} ·</span>
+													<span className="truncate">{next}</span>
+												</span>
+											</Titled>
 										</span>
 									)}
 									{systemOut && <span className="text-status-warn">{t("agents.status.signedOut")}</span>}

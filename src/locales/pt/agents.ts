@@ -171,6 +171,7 @@ export const agents: Record<string, string> = {
 	"agents.permission.standardHint": "Usa o comportamento normal de permissões do provedor.",
 	"agents.permission.autoEditHint": "Aprova edições automaticamente; as demais ações seguem as regras do provedor.",
 	"agents.permission.bypassHint": "Os agentes poderão editar arquivos e executar comandos sem perguntar, até fora do sandbox.",
+	"agents.permission.bypassConfirm": "Permitir que os agentes ajam sem perguntar",
 	"agents.catalog.loadFailed": "Não foi possível carregar os modelos. Reabra este menu para tentar novamente.",
 	"agents.catalog.modelNeedsNewerRuntime": "Requer {program} {needed}",
 	"agents.catalog.chatRuntimeVersion": "Este Chat usa {program} {running}",

@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentLaunchPreferences } from "@/components/settings/AgentLaunchPreferences";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import { synchronizeProviderLaunchDefaults } from "@/lib/settings/providerLaunchDefaults";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -160,7 +160,7 @@ describe("AgentLaunchPreferences", () => {
 		const control = screen.getByRole("switch", { name: label() });
 		fireEvent.click(control);
 		expect(mocks.update).not.toHaveBeenCalled();
-		fireEvent.click(screen.getByRole("button", { name: t("agents.chat.permissionSkip") }));
+		fireEvent.click(screen.getByRole("button", { name: t("agents.permission.bypassConfirm") }));
 		expect(mocks.update).toHaveBeenCalledExactlyOnceWith("claude", true);
 		expect((control as HTMLButtonElement).disabled).toBe(true);
 		expect(control.getAttribute("aria-checked")).toBe("false");
@@ -232,8 +232,9 @@ it("applies one confirmed choice to all offered providers with a permission swit
 	fireEvent.keyDown(screen.getByRole("radio",{name:t("agents.chat.permissionDefault")}), {key:"ArrowRight"});
 	expect(bypass.getAttribute("aria-checked")).toBe("false");
 	expect(mocks.update).not.toHaveBeenCalled();
-	fireEvent.click(screen.getByRole("button",{name:t("agents.chat.permissionSkip")}));
+	fireEvent.click(screen.getByRole("button",{name:t("agents.permission.bypassConfirm")}));
 	expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining(["codex","claude"]),true);
+	expect(bypass.hasAttribute("disabled")).toBe(true);
 	await waitFor(() => expect(bypass.hasAttribute("disabled")).toBe(false));
 });
 
@@ -246,4 +247,20 @@ it("turns off saved bypasses for hidden or uninstalled providers too", async () 
 	fireEvent.click(rules);
 	expect(mocks.update).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining(["gemini", "claude", "codex"]), false);
 	await waitFor(() => expect(rules.hasAttribute("disabled")).toBe(false));
+});
+
+it("shows the saved permission as the raised pill and keeps it selected until confirmation", ({ onTestFinished }) => {
+	const lang = currentLang();
+	onTestFinished(() => setLang(lang));
+	setLang("en");
+	useStore.setState({ providerLaunchDefaults: document, skipPermissions: {} });
+	render(<AgentLaunchPreferences />);
+	const rules = screen.getByRole("radio", { name: t("agents.chat.permissionDefault") });
+	const bypass = screen.getByRole("radio", { name: t("agents.chat.permissionSkip") });
+	fireEvent.click(bypass);
+	expect(rules.getAttribute("aria-checked")).toBe("true");
+	expect(rules.classList.contains("dark:bg-glass-tray")).toBe(true);
+	expect(bypass.classList.contains("dark:bg-glass-tray")).toBe(false);
+	expect(bypass.tabIndex).toBe(-1);
+	expect(screen.getByRole("button", { name: "Let agents run without asking" })).toBeTruthy();
 });

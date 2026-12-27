@@ -171,6 +171,7 @@ export const agents: Record<string, string> = {
 	"agents.permission.standardHint": "Utilise le comportement normal des permissions du fournisseur.",
 	"agents.permission.autoEditHint": "Approuve automatiquement les modifications ; les autres actions suivent les règles du fournisseur.",
 	"agents.permission.bypassHint": "Les agents pourront modifier des fichiers et exécuter des commandes sans demander, parfois hors du bac à sable.",
+	"agents.permission.bypassConfirm": "Autoriser les agents à agir sans demander",
 	"agents.catalog.loadFailed": "Impossible de charger les modèles. Rouvrez ce menu pour réessayer.",
 	"agents.catalog.modelNeedsNewerRuntime": "Nécessite {program} {needed}",
 	"agents.catalog.chatRuntimeVersion": "Ce Chat utilise {program} {running}",

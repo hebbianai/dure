@@ -172,6 +172,7 @@ export const agents: Record<string, string> = {
 	"agents.permission.standardHint": "プロバイダーの通常の権限設定を使用します。",
 	"agents.permission.autoEditHint": "編集を自動承認し、その他の操作はプロバイダーの権限ルールに従います。",
 	"agents.permission.bypassHint": "エージェントは確認なしでファイルを編集し、コマンドを実行します。サンドボックスの外で実行されることもあります。",
+	"agents.permission.bypassConfirm": "確認なしでの実行を許可",
 	"agents.catalog.loadFailed": "モデルを読み込めませんでした。メニューを開き直して再試行してください。",
 	"agents.catalog.modelNeedsNewerRuntime": "{program} {needed} 以降が必要",
 	"agents.catalog.chatRuntimeVersion": "このChatは {program} {running} で動作しています",

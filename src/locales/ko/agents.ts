@@ -171,6 +171,7 @@ export const agents: Record<string, string> = {
 	"agents.permission.standardHint": "제공자의 일반 권한 설정을 사용합니다.",
 	"agents.permission.autoEditHint": "편집을 자동 승인하며, 다른 작업은 제공자의 권한 규칙을 따릅니다.",
 	"agents.permission.bypassHint": "에이전트가 묻지 않고 파일을 수정하고 명령을 실행하며 샌드박스 밖에서도 작업할 수 있습니다.",
+	"agents.permission.bypassConfirm": "묻지 않고 실행하도록 허용",
 	"agents.catalog.loadFailed": "모델 목록을 불러오지 못했습니다. 메뉴를 다시 열어 재시도하세요.",
 	"agents.catalog.modelNeedsNewerRuntime": "{program} {needed} 이상 필요",
 	"agents.catalog.chatRuntimeVersion": "이 Chat은 {program} {running} 버전을 실행합니다",

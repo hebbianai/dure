@@ -172,6 +172,7 @@ export const agents: Record<string, string> = {
 	"agents.permission.standardHint": "使用提供商的常规权限设置。",
 	"agents.permission.autoEditHint": "自动批准编辑；其他操作遵循提供商的权限规则。",
 	"agents.permission.bypassHint": "智能体可直接编辑文件、运行命令，也可能在沙盒外运行。",
+	"agents.permission.bypassConfirm": "允许智能体直接运行，无需询问",
 	"agents.catalog.loadFailed": "无法加载模型。请重新打开此菜单重试。",
 	"agents.catalog.modelNeedsNewerRuntime": "需要 {program} {needed}",
 	"agents.catalog.chatRuntimeVersion": "此 Chat 运行的是 {program} {running}",
