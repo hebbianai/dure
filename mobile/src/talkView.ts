@@ -1,4 +1,4 @@
-import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
+import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt, visibleReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
@@ -25,6 +25,7 @@ import { followWorkingMinutes, type LiveTurn, setWorkingTime, stateWords, workin
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
+import { questionApart } from "@/lib/team/messageContent";
 import { isSentSecret, type TeamMessage } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
@@ -326,16 +327,18 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				row.with.find((party) => party.principal === principal)?.name ?? agentName,
 			),
 		);
+		const status = visibleReceipt(message);
 		const continues =
 			next?.author === message.author &&
 			next.deletedAtMs === undefined &&
-			(next.receipt ?? "sent") === (message.receipt ?? "sent");
+			visibleReceipt(next) === status;
 		const receipt =
+			status !== undefined &&
 			!others.has(message.author) &&
 			message.deletedAtMs === undefined &&
 			!continues;
 		const stamp = [];
-		if (receipt) stamp.push(t(`talk.receipt.${message.receipt ?? "sent"}`));
+		if (receipt) stamp.push(t(`talk.receipt.${status}`));
 		if (last || receipt)
 			stamp.push(
 				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
@@ -376,13 +379,19 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						const body = sent && message.editedAtMs === undefined
 							? (secret ? "" : t("talk.secret.value"))
 							: message.body;
+						// Text, files, question, choices.
+						const apart = !gone && role === "agent" && message.ask?.response && message.attachments?.length
+							? questionApart(body)
+							: { words: body, question: "" };
 						const drawn = messageRow(
 							role,
-							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : body,
+							gone ? t("talk.deleted") : secret && asked ? t(open ? "talk.secret.asked" : "talk.secret.value") : apart.words,
 							false,
 							options.copyText,
 							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
 							files.others(message),
+							undefined,
+							apart.question,
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
 						const question = gone || secretGiven(settled) === false ? undefined : secret?.card(message.seq, open, sent) ??

@@ -1,3 +1,4 @@
+import { managedRehostFinishCommand } from "./managed-rehost-identity.mjs";
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, restartsAfterStop, runtimeWakeArgs } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
@@ -85,11 +86,6 @@ export function isManagedRehostNameRequest(opts) {
       (key) => opts[key] === undefined,
     );
 }
-
-/** Wait on one exact operation Hmux holds, then publish it once; never admits another operation. */
-export const managedRehostFinishCommand = ({ agentId, operationId, sourceSessionId, sourceWorkspaceId, backendId }) => [
-  "hmux", "rehost", "finish", agentId, "--from-session", sourceSessionId, "--workspace", sourceWorkspaceId,
-  "--operation-id", operationId, "--confirm-restart", "--backend", backendId, "--json"];
 
 /**
  * The rehost Hmux already holds for this exact source. Hmux refuses a second

@@ -100,6 +100,8 @@ export interface SessionPresentation
 	 * ended or runs and from older desktops. */
 	readonly restingSinceMs?: number;
 	/** The newest direct message, in Unix milliseconds, whose turn Work confirmed.
+	 * Without a conversation, since when the agent was quiet (`quietSince`):
+	 * the earlier of its `activityAt` and `restingSinceMs`.
 	 * Work must be open after 24 hours to confirm it, and a desktop restart clears all confirmations. */
 	readonly settledAtMs?: number;
 	/** The Agent's open approval or question is still its lead's to answer

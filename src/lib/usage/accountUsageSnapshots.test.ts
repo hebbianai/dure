@@ -98,6 +98,7 @@ describe("accountUsageSnapshots", () => {
 		];
 		expect(accountLoginUsage(logins, "acc-work")?.fiveHour).toEqual({
 			usedPercent: 40,
+			capturedAtMs: 100_000,
 			resetsAtMs: 2_000_000,
 		});
 		expect(accountLoginUsage(logins, undefined)?.capturedAtMs).toBe(90_000);

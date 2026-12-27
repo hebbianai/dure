@@ -254,6 +254,46 @@ fn a_working_agents_transcript_is_read_on_from_the_phones_position() {
     assert_eq!(cursor.runtime_revision, 20);
 }
 
+#[test]
+fn a_working_read_keeps_its_position_through_a_split_record() {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path().to_owned();
+    let read = |provider: &str, id: &str, page| {
+        dure_provider_transcript::activity_page_from_file(&path, provider, id, page)
+    };
+    let working = working_at("13");
+    writeln!(file, r#"{{"type":"user","message":{{"content":"Run"}}}}"#).unwrap();
+    let first = answer(&working, None, read);
+    let line = r#"{"type":"assistant","message":{"content":"Done"}}"#;
+    let (head, tail) = line.split_at(line.len() / 2);
+    for part in [head, tail] {
+        file.write_all(part.as_bytes()).unwrap();
+        let pending = answer(&working, first.cursor.clone(), read);
+        assert_eq!(pending.outcome, TranscriptOutcome::Unchanged, "{pending:?}");
+        assert_eq!(pending.cursor, first.cursor);
+        assert!(pending.entries.is_empty());
+    }
+    // An initial read can meet the same write. At turn end the last message
+    // must be visible even if the provider never wrote the line break.
+    let newest = answer(&working, None, read);
+    assert_eq!(newest.cursor, first.cursor);
+    assert_eq!(newest.entries.len(), 1);
+    let ended = answer(&idle_agent(), newest.cursor.clone(), read);
+    assert_eq!(ended.outcome, TranscriptOutcome::Transcript);
+    assert_eq!(ended.entries.len(), 2);
+    assert_eq!(ended.entries[1].text, "Done");
+    writeln!(file).unwrap();
+    let appended = answer(&working, newest.cursor, read);
+    assert_eq!(appended.outcome, TranscriptOutcome::Appended);
+    assert_eq!(appended.entries.len(), 1);
+    assert_eq!(appended.entries[0].text, "Done");
+    assert_eq!(
+        answer(&working, appended.cursor, read).outcome,
+        TranscriptOutcome::Unchanged
+    );
+}
+
 /// The provider compacts the conversation while the agent works: its summary
 /// is appended as one entry the phone draws as a row. Its text is empty, so
 /// an older phone draws nothing for it.
@@ -507,7 +547,7 @@ fn an_appended_read_that_cannot_answer_reads_the_transcript_whole() {
             pages.push(asked);
             answer
         });
-        assert_eq!(pages.last(), Some(&ActivityPage::Newest));
+        assert_eq!(pages.last(), Some(&ActivityPage::Live));
         assert_eq!(result.outcome, TranscriptOutcome::Transcript);
         assert_eq!(
             result.cursor.and_then(|cursor| cursor.transcript),
@@ -530,7 +570,8 @@ fn an_appended_read_that_cannot_answer_reads_the_transcript_whole() {
                 ],
                 Some(300),
             )),
-            ActivityPage::Newest | ActivityPage::Before(_) => Ok(transcript()),
+            ActivityPage::Live => Ok(transcript()),
+            other => panic!("unexpected working read: {other:?}"),
         },
     );
     assert_eq!(more_than_asked.outcome, TranscriptOutcome::Transcript);
@@ -638,13 +679,11 @@ fn a_transcript_the_reader_cannot_open_is_a_typed_refusal() {
 /// `unchanged` without a read while the turns are the same, idle or working.
 #[test]
 fn a_whole_reads_answers_name_no_position() {
-    let whole = |_: &str, _: &str, page: ActivityPage| {
-        assert_eq!(
-            page,
-            ActivityPage::Newest,
-            "a whole read is only asked for the newest"
-        );
-        Ok(ProviderConversationActivity::from(transcript().transcript))
+    let whole = |expected| {
+        move |_: &str, _: &str, page: ActivityPage| {
+            assert_eq!(page, expected, "a whole read is only asked for the newest");
+            Ok(ProviderConversationActivity::from(transcript().transcript))
+        }
     };
     let first = transcript_answer(
         &idle_agent(),
@@ -652,7 +691,7 @@ fn a_whole_reads_answers_name_no_position() {
         None,
         MAX_TRANSCRIPT_BYTES,
         EntryReads::default(),
-        whole,
+        whole(ActivityPage::Newest),
     );
     assert_eq!(first.outcome, TranscriptOutcome::Transcript);
     assert_eq!(first.entries.len(), 2);
@@ -667,11 +706,11 @@ fn a_whole_reads_answers_name_no_position() {
             transcript: None,
         })
     );
-    for (read, again) in [
-        (idle_agent(), idle_agent()),
-        (working_at("13"), working_at("40")),
+    for (read, again, expected) in [
+        (idle_agent(), idle_agent(), ActivityPage::Newest),
+        (working_at("13"), working_at("40"), ActivityPage::Live),
     ] {
-        let first = answer(&read, None, whole);
+        let first = answer(&read, None, whole(expected));
         let unchanged = answer(&again, first.cursor.clone(), |_, _, _| {
             panic!("the same turns are not read again")
         });
@@ -721,7 +760,8 @@ fn the_answer_fits_the_frame_the_side_names() {
                 pages.push(asked.clone());
                 Ok(match asked {
                     ActivityPage::After(_) => heavy(Some(900_000)),
-                    ActivityPage::Newest | ActivityPage::Before(_) => transcript(),
+                    ActivityPage::Live => transcript(),
+                    other => panic!("unexpected working read: {other:?}"),
                 })
             },
         );
@@ -733,6 +773,6 @@ fn the_answer_fits_the_frame_the_side_names() {
     ));
     assert_eq!(
         read_on(small),
-        (TranscriptOutcome::Transcript, Some(ActivityPage::Newest))
+        (TranscriptOutcome::Transcript, Some(ActivityPage::Live))
     );
 }

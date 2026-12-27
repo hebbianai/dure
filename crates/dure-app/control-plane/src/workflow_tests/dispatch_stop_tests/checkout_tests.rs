@@ -578,7 +578,7 @@ async fn checkout_abort_response_loss_preserves_a_successor_permit_after_restart
                 schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
                 operation_id: close.intent.operation_id,
                 expected_journal_revision: close.journal_revision,
-                advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+                advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
                 advanced_at_ms: close.updated_at_ms + 1,
             })
             .await
@@ -770,7 +770,7 @@ async fn checkout_legacy_permit_recovery_requires_a_committed_stop() {
                 Some(AgentRuntimeCloseAdvanceV1::Stopped)
             }
             dure_app::AgentRuntimeCloseStateV1::SourceRetained => {
-                Some(AgentRuntimeCloseAdvanceV1::SourceRetained)
+                Some(AgentRuntimeCloseAdvanceV1::source_retained(None))
             }
         };
         if let Some(advance) = advance {
