@@ -1,6 +1,9 @@
-use std::fs::{self, File, OpenOptions};
+use crate::private_record;
+use dure_private_files::Entry;
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(all(test, unix))]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use dure_app::{AgentInteractionBindingV1, AgentInteractionSessionIdV1};
@@ -478,11 +481,7 @@ pub(super) fn write_journal(
     let source =
         serde_json::to_vec(journal).map_err(|_| ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
     let written = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
+        let mut file = dure_private_files::create_private_file(&temporary)?;
         file.write_all(&source)?;
         file.write_all(b"\n")?;
         file.sync_all()
@@ -491,12 +490,11 @@ pub(super) fn write_journal(
         let _ = fs::remove_file(&temporary);
         return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
     }
-    if fs::rename(&temporary, &target).is_err() {
+    if private_record::replace(&temporary, &target).is_err() {
         let _ = fs::remove_file(&temporary);
         return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
     }
-    File::open(runtime_directory)
-        .and_then(|directory| directory.sync_all())
+    private_record::sync_directory(runtime_directory)
         .map_err(|_| ClaudeStructuredRuntimeErrorV1::JournalFailed)
 }
 
@@ -504,20 +502,14 @@ pub(super) fn read_journal(
     runtime_directory: &Path,
 ) -> Result<ClaudeRuntimeLaunchJournalV1, ClaudeStructuredRuntimeErrorV1> {
     let target = runtime_directory.join("launch.json");
-    let metadata =
-        fs::symlink_metadata(&target).map_err(|_| ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-        || metadata.len() > 256 * 1024
-    {
+    let entry = Entry::at(&target).map_err(|_| ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
+    if !private_record::private_file(&entry) || entry.metadata().len() > 256 * 1024 {
         return Err(ClaudeStructuredRuntimeErrorV1::JournalFailed);
     }
-    let mut journal: ClaudeRuntimeLaunchJournalV1 = serde_json::from_slice(
-        &fs::read(target).map_err(|_| ClaudeStructuredRuntimeErrorV1::JournalFailed)?,
-    )
-    .map_err(|_| ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
+    let read = private_record::read_checked(&target, &entry, 256 * 1024);
+    let mut journal: ClaudeRuntimeLaunchJournalV1 =
+        serde_json::from_slice(&read.map_err(|_| ClaudeStructuredRuntimeErrorV1::JournalFailed)?)
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::JournalFailed)?;
     journal.normalize_legacy_failure()?;
     journal.normalize_legacy_retirement()?;
     journal.validate_failure_state()?;
