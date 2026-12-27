@@ -230,14 +230,15 @@ describe("refreshSkills", () => {
 		expect(read("claude")).not.toBe("V2\n");
 	});
 
-	it("goes on after a skill it could not write", () => {
+	// Root writes read-only files too.
+	it.skipIf(process.getuid?.() === 0)("goes on after a skill it could not write", () => {
 		const { at, target, read } = installedBefore();
 		const receipt = receiptFileFor(at.home, "claude", "widget");
 		const recorded = readFileSync(receipt);
 		chmodSync(target("claude"), 0o400);
 
 		expect(refreshSkills({ ...at, cliVersion: "1.1.0" })).toMatchObject([
-			{ provider: "claude", state: "failed", reason: expect.stringContaining("EACCES") },
+			{ provider: "claude", state: "failed", reason: expect.stringMatching(/EACCES|EPERM/) },
 			{ provider: "codex", state: "refreshed" },
 		]);
 		expect(read("codex")).toBe("V2\n");
