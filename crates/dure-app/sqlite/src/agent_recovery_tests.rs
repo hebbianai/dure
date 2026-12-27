@@ -339,16 +339,13 @@ async fn a_recovery_resends_no_follow_up_the_failed_turns_provider_refused() {
     assert_eq!(sent.intent.input, start_turn().input);
 }
 
-/// A follow-up still on its way to the provider when the turn failed reads
-/// as the newest message the turn was given. Where the provider then refuses
-/// it and the person takes it back, the recovery prepared in between holds a
-/// failure the store no longer reads, and stops: the follow-up is not resent.
-#[tokio::test]
-async fn a_recovery_prepared_before_a_follow_up_was_refused_stops() {
-    let root = TempDir::new().unwrap();
-    let store = started(&root.path().join("late-refusal.sqlite"), policy()).await;
+/// A recovery prepared while a follow-up was still on its way to the
+/// provider: the failed turn's newest message is that follow-up.
+async fn prepared_with_a_follow_up_on_its_way(
+    store: &SqliteDomainStore,
+) -> (AgentRecoveryRecordV1, AgentStartTurnIntentV1) {
     let follow_up = super::failure::follow_up(150);
-    super::failure::steer_from_queue(&store, &follow_up).await;
+    super::failure::steer_from_queue(store, &follow_up).await;
     store
         .apply_agent_provider_event(&provider_event(
             1,
@@ -356,10 +353,49 @@ async fn a_recovery_prepared_before_a_follow_up_was_refused_stops() {
         ))
         .await
         .unwrap();
-    let record = prepare(&store).await;
+    let record = prepare(store).await;
     assert_eq!(record.input, follow_up.input);
+    (record, follow_up)
+}
+
+/// Where the provider then refuses that follow-up and the person takes it
+/// back, the failure is the same one and names the message that opened the
+/// turn. The person was told that the agent goes on by itself, so the
+/// recovery goes on, with that message (#4399).
+#[tokio::test]
+async fn a_recovery_prepared_before_a_follow_up_was_refused_sends_the_turns_message() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("late-refusal.sqlite"), policy()).await;
+    let (record, follow_up) = prepared_with_a_follow_up_on_its_way(&store).await;
     super::failure::refused(&store, &follow_up).await;
     super::failure::take_back(&store, &follow_up).await;
+    switch(&store, &record, &record.attempt_id).await;
+    let sent = store
+        .prepare_agent_recovery_turn(&record.attempt_id, 400)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.intent.input, start_turn().input);
+    let record = store
+        .agent_recovery(&record.attempt_id)
+        .await
+        .unwrap()
+        .and_then(AgentRecoveryAttemptV1::into_conversation)
+        .unwrap();
+    assert_eq!(record.stopped, None);
+    assert_eq!(record.input, start_turn().input);
+    assert_eq!(Some(record.failure), tail(&store).await.latest_failure);
+}
+
+/// A refused follow-up that the person leaves in the queue goes first, as
+/// any message that waits does, and the recovery stops: the agent is given
+/// the follow-up once, and not by the recovery.
+#[tokio::test]
+async fn a_refused_follow_up_that_waits_again_goes_before_the_recovery() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("waits-again.sqlite"), policy()).await;
+    let (record, follow_up) = prepared_with_a_follow_up_on_its_way(&store).await;
+    super::failure::refused(&store, &follow_up).await;
     switch(&store, &record, &record.attempt_id).await;
     assert!(
         store
@@ -368,15 +404,27 @@ async fn a_recovery_prepared_before_a_follow_up_was_refused_stops() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(
-        store
-            .agent_recovery(&record.attempt_id)
+    let record = store
+        .agent_recovery(&record.attempt_id)
+        .await
+        .unwrap()
+        .and_then(AgentRecoveryAttemptV1::into_conversation)
+        .unwrap();
+    assert_eq!(record.stopped, Some(AgentRecoveryStopV1::Superseded));
+    assert_eq!(record.continuation, None);
+    let binding = tail(&store).await.binding;
+    let queued = store
+        .prepare_queued_agent_turn(&binding.interaction_session_id, &binding.runtime, 410)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queued.intent.input, follow_up.input);
+    assert!(
+        !store
+            .has_queued_agent_turns(&binding.interaction_session_id)
             .await
-            .unwrap()
-            .and_then(AgentRecoveryAttemptV1::into_conversation)
-            .unwrap()
-            .stopped,
-        Some(AgentRecoveryStopV1::Superseded)
+            .unwrap(),
+        "nothing else waits"
     );
 }
 
@@ -729,12 +777,14 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
     };
     // `refused`: a follow-up of the person's had joined the goal's turn, its
     // provider refused it as a steer, and the person took it back (#3633).
-    for (pause_before_failure, has_client_id, refused) in [
-        (false, true, false),
-        (false, false, false),
-        (true, true, false),
-        (false, true, true),
-        (false, false, true),
+    // `late`: only after the recovery was prepared (#4399).
+    for (pause_before_failure, has_client_id, refused, late) in [
+        (false, true, false, false),
+        (false, false, false, false),
+        (true, true, false, false),
+        (false, true, true, false),
+        (false, false, true, false),
+        (false, true, true, true),
     ] {
         let root = TempDir::new().unwrap();
         let store = initialized(&root.path().join("goal.sqlite")).await;
@@ -772,8 +822,12 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             .await
             .unwrap()
             .unwrap();
+        let follow_up = super::failure::follow_up(222);
         if refused {
-            let follow_up = super::failure::refused_follow_up(&store, 222).await;
+            super::failure::steer_from_queue(&store, &follow_up).await;
+        }
+        if refused && !late {
+            super::failure::refused(&store, &follow_up).await;
             super::failure::take_back(&store, &follow_up).await;
         }
         if pause_before_failure {
@@ -805,14 +859,38 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             .apply_agent_provider_event(&provider_event(2, vec![failure]))
             .await
             .unwrap();
-        assert!(
-            tail(&store)
-                .await
-                .latest_failure
-                .unwrap()
-                .user_input
-                .is_none()
+        assert_eq!(
+            tail(&store).await.latest_failure.unwrap().user_input,
+            late.then(|| follow_up.input.clone())
         );
+        if late {
+            // The goal's turn has no message of its own. Once its follow-up
+            // is refused the failure names none, and what would go on is the
+            // goal, not a message: this recovery stops, and resends nothing.
+            let record = prepare(&store).await;
+            assert_eq!(record.input, follow_up.input);
+            super::failure::refused(&store, &follow_up).await;
+            super::failure::take_back(&store, &follow_up).await;
+            switch(&store, &record, &record.attempt_id).await;
+            assert!(
+                store
+                    .prepare_agent_recovery_turn(&record.attempt_id, 400)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                store
+                    .agent_recovery(&record.attempt_id)
+                    .await
+                    .unwrap()
+                    .and_then(AgentRecoveryAttemptV1::into_conversation)
+                    .unwrap()
+                    .stopped,
+                Some(AgentRecoveryStopV1::Superseded)
+            );
+            continue;
+        }
         if pause_before_failure {
             assert!(
                 store
