@@ -210,6 +210,48 @@ fn a_phone_reads_and_answers_a_servers_agents_through_the_app() {
     assert_eq!(done["command"], sent);
 }
 
+/// What the phone reads of a message goes to an app that takes it, and an
+/// older one, which would refuse the question, is asked without it.
+#[test]
+fn an_app_is_told_what_a_phone_reads_only_where_it_takes_that() {
+    struct Newer(Desktop);
+    impl Answers for Newer {
+        fn serves(&self) -> Vec<String> {
+            let mut serves = self.0.serves();
+            serves.push(wire::SERVER_MESSAGES_READS.into());
+            serves
+        }
+        fn answer(&self, serves: &str, stream: UnixStream) {
+            self.0.answer(serves, stream);
+        }
+        fn remote_rows(&self, host_id: &str, within: Duration) -> Result<ListedBox, String> {
+            self.0.remote_rows(host_id, within)
+        }
+        fn terminal_widths(&self, widths: Snapshot) {
+            self.0.terminal_widths(widths);
+        }
+    }
+    let reads = json!(["messages.replace.v1"]);
+    let timeline = json!({
+        "read": "timeline", "conversation": "cnv-1", "range": "latest", "limit": 50, "reads": reads,
+    });
+    for (takes, told) in [(false, None), (true, Some(reads.clone()))] {
+        let hub = Hub::hosting();
+        let server = Arc::new(Server::default());
+        let desktop = Desktop(Arc::clone(&server), true);
+        let _screen = if takes {
+            hub.attach(Arc::new(Newer(desktop)))
+        } else {
+            hub.attach(Arc::new(desktop))
+        };
+        let answer = answered(&phones(&hub), query(REMOTE_BOX), &timeline);
+        assert_eq!(answer, HubPersonalAnswer::result(said()));
+        let (_, _, body) = &server.asked()[0];
+        assert_eq!(body.get("reads").cloned(), told);
+        assert!(body["query"].get("reads").is_none(), "{body}");
+    }
+}
+
 #[test]
 fn a_watch_on_a_server_tells_of_each_change_there() {
     let hub = Hub::hosting();

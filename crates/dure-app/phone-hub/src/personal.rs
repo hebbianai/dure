@@ -76,10 +76,21 @@ type Operation = (&'static str, Value);
 
 fn asked(query: &PersonalQuery) -> Operation {
     match query {
-        PersonalQuery::Recent { .. } | PersonalQuery::Timeline { .. } => (
+        PersonalQuery::Recent { .. } => (
             "team.personal_query",
             json!({ "schemaVersion": 1, "query": query }),
         ),
+        PersonalQuery::Timeline { .. } => {
+            let mut body = json!({ "schemaVersion": 1, "query": query });
+            // The backend takes it beside the question.
+            let reads = body["query"]
+                .as_object_mut()
+                .and_then(|query| query.remove("reads"));
+            if let Some(reads) = reads {
+                body["reads"] = reads;
+            }
+            ("team.personal_query", body)
+        }
         PersonalQuery::File {
             conversation,
             seq,

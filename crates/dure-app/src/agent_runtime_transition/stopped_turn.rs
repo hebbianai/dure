@@ -12,21 +12,27 @@
 use super::{
     AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionIntentV1, DomainStoreErrorV1, invalid,
 };
-use crate::AgentTurnFailureReasonV1;
+use crate::{AccountRecoveryCauseV1, AgentTurnFailureReasonV1};
 
 const FIELD: &str = "continuesTurnStoppedBy";
 
 impl AgentRuntimeTransitionIntentV1 {
     /// This restart, continuing the turn its source stopped on for `stopped`
-    /// when it can: when moving to another account continues that turn, and
-    /// this is a requested restart in place that moves the conversation to
-    /// another account. Nothing for any other. The policy is applied here,
-    /// where the intent is made, never when a stored one is read.
+    /// when it can: when moving to another account continues a limit stop, or
+    /// when a requested restart in place continues a sign-out stop on another
+    /// account or a renewed login of the same account (`!keeps_source_login`).
+    /// Nothing for any other (including rollbacks back to the expired login).
+    /// The policy is applied here, where the intent is made, never when a
+    /// stored one is read.
     #[must_use]
     pub fn continuing_turn_stopped_by(mut self, stopped: Option<AgentTurnFailureReasonV1>) -> Self {
         self.continues_turn_stopped_by = stopped.filter(|reason| {
-            reason.account_recovery_cause().is_some()
-                && self.moves_account()
+            let can_continue = match reason.account_recovery_cause() {
+                Some(AccountRecoveryCauseV1::Limit) => self.moves_account(),
+                Some(AccountRecoveryCauseV1::SignedOut) => !self.keeps_source_login(),
+                None => false,
+            };
+            can_continue
                 && self.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve
                 && self.workspace_move.is_none()
         });

@@ -34,13 +34,9 @@ use crate::plugin_permissions::{
 mod github;
 
 #[cfg(test)]
-const BUNDLED_BEADS_PLUGIN_ID: &str = "dure.beads";
+const TEST_BEADS_PLUGIN_ID: &str = "example.beads";
 #[cfg(test)]
-const BUNDLED_BEADS_CONTRIBUTION_ID: &str = "dure.beads.issue-tracker";
-#[cfg(test)]
-const BUNDLED_GITHUB_PLUGIN_ID: &str = "dure.github";
-#[cfg(test)]
-const BUNDLED_GITHUB_CONTRIBUTION_ID: &str = "dure.github.issue-tracker";
+const TEST_BEADS_CONTRIBUTION_ID: &str = "example.beads.issue-tracker";
 const ISSUE_TRACKER_EVENT: &str = "dure://plugin/issue-tracker";
 const ISSUE_TRACKER_ACTIVATION_EVENT: &str = "dure://plugin/issue-tracker-activation";
 const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -1673,6 +1669,22 @@ fn permission_bound_activated_identity(
     validate_bounded_key(plugin_id, MAX_SUBSCRIBER_ID_BYTES)?;
     validate_bounded_key(contribution_id, MAX_SUBSCRIBER_ID_BYTES)?;
     let backend = ProviderBackend::from_provider(&bundled_provider(plugin_id, contribution_id)?)?;
+    permission_bound_activated_identity_for_backend(
+        permission_root,
+        plugin_id,
+        contribution_id,
+        backend,
+        workspace_root,
+    )
+}
+
+fn permission_bound_activated_identity_for_backend(
+    permission_root: &Path,
+    plugin_id: &str,
+    contribution_id: &str,
+    backend: ProviderBackend,
+    workspace_root: &str,
+) -> Result<(WatcherIdentity, PathBuf, ProviderBinding), IssueTrackerError> {
     validate_workspace_root_text(workspace_root)?;
     let requested_root = Path::new(workspace_root);
     let metadata = fs::symlink_metadata(requested_root)
@@ -2535,7 +2547,7 @@ fn watch_state_with<F, V>(
     plugin_id: &str,
     contribution_id: &str,
     include_agent_claims: bool,
-    mut execute: F,
+    execute: F,
     validate: V,
 ) -> Result<IssueTrackerWatchStateV1, IssueTrackerError>
 where
@@ -2543,21 +2555,41 @@ where
     V: FnOnce() -> Result<(), IssueTrackerError>,
 {
     let provider = bundled_provider(plugin_id, contribution_id)?;
-    if !provider.supports(IssueTrackerOperationV1::List)
-        || !provider.supports(IssueTrackerOperationV1::Human)
-    {
-        return Err(IssueTrackerError::UnsupportedOperation);
-    }
     let claim_statuses = if include_agent_claims {
         crate::plugin_catalog::bundled_agent_claim_statuses(plugin_id, contribution_id)
             .map_err(|_| IssueTrackerError::UnsupportedPlugin)?
     } else {
         Vec::new()
     };
+    watch_state_for_provider(
+        &provider,
+        &claim_statuses,
+        include_agent_claims,
+        execute,
+        validate,
+    )
+}
+
+fn watch_state_for_provider<F, V>(
+    provider: &IssueTrackerProviderV1,
+    claim_statuses: &[String],
+    include_agent_claims: bool,
+    mut execute: F,
+    validate: V,
+) -> Result<IssueTrackerWatchStateV1, IssueTrackerError>
+where
+    F: FnMut(Vec<Vec<String>>) -> Result<Vec<Vec<u8>>, IssueTrackerError>,
+    V: FnOnce() -> Result<(), IssueTrackerError>,
+{
+    if !provider.supports(IssueTrackerOperationV1::List)
+        || !provider.supports(IssueTrackerOperationV1::Human)
+    {
+        return Err(IssueTrackerError::UnsupportedOperation);
+    }
     let claim_metadata_key = if claim_statuses.is_empty() {
         None
     } else {
-        Some(agent_binding_metadata_key(&provider)?)
+        Some(agent_binding_metadata_key(provider)?)
     };
     // Every list probes one row past the visible limit: enough to report
     // `complete` truthfully, never the whole tracker. An unbounded list grew
@@ -2577,9 +2609,9 @@ where
         vec!["human".into(), "list".into(), "--json".into()],
     ];
     if !claim_statuses.is_empty() {
-        batch.push(claim_list_arguments(&claim_statuses, probe_limit, None));
+        batch.push(claim_list_arguments(claim_statuses, probe_limit, None));
         batch.push(claim_list_arguments(
-            &claim_statuses,
+            claim_statuses,
             ISSUE_TRACKER_QUERY_LIMIT_V1,
             claim_metadata_key,
         ));
@@ -2595,8 +2627,8 @@ where
     };
     validate()?;
     build_watch_state(
-        &provider,
-        &claim_statuses,
+        provider,
+        claim_statuses,
         include_agent_claims,
         &all_output,
         &human_output,
@@ -3380,7 +3412,33 @@ mod tests {
     }
 
     fn provider() -> IssueTrackerProviderV1 {
-        bundled_provider(BUNDLED_BEADS_PLUGIN_ID, BUNDLED_BEADS_CONTRIBUTION_ID).unwrap()
+        let provider: IssueTrackerProviderV1 = serde_json::from_str(
+            r#"{
+                "schema_version": 1,
+                "provider": "beads",
+                "operations": ["human", "list", "ready", "show", "watch"],
+                "agent_binding": {
+                    "kind": "scm_branch_metadata",
+                    "metadata_key": "dure_worktree_branch"
+                }
+            }"#,
+        )
+        .unwrap();
+        provider.validate().unwrap();
+        provider
+    }
+
+    fn github_provider() -> IssueTrackerProviderV1 {
+        let provider: IssueTrackerProviderV1 = serde_json::from_str(
+            r#"{
+                "schema_version": 1,
+                "provider": "github",
+                "operations": ["list", "ready", "show", "watch"]
+            }"#,
+        )
+        .unwrap();
+        provider.validate().unwrap();
+        provider
     }
 
     fn raw_issue_value(id: &str, title: &str, status: &str) -> serde_json::Value {
@@ -3423,15 +3481,30 @@ mod tests {
     }
 
     #[test]
-    fn bundled_providers_name_a_host_backend_each() {
-        let beads = bundled_provider(BUNDLED_BEADS_PLUGIN_ID, BUNDLED_BEADS_CONTRIBUTION_ID).unwrap();
+    fn retired_bundled_issue_trackers_are_rejected_and_provider_backends_map_by_id() {
+        assert_eq!(
+            bundled_provider("dure.beads", "dure.beads.issue-tracker"),
+            Err(IssueTrackerError::UnsupportedPlugin)
+        );
+        assert_eq!(
+            bundled_provider("dure.github", "dure.github.issue-tracker"),
+            Err(IssueTrackerError::UnsupportedPlugin)
+        );
+        let beads = provider();
         assert_eq!(ProviderBackend::from_provider(&beads), Ok(ProviderBackend::Beads));
-        let github =
-            bundled_provider(BUNDLED_GITHUB_PLUGIN_ID, BUNDLED_GITHUB_CONTRIBUTION_ID).unwrap();
+        let github = github_provider();
         assert_eq!(ProviderBackend::from_provider(&github), Ok(ProviderBackend::Github));
         assert!(!github.supports(IssueTrackerOperationV1::Human));
+        let unknown: IssueTrackerProviderV1 = serde_json::from_str(
+            r#"{
+                "schema_version": 1,
+                "provider": "linear",
+                "operations": ["list"]
+            }"#,
+        )
+        .unwrap();
         assert_eq!(
-            bundled_provider("dure.github", "dure.beads.issue-tracker"),
+            ProviderBackend::from_provider(&unknown),
             Err(IssueTrackerError::UnsupportedPlugin)
         );
     }
@@ -3571,8 +3644,8 @@ mod tests {
 
     fn watcher_identity(root: PathBuf) -> WatcherIdentity {
         WatcherIdentity {
-            plugin_id: BUNDLED_BEADS_PLUGIN_ID.into(),
-            contribution_id: BUNDLED_BEADS_CONTRIBUTION_ID.into(),
+            plugin_id: TEST_BEADS_PLUGIN_ID.into(),
+            contribution_id: TEST_BEADS_CONTRIBUTION_ID.into(),
             workspace_root: root,
         }
     }
@@ -3878,9 +3951,10 @@ mod tests {
             "open",
         )])
         .unwrap();
-        let state = watch_state_with(
-            BUNDLED_BEADS_PLUGIN_ID,
-            BUNDLED_BEADS_CONTRIBUTION_ID,
+        let provider = provider();
+        let state = watch_state_for_provider(
+            &provider,
+            &[],
             false,
             |batch| {
                 batch
@@ -4098,10 +4172,11 @@ mod tests {
         symlink(&second_parent, &alias).unwrap();
 
         assert_eq!(
-            permission_bound_activated_identity(
+            permission_bound_activated_identity_for_backend(
                 &permission_root,
-                BUNDLED_BEADS_PLUGIN_ID,
-                BUNDLED_BEADS_CONTRIBUTION_ID,
+                TEST_BEADS_PLUGIN_ID,
+                TEST_BEADS_CONTRIBUTION_ID,
+                ProviderBackend::Beads,
                 requested_workspace.to_str().unwrap(),
             ),
             Err(IssueTrackerError::PermissionRequired)

@@ -334,15 +334,81 @@ impl PluginViewsV1 {
 mod tests {
     use super::*;
 
+    const FIXTURE_MANIFEST_JSON: &str = r#"{
+        "schema_version": 2,
+        "id": "dure.beads",
+        "publisher": "dure",
+        "version": "0.2.1",
+        "display_name": "Beads",
+        "host_api": { "min_inclusive": 1, "max_inclusive": 2 },
+        "activation": [{ "kind": "workspace_contains", "pattern": ".beads" }],
+        "contributions": [
+            {
+                "id": "dure.beads.issue-tracker",
+                "family": "dure.issue-tracker",
+                "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+                "required": true,
+                "placement": "workspace",
+                "resource": "./contributions/issue-tracker.json"
+            },
+            {
+                "id": "dure.beads.views",
+                "family": "dure.views",
+                "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+                "required": true,
+                "placement": "ui",
+                "resource": "./contributions/views.json"
+            }
+        ],
+        "agent_integrations": [],
+        "permissions": [
+            {
+                "kind": "dure.issue-tracker.read",
+                "parameters": { "operations": ["activate", "human", "list", "ready", "show", "watch"] }
+            },
+            {
+                "kind": "dure.ui.contribute",
+                "parameters": { "surfaces": ["primary_sidebar", "agent_pane_claim_status"] }
+            }
+        ]
+    }"#;
+
+    const FIXTURE_VIEWS_JSON: &str = r#"{
+        "schema_version": 1,
+        "containers": [
+            {
+                "id": "dure.beads.issues",
+                "location": "primary_sidebar",
+                "title": { "default": "Beads" },
+                "icon": "list_todo"
+            }
+        ],
+        "views": [
+            {
+                "id": "dure.beads.issues.list",
+                "container_id": "dure.beads.issues",
+                "title": { "default": "Issues" },
+                "kind": "issue_tracker",
+                "provider_contribution_id": "dure.beads.issue-tracker",
+                "default_query": "ready",
+                "default_query_setting_key": "default_view",
+                "watch_interval_setting_key": "watch_interval_seconds",
+                "agent_claims": {
+                    "title": { "default": "Claims by pane" },
+                    "setting_key": "show_agent_claims",
+                    "surfaces": ["primary_sidebar", "agent_pane_claim_status"],
+                    "statuses": ["in_progress"]
+                }
+            }
+        ]
+    }"#;
+
     fn manifest() -> PluginManifestV2 {
-        serde_json::from_str(include_str!("../../../plugins/beads/dure-plugin.json")).unwrap()
+        serde_json::from_str(FIXTURE_MANIFEST_JSON).unwrap()
     }
 
     fn views() -> PluginViewsV1 {
-        serde_json::from_str(include_str!(
-            "../../../plugins/beads/contributions/views.json"
-        ))
-        .unwrap()
+        serde_json::from_str(FIXTURE_VIEWS_JSON).unwrap()
     }
 
     #[test]

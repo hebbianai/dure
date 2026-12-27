@@ -321,10 +321,20 @@ export function stoppedByLimit(
 	};
 }
 
+/** The login a failed turn ran on, as its backend says it: the agent may run
+ * on another by now. */
+export interface FailedTurnLogin {
+	readonly provider: string;
+	/** None for the provider's own default login. */
+	readonly credentialId?: string;
+}
+
 /** Store-derived current failure, independent of the displayed row window. */
 export interface AgentTimelineFailureV1 {
 	readonly itemId: string;
 	readonly createdAtMs: number;
 	readonly reason: TurnFailureReason;
 	readonly userInput: string | null;
+	/** Absent for a failure no account answers, and from an older backend. */
+	readonly login?: FailedTurnLogin;
 }

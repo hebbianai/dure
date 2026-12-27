@@ -221,6 +221,42 @@ async fn a_lead_hears_when_the_limit_that_stopped_its_child_resets() {
     assert_eq!(run.told(), 1);
 }
 
+/// A client reads which login a limit is about beside the page, so that the
+/// Agent's move to another one never credits it there (#4493). A failure no
+/// account answers names none.
+#[tokio::test]
+async fn a_read_names_the_login_a_limit_is_about() {
+    for (reason, named) in [("usage_limit", true), ("provider_error", false)] {
+        let run = LimitedChild::new().await;
+        let mut chat = run.in_chat().await;
+        chat.commit(&run.state, limited_turn(&chat, "1", reason, None))
+            .await;
+        let read = crate::child_result_notices::serve(
+            &run.state,
+            crate::agent_conversation_api::READ_OPERATION,
+            &json!({
+                "schemaVersion": 1,
+                "interactionSessionId": chat.binding.interaction_session_id,
+                "direction": "tail",
+                "cursor": null,
+                "limit": 1,
+            }),
+            crate::agent_conversation_api::ReadForm::V10,
+            None,
+        )
+        .await
+        .expect("a read is the conversation's to answer")
+        .expect("reads");
+
+        assert_eq!(read["read"]["page"]["latestFailure"]["reason"], reason);
+        let login = json!({
+            "providerId": chat.binding.provider_id,
+            "credentialReferenceId": chat.binding.execution_profile.reference_id(),
+        });
+        assert_eq!(read.get("failedOn"), named.then_some(&login), "{reason}");
+    }
+}
+
 /// A failure that is no limit reads as it did.
 #[tokio::test]
 async fn a_child_that_failed_for_another_reason_is_not_said_to_be_at_a_limit() {
