@@ -215,7 +215,7 @@ describe("Dure's word that a message's delivery could not be confirmed", () => {
 			said("fix the build", "first"),
 			said("and run clippy", "second"),
 			unconfirmed("second"),
-			row({ type: "queued_input", state: "dispatched" }, "second-queued"),
+			row({ type: "queued_input", state: "dispatched" }, "fourth-queued"),
 			row({ type: "queued_input", state: "queued" }, "third-queued"),
 		];
 		expect(shown(initialRows)).toEqual([
@@ -245,6 +245,15 @@ describe("Dure's word that a message's delivery could not be confirmed", () => {
 				value: { acceptedEventSequence: 6, tookBackFallback: true },
 			},
 			"third",
+		);
+		const confirmedFourth = row(
+			{
+				type: "provider_evidence",
+				namespace: "dure.delivery",
+				kind: "confirmed",
+				value: { acceptedEventSequence: 7, tookBackFallback: false },
+			},
+			"fourth",
 		);
 		expect(isDeliveryConfirmedRow(confirmedSecond)).toBe(true);
 
@@ -280,7 +289,7 @@ describe("Dure's word that a message's delivery could not be confirmed", () => {
 		const initialPage = makePage(initialRows);
 		const converged = convergeAgentChatDelta(
 			initialPage,
-			makePage([confirmedSecond, confirmedThird]),
+			makePage([confirmedSecond, confirmedThird, confirmedFourth]),
 			{ agentId: "agent-1", interactionSessionId: "session-1" },
 		);
 		// Cursors and item IDs of earlier rows stay intact.
