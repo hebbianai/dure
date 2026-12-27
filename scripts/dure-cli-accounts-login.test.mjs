@@ -128,6 +128,34 @@ for (const account of ["file", "auto", "keyring", undefined]) {
   }
 }
 
+for (const [required, system, account, managed, expected] of [
+  ["file", "keyring", undefined, undefined, "file"],
+  ["keyring", "file", "file", undefined, "keyring"],
+  ["auto", "file", undefined, "file", "auto"],
+  ["file", "auto", undefined, "keyring", "file"],
+  ["broken", "keyring", undefined, undefined, "keyring"],
+]) {
+  posix(`required ${required} over system ${system}, account ${account}, managed ${managed}`, () => {
+    const f = fixture();
+    const etc = f.env.DURE_TEST_CODEX_SYSTEM_DIR;
+    fs.mkdirSync(etc, { recursive: true });
+    fs.writeFileSync(join(etc, "config.toml"), setting(system));
+    if (account) fs.writeFileSync(join(f.home, "config.toml"), setting(account));
+    if (managed) fs.writeFileSync(join(etc, "managed_config.toml"), setting(managed));
+    fs.writeFileSync(join(etc, "requirements.toml"), required === "broken" ? setting("file") + "\n[" : setting(required));
+    const result = f.run("no-file");
+    if (expected === "file") {
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /^started\nCodex finished without a login file/u);
+      f.check();
+    } else {
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, warnings[expected] + "\nstarted\n");
+      assert.equal(f.call().dir, f.home);
+    }
+  });
+}
+
 posix("managed settings win, and a failed direct login still exits 2", () => {
   const f = fixture();
   const etc = f.env.DURE_TEST_CODEX_SYSTEM_DIR;

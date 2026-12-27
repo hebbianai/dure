@@ -582,11 +582,11 @@ export function AccountsPage({
 							),
 					)
 				: name;
-			const dir = await createAccountDir(provider, folder);
+			const { dir, created } = await createAccountDir(provider, folder);
 			const acc = addAccount({ provider, name, dir });
 			setDraft("");
 			setAdding(null);
-			signIn(provider, acc.name, acc, true);
+			signIn(provider, acc.name, acc, created);
 		} catch (e) {
 			setError({ provider, message: String(e) });
 		} finally {

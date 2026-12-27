@@ -99,6 +99,41 @@ test("add can still start when the account folder cannot be inspected", async ()
   }
 });
 
+test("local add inherits the home store only when the account has none", async () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "dure-add-"));
+  try {
+    const account = join(root, "accounts/codex-work");
+    const etc = join(root, "etc/codex");
+    for (const dir of [account, etc, join(root, ".codex")]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(join(etc, "config.toml"), 'cli_auth_credentials_store = "file"');
+    fs.writeFileSync(join(root, ".codex/config.toml"), 'cli_auth_credentials_store = "auto"');
+    for (const explicit of [false, true]) {
+      fs.writeFileSync(join(account, "config.toml"), explicit ? 'cli_auth_credentials_store = "file"' : 'model = "example"');
+      const f = fixture(backend({ start: [signedIn("codex", "codex-work", 1)] }));
+      const { profile } = await f.options.resolveBackend();
+      profile.transport.kind = "local";
+      const events = [];
+      assert.equal(await runAccountsCommand(["add", "codex", "--name", "work"], {
+        ...f.options, homeDirectory: root, resolveBackend: async () => ({ profile }),
+        environment: { DURE_HOME: root, CODEX_HOME: account, NODE_ENV: "test", DURE_TEST_CODEX_SYSTEM_DIR: etc },
+        errorOutput: line => events.push(line),
+        requestBackend: (...args) => {
+          if (args[1].operation === SIGN_IN("start")) events.push("start");
+          return f.options.requestBackend(...args);
+        },
+      }), true);
+      if (explicit) assert.deepEqual(events, ["start"]);
+      else {
+        assert.equal(events.length, 2);
+        assert.match(events[0], /^Codex may keep .*canceling may sign the account out\.$/u);
+        assert.equal(events[1], "start");
+      }
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("add warns only for an existing local Codex account, before start, even with JSON", async () => {
   const root = fs.mkdtempSync(join(tmpdir(), "dure-add-"));
   try {
@@ -113,7 +148,7 @@ test("add warns only for an existing local Codex account, before start, even wit
       profile.transport.kind = kind;
       const events = [];
       const ok = await runAccountsCommand(["add", "codex", "--name", name, "--json"], {
-        ...f.options, environment: { DURE_HOME: root, NODE_ENV: "test", DURE_TEST_CODEX_SYSTEM_DIR: etc },
+        ...f.options, homeDirectory: root, environment: { DURE_HOME: root, NODE_ENV: "test", DURE_TEST_CODEX_SYSTEM_DIR: etc },
         resolveBackend: async () => ({ profile }),
         errorOutput: (line) => events.push(line),
         requestBackend: (...args) => {

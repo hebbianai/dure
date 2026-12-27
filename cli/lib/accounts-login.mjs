@@ -51,9 +51,9 @@ function configuredStore(config, inputs) {
     path.length === 1 && path[0] === "cli_auth_credentials_store")?.value;
 }
 
-// System settings can belong to root. Read just the store, never stage
-// these files or collect inputs from them. Ignore unavailable layers.
-function systemStore(path, existing) {
+// Read just the store from inherited settings. Never stage these files
+// or collect inputs from them. System settings can belong to root.
+function inheritedStore(path, existing) {
   try {
     const stat = fs.statSync(path, { throwIfNoEntry: false, bigint: true });
     if (!stat?.isFile() || isLogin(stat, existing)) return;
@@ -62,7 +62,7 @@ function systemStore(path, existing) {
     const store = configuredStore(config);
     if (typeof store === "string") return store;
   } catch {
-    // A missing or damaged system layer leaves the account as it was.
+    // A missing or damaged inherited layer leaves the account as it was.
   }
 }
 
@@ -72,9 +72,9 @@ function systemDirectory(env) {
     ? join(env.ProgramData || env.PROGRAMDATA || "C:\\ProgramData", "OpenAI", "Codex") : "/etc/codex";
 }
 
-// Codex config/src/loader: legacy managed settings override the account
-// on Unix. The system config supplies defaults on every platform.
-function loginSettings(home, existing, environment, errorOutput) {
+// Codex 0.180.0 applies a required store after merging all config layers.
+// Only accounts add inherits ~/.codex/config.toml through the backend.
+function loginSettings(home, existing, environment, errorOutput, platformHome) {
   const inputs = new Set([".env"]);
   const path = join(home, "config.toml");
   const system = systemDirectory(environment);
@@ -91,8 +91,11 @@ function loginSettings(home, existing, environment, errorOutput) {
       config = fs.readFileSync(path);
     }
     const account = configuredStore(config, inputs);
-    const managed = process.platform === "win32" ? undefined : systemStore(join(system, "managed_config.toml"), login);
-    store = managed ?? account ?? systemStore(join(system, "config.toml"), login);
+    store = inheritedStore(join(system, "requirements.toml"), login)
+      ?? (process.platform === "win32" ? undefined : inheritedStore(join(system, "managed_config.toml"), login))
+      ?? account
+      ?? (platformHome ? inheritedStore(join(platformHome, ".codex", "config.toml"), login) : undefined)
+      ?? inheritedStore(join(system, "config.toml"), login);
   } catch {
     // Let Codex read and diagnose a configuration we cannot interpret.
     return;
@@ -108,7 +111,7 @@ function loginSettings(home, existing, environment, errorOutput) {
 
 /** A named, local accounts add can replace a login before the backend's
  * first reply. A new folder has no previous sign-in to lose. */
-export function warnBeforeCodexAdd(home, environment, errorOutput) {
+export function warnBeforeCodexAdd(home, { environment, errorOutput, homeDirectory }) {
   let existing;
   try {
     if (!fs.lstatSync(home, { throwIfNoEntry: false })?.isDirectory()) return;
@@ -117,7 +120,7 @@ export function warnBeforeCodexAdd(home, environment, errorOutput) {
     // The backend decides whether this folder is usable.
     return;
   }
-  loginSettings(home, existing, environment, errorOutput);
+  loginSettings(home, existing, environment, errorOutput, homeDirectory);
 }
 
 // A string anywhere in the config may name an input. Never expose a

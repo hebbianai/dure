@@ -1,4 +1,4 @@
-import { CodexSignInNote } from "@/components/agents/CodexSignInNote";
+import { useCodexSignInNote } from "@/components/agents/CodexSignInNote";
 import {
 	ChevronDown,
 	Clock3,
@@ -153,6 +153,7 @@ export function AgentCredentialSwitcher({
 	// sign-in under the failure (#2662).
 	const signedOut =
 		signInTarget && targetSignedOutFailure(settled, signInTarget.name);
+	const signInNote = useCodexSignInNote(open && signedOut ? signInTarget?.codexHome : undefined);
 	const failure = missingLogin || signedOut || settled;
 	const named = (account: AccountChoice) => ({
 		id: account.id,
@@ -270,6 +271,7 @@ export function AgentCredentialSwitcher({
 							<>
 								<DropdownMenuItem
 									aria-label={t("agents.chat.recovery.signInTo", { account: signInTarget?.name ?? "" })}
+									aria-describedby={signInNote?.id}
 									onSelect={signInTarget?.signIn}
 								>
 									<LogIn />
@@ -277,7 +279,7 @@ export function AgentCredentialSwitcher({
 										{t("agents.chat.recovery.signInTo", {
 											account: signInTarget?.name ?? "",
 										})}
-										<CodexSignInNote home={signInTarget?.codexHome} />
+										{signInNote?.line}
 									</span>
 								</DropdownMenuItem>
 								<DropdownMenuSeparator />

@@ -85,23 +85,11 @@ fn codex_sign_in_warning(dir: Option<String>) -> Option<&'static str> {
         )
         .ok()?,
     };
-    if !account.is_dir() {
-        return None;
-    }
-    let settings = match std::fs::read(account.join("config.toml")) {
-        Ok(bytes) => toml::from_slice(&bytes).ok()?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(_) => return None,
-    };
     let system = std::env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
         .join("OpenAI/Codex");
-    match codex_store::configured_store(&settings, &system).as_deref() {
-        Some("keyring") => Some("keyring"),
-        Some("auto") => Some("auto"),
-        _ => None,
-    }
+    codex_store::sign_in_warning(&account, &system)
 }
 
 #[tauri::command]

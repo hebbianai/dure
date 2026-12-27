@@ -336,7 +336,7 @@ export async function addAccount(command, context) {
     } else {
       if (providerId === "codex" && target.directory && onThisComputer(backend.profile)) {
         const root = appRootDirectory(context.environment, context.homeDirectory);
-        warnBeforeCodexAdd(join(root, "accounts", target.directory), context.environment, context.errorOutput);
+        warnBeforeCodexAdd(join(root, "accounts", target.directory), context);
       }
       signIn = await request("start", {});
       if (!json && signIn.stage === "starting") {

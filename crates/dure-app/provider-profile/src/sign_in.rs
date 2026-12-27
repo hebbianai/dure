@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use super::read_settings_file;
 
 mod store;
+pub use store::sign_in_warning;
 
 pub struct CodexFileSettings {
     pub config: Option<Vec<u8>>,

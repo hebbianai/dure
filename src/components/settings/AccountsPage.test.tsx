@@ -56,7 +56,7 @@ const {
 // 무관한 "No export is defined on the mock"으로 터지므로 원본 위에 얹는다.
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
-	createAccountDir: vi.fn(async () => "/tmp/claude-work"),
+	createAccountDir: vi.fn(async () => ({ dir: "/tmp/claude-work", created: true })),
 	accountLoginIdentity: vi.fn(),
 	codexSignInWarning: vi.fn(async () => null),
 }));
@@ -177,7 +177,7 @@ afterEach(() => {
 	preflightAccountProfileCreationMock.mockReset();
 	preflightAccountProfileCreationMock.mockResolvedValue();
 	createAccountDirMock.mockReset();
-	createAccountDirMock.mockResolvedValue("/tmp/claude-work");
+	createAccountDirMock.mockResolvedValue({ dir: "/tmp/claude-work", created: true });
 	useRegisteredAccountSyncMock.mockReset();
 	useRegisteredAccountSyncMock.mockReturnValue(undefined);
 	useBackendLoginRegistriesMock.mockReset();
@@ -563,9 +563,10 @@ describe("AccountsPage", () => {
 	// create_account_dir는 같은 이름에 같은 디렉터리를 되돌려 준다 — 두 번 통과하면
 	// 같은 자격 증명을 가리키는 계정이 둘 생긴다.
 	it("왕복이 끝나기 전 재제출을 막는다", async () => {
-		let release = (_: string) => {};
+		type Directory = Awaited<ReturnType<typeof createAccountDir>>;
+		let release = (_: Directory) => {};
 		createAccountDirMock.mockReturnValue(
-			new Promise<string>((resolve) => {
+			new Promise<Directory>((resolve) => {
 				release = resolve;
 			}),
 		);
@@ -575,7 +576,7 @@ describe("AccountsPage", () => {
 		fireEvent.click(screen.getByRole("button", { name: "추가" }));
 		await waitFor(() => expect(createAccountDirMock).toHaveBeenCalledTimes(1));
 
-		release("/tmp/claude-work");
+		release({ dir: "/tmp/claude-work", created: true });
 		await waitFor(() => expect(useStore.getState().accounts).toHaveLength(1));
 		expect(createAccountDirMock).toHaveBeenCalledTimes(1);
 	});
@@ -620,8 +621,23 @@ describe("AccountsPage sign-in state", () => {
 	});
 	afterEach(() => clock?.mockRestore());
 
+	it("keeps the warning enabled when adding a removed Codex account with a retained folder", async () => {
+		const dir = "/accounts/codex-kept";
+		createAccountDirMock.mockResolvedValue({ dir, created: false });
+		setInstalled(["codex"]);
+		render(<AccountsPage />);
+		const add = screen.getAllByRole("button", { name: t("settings.accounts.add") });
+		fireEvent.click(add[listedAccountProviders().indexOf("codex")]);
+		fireEvent.change(screen.getByPlaceholderText(/계정 이름/), { target: { value: "kept" } });
+		fireEvent.click(screen.getByRole("button", { name: "추가" }));
+		await waitFor(() => expect(openStartSignIn).toHaveBeenCalled());
+		const { command } = openStartSignIn.mock.calls[0][0] as { command: string };
+		expect(command).toContain(dir);
+		expect(command).not.toContain("DURE_CODEX_FIRST_LOGIN");
+	});
+
 	it("starts a new Codex account without a cancellation warning", async () => {
-		createAccountDirMock.mockResolvedValue("/accounts/codex-new");
+		createAccountDirMock.mockResolvedValue({ dir: "/accounts/codex-new", created: true });
 		setInstalled(["codex"]);
 		render(<AccountsPage />);
 		const add = screen.getAllByRole("button", { name: t("settings.accounts.add") });

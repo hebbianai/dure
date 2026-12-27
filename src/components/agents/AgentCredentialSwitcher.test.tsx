@@ -11,6 +11,11 @@ import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwit
 import { t } from "@/lib/i18n";
 import { beginManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 
+vi.mock("@/lib/ipc", async (original) => ({
+	...(await original<typeof import("@/lib/ipc")>()),
+	codexSignInWarning: vi.fn(async () => "keyring"),
+}));
+
 afterEach(cleanup);
 
 describe("AgentCredentialSwitcher", () => {
@@ -152,6 +157,26 @@ describe("AgentCredentialSwitcher", () => {
 		);
 		expect(screen.getByText(signedOut)).toBeTruthy();
 		expect(manage()).toBeUndefined();
+	});
+
+	it("describes the sign-in menu item with its visible Codex warning", async () => {
+		const work = { id: "work", name: "Work" };
+		const home = { id: "home", name: "Home" };
+		const failure = t("agents.accountSwitch.targetSignedOut", { account: work.name });
+		render(
+			<AgentCredentialSwitcher
+				provider="codex" accounts={[home, work]} currentAccount={home}
+				followsGlobal={false} accountBusy={false} disabled={false} disabledTitle="Pane account"
+				onSwitch={vi.fn()} onApplyNow={vi.fn()} onCancel={vi.fn()} open onOpenChange={vi.fn()}
+				failure={`account_switch_target_signed_out: ${failure}`}
+				signInTarget={{ name: work.name, codexHome: "/accounts/codex-work", signIn: vi.fn() }}
+			/>,
+		);
+		const item = screen.getByRole("menuitem", { name: t("agents.chat.recovery.signInTo", { account: work.name }) });
+		const warning = t("agents.signIn.codexKeyring", { store: t("agents.signIn.systemKeyring") });
+		const line = await screen.findByText(warning);
+		expect(document.getElementById(item.getAttribute("aria-describedby") ?? "")).toBe(line);
+		expect(screen.getByRole("menuitem", { description: warning })).toBe(item);
 	});
 
 	it("offers signing in to the account a switch found signed out, under its cause (#2662)", () => {

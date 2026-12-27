@@ -1,34 +1,39 @@
 //! Thin Tauri wrappers around the shared native provider-profile adapter.
 
-pub use dure_provider_profile::create_account_profile_directory_at_app_root;
+pub use dure_provider_profile::create_account_profile_directory_with_status;
 pub(crate) use dure_provider_profile::{
     codex_overlay_wiring, provider_default_state_environment, resolve_account_profile_directory,
     reviewed_overlay_policy, CodexOverlayWiring,
 };
 
+fn codex_sign_in_warning_at(
+    dir: &str,
+    root: &std::path::Path,
+    system: &std::path::Path,
+) -> Option<&'static str> {
+    let account =
+        dure_provider_profile::resolve_account_profile_directory_at_app_root("codex", root, dir)
+            .ok()?;
+    dure_provider_profile::sign_in::sign_in_warning(&account, system)
+}
+
 /// A local app hint only. Neither the settings nor any login leave the host.
 #[tauri::command(async)]
 pub fn codex_sign_in_warning(dir: Option<String>) -> Option<&'static str> {
-    use dure_provider_profile::sign_in::{codex_sign_in, CodexSignIn, CODEX_SYSTEM_DIRECTORY};
-    let home = std::env::var("HOME").ok()?;
-    let account = match dir {
-        Some(dir) => resolve_account_profile_directory("codex", &home, "sign-in", &dir).ok()?,
-        None => dure_app::effective_codex_config_root_v1(
-            None,
-            false,
-            std::env::var_os("CODEX_HOME").map(Into::into),
-            Some(home.into()),
-        )
-        .ok()?,
-    };
-    if !account.is_dir() {
-        return None;
+    use dure_provider_profile::sign_in::{sign_in_warning, CODEX_SYSTEM_DIRECTORY};
+    let system = std::path::Path::new(CODEX_SYSTEM_DIRECTORY);
+    if let Some(dir) = dir {
+        let (root, _) = crate::app_home::app_root_resolution().ok()?;
+        return codex_sign_in_warning_at(&dir, &root, system);
     }
-    match codex_sign_in(&account, std::path::Path::new(CODEX_SYSTEM_DIRECTORY)).ok()? {
-        CodexSignIn::Keyring => Some("keyring"),
-        CodexSignIn::Auto => Some("auto"),
-        _ => None,
-    }
+    let account = dure_app::effective_codex_config_root_v1(
+        None,
+        false,
+        std::env::var_os("CODEX_HOME").map(Into::into),
+        std::env::var_os("HOME").map(Into::into),
+    )
+    .ok()?;
+    sign_in_warning(&account, system)
 }
 
 pub fn prepare_managed_provider_profile(
@@ -92,6 +97,45 @@ fn read_profile_credential_using(
         account_dir,
         crate::managed_hooks::codex_notify_command().as_deref(),
     )
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::codex_sign_in_warning_at;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn codex_sign_in_warning_checks_the_root_and_follows_a_config_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("portable-dure");
+        let account = root.join("accounts/codex-work");
+        let outside = tmp.path().join("codex-other");
+        let system = tmp.path().join("system");
+        for path in [&account, &outside, &system] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let warning =
+            |dir: &std::path::Path| codex_sign_in_warning_at(dir.to_str().unwrap(), &root, &system);
+        fs::write(
+            system.join("config.toml"),
+            "cli_auth_credentials_store = 'auto'",
+        )
+        .unwrap();
+        assert_eq!(warning(&outside), None);
+        assert_eq!(warning(&account), Some("auto"));
+        let config = tmp.path().join("linked.toml");
+        fs::write(&config, "cli_auth_credentials_store = 'keyring'").unwrap();
+        symlink(config, account.join("config.toml")).unwrap();
+        assert_eq!(warning(&account), Some("keyring"));
+        assert!(dure_provider_profile::sign_in::codex_sign_in(&account, &system).is_err());
+        fs::write(
+            system.join("requirements.toml"),
+            "cli_auth_credentials_store = 'file'",
+        )
+        .unwrap();
+        assert_eq!(warning(&account), None);
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
