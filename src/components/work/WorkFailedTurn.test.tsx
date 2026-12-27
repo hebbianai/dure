@@ -807,8 +807,13 @@ it("offers the same in the Chat beside the card, and a press in either answers b
 	const row = fixture.page?.rows[0];
 	if (!fixture.page || !row) throw new Error("the fixture has a row");
 	const latestFailure = { itemId: "failed-beside", createdAtMs: 14_010, reason: "usage_limit" as const, userInput: "Review the login" };
-	const stopped = { ...row, item: { ...row.item, itemId: "failed-beside", createdAtMs: 14_010, body: { type: "lifecycle" as const, state: "turn_failed" as const, detail: "usage_limit" } } };
-	failed("usage_limit", { page: { ...fixture.page, rows: [stopped], latestFailure } as never }, groupedChat, true);
+	const item = { ...row.item, turnId: "turn-beside", createdAtMs: 14_010 };
+	const asked = { ...row, item: { ...item, itemId: "asked-beside", body: { type: "message" as const, role: "user" as const, markdown: "Review the login" } } };
+	const stopped = {
+		cursor: { ...row.cursor, sequence: 2 },
+		item: { ...item, itemId: "failed-beside", body: { type: "lifecycle" as const, state: "turn_failed" as const, detail: "usage_limit" } },
+	};
+	failed("usage_limit", { page: { ...fixture.page, rows: [asked, stopped], latestFailure } as never }, groupedChat, true);
 	render(<TooltipProvider><WorkConversation agent={groupedChat} /></TooltipProvider>);
 	await waitFor(() => expect(screen.getAllByRole("button", { name: withNeon })).toHaveLength(2));
 	expect(screen.queryByRole("button", { name: t("agents.chat.recovery.chooseModel") })).toBeNull();
