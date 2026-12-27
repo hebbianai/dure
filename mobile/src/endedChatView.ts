@@ -164,11 +164,9 @@ function closedLine(
         button.remove();
         return;
       }
-      state.textContent = t({
-        account_unavailable: "terminal.recovery.accountUnavailable",
-        folder_gone: "agents.startFailure.folderGone",
-        failed: "terminal.recovery.resumeFailed",
-      }[problem]);
+      state.textContent = problem === "account_unavailable"
+        ? t("agents.runtime.keptLogin.check", { check: t("terminal.recovery.checkOnComputer") })
+        : t(problem === "folder_gone" ? "agents.startFailure.folderGone" : "terminal.recovery.resumeFailed");
       button.textContent = t("terminal.recovery.resume");
       button.removeAttribute("aria-busy");
       button.disabled = false;
