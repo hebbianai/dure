@@ -42,6 +42,7 @@ import { workspacePerformance } from "@/lib/workspace/performance/workspacePerfo
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { codexLogin } from "@/test/loginUsageFixture";
 import type { Project, SshHostConfig } from "@/types";
@@ -959,7 +960,7 @@ describe("StructuredAgentPanel mount", () => {
 		mocks.chatHook.mockReturnValue({
 			...mocks.chatHook(),
 			page: {
-				rows: [],
+				...chatComposerSessionFixture("antigravity").page,
 				latestFailure: { itemId: "failed-agy", createdAtMs: at, reason: "usage_limit", userInput: "Review" },
 			},
 		});
