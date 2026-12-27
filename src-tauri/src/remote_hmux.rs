@@ -2756,7 +2756,10 @@ mod tests {
             remote_recipe_with_selection(recipe(), "claude", Some(&model), Some(&effort)).unwrap();
         let line = selected.command_template().last().unwrap();
         let options = line.find("--model claude-sonnet-5-6 --effort max");
-        assert!(options.is_some_and(|at| at < line.find("--resume").unwrap()), "{line}");
+        assert!(
+            options.is_some_and(|at| at < line.find("--resume").unwrap()),
+            "{line}"
+        );
         let plain = remote_recipe_with_selection(recipe(), "claude", None, None).unwrap();
         assert_eq!(plain.command_template(), recipe().command_template());
     }
