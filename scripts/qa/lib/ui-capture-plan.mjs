@@ -15,7 +15,7 @@ const restingTerminal = {
 const backendCommands = {
   page: "scripts/qa/backend-host-setup.fixture.html",
   scenes: ["en", "ko"].flatMap((lang) =>
-    ["on", "off", "shared", "paired", "absent"].map((state) => `commands-${lang}-${state}`)),
+    ["on", "off", "shared", "shared-off", "paired", "absent"].map((state) => `commands-${lang}-${state}`)),
 };
 
 const launchAccount = {

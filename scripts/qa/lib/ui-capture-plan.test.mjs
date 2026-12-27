@@ -63,7 +63,7 @@ describe("ui:capture fixtures", () => {
       const fixture = UI_CAPTURE_FIXTURES[width === 900 ? "backend-commands-narrow" : "backend-commands"];
       expect(fixture?.viewport.width).toBe(width);
       for (const lang of ["en", "ko"]) {
-        for (const state of ["on", "off", "shared", "paired", "absent"]) {
+        for (const state of ["on", "off", "shared", "shared-off", "paired", "absent"]) {
           expect(uiCaptureViews(fixture)).toContainEqual({ scene: `commands-${lang}-${state}`, theme: "dark" });
         }
       }

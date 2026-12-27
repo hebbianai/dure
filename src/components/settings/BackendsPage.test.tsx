@@ -645,7 +645,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			await act(async () => useStore.getState().setNotifyPrefs({ agentMessage: true }));
 			expect(toggle("build").getAttribute("aria-checked")).toBe("true");
 			expect(row("build")?.textContent).not.toContain("Turning it off here");
-			expect(row("build")?.textContent).not.toContain("A phone paired with");
+			expect(row("build")?.textContent).not.toContain("paired with");
 			act(() => useStore.getState().setNotifyPrefs({ enabled: false }));
 			expect(screen.queryByRole("switch", { name })).toBeNull();
 		});
@@ -662,6 +662,8 @@ describe("BackendsPage with SSH Hosts", () => {
 			expect(row("twin")?.textContent).toContain("Turning it off here turns it off for Build box too.");
 			fireEvent.click(toggle("twin"));
 			expect(toggle("build").getAttribute("aria-checked")).toBe("false");
+			expect(row("build")?.textContent).toContain("Turning it on here turns it on for Twin too.");
+			expect(row("build")?.textContent).not.toContain("Turning it off here");
 			expect([...useStore.getState().notifyPrefs.commandMessagesOff].sort()).toEqual(["build", "twin"]);
 			fireEvent.click(toggle("build"));
 			expect(toggle("twin").getAttribute("aria-checked")).toBe("true");
@@ -697,22 +699,20 @@ describe("BackendsPage with SSH Hosts", () => {
 				...phone, held_hosts: [{ box_id: build.id, device_id: "there" }],
 			}]);
 			await showRead([pinned()], [linked], [build]);
-			expect(row("build")?.textContent).toContain("A phone paired with Build box itself still gets them from there.");
-			expect(row("build")?.textContent).toContain("My phone");
+			expect(row("build")?.textContent).toContain("My phone is paired with Build box itself and still gets them from there.");
 		});
 
 		it("names a phone the server already listed without asking it again", async () => {
 			vi.mocked(system.hubDevices).mockResolvedValue([phone]);
 			const list = vi.spyOn(hostPhones, "hubHostPhones").mockResolvedValue({
-				state: "on", devices: [{ device_id: "second", label: "Field phone" }],
+				state: "on", devices: [{ device_id: "second", label: "Field phone" }, { device_id: "third", label: "Tablet" }],
 			});
 			const hook = renderHook(() => useServerPhones(false));
 			await act(async () => { await hook.result.current.devices("build"); });
 			hook.unmount();
 			await showRead([pinned()], [linked], [build]);
 			expect(list).toHaveBeenCalledOnce();
-			expect(row("build")?.textContent).toContain("A phone paired with Build box itself still gets them from there.");
-			expect(row("build")?.textContent).toContain("Field phone");
+			expect(row("build")?.textContent).toContain("Field phone and Tablet are paired with Build box itself and still get them from there.");
 		});
 	});
 

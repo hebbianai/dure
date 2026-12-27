@@ -51,9 +51,9 @@ import "@/index.css";
 
 const query = new URLSearchParams(location.search);
 const requested = query.get("scene") ?? "page";
-// commands-{en,ko}-{on,off,shared,paired,absent} shows the whole dialog.
-const commands = /^commands-(en|ko)-(on|off|shared|paired|absent)$/.exec(requested);
-const scene = commands ? (commands[2] === "shared" ? "shared-both" : "shared") : requested;
+// commands-{en,ko}-{on,off,shared,shared-off,paired,absent} shows the whole dialog.
+const commands = /^commands-(en|ko)-(on|off|shared|shared-off|paired|absent)$/.exec(requested);
+const scene = commands ? (commands[2].startsWith("shared") ? "shared-both" : "shared") : requested;
 const pins = scene.startsWith("pins-");
 /** Two Hosts of one backend. */
 const both = [
@@ -377,7 +377,7 @@ function seed() {
 	});
 	if (commands) {
 		useStore.getState().setNotifyPrefs({
-			commandMessagesOff: commands[2] === "off" || commands[2] === "paired" ? ["build-box"] : [],
+			commandMessagesOff: ["off", "shared-off", "paired"].includes(commands[2]) ? ["build-box"] : [],
 		});
 	}
 	const [nas, edge] = REPLACED_ELSEWHERE;

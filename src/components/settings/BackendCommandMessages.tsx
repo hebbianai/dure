@@ -3,7 +3,7 @@ import { KeepWhole } from "@/components/common/KeepWhole";
 import { useBackendCommandMessages } from "@/components/settings/useBackendsPageState";
 import { knownServerPhones } from "@/components/settings/useServerPhones";
 import { Switch } from "@/components/ui/switch";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { backendProfileIds, type DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import type { PairedDevice } from "@/lib/ipc/system";
 import type { BackendHostRow } from "@/lib/platform/backendHostRows";
@@ -48,12 +48,23 @@ export function BackendCommandMessages({
 						/>
 					</p>
 					{others.length > 0 && (
-						<p>{t("settings.backends.commandMessages.offTogether", { host: others.join(", ") })}</p>
+						<p>
+							{t(
+								enabled
+									? "settings.backends.commandMessages.offTogether"
+									: "settings.backends.commandMessages.onTogether",
+								{ host: listOf(others) },
+							)}
+						</p>
 					)}
 					{direct.length > 0 && (
 						<p>
-							{t("settings.backends.commandMessages.direct", { server: nameOf(profileId) })}{" "}
-							({direct.map(({ label }) => label).join(", ")})
+							{t(
+								direct.length === 1
+									? "settings.backends.commandMessages.direct.one"
+									: "settings.backends.commandMessages.direct.other",
+								{ phones: listOf(direct.map(({ label }) => label)), server: nameOf(profileId) },
+							)}
 						</p>
 					)}
 				</div>
