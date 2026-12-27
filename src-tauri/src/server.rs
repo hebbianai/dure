@@ -15,11 +15,13 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tiny_http::{Header, Method, Response};
 
+mod awake;
 mod frontend_receipt;
 pub(crate) mod launch_queries;
 mod listener;
 mod replayable_request;
 mod request_broker;
+use awake::{Awake, AwakeForRequest};
 use frontend_receipt::{
     dispatch_frontend_receipt, remote_receipt_busy, wait_for_frontend_receipt, waits_on_remote_host,
 };
@@ -870,7 +872,8 @@ pub fn start(
     // The accept loop below only authenticates, rate-limits and answers the
     // reporting routes, none of which waits on the WebView, so a liveness check
     // is never queued behind a pane request.
-    let (control_sender, control_requests) = mpsc::channel::<tiny_http::Request>();
+    let (control_sender, control_requests) = mpsc::channel::<(tiny_http::Request, AwakeForRequest)>();
+    let awake = Awake::new(app.clone());
     let control_app = app.clone();
     let control_broker = Arc::clone(&broker);
     let control_waiters = Arc::clone(&remote_receipt_waiters);
@@ -879,7 +882,7 @@ pub fn start(
         .spawn(move || {
             let (app, broker, remote_receipt_waiters) =
                 (control_app, control_broker, control_waiters);
-            for mut req in control_requests {
+            for (mut req, awake) in control_requests {
                 let url = req.url().to_string();
                 let method = req.method().clone();
                 if method == Method::Post && url == "/transcript" {
@@ -1166,7 +1169,15 @@ pub fn start(
                 // POST actions are handled by the frontend, where DockView and the
                 // application store live.
                 if let Some(route) = frontend_route(&method, &url) {
-                    serve_frontend_route(req, route, &url, &app, &broker, &remote_receipt_waiters);
+                    serve_frontend_route(
+                        req,
+                        awake,
+                        route,
+                        &url,
+                        &app,
+                        &broker,
+                        &remote_receipt_waiters,
+                    );
                     continue;
                 }
 
@@ -1283,7 +1294,9 @@ pub fn start(
             }
 
             if scope == Some(RouteScope::Control) {
-                if let Err(mpsc::SendError(req)) = control_sender.send(req) {
+                if let Err(mpsc::SendError((req, _awake))) =
+                    control_sender.send((req, awake.for_request()))
+                {
                     let _ = req.respond(json_response(
                         503,
                         serde_json::json!({
@@ -1319,7 +1332,15 @@ pub fn start(
             }
 
             if let Some(route) = frontend_route(&method, &url) {
-                serve_frontend_route(req, route, &url, &app, &broker, &remote_receipt_waiters);
+                serve_frontend_route(
+                    req,
+                    awake.for_request(),
+                    route,
+                    &url,
+                    &app,
+                    &broker,
+                    &remote_receipt_waiters,
+                );
                 continue;
             }
 
@@ -1347,6 +1368,7 @@ pub fn start(
 /// store live, and answers with its receipt when the route waits for one.
 fn serve_frontend_route(
     mut req: tiny_http::Request,
+    awake: AwakeForRequest,
     route: &'static FrontendRoute,
     url: &str,
     app: &AppHandle,
@@ -1551,7 +1573,7 @@ fn serve_frontend_route(
                 req_id.clone(),
                 action,
                 receiver,
-                permit,
+                (permit, awake),
             ) {
                 broker.cancel(&req_id);
                 eprintln!("could not start remote receipt worker: {error}");
