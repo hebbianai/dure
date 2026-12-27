@@ -26,8 +26,10 @@ const GATE_QUESTIONS = {
   terminal: "Something in the agent's terminal needs a person.",
 };
 
-/** What to say first of an agent that waits at its start. */
-export const RUNS_BUT_WAITS = "It runs, but it is not working yet.";
+/** What a receipt that stopped at the start can say of its agent: it tells how
+ * the start went, and the agent may have gone on or ended since. */
+const STARTED_NOT_WORKING = "The agent was started, but was not working yet.";
+const PROMPT_HELD = "agent_spawn_prompt_held";
 
 /** The evidence of the Run's runtime launch. */
 const launchEvidence = (receipt) => Array.isArray(receipt?.completed)
@@ -100,15 +102,19 @@ function taskPastGate(receipt, gate) {
 /** What `dure run` says about a Run whose prompt delivery stopped at a
  * first-run gate: that its agent runs, that only a person answers the gate, how to show them the agent's
  * waiting terminal, unless its pane is open in the app, and what becomes of
- * the task then. Null for any other Run. */
+ * the task then. Of a prompt the Host holds it says only that: `startWait`
+ * names what it waits on. Null for any other Run. */
 export function startupGateGuidance({ receipt, source }, presentation = null) {
+  if (receipt?.state !== "succeeded" && receipt?.recovery?.error_code === PROMPT_HELD) {
+    return `${STARTED_NOT_WORKING} Dure holds the task and types it once the agent takes one: do not send the task again.`;
+  }
   // The gate the delivery's failure names: a gate the launch recorded may have
   // been answered since, before the delivery stopped for another reason.
   const gate = receipt?.state === "succeeded" ? null : gateNamedBy(receipt?.recovery?.error_code);
   const task = gate && taskPastGate(receipt, gate);
   if (!task) return null;
   const session = launchEvidence(receipt)?.session;
-  return [`${RUNS_BUT_WAITS} ${gateGuidance({ gate, agentId: receipt.plan.agentId, sessionId: session?.sessionId, workspaceId: session?.workspaceId,
+  return [`${STARTED_NOT_WORKING} ${gateGuidance({ gate, agentId: receipt.plan.agentId, sessionId: session?.sessionId, workspaceId: session?.workspaceId,
     backendProfileId: source?.profileId }, presentation)}`, task].join("\n");
 }
 
@@ -126,7 +132,7 @@ const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === "agen
  * its agent stands at a first-run gate, its Host holds the prompt until the
  * agent takes one, or Dure asks the person about its folder before the start. */
 export const startWaits = (receipt) => receipt?.state !== "succeeded" && (waitsForFolderTrust(receipt) ||
-  receipt?.recovery?.error_code === "agent_spawn_prompt_held" || gateNamedBy(receipt?.recovery?.error_code) !== null);
+  receipt?.recovery?.error_code === PROMPT_HELD || gateNamedBy(receipt?.recovery?.error_code) !== null);
 
 /** Where a Run stands whose folder the person hasn't trusted, whoever started
  * it: Dure asks them in its own window and starts the agent on their answer,

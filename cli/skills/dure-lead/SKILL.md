@@ -135,8 +135,9 @@ For standard input, use `--prompt-file -` or a positional `-`. A worker started
 by another agent appears in Work under its lead without opening a Space pane.
 Pass `--space` to request a pane. Closing a pane never stops its agent.
 
-Remove the label again if `dure run` fails, so a second lead never starts a
-second worker on the same issue.
+Remove the label again if `dure run` made no worker, so that the issue is free for
+another try. Keep it on exits 3 and 4: the worker was made, and a second lead must
+not start another on the same issue.
 
 Read the receipt before moving on. Exit 0 means setup and prompt delivery
 finished; it does not mean the worker understood anything. Keep, per worker:
