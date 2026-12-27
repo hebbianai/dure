@@ -196,6 +196,8 @@ export const work: Record<string, string> = {
 	"work.new.recoverySaveFailed": "Impossible d’enregistrer ce démarrage pour le récupérer. Gardez cette fenêtre ouverte et réessayez.",
 	"work.new.notStarted": "Rien n’a démarré. Vous pouvez modifier ce brouillon et le renvoyer.",
 	"work.new.folderWaits": "L'agent attend que vous indiquiez si vous faites confiance à son dossier.",
+	"work.new.providerNotInstalled": "{provider} n'est pas encore installé sur cet ordinateur.",
+	"work.new.useProvider": "Utiliser {provider}",
 	"work.new.installerFinished": "Le programme d’installation est terminé. Renvoyez pour démarrer {provider}.",
 	"work.new.promptUncertain": "L’agent a démarré, mais n’a pas confirmé la note. Consultez sa conversation avant de la renvoyer.",
 	"work.side.label": "Travail et détails de l’agent",

@@ -161,3 +161,27 @@ describe("the composer's microphone", () => {
 		expect(ipc.calls).toEqual(["start", "cancel"]);
 	});
 });
+
+describe("ChatComposerSendButton", () => {
+	afterEach(cleanup);
+
+	it("renders a spinner and aria-busy only when busy is passed", () => {
+		const view = render(<ChatComposerSendButton disabled={false} />);
+		const button = screen.getByRole("button", { name: t("agents.chat.send") });
+		expect(button.getAttribute("aria-busy")).toBeNull();
+		expect(button.querySelector(".dure-loader")).toBeNull();
+
+		view.rerender(
+			<ChatComposerSendButton
+				disabled
+				busy
+				label={t("agents.quickDispatch.progress.starting")}
+			/>,
+		);
+		const busyButton = screen.getByRole("button", {
+			name: t("agents.quickDispatch.progress.starting"),
+		});
+		expect(busyButton.getAttribute("aria-busy")).toBe("true");
+		expect(busyButton.querySelector(".dure-loader")).not.toBeNull();
+	});
+});
