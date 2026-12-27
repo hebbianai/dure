@@ -58,8 +58,28 @@ vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
   ...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
   listDureBackendProfilesIfAny: catalog.read,
 }));
+/** The removal's own steps, as they are unless a test answers for them. */
+const removal = vi.hoisted(() => ({ execute: vi.fn(), plan: vi.fn(), forget: vi.fn() }));
+vi.mock("@/lib/agents/resourceLifecycle", async (original) => {
+  const actual = await original<typeof import("@/lib/agents/resourceLifecycle")>();
+  return {
+    ...actual,
+    executeSshHostRemoval: (...args: Parameters<typeof actual.executeSshHostRemoval>) =>
+      (removal.execute(...args) as Promise<never> | undefined) ??
+      actual.executeSshHostRemoval(...args),
+  };
+});
 vi.mock("@/lib/agents/sshHostRemovalPlan", async (original) => ({
   ...(await original<typeof import("@/lib/agents/sshHostRemovalPlan")>()),
+  readSshHostRemovalPlan: async (hostId: string) =>
+    (await removal.plan()) ??
+    (await original<typeof import("@/lib/agents/sshHostRemovalPlan")>()).readSshHostRemovalPlan(hostId),
+  forgetSshHostBackendProfile: async (plan: SshHostRemovalPlan) => {
+    const actual = await original<typeof import("@/lib/agents/sshHostRemovalPlan")>();
+    return removal.forget.getMockImplementation()
+      ? removal.forget(plan)
+      : actual.forgetSshHostBackendProfile(plan);
+  },
   sshHostHasBackendProfile: async (hostId: string) => backendHosts.has(hostId),
   messagesStoppedWithHost: async () => messagesStopFor.hosts,
 }));
@@ -71,7 +91,13 @@ vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
 
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshPane } from "@/components/ssh/SshPane";
-import { t } from "@/lib/i18n";
+import {
+  planSshHostRemoval,
+  type SshHostRemovalPlan,
+} from "@/lib/agents/sshHostRemovalPlan";
+import { SshHostUnreachedError } from "@/lib/agents/sshHostUnreached";
+import { setLang, t } from "@/lib/i18n";
+import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { updateSshHostCredentialsDurably } from "@/lib/ssh/sshCredentialLifecycle";
 import {
   SSH_CONFIG_HOST_DRAG_TYPE,
@@ -549,6 +575,147 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
         ),
       );
       expect(useStore.getState().sshHosts).toEqual([host]);
+    });
+  });
+
+  describe("when the server could not be reached to stop its agents (#4297)", () => {
+    const name = "build-box-".repeat(12);
+    const host: SshHostConfig = {
+      id: "ssh-build",
+      name,
+      host: "build.example.com",
+      port: 22,
+      user: "me",
+      auth: "auto",
+    };
+    const chat = (id: string) =>
+      agentFixture({ id, projectId: id, sessionId: id, sessionKind: "ssh" });
+    const unreached = new SshHostUnreachedError("hmux_ssh_unreachable: gone");
+    const fail = async (error: unknown, agents = 1) => {
+      removal.execute.mockRejectedValueOnce(error);
+      useStore.setState({ sshHosts: [host] });
+      render(<SshPane />);
+      fireEvent.contextMenu(
+        document.querySelector<HTMLElement>('[data-ssh-host="me@build.example.com:22"]')!,
+      );
+      const plan = {
+        ...planSshHostRemoval(host.id),
+        agents: Array.from({ length: agents }, (_, index) => chat(`agent-${index}`)),
+      };
+      removal.plan.mockResolvedValueOnce(plan);
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: t("ssh.removeHost.action") }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: t("ssh.removeHost.confirmLabel") }));
+      return plan;
+    };
+    const appOnly = () => screen.getByRole("button", { name: t("ssh.removeHost.fromAppOnly") });
+    const keep = () => screen.getByRole("button", { name: t("ssh.removeHost.keep") });
+
+    beforeEach(() => {
+      removal.forget.mockResolvedValue(undefined);
+    });
+
+    afterEach(() => {
+      removal.execute.mockReset();
+      removal.plan.mockReset();
+      removal.forget.mockReset();
+      setLang("ko");
+    });
+
+    it.each([
+      ["en", 1, `Dure could not reach '${name}' to stop its agent. If you remove it from this app only, the agent may still be running there.`],
+      ["en", 2, `Dure could not reach '${name}' to stop its 2 agents. If you remove it from this app only, they may still be running there.`],
+      ["ko", 1, `Dure가 '${name}'에 연결하지 못해 그곳의 에이전트를 중지하지 못했습니다. 이 앱에서만 제거하면 에이전트가 그곳에서 계속 실행 중일 수 있습니다.`],
+      ["ko", 2, `Dure가 '${name}'에 연결하지 못해 그곳의 에이전트 2개를 중지하지 못했습니다. 이 앱에서만 제거하면 에이전트들이 그곳에서 계속 실행 중일 수 있습니다.`],
+    ] as const)("says so in %s for %i, with the whole name, and keeps it by default", async (language, agents, text) => {
+      const { message } = await import("@tauri-apps/plugin-dialog");
+      setLang(language);
+      await fail(unreached, agents);
+
+      const dialog = await screen.findByRole("dialog");
+      const said = within(dialog).getByText(text);
+      expect(said.className).not.toMatch(/line-clamp|truncate/);
+      expect(document.activeElement).toBe(keep());
+      expect(appOnly().textContent).toBe(
+        language === "en" ? "Remove from this app only" : "이 앱에서만 제거",
+      );
+      expect(message).not.toHaveBeenCalled();
+    });
+
+    it("removes it from this app only, once, however often it is pressed", async () => {
+      const plan = await fail(unreached);
+      await screen.findByRole("dialog");
+      let done = () => {};
+      removal.execute.mockImplementationOnce(
+        () => new Promise((resolve) => (done = () => resolve(plan))),
+      );
+      const button = appOnly();
+      act(() => {
+        button.click();
+        button.click();
+      });
+      fireEvent.click(button);
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+
+      expect(removal.execute).toHaveBeenCalledTimes(2);
+      expect(removal.execute).toHaveBeenLastCalledWith(plan, { fromAppOnly: true });
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(removal.forget).not.toHaveBeenCalled();
+      await act(async () => done());
+
+      // This computer's backend profile for it goes the way it always does.
+      await waitFor(() => expect(removal.forget).toHaveBeenCalledExactlyOnceWith(plan));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    });
+
+    it.each([
+      ["Keep", () => fireEvent.click(keep())],
+      ["Escape", () => fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })],
+    ])("changes nothing on %s", async (_way, close) => {
+      await fail(unreached);
+      await screen.findByRole("dialog");
+      close();
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(removal.execute).toHaveBeenCalledOnce();
+      expect(removal.forget).not.toHaveBeenCalled();
+      expect(useStore.getState().sshHosts).toEqual([host]);
+    });
+
+    it("says that it was kept, as ever, when its agents changed since the question", async () => {
+      const { message } = await import("@tauri-apps/plugin-dialog");
+      await fail(unreached);
+      await screen.findByRole("dialog");
+      const changed = new PaneCommandError("pane_changed", "SSH host scope changed");
+      removal.execute.mockRejectedValueOnce(changed);
+      fireEvent.click(appOnly());
+
+      await waitFor(() =>
+        expect(message).toHaveBeenCalledExactlyOnceWith(
+          t("ssh.removeHost.cleanupFailed", { error: String(changed) }),
+          { title: t("ssh.removeHost.failedTitle"), kind: "error" },
+        ),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(removal.forget).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      new PaneCommandError("pane_changed", "SSH host scope changed"),
+      new Error("the stop was refused"),
+      "hmux_ssh_unreachable: could not be reached",
+    ])("offers nothing more after another failure (%s)", async (error) => {
+      const { message } = await import("@tauri-apps/plugin-dialog");
+      await fail(error);
+
+      await waitFor(() =>
+        expect(message).toHaveBeenCalledExactlyOnceWith(
+          t("ssh.removeHost.cleanupFailed", { error: String(error) }),
+          { title: t("ssh.removeHost.failedTitle"), kind: "error" },
+        ),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
   });
 

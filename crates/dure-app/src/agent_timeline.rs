@@ -403,7 +403,7 @@ pub use prompt_take_up::waiting_prompts;
 
 mod failed_turn_resend;
 pub use failed_turn_resend::{
-    cut_turn_only_messages, cut_turn_unread_messages, failed_turn_holds_only_its_message,
+    cut_turn_only_messages, cut_turn_unread_messages, failed_turn_only_message,
     provider_process_exited,
 };
 
@@ -1755,6 +1755,13 @@ impl AgentTimelineReadV1 {
     }
 }
 
+/// Local instructions for the existing effect-completion transaction.
+/// A retry has no turn boundary. Diagnostics may still explain the wait.
+pub struct AgentTurnAdmission {
+    pub retry: bool,
+    pub rows: Vec<AgentTimelineItemBodyV1>,
+}
+
 pub trait AgentTimelineStore: Send + Sync {
     fn create_agent_interaction<'a>(
         &'a self,
@@ -1891,6 +1898,14 @@ pub trait AgentTimelineStore: Send + Sync {
     fn complete_agent_turn_effect<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1> {
+        self.complete_agent_turn_effect_with_admission(completion, None)
+    }
+
+    fn complete_agent_turn_effect_with_admission<'a>(
+        &'a self,
+        completion: &'a AgentCompleteTurnEffectV1,
+        deferred: Option<AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
     /// Keeps the person's Stop of the turn `request` names, while that turn

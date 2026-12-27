@@ -26,6 +26,7 @@
 //! failure.
 
 use crate::error::{FailedJumpHost, JumpHostFailure, UNCLEAR};
+use crate::host_key::ServerConnection;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -136,6 +137,18 @@ pub(super) fn stopped(hops: &[HopLog], waiting_since: Option<SystemTime>) -> Sto
     Stopped::PastEveryHop
 }
 
+/// Whether a connection to the server behind `hops` may have stood. None did
+/// where a machine on the way could not connect to the next one, or this
+/// computer still dialled the first hop when time ran out for the route, still
+/// `waiting`, or for a later hop. A silent one may have taken the connection.
+pub(super) fn connection(hops: &[HopLog], waiting: bool) -> ServerConnection {
+    let read: Vec<Hop> = hops.iter().map(Hop::read).collect();
+    let timed_out = waiting || read.iter().any(|hop| hop.said == Some(Said::GaveUp));
+    let never_stood = read.iter().any(|hop| hop.dial_failed)
+        || (timed_out && read.first().is_some_and(|first| first.dials));
+    ServerConnection::unless(never_stood)
+}
+
 /// Whether the hop at `index` of a chain started at `started` was waited for
 /// long enough to say that it does not answer. Its turn came when the hop
 /// before it logged in, the last thing that one logs while it carries.
@@ -157,6 +170,10 @@ struct Hop {
     heard: bool,
     /// It logged in, or the connection it shares reached the next one.
     got_past: bool,
+    /// It dials its server itself, and no connection stood yet.
+    dials: bool,
+    /// It could not connect to its server, or its server to the next one.
+    dial_failed: bool,
     said: Option<Said>,
 }
 
@@ -209,10 +226,14 @@ impl Hop {
             "Authenticated to ",
             "debug1: mux_client_request_stdio_fwd: master session id: ",
         ]);
+        let heard = got_past || says(&["debug1: Remote protocol version "]);
+        let connected = heard || says(&["debug1: Connection established."]);
         Self {
             way,
-            heard: got_past || says(&["debug1: Remote protocol version "]),
+            heard,
             got_past,
+            dials: !connected && says(&["debug1: Connecting to "]),
+            dial_failed: lines().any(|line| could_not_connect(line, connected)),
             said: lines().find_map(went_wrong),
         }
     }
@@ -263,6 +284,23 @@ fn went_wrong(line: &str) -> Option<Said> {
         return None;
     };
     Some(Said::Failed(failure))
+}
+
+/// Whether `line` says that no connection stood: the hop's own to its server,
+/// unless it is `connected`, or its server's to the next one. Only a reason
+/// that proves it counts, and some servers give none.
+fn could_not_connect(line: &str, connected: bool) -> bool {
+    const NO_WAY: [&str; 3] = ["No route to host", "unreachable", "Host is down"];
+    let why = match line.strip_prefix("ssh: ") {
+        Some(why) => (!connected).then_some(why),
+        None => line
+            .strip_prefix("channel ")
+            .and_then(|line| line.split_once(": open failed: connect failed: "))
+            .map(|(_, why)| why),
+    };
+    why.is_some_and(|why| {
+        reason(why) != JumpHostFailure::Other || NO_WAY.iter().any(|said| why.contains(said))
+    })
 }
 
 /// Whether `line` says that the hop's server ended the connection. Over
@@ -564,5 +602,68 @@ mod tests {
             assert_eq!(stopped, Stopped::PastEveryHop);
             assert_eq!(stopped.why(), None);
         }
+    }
+
+    /// Whether a connection to the server behind the chain of `logs`, which
+    /// ended or is `waiting`, may have stood.
+    fn stood(logs: &[&str], waiting: bool) -> bool {
+        connection(&Chain::new(logs).hops, waiting) == ServerConnection::MayHaveStood
+    }
+
+    #[test]
+    fn no_connection_stood_only_where_a_machine_on_the_way_says_so() {
+        const CONNECTED: &str = "debug1: Connection established.\n";
+        let past = format!("{DIALS}{CONNECTED}{SPOKE}{LOGGED_IN}");
+        for (why, may_have_stood) in [
+            ("Connection refused", false),
+            ("Connection timed out", false),
+            ("No route to host", false),
+            ("Network is unreachable", false),
+            ("Host is down", false),
+            ("Name or service not known", false),
+            // It took the connection first, or the reason is not known.
+            ("Connection reset by peer", true),
+            ("Too many open files", true),
+            ("", true),
+        ] {
+            let next = format!("{past}channel 0: open failed: connect failed: {why}\r\n");
+            assert_eq!(stood(&[&next], false), may_have_stood, "{why}");
+            assert_eq!(stood(&[&next, THROUGH], false), may_have_stood, "{why}");
+            let own = format!("{DIALS}ssh: connect to host 10.0.0.5 port 22: {why}\r\n");
+            assert_eq!(stood(&[&own, THROUGH], false), may_have_stood, "{why}");
+        }
+        let forbidden = format!(
+            "{past}channel 0: open failed: administratively prohibited: Connection refused\r\n"
+        );
+        assert!(stood(&[&forbidden], false));
+        let unnamed = "ssh: Could not resolve hostname a: Name or service not known\r\n";
+        assert!(!stood(&[unnamed, THROUGH], false));
+    }
+
+    #[test]
+    fn a_hop_that_did_not_answer_may_have_taken_the_connection() {
+        let connected = format!("{DIALS}debug1: Connection established.\n");
+        let past = format!("{connected}{SPOKE}{LOGGED_IN}");
+        // This computer's own dial of the first hop was still going on.
+        assert!(!stood(&[DIALS, THROUGH], true));
+        for logs in [
+            [connected.as_str(), THROUGH],
+            [&past, THROUGH],
+            // It did not get as far as dialling.
+            ["debug1: OpenSSH_9.6p1\n", THROUGH],
+        ] {
+            assert!(stood(&logs, true), "{logs:?}");
+        }
+        // Or a later hop gave up waiting for it.
+        let gave_up = format!("{THROUGH}{GAVE_UP}");
+        assert!(!stood(&[DIALS, &gave_up], false));
+        assert!(stood(&[&connected, &gave_up], false));
+        // It answered, and refused or was refused.
+        for said in [KEY_CHANGED, DENIED] {
+            let first = format!("{connected}{SPOKE}{said}");
+            assert!(stood(&[&first, THROUGH], false), "{said}");
+        }
+        // Its `ssh` ended while it dialled, and nothing says why.
+        assert!(stood(&[DIALS, THROUGH], false));
     }
 }

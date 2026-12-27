@@ -20,6 +20,7 @@ import {
 } from "@/lib/agents/needsPerson";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
+import type { LiveTurn } from "./workingTurn";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
 import { spacesRowFacets } from "@/lib/spaces/spacesViewProjection";
 import {
@@ -40,7 +41,7 @@ import { hostListing } from "./hostListing";
 import type { RemoteSession } from "./sessions";
 import { lifecycleDisplayState } from "./sessionRows";
 
-export interface HomeRow extends SpacesFacetSource {
+export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	readonly row: UnifiedRow;
 	/** The listing's shared lookup for matching a Host row to any of its pairings. */
 	readonly pairings?: HeldAccounts["hubs"];
@@ -441,7 +442,7 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 	// Kept by row key (`rowKey`): a full Host's own hub speaks only of its
 	// own account's rows, and while it answers with one only it speaks of it.
 	const hosts = hostListing(model);
-	const presentations = new Map<string, SessionPresentation>();
+	const presentations = new Map<string, SessionPresentation & LiveTurn>();
 	const failures = new Map<string, NeedsPersonFailure>();
 	const listings = new Map<string, HubComputer>();
 	/** The rows an answering computer has on itself, on none of its servers. */
@@ -455,7 +456,9 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 			if (!listings.has(key)) listings.set(key, { hubId: hub.hubId, label: hub.hubLabel });
 			if (session.box_id === "this-laptop" && !session.presentation?.hostId) own.add(key);
 			if (session.presentation && !presentations.has(key))
-				presentations.set(key, session.presentation);
+				presentations.set(key, hub.turnClock
+					? { ...session.presentation, turnClock: hub.turnClock }
+					: session.presentation);
 			const failure = failures.has(key) ? undefined : currentFailure(session);
 			if (failure) failures.set(key, failure);
 		}

@@ -6,6 +6,8 @@ import { bytesToBase64 } from "@/lib/platform/base64";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { createImageCache } from "./chatImages";
 import { t } from "./i18n";
+import { turnClock } from "./computerClock";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery, ReceivedFile } from "./personalCommands";
 import type { Draft } from "./personalKept";
 import { createTalkView, type TalkController, type TalkViewOptions } from "./talkView";
@@ -402,6 +404,124 @@ describe("talkView", () => {
 		// What it read stays; nothing is said of now.
 		expect(words()).toEqual(["Fix it.", "A or B?"]);
 		expect(status().hidden).toBe(true);
+	});
+
+	it.each([
+		[-60_000, "Working"], [59_999, "Working"], [60_000, "Working · 1 min"],
+		[599_000, "Working · 9 min"], [3_600_000, "Working · 1 hr"], [3_900_000, "Working · 1 hr 5 min"],
+	] as const)("uses Work's whole minutes at %i ms", async (elapsed, expected) => {
+		open();
+		await settle();
+		view?.agentWorks({ workingSinceMs: AT + 60_000 - elapsed, turnClock: turnClock(AT + 60_000, () => AT) });
+		expect(host.querySelector(".chat__status")?.textContent).toBe(expected);
+	});
+
+	it("uses the desktop's Korean words and time, including an unconfirmed report without a start", async () => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+		try {
+			open();
+			await settle();
+			const status = () => host.querySelector(".chat__status")?.textContent;
+			view?.agentWorks({ workingSinceMs: AT - 64 * 60_000, turnClock: turnClock(AT + 60_000, () => AT) });
+			expect(status()).toBe("작업 중 · 1시간 5분");
+			view?.agentWorks({ progressUnconfirmed: true, programReport: "테스트" });
+			expect(status()).toBe("진행 상태 미확인 · “테스트”");
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
+	});
+
+	it("quotes one bounded line, keeps counting without a read and stops at the end", async () => {
+		vi.useFakeTimers({ now: AT });
+		open({ now: Date.now });
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		const programReport = `  Run\r\n"a"\u202e\0\u200b\u2028${"🌱".repeat(500)}`;
+		const clock = turnClock(AT);
+		view?.agentWorks({ workingSinceMs: AT - 600_000, turnClock: clock, programReport });
+		expect(status().textContent).toBe(`Working · 10 min · “Run "a" ${"🌱".repeat(271)}…”`);
+		view?.agentWorks({ workingSinceMs: AT - 600_000, turnClock: clock, progressUnconfirmed: true });
+		expect(status().textContent).toBe("Progress unconfirmed · 10 min");
+		vi.advanceTimersByTime(60_000);
+		expect(status().textContent).toBe("Progress unconfirmed · 11 min");
+		expect(query).toHaveBeenCalledTimes(1);
+		view?.agentWorks(false);
+		vi.advanceTimersByTime(60_000);
+		expect(status().hidden).toBe(true);
+		expect(status().textContent).toBe("");
+	});
+
+	it.each([-10, 10])("keeps the working line on the computer clock despite a %i minute phone offset", async offset => {
+		vi.useFakeTimers({ now: AT + offset * 60_000 });
+		open({ now: Date.now });
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		const turn = { workingSinceMs: AT };
+		view?.agentWorks({ ...turn, turnClock: turnClock(AT) });
+		const words = status().querySelector(".working-turn");
+		expect(status().textContent).toBe("Working");
+		vi.advanceTimersByTime(60_000);
+		expect(status().textContent).toBe("Working · 1 min");
+		const clock = turnClock(AT + 60_000);
+		view?.agentWorks({ ...turn, turnClock: clock });
+		expect(status().querySelector(".working-turn")).toBe(words);
+		clock.pause();
+		vi.advanceTimersByTime(5 * 60_000);
+		expect(status().textContent).toBe("Working · 1 min");
+		clock.answer(AT + 6 * 60_000);
+		expect(status().textContent).toBe("Working · 6 min");
+		clock.answer(undefined);
+		expect(status().textContent).toBe("Working");
+		clock.answer(AT + 6 * 60_000);
+		query.mockRejectedValue(new Error("no route"));
+		view?.told();
+		await settle();
+		vi.advanceTimersByTime(60_000);
+		expect(status().hidden).toBe(true);
+		expect(status().textContent).toBe("");
+	});
+
+	it("never counts a turn without the computer clock or after the conversation read fails", async () => {
+		vi.useFakeTimers({ now: AT + 10 * 60_000 });
+		open({ now: Date.now });
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		view?.agentWorks({ workingSinceMs: AT });
+		expect(status().textContent).toBe("Working");
+		query.mockRejectedValue(new Error("no route"));
+		view?.told();
+		await settle();
+		vi.advanceTimersByTime(5 * 60_000);
+		expect(status().hidden).toBe(true);
+		expect(status().textContent).toBe("");
+	});
+
+	it("keeps the loader and status for an unchanged turn and only replaces the report when it changes", async () => {
+		open();
+		await settle();
+		const turn = { workingSinceMs: AT, programReport: "⚠️ Retrying ⚠︎" };
+		view?.agentWorks(turn);
+		const status = host.querySelector<HTMLElement>(".chat__status")!;
+		const loader = status.firstElementChild;
+		const label = status.querySelector(".working-turn");
+		const report = status.querySelector(".talk__report");
+		expect(loader).toBeTruthy();
+		view?.agentWorks({ ...turn });
+		expect(status.firstElementChild).toBe(loader);
+		expect(status.querySelector(".talk__report")).toBe(report);
+		expect(status.textContent).toBe("Working · “⚠️ Retrying ⚠︎”");
+		view?.agentWorks({ ...turn, programReport: "Testing" });
+		expect(status.firstElementChild).toBe(loader);
+		expect(status.querySelector(".working-turn")).toBe(label);
+		expect(status.textContent).toBe("Working · “Testing”");
+		view?.agentWorks({ ...turn, progressUnconfirmed: true });
+		expect(status.contains(loader)).toBe(false);
+		expect(status.textContent).toBe("Progress unconfirmed · “⚠️ Retrying ⚠︎”");
+		expect(status.querySelector(".talk__report")).toBe(report);
+		view?.agentWorks(turn);
+		expect(status.querySelector(".talk__report")).toBe(report);
+		expect(status.querySelector(".dure-loader")).toBeTruthy();
+		expect(status.textContent).toBe("Working · “⚠️ Retrying ⚠︎”");
 	});
 
 	it("reads and marks nothing while it isn't shown", async () => {

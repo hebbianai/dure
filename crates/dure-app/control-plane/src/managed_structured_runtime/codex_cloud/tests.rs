@@ -258,6 +258,7 @@ async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
     lost_client(
         &journal,
         &turn,
+        None,
         "Dure restarted while the turn was running.",
         false,
     )
@@ -368,11 +369,15 @@ fn assert_cloud_detail(page: &AgentTimelinePageV1, expected_code: &str, words: &
         "{:?}",
         error.item.body
     );
-    assert!(failed_turn_holds_only_its_message(
-        &page.rows,
-        &[],
-        &failed.item.item_id
-    ));
+    assert!(
+        failed_turn_only_message(
+            &page.rows,
+            &[],
+            &failed.item.item_id,
+            &dure_app::InputShownOnce::default()
+        )
+        .is_some()
+    );
 }
 
 #[tokio::test]
@@ -518,7 +523,11 @@ async fn a_changed_login_never_falls_back_to_the_default() {
     binding.provider_conversation_ref = Some(THREAD.into());
     assert_eq!(
         provider
-            .command(&binding, &intent(&binding, "again"))
+            .command(
+                &binding,
+                &intent(&binding, "again"),
+                &mut Clients::default()
+            )
             .await
             .unwrap_err()
             .code,
@@ -538,7 +547,11 @@ async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
         .await;
     binding.execution_profile = login;
     let command = provider
-        .command(&binding, &intent(&binding, "first"))
+        .command(
+            &binding,
+            &intent(&binding, "first"),
+            &mut Clients::default(),
+        )
         .await
         .unwrap();
     assert!(
@@ -547,5 +560,84 @@ async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
             .get_envs()
             .any(|(_, value)| value == Some(folder.as_os_str())),
         "{command:?}"
+    );
+}
+
+#[tokio::test]
+async fn only_a_refusal_before_start_can_mean_the_cloud_thread_is_busy() {
+    let (_temp, provider, mut binding) =
+        cloud("echo 'Error: remote thread already has an active turn' >&2; exit 1").await;
+    binding.provider_conversation_ref = Some(THREAD.into());
+    let (_tx, rx) = oneshot::channel();
+    let error = provider
+        .start_reserved(
+            &binding,
+            &intent(&binding, "again"),
+            ReservedInput::Direct,
+            rx,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "cloud_thread_busy");
+}
+
+#[tokio::test]
+async fn an_active_turn_error_after_start_does_not_requeue_the_message() {
+    let (_temp, provider, binding) = cloud(&format!(
+        r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"error","message":"remote thread already has an active turn"}}'
+echo '{{"type":"turn.failed","error":{{"message":"remote thread already has an active turn"}}}}'
+"#
+    ))
+    .await;
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "first"), None)
+        .await
+        .unwrap();
+    let page = finished(&provider, &binding).await;
+    assert_eq!(
+        turn_boundaries(&page),
+        ["TurnStarted", "TurnFailed provider_error"]
+    );
+    assert_cloud_detail(&page, "cloud_turn_failed", "Check the thread");
+    assert!(page.queued_inputs.inputs.is_empty());
+}
+
+#[tokio::test]
+async fn an_automatic_turn_keeps_the_normal_cloud_failure_row() {
+    let (_dir, mut provider, binding) = cloud(&format!(
+        r#"
+if [ "$4" = resume ]; then echo 'Error: remote thread already has an active turn' >&2; exit 1; fi
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"turn.completed"}}'
+"#
+    ))
+    .await;
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "first"), None)
+        .await
+        .unwrap();
+    let page = finished(&provider, &binding).await;
+    // As for goal, recovery and Continue, the service has already journaled the start.
+    let goal = intent(&page.binding, "goal");
+    provider.first_message = goal.client_message_id.clone();
+    let error = provider
+        .service
+        .start_turn(&provider, &goal, None)
+        .await
+        .unwrap_err();
+    let crate::agent_conversation::AgentConversationErrorV1::Provider(error) = error else {
+        panic!("expected provider failure")
+    };
+    assert_eq!(error.code, "cloud_turn_failed");
+    assert_cloud_detail(
+        &newest_page(&provider.service, &binding).await,
+        "cloud_turn_failed",
+        "Check the thread",
     );
 }
