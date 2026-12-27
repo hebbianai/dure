@@ -36,6 +36,10 @@ const EVERYTHING: AppCommandContext = {
 		{ key: '["dure.github","dure.github.views","dure.github.issues"]', name: "GitHub", keywords: ["GitHub"] },
 	],
 	shownView: "spaces",
+	sshHosts: [
+		{ id: "host-prod", name: "prod", address: "ubuntu@prod.example.com:22" },
+		{ id: "host-dev", name: "dev-box", address: "me@10.0.0.5:2222" },
+	],
 };
 
 const NOTHING: AppCommandContext = {
@@ -49,6 +53,7 @@ const NOTHING: AppCommandContext = {
 	proInterface: false,
 	views: [],
 	shownView: null,
+	sshHosts: [],
 };
 
 function itemFor(id: string, context = EVERYTHING, overrides = {}) {
@@ -197,6 +202,42 @@ describe("view commands (#2847)", () => {
 	});
 });
 
+function sshHostRows(context = EVERYTHING) {
+	return appCommandSearchItems(context, {}).filter((item) =>
+		item.id.startsWith("command:app:open-ssh-terminal:"),
+	);
+}
+
+describe("SSH host terminal commands (#4620)", () => {
+	it("offers one Open SSH terminal command per registered SSH host", () => {
+		const rows = sshHostRows();
+		expect(rows.map(({ title }) => title)).toEqual([
+			t("search.appCommand.openSshTerminal", { name: "prod" }),
+			t("search.appCommand.openSshTerminal", { name: "dev-box" }),
+		]);
+		expect(rows.map(({ detail }) => detail)).toEqual([
+			"ubuntu@prod.example.com:22",
+			"me@10.0.0.5:2222",
+		]);
+		expect(rows.map(({ action }) => action)).toEqual([
+			{
+				type: "app-command",
+				command: "open-ssh-terminal",
+				hostId: "host-prod",
+			},
+			{
+				type: "app-command",
+				command: "open-ssh-terminal",
+				hostId: "host-dev",
+			},
+		]);
+	});
+
+	it("offers no SSH terminal host commands when no SSH hosts are registered", () => {
+		expect(sshHostRows(NOTHING)).toEqual([]);
+	});
+});
+
 describe("Space commands", () => {
 	it("offers a switch to every other Space, in tab-strip order", () => {
 		const rows = spaceRows();
@@ -284,7 +325,9 @@ describe("app command matching", () => {
 
 	it("finds a view off the rail by its name", () => {
 		expect(firstId("> sessions")).toBe("command:app:open-view:recovery");
-		expect(firstId("> ssh")).toBe("command:app:open-view:ssh");
+		expect(
+			rankNativeSearchItems(items, "> ssh").map(({ id }) => id),
+		).toContain("command:app:open-view:ssh");
 		expect(firstId("> github")).toBe(
 			'command:app:open-view:["dure.github","dure.github.views","dure.github.issues"]',
 		);
@@ -293,6 +336,14 @@ describe("app command matching", () => {
 	it("finds a Space by its name", () => {
 		expect(firstId("> plan")).toBe("command:app:switch-desktop:desk-plan");
 		expect(firstId("> switch api")).toBe("command:app:switch-desktop:desk-api");
+	});
+
+	it("finds an SSH host terminal command by host name or address", () => {
+		expect(firstId("> prod")).toBe("command:app:open-ssh-terminal:host-prod");
+		expect(firstId("> ssh dev-box")).toBe(
+			"command:app:open-ssh-terminal:host-dev",
+		);
+		expect(firstId("> 10.0.0.5")).toBe("command:app:open-ssh-terminal:host-dev");
 	});
 
 	it("does not start the list on a row Enter cannot run", () => {

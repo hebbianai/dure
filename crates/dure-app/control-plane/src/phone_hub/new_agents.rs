@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use super::chats::BackendChats;
 use crate::agent_start;
+use crate::refusal_record::AskedStart;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
@@ -99,8 +100,18 @@ impl AgentSpawnBackend for NewAgents {
                             return Err(BackendDispatchError::terminal("phone_not_paired")
                                 .with_message(ENDED));
                         }
-                        agent_start::start(&state, &authority, agent_start::Source::Phone, &body)
-                            .await
+                        let asked = AskedStart::of(agent_start::OPERATION, &body);
+                        let answer = agent_start::start(
+                            &state,
+                            &authority,
+                            agent_start::Source::Phone,
+                            &body,
+                        )
+                        .await;
+                        if let Some(asked) = asked {
+                            asked.answered(&state, &answer);
+                        }
+                        answer
                     }
                     Ask::Status => {
                         let body = serde_json::from_value(body).map_err(|_| {
