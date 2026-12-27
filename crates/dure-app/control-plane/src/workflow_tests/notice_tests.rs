@@ -627,7 +627,9 @@ async fn the_sender_is_keyed_as_the_phone_lists_it() {
 
 /// Opens the notice feed over the socket, as an app does, and returns the
 /// subscriber its opening named, with the connection to read events from.
-async fn subscribe(state: &Arc<ServiceState>) -> (String, tokio::io::BufReader<UnixStream>) {
+async fn subscribe(
+    state: &Arc<ServiceState>,
+) -> (String, tokio::io::BufReader<tokio::net::UnixStream>) {
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
     let request = json!({
         "schemaVersion": 1,
@@ -647,8 +649,8 @@ async fn subscribe(state: &Arc<ServiceState>) -> (String, tokio::io::BufReader<U
         "body": { "schemaVersion": 1 },
         "connection": { "mode": "persistent_v1" },
     });
-    let (client, server) = UnixStream::pair().unwrap();
-    tokio::spawn(handle_connection(Arc::clone(state), server));
+    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    tokio::spawn(handle_connection(Arc::clone(state), server.into()));
     let mut client = tokio::io::BufReader::new(client);
     let mut line = serde_json::to_vec(&request).unwrap();
     line.push(b'\n');
@@ -663,7 +665,7 @@ async fn subscribe(state: &Arc<ServiceState>) -> (String, tokio::io::BufReader<U
     (subscriber, client)
 }
 
-async fn next_event(feed: &mut tokio::io::BufReader<UnixStream>) -> Value {
+async fn next_event(feed: &mut tokio::io::BufReader<tokio::net::UnixStream>) -> Value {
     use tokio::io::AsyncBufReadExt as _;
     let mut line = String::new();
     tokio::time::timeout(Duration::from_secs(10), feed.read_line(&mut line))

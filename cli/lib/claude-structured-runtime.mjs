@@ -230,9 +230,7 @@ export function resolveBundledClaudeStructuredRuntime({
   cliScriptPath,
   nodeExecutable = process.execPath,
   nodeVersion = process.versions.node,
-  platform = process.platform,
 }) {
-  if (platform !== "darwin" && platform !== "linux") return null;
   const payload = resolveBundledClaudeStructuredRuntimePayload({
     cliScriptPath,
     nodeVersion,
