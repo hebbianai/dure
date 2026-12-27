@@ -74,8 +74,7 @@ function fixture(panels: IDockviewPanel[] = []) {
 		resolveRoute: vi.fn(async () => authority),
 		client: vi.fn(() => ({ observe })),
 		dockview: vi.fn(() => api),
-		prepareSpace: vi.fn(),
-		waitForSpace: vi.fn(async () => api),
+		mountSpace: vi.fn(async () => api),
 		open: vi.fn(
 			(
 				options: Parameters<
@@ -123,7 +122,7 @@ function mounted() {
 	});
 	const f = fixture();
 	f.spies.dockview.mockReturnValue(api);
-	f.spies.waitForSpace.mockResolvedValue(api);
+	f.spies.mountSpace.mockResolvedValue(api);
 	f.spies.open.mockImplementation(openOrFocusPanel);
 	return { ...f, api };
 }
@@ -316,15 +315,14 @@ it("rejects a replaced backend, resource, missing page or failed observation bef
 
 it("revalidates the exact Space and mounted Dockview after asynchronous preparation", async () => {
 	const f = fixture();
-	f.spies.dockview.mockReturnValueOnce(undefined as unknown as DockviewApi);
-	f.spies.waitForSpace.mockImplementation(async () => {
+	f.spies.mountSpace.mockImplementation(async () => {
 		f.spies.dockview.mockReturnValue({ panels: [] } as unknown as DockviewApi);
 		return f.api;
 	});
 	await expect(presentBrowserPage(request, f.runtime)).rejects.toMatchObject({
 		code: "browser_presentation_workspace_changed",
 	});
-	expect(f.spies.prepareSpace).toHaveBeenCalledWith(request.spaceId);
+	expect(f.spies.mountSpace).toHaveBeenCalledWith(request.spaceId);
 	expect(f.spies.open).not.toHaveBeenCalled();
 });
 

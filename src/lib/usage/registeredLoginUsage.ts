@@ -61,8 +61,9 @@ export interface RegisteredLoginUsage {
 	weekly: LoginUsageWindow | null;
 	/** Each model's own weekly window, by the provider's name for the model. */
 	modelWeekly: (LoginUsageWindow & { model: string })[];
-	/** Windows Dure does not know. Their names are identifiers, not shown. */
-	otherWindows: LoginUsageWindow[];
+	/** Windows beside those above. Their names are identifiers, not shown,
+	 * so only one Dure has a word for keeps it. */
+	otherWindows: (LoginUsageWindow & { name?: "monthly" })[];
 	/** Windows over one group of models (Antigravity's quotas). */
 	groupWindows: (LoginUsageWindow & { group: string; window: string })[];
 	/** Every group of models the reading names, its windows that reset
@@ -194,7 +195,11 @@ export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 		weekly: usageWindow(usage.weekly),
 		modelWeekly: namedWindows(usage.modelWeekly, "model"),
 		otherWindows: namedWindows(usage.otherWindows, "name").map(
-			({ usedPercent, resetsAtMs }) => ({ usedPercent, resetsAtMs }),
+			({ name, usedPercent, resetsAtMs }) => ({
+				...(name === "monthly" && { name }),
+				usedPercent,
+				resetsAtMs,
+			}),
 		),
 		groupWindows: namedWindows(usage.groupWindows, "group", "window"),
 		quotaGroups: (Array.isArray(usage.quotaGroups) ? usage.quotaGroups : []).filter(

@@ -31,6 +31,8 @@ type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 export interface AgentChatRefusal {
 	readonly code: string;
 	readonly message: string;
+	/** Resume found that the original working directory no longer exists. */
+	readonly folderGone?: true;
 	/** The session's own login failure a Resume was refused for, one of
 	 * `AGENT_LOGIN_FAILURES` (#2662). */
 	readonly loginFailure?: string;

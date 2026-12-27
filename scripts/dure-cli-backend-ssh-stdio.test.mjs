@@ -42,3 +42,19 @@ it.each(["aborted", "output_limit", "unavailable", "timeout"])(
     expect(released).toBe(true);
   },
 );
+
+it("tells each piece of the answer as it comes, and the whole of it at the end", async () => {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), exitCode: null, signalCode: null, kill: vi.fn(),
+  });
+  const heard = [];
+  const pending = exchangeSshBackendRequest(["ssh"], Buffer.from("x"), {
+    deadlineMs: 1000, spawnProcess: () => child, onStdout: (chunk) => heard.push(chunk.toString()),
+  });
+  child.stdout.emit("data", Buffer.from("one\n"));
+  expect(heard).toEqual(["one\n"]);
+  child.stdout.emit("data", Buffer.from("two\n"));
+  child.emit("close", 0, null);
+  expect((await pending).stdout.toString()).toBe("one\ntwo\n");
+  expect(heard).toEqual(["one\n", "two\n"]);
+});

@@ -29,7 +29,7 @@ export function TelemetryNotice({ hidden = false }: { hidden?: boolean }) {
 					aria-live="polite"
 					className="mt-3 text-sm text-muted-foreground"
 				>
-					{t("settings.privacy.notice.body")}
+					{t("settings.privacy.notice.body", { page: t("settings.nav.privacy") })}
 				</p>
 				<div className="mt-4 flex flex-wrap items-center gap-2">
 					<Button

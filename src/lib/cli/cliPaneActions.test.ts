@@ -12,6 +12,16 @@ vi.mock("./cliPaneDiagnostics", () => ({
 
 const wakePaneSpace = vi.hoisted(() => vi.fn((_paneId: string) => false));
 vi.mock("@/lib/workspace/desktop/wakePaneSpace", () => ({ wakePaneSpace }));
+// As the real one does for a pane that no Space has.
+const resolvePaneById = vi.hoisted(() =>
+	vi.fn(async (paneId: string, _mayMount: unknown): Promise<unknown> => {
+		const { PaneCommandError } = await import("@/lib/workspace/pane/paneCommandError");
+		throw new PaneCommandError("pane_not_found", `pane ${paneId} was not found`);
+	}),
+);
+vi.mock("@/lib/workspace/dock", () => ({ resolvePaneById }));
+const thisWindowShows = vi.hoisted(() => vi.fn(() => true));
+vi.mock("@/lib/workspace/window/spaceWindow", () => ({ thisWindowShows }));
 
 function dependencies(
 	overrides: Partial<CliPaneActionDependencies> = {},
@@ -96,6 +106,68 @@ describe("dispatchCliPaneActionRequest", () => {
 		expect(wakePaneSpace).toHaveBeenLastCalledWith("term:rests");
 		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true, pane: { status: "attached" } });
 		expect(reconnect).toHaveBeenCalledTimes(action === "pane.act" ? 1 : 0);
+	});
+	it.each(["pane.state", "pane.act"])("opens the Space of a pane no window has mounted before %s", async (action) => {
+		const reconnect = vi.fn(async () => {});
+		const claimsAtMount: number[] = [];
+		const deps = dependencies();
+		wakePaneSpace.mockClear();
+		resolvePaneById.mockImplementationOnce(async () => {
+			claimsAtMount.push(deps.claim.mock.calls.length);
+			unregister = registerPaneActions({ owner: {}, paneId: "term:cold", status: "detached", actions: { reconnect } });
+		});
+		await dispatchCliPaneActionRequest(
+			{ reqId: "cold", action, params: { targetPanelId: "term:cold", actionId: "reconnect" } },
+			deps,
+		);
+		expect(claimsAtMount).toEqual([1]);
+		expect(deps.claim).toHaveBeenCalledOnce();
+		// A popout Space stays with its own window.
+		expect(resolvePaneById).toHaveBeenLastCalledWith("term:cold", thisWindowShows);
+		expect(wakePaneSpace).not.toHaveBeenCalled();
+		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true, pane: { paneId: "term:cold" } });
+		expect(reconnect).toHaveBeenCalledTimes(action === "pane.act" ? 1 : 0);
+	});
+	it("waits for an action that a pane of an opened Space offers only once it connected", async () => {
+		const resume = vi.fn(async () => {});
+		const deps = dependencies({
+			delay: async () => {
+				if (!paneMounted) return;
+				unregister?.();
+				unregister = registerPaneActions({ owner: {}, paneId: "term:connects", status: "attach_failed", error: "gone", actions: { resume } });
+			},
+		});
+		let paneMounted = false;
+		resolvePaneById.mockImplementationOnce(async () => {
+			unregister = registerPaneActions({ owner: {}, paneId: "term:connects", status: "connecting", actions: {} });
+			paneMounted = true;
+			return undefined;
+		});
+		await dispatchCliPaneActionRequest(
+			{ reqId: "connects", action: "pane.act", params: { targetPanelId: "term:connects", actionId: "resume" } },
+			deps,
+		);
+		expect(resume).toHaveBeenCalledOnce();
+		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true });
+	});
+	it("opens nothing for a request another window answered", async () => {
+		resolvePaneById.mockClear();
+		const deps = dependencies({ claim: vi.fn().mockResolvedValue(false) });
+		await dispatchCliPaneActionRequest(
+			{ reqId: "taken", action: "pane.state", params: { targetPanelId: "term:elsewhere" } },
+			deps,
+		);
+		expect(resolvePaneById).not.toHaveBeenCalled();
+		expect(deps.complete).not.toHaveBeenCalled();
+	});
+	it("says so when the opened Space never shows the pane", async () => {
+		resolvePaneById.mockResolvedValueOnce(undefined);
+		const deps = dependencies();
+		await dispatchCliPaneActionRequest(
+			{ reqId: "never", action: "pane.state", params: { targetPanelId: "term:never" } },
+			deps,
+		);
+		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: false, error: { code: "pane_not_found" } });
 	});
 	it("wakes nothing for an action the pane offers without its terminal", async () => {
 		const input = vi.fn(async () => undefined);
