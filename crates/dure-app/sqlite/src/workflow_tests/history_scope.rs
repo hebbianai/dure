@@ -1341,6 +1341,7 @@ async fn terminal_handover_keeps_earlier_wakes_ahead_and_later_ones_behind_after
         key: "handover-one".into(),
         compact: false,
         earlier: Default::default(),
+        messages: Default::default(),
         step: crate::ContextStep::Waiting,
     };
     store.keep_context_action(&job, None).await.unwrap();

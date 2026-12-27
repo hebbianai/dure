@@ -595,7 +595,10 @@ async fn session_inbox(
 
 /// A live Session's inbox, or its terminal when no Dispatch binds it. Any
 /// other answer of the lookup is the inbox's to give when the Message opens.
-async fn terminal_inbox(state: &ServiceState, session: WorkflowSessionGenerationV1) -> AgentInbox {
+pub(crate) async fn terminal_inbox(
+    state: &ServiceState,
+    session: WorkflowSessionGenerationV1,
+) -> AgentInbox {
     match dispatch_of_session(state, &session).await {
         Ok(SessionDispatch::Unassigned) => AgentInbox::Terminal(session),
         _ => AgentInbox::Session(session),
@@ -701,6 +704,10 @@ async fn open_message(
 pub(crate) enum Typing<'a> {
     Work(WorkTyping<'a>),
     Checks(&'a Failure),
+    Context {
+        before: &'a dure_app_sqlite::ContextAction,
+        after: &'a dure_app_sqlite::ContextAction,
+    },
 }
 
 impl Typing<'_> {
@@ -712,6 +719,13 @@ impl Typing<'_> {
         match self {
             Self::Work(work) => work.record(sending).await,
             Self::Checks(f) => f.typing(state, sending).await,
+            // As with Work, commit the claim immediately before typing and
+            // restore it only on a definite refusal.
+            Self::Context { before, after } => state
+                .store
+                .keep_context_action(if sending { after } else { before }, None)
+                .await
+                .map_err(|_| "agent_queue_store_failed".into()),
         }
     }
 }
@@ -772,14 +786,17 @@ async fn type_message(
                     // answer changes.
                     claim.keep(TypingOutcome::Held);
                     let sender = match typing {
-                        Some(typing) => HeldFor::Note(HeldNote {
+                        Some(Typing::Work(work)) => HeldFor::Note(HeldNote {
                             key,
-                            attempt: match typing {
-                                Typing::Work(work) => HeldAttempt::Work(work.attempt()),
-                                Typing::Checks(f) => HeldAttempt::Checks(f.clone()),
-                            },
+                            attempt: HeldAttempt::Work(work.attempt()),
                         }),
-                        None => HeldFor::Message(Box::new(HeldMessage(message))),
+                        Some(Typing::Checks(f)) => HeldFor::Note(HeldNote {
+                            key,
+                            attempt: HeldAttempt::Checks(f.clone()),
+                        }),
+                        Some(Typing::Context { .. }) | None => {
+                            HeldFor::Message(Box::new(HeldMessage(message)))
+                        }
                     };
                     state.first_prompts.follow(session, sender);
                     return Ok(());

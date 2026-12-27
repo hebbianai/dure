@@ -1286,6 +1286,7 @@ async fn a_goal_waits_for_the_handover_and_continues_in_the_new_epoch() {
         key: "handover-one".into(),
         compact: false,
         earlier: Default::default(),
+        messages: Default::default(),
         step: crate::ContextStep::Ready("Work remains".into()),
     };
     store.keep_context_action(&job, None).await.unwrap();

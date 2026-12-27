@@ -701,6 +701,7 @@ fn handover_job() -> crate::ContextAction {
         key: request.client_message_id.to_string(),
         compact: false,
         earlier: Default::default(),
+        messages: Default::default(),
         step: ContextStep::Waiting,
     }
 }

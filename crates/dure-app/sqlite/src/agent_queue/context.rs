@@ -17,9 +17,15 @@ pub(crate) const CREATE: &str = "CREATE TABLE IF NOT EXISTS agent_context_action
 #[serde(deny_unknown_fields)]
 pub enum ContextStep {
     Waiting,
-    Writing { turns: u64, offset: u64 },
+    Writing {
+        turns: u64,
+        offset: u64,
+    },
     Ready(String),
     Starting(String),
+    /// The handover has ended. Only messages for a terminal without
+    /// a Dispatch remain, in arrival order.
+    Draining,
     Uncertain(String),
     Failed(String),
 }
@@ -39,6 +45,8 @@ pub struct ContextAction {
     pub key: String,
     pub compact: bool,
     pub earlier: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    pub messages: std::collections::VecDeque<(String, String)>,
     pub step: ContextStep,
 }
 
@@ -196,13 +204,35 @@ impl SqliteDomainStore {
     }
 
     pub async fn context_actions(&self) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
-        sqlx::query_scalar::<_, String>("SELECT agent_id FROM agent_context_actions WHERE active")
-            .fetch_all(&self.pool)
-            .await
-            .map_err(error)?
-            .into_iter()
-            .map(|s| AgentIdV1::new(s).map_err(|e| corrupt_identifier("context agent", e)))
-            .collect()
+        // Restore the worker independently of the queue fence. A Host may
+        // confirm an uncertain first prompt after a backend restart.
+        sqlx::query_scalar::<_, String>(
+            "SELECT agent_id FROM agent_context_actions
+            WHERE active OR (terminal IS NOT NULL AND json_valid(record_json) AND (
+                json_type(record_json,'$.messages') IS NOT NULL
+                OR json_extract(record_json,'$.step') = 'Draining'
+                OR (json_type(record_json,'$.step.Uncertain') IS NOT NULL
+                    AND json_extract(record_json,'$.attempts') > 0)))",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(error)?
+        .into_iter()
+        .map(|s| AgentIdV1::new(s).map_err(|e| corrupt_identifier("context agent", e)))
+        .collect()
+    }
+
+    /// Direct input joins any messages still being handed on. Wakes
+    /// themselves must be free to deliver those messages by then.
+    pub async fn context_queues_input(&self, session: &str) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_context_actions WHERE terminal=?1
+            AND (active OR json_type(record_json,'$.messages') IS NOT NULL))",
+        )
+        .bind(session)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(error)
     }
 
     pub async fn context_holds_terminal(
@@ -301,7 +331,7 @@ impl SqliteDomainStore {
         .bind(action.chat.as_ref().map(|s| s.as_str()))
         .bind(&action.terminal)
         .bind(key)
-        .bind(!failed)
+        .bind(!failed && action.step != ContextStep::Draining)
         .bind(serde_json::to_string(&action).map_err(|e| serialization("agent_context_action", e))?)
         .bind(action.asked_at_ms)
         .execute(&mut *tx)

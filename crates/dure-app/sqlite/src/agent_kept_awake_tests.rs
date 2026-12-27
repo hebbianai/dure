@@ -219,6 +219,7 @@ async fn removal_forgets_the_handover_at_every_step() {
             key: "handover-a".into(),
             compact: false,
             earlier: Default::default(),
+            messages: Default::default(),
             step,
         };
         store.keep_context_action(&job, None).await.unwrap();

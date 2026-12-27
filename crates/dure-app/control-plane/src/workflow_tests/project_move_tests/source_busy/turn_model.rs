@@ -1,6 +1,8 @@
 //! What an Agent's latest turn ran on, beside what the Agent is set to (#4181).
 use super::*;
 
+mod handover;
+
 async fn listed(state: &ServiceState, agents: Value) -> Result<Value, BackendDispatchError> {
     let mut request = orchestration_backend_request(state, "turn-models", "", Value::Null);
     request.operation = "agent_runtime.turn_model.list".into();
@@ -590,7 +592,20 @@ async fn missed_handover(target: Value, uncertain: bool, attempts: usize) {
         advance(&state, &id).await.unwrap();
     }
     assert_eq!(deliverer.requests().len(), attempts);
-    assert!(state.store.context_actions().await.unwrap().is_empty());
+    // An attempted prompt can still be confirmed on a later tick. Watching
+    // for that confirmation must not fence any other message.
+    let job = state.store.context_action(&id).await.unwrap().unwrap();
+    assert!(
+        !state
+            .store
+            .context_holds_terminal(job.terminal.as_deref().unwrap(), None)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        state.store.context_actions().await.unwrap().contains(&id),
+        attempts > 0
+    );
     let reply = ask(
         &state,
         &json!({"schemaVersion":1,"agentId":id,"action":"handover"}),

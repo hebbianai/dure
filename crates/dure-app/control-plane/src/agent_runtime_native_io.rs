@@ -220,7 +220,7 @@ pub(super) async fn dispatch(
                 let text = body.text.unwrap();
                 if state
                     .store
-                    .context_holds_terminal(&authority.binding.session_id, None)
+                    .context_queues_input(&authority.binding.session_id)
                     .await
                     .map_err(|_| "agent_queue_store_failed")?
                 {
