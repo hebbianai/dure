@@ -114,8 +114,15 @@ impl Held {
         if held.ended {
             return Err(unavailable());
         }
-        let folder = tempfile::Builder::new()
-            .prefix(PINNED_MATERIAL_PREFIX)
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(PINNED_MATERIAL_PREFIX);
+        // On Windows it has the access list of this account's own folder.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let folder = builder
             .tempdir_in(material_parent())
             .map(Arc::new)
             .map_err(|_| unavailable())?;
@@ -378,7 +385,7 @@ fn keys_of(
     Ok(read(&copy, &name))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn pin_with_hook(
     references: &SshReferences,
     after_open: impl Fn(&Path),
