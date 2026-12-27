@@ -24,6 +24,9 @@
  * - `delivery`: messages waiting for a step, approval, question or unknown reason;
  * - `waiting`, `waiting-two`: the agent's terminal has not taken one or two messages;
  * - `unconfirmed`: a message whose arrival is unknown, with a manual way to send again;
+ * - `missed`: a message its agent never got, with Send again under the longest
+ *   reason (#4416); `missed-again`: after a tap; `missed-refused`: the computer
+ *   didn't take it;
  * - `empty`: nothing was read yet and the computer can't be reached.
  * - `account`: a new agent whose account Dure chose, with a long name for `&long`;
  * - `receipts`: answered, read and sent messages beside a delivery wait;
@@ -226,6 +229,15 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 			notDelivered: [{ agent: "agent", limit: "delivery.unconfirmed" }],
 		}),
 	],
+	missed: () => [
+		agent(9, "I am checking the build."),
+		said("me", 4, "Please check the phone layout too, on the smallest screen.", {
+			clientId: "first",
+			notDelivered: [{ agent: "agent", limit: "delivery.person_prompt" }],
+		}),
+	],
+	"missed-again": () => SCENES.missed(),
+	"missed-refused": () => SCENES.missed(),
 	delivery: () => [
 		agent(4, "I am running the checks."),
 		...["step", "approval", "question", "future"].map((reason, index) =>
@@ -381,6 +393,9 @@ const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
 	if (asked.do === "post" && asked.answers) {
 		return reached(scene === "choice-refused" ? { failed: "invalid_request" } : { result: { reply: { reply: "posted", seq: 4 } } });
 	}
+	if (scene === "missed-refused" && asked.do === "post") return reached({ failed: "unavailable" });
+	if (scene === "missed-again" && asked.do === "post")
+		messages.push(said("me", 0, asked.body, { clientId: asked.clientId }));
 	if (asked.do === "upload_begin") return reached({ result: { upload: asked.name } });
 	if (asked.do === "upload_end") return reached({ result: { reply: { reply: "uploaded", attachment: asked.upload } } });
 	if (asked.do !== "upload_part") return reached({ result: { reply: { reply: "done" } } });
@@ -583,6 +598,10 @@ const soon = () => new Promise((passed) => setTimeout(passed, 10));
 if (scene === "secret-refused" || scene === "secret-unknown") {
 	while (!document.querySelector(".talk-question button")) await soon();
 	document.querySelector<HTMLButtonElement>(".talk-question button")!.click();
+}
+if (scene === "missed-again" || scene === "missed-refused") {
+	while (!document.querySelector(".talk__again")) await soon();
+	document.querySelector<HTMLButtonElement>(".talk__again")!.click();
 }
 if (scene === "sending" || scene === "attach-refused") {
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();

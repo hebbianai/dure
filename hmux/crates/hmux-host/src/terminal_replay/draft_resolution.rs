@@ -145,10 +145,15 @@ impl TerminalReplay {
     /// Where the line starts if the person's next key leaves an empty
     /// prompt: the cursor, while keys reach the line editor and the screen
     /// marks the start. After a message left there (`left_message`) it does
-    /// not.
+    /// not. Until the program draws what the last Enter did, the cursor may
+    /// stand after the text that one submitted, and the next line starts where
+    /// that one did.
     pub(super) fn line_anchor_now(&self) -> Option<LineAnchor> {
         if !self.keys_reach_line_editor() || self.message_left_on_line() {
             return None;
+        }
+        if self.line_view.submitted_text_undrawn() {
+            return self.line_view.submitted_start();
         }
         LineAnchor::at(&self.cursor_row().ok()?)
     }
