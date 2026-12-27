@@ -1,6 +1,7 @@
 // Goes a person's way with the Windows installer, on a hosted Windows machine:
-// installs it without choices, starts the app, opens a terminal, closes the app
-// and opens it again with that terminal still running, and uninstalls it (#1954).
+// installs it without choices, starts the app, opens a terminal, closes the app,
+// installs it again over that terminal and finds it still running, and uninstalls
+// it with terminals open, first cancelling at the warning about them (#1954).
 //
 //   node scripts/qa/windows-desktop-smoke.mjs <folder with one *-setup.exe>
 //
@@ -48,6 +49,8 @@ const succeeds = (program, args) => {
     return false;
   }
 };
+const uninstallerRuns = () =>
+  powershell(`(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(uninstall|Un|Au)(_.*)?\\.exe$' }).ProcessId`) !== "";
 const listedAsInstalled = () => succeeds("reg.exe", ["query", UNINSTALL_KEY]);
 /** The running programs whose file is in the install folder, as "name (process ID)". */
 const runningPrograms = () =>
@@ -56,7 +59,14 @@ const runningPrograms = () =>
   )
     .split(/\r?\n/)
     .filter(Boolean);
-const terminalHostRuns = () => runningPrograms().some((program) => program.startsWith(HOST_PROGRAM));
+/** The process IDs of the open terminals' Hosts. The app also starts the same
+ * program every few seconds for a moment, to look for terminals. */
+const terminalHosts = () =>
+  powershell(
+    `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*internal-hmux-windows-host*' -and $_.Name -like 'hmux-runtime*' } | ForEach-Object { $_.ProcessId }`,
+  )
+    .split(/\r?\n/)
+    .filter(Boolean);
 /** The files below `folder`, or none when it doesn't exist. */
 const filesIn = (folder) =>
   fs.existsSync(folder)
@@ -128,6 +138,46 @@ async function start() {
   };
 }
 
+const hostProgram = path.join(installFolder, HOST_PROGRAM);
+const MARK = "installed first";
+
+/** Installs as an update does, over a Dure that is there and its open terminal. */
+function installAgain() {
+  const before = terminalHosts();
+  expect(before.length === 1, `Open terminals to install over: ${before.length}, not 1`);
+  run(installer, ["/S"]);
+  expect(!fs.readFileSync(hostProgram).includes(MARK), `The installer did not replace ${HOST_PROGRAM}`);
+  expect(terminalHosts().join() === before.join(), "Installing ended the open terminal");
+}
+
+/** Uninstalls with windows, as a person does, and answers its warning with
+ * Cancel. /P only skips the pages before it. */
+async function cancelUninstall() {
+  const before = terminalHosts();
+  spawn(path.join(installFolder, "uninstall.exe"), ["/P"], { stdio: "ignore" });
+  const warning = await eventually("the uninstaller warns about open terminals", () =>
+    powershell(`
+      Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+      Add-Type -Namespace Smoke -Name User32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr command, IntPtr control);'
+      $ui = [Windows.Automation.AutomationElement]
+      $all = [Windows.Automation.Condition]::TrueCondition
+      foreach ($window in $ui::RootElement.FindAll('Children', $all)) {
+        $parts = @($window.FindAll('Descendants', $all))
+        $text = $parts | Where-Object { $_.Current.Name -like 'Terminals still open*' } | Select-Object -First 1
+        if (-not $text) { continue }
+        $box = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($text)
+        $text.Current.Name
+        # What a press of its Cancel button sends: WM_COMMAND with IDCANCEL.
+        [void][Smoke.User32]::PostMessage([IntPtr]$box.Current.NativeWindowHandle, 0x111, [IntPtr]2, [IntPtr]::Zero)
+        break
+      }`),
+  );
+  expect(warning.includes(`open in Dure: ${before.length}`), `${before.length} terminals are open, but it says: ${warning}`);
+  await eventually("the uninstaller ends", () => !uninstallerRuns());
+  expect(terminalHosts().join() === before.join(), "Cancelling the uninstall ended a terminal");
+  expect(listedAsInstalled() && fs.existsSync(appProgram) && fs.existsSync(hostProgram), "Cancelling the uninstall removed Dure");
+}
+
 function install() {
   expect(!fs.existsSync(installFolder), `Dure is already installed: ${installFolder}`);
   run(installer, ["/S"]);
@@ -145,16 +195,28 @@ function install() {
     run(path.join(installFolder, "hmux.exe"), ["--help"]).includes("Attach to and inspect Hmux sessions"),
     "The installed hmux.exe does not answer",
   );
+  // The later installation brings the same bytes, so this tells the two apart.
+  fs.appendFileSync(hostProgram, MARK);
 }
 
-async function openTerminal({ page, terminal, screen, type }) {
+async function newTerminal({ page, screen }) {
   await page.getByRole("button").first().waitFor();
+  const before = terminalHosts().length;
   await page.keyboard.press("Control+P");
   await page.keyboard.type("Open new terminal");
   // The command itself: Enter runs whatever is on top while results load.
   await page.getByRole("option", { name: "Open new terminal" }).click();
-  await eventually("a terminal shows its prompt", async () => (await screen()).includes(">"));
+  await eventually("a new terminal runs", () => terminalHosts().length === before + 1);
+  // The pane of an ended terminal stays, with what it showed.
+  await eventually("the new terminal shows its prompt", async () => {
+    const shown = await screen();
+    return shown.includes(">") && !shown.includes("still-on");
+  });
+}
 
+async function openTerminal(app) {
+  await newTerminal(app);
+  const { page, terminal, screen, type } = app;
   // The typed line differs from what it prints, so an echo of it does not pass.
   await type("echo ran-on-%OS%");
   await page.keyboard.press("Enter");
@@ -188,10 +250,6 @@ async function findTerminalAgain({ page, screen, type }) {
   await eventually("the same terminal runs another command", async () =>
     (await screen()).includes("still-on-Windows_NT"),
   );
-  // The pane of an ended shell stays, so its Host process tells.
-  await page.keyboard.type("exit");
-  await page.keyboard.press("Enter");
-  await eventually("the terminal's Host ends with its shell", () => !terminalHostRuns());
 }
 
 async function uninstall() {
@@ -207,6 +265,7 @@ async function uninstall() {
     const left = filesIn(installFolder).map(({ name }) => name).join(", ");
     throw new Error(`Left in ${installFolder}: ${left}; still running: ${runningPrograms().join(", ")}`, { cause: error });
   }
+  expect(terminalHosts().length === 0, "Uninstalling left a terminal running");
   expect(runningPrograms().length === 0, `Still running: ${runningPrograms().join(", ")}`);
   expect(!fs.existsSync(startMenuEntry), "The Start menu still has an entry for Dure");
   for (const folder of kept) expect(filesIn(folder).length > 0, `Uninstalling removed the person's ${folder}`);
@@ -236,11 +295,22 @@ try {
   app = await step("Started", start);
   await step("Opened a terminal, ran a command and opened a dropped file", () => openTerminal(app));
   await step("Closed", app.close);
-  expect(terminalHostRuns(), "Closing the app ended the terminal");
+  expect(terminalHosts().length === 1, "Closing the app ended the terminal");
+  await step("Installed again over the open terminal", installAgain);
   app = await step("Started again", start);
-  await step("Found the terminal running, used it and ended it", () => findTerminalAgain(app));
+  await step("Found the terminal running and used it", () => findTerminalAgain(app));
+  await step("Opened another terminal, ended it, and opened a third", async () => {
+    await newTerminal(app);
+    await app.type("exit");
+    await app.page.keyboard.press("Enter");
+    // The pane of an ended shell stays, so its Host process tells.
+    await eventually("the terminal's Host ends with its shell", () => terminalHosts().length === 1);
+    await newTerminal(app);
+  });
   await step("Closed again", app.close);
-  await step("Uninstalled, with nothing left behind and the person's data kept", uninstall);
+  // One of the two runs the program that the second installation moved aside.
+  await step("Cancelled an uninstall at its warning", cancelUninstall);
+  await step("Uninstalled with terminals open, with nothing left behind and the person's data kept", uninstall);
 } catch (error) {
   console.error(`Running from the install folder: ${runningPrograms().join(", ") || "nothing"}`);
   // A window that is gone can't be asked.

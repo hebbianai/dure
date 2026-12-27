@@ -50,6 +50,7 @@ let baseCache:
 			relations: unknown;
 			needsPerson: unknown;
 			displayStates: unknown;
+			restingSince: unknown;
 			activityTimes: unknown;
 			directRows: readonly DirectConversation[];
 			startedKey: string | undefined;
@@ -81,6 +82,7 @@ export function useWorkConversations() {
 	// for the agent (#3407), as the counts that lead here read it.
 	const needsPerson = useWorkNeedsPerson();
 	const displayStates = useAgentAttention(listedDisplayStates);
+	const restingSince = useAgentAttention((state) => state.restingSince);
 	const activityTimes = useAgentsActivityAt(agents);
 	const startedKey = useWorkNewStore(startedRowKey);
 	const chosen = useWorkConversationStore((state) => state.selected);
@@ -95,6 +97,7 @@ export function useWorkConversations() {
 			baseCache.relations === relations &&
 			baseCache.needsPerson === needsPerson &&
 			baseCache.displayStates === displayStates &&
+			baseCache.restingSince === restingSince &&
 			baseCache.activityTimes === activityTimes &&
 			baseCache.directRows === direct.rows &&
 			baseCache.startedKey === startedKey &&
@@ -104,7 +107,7 @@ export function useWorkConversations() {
 			return baseCache.result;
 		}
 		const result = workConversationList(
-			workListAgents(agents, relations, needsPerson, displayStates, activityTimes, pins),
+			workListAgents(agents, relations, needsPerson, displayStates, activityTimes, pins, restingSince),
 			direct.rows,
 			startedKey,
 			waitingStarts({ starts, waits }, direct.rows, agents),
@@ -116,6 +119,7 @@ export function useWorkConversations() {
 			relations,
 			needsPerson,
 			displayStates,
+			restingSince,
 			activityTimes,
 			directRows: direct.rows,
 			startedKey,
@@ -124,7 +128,7 @@ export function useWorkConversations() {
 			result,
 		};
 		return result;
-	}, [agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey, starts, waits]);
+	}, [agents, pins, relations, needsPerson, displayStates, restingSince, activityTimes, direct.rows, startedKey, starts, waits]);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);

@@ -223,9 +223,12 @@ the installer and runs the Rust tests and lint of
 the desktop app's Windows program, the same two commands as in
 `pnpm app:windows:verify`, which no other check runs. On another Windows machine
 [a smoke](../../scripts/qa/windows-desktop-smoke.mjs) then goes a person's way:
-it installs the app without choices, opens a terminal, closes the app, opens it
-again with that terminal still running, and uninstalls it, with nothing left
-behind but the person's data. The workflow is not part of
+it installs the app without choices, opens a terminal, closes the app, installs
+it again, finds that terminal still running, and uninstalls the app with
+terminals open, first cancelling at the warning about them. Nothing is left
+behind but the person's data.
+[The installer's hooks](../../src-tauri/windows/installer-hooks.nsh) make those
+last two work. The workflow is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a

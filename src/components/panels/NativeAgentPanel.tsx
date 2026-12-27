@@ -1,3 +1,4 @@
+import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { type ComponentProps, useEffect, useState } from "react";
@@ -178,10 +179,13 @@ export function NativeAgentPanel({
   const resuming = ownedResuming ?? false;
   useHoldLaunchPicks(agent, resuming);
   const chatHandoverInFlight = useChatHandoverInFlight(agentId);
+  const restart = useNativeRehostApplying(agent);
   const runtimeTransitioning =
     resuming || launchSelection.switching || chatHandoverInFlight;
   const inputDisabled = runtimeTransitioning || activity === "exited";
   useDetachedTerminalPane(paneId, paneContext, isHmux ? binding : undefined, inputDisabled);
+  // A reserved restart can still have a live, interactive source Host.
+  const recoveryBusy = restart || runtimeTransitioning;
   useNamedPaneAction(
     props.api.id,
     "switch_runtime:chat",
@@ -230,7 +234,7 @@ export function NativeAgentPanel({
     terminalEnv: agent?.terminalEnv,
     desktopId: paneDesktopId ?? undefined,
     recoveryAvailable: staleManagedRecoveryVisible,
-    disabled: runtimeTransitioning,
+    disabled: recoveryBusy,
     onTransitioningChange: setResuming,
     onError: reportConversationError,
   });
@@ -381,7 +385,7 @@ export function NativeAgentPanel({
   // starts a new Host directly; presentation state never admits or rejects it.
   const attachRecovery: TerminalAttachRecovery = {
     ownerKey: JSON.stringify([runtimeOwnerKey, recoveryConversationId]),
-    transitioning: runtimeTransitioning,
+    transitioning: recoveryBusy,
     intent: recoveryConversationId ? "resume" : "start_fresh",
     remote: binding?.source === "ssh",
     worktree: managedAgentWorktreeRecovery(agent, project),
@@ -528,7 +532,7 @@ export function NativeAgentPanel({
     authoritativeExit: terminalFallback.authoritativeExit,
     attachRecovery,
     onOpenShell: terminalFallback.onOpenShell,
-    resuming: runtimeTransitioning,
+    resuming: recoveryBusy,
     structuredAttachRecoveryVisible,
     signInRequired: exitedAtSignIn,
     recoveryRequest,

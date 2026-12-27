@@ -862,6 +862,101 @@ async fn deleted_projection_rebuilds_deterministically_from_the_event_authority(
     );
 }
 
+/// A backend's start folds every agent start again before it answers. Receipts
+/// that already say the same are not written again (#4418).
+#[tokio::test]
+async fn a_rebuild_with_current_receipts_writes_nothing() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    for number in 1..=3 {
+        let plan = spawn_plan(
+            &format!("spawn-{number}"),
+            &format!("spawn-request-{number}"),
+            false,
+        );
+        for event in launched_events(&plan) {
+            store.append_agent_spawn_event(&event).await.unwrap();
+        }
+    }
+    let mut watcher = sqlx::SqliteConnection::connect_with(&writable_connect_options(&path))
+        .await
+        .unwrap();
+    let before = data_version(&mut watcher).await;
+    assert_eq!(store.rebuild_agent_spawn_receipts().await.unwrap(), 3);
+    assert_eq!(data_version(&mut watcher).await, before);
+}
+
+/// Changes when another connection commits a change to the store.
+pub(crate) async fn data_version(connection: &mut sqlx::SqliteConnection) -> i64 {
+    sqlx::query_scalar("PRAGMA data_version")
+        .fetch_one(connection)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn reopening_a_store_repairs_receipts_that_differ_from_their_events() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    for number in 1..=2 {
+        let plan = spawn_plan(
+            &format!("spawn-{number}"),
+            &format!("spawn-request-{number}"),
+            false,
+        );
+        store
+            .append_agent_spawn_event(&planned(&plan))
+            .await
+            .unwrap();
+    }
+    let expected = stored_receipts(&store).await;
+    store.close().await;
+
+    for damage in [
+        "DELETE FROM agent_spawn_receipts WHERE operation_id = 'spawn-1'",
+        "UPDATE agent_spawn_receipts SET plan_token = 'stale' WHERE operation_id = 'spawn-2'",
+        "UPDATE agent_spawn_receipts SET receipt_json = receipt_json || ' '",
+        "UPDATE agent_spawn_receipts SET receipt_json = x'00' WHERE operation_id = 'spawn-1'",
+        "UPDATE agent_spawn_receipts SET updated_at_ms = updated_at_ms + 1",
+        // Both keys change places, so no single row can be put right alone.
+        "UPDATE agent_spawn_receipts SET idempotency_key = 'moving-' || operation_id; \
+         UPDATE agent_spawn_receipts SET idempotency_key = 'spawn-request-' || \
+             CASE operation_id WHEN 'spawn-1' THEN '2' ELSE '1' END",
+        "INSERT INTO agent_spawn_receipts (operation_id, idempotency_key, plan_token, state, \
+             last_sequence, receipt_json, created_at_ms, updated_at_ms) \
+         SELECT 'spawn-3', 'spawn-request-3', plan_token, state, last_sequence, receipt_json, \
+             created_at_ms, updated_at_ms FROM agent_spawn_receipts LIMIT 1",
+    ] {
+        let mut connection = sqlx::SqliteConnection::connect_with(&writable_connect_options(&path))
+            .await
+            .unwrap();
+        sqlx::raw_sql(damage)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+
+        let reopened = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(stored_receipts(&reopened).await, expected, "{damage}");
+        reopened.close().await;
+    }
+}
+
+async fn stored_receipts(
+    store: &SqliteDomainStore,
+) -> Vec<(String, String, String, String, i64, String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT operation_id, idempotency_key, plan_token, state, last_sequence, receipt_json, \
+             created_at_ms, updated_at_ms \
+         FROM agent_spawn_receipts ORDER BY operation_id",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn agent_index_body_mismatch_fails_closed_on_lookup_and_reopen() {
     let temp_dir = TempDir::new().unwrap();
