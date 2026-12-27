@@ -485,11 +485,11 @@ fn started_by_agent(receipt: &AgentSpawnJournalReceiptV1, source: Source, place:
         )
 }
 
-/// Before #4086 even orders had a personal note. Only the CLI generates
-/// run- plus twelve lowercase hex digits (cli/dure.mjs). Desktop New uses
-/// a UUID and phone New uses press-*. Both can set parentAgent, even with
-/// a bound session. Leave arbitrary retry keys alone. For new starts and
-/// replays with the original place, see [`started_by_agent`].
+/// Before #4086 even orders had a personal note. A person's New is known by
+/// its key: the desktop's is a UUID, the phone's press-*. Both can set
+/// parentAgent, even with a bound session. Any other key is `dure run`'s,
+/// generated or chosen by a script with --idempotency-key. For new starts
+/// and replays with the original place, see [`started_by_agent`].
 pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&AgentIdV1> {
     let request = &run.request;
     if !start_identity(
@@ -502,15 +502,21 @@ pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&Agent
     if let Some(parent) = &request.parent_client {
         return Some(&parent.agent_id);
     }
-    let suffix = request.idempotency_key.strip_prefix("run-")?;
-    if suffix.len() != 12
-        || !suffix
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if made_by_new(&request.idempotency_key) {
         return None;
     }
     Some(&request.parent_agent.as_ref()?.agent_id)
+}
+
+/// Whether New on the desktop (`crypto.randomUUID`) or on the phone
+/// (`actionId`) made this key.
+fn made_by_new(key: &str) -> bool {
+    let uuid = key.len() == 36
+        && key.bytes().enumerate().all(|(at, b)| match at {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    uuid || key.starts_with("press-")
 }
 
 fn start_identity(agent: &AgentIdV1, backend: &str, key: &str) -> bool {
