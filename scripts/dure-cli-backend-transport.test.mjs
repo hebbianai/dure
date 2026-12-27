@@ -1,3 +1,4 @@
+import { address, gatewayEnvironment, localEndpoint, windows } from "./lib/dure-cli-local-backend-fixture.mjs";
 import { EventEmitter } from "node:events";
 import { createConnection, createServer } from "node:net";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -124,6 +125,9 @@ function sshReferences(profile) {
   const knownHosts = join(root, "known-hosts");
   writeFileSync(identity, "fixture-only-identity", { mode: 0o600 });
   writeFileSync(knownHosts, "fixture-only-known-hosts", { mode: 0o600 });
+  // Windows refuses SSH credentials. These exchanges supply their own
+  // transport, so give the argv builder the fixture paths directly there.
+  if (windows) return { pin: () => ({ identityFile: identity, knownHostsFile: knownHosts, dispose() {} }) };
   return resolveBackendSshReferencesFromEnvironment({
     auth: profile.auth, trust: profile.trust, profileId: profile.id,
   }, {
@@ -141,7 +145,7 @@ function localProfile(overrides = {}) {
     default: true,
     transport: {
       kind: "local",
-      endpoint: { kind: "unix_socket", path: join(root, "backend.sock") },
+      endpoint: localEndpoint(join(root, "backend.sock")),
     },
     auth: { kind: "peer" },
     trust: { kind: "local_peer" },
@@ -284,6 +288,11 @@ async function closeServer(server) {
 }
 
 describe("Dure backend profile transport", () => {
+  const localOptions = () => ({
+    now: () => 1_000,
+    ...(windows && { environment: { ...process.env, ...gatewayEnvironment(temporaryRoot()) } }),
+  });
+
   it("carries the saved data scope on the actual local request", async () => {
     const profile = localProfile();
     profile.expected.capabilities.push("backend.scope.v1");
@@ -297,13 +306,13 @@ describe("Dure backend profile transport", () => {
         socket.end(responseBytes(profile, observedRequest.requestId));
       });
     });
-    await listen(server, profile.transport.endpoint.path);
-    chmodSync(profile.transport.endpoint.path, 0o600);
+    await listen(server, address(profile));
+    if (!windows) chmodSync(address(profile), 0o600);
     try {
       await performBackendProfileRequest(profile, {
         operation: "agent_runtime.stop", body: { agentId: "agent-1" },
         requiredCapabilities: ["agent_runtime.stop"], scopeId: "backend-scope-original",
-      }, { now: () => 1_000 });
+      }, localOptions());
       expect(observedRequest.expected).toMatchObject({
         scopeId: "backend-scope-original",
         requiredCapabilities: ["agent_runtime.stop", "backend.scope.v1"],
@@ -324,7 +333,7 @@ describe("Dure backend profile transport", () => {
 
   it("exchanges one bounded request over a local socket without app state", async () => {
     const profile = localProfile();
-    const socketPath = profile.transport.endpoint.path;
+    const socketPath = address(profile);
     let observedRequest;
     const server = createServer((socket) => {
       let source = "";
@@ -336,7 +345,7 @@ describe("Dure backend profile transport", () => {
       });
     });
     await listen(server, socketPath);
-    chmodSync(socketPath, 0o600);
+    if (!windows) chmodSync(socketPath, 0o600);
 
     try {
       const result = await performBackendProfileRequest(
@@ -353,7 +362,7 @@ describe("Dure backend profile transport", () => {
           requestId: "request-local-1",
           requiredCapabilities: ["agent_runtime.inspect"],
         },
-        { now: () => 1_000 },
+        localOptions(),
       );
 
       expect(observedRequest).toMatchObject({
@@ -387,28 +396,36 @@ describe("Dure backend profile transport", () => {
 
   it("reads a bounded reply directly into the buffer cleared after parsing", async () => {
     const profile = localProfile();
-    const path = profile.transport.endpoint.path;
+    const path = address(profile);
     const frame = responseBytes(profile, "one");
     const server = createServer((socket) => socket.once("data", () => socket.end(frame)));
     await listen(server, path);
-    chmodSync(path, 0o600);
+    if (!windows) chmodSync(path, 0o600);
     let received;
     try {
       const reply = await performBackendProfileRequest(profile, {
         operation: "team.personal_secret", body: {}, requestId: "one",
       }, {
-        clearResponse: true, maxResponseBytes: frame.length, now: () => 1_000,
+        ...localOptions(), clearResponse: true, maxResponseBytes: frame.length,
         localExchange: async (endpoint, input, options) => {
           let target;
+          const chunks = [];
           const result = await exchangeLocalBackendRequest(endpoint, input, {
             ...options,
+            onStdout: (chunk) => chunks.push(chunk),
             connect: (args) => {
               target = args.onread.buffer();
               return createConnection(args);
             },
           });
           received = result.stdout;
-          expect(received.buffer === target.buffer && received.equals(frame)).toBe(true);
+          expect(received.equals(frame)).toBe(true);
+          if (windows) {
+            expect(chunks.length).toBeGreaterThan(0);
+            expect(chunks.every((chunk) => chunk.every((byte) => byte === 0))).toBe(true);
+          } else {
+            expect(received.buffer).toBe(target.buffer);
+          }
           return result;
         },
       });
@@ -440,8 +457,8 @@ describe("Dure backend profile transport", () => {
     let received;
     let remaining;
     const answer = await exchangeLocalBackendRequest(
-      { kind: "windows_named_pipe", name: "fixture" }, Buffer.alloc(0), {
-        clearResponse: true, maxResponseBytes: 4, signal: controller.signal, deadlineMs: 50,
+      { kind: "unix_socket", path: "/unused" }, Buffer.alloc(0), {
+        platform: "linux", clearResponse: true, maxResponseBytes: 4, signal: controller.signal, deadlineMs: 50,
         connect: ({ onread }) => {
           const socket = new EventEmitter();
           socket.destroy = () => {};
@@ -464,7 +481,7 @@ describe("Dure backend profile transport", () => {
     expect(received.every((byte) => byte === 0)).toBe(true);
   });
 
-  it("refuses a local socket owned by another OS user before writing", async () => {
+  it.skipIf(windows)("refuses a local socket owned by another OS user before writing (Unix uid)", async () => {
     const socket = new EventEmitter();
     let destroyed = false;
     let written = false;
@@ -500,9 +517,9 @@ describe("Dure backend profile transport", () => {
     expect(written).toBe(false);
   });
 
-  it("refuses a group-accessible local socket before writing request bytes", async () => {
+  it.skipIf(windows)("refuses a group-accessible local socket before writing request bytes (Unix mode bits)", async () => {
     const profile = localProfile();
-    const socketPath = profile.transport.endpoint.path;
+    const socketPath = address(profile);
     let observedBytes = 0;
     const server = createServer((socket) => {
       socket.on("data", (chunk) => {
@@ -696,13 +713,13 @@ describe("Dure backend profile transport", () => {
           {
             localExchange: async () => ({
               kind,
-              stdout: Buffer.from(profile.transport.endpoint.path),
+              stdout: Buffer.from(address(profile)),
             }),
           },
         ),
       code,
     );
-    expect(error.message).not.toContain(profile.transport.endpoint.path);
+    expect(error.message).not.toContain(address(profile));
   });
 
   const replaced = { kind: "nonzero", code: GATEWAY_BACKEND_REPLACED_STATUS, signal: null };

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   APP_IS_OPEN_ENVIRONMENT,
   APP_PROCESS_ENVIRONMENT,
@@ -10,6 +10,22 @@ import {
   noteAppStart,
 } from "../cli/lib/local-backend-app-start.mjs";
 import { localBackendServiceEnvironment } from "../cli/lib/local-backend-environment.mjs";
+
+// The feature is Mac-only. Supply ps's process-start observation on
+// Windows, still using real child processes for liveness and cleanup.
+vi.mock("../cli/lib/program-launch.mjs", async (load) => {
+  const original = await load();
+  if (process.platform !== "win32") return original;
+  const { processExists } = await import("../cli/lib/process-exists.mjs");
+  return {
+    ...original,
+    spawnSync(program, args, options) {
+      if (program !== "/bin/ps") return original.spawnSync(program, args, options);
+      const pid = Number(args.at(-1));
+      return { stdout: processExists(pid) ? "started-" + pid : "" };
+    },
+  };
+});
 
 const environmentOf = (pid) => ({ [APP_PROCESS_ENVIRONMENT]: String(pid) });
 const thisApp = { ...environmentOf(process.pid), [APP_IS_OPEN_ENVIRONMENT]: "1" };
@@ -44,7 +60,7 @@ function changeNote(backend, change) {
   writeFileSync(noteFile(backend), JSON.stringify({ ...noted, ...change }), { mode: 0o600 });
 }
 
-describe.skipIf(process.platform === "win32")("the app process that started the local backend", () => {
+describe("the app process that started the local backend", () => {
   it("is gone once that app quit, and not before", async () => {
     const [backend, app] = [start(), start()];
     note(backend, app);

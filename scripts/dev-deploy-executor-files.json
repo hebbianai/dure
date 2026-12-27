@@ -101,6 +101,7 @@
   "cli/lib/contracts/agent-login-failures.mjs",
   "cli/lib/dure-command-line.mjs",
   "cli/lib/owner-record.mjs",
+  "cli/lib/owner-file.mjs",
   "cli/lib/process-exists.mjs",
   "cli/lib/package-version.mjs",
   "cli/lib/contracts/webview-diagnostics.mjs",
