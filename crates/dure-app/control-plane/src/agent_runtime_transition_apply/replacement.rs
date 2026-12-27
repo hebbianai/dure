@@ -127,13 +127,16 @@ pub(super) async fn admit_replacement(
         at_rest.shares_conversations(body),
     )
     .await?;
-    let start_folder = match runtime_workspace(state, &successor_intent.source).await {
-        Ok((_, root)) => {
-            crate::conversation_folder::for_successor(state, current, &successor_intent, &root)
-                .await
+    let start_folder = Box::pin(async {
+        match runtime_workspace(state, &successor_intent.source).await {
+            Ok((_, root)) => {
+                crate::conversation_folder::for_successor(state, current, &successor_intent, &root)
+                    .await
+            }
+            Err(_) => None,
         }
-        Err(_) => None,
-    };
+    })
+    .await;
     supersede(
         state,
         current,

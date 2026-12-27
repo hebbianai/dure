@@ -1034,10 +1034,13 @@ pub(super) async fn load_or_admit_with_activation(
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
-    let start_folder = match runtime_workspace(state, &intent.source).await {
-        Ok((_, root)) => crate::conversation_folder::for_restart(state, &intent, &root).await,
-        Err(_) => None,
-    };
+    let start_folder = Box::pin(async {
+        match runtime_workspace(state, &intent.source).await {
+            Ok((_, root)) => crate::conversation_folder::for_restart(state, &intent, &root).await,
+            Err(_) => None,
+        }
+    })
+    .await;
     if let Some(current) = replacing {
         return replacement::supersede(
             state,

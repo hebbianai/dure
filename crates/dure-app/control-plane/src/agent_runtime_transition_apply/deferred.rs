@@ -876,23 +876,29 @@ async fn authorize_wake_locked(
     // transaction so the Agent wakes at the checkout root and every retry of
     // this wake keeps that decision (#2062).
     let clear_start_folder = if current.is_dormant() {
-        match state
-            .store
-            .agent_runtime_transition_start_folder(&current.intent.operation_id)
-            .await
-            .map_err(store_error)?
-        {
-            Some(folder) => match runtime_workspace(state, &current.intent.source).await {
-                Ok((_, root)) => tokio::task::spawn_blocking(move || {
-                    dure_git_checkout::same_checkout_subfolder(&root, std::path::Path::new(&folder))
-                        .is_none()
-                })
+        Box::pin(async {
+            match state
+                .store
+                .agent_runtime_transition_start_folder(&current.intent.operation_id)
                 .await
-                .unwrap_or(true),
-                Err(_) => true,
-            },
-            None => false,
-        }
+                .map_err(store_error)?
+            {
+                Some(folder) => match runtime_workspace(state, &current.intent.source).await {
+                    Ok((_, root)) => Ok(tokio::task::spawn_blocking(move || {
+                        dure_git_checkout::same_checkout_subfolder(
+                            &root,
+                            std::path::Path::new(&folder),
+                        )
+                        .is_none()
+                    })
+                    .await
+                    .unwrap_or(true)),
+                    Err(_) => Ok(true),
+                },
+                None => Ok(false),
+            }
+        })
+        .await?
     } else {
         false
     };
