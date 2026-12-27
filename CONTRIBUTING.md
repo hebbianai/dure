@@ -218,7 +218,7 @@ versions. Some lines are still lower than their code needs, because raising them
 turns on lints that the code doesn't pass yet
 ([#4772](https://github.com/hebbianai/dure/issues/4772)). Whatever the line says,
 the checks use the pinned toolchain; only `verify:push:terminal-state-protocol`
-uses Rust 1.85.0.
+and the build of the terminal core use Rust 1.85.0.
 
 `pnpm verify:push:desktop` needs an Apple Silicon Mac. The Hmux tests that link
 the terminal core run there and [on Linux x86_64](#hmux-tests-on-linux).
