@@ -744,7 +744,7 @@ describe("structured terminal record carrier", () => {
 					: undefined,
 			);
 		expect(states.map((state) => state?.revision)).toEqual(["7", "8", "9", "10", "11"]);
-		expect(states.at(-1)?.turnFailure).toBe("rate_limit");
+		expect(states[states.length - 1]?.turnFailure).toBe("rate_limit");
 		expect(states.map((state) => state?.questionRequest)).toEqual([
 			questionRequest,
 			undefined,
