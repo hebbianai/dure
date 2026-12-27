@@ -1873,7 +1873,7 @@ mod tests {
                 .join_start(root, &selected_route("server"))
                 .await
                 .unwrap();
-            recovery.wait_before_request(&server).await.unwrap();
+            assert!(recovery.wait_before_request(&server).await.is_ok());
         })
         .await
         .expect("a server doesn't wait for this computer's backend");
