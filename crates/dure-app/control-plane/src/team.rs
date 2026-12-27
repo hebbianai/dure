@@ -39,7 +39,7 @@ pub(crate) use host::{Listed, State, TeamHost, TeamHostError};
 pub(crate) use personal::{
     AnsweredBy, Beginning, Carried, Decided, Due, EndedTurn, Mention, Offered, Opened,
     PersonalError, PersonalWorkspace, Planned, Reading, Said, SecretState, TurnSaid, UNCONFIRMED,
-    UploadError, Who,
+    UploadError, Versions, Who,
 };
 pub(crate) use ports::{holds, system_clock};
 pub(crate) use trouble::record_work_failed;

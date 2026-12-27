@@ -47,11 +47,14 @@ pub(crate) struct NativeFailures {
     watched: BTreeSet<AgentIdV1>,
     /// The watched Agents this pass read unchanged.
     unchanged_watched: BTreeSet<AgentIdV1>,
+    /// The Agents of this pass whose provider has an active recovery policy
+    /// or an unfinished attempt.
+    recovering: BTreeSet<AgentIdV1>,
     /// The Agents of this pass whose provider reports its quotas per group
     /// of models.
     quota_groups: BTreeSet<AgentIdV1>,
-    /// The other Agents of this pass recovery may move, whose dialog may be
-    /// their provider's limit (#2662).
+    /// The Agents of this pass whose provider writes limit messages beside a
+    /// terminal dialog (#2662, #4592), whether recovery is on or off.
     dialogs: BTreeSet<AgentIdV1>,
     limits: LimitEpisodes,
     watches: Arc<TargetWatches>,
@@ -69,6 +72,7 @@ impl NativeFailures {
             failing: BTreeSet::new(),
             watched: BTreeSet::new(),
             unchanged_watched: BTreeSet::new(),
+            recovering: BTreeSet::new(),
             quota_groups: BTreeSet::new(),
             dialogs: BTreeSet::new(),
             limits,
@@ -78,6 +82,10 @@ impl NativeFailures {
 }
 
 impl HostReader for NativeFailures {
+    fn widens(&mut self, _state: &ServiceState) -> bool {
+        true
+    }
+
     fn wants(
         &mut self,
         state: &ServiceState,
@@ -92,9 +100,14 @@ impl HostReader for NativeFailures {
             self.sent
                 .retain(|(agent_id, ..)| agent_id != &agent.agent_id);
         }
+        if agent.recovery_candidate {
+            self.recovering.insert(agent.agent_id.clone());
+        }
+        let reads_limit_dialogs =
+            dure_provider_profile::transcript::writes_api_errors(agent.provider_id.as_str());
         if agent.reads_quota_groups {
             self.quota_groups.insert(agent.agent_id.clone());
-        } else if agent.recovery_candidate {
+        } else if reads_limit_dialogs {
             self.dialogs.insert(agent.agent_id.clone());
         }
         // An unfinished attempt is the owner's until it settles, and is only
@@ -129,8 +142,6 @@ impl HostReader for NativeFailures {
         } else {
             None
         };
-        let candidate = self.quota_groups.contains(&reading.agent_id)
-            || self.dialogs.contains(&reading.agent_id);
         // One that Claude's own records say passes by itself, or not.
         let untyped = untyped.or_else(|| provider_error(&reading.runtime));
         self.limits.saw(
@@ -139,7 +150,8 @@ impl HostReader for NativeFailures {
                 .as_deref()
                 .map(|attention_id| (reading.terminal_epoch(), attention_id)),
         );
-        let recoverable = recoverable_failure(&reading.runtime).filter(|_| candidate);
+        let recoverable = recoverable_failure(&reading.runtime)
+            .filter(|_| self.recovering.contains(&reading.agent_id));
         let Some(attention_id) = recoverable.or(untyped) else {
             return;
         };
@@ -158,6 +170,7 @@ impl HostReader for NativeFailures {
         let failing = std::mem::take(&mut self.failing);
         let unchanged = std::mem::take(&mut self.unchanged_watched);
         self.watched.clear();
+        self.recovering.clear();
         self.quota_groups.clear();
         if complete {
             self.limits.retain_dialog_turns(&self.dialogs);
@@ -364,7 +377,7 @@ mod tests {
         error["attention_id"] = "attention-4".into();
         hosts.show("g", error);
         assert_eq!(scan_wakes(&hosts, &mut sent).await, ["g"]);
-        assert!(!limits.unchanged(&g, None, None));
+        assert!(!limits.unchanged(&g, None, None, None));
         assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
     }
 

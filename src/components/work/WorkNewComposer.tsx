@@ -1,3 +1,4 @@
+import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
 import {
 	AddRemoteProjectDialog,
 	AddSshHostDialog,
@@ -9,10 +10,13 @@ import { WorkNewRecovery } from "./WorkNewRecovery";
 import { WorkNewGreeting } from "./WorkNewGreeting";
 import {
 	type ReactNode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
-	useLayoutEffect,
-	useEffect,
+	useSyncExternalStore,
 } from "react";
 import { ChevronDown, Folder, GitBranch, Paperclip } from "lucide-react";
 import {
@@ -73,8 +77,14 @@ import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
 import { WholeWords } from "@/components/ui/whole-words";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { isTauri } from "@/lib/ipc/core";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { useReadAtBackendStart } from "@/lib/platform/previousBackend";
+import {
+	recentSessionHistoryScopeKey,
+	recentSessionHistorySnapshot,
+	subscribeRecentSessionHistory,
+} from "@/lib/sessions/recentSessionHistoryResource";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
 import { useRowName } from "./useWorkConversations";
 import { PROVIDERS } from "@/types";
@@ -207,11 +217,75 @@ function NewComposer({
 	const [editingName, setEditingName] = useState(false);
 	const [serverOpen, setServerOpen] = useState(false);
 	const [folderOpen, setFolderOpen] = useState(false);
+	const [pickingFolder, setPickingFolder] = useState(false);
+	const pickingFolderRef = useRef(false);
+	const mountedRef = useRef(true);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
 	const fileInput = useRef<HTMLInputElement>(null);
 	const input = useRef<HTMLTextAreaElement>(null);
 	useLayoutEffect(() => {
 		if (autoFocus) input.current?.focus();
 	}, [state.focusRequest, autoFocus]);
+	const historyScopeKey = useMemo(
+		() => recentSessionHistoryScopeKey(state.hosts),
+		[state.hosts],
+	);
+	const getHistorySnapshot = useCallback(
+		() => recentSessionHistorySnapshot(historyScopeKey),
+		[historyScopeKey],
+	);
+	const recentHistory = useSyncExternalStore(
+		subscribeRecentSessionHistory,
+		getHistorySnapshot,
+		getHistorySnapshot,
+	);
+	const showHistoryShortcut =
+		recentHistory.loadState !== "ready" || recentHistory.entries.length > 0;
+	const openFolderPicker = async () => {
+		if (draft.sending || Boolean(state.attempt) || pickingFolderRef.current)
+			return;
+		if (state.choices.hostId || typeof isTauri !== "function" || !isTauri()) {
+			setFolderOpen(true);
+			return;
+		}
+		pickingFolderRef.current = true;
+		setPickingFolder(true);
+		try {
+			const directory = await openFolderDialog({
+				directory: true,
+				multiple: false,
+				defaultPath: state.choices.folderPath ?? state.project?.path,
+				title: t("common.chooseWorkingFolder"),
+			});
+			if (!mountedRef.current) return;
+			if (typeof directory !== "string" || !directory) {
+				input.current?.focus();
+				return;
+			}
+			const project = await inspectLocalProject(directory);
+			if (!mountedRef.current) return;
+			setCause(undefined);
+			setError(undefined);
+			state.change({
+				projectId: null,
+				folderPath: project.path,
+				folderIsRepo: project.isRepo,
+			});
+			input.current?.focus();
+		} catch (cause) {
+			if (!mountedRef.current) return;
+			setCause(undefined);
+			setError(t("common.folderOpenFailed", { e: String(cause) }));
+		} finally {
+			pickingFolderRef.current = false;
+			if (mountedRef.current) setPickingFolder(false);
+		}
+	};
 
 	const name = useNewAgentName(
 		shown.body,
@@ -251,6 +325,7 @@ function NewComposer({
 			cannotStart ||
 			current.sending ||
 			folderOpen ||
+			pickingFolderRef.current ||
 			(!shown.body.trim() && !shown.files.length) ||
 			(!state.attempt && attachments.deferSubmit())
 		)
@@ -378,8 +453,8 @@ function NewComposer({
 								)}
 								<button
 									type="button"
-									disabled={draft.sending || Boolean(state.attempt)}
-									onClick={() => setFolderOpen(true)}
+									disabled={draft.sending || Boolean(state.attempt) || pickingFolder}
+									onClick={() => void openFolderPicker()}
 								>
 									{t("work.new.chooseFolder")}
 								</button>
@@ -390,14 +465,16 @@ function NewComposer({
 								>
 									{t("work.new.useServer")}
 								</button>
-								<button
-									type="button"
-									onClick={() =>
-										useWorkImportSessionStore.getState().openDialog()
-									}
-								>
-									{t("work.new.history")}
-								</button>
+								{showHistoryShortcut && (
+									<button
+										type="button"
+										onClick={() =>
+											useWorkImportSessionStore.getState().openDialog()
+										}
+									>
+										{t("work.new.history")}
+									</button>
+								)}
 							</div>
 						)}
 						{showMissingLocalProviderBanner && (
@@ -567,7 +644,7 @@ function NewComposer({
 									</DropdownMenuItem>
 								))}
 								<DropdownMenuSeparator />
-								<DropdownMenuItem onSelect={() => setFolderOpen(true)}>
+								<DropdownMenuItem onSelect={() => void openFolderPicker()}>
 									{t("work.new.chooseFolder")}
 								</DropdownMenuItem>
 							</DropdownMenuContent>
@@ -686,7 +763,7 @@ function NewComposer({
 											? undefined
 											: error
 							}
-							onFolder={() => setFolderOpen(true)}
+							onFolder={() => void openFolderPicker()}
 						/>
 					</>
 				}

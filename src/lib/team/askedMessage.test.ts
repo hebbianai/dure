@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { askedMessagePlace } from "@/lib/team/askedMessage";
+import { askedMessagePlace, askedMessageRow } from "@/lib/team/askedMessage";
 import type { TeamMessage } from "@/lib/team/teamModel";
 import type { TimelineRow } from "@/lib/team/timelineRows";
 
@@ -16,6 +16,14 @@ describe("where the message a person asked to see is", () => {
 	it("is here when it is among the rows", () => {
 		expect(askedMessagePlace(rows, 52, true)).toBe("here");
 		expect(askedMessagePlace(rows, 51, false)).toBe("here");
+	});
+
+	it("is here when it is folded under its newer version, in that one's row", () => {
+		const newer = { ...message(60), versions: { messages: [{ seq: 53 } as TeamMessage], partial: false } } as TimelineRow;
+		expect(askedMessagePlace([...rows, newer], 53, true)).toBe("here");
+		expect(askedMessageRow([...rows, newer], 53)).toBe("message:60");
+		expect(askedMessageRow([...rows, newer], 54)).toBe("message:54");
+		expect(askedMessageRow(rows, 53)).toBeUndefined();
 	});
 
 	it("is earlier when it comes before the first one held and the host has more", () => {

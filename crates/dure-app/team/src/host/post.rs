@@ -28,6 +28,7 @@ pub(super) struct Posting<'a> {
     pub(super) client_id: &'a ClientId,
     pub(super) ask: Option<&'a Question>,
     pub(super) answers: Option<&'a Answers>,
+    pub(super) replaces: Option<u64>,
     pub(super) signed: Option<&'a SignedPost>,
 }
 
@@ -89,6 +90,7 @@ impl Draft<'_> {
         let root = self.thread_root(posting)?;
         let files = self.attached(actor, posting, &place)?;
         let seq = found.last_seq + 1;
+        let replaces = self.replaces(actor, &found, posting, &files)?;
         let ask = self.asks(actor, &found, posting)?;
         let Answered {
             answers,
@@ -131,6 +133,8 @@ impl Draft<'_> {
             attachments: files,
             ask,
             answers,
+            replaces,
+            replaced_by: None,
             device: signed.as_ref().and(self.caller.device.clone()),
             sent_at_ms: signed.as_ref().and(posting.signed).map(|it| it.sent_at_ms),
             signed,
@@ -141,6 +145,13 @@ impl Draft<'_> {
         let append = Change::AppendMessage(Box::new(message.clone()));
         self.changes.push(append);
         self.changes.extend(settles);
+        if let Some(replaced) = replaces {
+            self.changes.push(Change::SetReplacedBy {
+                conversation: posting.conversation.clone(),
+                seq: replaced.seq,
+                by: Some(seq),
+            });
+        }
         for agent in delivered {
             let (home, agent_ref) = self
                 .host
@@ -417,7 +428,7 @@ impl Draft<'_> {
             message.empty(self.context.now_ms, signed.clone());
             self.check_signed::<SignedDelete>(&found, &message)?;
         }
-        self.take_away(conversation, seq, signed);
+        self.take_away(&message, signed);
         Ok(Reply::Done)
     }
 
@@ -440,16 +451,17 @@ impl Draft<'_> {
         if &RootName::of(&message) != name {
             return Err(Refusal::UnknownMessage);
         }
-        self.take_away(conversation, seq, None);
+        self.take_away(&message, None);
         Ok(Reply::Done)
     }
 
-    fn take_away(&mut self, conversation: &ResourceId, seq: u64, signed: Option<SignedAs>) {
+    fn take_away(&mut self, message: &Message, signed: Option<SignedAs>) {
         self.changes.push(Change::DeleteMessage {
-            conversation: conversation.clone(),
-            seq,
+            conversation: message.conversation.clone(),
+            seq: message.seq,
             deleted_at_ms: self.context.now_ms,
             signed,
         });
+        self.uncover(&message.conversation, message);
     }
 }

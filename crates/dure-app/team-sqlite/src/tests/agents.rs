@@ -53,6 +53,7 @@ fn post(notes: &ResourceId, thread: Option<u64>, body: &str, mentions: &[&Princi
         client_id: ClientId::new(format!("c-{}", body.len())).expect("a client id"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }

@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use super::notices::Sender;
 use super::personal_ops::{Versioned, decided, here, opened, parse, personal_error};
 use crate::backend_log::event::WorkStep;
-use crate::team::{Decided, PersonalWorkspace, Said, record_work_failed};
+use crate::team::{Decided, PersonalWorkspace, Said, Versions, record_work_failed};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const OPEN: &str = "team.personal_open";
@@ -326,7 +326,7 @@ impl KeptAt {
 /// What became of keeping a notice.
 #[derive(Clone, Debug)]
 pub(crate) enum Keeping {
-    Kept(KeptAt),
+    Kept(KeptAt, Versions),
     /// Why not, by the contract's name, and the core's refusal when it
     /// refused.
     NotKept(&'static str, Option<Value>),
@@ -381,13 +381,16 @@ pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Sai
         .say(&home, agent, sender.name.clone(), said, client_id)
         .await;
     match posted {
-        Ok(Decided::Done((conversation, seq, answers_the_person))) => Keeping::Kept(KeptAt {
-            organization: opened.organization.clone(),
-            conversation,
-            seq,
-            answers_the_person,
-            secret,
-        }),
+        Ok(Decided::Done(placed)) => Keeping::Kept(
+            KeptAt {
+                organization: opened.organization.clone(),
+                conversation: placed.conversation,
+                seq: placed.seq,
+                answers_the_person: placed.answers_the_person,
+                secret,
+            },
+            placed.versions,
+        ),
         Ok(Decided::Refused(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Ok(Decided::RefusedAtHome(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Err(error) => {
