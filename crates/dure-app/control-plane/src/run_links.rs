@@ -73,7 +73,8 @@ struct Known {
     unlinked: BTreeSet<OperationIdV1>,
     /// The Runs whose parent has nothing more to hear for now, as the last
     /// pass of the child-result delivery found them.
-    settled: BTreeSet<OperationIdV1>,
+    settled: Option<BTreeSet<OperationIdV1>>,
+    first_retry: Option<tokio::time::Instant>,
     /// Last scanned `(count, max_updated_at_ms)` of launched spawn receipts.
     watermark: Option<(i64, i64)>,
 }
@@ -172,14 +173,25 @@ impl RunLinks {
 
     /// Keeps which Runs' parents have nothing more to hear for now.
     pub(crate) fn record_settled(&self, settled: BTreeSet<OperationIdV1>) {
-        self.known().settled = settled;
+        self.known().settled = Some(settled);
+    }
+
+    pub(crate) fn awaiting_first_delivery_pass(&self) -> bool {
+        let mut known = self.known();
+        let first = *known
+            .first_retry
+            .get_or_insert_with(tokio::time::Instant::now);
+        known.settled.is_none() && first.elapsed().as_secs() < 60
     }
 
     /// Whether the Run's parent has nothing more to hear for now: its child
     /// works on nothing, and the parent was told of the last thing it did or
     /// asked not to be. No for a Run the delivery hasn't looked at yet.
     pub(crate) fn is_settled(&self, operation_id: &OperationIdV1) -> bool {
-        self.known().settled.contains(operation_id)
+        self.known()
+            .settled
+            .as_ref()
+            .is_some_and(|runs| runs.contains(operation_id))
     }
 
     /// The Runs started in these projects.

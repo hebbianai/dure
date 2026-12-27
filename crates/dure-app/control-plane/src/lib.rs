@@ -2183,7 +2183,12 @@ async fn query_hmux_with_lifecycle(
         .stdout
         .take()
         .ok_or(HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-    let output = timeout(HMUX_QUERY_TIMEOUT, async {
+    let budget = HMUX_QUERY_TIMEOUT;
+    #[cfg(test)]
+    let budget = workflow_tests::hmux_query::QUERY_TIMEOUT
+        .try_with(|limit| *limit)
+        .unwrap_or(budget);
+    let output = timeout(budget, async {
         let mut bytes = Vec::new();
         let mut bounded = (&mut stdout).take(MAX_HMUX_OUTPUT_BYTES as u64 + 1);
         bounded

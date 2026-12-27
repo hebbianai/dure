@@ -2202,6 +2202,7 @@ fn rebind_worker_session_state(
                 }
             }
         }
+        let settled = state.settled_message_cursors();
         let mut has_primary_wake = matched.iter().any(|&index| {
             let receipt = &state.deliveries[index].receipt;
             receipt.state == DeliveryState::Queued
@@ -2225,15 +2226,24 @@ fn rebind_worker_session_state(
             if receipt.state != DeliveryState::Queued {
                 continue;
             }
+            if settled.contains(&receipt.event_cursor) {
+                receipt.supersede_wake(rebound_at_ms);
+                continue;
+            }
             let Some(wake) = receipt.wake.as_mut() else {
                 continue;
             };
-            if !matches!(
-                wake.state,
-                DeliveryWakeState::Triggered
-                    | DeliveryWakeState::Uncertain
-                    | DeliveryWakeState::Pending
-            ) {
+            // The earlier wake may belong to a settled request. Promote the
+            // first remaining rider so the move opens its retry window too.
+            let promote = !has_primary_wake && wake.rides_with_earlier_wake();
+            if !promote
+                && !matches!(
+                    wake.state,
+                    DeliveryWakeState::Triggered
+                        | DeliveryWakeState::Uncertain
+                        | DeliveryWakeState::Pending
+                )
+            {
                 continue;
             }
             let updated_at_ms = rebound_at_ms.max(wake.updated_at_ms);
