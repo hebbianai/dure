@@ -5,6 +5,8 @@ import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalState
 import { viewportFrameRecord } from "@/test/terminalRecordFixtures";
 import packageMetadata from "../package.json";
 import { HOLD_MS } from "./holdDrag";
+import { en } from "./locales/en";
+import { ko } from "./locales/ko";
 import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
@@ -420,6 +422,7 @@ vi.mock("@tauri-apps/api/core", () => ({
         });
       case "attach_session":
       case "attach_hub_session": {
+        if (command === "attach_hub_session" && hubFailures.length) return Promise.reject(hubFailures.shift());
         const attachmentId = `test-attach-${++nextAttachment}`;
         const attached = {
           session_id:
@@ -752,6 +755,7 @@ const HUB_ID = "SHA256:krpKSjgWfSmiaJCRvXm2jSibE95Y4/hDhN2FJDsr3Wk";
 /**
  * 저장된 컴퓨터. 기본은 **비어 있다** — 컴퓨터를 보는 시험만 자기 것을 채운다.
  */
+let hubFailures: { code: string; message: string }[] = [];
 let hubRows: {
   id: string;
   box_label: string;
@@ -1072,6 +1076,7 @@ async function openAllSessions(): Promise<HTMLElement> {
 // 그 증상은 이 파일 어디에서도 컴퓨터를 언급하지 않는 시험이 깨지는 모양으로
 // 나타난다.
 beforeEach(() => {
+  hubFailures = [];
   hubRows = [];
   hubNewOffered = false;
   removedFailed = false;
@@ -5263,6 +5268,68 @@ describe("페어링한 컴퓨터", () => {
     expect(commands).toContain("hub_open");
     expect(commands).not.toContain("hub_probe");
     expect(root.textContent ?? "").toContain("배선");
+  });
+
+  it("leaving while the hub opens interrupts the wait before a late answer", async () => {
+    hubRows = [hubRow()];
+    holdNextWritableAttach = true;
+    const root = await launch();
+    pick(root, ".work-row__open").click();
+    await settle();
+    pick(root, ".work-foot__settings").click();
+    await settle();
+    expect(invocations.some(({ command, args }) => command === "detach_session" && args.attachmentId === null)).toBe(true);
+    releaseHeldWritableAttach?.("superseded");
+    await settle();
+    expect(root.querySelector(".session")).toBeNull();
+    expect(invocations.filter(({ command }) => command === "attach_hub_session")).toHaveLength(1);
+  });
+
+  it.each(["Back", "dispose"])("%s interrupts a Retry waiting for the hub", async (action) => {
+    hubRows = [hubRow()];
+    hubFailures = Array(2).fill({ code: "hub_attach_failed", message: "verify" });
+    const root = await launch();
+    pick(root, ".work-row__open").click();
+    await settle();
+    holdNextWritableAttach = true;
+    pick(root, ".session .banner__action").click();
+    await settle();
+    expect(releaseHeldWritableAttach).toBeDefined();
+    if (action === "Back") pick(root, ".session__back").click();
+    else disposeApp?.();
+    await settle();
+    expect(invocations.some(({ command, args }) => command === "detach_session" && args.attachmentId === null)).toBe(true);
+    releaseHeldWritableAttach?.("superseded");
+    await settle();
+    expect(root.querySelector(".terminal")).toBeNull();
+    expect(invocations.filter(({ command }) => command === "attach_hub_session")).toHaveLength(3);
+  });
+
+  it.each([
+    "verify", "capabilities", "start", "not_told", "password", "rsa_host_key", "rsa_login",
+    "no_key_file", "key_locked", "key_unusable", "untrusted", "revoked", "route",
+    "other_host_key", "login_refused", "unreachable", "other_host", "future", "lost",
+  ])("shows the last terminal opening failure in place and retries (%s)", async (reason) => {
+    hubRows = [hubRow()];
+    const failed = (message: string) => ({ code: "hub_attach_failed", message });
+    hubFailures = [failed("start"), reason === "lost"
+      ? { code: "hmux_unexpected_frame", message: "transport ended" } : failed(reason)];
+    const root = await launch();
+    pick(root, ".work-row__open").click();
+    await settle();
+    const roles = () => invocations.filter(({ command }) => command === "attach_hub_session").map(({ args }) => args.writable);
+    expect(roles()).toEqual([true, false]);
+    const key = ["future", "lost"].includes(reason) ? "terminal.connectionLost" : `terminal.attach.${reason}`;
+    const banner = pick(root, ".session .banner");
+    expect(en[key]).toBeTruthy();
+    expect(ko[key]).toMatch(/[가-힣]/);
+    expect(banner.textContent).toContain(t(key));
+    expect(root.querySelector(".terminal")).toBeNull();
+    pick(root, ".session .banner__action").click();
+    await settle();
+    expect(roles()).toEqual([true, false, true]);
+    expect(root.querySelector(".session .banner")).toBeNull();
+    expect(root.querySelector(".terminal")).not.toBeNull();
   });
 
   it("살아 있는 허브 세션을 누르면 터미널을 연다", async () => {

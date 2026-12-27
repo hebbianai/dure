@@ -150,6 +150,9 @@ pub enum HubRequest {
     Attach {
         writable: bool,
         box_id: String,
+        /// Request one outcome frame if the acknowledgement promises it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        attach_outcome: bool,
     },
     /// 폰이 세션 하나의 변경 파일을 묻는다.
     ///
@@ -939,6 +942,9 @@ pub struct HubHelloAck {
     /// nothing, read as 0; a phone that predates it ignores it.
     #[serde(default)]
     pub newest_phone_feature: u16,
+    /// Exactly one Attach outcome follows before any Hmux traffic.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attach_outcome: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1039,8 +1045,17 @@ pub(crate) fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
 
 /// 허브 쪽: 받아들였다고 답한다.
 pub fn encode_ack(device_id: &str, device_label: &str) -> Result<Vec<u8>, FrameError> {
+    encode_ack_for(device_id, device_label, false)
+}
+
+pub fn encode_ack_for(
+    device_id: &str,
+    device_label: &str,
+    attach_outcome: bool,
+) -> Result<Vec<u8>, FrameError> {
     frame::encode(
         &HubHelloAck {
+            attach_outcome,
             hub_hello_version: HUB_HELLO_VERSION,
             device_id: device_id.to_string(),
             device_label: device_label.to_string(),
@@ -1112,6 +1127,7 @@ mod tests {
     #[test]
     fn attach_request_round_trips_without_changing_the_auth_boundary() {
         let request = HubRequest::Attach {
+            attach_outcome: false,
             writable: true,
             box_id: "gate1".to_string(),
         };
@@ -1922,6 +1938,7 @@ mod tests {
         assert_eq!(
             ack,
             HubHelloAck {
+                attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION,
                 device_id: "device-1".to_string(),
                 device_label: "내 아이폰".to_string(),
@@ -1989,6 +2006,7 @@ mod tests {
     fn ack_rejects_a_version_this_build_does_not_speak() {
         let framed = frame::encode(
             &HubHelloAck {
+                attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION + 1,
                 device_id: "device-1".to_string(),
                 device_label: "내 아이폰".to_string(),
@@ -2010,6 +2028,7 @@ mod tests {
             hub_hello_version: HUB_HELLO_VERSION,
             token: "s3cret-token".to_string(),
             request: HubRequest::Attach {
+                attach_outcome: false,
                 writable: true,
                 box_id: "this-laptop".to_string(),
             },
@@ -2055,6 +2074,7 @@ mod tests {
         assert_eq!(
             hello.request,
             HubRequest::Attach {
+                attach_outcome: false,
                 writable: true,
                 box_id: "b-1".to_string()
             }
@@ -2111,5 +2131,62 @@ mod tests {
             read_hello(&mut framed.as_slice()).expect("reads").request,
             request
         );
+    }
+}
+
+#[cfg(test)]
+mod attach_tests {
+    use super::*;
+
+    fn bytes(body: &str) -> Vec<u8> {
+        frame::encode_bytes(body.as_bytes(), MAX_HELLO_BYTES).unwrap()
+    }
+
+    #[test]
+    fn attach_outcome_is_optional_on_both_greetings() {
+        #[derive(Deserialize)]
+        struct OlderHello {
+            request: OlderRequest,
+        }
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OlderRequest {
+            Attach {
+                writable: bool,
+                box_id: String,
+            },
+            #[serde(other)]
+            Unsupported,
+        }
+        let old = bytes(
+            r#"{"hub_hello_version":2,"token":"t","request":{"kind":"attach","writable":true,"box_id":"b"}}"#,
+        );
+        let new = bytes(
+            r#"{"hub_hello_version":2,"token":"t","request":{"kind":"attach","writable":true,"box_id":"b","attach_outcome":true}}"#,
+        );
+        let old_request = read_hello(&mut old.as_slice()).unwrap().request;
+        let new_request = read_hello(&mut new.as_slice()).unwrap().request;
+        assert_ne!(old_request, new_request);
+        assert_eq!(encode_hello_for("t", old_request).unwrap(), old);
+        let sent = encode_hello_for("t", new_request).unwrap();
+        assert_eq!(sent, new);
+        let earlier: OlderHello = frame::read(&mut sent.as_slice(), MAX_HELLO_BYTES).unwrap();
+        assert!(
+            matches!(earlier.request, OlderRequest::Attach { writable: true, box_id } if box_id == "b")
+        );
+    }
+
+    #[test]
+    fn attach_outcome_requires_an_explicit_acknowledgement() {
+        let old = bytes(&format!(
+            r#"{{"hub_hello_version":2,"device_id":"d","device_label":"p","newest_phone_feature":{NEWEST_PHONE_FEATURE}}}"#
+        ));
+        let new = bytes(&format!(
+            r#"{{"hub_hello_version":2,"device_id":"d","device_label":"p","newest_phone_feature":{NEWEST_PHONE_FEATURE},"attach_outcome":true}}"#
+        ));
+        assert_eq!(encode_ack("d", "p").unwrap(), old);
+        let ack = read_ack(&mut new.as_slice()).unwrap();
+        assert_ne!(read_ack(&mut old.as_slice()).unwrap(), ack);
+        assert_eq!(frame::encode(&ack, MAX_HELLO_BYTES).unwrap(), new);
     }
 }
