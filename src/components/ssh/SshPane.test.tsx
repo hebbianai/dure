@@ -747,12 +747,121 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       await waitFor(() =>
         expect(screen.getByRole("alertdialog").getAttribute("aria-label")).toBe(question),
       );
-      const shown = within(screen.getByRole("alertdialog")).getByText(question);
+      const shown = screen.getByRole("alertdialog").querySelector('[data-slot="host-name"]')!;
+      expect(shown.textContent).toBe(question);
       expect(shown.className).not.toContain("line-clamp");
+      expect(shown.parentElement!.className).not.toContain("line-clamp");
     } finally {
       backendHosts.clear();
       messagesStopFor.hosts = undefined;
     }
+  });
+
+  describe("a Host name longer than its row (#4383)", () => {
+    const names = ["staging-with-a-long-name.example.com", "staging-with-a-long-name.example.org"];
+    const hosts = names.map(
+      (name, at): SshHostConfig => ({
+        id: `long-${at}`,
+        name,
+        host: `10.0.1.${at}`,
+        port: 22,
+        user: "me",
+        auth: "auto",
+      }),
+    );
+    /** `element` draws `text` whole, over as many lines as it takes: nothing
+     *  in it is cut or fades, and only the few letters around a dot, which any
+     *  line has room for, stay on one line. */
+    const expectWhole = (element: Element, text: string) => {
+      expect(element.textContent).toBe(text);
+      expect(element.querySelector('[role="img"]') ?? element).toHaveProperty("ariaLabel", text);
+      for (const each of [element, ...element.querySelectorAll("*")]) {
+        expect(each.className).not.toMatch(/mask-image|truncate|line-clamp|overflow-hidden/);
+        if (/nowrap/.test(each.className)) expect(each.textContent).toMatch(/^[^-]?\.[^-]{1,4}$/);
+      }
+    };
+    /** The pieces of a drawn name that a line breaks between. */
+    const pieces = (name: Element) => Array.from(name.children, (piece) => piece.textContent);
+    const nameIn = (row: HTMLElement) => row.querySelector('[data-slot="host-name"]')!;
+
+    it("shows whole in the registered list, breaking after its dots and not at its hyphens", async () => {
+      useStore.setState({ sshHosts: hosts });
+      render(<SshPane />);
+      await screen.findByText("~/.ssh/config");
+
+      hosts.forEach((host, at) => {
+        const row = document.querySelector<HTMLElement>(`[data-ssh-host="me@${host.host}:22"]`)!;
+        expectWhole(nameIn(row), names[at]);
+        expect(pieces(nameIn(row))).toEqual(["staging-with-a-long-name.", at ? "example.org" : "example.com"]);
+        // The row grows with the name, from the height of one line.
+        expect(row.className).toMatch(/(^| )min-h-8( |$)/);
+        expect(row.className).not.toMatch(/(^| )h-8( |$)/);
+      });
+    });
+
+    it("shows whole in the config file's list, registered or not", async () => {
+      mocks.sshConfigHosts.mockResolvedValue({
+        ...scan,
+        files: [{ ...scan.files[0], hosts: names.map((alias, at) => ({ alias, hostName: `10.0.2.${at}` })) }],
+      });
+      useStore.setState({
+        sshHosts: [{ ...sshConfigHostDraft({ alias: names[0], hostName: "10.0.2.0" }, "me"), id: "registered" }],
+      });
+      render(<SshPane />);
+      await screen.findByText("~/.ssh/config");
+
+      names.forEach((name, at) => {
+        const row = configRow(`me@10.0.2.${at}:22`);
+        expectWhole(nameIn(row), name);
+        expect(pieces(nameIn(row))).toEqual(["staging-with-a-long-name.", at ? "example.org" : "example.com"]);
+        expect(row.className).not.toMatch(/(^| )h-8( |$)/);
+      });
+      expect(within(configRow("me@10.0.2.0:22")).getByText(t("ssh.hosts.registered"))).toBeTruthy();
+    });
+
+    it("keeps its key mark, fold arrow and Connect on its first line, in that order for Tab and a reader", async () => {
+      mocks.sshDureAcceptedKeys.mockResolvedValue([{
+        hostId: hosts[0].id, name: names[0], keyType: "ssh-ed25519", fingerprint: "SHA256:abc",
+        at: "2026-12-01T00:00:00Z", via: "card", pinnedByProfiles: [],
+      }]);
+      const project: Project = { id: "p", name: "shop", path: "/srv/shop", kind: "ssh", isRepo: false, sshHostId: hosts[0].id };
+      useStore.setState({ sshHosts: hosts, projects: [project] });
+      render(<SshPane />);
+      const row = document.querySelector<HTMLElement>('[data-ssh-host="me@10.0.1.0:22"]')!;
+      await waitFor(() => expect(row.querySelector('[data-slot="ssh-key-mark"]')).toBeTruthy());
+
+      const [keyMark, fold, connect, ...others] = row.querySelectorAll("button");
+      expect(others).toEqual([]);
+      expect(keyMark.dataset.slot).toBe("ssh-key-mark");
+      expect(fold.querySelector("svg")).toBeTruthy();
+      expect(connect.textContent).toBe(t("ssh.hosts.connect"));
+      // Written as CSS needs it, or Connect stays unseen while it has the focus.
+      expect(connect.className).toContain(String.raw`[.group\/ssh:focus-within_:where(&)]:opacity-100`);
+      expect(nameIn(row).compareDocumentPosition(keyMark)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      // One layer over the first line holds all three.
+      expect(keyMark.parentElement!.className).toMatch(/(^| )absolute inset-x-0 top-0 .*(^| )h-4( |$)/);
+      expect(fold.parentElement).toBe(keyMark.parentElement);
+      expect(connect.parentElement).toBe(keyMark.parentElement);
+      // The room kept for them adds nothing to the row's text.
+      expect(row.textContent).toBe(names[0] + t("ssh.hosts.connect"));
+    });
+
+    it("shows whole in the question that removes the Host", async () => {
+      useStore.setState({ sshHosts: hosts });
+      render(<SshPane />);
+      fireEvent.contextMenu(document.querySelector<HTMLElement>('[data-ssh-host="me@10.0.1.1:22"]')!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: t("ssh.removeHost.action") }));
+
+      const asked = await screen.findByRole("alertdialog");
+      const question = `${t("ssh.removeHost.confirm", { name: names[1] })} ${t("ssh.removeHost.keepsRemoteData")}`;
+      expect(asked.getAttribute("aria-label")).toBe(question);
+      const shown = asked.firstElementChild!;
+      expectWhole(shown, question);
+      expect(pieces(shown.querySelector('[data-slot="host-name"]')!).slice(0, 2)).toEqual([
+        "'staging-with-a-long-name.",
+        "example.org'",
+      ]);
+    });
   });
 
   /** 구획은 기본 펼침이다 — 시안이 펼친 상태를 보여준다. 접는 캐럿은 평소

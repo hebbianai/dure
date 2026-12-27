@@ -963,8 +963,8 @@ fn project(
             .filter(|row| !once.queued_again.contains(&row.item.item_id))
             .map(|row| {
                 // The store says whether a message of the person's began the
-                // turn, and names the newest under the turn's ID, which can
-                // be a follow-up the turn never took. The page names the one
+                // turn, and names the newest that the turn took, which can
+                // be a follow-up steered into it. The page names the one
                 // that opened it.
                 let user_input = failure
                     .user_input
