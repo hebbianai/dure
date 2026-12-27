@@ -44,7 +44,8 @@ export interface ReleasedTerminalWatchRequest {
 }
 
 /** At the start of the app every terminal of every Space not opened yet is
- * watched at once. */
+ * watched at once. Each server has its own line: one that doesn't answer
+ * holds up no other. */
 const attachInTurn = createKeyedConcurrencyLimit(4);
 
 /** Reads one attachment to its end. Resolves once the session exited and
@@ -55,7 +56,7 @@ async function follow(
 	signal: AbortSignal,
 	attached: () => void,
 ): Promise<void> {
-	const attachment = await attachInTurn("attach", () =>
+	const attachment = await attachInTurn(request.binding.hostId, () =>
 		attachStructuredTerminalRecords({
 			observerId,
 			surfaceId: request.surfaceId,

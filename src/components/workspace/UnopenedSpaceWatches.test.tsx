@@ -33,13 +33,15 @@ vi.mock("@/lib/agents/agentAttentionNotifier", () => ({
 }));
 
 import { UnopenedSpaceWatches } from "@/components/workspace/UnopenedSpaceWatches";
-import { HMUX_LOCAL_SHELL_WORKSPACE_ID } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import {
 	hmuxManagedBinding,
 	hmuxStandaloneBinding,
 	remoteHmuxStandaloneBinding,
 } from "@/lib/terminal/terminalBinding";
-import { writeDesktopVisibilityLease } from "@/lib/workspace/desktop/desktopVisibilityLease";
+import {
+	removeDesktopVisibilityLease,
+	writeDesktopVisibilityLease,
+} from "@/lib/workspace/desktop/desktopVisibilityLease";
 import { useStore } from "@/store";
 import type { Space } from "@/types";
 
@@ -54,7 +56,7 @@ const terminal = (id: string, binding: unknown, component = "terminal") => ({
 	params: { sessionId: `session-${id}`, binding },
 });
 const local = (id: string) =>
-	terminal(id, hmuxManagedBinding(`session-${id}`, HMUX_LOCAL_SHELL_WORKSPACE_ID));
+	terminal(id, hmuxManagedBinding(`session-${id}`, "workspace"));
 const layout = (...panels: { id: string }[]) => ({
 	panels: Object.fromEntries(panels.map((panel) => [panel.id, panel])),
 });
@@ -75,6 +77,7 @@ beforeEach(() => {
 		key: (index: number) => [...stored.keys()][index] ?? null,
 		getItem: (key: string) => stored.get(key) ?? null,
 		setItem: (key: string, value: string) => void stored.set(key, value),
+		removeItem: (key: string) => void stored.delete(key),
 	});
 	mocks.watch.mockReturnValue(mocks.stop);
 	useStore.setState({
@@ -133,22 +136,49 @@ it("leaves it to the window that shows the app's alerts", async () => {
 	expect(mocks.watch).not.toHaveBeenCalled();
 });
 
-it("leaves a Space to another window that shows it", () => {
-	const shows = (visible: boolean) =>
+it("says nothing of a one-shot command that succeeded", () => {
+	const { layouts } = useStore.getState();
+	const command = local("b");
+	useStore.setState({
+		layouts: {
+			...layouts,
+			closed: layout({
+				...command,
+				params: { ...command.params, closeOnSuccess: true },
+			} as never),
+		},
+	});
+	render(<UnopenedSpaceWatches spaces={spaces} mounted={["open"]} />);
+	watched()[0].onExit({ exitCode: 0 });
+	expect(mocks.notifyTerminalEvent).not.toHaveBeenCalled();
+	watched()[0].onExit({ exitCode: 1 });
+	expect(mocks.notifyTerminalEvent).toHaveBeenCalledOnce();
+});
+
+it("leaves a Space to the window that opened it until that one closes", () => {
+	const other = "win-popout-other";
+	const heard = () =>
+		window.dispatchEvent(new StorageEvent("storage", { key: null }));
+	const shows = (desktopId: string) =>
 		act(() => {
 			writeDesktopVisibilityLease({
 				schemaVersion: 1,
-				windowLabel: "win-popout-closed",
-				desktopId: "closed",
-				visible,
+				windowLabel: other,
+				desktopId,
+				visible: true,
 				updatedAtMs: Date.now(),
 			});
-			window.dispatchEvent(new StorageEvent("storage", { key: null }));
+			heard();
 		});
 	render(<UnopenedSpaceWatches spaces={spaces} mounted={["open"]} />);
 	expect(mocks.watch).toHaveBeenCalledOnce();
-	shows(true);
+	shows("closed");
 	expect(mocks.stop).toHaveBeenCalledOnce();
-	shows(false);
+	shows("open");
+	expect(mocks.watch).toHaveBeenCalledOnce();
+	act(() => {
+		removeDesktopVisibilityLease(other);
+		heard();
+	});
 	expect(mocks.watch).toHaveBeenCalledTimes(2);
 });

@@ -3,25 +3,29 @@ import { useEffect, useState } from "react";
 import { ReleasedTerminalWatch } from "@/components/terminal/ReleasedTerminalWatch";
 import { hmuxPaneOwnerId } from "@/lib/hmux/hmuxPaneRetirement";
 import { notifyTerminalEnded } from "@/lib/terminal/terminalEndedNotice";
-import { useSpacesOtherWindowsShow } from "@/lib/workspace/desktop/useSpacesOtherWindowsShow";
+import { useSpacesOfOtherWindows } from "@/lib/workspace/desktop/useSpacesOfOtherWindows";
 import { useSavedLocalTerminals } from "@/lib/workspace/layout/useSavedLocalTerminals";
 import { whileAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 import { thisWindowShows } from "@/lib/workspace/window/spaceWindow";
 import type { Space } from "@/types";
 
 function UnopenedSpaceWatch({ spaceId }: { spaceId: string }) {
-	return useSavedLocalTerminals(spaceId).map(({ panelId, sessionId, binding }) => (
+	return useSavedLocalTerminals(spaceId).map((terminal) => (
 		<ReleasedTerminalWatch
-			key={panelId}
-			sessionId={sessionId}
-			binding={binding}
+			key={terminal.panelId}
+			sessionId={terminal.sessionId}
+			binding={terminal.binding}
 			// The pane's own surface, as its view attaches it once it is mounted.
 			surfaceId={hmuxPaneOwnerId(
 				getCurrentWebviewWindow().label,
 				spaceId,
-				panelId,
+				terminal.panelId,
 			)}
-			onHmuxSessionExit={(receipt) => notifyTerminalEnded(sessionId, receipt)}
+			onHmuxSessionExit={(receipt) => {
+				// Its pane closes without a word once it is mounted.
+				if (terminal.closeOnSuccess && receipt.exitCode === 0) return;
+				notifyTerminalEnded(terminal.sessionId, receipt);
+			}}
 		/>
 	));
 }
@@ -29,8 +33,8 @@ function UnopenedSpaceWatch({ spaceId }: { spaceId: string }) {
 /** Follows the free terminals of the Spaces this window has not mounted, so
  * that a program in one still alerts: a mounted Space's panes do that
  * themselves. Every window has such Spaces, so only the one that shows the
- * app's alerts does it, and not for a Space another window shows: that window
- * knows whether the person is looking at it. A terminal over SSH is left out:
+ * app's alerts does it, and not for a Space another window opened: that window
+ * goes on following it, and knows what the person has seen there. A terminal over SSH is left out:
  * Dure connects to a server once the person opens a pane on it. */
 export function UnopenedSpaceWatches({
 	spaces,
@@ -48,7 +52,7 @@ export function UnopenedSpaceWatches({
 			}),
 		[],
 	);
-	const elsewhere = useSpacesOtherWindowsShow(getCurrentWebviewWindow().label);
+	const elsewhere = useSpacesOfOtherWindows(getCurrentWebviewWindow().label);
 	if (!alerting) return null;
 	return spaces
 		.filter(

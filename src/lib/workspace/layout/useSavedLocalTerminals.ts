@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-import { HMUX_LOCAL_SHELL_WORKSPACE_ID } from "@/lib/hmux/identity/hmuxProviderSessionSource";
 import {
 	type HmuxPaneBindingV1,
 	isTerminalPaneBindingV1,
@@ -12,18 +11,25 @@ export interface SavedLocalTerminal {
 	readonly panelId: string;
 	readonly sessionId: string;
 	readonly binding: HmuxPaneBindingV1;
+	readonly closeOnSuccess: boolean;
 }
 
 function savedLocalTerminals(layout: unknown): readonly SavedLocalTerminal[] {
 	return panelsFromLayout(layout).flatMap((panel) => {
 		const session = terminalSessionFromPanel(panel);
-		const { binding } = panel.params;
+		const { binding, closeOnSuccess } = panel.params;
 		return session &&
 			isTerminalPaneBindingV1(binding) &&
 			binding.runtime === "hmux_managed_v1" &&
-			binding.source === "local" &&
-			binding.workspaceId === HMUX_LOCAL_SHELL_WORKSPACE_ID
-			? [{ panelId: panel.id, sessionId: session.sessionId, binding }]
+			binding.source === "local"
+			? [
+					{
+						panelId: panel.id,
+						sessionId: session.sessionId,
+						binding,
+						closeOnSuccess: closeOnSuccess === true,
+					},
+				]
 			: [];
 	});
 }
