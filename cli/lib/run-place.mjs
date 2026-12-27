@@ -79,7 +79,7 @@ function refusal({ code, executionProfile }, cloud, backend) {
   if (code === "cloud_usage_limit") return `${cloud} refused the task, because ${account} reached its limit.`;
   if (code === "cloud_rate_limit") return `${cloud} refused the task, because it is limiting ${account} for now.`;
   const step = cloudStep(code, executionProfile, backend?.profile?.id);
-  return step ? `${cloud} isn't set up for this project yet.\n${step}` : `${cloud} refused the task.`;
+  return SETUP[code] ?? (step ? `${cloud} isn't set up for this project yet.\n${step}` : `${cloud} refused the task.`);
 }
 
 function resetsIn(resetsAtMs, nowMs) {

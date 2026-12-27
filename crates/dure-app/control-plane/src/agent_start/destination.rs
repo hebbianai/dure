@@ -7,7 +7,7 @@ use crate::managed_structured_runtime::cloud;
 use crate::provider_login_observation::ProviderLoginObservationV1;
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1, AgentSpawnWorktreePolicyV1,
-    ProviderIdV1, ProviderRecoveryStore,
+    OperationIdV1, ProviderIdV1, ProviderRecoveryStore,
 };
 use dure_source_control::{Budget, GitReader};
 use serde::Serialize;
@@ -65,8 +65,9 @@ struct Refused {
     code: String,
     /// The login it was refused for.
     execution_profile: AgentExecutionProfileV1,
-    /// The agent that never got its task.
+    /// The agent that never got its task, and the start that made it.
     agent_id: AgentIdV1,
+    operation_id: OperationIdV1,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -143,6 +144,7 @@ async fn choose(
                 code,
                 execution_profile: planned.plan.request.execution_profile.clone(),
                 agent_id: planned.plan.agent_id.clone(),
+                operation_id: planned.operation_id.clone(),
             });
         return Ok(match planned.plan.request.worktree {
             AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Ok(Destination::Cloud {

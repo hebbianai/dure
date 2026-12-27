@@ -9,10 +9,11 @@ export function chosenPlace(result) {
 }
 
 /** What a repeated start is told when the cloud surely never had its task:
- * why, for which login, and the agent that waited for it. */
+ * why, for which login, and the agent and the start that waited for it. */
 export function refusedStart(destination) {
   const refused = destination?.kind === "cloud" ? destination.refused : undefined;
-  return typeof refused?.code === "string" && typeof refused.agentId === "string" ? refused : undefined;
+  return typeof refused?.code === "string" && typeof refused.agentId === "string" &&
+    typeof refused.operationId === "string" ? refused : undefined;
 }
 
 /** The key of the start that goes on here instead: always the same one, so a

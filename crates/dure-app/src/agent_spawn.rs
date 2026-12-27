@@ -2142,6 +2142,7 @@ mod tests {
 
     mod checkout_registration_tests;
     mod destination_tests;
+    mod refused_tests;
 
     #[test]
     fn only_an_account_somebody_named_moves_a_resumed_conversation() {

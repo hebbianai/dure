@@ -14,6 +14,7 @@ export interface RefusedStart {
   code: string;
   executionProfile?: unknown;
   agentId: string;
+  operationId: string;
 }
 export type ChosenPlace =
   | { kind: "cloud"; environmentId?: string; executionProfile?: unknown; leftPercent?: number; resetsAtMs?: number; refused?: RefusedStart }
