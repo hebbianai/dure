@@ -4256,6 +4256,13 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
         from_phone("phone", None).await,
         (login("home"), json!("planned"), json!("home"))
     );
+    // Signed in to the account that comes first, the system login is it.
+    let home = state.descriptor.database_path.parent().unwrap();
+    write_provider_login(home, "codex", None, "personal-home", "plus");
+    assert_eq!(
+        from_phone("phone-own", None).await,
+        (system.clone(), Value::Null, Value::Null)
+    );
     assert_eq!(
         from_phone("phone-system", Some(&system)).await,
         (system.clone(), Value::Null, Value::Null)

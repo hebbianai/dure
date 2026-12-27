@@ -99,8 +99,8 @@ pub(super) async fn choose(
         .observe_profile_login(&request.provider_id, source, now)
         .await?;
     let Some(limit) = login.launch_limit(model, now) else {
-        // The system login can't be listed, so it isn't weighed. A start that
-        // names it keeps it, and one that names no account takes a listed one.
+        // The system login can't be listed. A start that names it keeps it,
+        // and one that names no account takes a listed one.
         let system = matches!(source, AgentExecutionProfileV1::ProviderDefault);
         if choice != Choice::Automatic || existing.is_some() || (system && names_account) {
             return None;
@@ -142,11 +142,7 @@ async fn first(
     now: i64,
     root: &std::path::Path,
 ) -> Option<(AgentExecutionProfileV1, Notice)> {
-    let system = matches!(
-        request.execution_profile,
-        AgentExecutionProfileV1::ProviderDefault
-    );
-    let choice = chosen(state, request, model, now, root, !system);
+    let choice = chosen(state, request, model, now, root, true);
     let limit = std::time::Duration::from_millis(650);
     let profile = tokio::time::timeout(limit, choice).await.ok()??;
     let login = state
@@ -245,17 +241,25 @@ pub(crate) async fn candidate(
     };
     let excluded = &mut pool.set_aside.unusable;
     excluded.extend(pool.set_aside.other_organization);
+    let own = &pool.own;
+    let stays = |profile: &dure_app::ProviderCredentialProfileV1| {
+        profile.is_login(source) || own.contains(profile)
+    };
     // The store leaves out the login an agent comes from. One that may stay
     // comes from none.
     let leaves = if may_stay {
+        // A system login on none of the listed accounts isn't weighed: the
+        // start named none, so it takes a listed one.
+        let weighed =
+            !own.is_empty() || !matches!(source, AgentExecutionProfileV1::ProviderDefault);
         let known = pool.rooms.iter().any(|room| {
-            room.usage.profile.is_login(source)
+            stays(&room.usage.profile)
                 && dure_app::ProviderRecoveryUsageV1::is_recent(room.usage.observed_at_ms, now)
         });
-        if !known {
+        if weighed && !known {
             return None;
         }
-        excluded.retain(|profile| !profile.is_login(source));
+        excluded.retain(|profile| !stays(profile));
         &AgentExecutionProfileV1::ProviderDefault
     } else {
         source
@@ -273,7 +277,7 @@ pub(crate) async fn candidate(
         .await
         .ok()?
     {
-        if may_stay && account.profile.is_login(source) {
+        if may_stay && stays(&account.profile) {
             return None;
         }
         let target = account.execution_profile();

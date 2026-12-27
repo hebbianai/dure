@@ -11,7 +11,6 @@ import type { TeamAnswerGiven, TeamParty } from "@/lib/team/teamModel";
 import type { Document } from "@/lib/team/client/wireReaders";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { invoke } from "./invokeCommand";
-import type { LaunchNotice } from "./newAgent";
 import { placeOf } from "./personalPlaces";
 
 /** Work can open a direct conversation even when it is absent from recent. */
@@ -24,8 +23,6 @@ export interface PersonalTalk {
 		with: [TeamParty];
 		lastReadSeq?: never;
 	};
-	/** The person's first message, when Dure chose the account of the agent it started. */
-	readonly launch?: { readonly seq: number; readonly notice: LaunchNotice };
 }
 
 /** Why a conversation did not open. `gone`: the computer no longer has the

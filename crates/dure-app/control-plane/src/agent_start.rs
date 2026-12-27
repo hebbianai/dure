@@ -6,7 +6,8 @@ use std::path::Path;
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentNameInputV1, AgentNamedByV1,
     AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
-    AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1, ProviderCredentialProfileStore,
+    AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1, ProviderAccountNameV1,
+    ProviderCredentialProfileStore,
 };
 use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId, DeliveryId, ResourceId};
@@ -340,7 +341,8 @@ pub(crate) async fn start(
         json!(project.projection().id != agent_id.as_str()),
     );
     // The phone knows only this computer's accounts, not which one the app has
-    // selected. A person who picks none there leaves the choice to Dure.
+    // selected. A person who picks none there leaves the choice to Dure, also
+    // on a phone too old to show why: no account it showed is left.
     if matches!(source, Source::Phone) && !cloud && !preview.contains_key("executionProfile") {
         preview.insert("accountChoice".into(), json!("automatic"));
     }
@@ -498,11 +500,20 @@ async fn name_account(
         .provider_account_names(&request.provider_id)
         .await
         .unwrap_or_default();
-    let name = names
-        .iter()
-        .find(|name| Some(&name.credential_generation) == credential_generation.as_ref())
-        .map_or(reference_id, |name| &name.name);
+    let name = account_label(&names, reference_id, credential_generation.as_deref());
     planned["accountNotice"]["name"] = json!(name);
+}
+
+/// What the phone calls an account: the name a person gave its login, or its ID.
+pub(crate) fn account_label<'a>(
+    names: &'a [ProviderAccountNameV1],
+    reference_id: &'a str,
+    credential_generation: Option<&str>,
+) -> &'a str {
+    names
+        .iter()
+        .find(|name| Some(name.credential_generation.as_str()) == credential_generation)
+        .map_or(reference_id, |name| name.name.as_str())
 }
 
 /// Only an agent on another computer sends a parent client, in any place.

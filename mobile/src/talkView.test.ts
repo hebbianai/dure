@@ -162,6 +162,7 @@ describe("talkView", () => {
 		for (const [notice, line] of [
 			[{ ...first, resetsAtMs: AT + 60_000 + 21.5 * 3_600_000 }, "Dure chose the account “Home”: 43% left this week, resets in 21 hr."],
 			[first, "Dure chose the account “Home”: 43% left this week."],
+			[{ ...first, resetsAtMs: AT }, "Dure chose the account “Home”."],
 			// A repeated start and one moved at a limit have no numbers of the chosen account.
 			[{ reason: "planned", name: "Home" }, "Dure chose the account “Home”."],
 		] as const) {

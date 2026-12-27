@@ -30,7 +30,6 @@ import { isSentSecret, type TeamMessage } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
 import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
-import { timeUntilIn } from "@/lib/ui/compactDuration";
 import type { CopyText } from "./chatCodeBlock";
 import { composerProblemText } from "./chatCopy";
 import { createChatFrame, type LogRow } from "./chatFrame";
@@ -41,7 +40,8 @@ import { type ComposerItem, type ComposerProblem, createComposerPictures, pictur
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./actionId";
-import type { LaunchNotice } from "./newAgent";
+import type { Launch } from "./homeListing";
+import { launchLine } from "./launchLine";
 import { keepReadingCards } from "./requestCardsScroll";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, type PersonalTalk, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
@@ -90,7 +90,7 @@ export interface TalkViewOptions {
 	/** What the person did on its questions' cards, kept past this screen. */
 	readonly questionDrafts?: Map<number, QuestionDraft>;
 	/** The account Dure chose for the agent, said under the message that started it. */
-	readonly launch?: PersonalTalk["launch"];
+	readonly launch?: Launch;
 	/** What the agent asks the person now, drawn above the box (#3113), or
 	 * nothing. Asked again on `asked`. */
 	readonly asks?: () => HTMLElement | undefined;
@@ -140,14 +140,6 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 	["delivery.agent_exited", "team.notDelivered.agentExited"],
 	["delivery.write_failed", "team.notDelivered.writeFailed"],
 ]);
-
-/** Which account a new agent got when the person picked none, and why. */
-function launchLine({ reason, name = "", leftPercent: left, resetsAtMs }: LaunchNotice, nowMs: number): TextPart[] {
-	if (reason !== "first" || left === undefined) return partsAround("talk.account.chosen", "name", name);
-	if (resetsAtMs === undefined) return partsAround("talk.account.left", "name", name, { left });
-	const time = timeUntilIn(currentLanguage(), resetsAtMs, nowMs);
-	return partsAround("talk.account.week", "name", name, { left, time });
-}
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
 function after(answer: string, typed: string): string | undefined {
