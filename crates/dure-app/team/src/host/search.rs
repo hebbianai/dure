@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::page::{Filling, page_limit};
 use super::{Caller, Host, Refusal};
-use crate::conversation::{Message, check_line};
+use crate::conversation::{ConversationKind, Message, check_line};
 use crate::id::ResourceId;
 use crate::names::action;
 use crate::policy::{Actor, DenyReason, MAX_PAGE, PageRequest, pass_over};
@@ -25,6 +25,66 @@ pub const MAX_SEARCHED: usize = 1_000;
 /// reads. An agent that works for someone passes over every seat of its own
 /// where they have no place.
 const MAX_SEARCH_LOOKED: usize = 4 * MAX_SEARCHED;
+
+/// What one search looks for: a text matches that holds every word of it, in
+/// any case and anywhere. Every store asks this, so all find the same.
+pub struct Sought(Vec<String>);
+
+impl Sought {
+    pub fn new(text: &str) -> Self {
+        Self(text.split_whitespace().map(lowercase).collect())
+    }
+
+    pub fn is_in(&self, body: &str) -> bool {
+        let body = lowercase(body);
+        self.0.iter().all(|word| body.contains(word))
+    }
+}
+
+/// `str::to_lowercase`, which slows down several times over from the first
+/// character that is not ASCII. A search may read every message there is, so
+/// this one copies what has no case, or only ASCII's, in one go.
+fn lowercase(text: &str) -> String {
+    let mut low = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = simple_case(rest);
+        let from = low.len();
+        low.push_str(&rest[..end]);
+        low[from..].make_ascii_lowercase();
+        rest = &rest[end..];
+        if let Some(cased) = rest.chars().next() {
+            // Its lowercase depends on what stands around it.
+            if cased == 'Σ' {
+                return text.to_lowercase();
+            }
+            low.extend(cased.to_lowercase());
+            rest = &rest[cased.len_utf8()..];
+        }
+    }
+    low
+}
+
+/// How many bytes of `text`, from its start, are ASCII, or characters of three
+/// bytes that have no case: punctuation, and the Chinese, Japanese and Korean
+/// scripts. Their first bytes tell, which is faster than reading characters.
+fn simple_case(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut end = 0;
+    while let Some(first) = bytes.get(end) {
+        end += match first {
+            0x00..=0x7F => 1,
+            // U+3000 to U+9FFF, and U+B000 to U+CFFF.
+            0xE3..=0xE9 | 0xEB | 0xEC => 3,
+            // U+2000 to U+207F, U+AC00 to U+AFFF, and U+D000 to U+D77F.
+            0xE2 if bytes[end + 1] <= 0x81 => 3,
+            0xEA if bytes[end + 1] >= 0xB0 => 3,
+            0xED if bytes[end + 1] <= 0x9D => 3,
+            _ => return end,
+        };
+    }
+    end
+}
 
 /// Where a page of hits ended: the place of its last hit in the one order
 /// hits come in, newest first by time, then by conversation and sequence
@@ -64,13 +124,14 @@ pub struct Hits {
 /// What one search asks for.
 pub(super) struct Wanted<'a> {
     pub(super) text: &'a str,
+    pub(super) kinds: &'a [ConversationKind],
     pub(super) conversation: Option<&'a ResourceId>,
     pub(super) before: Option<&'a SearchCursor>,
     pub(super) limit: usize,
 }
 
-/// Searches the conversations `actor` may read, or the one named if they
-/// may read it.
+/// Searches the conversations `actor` may read, of the kinds asked for, or
+/// the one named if they may read it.
 pub(super) fn search(
     host: &Host<'_>,
     actor: &Actor,
@@ -78,7 +139,7 @@ pub(super) fn search(
     wanted: &Wanted<'_>,
 ) -> Result<Hits, Refusal> {
     check_line(wanted.text, MAX_SEARCH_BYTES).map_err(|why| Refusal::InvalidSearch(why.into()))?;
-    let (readable, complete) = searched(host, actor, caller, wanted.conversation)?;
+    let (readable, complete) = searched(host, actor, caller, wanted.kinds, wanted.conversation)?;
     let limit = page_limit(wanted.limit);
     let asked: Vec<ResourceId> = readable.iter().cloned().collect();
     // One more than the page holds: it only says that more match.
@@ -90,11 +151,13 @@ pub(super) fn search(
 
 /// The conversations one search covers, and whether those are all the
 /// actor reads: the one named, if they may read it, or else the ones the
-/// rules list for them, up to [`MAX_SEARCHED`].
+/// rules list for them, up to [`MAX_SEARCHED`]. Of `kinds` alone when it names
+/// any: the messages of the others take no place in a page.
 pub(super) fn searched(
     host: &Host<'_>,
     actor: &Actor,
     caller: &Caller,
+    kinds: &[ConversationKind],
     conversation: Option<&ResourceId>,
 ) -> Result<(BTreeSet<ResourceId>, bool), Refusal> {
     let reads = action::of(action::CONVERSATION_READ);
@@ -109,6 +172,10 @@ pub(super) fn searched(
         readable.insert(conversation.clone());
         return Ok((readable, true));
     }
+    let wanted = |id: &ResourceId| {
+        let kind = || host.facts.conversation(id).map(|found| found.kind);
+        kinds.is_empty() || kind().is_some_and(|kind| kinds.contains(&kind))
+    };
     let mut after = None;
     let mut looked = 0;
     let complete = loop {
@@ -127,7 +194,8 @@ pub(super) fn searched(
             },
         )
         .map_err(|_| Refusal::Denied(DenyReason::UnknownAction))?;
-        readable.extend(found.items.into_iter().map(|conversation| conversation.id));
+        let ids = found.items.into_iter().map(|conversation| conversation.id);
+        readable.extend(ids.filter(wanted));
         looked += found.looked;
         // They come in the order of their ids, so the last is the one more.
         if readable.len() > MAX_SEARCHED {
@@ -268,6 +336,17 @@ mod tests {
         for count in [2, 1, 0] {
             let last = page(answered(count), &readable, 2, true).expect("fits");
             assert_eq!((last.hits.len() as u64, last.next), (count, None));
+        }
+    }
+
+    #[test]
+    fn lowercase_is_the_standard_one() {
+        for each in char::MIN..=char::MAX {
+            let text = format!("Aé{each}B {each}");
+            assert_eq!(lowercase(&text), text.to_lowercase(), "{each:?}");
+        }
+        for text in ["", "ΟΔΟΣ ΟΔΟΣ", "연결 풀 Pool", "İstanbul", "接続 Pool"] {
+            assert_eq!(lowercase(text), text.to_lowercase());
         }
     }
 

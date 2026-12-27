@@ -12,6 +12,7 @@ import {
 	inspectLocalProject,
 	projectAtPath,
 	repositoryOriginFacts,
+	trustAddedServerProject,
 } from "@/lib/spaces/projectAdd";
 import type { Project, SshHostConfig } from "@/types";
 
@@ -27,6 +28,9 @@ export interface ProjectsStoreSlice {
 	registerLocalProject: (path: string) => Promise<Project>;
 	observeProjectRepository: (project: Project, isRepo: boolean) => Promise<void>;
 	addRemoteProject: (hostId: string, path: string) => Promise<Project>;
+	/** The person added a folder on a server: its project, trusted there as
+	 * `addLocalProject` does here. Not for an agent or a Run, which only register. */
+	addServerProject: (hostId: string, path: string) => Promise<Project>;
 	/** The project for a folder an agent or a Run works in: the listed one as it
 	 * is, so starting an agent by folder never makes a duplicate, or else
 	 * registered. It is never trusted: only adding a location is that choice. */
@@ -99,6 +103,12 @@ export function createProjectsStoreSlice(
 			(hostId
 				? get().addRemoteProject(hostId, path)
 				: get().registerLocalProject(path)),
+
+		addServerProject: async (hostId, path) => {
+			const project = await get().ensureProjectForPath(path, hostId);
+			await trustAddedServerProject(project, get().sshHosts);
+			return project;
+		},
 
 		toggleProjectPin: (id) =>
 			set((s) => ({

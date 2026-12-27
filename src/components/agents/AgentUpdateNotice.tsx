@@ -1,7 +1,11 @@
 import { X } from "lucide-react";
+import { useMemo } from "react";
+import { useAgentRevealTargets } from "@/components/agents/useNextUp";
+import { AgentSessionRehostPublication } from "@/components/workspace/useAgentSessionWindowRehost";
 import {
 	useAgentUpdateNotNow,
 	useAgentUpdateRun,
+	useAgentUpdateSources,
 	useAgentHostBuildReads,
 	useAutomaticAgentUpdate,
 	useOlderAgents,
@@ -28,13 +32,32 @@ import { agentUpdateStatusText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
+import type { Agent } from "@/types";
 
-/** In the main window: the reads of which Dure each agent's Host runs, and
- * the agents the run takes by itself. It shows nothing. */
+/** The main window reads Host releases, runs automatic updates and answers
+ * large windows for agents with an offer or a row, including a restart.
+ * Work resolves the same panes from mounted Spaces and saved layouts. */
 export function AgentUpdateAutomatic() {
 	useAgentHostBuildReads();
-	useAutomaticAgentUpdate();
-	return null;
+	const older = useOlderAgents();
+	useAutomaticAgentUpdate(older);
+	const agents = useAgentUpdateSources(older);
+	return agents.length ? <AgentUpdateSources agents={agents} /> : null;
+}
+
+function AgentUpdateSources({ agents }: { agents: Agent[] }) {
+	const ids = useMemo(() => agents.map((agent) => agent.id), [agents]);
+	const targets = useAgentRevealTargets(ids);
+	return agents.map((agent) => {
+		const target = targets.get(agent.id);
+		return target?.kind === "pane" ? (
+			<AgentSessionRehostPublication
+				key={agent.id}
+				agent={agent}
+				paneId={target.panelId}
+			/>
+		) : null;
+	});
 }
 
 /** The card the corner shows: while the run updates agents by itself, how

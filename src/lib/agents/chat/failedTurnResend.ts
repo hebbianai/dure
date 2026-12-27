@@ -15,6 +15,29 @@ function failedMessage(userInput: string | null | undefined): string | undefined
 	return messages.length === 1 ? messages[0] : undefined;
 }
 
+/** Whether a message with `hasContent` could be sent now, as the composer's own
+ * Send would be. `held` is what the caller alone knows holds it back. */
+export function canSendNow(
+	session: AgentChatSettledSnapshot,
+	held: boolean,
+	hasContent = true,
+): boolean {
+	return (
+		!session.reconnecting &&
+		chatComposerGate({
+			disabled: held,
+			draftMoving: false,
+			replacing: false,
+			switching: false,
+			submitting: false,
+			sessionReady: session.phase === "ready",
+			sessionSending: session.sending,
+			unconfirmedSend: session.retryTurnAvailable,
+			hasContent,
+		}).send.kind === "ready"
+	);
+}
+
 /** Whether the session can send its latest failed turn's message again, at
  * the person's press: the store kept that message, this failure's was not
  * sent again yet, nothing runs or waits in the conversation, and the
@@ -27,21 +50,8 @@ export function canResendFailedTurn(
 ): boolean {
 	const failure = session.page?.latestFailure;
 	if (!failure || failure.itemId === session.resentFailureItemId) return false;
-	if (session.reconnecting || session.activeTurn) return false;
-	if (session.queuedMessages.length > 0) return false;
-	return (
-		chatComposerGate({
-			disabled: held,
-			draftMoving: false,
-			replacing: false,
-			switching: false,
-			submitting: false,
-			sessionReady: session.phase === "ready",
-			sessionSending: session.sending,
-			unconfirmedSend: session.retryTurnAvailable,
-			hasContent: Boolean(failedMessage(failure.userInput)?.trim()),
-		}).send.kind === "ready"
-	);
+	if (session.activeTurn || session.queuedMessages.length > 0) return false;
+	return canSendNow(session, held, Boolean(failedMessage(failure.userInput)?.trim()));
 }
 
 /** Sends the latest failed turn's message again as the composer's send does

@@ -323,17 +323,35 @@ describe("dure send --to-client", () => {
         "is waiting, sent 3h ago. 2 messages wait here for the agent it names, the oldest for 2h.\n"],
       [{ state: "delivered", settledAtMs: 10_000_000 - 30_000 }, "was delivered 30s ago, sent 3h ago.\n"],
       ...["not_delivered", "expired", "unsupported"].map((state) =>
-        [{ state, settledAtMs: 10_000_000 - 30_000 }, "was not delivered 30s ago, sent 3h ago.\n"]),
+        [{ state, settledAtMs: 10_000_000 - 30_000 }, /^was not delivered 30s ago, sent 3h ago\.\nIt isn't tried again/]),
     ];
+    const nextSteps = new Set();
     for (const [answer, said] of cases) {
       const request = vi.fn(async () => ({ result: { ...status, ...answer } }));
       c.readStatus = (asked) => messageStatus({ ...asked, environment: insideChatAgent, request });
       await runSendCommand(["--to-client", "--status", entryId], c);
-      expect(output.mock.calls.at(-1)[0]).toBe(`Message aaaaaaaa for computer ${receipt.clientId} ${said}`);
+      const printed = output.mock.calls.at(-1)[0];
+      const beginning = `Message aaaaaaaa for computer ${receipt.clientId} `;
+      expect(printed.startsWith(beginning)).toBe(true);
+      const rest = printed.slice(beginning.length);
+      if (typeof said === "string") expect(rest).toBe(said);
+      else expect(rest).toMatch(said);
       expect(request.mock.calls[0][1]).toMatchObject({ operation: "client_outbox.status", body: { schemaVersion: 1, entryId } });
       await runSendCommand(["--to-client", "--status", entryId, "--json"], c);
       const { message } = JSON.parse(output.mock.calls.at(-1)[0]);
       expect(["waiting", "delivered", "not_delivered"]).toContain(message.state);
+      expect(message.nextStep !== undefined, answer.state).toBe(message.state === "not_delivered");
+      if (message.nextStep) {
+        expect(printed.endsWith(`\n${message.nextStep}\n`)).toBe(true);
+        nextSteps.add(message.nextStep);
+      }
+    }
+    // One text for every reason: it names each route, and tells none apart (#4525).
+    expect(nextSteps.size).toBe(1);
+    const [nextStep] = nextSteps;
+    for (const route of ["the command Dure gives in it for that, never one in its quoted text", "dure send --to-client --parent <text>",
+      "use its Agent ID", "--client <computer ID>", "dure send --to-client --via <profile> <agent-id>"]) {
+      expect(nextStep).toContain(route);
     }
     expect(c.failures).toEqual([]);
     expect(c.sendToClient).not.toHaveBeenCalled();

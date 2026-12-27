@@ -17,6 +17,7 @@ import { formatAppExitLines, inspectAppExit } from "./app-run-record.mjs";
 import { runtimeIdentityFindings } from "./app-bundle-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
 import { formatHubRunLines } from "./hub-run-records.mjs";
+import { formatRefusalLines } from "./local-refusals.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { resolveChannelCommand, validAppIdentity } from "./dure-cli-channel-launcher.mjs";
 import { parseWebviewDiagnostics } from "./contracts/webview-diagnostics.mjs";
@@ -204,7 +205,7 @@ function inspectChannelLauncher(scriptPath, installation, environment) {
  * install while working perfectly in the repository and in tests. See #923.
  */
 export function cliPackageVersion(scriptPath) {
-  return scriptIdentity(scriptPath).metadata.packageVersion;
+  return cliScriptIdentity({ scriptPath }).packageVersion;
 }
 
 /**
@@ -214,29 +215,23 @@ export function cliPackageVersion(scriptPath) {
  */
 export function currentChannelLauncher(scriptPath, environment = process.env) {
   if (!scriptPath) return null;
-  const { resolvedPath, metadata } = scriptIdentity(scriptPath);
-  const launcher = inspectChannelLauncher(resolvedPath, metadata.installation, environment);
-  return launcher && launcher.buildId !== metadata.buildId ? launcher : null;
+  const { resolvedPath, installation, buildId } = cliScriptIdentity({ scriptPath });
+  const launcher = inspectChannelLauncher(resolvedPath, installation, environment);
+  return launcher && launcher.buildId !== buildId ? launcher : null;
 }
 
-/** The script a `dure` process runs, with symlinks resolved, and its build. */
-function scriptIdentity(scriptPath) {
-  const absoluteScriptPath = absolutePath(scriptPath);
-  const resolvedPath = realpath(absoluteScriptPath) || absoluteScriptPath;
-  return { resolvedPath, metadata: identityMetadata(resolvedPath) };
-}
-
-export function inspectCliIdentity({
+/** The running script and its build, independent of what PATH or a launcher selects. */
+export function cliScriptIdentity({
   scriptPath,
   invocationPath = scriptPath,
   invokedAs = basename(invocationPath || "dure"),
-  environment = process.env,
 }) {
   const safeInvokedAs = /^[A-Za-z0-9._-]{1,64}$/.test(invokedAs || "")
     ? invokedAs
     : "unknown";
-  const { resolvedPath, metadata } = scriptIdentity(scriptPath);
-  const discovered = pathCommand("dure", environment);
+  const absoluteScriptPath = absolutePath(scriptPath);
+  const resolvedPath = realpath(absoluteScriptPath) || absoluteScriptPath;
+  const metadata = identityMetadata(resolvedPath);
   return {
     schemaVersion: 1,
     command: "dure",
@@ -249,10 +244,19 @@ export function inspectCliIdentity({
     invocationPath: absolutePath(invocationPath),
     resolvedPath,
     installDescriptorPath: metadata.installDescriptorPath,
+  };
+}
+
+/** Diagnostics also verify what PATH and the channel launcher would run. */
+export function inspectCliIdentity({ environment = process.env, ...invocation }) {
+  const identity = cliScriptIdentity(invocation);
+  const discovered = pathCommand("dure", environment);
+  return {
+    ...identity,
     pathCommand: discovered?.path ?? null,
     pathResolvedPath: discovered?.resolvedPath ?? null,
-    pathMatchesCurrent: pathSelectsCli(discovered, resolvedPath, environment),
-    channelLauncher: inspectChannelLauncher(resolvedPath, metadata.installation, environment),
+    pathMatchesCurrent: pathSelectsCli(discovered, identity.resolvedPath, environment),
+    channelLauncher: inspectChannelLauncher(identity.resolvedPath, identity.installation, environment),
   };
 }
 
@@ -527,6 +531,7 @@ export function createDiagnosticReport({
   hmux,
   hub = null,
   runtimeIdentity = null,
+  refusals = null,
   selectedChannel = app.channel ?? null,
   now = Date.now(),
 }) {
@@ -554,6 +559,7 @@ export function createDiagnosticReport({
     hmux,
     ...(hub ? { hub } : {}),
     ...(runtimeIdentity ? { runtimeIdentity } : {}),
+    ...(refusals ? { refusals } : {}),
     selectedChannel,
     recovery: {
       backendHealth: "not_inspected",
@@ -739,6 +745,7 @@ export function formatDiagnosticReport(report) {
     `  compatible: ${label(report.hmux.compatible)}`,
     ...formatHubRunLines(report.hub),
     ...formatRuntimeIdentity(report.runtimeIdentity),
+    ...formatRefusalLines(report.refusals),
     ...checkLines,
     "issues:",
     ...(report.issues.length === 0

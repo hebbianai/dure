@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
 	answerNativeAgentApproval,
+	answerNativeAgentQuestions,
 	sendNativeAgentPrompt,
 } from "@/lib/ipc/dureAgentNativeInput";
 import {
@@ -242,6 +243,69 @@ describe("native agent approval answer", () => {
 			choice: "approve_always",
 			alwaysRule: "Bash(npm run *)",
 		});
+	});
+});
+
+describe("native agent answers to all questions of an ask", () => {
+	const answers = [
+		{ question: "Which database?", labels: ["SQLite"] },
+		{
+			question: "어떤 검사?",
+			labels: ["린트, 빠르게", " Types"],
+			ownWords: " and the docs ",
+		},
+	];
+	const answered = (receipt: Record<string, unknown>) =>
+		vi
+			.fn()
+			.mockResolvedValueOnce(projection())
+			.mockResolvedValueOnce(
+				inputResponse({
+					terminalEpoch: "terminal-1",
+					attentionId: "attention-8",
+					state: "handed_over",
+					...receipt,
+				}),
+			);
+
+	it("sends the list as it is, once", async () => {
+		const invokeCommand = answered({});
+		await expect(
+			answerNativeAgentQuestions(target, "attention-8", answers, {
+				invokeCommand,
+			}),
+		).resolves.toEqual({
+			terminalEpoch: "terminal-1",
+			attentionId: "attention-8",
+		});
+		expect(invokeCommand).toHaveBeenCalledTimes(2);
+		expect(invokeCommand.mock.calls[1][1]).toEqual({
+			route: { kind: "exact", authority: envelope().routeAuthority },
+			operation: "agent_runtime.native.answer_questions",
+			body: {
+				schemaVersion: 1,
+				agentId: "agent-1",
+				expectedSelectionRevision: 4,
+				expectedTerminalEpoch: "terminal-1",
+				attentionId: "attention-8",
+				answers,
+			},
+		});
+	});
+
+	it("takes only the Host's word that it has them as sent", async () => {
+		for (const receipt of [
+			{ state: "written_to_pty" },
+			{ attentionId: "attention-9" },
+		]) {
+			await expect(
+				answerNativeAgentQuestions(target, "attention-8", answers, {
+					invokeCommand: answered(receipt),
+				}),
+			).rejects.toMatchObject({
+				code: "agent_runtime_native_answer_unconfirmed",
+			});
+		}
 	});
 });
 
