@@ -158,7 +158,7 @@ function ChatAgentFailedTurn({
 		? undefined
 		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
 	const move = useWorkFailedTurnSwitch(agent, failure);
-	const recovery = { ...useWorkTurnRecovery(agent), ...move.recovery };
+	const recovery = { ...useWorkTurnRecovery(agent, failure?.createdAtMs), ...move.recovery };
 	const { disabled, launchSelection } = useWorkChatComposerInputs(agent, session);
 	// No turn failed: the agent's runtime ended, or a message waits for it.
 	const exit = currentProviderExit(session);

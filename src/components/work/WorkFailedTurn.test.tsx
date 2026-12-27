@@ -258,6 +258,20 @@ it("says why a press didn't move the agent, and leaves the choice to the account
 	expect(screen.getByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeTruthy();
 });
 
+it("offers nothing more while the agent's pane answers the same failure, until that fails", async () => {
+	anotherAccount();
+	failed("usage_limit", {}, agent, true, 1_006);
+	await screen.findByRole("button", { name: toSpare });
+	const attempt = usageLimitHandoffState.begin("chatty", 1_006);
+	if (!attempt) throw new Error("nothing answered this failure before");
+	await act(async () => {});
+	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
+	expect(screen.queryAllByRole("button")).toEqual([]);
+	act(() => usageLimitHandoffState.settle(attempt, { kind: "failed", error: "refused" }));
+	expect(screen.getByText("refused")).toBeTruthy();
+	expect(screen.getByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeTruthy();
+});
+
 it("says that its account is being changed instead of offering another change", () => {
 	useAgentAttention.setState({ switchingAccount: { chatty: true } });
 	failed("usage_limit");

@@ -51,9 +51,7 @@ export function useWorkFailedTurnSwitch(
 					run: () => switcher.onSwitch(target.id),
 				},
 			}),
-			...((transitioning ||
-				answer?.kind === "pending" ||
-				(answer?.kind === "completed" && answer.continues)) && { answered: true }),
+			...(transitioning && { answered: true }),
 		},
 		...(failed && !confirmation && { failed: credentialSwitchFailureDescription(failed) }),
 		confirmation,

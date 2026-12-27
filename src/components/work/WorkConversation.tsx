@@ -178,7 +178,7 @@ function WorkChatConversation({
 	// input alike, so the column offers its Resume and sign-in too. The
 	// account menu belongs to the Agent's pane.
 	const signIn = useWorkAgentSignIn(agent);
-	const recovery = useWorkTurnRecovery(agent);
+	const recovery = useWorkTurnRecovery(agent, session.page?.latestFailure?.createdAtMs);
 	const repair = useAgentRuntimeRepair(agent.id, {
 		canSignIn: signIn !== undefined,
 		canChooseAccount: false,

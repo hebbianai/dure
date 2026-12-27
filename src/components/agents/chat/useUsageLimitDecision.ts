@@ -44,6 +44,19 @@ export interface ProviderMoveOffer {
 	readonly moving?: true;
 }
 
+/** What answered the turn of `agentId` that failed at `failedAtMs`, from any
+ * surface of this window. */
+export function useUsageLimitEpisode(agentId: string, failedAtMs: number | undefined) {
+	useSyncExternalStore(
+		usageLimitHandoffState.subscribe,
+		usageLimitHandoffState.revision,
+		usageLimitHandoffState.revision,
+	);
+	return failedAtMs === undefined
+		? undefined
+		: usageLimitHandoffState.read(agentId, failedAtMs);
+}
+
 /** Which account a turn that failed on its account can go on with, and what
  * already answered that failure. An Agent's pane and its conversation in Work
  * both offer this choice, so they name the same account. */
@@ -67,11 +80,6 @@ export function useUsageLimitDecision({
 		readonly pool: readonly AccountChoice[];
 	};
 }) {
-	useSyncExternalStore(
-		usageLimitHandoffState.subscribe,
-		usageLimitHandoffState.revision,
-		usageLimitHandoffState.revision,
-	);
 	const [decision, setDecision] = useState<UsageLimitHandoffDecision>();
 	const [move, setMove] = useState<ProviderMoveOffer>();
 	const moveToRef = useRef(moveTo);
@@ -82,9 +90,7 @@ export function useUsageLimitDecision({
 	poolRef.current = signedIn;
 	const credentialFailure =
 		failure && CREDENTIAL_REASONS.has(failure.reason) ? failure : undefined;
-	const episode = credentialFailure
-		? usageLimitHandoffState.read(agentId, credentialFailure.createdAtMs)
-		: undefined;
+	const episode = useUsageLimitEpisode(agentId, credentialFailure?.createdAtMs);
 	const handled = episode !== undefined && episode.result.kind !== "failed";
 	const failureItemId = handled ? undefined : credentialFailure?.itemId;
 	const failureReason = credentialFailure?.reason;
