@@ -70,8 +70,8 @@ Then follow the [development installation](#development-installation) and
 ## Development installation
 
 Start with Git, Node 24 (24.15.0 or a later 24 release installs the
-dependencies and runs the checks; the development app, CI and app packaging use
-exactly the version in [.node-version](.node-version)), and
+dependencies and runs most checks; `pnpm app:driver:test`, the development app,
+CI and app packaging use exactly the version in [.node-version](.node-version)), and
 [rustup](https://rustup.rs/). Use the host prerequisites in the
 [platform sections below](#platforms) before launching a native app.
 [package.json](package.json) pins pnpm; Corepack selects that version.
