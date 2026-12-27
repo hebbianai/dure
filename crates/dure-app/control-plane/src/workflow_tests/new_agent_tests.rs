@@ -1783,7 +1783,7 @@ async fn phone_failed_starts_refill_the_page_and_isolate_broken_records() {
     }
     assert_eq!(phone_recent(&phone, 3).await.len(), 3);
     // Many discarded starts in a row don't make one request read without end.
-    for i in 54..62 {
+    for i in (54..62).chain([64]) {
         let run = recorded(&state, &format!("many-{i}")).await;
         discard(&state, &json!(run.operation_id)).await.unwrap();
     }
