@@ -23,6 +23,11 @@ const agentUpdate = {
   scenes: ["large-update-en", "large-update-ko"],
 };
 
+const agentUpdateProgress = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["update-running-en", "update-stopped-en", "update-running-ko", "update-stopped-ko"],
+};
+
 const markdownSvg = {
   page: "scripts/qa/markdown-svg.fixture.html",
   scenes: ["picture", "source", "wide", "tall"],
@@ -175,6 +180,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     ...agentUpdate,
     viewport: { width: 720, height: 760 },
     about: "The same large-window update offer at 720px",
+  },
+  "agent-update-progress": {
+    ...agentUpdateProgress,
+    viewport: { width: 1100, height: 760 },
+    about: "The corner's agent update progress with the hint on its × open, while the update runs and once it stopped, in English and Korean",
+  },
+  "agent-update-progress-narrow": {
+    ...agentUpdateProgress,
+    viewport: { width: 380, height: 760 },
+    about: "The same agent update progress and hint in a narrow window",
   },
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",

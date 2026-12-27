@@ -51,33 +51,58 @@ pub fn native_provider_resume_command_with_selection(
     (selected != command).then_some(selected)
 }
 
-/// Whether the recorded resume `command` names a model, where
-/// [`native_provider_resume_command_with_selection`] puts one. The session
-/// then runs that model from its start (#2662).
-pub fn native_provider_resume_command_names_model(
+/// The model and effort the recorded resume `command` names, where
+/// [`native_provider_resume_command_with_selection`] puts them. The session
+/// runs a model it names from its start (#2662).
+pub fn native_provider_resume_command_selection(
     provider_id: &ProviderIdV1,
     command: &[String],
-) -> bool {
+) -> (
+    Option<AgentSpawnModelSelectionV1>,
+    Option<AgentSpawnEffortSelectionV1>,
+) {
     let Some(adapter) = adapter(provider_id) else {
-        return false;
+        return (None, None);
     };
+    let options = recorded_options(adapter, command).unwrap_or_default();
+    let named = |name: &str| {
+        options
+            .windows(2)
+            .find(|pair| pair[0] == name)
+            .map(|pair| pair[1].as_str())
+    };
+    let model = model_flag(adapter)
+        .and_then(named)
+        .and_then(|model| AgentSpawnModelSelectionV1::parse(model).ok());
+    let effort = match adapter.effort_argument {
+        Some(EffortArgument::Flag(flag, _)) => named(flag),
+        Some(EffortArgument::CodexConfig) => options.windows(2).find_map(|pair| {
+            (config_key(&pair[0], &pair[1]) == Some("model_reasoning_effort"))
+                .then(|| pair[1].split_once('=').map(|(_, effort)| effort))
+                .flatten()
+        }),
+        None => None,
+    }
+    .and_then(|effort| AgentSpawnEffortSelectionV1::parse(effort).ok());
+    (model, effort)
+}
+
+/// The options of a recorded resume `command` that can hold a selection.
+fn recorded_options(adapter: &NativeProviderAdapter, command: &[String]) -> Option<Vec<String>> {
     let ResumeArgument::Adjacent([resume]) = adapter.resume else {
-        return false;
+        return None;
     };
-    let Some(flag) = adapter
+    Some(match resume_at(command, resume)? {
+        ResumeAt::Argument(at) => command[..at].to_vec(),
+        ResumeAt::Line { script, at, .. } => split_trailing_selection(adapter, &script[..at]).1,
+    })
+}
+
+/// The option that selects the model of a resumed conversation.
+fn model_flag(adapter: &NativeProviderAdapter) -> Option<&'static str> {
+    adapter
         .model_argument
         .and_then(|model| model.resolve(Some(MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER)))
-    else {
-        return false;
-    };
-    let options = match resume_at(command, resume) {
-        Some(ResumeAt::Argument(at)) => command[..at].to_vec(),
-        Some(ResumeAt::Line { script, at, .. }) => {
-            split_trailing_selection(adapter, &script[..at]).1
-        }
-        None => return false,
-    };
-    options.iter().any(|option| option == flag)
 }
 
 /// Where a recorded resume command resumes the conversation.
@@ -101,7 +126,10 @@ fn resume_at<'a>(command: &'a [String], resume: &str) -> Option<ResumeAt<'a>> {
         return Some(ResumeAt::Argument(at));
     }
     let (script, shell) = command.split_last()?;
-    let at = script.find(&format!(" {resume} {placeholder}"))?;
+    // The app quotes every word of the line it records on an SSH server.
+    let at = script
+        .find(&format!(" {resume} {placeholder}"))
+        .or_else(|| script.find(&format!(" {}", shell_words::join([resume, placeholder]))))?;
     Some(ResumeAt::Line { shell, script, at })
 }
 
@@ -134,10 +162,7 @@ fn split_trailing_selection<'a>(
     while let Some((rest, value)) = launch.rsplit_once(' ')
         && let Some((rest, flag)) = rest.rsplit_once(' ')
     {
-        let value = value
-            .strip_prefix('\'')
-            .and_then(|value| value.strip_suffix('\''))
-            .unwrap_or(value);
+        let (flag, value) = (unquoted(flag), unquoted(value));
         if !selects(adapter, flag, value) {
             break;
         }
@@ -147,10 +172,14 @@ fn split_trailing_selection<'a>(
     (launch, arguments)
 }
 
+fn unquoted(word: &str) -> &str {
+    word.strip_prefix('\'')
+        .and_then(|word| word.strip_suffix('\''))
+        .unwrap_or(word)
+}
+
 fn selects(adapter: &NativeProviderAdapter, flag: &str, value: &str) -> bool {
-    let model = adapter
-        .model_argument
-        .and_then(|model| model.resolve(Some(MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER)));
+    let model = model_flag(adapter);
     let effort = match adapter.effort_argument {
         Some(EffortArgument::Flag(effort, _)) => Some(effort),
         Some(EffortArgument::CodexConfig) | None => None,
@@ -283,10 +312,12 @@ mod tests {
     #[test]
     fn a_command_names_a_model_where_a_selection_puts_one() {
         let names = |provider: &str, command: &[&str]| {
-            native_provider_resume_command_names_model(
+            native_provider_resume_command_selection(
                 &ProviderIdV1::new(provider).unwrap(),
                 &command.iter().map(ToString::to_string).collect::<Vec<_>>(),
             )
+            .0
+            .is_some()
         };
         let claude = ["/bin/claude", "--model", "opus", "--resume", PLACEHOLDER];
         assert!(names("claude", &claude));
@@ -314,6 +345,52 @@ mod tests {
         ));
         // Nor does a command that resumes no conversation.
         assert!(!names("claude", &["claude", "--model", "opus"]));
+    }
+
+    /// On an SSH server the app records a line with every word quoted.
+    #[test]
+    fn a_line_of_quoted_words_gives_and_takes_a_selection() {
+        for (provider, resume, model, effort) in [
+            ("claude", "--resume", "claude-fable-5-2[1m]", "low"),
+            ("codex", "resume", "gpt-5.5", "high"),
+        ] {
+            let provider_id = ProviderIdV1::new(provider).unwrap();
+            let line = |options: &[&str]| {
+                let words = [provider, "--settings", "/home/a b/s.json"]
+                    .into_iter()
+                    .chain(options.iter().copied())
+                    .chain([resume, PLACEHOLDER]);
+                format!(
+                    "command -v x || exit 127; exec {}",
+                    shell_words::join(words)
+                )
+            };
+            let read = |command: &[String]| {
+                let (model, effort) =
+                    native_provider_resume_command_selection(&provider_id, command);
+                (
+                    model.map(|model| model.as_str().to_owned()),
+                    effort.map(|effort| effort.as_str().to_owned()),
+                )
+            };
+            let plain = line(&[]);
+            let command = ["/bin/sh", "-lc", &plain];
+            assert_eq!(read(&command.map(String::from)), (None, None));
+
+            let selected = on(provider, &command, Some(model), Some(effort)).unwrap();
+            let chosen = (Some(model.to_owned()), Some(effort.to_owned()));
+            assert_eq!(read(&selected), chosen, "{selected:?}");
+            assert!(selected[2].ends_with(&format!(" '{resume}' '{PLACEHOLDER}'")));
+
+            // As a launch that named them records it.
+            let options: &[&str] = if provider == "claude" {
+                &["--model", model, "--effort", effort]
+            } else {
+                &["--model", model, "-c", "model_reasoning_effort=high"]
+            };
+            let named = ["/bin/sh".into(), "-lc".into(), line(options)];
+            assert_eq!(read(&named), chosen);
+        }
     }
 
     #[test]

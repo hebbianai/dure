@@ -3,10 +3,12 @@ export function UsageRing({
 	pct,
 	level,
 	arcClassName = "transition-[stroke-dashoffset,stroke]",
+	trackClassName = "stroke-muted-foreground/30",
 }: {
 	pct: number | null;
 	level: "normal" | "warning" | "danger" | "unknown";
 	arcClassName?: string;
+	trackClassName?: string;
 }) {
 	const ringColor =
 		level === "danger"
@@ -28,9 +30,9 @@ export function UsageRing({
 				fill="none"
 				strokeWidth="2"
 				strokeDasharray={pct == null ? "2 3" : undefined}
-				className="stroke-muted-foreground/30"
+				className={trackClassName}
 			/>
-			{pct != null && (
+			{pct != null && pct > 0 && (
 				<circle
 					data-slot="usage-meter-ring-value"
 					cx="12"

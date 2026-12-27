@@ -13,11 +13,19 @@ import { PROVIDERS, type Provider } from "@/types";
 function UsageMeter({
 	provider,
 	pct,
+	partialLimitReached = false,
 }: {
 	provider: Provider;
 	pct: number | null;
+	partialLimitReached?: boolean;
 }) {
-	const indicator = compactUsageIndicator(pct);
+	const indicator = compactUsageIndicator(pct, { partialLimitReached });
+	const trackClass =
+		partialLimitReached && indicator.level === "warning"
+			? indicator.pct === 0
+				? "stroke-status-warn/50"
+				: "stroke-status-warn/35"
+			: "stroke-muted-foreground/30";
 	return (
 		<span
 			data-slot="usage-provider-meter"
@@ -27,9 +35,14 @@ function UsageMeter({
 				data-slot="usage-meter-ring"
 				data-level={indicator.level}
 				data-pct={indicator.pct ?? undefined}
+				data-partial-limit={partialLimitReached || undefined}
 				className="relative grid size-[22px] shrink-0 place-items-center"
 			>
-				<UsageRing pct={indicator.pct} level={indicator.level} />
+				<UsageRing
+					pct={indicator.pct}
+					level={indicator.level}
+					trackClassName={trackClass}
+				/>
 				<ProviderGlyph provider={provider} className="relative size-3" />
 			</span>
 			{indicator.showLabel && indicator.pct != null && (
@@ -52,6 +65,7 @@ function UsageMeter({
 export function UsageMeterPopover({
 	provider,
 	pct,
+	partialLimitReached = false,
 	tip,
 	children,
 	dataSlot = "usage-provider-popover",
@@ -60,6 +74,7 @@ export function UsageMeterPopover({
 }: {
 	provider: Provider;
 	pct: number | null;
+	partialLimitReached?: boolean;
 	tip: string;
 	children: ReactNode;
 	dataSlot?: string;
@@ -81,7 +96,11 @@ export function UsageMeterPopover({
 						aria-label={label}
 						aria-describedby={descriptionId}
 					>
-						<UsageMeter provider={provider} pct={pct} />
+						<UsageMeter
+							provider={provider}
+							pct={pct}
+							partialLimitReached={partialLimitReached}
+						/>
 						<span id={descriptionId} className="sr-only">
 							{tip}
 						</span>

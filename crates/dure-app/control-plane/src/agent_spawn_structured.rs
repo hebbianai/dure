@@ -72,7 +72,7 @@ impl StructuredAgentSessionLauncher for RegisteredStructuredAgentSessionLauncher
                     crate::agent_conversation_api::AgentConversationApiErrorV1::ProviderFailed(
                         error,
                     ) if error.code.starts_with("cloud_")
-                        || error.code == "agent_conversation_turn_unconfirmed" =>
+                        || error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
                     {
                         failure_with_detail(error.code, Some(error.detail))
                     }

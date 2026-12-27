@@ -7,7 +7,7 @@ export const search: Record<string, string> = {
 	"search.appCommand.showView": "사이드바에 {name} 표시",
 	"search.appCommand.switchToSpace": "{name} 데스크탑으로 전환",
 	"search.dialog.minChars": "검색하려면 2자 이상 입력하세요",
-	"search.dialog.placeholder": "worktree, 파일, agent/session, 명령, 저장소 검색",
+	"search.dialog.placeholder": "워크트리, 파일, 에이전트/세션, 명령, 저장소 검색",
 	"search.footer.navigate": "이동",
 	"search.history.host": "{name} 명령 기록",
 	"search.history.local": "로컬 명령 기록",

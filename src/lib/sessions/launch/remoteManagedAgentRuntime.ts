@@ -1,3 +1,4 @@
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentSkipPermissions } from "@/lib/agents/agentPermissionMode";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
@@ -31,6 +32,7 @@ import {
 } from "@/lib/sessions/launch/remoteManagedAgentLifecycle";
 import { sameManagedCreateSource } from "@/lib/sessions/managed/managedCreateSourceCas";
 import { managedCreateSuccessorProjection } from "@/lib/sessions/managed/managedCreateSuccessorProjection";
+import { noticeSettingsNotKept } from "@/lib/sessions/managed/settingsNotKeptNotice";
 import { useStore } from "@/store";
 import type { Agent, HmuxManagedStopFenceV1 } from "@/types";
 
@@ -309,6 +311,7 @@ export async function advanceRemoteManagedAgentRuntime(
 			default:
 				return assertNeverManagedCreateAdvanceResolution(resolution);
 		}
+		noticeSettingsNotKept(receipt, agentDisplayName(agent));
 		const initialPromptDigest =
 			options.initialPrompt && receipt.initialPromptAccepted
 				? (await computePromptIdentity(options.initialPrompt)).promptDigest

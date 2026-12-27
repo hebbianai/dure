@@ -3,8 +3,8 @@ import {
 	AddSshHostDialog,
 } from "@/components/ssh/SshHostDialogs";
 import { markOnboardingDismissed } from "@/lib/onboarding/onboardingEntry";
-import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { readNewAgentAttempt } from "@/lib/work/newAgentAttempt";
+import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import { WorkNewRecovery } from "./WorkNewRecovery";
 import { WorkNewGreeting } from "./WorkNewGreeting";
 import {
@@ -25,6 +25,10 @@ import {
 	FileDropArea,
 	useAreaFileDrops,
 } from "@/components/files/FileDropArea";
+import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { DureLoader } from "@/components/ui/dure-loader";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
 import {
@@ -35,7 +39,10 @@ import {
 	DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { QuickDispatchFolderDialog } from "@/components/agents/quickDispatch/QuickDispatchFolderDialog";
-import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
+import {
+	providerInstallCommand,
+	providerInstallGuidanceForRun,
+} from "@/lib/agents/providerInstallCommand";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 import { t } from "@/lib/i18n";
@@ -58,6 +65,7 @@ import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
 import { useNewAgentName } from "./useNewAgentName";
 import { useWorkNew } from "./useWorkNew";
+import { useWorkProviderInstall } from "./useWorkProviderInstall";
 import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
 import { WholeWords } from "@/components/ui/whole-words";
 import { WorkNewRunLine } from "./WorkNewRunLine";
@@ -149,6 +157,40 @@ function NewComposer({
 	const checked = useRef<string | undefined>(undefined);
 	const shown = state.attempt ?? draft;
 	const cloud = state.choices.cloud && cloudProvider(state.choices.provider);
+	const starting = draft.sending && !checking;
+	const activeTarget = state.attempt ?? state.choices;
+	const activeHostName =
+		state.hosts.find((host) => host.id === activeTarget.hostId)?.name ?? null;
+	const startingLabel = activeHostName
+		? t("agents.quickDispatch.progress.startingOn", { host: activeHostName })
+		: t("agents.quickDispatch.progress.starting");
+	const firstLocalChatNoticeKey = starting
+		? state.firstLocalChatNoticeKey
+		: undefined;
+	const runProviderInstall = useWorkProviderInstall(state.activeSpaceId);
+	const installedProviders = state.installed ?? [];
+	const installedJustFinished =
+		installed?.provider === state.choices.provider &&
+		installed.hostId === state.choices.hostId;
+	const showMissingLocalProviderBanner =
+		Boolean(state.installedDetected) &&
+		!state.choices.hostId &&
+		!cloud &&
+		!draft.sending &&
+		!state.attempt &&
+		!installOffered &&
+		!installedJustFinished &&
+		!installedProviders.includes(state.choices.provider);
+	const missingInstallCommand = showMissingLocalProviderBanner
+		? providerInstallCommand(state.choices.provider)
+		: undefined;
+	const installedAlternatives = showMissingLocalProviderBanner
+		? installedProviders.filter(
+				(provider) =>
+					provider !== state.choices.provider &&
+					(!state.providers || state.providers.includes(provider)),
+			)
+		: [];
 	const problem = cloudProblem(
 		state.choices.provider,
 		state.choices.cloud,
@@ -345,12 +387,92 @@ function NewComposer({
 								<button
 									type="button"
 									onClick={() =>
-										useWindowSidebarStore.getState().showTab("recovery")
+										useWorkImportSessionStore.getState().openDialog()
 									}
 								>
 									{t("work.new.history")}
 								</button>
 							</div>
+						)}
+						{showMissingLocalProviderBanner && (
+							<Alert
+								surface="outline"
+								tone="neutral"
+								role="status"
+								data-slot="work-new-missing-provider"
+								className="mb-2"
+							>
+								<div className="flex flex-wrap items-center justify-between gap-2">
+									<span className="min-w-0 text-muted-foreground">
+										<WholeWords
+											text={t("work.new.providerNotInstalled", {
+												provider: PROVIDERS[state.choices.provider].label,
+											})}
+										/>
+									</span>
+									{(missingInstallCommand || installedAlternatives.length > 0) && (
+										<div className="flex flex-wrap items-center gap-1.5">
+											{missingInstallCommand && (
+												<Button
+													type="button"
+													size="xs"
+													variant="outline"
+													className="gap-1.5"
+													onClick={() => {
+														const target = {
+															provider: state.choices.provider,
+															hostId: state.choices.hostId,
+														};
+														runProviderInstall(
+															{
+																provider: target.provider,
+																command: missingInstallCommand,
+															},
+															{
+																onComplete: () => {
+																	setCause(undefined);
+																	setError(undefined);
+																	setInstalled(target);
+																	input.current?.focus();
+																},
+															},
+														);
+													}}
+												>
+													<ProviderGlyph
+														provider={state.choices.provider}
+														className="size-3.5"
+													/>
+													{t("agents.install.action", {
+														provider: PROVIDERS[state.choices.provider].label,
+													})}
+												</Button>
+											)}
+											{installedAlternatives.map((alt) => (
+												<Button
+													key={alt}
+													type="button"
+													size="xs"
+													variant="ghost"
+													onClick={() =>
+														state.change({
+															provider: alt,
+															accountId: null,
+															model: null,
+															effort: null,
+															permission: "inherit",
+														})
+													}
+												>
+													{t("work.new.useProvider", {
+														provider: PROVIDERS[alt].label,
+													})}
+												</Button>
+											))}
+										</div>
+									)}
+								</div>
+							</Alert>
 						)}
 						{state.folderWaits && (
 							<p role="status" className="m-0 mb-2 px-1 text-meta text-muted-foreground">
@@ -546,20 +668,51 @@ function NewComposer({
 					</>
 				}
 				below={
-					installed?.provider === state.choices.provider && installed.hostId === state.choices.hostId && (
-						<p role="status" className="m-0 mt-2 px-1 text-meta text-muted-foreground">
-							<WholeWords text={t("work.new.installerFinished", { provider: PROVIDERS[installed.provider].label })} />
-						</p>
+					starting && !state.folderWaits ? (
+						<div
+							role="status"
+							data-slot="work-new-starting"
+							className="mt-2 flex items-start gap-2 px-1 text-meta text-muted-foreground"
+						>
+							<DureLoader
+								decorative
+								className="mt-0.5 shrink-0 text-muted-foreground"
+							/>
+							<span className="min-w-0">
+								<WholeWords text={startingLabel} />
+								{firstLocalChatNoticeKey && (
+									<span className="block">
+										<WholeWords text={t(firstLocalChatNoticeKey)} />
+									</span>
+								)}
+							</span>
+						</div>
+					) : (
+						installedJustFinished && (
+							<p
+								role="status"
+								className="m-0 mt-2 px-1 text-meta text-muted-foreground"
+							>
+								<WholeWords
+									text={t("work.new.installerFinished", {
+										provider: PROVIDERS[installed.provider].label,
+									})}
+								/>
+							</p>
+						)
 					)
 				}
 				action={
 					<ChatComposerSendButton
+						busy={draft.sending}
 						label={
 							checking
 								? t("common.checking")
-								: state.attempt
-									? t("common.retry")
-									: undefined
+								: starting
+									? startingLabel
+									: !draft.sending && state.attempt
+										? t("common.retry")
+										: undefined
 						}
 						disabled={
 							cannotStart ||

@@ -71,6 +71,12 @@ describe("rowAgentNow (#3407)", () => {
 				inPlace: false,
 			});
 		}
+		// Its last turn had failed: that takes the words' place, unless the
+		// person's message waits to wake it or a question is open (#4550).
+		const failed = agentNow("exited", { restingSinceMs: 5, restsAfterFailure: true });
+		expect(rowAgentNow(failed, { ...idle, wordsWait: true })).toMatchObject({ kind: "notRunning", inPlace: true, restsAfterFailure: true });
+		for (const more of [{ messageWaits: true }, { asks: true }, { exitedAlone: true }])
+			expect(rowAgentNow(failed, { ...idle, ...more })).not.toHaveProperty("restsAfterFailure");
 		// Awake again before the list is read anew.
 		expect(rowAgentNow(agentNow("working", { restingSinceMs: 5 }), idle)).toEqual({ kind: "responding", display: "working" });
 	});

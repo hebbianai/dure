@@ -483,6 +483,7 @@ export function RecentWorkSection({
 	openGroups,
 	onToggleGroup,
 	onRegistrationDecision,
+	onOpened,
 }: {
 	list: RecentSessionsList;
 	query: string;
@@ -492,7 +493,9 @@ export function RecentWorkSection({
 	openGroups: Readonly<Record<string, boolean>>;
 	onToggleGroup(groupId: string, open: boolean): void;
 	onRegistrationDecision(decision: RecentSessionRegistrationDecision): void;
+	onOpened?(item: RecentWorkItem): void;
 }) {
+	const headingId = useId();
 	const { spaces, activeSpaceId } = useRecentWorkSectionState();
 	const {
 		sshHosts,
@@ -524,6 +527,7 @@ export function RecentWorkSection({
 			const payload = recentSessionDragPayload(item);
 			if (!payload) throw new Error("recent_session_is_not_pane_placeable");
 			await launchRecentSessionPane(payload, { desktopId: activeSpaceId });
+			onOpened?.(item);
 		} catch (error) {
 			await messageDialog(managedConversationLaunchFailureMessage(error), {
 				title: t("common.conversationResumeFailed"),
@@ -612,7 +616,7 @@ export function RecentWorkSection({
 	return (
 		<section
 			className="min-w-0 overflow-x-hidden pb-2"
-			aria-labelledby="recent-sessions-heading"
+			aria-labelledby={headingId}
 		>
 			{/* A section label like the files tab's "Recent files" — the same tier
 			    External sessions took, so the list reads label → folder → row. It
@@ -629,7 +633,7 @@ export function RecentWorkSection({
 				size="label"
 				className="mt-2"
 				chevron="none"
-				id="recent-sessions-heading"
+				id={headingId}
 				label={t("sessions.recent.heading")}
 				actions={
 					hiddenCount > 0 && (

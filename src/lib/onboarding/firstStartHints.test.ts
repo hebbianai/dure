@@ -107,7 +107,14 @@ describe("the next action from authoritative facts", () => {
 			expect(firstStartOffer(facts, [], outside)).toBeUndefined();
 		expect(firstStartOffer(empty, [], { newOpen: true })).toBeUndefined();
 	});
-	it("offers Reply only for an unread answer outside the open conversation", () => {
+	it("offers Reply for an answered unreplied conversation outside the open view, preferring unread", () => {
+		const readRow: DirectConversation = {
+			...row,
+			key: "backend\nwatched-conversation",
+			conversation: "watched-conversation",
+			unread: 0,
+			lastReadSeq: 2,
+		};
 		expect(firstStartOffer(answered, [], outside)).toEqual({
 			id: "reply",
 			row,
@@ -118,13 +125,15 @@ describe("the next action from authoritative facts", () => {
 				conversations: [row.key],
 			}),
 		).toBeUndefined();
+		// A newcomer who watched their first agent answer (unread === 0) still
+		// gets Reply once they leave that conversation without replying.
 		expect(
 			firstStartOffer(
 				{
 					...answered,
 					rows: [
 						{
-							row: { ...row, unread: 0 },
+							row: readRow,
 							facts: { answered: true, replied: false },
 						},
 					],
@@ -132,7 +141,21 @@ describe("the next action from authoritative facts", () => {
 				[],
 				outside,
 			),
-		).toBeUndefined();
+		).toEqual({ id: "reply", row: readRow });
+		// When both a read and an unread answer exist, prefer the unread one.
+		expect(
+			firstStartOffer(
+				{
+					...answered,
+					rows: [
+						{ row: readRow, facts: { answered: true, replied: false } },
+						{ row, facts: { answered: true, replied: false } },
+					],
+				},
+				[],
+				outside,
+			),
+		).toEqual({ id: "reply", row });
 	});
 	it("does not infer an absent reply from an incomplete or failed history read", () => {
 		expect(
