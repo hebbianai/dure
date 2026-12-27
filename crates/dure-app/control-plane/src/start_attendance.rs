@@ -19,9 +19,8 @@ pub(crate) enum Attendance {
 
 /// Whether a Run's recorded request says that nobody attends its start:
 /// another agent orders it, or a schedule makes it. A person can link their
-/// start to an agent too. In the app and on the phone that is told by the key
-/// they give the start; `dure run --parent` in a person's own terminal counts
-/// as the agent's order.
+/// start to an agent too. New's key tells theirs; `dure run --parent` in a
+/// person's own terminal counts as the agent's order.
 pub(crate) async fn unattended(
     state: &ServiceState,
     request: &AgentSpawnPreviewRequestV1,
@@ -38,7 +37,7 @@ pub(crate) async fn unattended(
             None => false,
         };
     if ordered {
-        return Ok(!agent_start::is_persons_key(&request.idempotency_key));
+        return Ok(!agent_start::made_by_new(&request.idempotency_key));
     }
     state
         .store

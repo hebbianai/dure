@@ -44,6 +44,7 @@ import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
 import { conversationKey } from "@/lib/team/teamModel";
 import { needYouOnly, teamUnreadCount } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
+import { isFinishedWorkRow } from "@/lib/work/finishedAgents";
 import { messageWaitsOn, needsPersonOnWork, workNeedsPerson } from "@/lib/work/workNeedsPerson";
 import type { FailedStart } from "@/lib/work/failedStart";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
@@ -270,6 +271,34 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		});
 		expect(orangeKeys()).toEqual(["local\napproval", "local\nasked"]);
 		expect([counted(), nextUp().length, waitingCount()]).toEqual([2, 2, 2]);
+	});
+
+	it("keeps the start of another agent's order that failed, and counts it for nobody (#4436)", () => {
+		seed();
+		mocks.rows = [...mocks.rows, talk("lost", "agent")];
+		const start = { agentId: "lost", name: "lost" } as FailedStart;
+		useFailedStarts.setState({ starts: new Map([["local\nlost", start]]) });
+		const lost = readWorkConversationList().rows.find(({ key }) => key === "local\nlost")!;
+		expect(lost.waits).toBe(false);
+		expect(nextUp()).toEqual(["approval", "asked"]);
+		expect(waitingCount()).toBe(2);
+		// The row, its menu and the conversation read Try again from here.
+		expect(useFailedStarts.getState().starts.get(lost.key)).toBe(start);
+		expect(isFinishedWorkRow(lost, noChoices, {}, new Set())).toBe(false);
+	});
+
+	it("counts another agent's order that stopped at a sign-in or a folder question, which only the person can answer (#4436)", () => {
+		seed();
+		mocks.rows = [...mocks.rows, talk("lost", "agent"), talk("held", "agent")];
+		const start = { agentId: "lost", name: "lost", login: { provider: "claude" } } as FailedStart;
+		useFailedStarts.setState({
+			starts: new Map([["local\nlost", start]]),
+			waits: new Map([["local\nheld", { agentId: "held", name: "held" }]]),
+		});
+		expect(readWorkNeedsPerson().get("lost")).toEqual({ reason: "start_failed", sinceMs: 5_000 });
+		expect(readWorkNeedsPerson().get("held")).toEqual({ reason: "folder_trust", sinceMs: 5_000 });
+		expect(nextUp()).toEqual(["approval", "asked", "held", "lost"]);
+		expect(waitingCount()).toBe(4);
 	});
 
 	it("counts no start whose folder the person declined, and hides it until a new start (#4391)", () => {

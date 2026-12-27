@@ -54,15 +54,15 @@ export function clearLoginIdentityCache(
   noteLoginSignedIn({ provider, dir });
 }
 
-/** Null until it is read, when that fails, and without a provider to read.
- * No `dir` is the provider's default login. */
+/** Undefined while the first read is pending, null on failure or without
+ * a provider. An omitted directory means the provider's default login. */
 export function useLoginIdentity(
   provider: Provider | undefined,
   dir: string | undefined,
-): AccountLoginIdentity | null {
+): AccountLoginIdentity | null | undefined {
   const shown = provider && cacheKey(provider, dir);
   const due = useLogins((logins) => (shown ? logins[shown]?.due : undefined));
-  const [read, setRead] = useState<{ key: string; value: AccountLoginIdentity }>();
+  const [read, setRead] = useState<{ key: string; value: AccountLoginIdentity | null }>();
   useEffect(() => {
     void due;
     if (!provider) return;
@@ -79,12 +79,14 @@ export function useLoginIdentity(
         if (!stale) setRead({ key, value });
       })
       .catch(() => {
-        /* 표시용 — 실패는 조용히 미표시 */
+        // A failed refresh keeps the previous identity for this login.
+        if (!stale) setRead((last) => last?.key === key ? last : { key, value: null });
       });
     return () => {
       stale = true;
     };
   }, [provider, dir, due]);
   // One being read again stays as it was until then.
-  return read && read.key === shown ? read.value : null;
+  if (!shown) return null;
+  return read?.key === shown ? read.value : undefined;
 }

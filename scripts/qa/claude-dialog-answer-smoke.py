@@ -17,6 +17,12 @@ lead's `dure enter`, `dure send`, `dure send-keys … Enter` (#887) and
 open dialog are refused with nothing written: the dialog stays open and the
 account keeps its permission mode.
 
+At the end a lead's `dure send` names two picture files on lines of their own
+(#4487). Claude 2.1.358 reads the files before it puts the message on its line,
+and drops the Enter that arrives meanwhile. The Host writes that Enter again,
+so the message starts one turn, and a second `dure send` waits for that instead
+of joining the message on the line.
+
 Run with run-hmux-tests.mjs (DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME) with
 `claude` on PATH. Claude talks to a local stand-in for the Messages API, so no
 credential is used. Provider reports come from this script in place of the
@@ -35,18 +41,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
 import time
+import zlib
 
 SESSION = 'claude-dialog-answer'
 AGENT = 'release-tools-worker'
+# send-keys takes a name only where a backend can say that it is unique.
+AGENT_ID = f'{SESSION}-agent'
 DURE_CLI = Path(__file__).resolve().parents[2] / 'cli' / 'dure.mjs'
 WORKSPACE = 'claude-dialog-answer-workspace'
 API_KEY = 'qa-no-real-provider-access'
 OFFER = 'Make auto mode your default'
 BRIEF = 'You are the release-tools worker. Say hi.'
+PICTURES_MESSAGE = 'Compare these screens:'
+NEXT_MESSAGE = 'Then report the result.'
 FENCE_KEYS = ('workspace_id', 'session_id', 'runner_principal', 'runner_instance',
               'channel_epoch', 'host_instance_id', 'terminal_epoch')
 
@@ -59,6 +71,15 @@ def wait(predicate, what, timeout=30):
             return result
         time.sleep(.05)
     raise AssertionError(what)
+
+
+def write_picture(path, width=800, height=500):
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    path.write_bytes(b'\x89PNG\r\n\x1a\n'
+                     + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+                     + chunk(b'IDAT', zlib.compress(bytes((1 + 3 * width) * height)))
+                     + chunk(b'IEND', b''))
 
 
 class Messages(BaseHTTPRequestHandler):
@@ -176,7 +197,7 @@ def main(through_shell):
     dure_home = Path(env['DURE_HOME'])
     dure_home.mkdir(mode=0o700)
     (dure_home / 'agents.json').write_text(json.dumps({'version': 4, 'agents': [{
-        'id': f'{SESSION}-agent', 'name': AGENT, 'project': project.name, 'provider': 'claude',
+        'id': AGENT_ID, 'name': AGENT, 'project': project.name, 'provider': 'claude',
         'sessionId': SESSION, 'runtimeBinding': {
             'schemaVersion': 1, 'runtime': 'hmux_managed_v1', 'source': 'local', 'hostId': 'local',
             'sessionId': SESSION, 'workspaceId': WORKSPACE, 'stopFence': {
@@ -238,9 +259,9 @@ def main(through_shell):
         # A lead's Enter and message wait for the person instead of answering it.
         steps['leadWhileDialogOpen'] = {'enter': dure('enter', AGENT, '--draft-wait', '1'),
                                         'send': dure('send', AGENT, '--draft-wait', '1', 'Status?'),
-                                        'send-keys': dure('send-keys', AGENT, '--draft-wait', '1', 'Enter'),
+                                        'send-keys': dure('send-keys', AGENT_ID, '--draft-wait', '1', 'Enter'),
                                         # A digit chooses its option without Enter.
-                                        'send-keys digit': dure('send-keys', AGENT, '--draft-wait', '1', '1'),
+                                        'send-keys digit': dure('send-keys', AGENT_ID, '--draft-wait', '1', '1'),
                                         'accountMode': account_mode(), **snapshot()}
         # The brief waits out the dialog instead of being typed into it.
         brief = {}
@@ -288,7 +309,51 @@ def main(through_shell):
 
         steps['accountModeAtEnd'] = account_mode()
 
+        # A message whose Enter Claude drops while it reads the pictures.
+        report('waiting')  # Its Stop.
+        pictures = [project / 'before.png', project / 'after.png']
+        for picture in pictures:
+            write_picture(picture)
+        prompts_before = len(Messages.prompts)
+        lines = [PICTURES_MESSAGE, *map(str, pictures), 'Name', 'each', 'difference', 'you', 'see.']
+        first_send = dure('send', AGENT, '\n'.join(lines))
+        time.sleep(1.5)
+        left = {'firstSend': first_send, 'promptsMeanwhile': len(Messages.prompts) - prompts_before, **snapshot()}
+        next_send = {}
+        next_sender = threading.Thread(
+            target=lambda: next_send.update(dure('send', AGENT, NEXT_MESSAGE)), daemon=True)
+        next_sender.start()
+
+        def last_user_message(prompt):
+            return json.dumps([message for message in json.loads(prompt) if message['role'] == 'user'][-1])
+
+        def turns_with(text):
+            return [last for prompt in Messages.prompts[prompts_before:]
+                    if text in (last := last_user_message(prompt))]
+
+        deadline = time.monotonic() + 15
+        while not turns_with(PICTURES_MESSAGE) and time.monotonic() < deadline:
+            time.sleep(.05)
+        report('working')
+        report('waiting')
+        next_sender.join(40)
+        deadline = time.monotonic() + 5
+        while not turns_with(NEXT_MESSAGE) and time.monotonic() < deadline:
+            time.sleep(.05)
+        with_pictures, following = turns_with(PICTURES_MESSAGE), turns_with(NEXT_MESSAGE)
+        steps['messageWithPictures'] = {
+            **left, 'nextSend': next_send, 'turns': len(with_pictures), 'nextTurns': len(following),
+            'pictures': with_pictures[0].count('"type": "image"') if with_pictures else 0,
+            'joined': any(NEXT_MESSAGE in turn for turn in with_pictures)}
+
         failures = []
+        message = steps['messageWithPictures']
+        if message['firstSend']['exit'] or message['promptsMeanwhile']:
+            failures.append('the message with pictures was not left on the line, so this run shows nothing')
+        if message['turns'] != 1 or message['pictures'] != 2:
+            failures.append('the message with pictures did not start exactly one turn with both of them')
+        if message['nextSend'].get('exit') != 0 or message['nextTurns'] != 1 or message['joined']:
+            failures.append('the next message did not wait for a turn of its own')
         if steps['dialogOpen']['attention'] != 'none':
             failures.append('a provider report announced the dialog')
         lead = steps['leadWhileDialogOpen']

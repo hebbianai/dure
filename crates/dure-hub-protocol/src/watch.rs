@@ -111,15 +111,27 @@ pub fn serve(
     pace: WatchPace,
     mut say: impl FnMut(WatchSignal) -> std::io::Result<()>,
 ) {
+    serve_where_told(changes, pace, |signal| say(signal).map(|()| true));
+}
+
+/// As [`serve`], for a side that may find a change not worth a frame: `say`
+/// answers whether it wrote one. The quiet interval counts from the last
+/// frame written, so a change left out never lengthens the phone's wait.
+pub fn serve_where_told(
+    changes: &dyn Changes,
+    pace: WatchPace,
+    mut say: impl FnMut(WatchSignal) -> std::io::Result<bool>,
+) {
     if say(WatchSignal::Watching).is_err() {
         return;
     }
+    let mut wrote_at = Instant::now();
     let mut told_at: Option<Instant> = None;
     let mut untold = false;
     loop {
         let wait = match told_at {
             Some(at) if untold => pace.coalesce.saturating_sub(at.elapsed()),
-            _ => pace.quiet,
+            _ => pace.quiet.saturating_sub(wrote_at.elapsed()),
         };
         let signal = match changes.next(wait) {
             Change::Changed if told_at.is_some_and(|at| at.elapsed() < pace.coalesce) => {
@@ -136,8 +148,10 @@ pub fn serve(
                 return;
             }
         };
-        if say(signal).is_err() {
-            return;
+        match say(signal) {
+            Ok(true) => wrote_at = Instant::now(),
+            Ok(false) => {}
+            Err(_) => return,
         }
         if signal == WatchSignal::Changed {
             told_at = Some(Instant::now());
@@ -270,6 +284,35 @@ mod tests {
                 WatchSignal::Quiet
             ]
         );
+    }
+
+    /// A change left out doesn't start the quiet interval again.
+    #[test]
+    fn a_change_left_out_does_not_lengthen_the_silence() {
+        /// One change after `TOOK`, then the end; keeps the waits asked for.
+        struct OneChange(Mutex<Vec<Duration>>);
+        const TOOK: Duration = Duration::from_millis(20);
+
+        impl Changes for OneChange {
+            fn next(&self, wait: Duration) -> Change {
+                let mut waits = self.0.lock().unwrap();
+                waits.push(wait);
+                if waits.len() > 1 {
+                    return Change::Ended;
+                }
+                std::thread::sleep(TOOK);
+                Change::Changed
+            }
+
+            fn ender(&self) -> Ender {
+                Box::new(|| ())
+            }
+        }
+
+        let changes = OneChange(Mutex::default());
+        serve_where_told(&changes, PACE, |signal| Ok(signal != WatchSignal::Changed));
+        let waits = changes.0.into_inner().unwrap();
+        assert!(waits[1] <= PACE.quiet - TOOK, "{waits:?}");
     }
 
     #[test]

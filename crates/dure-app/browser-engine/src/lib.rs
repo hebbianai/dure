@@ -2,6 +2,8 @@
 //! admission belongs to BrowserResourceHost, not this transport.
 
 use std::fs;
+use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,16 +13,28 @@ use hmux_session_protocol::browser_resource::BrowserTargetId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep};
 
 mod cdp;
 mod chromium;
-// The control plane's tests write their fixtures the same way.
-#[cfg(test)]
-#[path = "../../control-plane/src/fixture_executable.rs"]
+#[cfg(all(test, unix))]
+#[path = "fixture_executable/unix.rs"]
 mod fixture_executable;
+#[cfg(all(test, windows))]
+#[path = "fixture_executable/windows.rs"]
+mod fixture_executable;
+#[cfg(unix)]
+#[path = "storage/unix.rs"]
+mod storage;
+#[cfg(windows)]
+#[path = "storage/windows.rs"]
+mod storage;
+#[cfg(unix)]
+#[path = "worker/unix.rs"]
+mod worker;
+#[cfg(windows)]
+#[path = "worker/windows.rs"]
+mod worker;
 pub use chromium::profile::{
     recover_storage as recover_profile_storage, recovery_status as profile_recovery_status,
     retire_storage as retire_profile_storage,
@@ -29,7 +43,7 @@ pub mod runtime;
 #[cfg(test)]
 mod tests;
 
-const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+const PLATFORM_UNAVAILABLE: &str = "browser_engine_platform_unavailable";
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const ENGINE_DEADLINE: Duration = Duration::from_secs(20);
 const STARTUP_DEADLINE: Duration = Duration::from_secs(10);
@@ -47,10 +61,39 @@ pub fn require_platform() -> Result<(), BrowserEngineError> {
     if runs_on(std::env::consts::OS, std::env::consts::ARCH) {
         Ok(())
     } else {
-        Err(BrowserEngineError::before(
-            "browser_engine_platform_unavailable",
-        ))
+        Err(BrowserEngineError::platform_unavailable())
     }
+}
+
+// Creation modes are filtered by the umask. Keep the exact Unix modes that
+// Chromium and the worker expect, including owner access.
+#[cfg(unix)]
+fn set_directory_mode(path: &Path) -> std::io::Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+fn scratch(
+    root: &Path,
+    prefix: &str,
+    code: &'static str,
+) -> Result<tempfile::TempDir, BrowserEngineError> {
+    let directory = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(root)
+        .map_err(|_| BrowserEngineError::before(code))?;
+    #[cfg(unix)]
+    set_directory_mode(directory.path()).map_err(|_| BrowserEngineError::before(code))?;
+    dure_private_files::assert_owner_directory(directory.path())
+        .map_err(|_| BrowserEngineError::before(code))?;
+    Ok(directory)
+}
+
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut file = dure_private_files::create_private_file(path)?;
+    file.write_all(contents)?;
+    #[cfg(unix)]
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -99,6 +142,10 @@ pub struct BrowserEngineError {
 }
 
 impl BrowserEngineError {
+    fn platform_unavailable() -> Self {
+        Self::before(PLATFORM_UNAVAILABLE)
+    }
+
     fn before(code: &'static str) -> Self {
         Self {
             code,
@@ -113,6 +160,18 @@ impl BrowserEngineError {
         }
     }
 }
+
+impl std::fmt::Display for BrowserEngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if cfg!(windows) && self.code == PLATFORM_UNAVAILABLE {
+            f.write_str("The browser is not available on Windows yet.")
+        } else {
+            f.write_str(self.code)
+        }
+    }
+}
+
+impl std::error::Error for BrowserEngineError {}
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct NativeBrowserResponse {
@@ -164,12 +223,8 @@ impl NativeBrowserEngine {
         runtime_root: &Path,
         chromium: chromium::ChromiumConnection,
     ) -> Result<Self, BrowserEngineError> {
-        let directory = tempfile::Builder::new()
-            .prefix("browser-")
-            .tempdir_in(runtime_root)
-            .map_err(|_| BrowserEngineError::before("browser_engine_directory_failed"))?;
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
-            .map_err(|_| BrowserEngineError::before("browser_engine_directory_failed"))?;
+        require_platform()?;
+        let directory = scratch(runtime_root, "browser-", "browser_engine_directory_failed")?;
         let socket = directory.path().join("worker.sock");
         if socket.as_os_str().len() > 100 {
             return Err(BrowserEngineError::before(
@@ -177,9 +232,7 @@ impl NativeBrowserEngine {
             ));
         }
         let configuration = directory.path().join("config.json");
-        fs::write(&configuration, b"{}\n")
-            .map_err(|_| BrowserEngineError::before("browser_engine_configuration_failed"))?;
-        fs::set_permissions(&configuration, fs::Permissions::from_mode(0o600))
+        write_private(&configuration, b"{}\n")
             .map_err(|_| BrowserEngineError::before("browser_engine_configuration_failed"))?;
         // Worker scratch and configuration never contain the browser profile.
         let root = directory.keep();
@@ -220,19 +273,7 @@ impl NativeBrowserEngine {
     async fn initialize(&mut self, target: &BrowserTargetId) -> Result<(), BrowserEngineError> {
         let engine = self;
         {
-            let deadline = Instant::now() + STARTUP_DEADLINE;
-            loop {
-                match UnixStream::connect(&engine.socket).await {
-                    Ok(stream) => {
-                        drop(stream);
-                        break;
-                    }
-                    Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(25)).await,
-                    Err(_) => {
-                        return Err(BrowserEngineError::before("browser_engine_startup_timeout"));
-                    }
-                }
-            }
+            worker::wait_for_socket(&engine.socket).await?;
             engine.require(json!({"action":"stream_disable"})).await?;
             let state = engine.require(json!({"action":"stream_status"})).await?;
             if state["enabled"] != false || !state["port"].is_null() {
@@ -336,37 +377,7 @@ impl NativeBrowserEngine {
                 "browser_engine_request_too_large",
             ));
         }
-        let mut stream = timeout(ENGINE_DEADLINE, UnixStream::connect(&self.socket))
-            .await
-            .map_err(|_| BrowserEngineError::before("browser_engine_connect_timeout"))?
-            .map_err(|_| BrowserEngineError::before("browser_engine_unavailable"))?;
-        timeout(ENGINE_DEADLINE, async {
-            stream
-                .write_all(&bytes)
-                .await
-                .map_err(|_| BrowserEngineError::after("browser_engine_write_failed"))?;
-            let mut source = Vec::new();
-            let mut reader = BufReader::new(stream.take(MAX_RESPONSE_BYTES + 1));
-            reader
-                .read_until(b'\n', &mut source)
-                .await
-                .map_err(|_| BrowserEngineError::after("browser_engine_read_failed"))?;
-            if source.len() as u64 > MAX_RESPONSE_BYTES || !source.ends_with(b"\n") {
-                return Err(BrowserEngineError::after(
-                    "browser_engine_response_incomplete",
-                ));
-            }
-            let response: NativeBrowserResponse = serde_json::from_slice(&source)
-                .map_err(|_| BrowserEngineError::after("browser_engine_response_invalid"))?;
-            if response.id != id {
-                return Err(BrowserEngineError::after(
-                    "browser_engine_response_mismatch",
-                ));
-            }
-            Ok(response)
-        })
-        .await
-        .map_err(|_| BrowserEngineError::after("browser_engine_response_timeout"))?
+        worker::exchange(&self.socket, &bytes, &id).await
     }
 
     pub(crate) async fn require(&mut self, command: Value) -> Result<Value, BrowserEngineError> {
