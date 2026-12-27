@@ -789,7 +789,7 @@ export const agents: Record<string, string> = {
 	"agents.delegate.instructions": "Instructions de la tâche",
 	"agents.delegate.instructionsPlaceholder": "Décrivez le périmètre du worker et ses critères d’achèvement.",
 	"agents.delegate.instructionsTooLarge": "Les instructions de la tâche doivent être un texte de 16 Kio maximum.",
-	"agents.delegate.localManagedOnly": "Les tâches ne peuvent être déléguées que depuis une session Hmux locale gérée.",
+	"agents.delegate.localManagedOnly": "Les tâches ne peuvent être déléguées que depuis une session locale gérée.",
 	"agents.delegate.lostResponseRetryHint": "La réponse à cette requête a été interrompue. Réessayez avec le même reçu sans modifier les entrées.",
 	"agents.delegate.noCapableProvider": "Aucun fournisseur compatible avec la délégation n’a été trouvé.",
 	"agents.delegate.noEligiblePane": "Aucun volet d’agent existant n’est éligible à l’attribution.",

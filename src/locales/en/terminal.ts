@@ -52,7 +52,7 @@ export const terminalEnglishTranslations = {
 	"terminal.retiredPane.title":
 		"This pane belongs to the retired legacy terminal",
 	"terminal.retiredPane.body":
-		"The legacy PTY runtime was replaced by hmux sessions, so this session can no longer be attached. Close this pane and open a new terminal.",
+		"The older terminal runtime is no longer supported, so this session can no longer be attached. Close this pane and open a new terminal.",
 	"terminal.commandPane.openFailed":
 		"Could not open the command pane: {detail}",
 	"terminal.chrome.kill": "Kill",

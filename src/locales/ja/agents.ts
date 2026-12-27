@@ -790,7 +790,7 @@ export const agents: Record<string, string> = {
 	"agents.delegate.instructions": "タスクの指示",
 	"agents.delegate.instructionsPlaceholder": "ワーカーが実行する範囲と完了条件を記述してください。",
 	"agents.delegate.instructionsTooLarge": "タスクの指示は16 KiB以内のテキストにしてください。",
-	"agents.delegate.localManagedOnly": "タスクを委任できるのは、ローカルのHmux管理セッションだけです。",
+	"agents.delegate.localManagedOnly": "タスクを委任できるのは、ローカルの管理セッションだけです。",
 	"agents.delegate.lostResponseRetryHint": "応答が途切れたリクエストです。入力を変更せず、同じレシートで再試行します。",
 	"agents.delegate.noCapableProvider": "委任に対応するプロバイダーが見つかりませんでした。",
 	"agents.delegate.noEligiblePane": "割り当て可能な既存のエージェントペインがありません。",

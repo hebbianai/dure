@@ -791,7 +791,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.delegate.instructions": "Task instructions",
 	"agents.delegate.instructionsPlaceholder": "Describe the worker's scope and completion criteria.",
 	"agents.delegate.instructionsTooLarge": "Task instructions must be text no larger than 16 KiB.",
-	"agents.delegate.localManagedOnly": "Tasks can only be delegated from a local managed Hmux session.",
+	"agents.delegate.localManagedOnly": "Tasks can only be delegated from a local managed session.",
 	"agents.delegate.lostResponseRetryHint": "This request lost its response. Retry the same receipt without changing its inputs.",
 	"agents.delegate.noCapableProvider": "No provider capable of delegation was found.",
 	"agents.delegate.noEligiblePane": "No existing agent pane is eligible for assignment.",
