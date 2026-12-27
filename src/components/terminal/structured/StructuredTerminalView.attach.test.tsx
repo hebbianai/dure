@@ -2328,7 +2328,8 @@ describe("StructuredTerminalView resize transaction", () => {
 	it("delivers the Host exit receipt's code to the session-exit callback", async () => {
 		const onExit = vi.fn();
 		const onRecords = installAttachMock();
-		renderTerminalView({ onHmuxSessionExit: onExit });
+		const paneHealthId = "desktop-a:term:ended";
+		const view = renderTerminalView({ onHmuxSessionExit: onExit, paneHealthId });
 		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
 		await deliverViewportFrame(onRecords[0], { texts: ["before exit"] });
 
@@ -2346,11 +2347,21 @@ describe("StructuredTerminalView resize transaction", () => {
 				},
 			}),
 		);
+		const cursor = () =>
+			terminalViewport(view.container).querySelector<HTMLElement>(
+				"[data-terminal-cursor]",
+			)?.style.display;
+		expect(cursor()).toBe("block");
 		await deliverRecord(onRecords[0], exit);
 		await waitFor(() => expect(onExit).toHaveBeenCalledOnce());
 		expect(onExit).toHaveBeenCalledWith(
 			expect.objectContaining({ exitCode: 3, reason: "complete" }),
 		);
+		// Nothing reads what is typed there any more.
+		expect(cursor()).toBe("none");
+		expect(visibleTerminalText(view.container)).toContain("before exit");
+		// The pane's header says it from here, on this computer and on a server.
+		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
 	});
 
 	describe("a free terminal that ended unseen", () => {
@@ -2390,9 +2401,10 @@ describe("StructuredTerminalView resize transaction", () => {
 			);
 			expect(mocks.attach).toHaveBeenCalledOnce();
 			expect(onExit).toHaveBeenCalledTimes(2);
-			expect(onExit).toHaveBeenLastCalledWith(
-				expect.objectContaining({ exitCode: 3 }),
-			);
+			expect(onExit.mock.calls.map(([receipt]) => receipt)).toEqual([
+				{ exitCode: 3 },
+				{ exitCode: 3, repeated: true },
+			]);
 			expect(shown.queryByText(TERMINAL_CONNECTION_FAILURE)).toBeNull();
 			expect(mocks.send).not.toHaveBeenCalled();
 			shown.unmount();

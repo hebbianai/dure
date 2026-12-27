@@ -6,6 +6,8 @@ use hmux_host::local_protocol::{
 use hmux_host::terminal_replay::AgentStateReportFold;
 use terminal_state_protocol::{AttentionResponseInputIntent, KeyInputIntent};
 
+mod question_answers;
+
 /// What the program draws and reports to ask for `cargo test`, the approval
 /// `awaiting_approval` raises.
 fn its_dialog() -> Vec<u8> {
@@ -100,6 +102,7 @@ fn answer(attention_id: &str, key: &str) -> InputIntent {
                     modifiers: 0,
                     repeat: false,
                 }],
+                answers: Vec::new(),
             },
         )),
     }
@@ -113,7 +116,10 @@ fn answer_admission(input: &InputIntent) -> InputAdmission {
         false,
         "claude",
         FencedInputGrants {
-            attention_response: true,
+            attention_response: hmux_runtime_contract::AttentionResponseInput {
+                keys: true,
+                answers: false,
+            },
             ..FencedInputGrants::default()
         },
     )

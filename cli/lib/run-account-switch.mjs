@@ -339,8 +339,9 @@ export async function collectRunAccountSwitch({
   const switches = (kept) => kept?.choice.account !== undefined && kept.choice.account.id === wanted;
   const read = () => collectAgentRuntimeCommand({ args: ["get", run.agentId],
     resolveBackend: async () => backend, requestBackend });
-  const busy = (reasonCode, next) => withSourceBusyGuidance({ code: "backend_transport_remote_error",
-    remoteCode: "agent_runtime_source_busy", ...(reasonCode ? { reasonCode } : {}) }, run.providerId, mode, next);
+  const busy = (reasonCode, next, backgroundWork) => withSourceBusyGuidance({ code: "backend_transport_remote_error",
+    remoteCode: "agent_runtime_source_busy", ...(reasonCode ? { reasonCode } : {}),
+    ...(backgroundWork ? { backgroundWork } : {}) }, run.providerId, mode, next);
   let mine;        // The change that holds this command's switch at the backend.
   let own;         // The ID of the change the command asked for itself: its deadline is the command's own.
   let gone = false; // The runtime said how the switch ended: nothing is left to take back.
@@ -364,7 +365,7 @@ export async function collectRunAccountSwitch({
     if (asked.waits) {
       mine = asked.waits.atRest;
       own = mine.changeId;
-      say(busy(asked.waits.reasonCode, "wait"));
+      say(busy(asked.waits.reasonCode, "wait", asked.waits.backgroundWork));
       return undefined;
     }
     if (isSourceBusyRefusal(asked.error)) {

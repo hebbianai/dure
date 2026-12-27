@@ -233,6 +233,25 @@ pub(crate) fn reconcile_backend_from_current_channel(
     channel: &str,
     profile_id: Option<&str>,
 ) -> Result<ReconciledBackendAuthority, BackendReconcileError> {
+    let command = current_channel_reconcile(channel, profile_id)?;
+    run_backend_reconcile(&command, profile_id)
+}
+
+/// Activates this app's backend once more, now that the app is open. That
+/// replaces one whose app process is gone, which a Mac needs before new
+/// sessions reach the local network (#4060). Any other backend stays.
+pub(crate) fn replace_backend_of_a_gone_app(
+    channel: &str,
+) -> Result<ReconciledBackendAuthority, BackendReconcileError> {
+    let mut command = current_channel_reconcile(channel, None)?;
+    command.env("DURE_APP_IS_OPEN", "1");
+    run_backend_reconcile(&command, None)
+}
+
+fn current_channel_reconcile(
+    channel: &str,
+    profile_id: Option<&str>,
+) -> Result<CommandSpec, BackendReconcileError> {
     let fail = |code, message| BackendReconcileError { code, message };
     let home = dirs::home_dir().ok_or_else(|| {
         fail(
@@ -244,8 +263,7 @@ pub(crate) fn reconcile_backend_from_current_channel(
         .map_err(|message| fail("backend_reconcile_cli_unavailable", message))?;
     let (app_root, _) = crate::app_home::app_root_resolution()
         .map_err(|message| fail("backend_reconcile_home_unavailable", message))?;
-    let command = backend_reconcile_command(&cli, channel, &app_root, profile_id)?;
-    run_backend_reconcile(&command, profile_id)
+    backend_reconcile_command(&cli, channel, &app_root, profile_id)
 }
 
 /// Runs a command from `backend_reconcile_command` and reads its receipt.
@@ -357,7 +375,11 @@ fn backend_reconcile_command(
         command.args(["--backend", profile_id]);
     }
     command.arg("--json").capture_stderr(true);
-    command.env(crate::app_channel::APP_CHANNEL_ENV, channel);
+    command
+        .env(crate::app_channel::APP_CHANNEL_ENV, channel)
+        // On a Mac a backend goes with the app process that started it
+        // (cli/lib/local-backend-app-start.mjs).
+        .env("DURE_APP_PROCESS_ID", std::process::id().to_string());
     use_app_catalog(&mut command, app_root);
     Ok(command)
 }
@@ -616,6 +638,14 @@ mod tests {
             assert_eq!(
                 app_catalog_environment(&command),
                 [("DURE_HOME", "/app/.dure"), ("DURE_ORCHESTRATION_HOME", "")],
+                "{profile_id:?}"
+            );
+            let app = std::process::id().to_string();
+            assert!(
+                command
+                    .environment()
+                    .iter()
+                    .any(|(key, value)| key == "DURE_APP_PROCESS_ID" && value == app.as_str()),
                 "{profile_id:?}"
             );
         }
