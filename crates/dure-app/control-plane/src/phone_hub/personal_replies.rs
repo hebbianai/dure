@@ -644,6 +644,7 @@ pub(crate) async fn conclude(
     // A question or a file the host does not take is no reason to lose the
     // answer: then it goes as it was written, with its files if it can.
     let mut ways = vec![as_written];
+    let mut file_names = String::new();
     if let Some(block) = super::answer_block::read(text) {
         // The files of one already answered are not read.
         if !opened.turn_waits(kept.clone()).await? {
@@ -658,6 +659,7 @@ pub(crate) async fn conclude(
         let Some(sent) = sent else {
             return Ok(TurnAnswer::Reading);
         };
+        file_names = sent.names.join(", ");
         let mut said = TurnSaid {
             text: block.body(&sent.not_sent, MAX_BODY_BYTES),
             ask: None,
@@ -714,16 +716,15 @@ pub(crate) async fn conclude(
     }
     if let Some(sender) = super::notices::resolve(state, &claim).await {
         // An answer that is only files is announced by their names.
-        let names = said.attachments.iter().map(|file| file.name.as_str());
         let alert = if said.text.trim().is_empty() {
-            names.collect::<Vec<_>>().join(", ")
+            &file_names
         } else {
-            said.text.clone()
+            &said.text
         };
         super::notices::alert_kept(
             state,
             &sender,
-            &alert,
+            alert,
             KeptAt {
                 organization: opened.organization.clone(),
                 conversation,

@@ -71,6 +71,8 @@ pub(crate) fn started_at_ms() -> i64 {
 #[derive(Debug, Default)]
 pub(super) struct Sent {
     pub(super) attachments: Vec<AttachmentId>,
+    /// What the attachments are called.
+    pub(super) names: Vec<String>,
     /// One line for each file that was not sent.
     pub(super) not_sent: Vec<String>,
 }
@@ -86,7 +88,10 @@ impl Sent {
 
     fn add(&mut self, path: &str, kept: Result<AttachmentId, NotSent>) {
         match kept {
-            Ok(attachment) => self.attachments.push(attachment),
+            Ok(attachment) => {
+                self.attachments.push(attachment);
+                self.names.push(shown(path));
+            }
             Err(why) => {
                 self.not_sent
                     .push(format!("File not sent: {} ({}).", shown(path), why.why()));
