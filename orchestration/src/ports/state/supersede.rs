@@ -25,6 +25,14 @@ impl InteractionRecord {
     }
 }
 
+impl DeliveryReceipt {
+    /// A settled request's write belongs to the Session that was left.
+    pub fn supersede_wake(&mut self, at_ms: i64) {
+        let previous = self.wake.as_ref();
+        self.wake = Some(superseded(previous, Supersession::Replacement, at_ms));
+    }
+}
+
 impl StoreState {
     /// Restore an unread request that its sender still sees open.
     pub fn reopen_unread_message(
@@ -93,7 +101,7 @@ impl StoreState {
             (Some(DeliveryWakeState::Uncertain), _)
             | (Some(DeliveryWakeState::Triggered), Some(_)) => {}
             (_, None) => *wake = None,
-            (_, Some(at)) => *wake = Some(superseded(wake.as_ref(), Supersession::Replacement, at)),
+            (_, Some(at)) => entry.receipt.supersede_wake(at),
         }
         Ok(true)
     }

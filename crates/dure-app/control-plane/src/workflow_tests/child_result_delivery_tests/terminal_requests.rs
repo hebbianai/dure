@@ -864,3 +864,257 @@ async fn a_finished_turn_has_the_full_host_query_budget() {
     .await;
     assert_eq!(lead.prompts.requests().len(), 1);
 }
+
+async fn reopen_after_read(restart: bool) {
+    let mut lead = Lead::new(vec![DeliveryOutcome::Succeed; 2]).await;
+    let mut deliveries = ChildResultDeliveries::new(&lead.state);
+    let question = ("input_required", Some("same"));
+    for attention in [question, ("none", None)] {
+        report_child(&lead.state, &lead.host, "ready", "working", attention, "0");
+        pass(&lead.state, &mut deliveries).await;
+    }
+    let original = lead.read().await.remove(0);
+    assert_eq!(original["title"], "fix-12 no longer waits for an answer");
+    if restart {
+        lead.restart().await;
+        deliveries = ChildResultDeliveries::new(&lead.state);
+    }
+    report_child(&lead.state, &lead.host, "ready", "working", question, "0");
+    pass(&lead.state, &mut deliveries).await;
+    assert_eq!(lead.prompts.requests().len(), 2);
+    pass(&lead.state, &mut deliveries).await;
+    lead.restart().await;
+    lead.observe(question).await;
+    let messages = lead.read().await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0], original);
+    assert_ne!(messages[1]["id"], original["id"]);
+    assert_eq!(messages[1]["title"], "fix-12 needs input");
+    lead.observe(question).await;
+    assert_eq!(lead.prompts.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_read_settlement_does_not_hide_the_same_request_in_the_same_backend() {
+    reopen_after_read(false).await;
+}
+
+#[tokio::test]
+async fn a_read_settlement_does_not_hide_the_same_request_after_restart() {
+    reopen_after_read(true).await;
+}
+
+#[tokio::test]
+async fn reporting_a_lost_client_preserves_the_next_turns_open_question() {
+    use dure_app::CodexCloudContactLostV1;
+    let lead = Lead::new(vec![DRAFT, DeliveryOutcome::Succeed]).await;
+    let state = &lead.state;
+    let mut chat = ChatConversation {
+        binding: move_child_to_chat(state, &lead.child.plan.agent_id).await,
+        sequence: 0,
+    };
+    chat.commit(
+        state,
+        vec![
+            chat.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.ask("q", AgentPendingRequestKindV1::Question),
+        ],
+    )
+    .await;
+    pass(state, &mut ChildResultDeliveries::new(state)).await;
+    chat.commit(
+        state,
+        vec![
+            chat.session_ended("lost", json!(CodexCloudContactLostV1::new("ended", true))),
+            chat.lifecycle("ready", AgentTimelineLifecycleStateV1::SessionReady),
+            chat.row(
+                "dispatch",
+                AgentTimelineItemBodyV1::QueuedInput {
+                    state: AgentQueuedTurnStateV1::Dispatched,
+                },
+            ),
+            chat.lifecycle("next", AgentTimelineLifecycleStateV1::TurnStarted),
+        ],
+    )
+    .await;
+    pass(state, &mut ChildResultDeliveries::new(state)).await;
+    let messages = lead.read().await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(
+        messages[1]["title"],
+        "Dure lost contact with fix-12 on Codex Cloud"
+    );
+    assert_eq!(messages[0]["title"], "fix-12 needs input");
+    assert_eq!(messages[0]["revision"], 1);
+}
+
+async fn pause_lead(lead: &Lead) -> ChildResultDeliveries {
+    let state = &lead.state;
+    let path = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{PARENT_SESSION}.json"));
+    fs::write(path, exited_parent_session().to_string()).unwrap();
+    let mut deliveries = ChildResultDeliveries::new(state);
+    pass(state, &mut deliveries).await;
+    deliveries
+}
+
+#[tokio::test]
+async fn a_paused_child_keeps_one_inspection_until_changed_and_stops_after_settlement() {
+    let mut lead = Lead::new(vec![DRAFT]).await;
+    lead.observe(("input_required", Some("first"))).await;
+    let log = lead.root.path().join("queries");
+    lead.delay_host(&format!("echo query >> '{}'", log.display()));
+    let state = &lead.state;
+    let mut deliveries = pause_lead(&lead).await;
+    let mut hosts = HostPass::default();
+    for _ in 0..3 {
+        host_pass_reads_child(state, &mut hosts, &lead.host, true).await;
+        pass(state, &mut deliveries).await;
+    }
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+    report_child(state, &lead.host, "ready", "working", ("none", None), "0");
+    host_pass_reads_child(state, &mut hosts, &lead.host, true).await;
+    pass(state, &mut deliveries).await;
+    for _ in 0..3 {
+        host_pass_reads_child(state, &mut hosts, &lead.host, false).await;
+        pass(state, &mut deliveries).await;
+    }
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
+    assert_eq!(
+        lead.read().await[0]["title"],
+        "fix-12 no longer waits for an answer"
+    );
+}
+
+#[tokio::test]
+async fn a_paused_child_backs_off_after_its_host_fails() {
+    let mut lead = Lead::new(vec![DRAFT]).await;
+    lead.observe(("input_required", Some("first"))).await;
+    let mut deliveries = pause_lead(&lead).await;
+    let log = lead.root.path().join("queries");
+    lead.delay_host(&format!("echo query >> '{}'; exit 3", log.display()));
+    for _ in 0..3 {
+        pass(&lead.state, &mut deliveries).await;
+    }
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+}
+
+#[tokio::test]
+async fn a_removal_waiting_for_a_stop_leaves_the_request_open() {
+    let lead = Lead::new(vec![DRAFT]).await;
+    lead.observe(("input_required", Some("first"))).await;
+    let agent = &lead.child.plan.agent_id;
+    crate::workflow_tests::agent_stake_tests::remove(&lead.state, agent).await;
+    assert!(matches!(
+        child_runtime(&lead.state, agent).await.unwrap(),
+        ChildRuntime::Changing
+    ));
+    pass(&lead.state, &mut ChildResultDeliveries::new(&lead.state)).await;
+    assert_eq!(lead.read().await[0]["title"], "fix-12 needs input");
+}
+
+#[tokio::test]
+async fn removing_a_child_retires_its_open_request() {
+    let lead = Lead::new(vec![DRAFT]).await;
+    lead.observe(("input_required", Some("first"))).await;
+    let agent = &lead.child.plan.agent_id;
+    sqlx::query("DELETE FROM agent_runtime_selections WHERE agent_id = ?1")
+        .bind(agent.as_str())
+        .execute(&lead.db().await)
+        .await
+        .unwrap();
+    assert!(matches!(
+        child_runtime(&lead.state, agent).await.unwrap(),
+        ChildRuntime::Gone
+    ));
+    pass(&lead.state, &mut ChildResultDeliveries::new(&lead.state)).await;
+    assert_eq!(
+        lead.read().await[0]["title"],
+        "fix-12 no longer waits for an answer"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_request_read_on_exit_is_retried_next_pass() {
+    let lead = Lead::new(vec![DRAFT, DeliveryOutcome::Succeed]).await;
+    lead.observe(("input_required", Some("first"))).await;
+    let state = &lead.state;
+    let mut deliveries = ChildResultDeliveries::new(state);
+    report_child(state, &lead.host, "exited", "waiting", ("none", None), "0");
+    child_result_delivery::FAIL_REQUEST_READ
+        .scope((), pass(state, &mut deliveries))
+        .await;
+    assert_eq!(lead.prompts.requests().len(), 2);
+    pass(state, &mut deliveries).await;
+    let messages = lead.read().await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["title"], "fix-12 no longer waits for an answer");
+    assert_eq!(messages[1]["title"], "fix-12 exited");
+}
+
+#[tokio::test]
+async fn a_new_turn_after_a_session_move_wakes_despite_a_settled_request() {
+    let (_root, state, _, prompts) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    prepare_exact_session_run(&state).await;
+    let coordinator = manage_coordinator(&state).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentAgent": { "agentId": coordinator.as_str() } }),
+    )
+    .await;
+    let host = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    for attention in [("input_required", Some("q")), ("none", None)] {
+        report_child(&state, &host, "ready", "working", attention, "0");
+        pass(&state, &mut deliveries).await;
+    }
+    let source = prompts.requests()[0].session.clone();
+    let target = crate::workflow_tests::inbox_digest_tests::resume_inbox(
+        &state,
+        &source,
+        crate::now_ms().unwrap(),
+    )
+    .await;
+    report_child(&state, &host, "ready", "waiting", ("none", None), "1");
+    pass(&state, &mut deliveries).await;
+    assert_eq!(prompts.requests().len(), 2);
+    assert_eq!(prompts.requests()[1].session, target);
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_waits_at_most_one_minute_for_the_first_delivery_pass() {
+    let links = crate::run_links::RunLinks::default();
+    assert!(links.awaiting_first_delivery_pass());
+    tokio::time::advance(std::time::Duration::from_secs(59)).await;
+    assert!(links.awaiting_first_delivery_pass());
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    assert!(!links.awaiting_first_delivery_pass());
+}
+
+#[tokio::test]
+async fn each_read_settlement_of_one_marker_allows_one_more_message() {
+    let lead = Lead::new(vec![DeliveryOutcome::Succeed; 3]).await;
+    for n in 1..=3 {
+        lead.observe(("approval_required", Some("same"))).await;
+        lead.observe(("none", None)).await;
+        let messages = lead.read().await;
+        assert_eq!(messages.len(), n);
+        assert_eq!(lead.prompts.requests().len(), n);
+        assert!(
+            messages
+                .iter()
+                .all(|m| m["title"] == "fix-12 no longer waits for an answer")
+        );
+    }
+}

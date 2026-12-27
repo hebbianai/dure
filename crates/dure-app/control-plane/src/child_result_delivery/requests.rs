@@ -42,6 +42,7 @@ pub(super) type Request = (InteractionRecord, DeliveryReceipt);
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static REQUEST_READS: std::cell::Cell<usize>;
+    pub(crate) static FAIL_REQUEST_READ: ();
 }
 
 pub(super) async fn unread(
@@ -49,6 +50,10 @@ pub(super) async fn unread(
 ) -> Result<BTreeMap<String, Vec<Request>>, BackendDispatchError> {
     #[cfg(test)]
     let _ = REQUEST_READS.try_with(|n| n.set(n.get() + 1));
+    #[cfg(test)]
+    if FAIL_REQUEST_READ.try_with(|_| ()).is_ok() {
+        return Err("request_read_failed".into());
+    }
     let mut batch = BTreeMap::<String, Vec<Request>>::new();
     for request in state
         .store
@@ -74,7 +79,7 @@ pub(super) async fn unread(
 pub(super) async fn settle(
     state: &ServiceState,
     run: &OperationIdV1,
-    child: &LinkedChild,
+    child: &mut LinkedChild,
     (record, delivery): &Request,
     observation: &Observation,
 ) -> Result<bool, BackendDispatchError> {
@@ -90,8 +95,9 @@ pub(super) async fn settle(
     {
         return Ok(false);
     }
+    let id = common.id.as_str();
+    let matches = |marker: &str| id.starts_with(&interaction_id(run, parent, marker));
     if let Observation::Outcome(current) = observation {
-        let matches = |marker: &str| common.id.as_str() == interaction_id(run, parent, marker);
         if matches(&current.marker) {
             return Ok(record.is_settled_message()
                 || delivery
@@ -113,11 +119,15 @@ pub(super) async fn settle(
         child.agent_id
     );
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
-    state
+    if state
         .store
         .revise_child_request(record, delivery, title, body, Some(now))
         .await
-        .map_err(orchestration_store_error)?;
+        .map_err(orchestration_store_error)?
+        && child.delivered.as_deref().is_some_and(matches)
+    {
+        child.delivered = None;
+    }
     Ok(false)
 }
 

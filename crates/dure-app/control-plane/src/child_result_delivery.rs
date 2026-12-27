@@ -43,9 +43,9 @@
 //! recovery settled what it does, and of when the limit resets
 //! ([`crate::limit_stop`]).
 //!
-//! A lead that can't receive now pauses its children's results: they are not
-//! observed or sent until its runtime changes, which the commit announces
-//! ([`crate::agent_runtime_changes`]). One that rests in its terminal can:
+//! A lead that can't receive now pauses its children's results. Only open
+//! unread requests are checked until [`crate::agent_runtime_changes`]
+//! announces a change. A lead that rests in its terminal can receive:
 //! a result starts it (#3928), after the reset when its account is at a limit. They are never given up for it. A
 //! person or another agent may bring the lead back at any time. A child with
 //! a notice that still waits in the lead's queue is read on, so one that is
@@ -98,7 +98,7 @@ use crate::{BackendDispatchError, ServiceState, now_ms};
 mod host_reads;
 mod requests;
 #[cfg(test)]
-pub(crate) use requests::REQUEST_READS;
+pub(crate) use requests::{FAIL_REQUEST_READ, REQUEST_READS};
 mod stops;
 pub(crate) use host_reads::ChildHosts;
 use host_reads::Due;
@@ -314,7 +314,7 @@ impl ChildResultDeliveries {
         state.child_hosts.hold(
             self.children
                 .values()
-                .filter(|child| !child.finished && !child.paused)
+                .filter(|child| !child.finished)
                 .filter_map(|child| {
                     let reading = child.terminal.as_ref()?;
                     Some((child.agent_id.clone(), reading.inspection.clone()))
@@ -369,7 +369,7 @@ struct LinkedChild {
     /// The Agent it last reported to, whose runtime change is worth a try;
     /// none for a plain shell.
     lead: Option<AgentIdV1>,
-    /// That lead couldn't receive: the child isn't observed meanwhile.
+    /// The lead cannot receive. Only outstanding requests need observation.
     paused: bool,
     /// The close its policy holds back, so that a pass needn't read again how
     /// the child rested ([`Observation::HeldStop`]).
@@ -393,7 +393,6 @@ impl LinkedChild {
         self.paused = true;
         self.failures = 0;
         self.retry_at_ms = until;
-        self.terminal = None;
     }
 
     /// Leaves the child alone for a lead whose Host didn't answer: a moment at
@@ -555,7 +554,9 @@ async fn deliver_outcomes(
                 unread
             })
             .unwrap_or_default();
-        if !child.finished && (child.retry_at_ms <= now || (child.paused && !unread.is_empty())) {
+        let open = unread.iter().any(|(r, _)| !r.is_settled_message());
+        let inspect = child.paused && open && child.failures == 0;
+        if !child.finished && (child.retry_at_ms <= now || inspect) {
             // A lead is looked at once for all its paused children, and while
             // its runtime changes not at all: the change's end is announced.
             if child.paused
@@ -569,7 +570,8 @@ async fn deliver_outcomes(
                 }
                 if let Some(until) = away.get(lead) {
                     child.retry_at_ms = *until;
-                    if unread.is_empty() {
+                    if !open {
+                        child.terminal = None;
                         continue;
                     }
                 }
@@ -584,6 +586,10 @@ async fn deliver_outcomes(
                     .add(operation_id, notice),
                 Err(_) => child.back_off(now),
             }
+            // A failed batch read must not evict the last chance to settle.
+            if child.check_requests && requests.is_none() {
+                child.finished = false;
+            }
             // Only what its records say holds for the lead's other children:
             // not a Host that missed one probe, nor the Session one Run named.
             if child.paused
@@ -593,6 +599,9 @@ async fn deliver_outcomes(
             {
                 away.insert(lead.clone(), child.retry_at_ms);
             }
+        }
+        if child.paused && !open {
+            child.terminal = None;
         }
         // What the queue did with a waiting notice is taken in either way.
         if let Some(conversation) = &child.waiting_in {
@@ -839,6 +848,8 @@ enum Observation {
     HeldStop,
     /// Nothing: it is working, or has done nothing to report yet.
     Working,
+    /// No runtime remains to answer a request.
+    Gone,
     /// It can't be read now, so what it reported last stands.
     Unknown,
 }
@@ -873,7 +884,7 @@ async fn deliver_outcome(
     let observation = observe_child(state, operation_id, child, turns_reported).await?;
     let mut pending = None;
     if !matches!(observation, Observation::Unknown) {
-        child.settled = false;
+        child.settled = matches!(observation, Observation::Gone);
         for request in unread {
             if requests::settle(state, operation_id, child, &request, &observation).await? {
                 pending = Some(request);
@@ -882,7 +893,6 @@ async fn deliver_outcome(
     }
     // A paused parent need not be contacted to retire its stale requests.
     if child.paused {
-        child.terminal = None;
         return Ok(None);
     }
     let observed = match observation {
@@ -906,7 +916,7 @@ async fn deliver_outcome(
             child.read = true;
             return Ok(nothing(child));
         }
-        Observation::Unknown => return Ok(None),
+        Observation::Gone | Observation::Unknown => return Ok(None),
     };
     let first_reading = !std::mem::replace(&mut child.read, true);
     // An outcome held back is not recorded as delivered: a policy that
@@ -1190,8 +1200,19 @@ async fn send_message(
 ) -> Result<(), BackendDispatchError> {
     let from = requests::sender(&child.agent_id, operation_id, observed.outcome);
     child.check_requests |= from.is_some();
+    let mut id = interaction_id(operation_id, parent, &observed.marker);
+    if from.is_some() {
+        let revision = state
+            .store
+            .settled_request_revision(&id)
+            .await
+            .map_err(crate::orchestration_store_error)?;
+        if revision > 0 {
+            id = format!("{id}.{revision}");
+        }
+    }
     let ids = InboxMessageIds {
-        interaction_id: interaction_id(operation_id, parent, &observed.marker),
+        interaction_id: id,
         input_id: input_id(operation_id, parent, &observed.marker),
     };
     inbox
@@ -1289,10 +1310,7 @@ async fn observe_child(
             }));
         }
         // One that never ran here is nobody's to hear about.
-        ChildRuntime::Gone => {
-            child.settled = true;
-            return Ok(Observation::Unknown);
-        }
+        ChildRuntime::Gone => return Ok(Observation::Gone),
         // One between runtimes reports once it settles.
         ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
@@ -1337,13 +1355,6 @@ async fn observe_child(
             Observation::Unknown
         });
     };
-    let open_requests = matches!(
-        outcome,
-        ChildOutcomeV1::InputRequired | ChildOutcomeV1::ApprovalRequired
-    )
-    .then(|| outcome_marker(outcome, &authority.terminal_epoch, inspection))
-    .into_iter()
-    .collect();
     let outcome = heard_first(
         outcome,
         &authority.terminal_epoch,
@@ -1366,7 +1377,7 @@ async fn observe_child(
         outcome,
         interface: AgentInterface::Terminal,
         marker,
-        open_requests,
+        open_requests: Vec::new(),
         result,
         diagnostic: None,
         cloud_result: None,
@@ -1399,6 +1410,22 @@ async fn observe_chat_child(
         // It moved to another runtime or can't be told yet; observe it later.
         return Ok(Observation::Unknown);
     };
+    let open_requests = page
+        .pending_requests
+        .iter()
+        .map(|pending| {
+            let kind = if pending.request.kind == dure_app::AgentPendingRequestKindV1::Permission {
+                ChildOutcomeV1::ApprovalRequired
+            } else {
+                ChildOutcomeV1::InputRequired
+            };
+            chat_marker(
+                kind,
+                &binding.interaction_session_id,
+                pending.request.request_id.as_str(),
+            )
+        })
+        .collect();
     // Dispatch can beat this pass, even finishing the next turn. Deliver
     // the lost client's own marker first. Leave the reading uncached so
     // the next pass can report the new result once the lead heard it.
@@ -1406,31 +1433,15 @@ async fn observe_chat_child(
         current.wait.is_none() && child.delivered.as_ref() != Some(&current.marker)
     }) && let Some(exit) = client_exit_before_queued_turn(&page)
     {
-        let lost = ObservedOutcome::lost_client(&binding.interaction_session_id, &exit);
+        let mut lost = ObservedOutcome::lost_client(&binding.interaction_session_id, &exit);
         if child.delivered.as_ref() != Some(&lost.marker) || child.waiting_in.is_some() {
+            lost.open_requests = open_requests;
             return Ok(Observation::Outcome(lost));
         }
     }
     let observation = outcome.map_or(Observation::Working, |mut observed| {
         if !observed.outcome.ends_run() {
-            observed.open_requests = page
-                .pending_requests
-                .iter()
-                .map(|pending| {
-                    let kind = if pending.request.kind
-                        == dure_app::AgentPendingRequestKindV1::Permission
-                    {
-                        ChildOutcomeV1::ApprovalRequired
-                    } else {
-                        ChildOutcomeV1::InputRequired
-                    };
-                    chat_marker(
-                        kind,
-                        &binding.interaction_session_id,
-                        pending.request.request_id.as_str(),
-                    )
-                })
-                .collect();
+            observed.open_requests = open_requests;
         }
         Observation::Outcome(observed)
     });
@@ -1807,8 +1818,8 @@ fn short_hex(digest: &[u8]) -> String {
         .collect()
 }
 
-/// One inbox Message per outcome and parent. The same outcome always maps to
-/// the same ID, which is also its idempotency key.
+/// Stable ID per outcome and parent. A request that returns after its
+/// settlement was read adds the revision to this ID and idempotency key.
 pub(crate) fn interaction_id(
     operation_id: &OperationIdV1,
     parent: &ChildParent,

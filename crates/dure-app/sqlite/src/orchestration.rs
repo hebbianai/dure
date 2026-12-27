@@ -54,7 +54,7 @@ pub const MAX_ORCHESTRATION_CONTEXT_BATCH_ITEMS: usize = 32;
 /// (a restart, an account switch, a live switch at idle, or
 /// `runs resume --conversation`), so the new Session is woken once for the
 /// unread backlog (#2429).
-pub use agent_orchestration::contract::SESSION_REBOUND_WAKE_REASON;
+pub const SESSION_REBOUND_WAKE_REASON: &str = "session_rebound";
 
 /// A Work prompt whose provider record must be checked before replay.
 pub const WORK_REBOUND_WAKE_REASON: &str = "work_rebound";
@@ -2203,7 +2203,6 @@ fn rebind_worker_session_state(
             }
         }
         let settled = state.settled_message_cursors();
-        matched.retain(|&index| !settled.contains(&state.deliveries[index].receipt.event_cursor));
         let mut has_primary_wake = matched.iter().any(|&index| {
             let receipt = &state.deliveries[index].receipt;
             receipt.state == DeliveryState::Queued
@@ -2225,6 +2224,10 @@ fn rebind_worker_session_state(
         for index in matched {
             let receipt = &mut state.deliveries[index].receipt;
             if receipt.state != DeliveryState::Queued {
+                continue;
+            }
+            if settled.contains(&receipt.event_cursor) {
+                receipt.supersede_wake(rebound_at_ms);
                 continue;
             }
             let Some(wake) = receipt.wake.as_mut() else {

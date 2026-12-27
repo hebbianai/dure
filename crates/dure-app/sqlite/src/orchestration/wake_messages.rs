@@ -104,6 +104,9 @@ const WRITTEN_TOGETHER: &str = woken_rows!(
      ORDER BY delivery.event_cursor"
 );
 
+const REQUEST_VERSIONS: &str =
+    "SELECT record_json FROM workflow_interactions WHERE interaction_id GLOB ?1";
+
 const CHILD_REQUESTS: &str = woken_rows!(
     "workflow_interaction_deliveries AS delivery
         INDEXED BY workflow_interaction_deliveries_unacknowledged",
@@ -132,6 +135,24 @@ impl crate::SqliteDomainStore {
                 ))
             })
             .collect())
+    }
+
+    /// Only versions of this exact marker share its fixed-length digest.
+    /// A settled version contributes its revision to the next Message's ID.
+    pub async fn settled_request_revision(&self, id: &str) -> Result<u128, DomainStoreErrorV1> {
+        let versions = sqlx::query_scalar(REQUEST_VERSIONS)
+            .bind(format!("{id}*"))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("settled_request_revision", error))?;
+        let mut revision = 0;
+        for row in versions {
+            let message: InteractionRecord = decode_domain(row, "child request")?;
+            if message.is_settled_message() {
+                revision += u128::from(message.common().revision.get());
+            }
+        }
+        Ok(revision)
     }
 
     pub async fn revise_child_request(
@@ -297,6 +318,17 @@ mod tests {
         let store = crate::SqliteDomainStore::open(root.path().join("store.sqlite3"))
             .await
             .unwrap();
+        let marker = sqlx::query(AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {REQUEST_VERSIONS}"
+        )))
+        .bind("message.child-result.1234*")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            marker.get::<String, _>("detail"),
+            "SEARCH workflow_interactions USING INDEX workflow_interactions_interaction_id (interaction_id>? AND interaction_id<?)"
+        );
         let plan = sqlx::query(AssertSqlSafe(format!(
             "EXPLAIN QUERY PLAN {CHILD_REQUESTS}"
         )))

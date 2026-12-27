@@ -380,9 +380,6 @@ pub const REPLACED_WAKE_REASON: &str = "superseded_by_replacement";
 /// of its own unless that read leaves it unread.
 pub const UNREAD_WAKE_REASON: &str = "earlier_wake_unread";
 
-/// The unread inbox must be announced on a new Session.
-pub const SESSION_REBOUND_WAKE_REASON: &str = "session_rebound";
-
 /// The earlier process may have taken this message. Only a person can
 /// choose to send it again. No automatic claim or digest may do so.
 pub const UNCONFIRMED_WAKE_REASON: &str = "delivery_unconfirmed";

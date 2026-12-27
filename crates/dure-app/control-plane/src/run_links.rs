@@ -73,6 +73,7 @@ struct Known {
     /// The Runs whose parent has nothing more to hear for now, as the last
     /// pass of the child-result delivery found them.
     settled: Option<BTreeSet<OperationIdV1>>,
+    first_retry: Option<tokio::time::Instant>,
     /// Last scanned `(count, max_updated_at_ms)` of launched spawn receipts.
     watermark: Option<(i64, i64)>,
 }
@@ -173,7 +174,11 @@ impl RunLinks {
     }
 
     pub(crate) fn awaiting_first_delivery_pass(&self) -> bool {
-        self.known().settled.is_none()
+        let mut known = self.known();
+        let first = *known
+            .first_retry
+            .get_or_insert_with(tokio::time::Instant::now);
+        known.settled.is_none() && first.elapsed().as_secs() < 60
     }
 
     /// Whether the Run's parent has nothing more to hear for now: its child
