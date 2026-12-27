@@ -328,6 +328,9 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
     }
 }
 
+/// Claude's hosted sessions take no Stop.
+pub(crate) const STOPS: bool = false;
+
 struct ClaudeCloud {
     profiles: Arc<ProviderCredentialProfileRegistry<SqliteDomainStore>>,
     program: PathBuf,
@@ -447,7 +450,7 @@ impl AgentProviderCommands for ClaudeCloud {
         })
     }
     fn stops(&self) -> bool {
-        false
+        STOPS
     }
     fn interrupt_turn<'a>(
         &'a self,

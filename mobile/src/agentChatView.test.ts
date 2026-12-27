@@ -796,6 +796,19 @@ describe("the chat of a chat-owned agent", () => {
     expect(options.act).toHaveBeenCalledWith({ kind: "interrupt", actionId: "press-1", turnId: "turn-7" });
   });
 
+  it.each([
+    ["the computer says the agent cannot stop", { cannot_stop: true }, true],
+    ["the computer says nothing, as an older one does", {}, false],
+  ])("shows Stop during a turn unless %s", async (_, said, hidden) => {
+    const { container } = open({
+      fetch: vi.fn(async () => answer(timeline({ turn: { turn_id: "turn-7", ...said }, live_text: "Looking" }))),
+    });
+    await flush();
+    expect(container.querySelector<HTMLButtonElement>(".agent-chat__stop")?.hidden).toBe(hidden);
+    expect(container.querySelector(".agent-chat__live")?.textContent).toContain("Looking");
+    expect(container.querySelector<HTMLTextAreaElement>(".chat__input")?.disabled).toBe(false);
+  });
+
   it("denies a permission request it knows by name only, and says where it is allowed", async () => {
     vi.useFakeTimers();
     const { container, options } = open({

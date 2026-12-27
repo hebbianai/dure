@@ -798,6 +798,51 @@ describe("Dure agent conversation client", () => {
 		},
 	);
 
+	it.each([
+		[false, false],
+		[true, undefined],
+		["no", undefined],
+		[undefined, undefined],
+	])("keeps only a provider's missing Stop beside the strict read (%s)", async (stops, kept) => {
+		const client = createDureAgentConversationClient({
+			invokeCommand: async () => envelope({ read: read(), stops }),
+		});
+		const { read: result } = await client.read({
+			schemaVersion: 1,
+			interactionSessionId: "interaction-1",
+			direction: "tail",
+			cursor: null,
+			limit: 128,
+		});
+		expect(result.type === "page" && result.page.stops).toBe(kept);
+	});
+
+	it.each([
+		["claude", { kind: "cloud" }, false],
+		["claude", undefined, undefined],
+		["codex", { kind: "cloud" }, undefined],
+	])("knows a backend that never says it can't stop (%s, %o)", async (providerId, place, kept) => {
+		const page = read();
+		const client = createDureAgentConversationClient({
+			invokeCommand: async () =>
+				envelope({
+					read: {
+						...page,
+						page: { ...page.page, binding: { ...page.page.binding, providerId } },
+					},
+					place,
+				}),
+		});
+		const { read: result } = await client.read({
+			schemaVersion: 1,
+			interactionSessionId: "interaction-1",
+			direction: "tail",
+			cursor: null,
+			limit: 128,
+		});
+		expect(result.type === "page" && result.page.stops).toBe(kept);
+	});
+
 	it("reads the timeline from the current complete backend snapshot", async () => {
 		const invokeCommand = vi.fn(async () => envelope({ read: read() }));
 		const client = createDureAgentConversationClient({ invokeCommand });
