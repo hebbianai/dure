@@ -9,11 +9,12 @@ import {
 } from "@/lib/team/messageContent";
 
 // Count the input once, then the spans searched for delimiters, matched by
-// patterns or walked to balance parentheses. Keep the hooks local to one
-// synchronous parse so the reader needs no instrumentation in production.
+// patterns, copied, or walked to balance parentheses. What a pattern reads
+// before it fails isn't counted. Keep the hooks local to one synchronous
+// parse so the reader needs no instrumentation in production.
 function readWork(body: string): number {
 	let work = body.length;
-	const { indexOf, includes, [Symbol.iterator]: iterate } = String.prototype;
+	const { indexOf, includes, slice, [Symbol.iterator]: iterate } = String.prototype;
 	const { exec } = RegExp.prototype;
 	try {
 		String.prototype.indexOf = function (needle, from = 0) {
@@ -23,6 +24,11 @@ function readWork(body: string): number {
 		};
 		String.prototype.includes = function (needle, from) {
 			return this.indexOf(needle, from) !== -1;
+		};
+		String.prototype.slice = function (from, to) {
+			const part = slice.call(this, from, to);
+			work += part.length;
+			return part;
 		};
 		String.prototype[Symbol.iterator] = function () {
 			work += this.length;
@@ -38,6 +44,7 @@ function readWork(body: string): number {
 	} finally {
 		String.prototype.indexOf = indexOf;
 		String.prototype.includes = includes;
+		String.prototype.slice = slice;
 		String.prototype[Symbol.iterator] = iterate;
 		RegExp.prototype.exec = exec;
 	}
@@ -147,8 +154,9 @@ describe("parseMessageContent", () => {
 			// Quadrupling the input should take about four times the work.
 			// A final partial marker can change where the last link ends.
 			expect.soft(long, unit).toBeLessThanOrEqual(4.5 * short);
-			// Even linear growth can hide a long search at every opener.
-			expect.soft(long, unit).toBeLessThan(3 * prose);
+			// Even linear growth can hide a long search at every opener. Each "@"
+			// copies up to a handle's length, about twelve times prose.
+			expect.soft(long, unit).toBeLessThan(16 * prose);
 		}
 	});
 });
