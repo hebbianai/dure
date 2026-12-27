@@ -8,6 +8,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.handover.cancel": "Keep this conversation",
 	"agents.handover.waiting": "The handover starts when the agent finishes its current work.",
 	"agents.handover.writing": "Writing a handover…",
+	"agents.handover.starting": "The new conversation is starting. If it asks a question in its terminal, answer it there.",
 	"agents.handover.failed": "The handover couldn't be written: {reason}. This conversation is unchanged.",
 	"agents.handover.empty": "no answer",
 	"agents.handover.question": "the agent asked a question",

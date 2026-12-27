@@ -6,6 +6,7 @@ export const agents: Record<string, string> = {
 	"agents.handover.cancel": "Garder cette conversation",
 	"agents.handover.waiting": "La note de passation sera rédigée quand l’agent aura terminé son travail en cours.",
 	"agents.handover.writing": "Rédaction de la note de passation…",
+	"agents.handover.starting": "La nouvelle conversation démarre. Si une question s’affiche dans son terminal, répondez-y directement.",
 	"agents.handover.failed": "Impossible de rédiger la note de passation : {reason}. Cette conversation reste inchangée.",
 	"agents.handover.empty": "aucune réponse",
 	"agents.handover.question": "l’agent a posé une question",

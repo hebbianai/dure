@@ -61,6 +61,9 @@ fn episode(job: &Action) -> String {
 fn status(action: &Action) -> Value {
     match &action.step {
         Step::Waiting if !action.compact || action.waiting => json!({"state":"waiting"}),
+        // The Host may hold the handover behind a question the new agent asks
+        // at its start, for as long as nobody answers it.
+        Step::Starting(_) if action.terminal.is_some() => json!({"state":"starting"}),
         Step::Uncertain(_) => json!({"state":"uncertain"}),
         Step::Failed(reason) => json!({"state":"failed","reason":reason}),
         _ if action.compact => json!({"state":"compacting"}),
@@ -517,6 +520,14 @@ enum Outcome {
 }
 
 const INTRO: &str = "This is the handover you wrote in your previous conversation.\n\n";
+/// What a terminal takes as one message.
+const TYPED_LIMIT: usize = 32 * 1024;
+const PERSON: &str = "Message from the person";
+/// The handover with its opener, and once more under the title that
+/// "Send it again" gives it.
+const HANDOVER_LIMIT: usize = TYPED_LIMIT - INTRO.len() - PERSON.len() - 2;
+/// Messages kept for a terminal without an inbox while a handover runs.
+const KEPT_MESSAGES: usize = 20;
 
 fn ends_in_question(text: &str) -> bool {
     let Some(last) = text.lines().rev().map(str::trim).find(|s| !s.is_empty()) else {
@@ -534,9 +545,8 @@ fn answer(text: Option<String>) -> Outcome {
     match text {
         None => Outcome::Failed("empty"),
         Some(s) if s.trim().is_empty() => Outcome::Failed("empty"),
-        // Include the opener in the terminal handoff bound before either
-        // kind of agent may leave its source conversation.
-        Some(s) if s.len() + INTRO.len() > 32 * 1024 => Outcome::Failed("too_long"),
+        // Checked before either kind of agent may leave its source conversation.
+        Some(s) if s.len() > HANDOVER_LIMIT => Outcome::Failed("too_long"),
         Some(s) if ends_in_question(&s) => Outcome::Failed("question"),
         Some(s)
             if s.chars()
@@ -1014,7 +1024,7 @@ fn person_message(id: String, text: String) -> InboxMessage {
             interaction_id: format!("message.{id}"),
             input_id: id,
         },
-        title: "Message from the person".into(),
+        title: PERSON.into(),
         markdown: text,
         from: None,
         hearing: Hearing::PersonsTurn,
@@ -1040,6 +1050,12 @@ pub(crate) async fn hold_input(
             .await
             .map_err(|_| STORE)?
             .ok_or(STORE)?;
+        // One that can't be typed later would stop all those behind it.
+        if job.messages.len() >= KEPT_MESSAGES
+            || person_message(id.clone(), text.clone()).typed().len() > TYPED_LIMIT
+        {
+            return Err(native::not_idle());
+        }
         job.messages.push_back((id, text));
         state
             .store
@@ -1110,7 +1126,9 @@ async fn drain(state: &ServiceState, job: &mut Action) -> Result<()> {
 
 #[test]
 fn handover_must_fit_the_first_prompt_before_the_source_can_stop() {
-    let fits = "a".repeat(32 * 1024 - INTRO.len());
+    let fits = "a".repeat(HANDOVER_LIMIT);
+    let again = person_message("again".into(), format!("{INTRO}{fits}"));
+    assert_eq!(again.typed().len(), TYPED_LIMIT);
     assert_eq!(answer(Some(fits.clone())), Outcome::Answer(fits.clone()));
     assert_eq!(
         answer(Some(format!("{fits}x"))),

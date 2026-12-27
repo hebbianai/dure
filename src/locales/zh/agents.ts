@@ -6,6 +6,7 @@ export const agents: Record<string, string> = {
 	"agents.handover.cancel": "保留当前对话",
 	"agents.handover.waiting": "智能体完成当前工作后开始交接。",
 	"agents.handover.writing": "正在编写交接说明…",
+	"agents.handover.starting": "新对话正在启动。如果它在终端中提问，请在那里回答。",
 	"agents.handover.failed": "无法编写交接说明：{reason}。当前对话未更改。",
 	"agents.handover.empty": "没有收到回复",
 	"agents.handover.question": "智能体提出了问题",

@@ -67,7 +67,7 @@ async fn startup_dialog(press: bool) {
     let load = json!({"schemaVersion":1,"agentId":id,"dayStartMs":crate::now_ms().unwrap()});
     assert_eq!(
         crate::agent_compaction::read(&state, &load).await.unwrap()["load"]["handover"]["state"],
-        "writing"
+        "starting"
     );
     assert!(
         state
@@ -116,7 +116,7 @@ async fn reading_a_previously_uncertain_prompt_checks_the_host_before_offering_r
     let load = json!({"schemaVersion":1,"agentId":id,"dayStartMs":crate::now_ms().unwrap()});
     report_prompt(&mut state, &id, "held").await;
     let read = crate::agent_compaction::read(&state, &load).await.unwrap();
-    assert_eq!(read["load"]["handover"]["state"], "writing");
+    assert_eq!(read["load"]["handover"]["state"], "starting");
     report_prompt(&mut state, &id, "written").await;
     advance(&state, &id).await.unwrap();
     assert!(state.store.context_action(&id).await.unwrap().is_none());
@@ -176,6 +176,45 @@ async fn messages_without_a_dispatch_follow_the_handover_once_in_order() {
     assert_eq!(sent[0].handoff, message);
     assert_eq!(sent[1].handoff, "Message from the person\n\nFirst");
     assert_eq!(sent[2].handoff, "Message from the person\n\nSecond");
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
+}
+
+/// A message no terminal can take, or one too many, is refused while its
+/// sender still has it. Those kept already go on after the handover.
+#[tokio::test]
+async fn a_message_that_cannot_be_kept_is_refused_and_blocks_none() {
+    let kept = 20;
+    let (_root, _destination, state, deliverer, id, _) = switched_terminal(
+        json!({}),
+        std::iter::repeat_with(|| DeliveryOutcome::Succeed).take(kept + 1),
+    )
+    .await;
+    let title = "Message from the person\n\n";
+    let fits = "a".repeat(32 * 1024 - title.len());
+    let send = async |text: String| {
+        let mut request = orchestration_backend_request(&state, "message", "", Value::Null);
+        request.operation = "agent_runtime.native.input".into();
+        request.expected.required_capabilities.clear();
+        request.body = json!({"schemaVersion":1,"agentId":id,"text":text,
+            "expectedSelectionRevision":2,"expectedTerminalEpoch":"worker-terminal"});
+        dispatch(&state, &request).await
+    };
+    let refused = "agent_runtime_native_not_idle";
+    assert_eq!(send(format!("{fits}a")).await.unwrap_err().code, refused);
+    send(fits.clone()).await.unwrap();
+    for number in 1..kept {
+        send(format!("Message {number}")).await.unwrap();
+    }
+    assert_eq!(send("one too many".into()).await.unwrap_err().code, refused);
+    for _ in 0..kept + 3 {
+        advance(&state, &id).await.unwrap();
+    }
+    let sent = deliverer.requests();
+    assert_eq!(sent.len(), kept + 1);
+    assert_eq!(sent[1].handoff, format!("{title}{fits}"));
+    for sent in &sent {
+        sent.validate().unwrap();
+    }
     assert!(state.store.context_action(&id).await.unwrap().is_none());
 }
 

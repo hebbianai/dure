@@ -543,7 +543,7 @@ export async function collectRunsCommand({
         body: { schemaVersion: 1, agentId, action },
       }, backend.transportOptions);
       if (result?.schemaVersion !== 1 || result.agentId !== agentId || result.action !== action ||
-          !(action === "handover" ? ["waiting", "writing", "uncertain"] : ["waiting", "compacting"]).includes(result.state)) {
+          !(action === "handover" ? ["waiting", "writing", "starting", "uncertain"] : ["waiting", "compacting"]).includes(result.state)) {
         return failure({ code: "runs_response_invalid", message: "The backend did not confirm the request." }, owner());
       }
       return { ...base, ...owner(), ok: true, state: result.state };
@@ -821,8 +821,10 @@ function runsReportText(report, nowMs) {
   if (report.action === "follow-checks") return formatFollowChecks(report, reference.name);
   if (report.action === "handover" && report.state === "uncertain")
     return "The new conversation started, but its handover may not have arrived. Open the agent in Dure to send it again or to dismiss it.";
+  if (report.action === "handover" && report.state === "starting")
+    return "The new conversation is starting. If it asks a question in its terminal, answer it there.";
   if (report.action === "handover" || report.action === "compact") return report.state === "waiting"
-    ? "Starts when the agent finishes its current turn."
+    ? "Starts when the agent finishes its current work."
     : report.action === "handover" ? "Writing a handover…" : "Compacting";
   if (report.action === "keep-awake") return formatKeepAwake(report.keepAwake, reference.name);
   if (report.action === "lifecycle") return formatAgentLifecycle(report.lifecycle, reference.name);

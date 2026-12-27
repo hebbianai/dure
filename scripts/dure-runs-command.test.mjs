@@ -6852,7 +6852,7 @@ it.each(["handover", "compact"])("requests %s by name or ID without a confirmati
       ? { result: { schemaVersion: 1, agentId, action, state: "waiting" } } : f.requestBackend(profile, request));
     const report = await collectRunsCommand({ ...f, opts, requestBackend });
     expect(report).toMatchObject({ ok: true, action, state: "waiting" });
-    expect(formatRunsCommand(report)).toContain("Starts when the agent finishes its current turn.");
+    expect(formatRunsCommand(report)).toContain("Starts when the agent finishes its current work.");
     expect(requestBackend.mock.calls.map(([,r]) => r).filter(r => r.operation === operation)).toEqual([
       expect.objectContaining({ requiredCapabilities: [operation], body: { schemaVersion: 1, agentId, action } }),
     ]);
@@ -6941,17 +6941,20 @@ describe("dure runs follow-checks", () => {
   });
 });
 
-it("reports a retained handover without requesting another restart", async () => {
+it.each([
+  ["uncertain", "The new conversation started, but its handover may not have arrived. Open the agent in Dure to send it again or to dismiss it."],
+  ["starting", "The new conversation is starting. If it asks a question in its terminal, answer it there."],
+])("reports a handover that is %s without requesting another restart", async (state, words) => {
   const f = fixture();
   const operation = "agent_runtime.reduce_context.v1";
   f.backend.profile.expected = { capabilities: [operation] };
-  const result = { schemaVersion: 1, agentId: f.entry.agentId, action: "handover", state: "uncertain" };
+  const result = { schemaVersion: 1, agentId: f.entry.agentId, action: "handover", state };
   const requestBackend = (profile, request) => request.operation === operation
     ? { result } : f.requestBackend(profile, request);
   const opts = parseRunsOptions(["handover", f.entry.name, "--backend", "local", "--json"]);
   const report = await collectRunsCommand({ ...f, opts, requestBackend });
-  expect(report).toMatchObject({ ok: true, action: "handover", state: "uncertain" });
-  expect(formatRunsCommand(report)).toBe("The new conversation started, but its handover may not have arrived. Open the agent in Dure to send it again or to dismiss it.");
+  expect(report).toMatchObject({ ok: true, action: "handover", state });
+  expect(formatRunsCommand(report)).toBe(words);
   for (const action of ["handover", "compact"])
     expect(RUNS_HELP).toContain(`dure runs ${action} <agent> [--backend ID] [--json]`);
 });

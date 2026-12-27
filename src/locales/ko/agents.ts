@@ -6,6 +6,7 @@ export const agents: Record<string, string> = {
 	"agents.handover.cancel": "이 대화 유지",
 	"agents.handover.waiting": "에이전트가 현재 작업을 마치면 인수인계를 시작합니다.",
 	"agents.handover.writing": "인수인계 작성 중…",
+	"agents.handover.starting": "새 대화를 시작하고 있습니다. 터미널에 질문이 나오면 그곳에서 답해 주세요.",
 	"agents.handover.failed": "인수인계를 작성하지 못했습니다. {reason}. 이 대화는 그대로입니다.",
 	"agents.handover.empty": "답변이 없습니다",
 	"agents.handover.question": "에이전트가 질문했습니다",

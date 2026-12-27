@@ -6,6 +6,7 @@ export const agents: Record<string, string> = {
 	"agents.handover.cancel": "この会話を続ける",
 	"agents.handover.waiting": "エージェントが現在の作業を終えると、引き継ぎを始めます。",
 	"agents.handover.writing": "引き継ぎを作成中…",
+	"agents.handover.starting": "新しい会話を始めています。ターミナルで質問されたら、そこで答えてください。",
 	"agents.handover.failed": "引き継ぎを作成できませんでした。{reason}。この会話に変更はありません。",
 	"agents.handover.empty": "回答がありません",
 	"agents.handover.question": "エージェントから質問があります",

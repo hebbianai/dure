@@ -112,6 +112,13 @@ pub(crate) struct InboxMessage {
     pub(crate) chat_notice: Option<dure_app::AgentNoticeV1>,
 }
 
+impl InboxMessage {
+    /// The Message as it is typed into a terminal without an inbox.
+    pub(crate) fn typed(&self) -> String {
+        typed_text(&format!("{}\n\n{}", self.title, self.markdown))
+    }
+}
+
 /// When a conversation's agent hears a Message.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Hearing {
@@ -753,7 +760,7 @@ async fn type_message(
         Claim::Typing => return Err(RECIPIENT_SILENT.into()),
         Claim::Held(claim) => claim,
     };
-    let text = typed_text(&format!("{}\n\n{}", message.title, message.markdown));
+    let text = message.typed();
     let typed_key = format!("typed:{key}");
     let request = if at_start {
         WorkflowPromptDeliveryRequestV1 {

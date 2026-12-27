@@ -575,12 +575,15 @@ fn refusal_found(code: &str, found: Option<ConversationRefusal>) -> BackendDispa
                 "The agent is waiting for your answer to its request. Answer it, then send again.",
             )
         }
-        Some(ConversationRefusal::NotIdle) => BackendDispatchError::from(
-            "agent_runtime_native_not_idle",
-        )
-        .with_message("The agent isn't taking messages right now. Send it again in a moment."),
+        Some(ConversationRefusal::NotIdle) => not_idle(),
         _ => code.into(),
     }
+}
+
+/// The agent takes no message now. The sender keeps the text.
+pub(crate) fn not_idle() -> BackendDispatchError {
+    BackendDispatchError::from("agent_runtime_native_not_idle")
+        .with_message("The agent isn't taking messages right now. Send it again in a moment.")
 }
 
 async fn read(

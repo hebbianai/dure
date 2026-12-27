@@ -250,15 +250,17 @@ export function AgentLoadLine({
 						? t("agents.handover.waiting")
 						: status.state === "writing"
 							? t("agents.handover.writing")
-							: status.state === "uncertain"
-								? key && resendFailed === key
-									? t("agents.handover.resendFailed")
-									: t("agents.handover.uncertain")
-								: status.reason === "busy"
-									? t("agents.handover.busy")
-									: t("agents.handover.failed", {
-											reason: handoverReason(status.reason),
-										})}
+							: status.state === "starting"
+								? t("agents.handover.starting")
+								: status.state === "uncertain"
+									? key && resendFailed === key
+										? t("agents.handover.resendFailed")
+										: t("agents.handover.uncertain")
+									: status.reason === "busy"
+										? t("agents.handover.busy")
+										: t("agents.handover.failed", {
+												reason: handoverReason(status.reason),
+											})}
 				</span>
 				{status.state === "uncertain" && (
 					<Button
@@ -272,7 +274,7 @@ export function AgentLoadLine({
 						{t("agents.handover.resend")}
 					</Button>
 				)}
-				{status.state !== "writing" && (
+				{status.state !== "writing" && status.state !== "starting" && (
 					<IconButton
 						disabled={sending}
 						title={
@@ -402,7 +404,7 @@ export function AgentLoadLine({
 							{fresh ? t("agents.handover.body") : t("agents.compaction.body")}
 						</DialogDescription>
 					</DialogHeader>
-					<DialogFooter className="flex-row justify-end">
+					<DialogFooter className="flex-row flex-wrap justify-end">
 						<ConfirmationButton
 							onClick={() => void confirm()}
 							disabled={disabled || sending}

@@ -523,6 +523,10 @@ it.each([
 	["waiting", "The handover starts when the agent finishes its current work."],
 	["writing", "Writing a handover…"],
 	[
+		"starting",
+		"The new conversation is starting. If it asks a question in its terminal, answer it there.",
+	],
+	[
 		"failed",
 		"The handover couldn't be written: no answer. This conversation is unchanged.",
 	],

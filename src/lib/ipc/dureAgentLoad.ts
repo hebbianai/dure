@@ -118,7 +118,7 @@ export async function readAgentLoad(
 }
 
 export type Handover = {
-	state: "waiting" | "writing" | "failed" | "uncertain";
+	state: "waiting" | "writing" | "starting" | "failed" | "uncertain";
 	episode?: string;
 	reason?: string;
 };
@@ -127,7 +127,12 @@ export function handover(value: unknown): Handover | undefined {
 	const status = asRecord(value);
 	if (!status) return;
 	const { state, reason } = status;
-	if (state === "waiting" || state === "writing" || state === "uncertain")
+	if (
+		state === "waiting" ||
+		state === "writing" ||
+		state === "starting" ||
+		state === "uncertain"
+	)
 		return { state };
 	if (state === "failed" && typeof reason === "string")
 		return { state, reason };
