@@ -75,6 +75,8 @@ pub(crate) enum Scope<'a> {
     /// the same Dispatch with their Events, and the interactions those Events
     /// name.
     Inbox(&'a DeliveryReceiptId),
+    /// Just the named delivery and its Event, Message and Dispatch.
+    Delivery(&'a DeliveryReceiptId),
     /// Event reads, all each one reads (`StoreState::read_events`): the
     /// reader's deliveries after its cursor, the Dispatch it targets, the
     /// deliveries its capability fence refuses, and for an acknowledgement
@@ -147,6 +149,13 @@ impl Scope<'_> {
                 keys
             }
             Self::Inbox(receipt_id) => Keys::inbox(connection, authority_key, receipt_id).await?,
+            Self::Delivery(id) => {
+                let mut keys = Keys::default();
+                for row in StoredDelivery::listed(connection, authority_key, [id.as_str()]).await? {
+                    keys.list(&row);
+                }
+                keys
+            }
             Self::Reads(requests) => Keys::reads(connection, authority_key, requests).await?,
         };
         Ok(ScopeRows {
@@ -194,7 +203,7 @@ impl Keys {
         if request
             .sender
             .as_ref()
-            .is_some_and(|sender| sender.agent.is_some())
+            .is_some_and(|sender| sender.replaces_on_open(&common.id))
         {
             for grant in &common.audience.grants {
                 for held in

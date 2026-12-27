@@ -4,7 +4,7 @@ import { Titled } from "@/components/ui/tooltip";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { t } from "@/lib/i18n";
 import { showCopyFailure } from "@/lib/platform/clipboardWrite";
-import type { launchAccountNote } from "@/lib/work/launchAccountNotice";
+import type { StartNote } from "@/lib/work/launchAccountNotice";
 import { separateStartedWorktreePath } from "@/lib/work/newAgentCheckout";
 import type { StartedNewAgent } from "@/lib/work/newAgentDraft";
 import type { Agent } from "@/types";
@@ -21,7 +21,7 @@ export function WorkStartedBanner({
 	started: StartedNewAgent;
 	name: string;
 	agent?: Agent;
-	notice?: ReturnType<typeof launchAccountNote>;
+	notice?: StartNote;
 }) {
 	const { status: copyStatus, copy } = useCopyFeedback();
 	const startedWorktree = separateStartedWorktreePath({

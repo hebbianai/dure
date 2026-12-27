@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import {
 	newestIsReaders,
+	readerMessageUnconfirmed,
 	recentAgent,
 	recentList,
 	type RecentSource,
@@ -83,5 +84,21 @@ describe("newestIsReaders", () => {
 		expect(newestIsReaders(row("c", 1, { with: [...row("c", 1).with, other], newest: { ...theirs, author: "prn-2" } }))).toBe(false);
 		// Without its agent named, nothing is taken for the reader's.
 		expect(newestIsReaders(row("c", 1, { with: [], newest: theirs }))).toBe(false);
+	});
+});
+
+describe("readerMessageUnconfirmed", () => {
+	const mine = { seq: 2, atMs: 2, author: "prn-reader", text: "Do it", files: 0 };
+
+	it("says so only where the backend does, and never of an agent that was removed (#4301)", () => {
+		expect(readerMessageUnconfirmed(row("c", 1, { newest: mine }))).toBe(false);
+		expect(readerMessageUnconfirmed(row("c", 1, { newest: mine, messagesUnconfirmed: true }))).toBe(true);
+		const removed = [{ ...row("c", 1).with[0], here: false }];
+		expect(readerMessageUnconfirmed(row("c", 1, { newest: mine, messagesUnconfirmed: true, with: removed }))).toBe(false);
+	});
+
+	it("is not unread words or an open question: the list of what agents say counts it no differently", () => {
+		const lost = row("c", 1, { newest: mine, messagesUnconfirmed: true });
+		expect(recentWaiting([source("a", [lost])])).toBe(0);
 	});
 });
