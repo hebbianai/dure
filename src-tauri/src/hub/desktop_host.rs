@@ -79,10 +79,10 @@ impl RemoteBoxes for ThisDesktop {
         host: &RemoteHost,
         writable: bool,
         asked: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, dure_phone_hub::host::GatewayError> {
         let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
         let config = wanted_while(config, asked);
-        opened(SshExecDialer::open_halves(config))
+        opened(SshExecDialer::open_halves(config)).map_err(Into::into)
     }
 
     fn takes_pastes(&self) -> bool {

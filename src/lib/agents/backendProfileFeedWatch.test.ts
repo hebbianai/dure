@@ -4,6 +4,7 @@ import {
 	backendFeedRetryDelayMs,
 	installBackendProfileFeedWatch,
 } from "@/lib/agents/backendProfileFeedWatch";
+import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -76,4 +77,26 @@ it("forgives a feed's failures once it stayed open long enough", async () => {
 	feed.drop();
 	await vi.advanceTimersByTimeAsync(backendFeedRetryDelayMs(0));
 	expect(feed.subscribe).toHaveBeenCalledTimes(4);
+});
+
+it("opens this computer's feed at once when its backend comes up, and a server's in its own time (#4418)", async () => {
+	const tell = (start: "failed" | "up" | null) =>
+		usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start } });
+	tell("failed");
+	const subscribe = vi.fn(async (_profileId: string) => {
+		throw new Error("this computer's Dure backend has not started yet");
+	});
+	stop = installBackendProfileFeedWatch<FeedEvent>({
+		profiles: () => new Set(["local", "ssh-build"]),
+		subscribe,
+		apply: () => undefined,
+		withdraw: () => undefined,
+	});
+	// Up to the pause after the seventh failure, which is over a minute.
+	for (let failures = 0; failures < 6; failures += 1) await vi.advanceTimersByTimeAsync(backendFeedRetryDelayMs(failures));
+	subscribe.mockClear();
+	tell("up");
+	await flush();
+	expect(subscribe.mock.calls.map(([profileId]) => profileId)).toEqual(["local"]);
+	tell(null);
 });

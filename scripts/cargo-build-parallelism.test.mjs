@@ -86,3 +86,14 @@ test.skipIf(process.platform === "win32").each([
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// whisper.cpp's own default builds for the processor of the machine that
+// builds it, and a released app runs on others.
+test("the speech engine is built for every processor it says it runs on, not the builder's own", () => {
+  const read = (path) => readFileSync(join(repository, path), "utf8");
+  expect(read(".cargo/config.toml")).toMatch(/^\[env\]\nGGML_NATIVE = "OFF"$/m);
+  const engine = read("crates/dure-app/dictation/src/whisper.rs");
+  for (const feature of ["avx2", "bmi2", "f16c", "fma"]) {
+    expect(engine).toContain(`is_x86_feature_detected!("${feature}")`);
+  }
+});

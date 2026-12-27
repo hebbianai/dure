@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
     input.mutate(),
   ),
   reportCommandPaneExit: vi.fn(),
+  notifyTerminalEvent: vi.fn(async () => undefined),
 }));
 
 vi.mock("@/components/terminal/TerminalView", () => ({
@@ -95,6 +96,10 @@ vi.mock("@/lib/ipc", () => ({
 
 vi.mock("@/lib/hmux/remote/remoteHmuxControllerResolution", () => ({
   resolveRemoteHmuxStandaloneController: mocks.resolveRemoteController,
+}));
+
+vi.mock("@/lib/agents/agentAttentionNotifier", () => ({
+  notifyTerminalEvent: mocks.notifyTerminalEvent,
 }));
 
 vi.mock("@/lib/workspace/dock/openBrowserPanel", () => ({
@@ -522,7 +527,9 @@ describe("TerminalPanel", () => {
       paneId: props.api.id,
       status: "detached",
       context: `pane=${props.api.id} session=shell cwd=/repo`,
-      actions: [],
+      // Its Host takes text for it without a terminal here.
+      actions: ["terminal.input"],
+      actionDefinitions: { "terminal.input": expect.anything() },
     });
     expect(mocks.attachRecovery?.context).toBe(
       paneActionSnapshot(props.api.id)?.context,
@@ -799,6 +806,27 @@ describe("TerminalPanel", () => {
     render(<TerminalPanel {...props} />);
     act(() => mocks.hmuxExitHandler?.({ exitCode: 0, reason: "completed" }));
     expect(props.api.close).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    hmuxStandaloneBinding("ended-shell", "workspace"),
+    hmuxManagedBinding("ended-shell", "dure-local-shells-v1"),
+  ])("tells that a $runtime shell ended by itself", (binding) => {
+    render(<TerminalPanel {...panelProps({ sessionId: "ended-shell", binding })} />);
+    // Closing, converting or upgrading a terminal makes its Host end it, and
+    // an attach to a session that is long over says no exit code.
+    act(() =>
+      mocks.hmuxExitHandler?.({ exitCode: 1, reason: "provider terminated by Hmux Host; terminal output drain timed out" }),
+    );
+    act(() => mocks.hmuxExitHandler?.({ exitCode: 1, reason: "provider Job terminated by Host" }));
+    act(() => mocks.hmuxExitHandler?.({ reason: "hmux_session_exited" }));
+    // The person may have seen it end; showing its last lines again is no news.
+    act(() => mocks.hmuxExitHandler?.({ exitCode: 3, reason: "provider exited with status 3", repeated: true }));
+    expect(mocks.notifyTerminalEvent).not.toHaveBeenCalled();
+    act(() => mocks.hmuxExitHandler?.({ exitCode: 3, reason: "provider exited with status 3" }));
+    expect(mocks.notifyTerminalEvent.mock.calls).toEqual([
+      ["ended-shell", "exited", "This terminal ended", "terminal-ended:ended-shell"],
+    ]);
   });
 
   // A remote standalone shell is bound to its SSH host; its title must name

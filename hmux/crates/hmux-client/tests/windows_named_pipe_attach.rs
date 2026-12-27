@@ -5,28 +5,18 @@ use hmux_host::local_discovery::{
     ClaimLinkage, DiscoveryManifest, HostLifetimeIdentity, LocalEndpoint, LocalEndpointKind,
     ManifestCommon, ReadyManifest, SessionClass,
 };
-use hmux_local_platform::local_peer_identity::verify_named_pipe_same_user;
+use hmux_local_platform::local_peer_identity::current_user_identity;
+use hmux_local_platform::peer_attestation::SessionScope;
+use hmux_local_platform::transport::FrameWriter;
+use hmux_local_platform::transport::windows_named_pipe::WindowsNamedPipeListener;
 use hmux_session_protocol::{
     AuthorizationPosture, FrameBody, FrameCodec, FrameLimits, Hello, HelloAck, LifecycleState,
     PROTOCOL_V1, ProcessProof, RuntimeContext, SHARED_TERMINAL_INPUT_CAPABILITY, ScreenSnapshot,
     ScreenSnapshotEncoding, SessionFence, VersionRange, WireFrame,
 };
-use std::fs::File;
-use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::ptr::{null, null_mut};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use windows_sys::Win32::Foundation::{
-    ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
-};
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, FlushFileBuffers,
-    OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
-};
-use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_WAIT,
-};
+use std::time::{Duration, Instant};
 
 static NEXT_PIPE: AtomicU64 = AtomicU64::new(1);
 const CAPABILITY_TOKEN: &str = "windows-native-attach-secret";
@@ -146,36 +136,6 @@ fn snapshot() -> ScreenSnapshot {
     }
 }
 
-fn connect_server(handle: &File) {
-    // SAFETY: handle is a live server-side named-pipe handle.
-    if unsafe { ConnectNamedPipe(handle.as_raw_handle().cast(), null_mut()) } == 0 {
-        let error = io::Error::last_os_error();
-        assert_eq!(
-            error.raw_os_error(),
-            Some(i32::try_from(ERROR_PIPE_CONNECTED).unwrap())
-        );
-    }
-}
-
-fn open_cleanup_client(encoded_address: &[u16]) {
-    // SAFETY: encoded_address is NUL-terminated and remains live for the call.
-    let raw = unsafe {
-        CreateFileW(
-            encoded_address.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            null(),
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            null_mut(),
-        )
-    };
-    if raw != INVALID_HANDLE_VALUE {
-        // SAFETY: CreateFileW returned one owned live handle.
-        drop(unsafe { OwnedHandle::from_raw_handle(raw.cast()) });
-    }
-}
-
 #[test]
 fn native_windows_attach_uses_named_pipe_and_session_bound_attestation() {
     let sequence = NEXT_PIPE.fetch_add(1, Ordering::Relaxed);
@@ -183,87 +143,50 @@ fn native_windows_attach_uses_named_pipe_and_session_bound_attestation() {
         r"\\.\pipe\hmux-client-attach-{}-{sequence}",
         std::process::id()
     );
-    let mut encoded_address = address.encode_utf16().collect::<Vec<_>>();
-    encoded_address.push(0);
-    // SAFETY: encoded_address is a live NUL-terminated pipe name. Ownership of
-    // a successful handle moves immediately into File.
-    let raw = unsafe {
-        CreateNamedPipeW(
-            encoded_address.as_ptr(),
-            PIPE_ACCESS_DUPLEX,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            64 * 1024,
-            64 * 1024,
-            0,
-            null(),
-        )
-    };
-    assert_ne!(raw, INVALID_HANDLE_VALUE);
-    // SAFETY: CreateNamedPipeW returned one owned live handle.
-    let server = unsafe { File::from_raw_handle(raw.cast()) };
+    let mut listener = WindowsNamedPipeListener::bind(Path::new(&address)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
 
     let host = std::thread::spawn(move || {
-        connect_server(&server);
         let codec = FrameCodec::new(FrameLimits::default());
-        let Ok(frame) = codec.read_from(&mut &server) else {
-            return None;
-        };
-        let credential = verify_named_pipe_same_user(server.as_raw_handle()).unwrap();
+        let (frame, attestable) = listener
+            .accept_before(Some(deadline))
+            .unwrap()
+            .read_first_frame_before(&codec, deadline, Duration::from_secs(5))
+            .unwrap();
+        let scope = SessionScope::new("workspace-1", "session-1", "host-1");
+        let (reader, mut writer, _interrupt, peer) =
+            attestable.verify_same_user(scope).unwrap().into_parts();
+        assert_eq!(peer.identity(), &current_user_identity().unwrap());
         let FrameBody::Hello(Hello {
             expected_fence,
             capability_token,
             ..
-        }) = frame.body
+        }) = &frame.frame().body
         else {
             panic!("first Windows named-pipe frame must be Hello");
         };
-        assert_eq!(expected_fence, fence());
+        assert_eq!(expected_fence, &fence());
         assert_eq!(capability_token, CAPABILITY_TOKEN);
-        assert_eq!(
-            credential.identity(),
-            &hmux_local_platform::local_peer_identity::current_user_identity().unwrap()
-        );
-
-        codec
-            .write_to(
-                &mut &server,
-                &WireFrame {
-                    protocol_version: PROTOCOL_V1,
-                    frame_id: 1,
-                    body: FrameBody::HelloAck(ack()),
-                },
-            )
-            .unwrap();
-        codec
-            .write_to(
-                &mut &server,
-                &WireFrame {
-                    protocol_version: PROTOCOL_V1,
-                    frame_id: 2,
-                    body: FrameBody::ScreenSnapshot(snapshot()),
-                },
-            )
-            .unwrap();
-        // SAFETY: server is still the connected pipe end. Waiting until the
-        // client drains both frames prevents close from discarding fixture
-        // bytes before LocalSession has observed its initial snapshot.
-        assert_ne!(
-            unsafe { FlushFileBuffers(server.as_raw_handle().cast()) },
-            0
-        );
-        Some(expected_fence)
+        let bodies = [
+            FrameBody::HelloAck(ack()),
+            FrameBody::ScreenSnapshot(snapshot()),
+        ];
+        for (frame_id, body) in (1..).zip(bodies) {
+            let frame = WireFrame {
+                protocol_version: PROTOCOL_V1,
+                frame_id,
+                body,
+            };
+            writer.write_frame(&codec.encode(&frame).unwrap()).unwrap();
+        }
+        // The pipe stays open until the client has read both.
+        (reader, writer)
     });
 
     let session = LocalSession::from_manifest(manifest(address)).unwrap();
     let connection = session.connect(LocalAttachRole::SharedWriter, None);
-    if connection.is_err() {
-        open_cleanup_client(&encoded_address);
-    }
-    let observed_fence = host.join().unwrap();
+    let _pipe = host.join().unwrap();
     let connection = connection.expect("native Windows must attach through the manifest pipe");
-
-    assert_eq!(observed_fence, Some(fence()));
     assert_eq!(
         connection.require_initial_snapshot().unwrap().repaint_bytes,
         b"windows-native"

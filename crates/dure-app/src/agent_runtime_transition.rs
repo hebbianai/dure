@@ -1539,14 +1539,14 @@ impl AgentRuntimeRetainedLoginV1 {
 
 /// A kept source's reason is a code, such as `agent_working`: lowercase
 /// letters, digits and underscores, never a path or a sentence (#2662).
-fn is_reason_code(reason: &str) -> bool {
+pub(crate) fn is_reason_code(reason: &str) -> bool {
     (1..=128).contains(&reason.len())
         && reason
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-fn validate_reason_code(reason: &str) -> Result<(), DomainStoreErrorV1> {
+pub(crate) fn validate_reason_code(reason: &str) -> Result<(), DomainStoreErrorV1> {
     if is_reason_code(reason) {
         Ok(())
     } else {

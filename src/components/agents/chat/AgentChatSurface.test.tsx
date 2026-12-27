@@ -420,6 +420,32 @@ describe("AgentChatSurface", () => {
 		}
 	});
 
+	it("connects while this computer's backend starts, and shows a failure only once the start failed (#4418)", () => {
+		const start = (start: "starting" | "failed" | "up") =>
+			act(() => usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start } }));
+		try {
+			const value: AgentChatSessionView = { ...session(), page: undefined, phase: "error", error: "not started yet" };
+			start("starting");
+			const view = render(<AgentChatSurface session={value} />);
+			expect(screen.getByRole("status").textContent).toBe(t("agents.chat.connecting"));
+			expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+			start("failed");
+			expect(screen.getByRole("alert").textContent).toContain(t("agents.chat.backendNotStarted"));
+			expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
+			expect(value.retryConnection).not.toHaveBeenCalled();
+			start("up");
+			expect(value.retryConnection).toHaveBeenCalledTimes(1);
+
+			// A server's chat says what the server does.
+			start("starting");
+			const remote = { ...value, draftIdentity: { ...value.draftIdentity, backendProfileId: "ssh-prod" } };
+			view.rerender(<AgentChatSurface session={remote} />);
+			expect(screen.getByRole("alert").textContent).toContain("not started yet");
+		} finally {
+			act(() => usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }));
+		}
+	});
+
 	it("keeps canonical row anchors when an older lifecycle row regroups a tool", async () => {
 		const value = session();
 		if (!value.page) throw new Error("expected a timeline page");

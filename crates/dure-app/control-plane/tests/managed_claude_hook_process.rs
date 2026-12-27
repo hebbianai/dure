@@ -263,3 +263,133 @@ fn input_that_never_arrives_is_still_a_failed_hook() {
     assert_failed(&run, "managed_hook_input_unavailable");
     assert!(run.reported.is_empty());
 }
+
+const DROPPED: &str = r#"{"state":"completed","payload":"dropped_exited"}"#;
+
+/// Runs the hook once for `event` with a runtime that answers the report with
+/// `answer`, and as the wait that may follow it records what it was started as
+/// and handed, and prints `ANSWERS`. Returns the hook's output and that record.
+fn run_asking_hook(event: &serde_json::Value, answer: &str) -> (Output, u32, Vec<String>) {
+    let scope = tempfile::tempdir().unwrap();
+    let runtime = scope.path().join("hmux-runtime");
+    let record = scope.path().join("runs");
+    write_fixture_executable(
+        &runtime,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+run = {{"arguments": sys.argv[1:], "process": os.getpid(), "parent": os.getppid()}}
+size = int.from_bytes(sys.stdin.buffer.read(4), "big")
+run["request"] = json.loads(sys.stdin.buffer.read(size))
+run["input_ends"] = sys.stdin.buffer.read() == b""
+open({record}, "a").write(json.dumps(run) + "\n")
+if sys.argv[2] == "internal-hmux-managed-question-wait":
+    print("ANSWERS")
+else:
+    body = {answer}.encode()
+    sys.stdout.buffer.write(len(body).to_bytes(4, "big") + body)
+"#,
+            record = serde_json::to_string(&record).unwrap(),
+            answer = serde_json::to_string(answer).unwrap(),
+        ),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+        .arg("managed-claude-hook")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", scope.path())
+        .env("DURE_HOME", scope.path().join("dure"))
+        .env("HMUX_DISCOVERY_ROOT", scope.path().join("discovery"))
+        .env("DURE_HMUX_RUNTIME_EXECUTABLE", &runtime)
+        .envs(FENCE)
+        .current_dir(scope.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let process = child.id();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(event.to_string().as_bytes()).unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    let runs = std::fs::read_to_string(&record).unwrap();
+    (output, process, runs.lines().map(str::to_owned).collect())
+}
+
+fn asked_question() -> serde_json::Value {
+    serde_json::json!({
+        "hook_event_name": "PermissionRequest",
+        "session_id": "fixture-conversation",
+        "tool_name": "AskUserQuestion",
+        "tool_input": { "questions": [{
+            "question": "Which?",
+            "header": "Choice",
+            "options": [{ "label": "One" }, { "label": "Two" }],
+            "multiSelect": false,
+        }] },
+    })
+}
+
+#[test]
+fn the_hook_of_a_question_goes_on_as_the_wait_for_exactly_its_report() {
+    let event = asked_question();
+    let (output, process, runs) = run_asking_hook(&event, APPLIED);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(output.stderr.is_empty(), "{}", stderr(&output));
+    // What the wait prints is the hook's own output.
+    assert_eq!(output.stdout, b"ANSWERS\n");
+
+    let runs: Vec<serde_json::Value> = runs
+        .iter()
+        .map(|run| serde_json::from_str(run).unwrap())
+        .collect();
+    let [report, wait] = &runs[..] else {
+        panic!("one report and one wait: {runs:?}");
+    };
+    // The process Claude started waits itself, and no other beside it.
+    assert_eq!(wait["process"], process);
+    assert_eq!(wait["parent"], std::process::id());
+    assert_eq!(
+        wait["arguments"],
+        serde_json::json!(["--no-autostart", "internal-hmux-managed-question-wait"])
+    );
+    assert_eq!(wait["input_ends"], true);
+    let reported = &report["request"];
+    assert_eq!(reported["claudeHook"]["event"], event);
+    assert_eq!(
+        wait["request"],
+        serde_json::json!({
+            "schema": "hmux-managed-question-wait-v1",
+            "expectedFence": reported["expectedFence"],
+            "sourceSequence": reported["claudeHook"]["sourceSequence"],
+            "event": event,
+        })
+    );
+}
+
+#[test]
+fn a_hook_with_nothing_to_wait_for_ends_with_its_report() {
+    let asked = asked_question();
+    let with = |field: &str, value: serde_json::Value| {
+        let mut event = asked.clone();
+        event[field] = value;
+        event
+    };
+    let mut previewed = asked.clone();
+    previewed["tool_input"]["questions"][0]["options"][0]["preview"] = "mockup".into();
+    for (event, answer) in [
+        (with("tool_name", "Bash".into()), APPLIED),
+        (with("hook_event_name", "PreToolUse".into()), APPLIED),
+        (previewed, APPLIED),
+        (asked.clone(), REFUSED),
+        (asked.clone(), DROPPED),
+        (asked.clone(), "{}"),
+        (asked.clone(), "not JSON"),
+    ] {
+        let (output, _, runs) = run_asking_hook(&event, answer);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(output.stdout.is_empty(), "{answer}: {event}");
+        assert_eq!(runs.len(), 1, "{answer}: {event}");
+    }
+}

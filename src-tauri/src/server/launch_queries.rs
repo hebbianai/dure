@@ -187,6 +187,7 @@ impl Registration {
             profile_id: Some(profile_id),
         };
         let authority = dure_backend_route_assert(state.clone(), selected)
+            .await
             .map_err(|error| error.message_without_route().to_owned())?;
         let route = DureBackendRouteV1::Exact { authority };
         let root = app_root().map_err(|error| error.message_without_route().to_owned())?;

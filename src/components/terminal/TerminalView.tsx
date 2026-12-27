@@ -78,6 +78,7 @@ function VisibleTerminalPresentation({
 					binding={binding}
 					surfaceId={surfaceId}
 					desktopId={desktopId}
+					paneHealthId={paneHealthId}
 				/>
 			) : null;
 		}

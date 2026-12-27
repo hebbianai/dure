@@ -1,6 +1,8 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useStore } from "@/store";
 import { reopenPopoutWindows } from "./popoutWindowReopening";
+import { savedWindowFrame } from "./windowSavedFrame";
 
 const native = vi.hoisted(() => ({ list: vi.fn(), open: vi.fn() }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -62,6 +64,7 @@ const saved = () => ({
 beforeEach(() => {
 	native.list.mockReset();
 	native.open.mockReset().mockResolvedValue(true);
+	localStorage.clear();
 	windowsAre("main");
 	useStore.setState(saved());
 });
@@ -77,6 +80,51 @@ it("opens the window of a popout Space that holds panes, without the keyboard", 
 	expect(native.open.mock.calls).toEqual([["held", "chat-a", unfocused]]);
 	// Its panes stay where they are: the window shows them.
 	expect(useStore.getState().layouts.held).toEqual(layout("agent:chat"));
+});
+
+it("drops the saved size and place of a popout window whose Space is gone, and of no other window", async () => {
+	const frame = { x: 300, y: 200, width: 900, height: 600 };
+	localStorage.setItem(
+		"dure-window-frames",
+		JSON.stringify({
+			"win-popout-held": frame,
+			"win-popout-gone": frame,
+			"win-popout-late": frame,
+			"win-session-chat": frame,
+		}),
+	);
+	// A Space whose identity makes no window label is passed over.
+	useStore.setState((state) => ({
+		spaces: [
+			...state.spaces,
+			{ id: "no label", name: "Odd", kind: "popout", originSpaceId: "home" },
+		],
+	}));
+
+	const reopened = reopenPopoutWindows();
+	// A popout Space made before the cleanup's turn comes keeps its window's.
+	useStore.setState((state) => ({
+		spaces: [
+			...state.spaces,
+			{ id: "late", name: "Late", kind: "popout", originSpaceId: "home" },
+		],
+	}));
+	await reopened;
+
+	await vi.waitFor(() =>
+		expect(savedWindowFrame(localStorage, "win-popout-gone")).toBeNull(),
+	);
+	for (const label of ["win-popout-held", "win-popout-late", "win-session-chat"])
+		expect(savedWindowFrame(localStorage, label)).toEqual(frame);
+	expect(native.open.mock.calls).toEqual([["held", "chat-a", unfocused]]);
+
+	// With no popout Space left, none of their windows keeps one.
+	useStore.setState({ spaces: [{ id: "home", name: "Home" }] });
+	await reopenPopoutWindows();
+	await vi.waitFor(() =>
+		expect(savedWindowFrame(localStorage, "win-popout-held")).toBeNull(),
+	);
+	expect(savedWindowFrame(localStorage, "win-session-chat")).toEqual(frame);
 });
 
 it.each([
