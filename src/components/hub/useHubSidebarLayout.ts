@@ -390,7 +390,7 @@ export function useHubSidebarLayoutForSpaces(
 					...(agent ? pinOf(agent) : { pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)) }),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					question: agent && pendingQuestion(runtimeStates[agent.sessionId]),
-					titleGiven: agent && agentNameGiven(agent, agents, continued),
+					titleGiven: space.titleGiven || (agent && agentNameGiven(agent, agents, continued)),
 					...(agent && recoveryOf(agent)),
 					...(agent && readOf(agent)),
 					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),

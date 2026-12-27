@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { create } from "zustand";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { failureLimitOf } from "@/lib/agents/chat/failureLimit";
 import { type FailureLimit, stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
@@ -7,6 +8,16 @@ import { usageRecent } from "@/lib/ipc";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
 import type { Provider } from "@/types";
+
+/** How often a card reads again which groups of models have room. */
+const ROOM_READ_MS = 5 * 60_000;
+
+/** The limit each failure was first seen to reach, for every view of it: one
+ * that opens later may find the agent on another account or model. */
+const useKnownLimits = create<Record<string, { readonly credentialId: string | undefined; readonly limit: FailureLimit } | undefined>>(
+	() => ({}),
+);
+const REMEMBERED_LIMITS = 64;
 
 /** The limit `failure` reached, for every surface that says why the turn
  * stopped (#4493). Once known it stays that failure's: the agent may already run on another account or model. */
@@ -28,13 +39,11 @@ export function useFailureLimit({
 	 * the local usage reading lacks one (#4592). */
 	readonly fallbackResetAtMs?: number;
 }): FailureLimit | undefined {
-	const [known, setKnown] = useState<{
-		itemId: string;
-		credentialId: string | undefined;
-		limit: FailureLimit;
-	}>();
 	const stopped = failure && stoppedAtLimit(failure.reason) ? failure : undefined;
-	const itemId = stopped?.itemId;
+	const reason = stopped?.reason;
+	const failedAtMs = stopped?.createdAtMs;
+	const key = stopped && JSON.stringify([provider, stopped.itemId, stopped.createdAtMs]);
+	const known = useKnownLimits((limits) => (key === undefined ? undefined : limits[key]));
 	const words = stopped?.cause?.words;
 	// The login the turn failed on, where its backend says so.
 	const login = stopped?.login;
@@ -43,8 +52,11 @@ export function useFailureLimit({
 	const currentRef = useRef(current);
 	currentRef.current = current;
 	const reading = current?.reading;
+	// Which groups have room changes while the card stands.
+	const grouped = known?.limit.groups !== undefined;
+	const roomRead = useClockValue((now) => (grouped ? Math.floor(now / ROOM_READ_MS) : 0), grouped);
 	useEffect(() => {
-		if (itemId === undefined) return;
+		if (key === undefined || reason === undefined) return;
 		let shown = true;
 		void usageRecent(5)
 			.catch(() => undefined)
@@ -53,44 +65,55 @@ export function useFailureLimit({
 				const account = currentRef.current;
 				const limitOf = (ran: string | null | undefined) =>
 					failureLimitOf({
+						reason,
 						words,
 						model: ran,
+						failedAtMs,
 						observed: account
 							? accountUsageObservations(provider, report, [account], Date.now() / 1000, ran)[0]
 							: undefined,
 					});
 				const first = limitOf(model);
-				if (first === undefined) return;
 				// The provider named the model of an agent whose own isn't known:
 				// that model's window says when it resets.
 				const limit =
-					first.model !== undefined && first.resetsAtMs === undefined
+					first?.model !== undefined && first.resetsAtMs === undefined
 						? (limitOf(first.model) ?? first)
 						: first;
-				setKnown((before) =>
-					before?.itemId === itemId &&
+				useKnownLimits.setState((limits) => {
+					const before = limits[key];
+					const keep = (value: NonNullable<typeof before>) => ({
+						...Object.fromEntries(Object.entries(limits).slice(1 - REMEMBERED_LIMITS)),
+						[key]: value,
+					});
+					const sameLogin = (before?.credentialId ?? currentCredentialId) === currentCredentialId;
 					// The same limit, read since: now with when it resets.
-					!(
-						before.limit.resetsAtMs === undefined &&
-						before.limit.model === limit.model &&
-						(before.credentialId ?? currentCredentialId) === currentCredentialId
-					)
-						? before
-						: { itemId, credentialId: currentCredentialId, limit },
-				);
+					const since = before?.limit.resetsAtMs === undefined && before?.limit.model === limit?.model;
+					if (limit && (!before || (sameLogin && since)))
+						return keep({ credentialId: currentCredentialId, limit });
+					if (!before?.limit.groups) return limits;
+					// Room is only what this login's reading shows now.
+					const groups = (sameLogin && limit?.groups) || { ...before.limit.groups, withRoom: [] };
+					return keep({ ...before, limit: { ...before.limit, groups } });
+				}, true);
 			});
 		return () => {
 			shown = false;
 		};
-	}, [itemId, words, provider, currentCredentialId, model, reading]);
-	const knownLimit = known && known.itemId === itemId ? known.limit : undefined;
-	const resetsAtMs =
-		knownLimit?.resetsAtMs ?? (stopped !== undefined ? fallbackResetAtMs : undefined);
+	}, [key, reason, failedAtMs, words, provider, currentCredentialId, model, reading, roomRead]);
+	const knownLimit = known?.limit;
+	const resetsAtMs = knownLimit?.resetsAtMs ?? (stopped ? fallbackResetAtMs : undefined);
 	// A reset that has passed no longer says when the agent can go on.
 	const passed = useClockValue((now) => resetsAtMs !== undefined && now >= resetsAtMs, resetsAtMs !== undefined);
+	// Another login's room is not what the agent runs on now.
+	const moved = currentCredentialId !== runsOn;
 	return useMemo(() => {
 		const effectiveReset = passed ? undefined : resetsAtMs;
 		if (!knownLimit && effectiveReset === undefined) return undefined;
-		return { ...knownLimit, resetsAtMs: effectiveReset };
-	}, [knownLimit, resetsAtMs, passed]);
+		return {
+			...knownLimit,
+			...(moved && knownLimit?.groups && { groups: { ...knownLimit.groups, withRoom: [] } }),
+			resetsAtMs: effectiveReset,
+		};
+	}, [knownLimit, resetsAtMs, passed, moved]);
 }
