@@ -1279,9 +1279,13 @@ describe("Background progress indicator and restarting over background work", ()
 			cause: null,
 		});
 		const { region, title } = await progressInCorner();
-		expect(
-			region.getByText(t("agents.update.stoppedLine", { name: "Builder" })),
-		).toBeTruthy();
+		const said = region.getByRole("status");
+		expect(said.textContent).toBe(
+			t("agents.update.stoppedLine", { name: "Builder" }),
+		);
+		// It wraps, with the agent's name in one piece.
+		expect(said.className).not.toContain("truncate");
+		expect(within(said).getByText("Builder").textContent).toBe("Builder");
 
 		focusByKeyboard(region.getByRole("button", hideButton));
 		expect(hint()?.textContent).toContain(t("agents.update.hideProgress"));
@@ -1291,6 +1295,20 @@ describe("Background progress indicator and restarting over background work", ()
 		expect(
 			await screen.findByRole("dialog", { name: t("agents.update.title") }),
 		).toBeTruthy();
+	});
+
+	it("doesn't say that the update continues while it waits only for the person", async () => {
+		seed(["Builder", "Reviewer"]);
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		});
+		const { region } = await progressInCorner();
+
+		focusByKeyboard(region.getByRole("button", hideButton));
+		expect(hint()?.textContent).toContain(t("agents.update.hideProgress"));
+		expect(screen.queryByText(t("agents.update.goesOn"))).toBeNull();
 	});
 
 	it("finishes both agents after the progress is hidden while one still waits", async () => {

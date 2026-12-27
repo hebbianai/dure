@@ -429,7 +429,7 @@ if (workView) {
 if (updateProgress) {
 	const answers: Record<string, AgentUpdateRowState> = {
 		builder: { kind: "updated" },
-		reviewer: scene.startsWith("update-stopped")
+		"release-reviewer": scene.startsWith("update-stopped")
 			? { kind: "start_failed", cause: null }
 			: { kind: "waiting", reason: "agent_working", message: "" },
 	};
