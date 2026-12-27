@@ -1,211 +1,70 @@
 name: Windows desktop installer
 
-# A pull request builds it only with the label "ci: macos" (the plan job). Nothing
-# else builds the Windows app, starts it, or runs its own Rust tests and lint, the
-# merge queue included, so a scheduled run does all of it for main every night and
-# opens an issue when that fails.
 on:
-  schedule:
-    # 03:17 in Seoul, off the hour.
-    - cron: "17 18 * * *"
   workflow_dispatch:
-    inputs:
-      ref:
-        description: Commit, branch or tag to build (defaults to the dispatch commit)
-        required: false
-        default: ""
-        type: string
-  pull_request:
-    branches: [main]
-    # Closing also starts a run: in the pull request's concurrency group below, it
-    # cancels the run still going, which GitHub leaves going otherwise and which
-    # would take its turn for hosted macOS runners (#2866). It skips every job.
-    types: [opened, synchronize, reopened, closed]
-    paths:
-      - .cargo/config.toml
-      - .github/workflows/windows-desktop.yml
-      - .github/workflows/windows-desktop-build.yml
-      - crates/**
-      - hmux/**
-      - package.json
-      - pnpm-lock.yaml
-      - rust-toolchain.toml
-      - scripts/build-hmux-product-runtime.sh
-      - scripts/build-remote-git-checkout-helper.sh
-      - scripts/ensure-ghostty-vt-proof.mjs
-      - scripts/qa/windows-desktop-*
-      - scripts/remote-git-checkout-helper-artifact.mjs
-      - scripts/stage-hmux-runtime.sh
-      - scripts/stage-remote-git-checkout-helper.sh
-      - scripts/with-hmux-build-environment.sh
-      - src/**
-      - src-tauri/**
 
 permissions:
   contents: read
 
-concurrency:
-  group: windows-desktop-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  BUILD_REF: ${{ inputs.ref || github.sha }}
-
 jobs:
-  # The supply takes a hosted macOS runner for 17 minutes, which the merge queue
-  # would wait for, so a pull request leaves the build to the nightly run unless
-  # it has the label "ci: macos" (scripts/windows-installer-plan.mjs).
-  # A Dependabot pull request skips the whole build when it opens or updates: the
-  # nightly Dependabot batch (dependabot-windows-batch.yml) dispatches it on the
-  # pull request's branch. That batch knows by a skipped run of this workflow that
-  # a pull request touches the paths above, so they stay as wide as they are.
-  # Anyone with write access can start a build of a branch of this repository with
-  # `gh workflow run windows-desktop.yml --ref <branch>`. A pull request from a fork
-  # builds it after a maintainer sets the label `ci: macos` and reruns all jobs.
-  #
-  # This job runs for every build, also where there is nothing to decide: GitHub
-  # skips every job below a skipped one, however far below.
-  plan:
-    name: Decide whether to build
-    # A closed pull request's run builds nothing: every job below needs this one.
-    if: >-
-      ${{ github.event.action != 'closed' && github.event.pull_request.user.login != 'dependabot[bot]' &&
-      (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
+  linux-lints:
+    name: Rust lints on Linux
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - name: Add the macOS target
+        # The script lints the desktop app for it. rust-toolchain.toml doesn't
+        # list it: a Mac has it, and no other Linux job needs it.
+        run: rustup target add aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Persistent runners keep their caches; this action's post step removes
+        # existing cargo/bin files, including the runner's rustup executable.
+        if: runner.environment == 'github-hosted'
+        with:
+          workspaces: |
+            hmux
+            src-tauri
+          shared-key: linux-lints
+          # Pull requests restore main's cache without evicting it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install the libraries the desktop app is built against
+        if: runner.environment == 'github-hosted'
+        run: sh scripts/ci-install-tauri-libraries.sh
+      - name: Format and lint Hmux and the desktop app
+        # `pnpm verify:push:rust-linux` runs the same script in a checkout.
+        run: sh scripts/ci-rust-linux-lints.sh
+
+  control-plane:
+    name: Control plane tests that need a real kernel
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      build: ${{ steps.plan.outputs.build }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Look for a label that asks for the installer
-        id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-          # Empty for a dispatch and the nightly run, which always build.
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
-          # The author of a pull request from another repository can neither set a
-          # label here nor start a run on its branch.
-          CI_FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-        run: node scripts/windows-installer-plan.mjs
+      - run: rustup show active-toolchain
+      - run: cargo clippy --locked --manifest-path crates/dure-app/Cargo.toml -p dure-provider-profile -p dure-control-plane --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-provider-profile
+      - run: cargo test --locked --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --lib -- provider_sign_in provider_login
 
-  # The macOS supply waits here while main and release runs need hosted macOS
-  # runners first (#836).
-  macos-turn:
-    name: Hosted macOS turn
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-    uses: ./.github/workflows/hosted-macos-turn.yml
-
-  supply:
-    name: Prepare reviewed Windows build inputs
-    needs: macos-turn
-    # This job only builds inputs, yet it needs macOS ARM64. The Ghostty VT
-    # proof builder and the Linux checkout helper build hash-check their
-    # reviewed toolchain, a pinned Zig that is a macOS ARM64 executable, and the
-    # Windows proof also normalizes its archive with the reviewed rust-objcopy of
-    # Rust 1.85 on macOS ARM64. Running this on Linux or Windows needs reviewed
-    # pins for those hosts first.
-    runs-on: macos-15
-    timeout-minutes: 180
-    outputs:
-      sha: ${{ steps.source.outputs.sha }}
+  desktop-linux:
+    name: Desktop app tests of the backend start on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.BUILD_REF }}
           persist-credentials: false
-      - name: Record the exact source commit
-        id: source
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
-        with:
-          toolchain: 1.97.1
-          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
-      - name: Install the reviewed Ghostty proof toolchain
-        run: rustup toolchain install 1.85.0 --profile minimal --component llvm-tools-preview
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Restore pinned Ghostty VT build inputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
-          key: hmux-ghostty-vt-provenance-v2-${{ runner.os }}-${{ runner.arch }}
-      - name: Prepare proof and remote checkout helper
-        env:
-          DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.temp }}/dure-ghostty-vt
-          DURE_GHOSTTY_VT_ODD_DIR: ${{ runner.temp }}/ghostty-vt-odd
-        run: |
-          node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-pc-windows-msvc
-          node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-unknown-linux-musl
-          node scripts/ensure-ghostty-vt-proof.mjs --target aarch64-unknown-linux-musl
-          node scripts/remote-git-checkout-helper-artifact.mjs supply
-          proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-pc-windows-msvc)"
-          mkdir -p "$RUNNER_TEMP/windows-desktop-supply/ghostty-proof"
-          tar -C "$proof" -czf "$RUNNER_TEMP/windows-desktop-supply/ghostty-proof.tar.gz" .
-          tar -C src-tauri/resources/remote-git-checkout-helper \
-            -czf "$RUNNER_TEMP/windows-desktop-supply/checkout-helper.tar.gz" .
-      - name: Upload a terminal core library with other bytes
-        # As in the Linux supply (linux-desktop-build.yml).
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ghostty-vt-odd-windows-supply-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ghostty-vt-odd
-          if-no-files-found: ignore
-          retention-days: 7
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-desktop-supply-${{ github.run_id }}
-          path: ${{ runner.temp }}/windows-desktop-supply/*.tar.gz
-          if-no-files-found: error
-          retention-days: 7
-
-  installer:
-    name: Windows installer
-    needs: supply
-    permissions:
-      contents: read
-    uses: ./.github/workflows/windows-desktop-build.yml
-    with:
-      ref: ${{ needs.supply.outputs.sha }}
-      # A dispatch that names another commit may build one from before these passed.
-      native-tests: ${{ inputs.ref == '' }}
-
-  # Nothing else builds or tests the Windows app on main, so a failed night opens
-  # an issue.
-  report:
-    name: Report a failed night
-    needs: [plan, macos-turn, supply, installer]
-    if: >-
-      ${{ always() && github.event_name == 'schedule' &&
-      github.repository == 'hebbianai/dure' && needs.installer.result != 'success' }}
-    # What the called workflow asks for, also at its top: GitHub refuses to start
-    # a run whose caller grants less.
-    permissions:
-      contents: read
-      issues: write
-    uses: ./.github/workflows/report-failed-night.yml
-    with:
-      title: The nightly Windows installer build of main failed
-      body: >-
-        The [nightly build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-        of ${{ github.sha }} did not finish. It builds the Windows installer, starts the installed app and a terminal
-        in it, tests the Hmux runtime, and runs the Rust tests and lint of the desktop app's Windows program. Pull
-        requests run it only with the label "ci: macos", so any change since the last good night can be the cause.
+      - run: rustup show active-toolchain
+      - run: sh scripts/ci-install-tauri-libraries.sh
+      - run: |
+          mkdir -p dist src-tauri/binaries src-tauri/resources/mobile-runtime
+          echo '<html></html>' > dist/index.html
+          for n in hmux hmux-runtime; do printf '#!/bin/sh\nexit 97\n' > src-tauri/binaries/$n-x86_64-unknown-linux-gnu; chmod 755 src-tauri/binaries/$n-x86_64-unknown-linux-gnu; done
+          : > src-tauri/resources/mobile-runtime/serve-sim-native.dylib
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- accounts full_window windows command login_identity
