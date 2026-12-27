@@ -1138,6 +1138,17 @@ fn a_used_up_model_is_matched_by_any_name_its_provider_gives() {
         );
     }
     assert_eq!(login.week(&[Some("haiku")], NOW_MS), None);
+    let mut ended = login.clone();
+    ended.usage.reset_windows = vec![ResetUsageWindowV1 {
+        kind: ResetWindowKindV1::Weekly,
+        name: None,
+        reset_at_ms: NOW_MS - 1000,
+        captured_at_ms: NOW_MS - 60_000,
+    }];
+    assert_eq!(
+        ended.week(&[None], NOW_MS).unwrap().ends_at_ms,
+        NOW_MS + dure_app::ProviderAccountWeekV1::LENGTH_MS
+    );
     limit.identity = Some(("model", "Unknown".into()));
     assert!(login.move_window(&limit, &[Some("fable".into())]).is_none());
     assert_eq!(login.launch_window(None), None);

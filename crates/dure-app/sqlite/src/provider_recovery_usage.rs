@@ -310,30 +310,30 @@ struct UsableAccount<'a> {
 }
 
 impl UsableAccount<'_> {
-    /// Lower comes first, field by field: a known reading, real room, a login
-    /// the lead isn't using, one whose other model is used up, and then the
-    /// most room that is lost per hour, shared with the `arrivals` its reading
-    /// doesn't show yet. Without weekly windows only the use counts, as an
+    /// Lower comes first, field by field: a known reading, real room, real
+    /// room also once shared with the `arrivals` its reading doesn't show yet,
+    /// a login the lead isn't using, one whose other model is used up, and
+    /// then the most room lost per hour. Where the shared room is too small,
+    /// only its size counts. Without weekly windows only the use counts, as an
     /// equally long week for all.
-    fn rank(&self, shared: bool, arrivals: usize, now: i64) -> (bool, bool, bool, bool, f64) {
+    fn rank(&self, shared: bool, arrivals: usize, now: i64) -> (bool, [bool; 4], f64) {
         const HOUR_MS: f64 = 60.0 * 60.0 * 1000.0;
         const WEEK_HOURS: f64 = ProviderAccountWeekV1::LENGTH_MS as f64 / HOUR_MS;
         if self.used.is_infinite() {
-            return (true, false, shared, false, 0.0);
+            return (true, [false, false, shared, true], 0.0);
         }
         let room = 100.0 - self.used;
         let Some((week, _)) = self.week else {
-            return (false, false, shared, true, -room / WEEK_HOURS);
+            return (false, [false, false, shared, true], -room / WEEK_HOURS);
         };
-        let room = room / (arrivals + 1) as f64;
+        let share = room / (arrivals + 1) as f64;
+        if share < REAL_ROOM_PERCENT {
+            let little = room < REAL_ROOM_PERCENT;
+            return (false, [little, true, shared, true], -share);
+        }
         let hours = (week.ends_at_ms.saturating_sub(now) as f64 / HOUR_MS).max(1.0);
-        (
-            false,
-            room < REAL_ROOM_PERCENT,
-            shared,
-            !week.spares_other_model,
-            -room / hours,
-        )
+        let keeps = !week.spares_other_model;
+        (false, [false, false, shared, keeps], -share / hours)
     }
 }
 
@@ -440,8 +440,9 @@ fn recent_room<'a>(
 }
 
 /// Agents that took a login since a reading (?2) of it, and those a recovery
-/// is about to move there: a start as planned, and each Agent's selection.
-/// Their work isn't in the reading yet.
+/// is about to move there: a start as planned, and each Agent's selection,
+/// unless its last change kept the account, such as one of the model. Their
+/// work isn't in the reading yet.
 const ARRIVED: &str = r#"
 SELECT agent_id,
        json_extract(selection_json, '$.executionProfile.reference_id') AS reference_id,
@@ -450,6 +451,11 @@ SELECT agent_id,
        updated_at_ms AS at_ms
 FROM agent_runtime_selections
 WHERE provider_id = ?1 AND updated_at_ms > ?2
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_runtime_transitions AS changed
+      WHERE changed.operation_id = selected_by_operation_id
+        AND json_extract(changed.record_json, '$.intent.source.executionProfile')
+            = json_extract(changed.record_json, '$.intent.targetExecutionProfile'))
 UNION ALL
 SELECT json_extract(receipt_json, '$.plan.agentId'),
        json_extract(receipt_json, '$.plan.request.executionProfile.reference_id'),

@@ -833,6 +833,7 @@ async fn the_week_that_would_be_lost_first_is_used_first() {
     for (why, on_b, on_c, expected) in [
         ("43% for 22 hours", (0.0, week(160)), (57.0, week(22)), c),
         ("2% for one hour", (40.0, week(100)), (98.0, week(1)), b),
+        ("14% beats 2%", (86.0, week(100)), (98.0, week(1)), b),
         ("both ends equal", (40.0, week(50)), (30.0, week(50)), c),
         (
             "other model used up",
@@ -866,14 +867,21 @@ async fn agents_that_start_together_are_spread_over_the_accounts() {
     let accounts = policy().accounts;
     let [b, c] = [&accounts[1], &accounts[2]];
     let now = 1_000 * HOUR_MS;
-    for on_c in [(57.0, Some((22, true))), (0.0, Some((160, true)))] {
+    // How many of the ten the account with this use and week gets: as many as
+    // still have real room there, then in step with the room left on each.
+    for (on_c, expected) in [
+        ((57.0, Some((22, true))), 3),
+        ((0.0, Some((160, true))), 6),
+        ((98.0, Some((1, false))), 0),
+    ] {
         let root = TempDir::new().unwrap();
         let store = initialized(&root.path().join("spread.sqlite")).await;
         let rooms = [
             room(b, 0.0, Some((160, false)), now),
             room(c, on_c.0, on_c.1, now),
         ];
-        let mut landed = std::collections::BTreeMap::<String, usize>::new();
+        let group = ranked(&store, &rooms, None, now).await;
+        let mut landed = 0;
         for index in 0..10 {
             let agent_id = AgentIdV1::new(format!("worker-{index}")).unwrap();
             let picked = ranked(&store, &rooms, Some(&agent_id), now).await;
@@ -908,16 +916,10 @@ async fn agents_that_start_together_are_spread_over_the_accounts() {
                 })
                 .await
                 .unwrap();
-            if index == 0 {
-                assert_eq!(picked, c.profile.reference_id);
-            }
-            *landed.entry(picked).or_default() += 1;
+            landed += usize::from(picked == c.profile.reference_id);
         }
-        assert!(landed.len() == 2, "{landed:?}");
-        assert_eq!(
-            ranked(&store, &rooms, None, now).await,
-            c.profile.reference_id
-        );
+        assert_eq!(landed, expected, "{on_c:?}");
+        assert_eq!(ranked(&store, &rooms, None, now).await, group);
     }
 }
 
