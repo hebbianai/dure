@@ -732,6 +732,21 @@ pub enum HubRequest {
         terminal_epoch: String,
         read_through: u64,
     },
+    /// An agent that waits to go on by itself after a passing fault goes on
+    /// now, or stays stopped (`fault_choice.rs`, #4529).
+    ///
+    /// A write, so a variant of its own, admitted from the phones that may
+    /// send the agent a prompt. Answered with a
+    /// `fault_choice::HubFaultChoiceResult`. The phone sends it only for a row
+    /// whose `presentation.recovery_fault` names the attempt; a hub that
+    /// predates it names none and reads it as [`Self::Unsupported`].
+    SettleFaultV1 {
+        /// The row's `presentation.recovery_fault.attempt_id`.
+        attempt_id: String,
+        /// It goes on as soon as its provider answers. Otherwise it stays
+        /// stopped after this fault.
+        go_on: bool,
+    },
     /// The Hosts this phone reaches by itself, through the phone hub each of
     /// them runs (`held_hosts.rs`, #2247): all of them, in place of the last
     /// list. None is an empty list. The phone names each Host it is paired with
@@ -1259,6 +1274,28 @@ mod tests {
                 "kind": "set_agent_setting_v1",
                 "agent_id": "agent-1",
                 "setting": { "kind": "notifications_muted", "muted": true },
+            })
+        );
+        let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
+        );
+    }
+
+    /// The attempt and the choice, and nothing else.
+    #[test]
+    fn a_choice_after_a_fault_names_only_its_attempt() {
+        let request = HubRequest::SettleFaultV1 {
+            attempt_id: "attempt-1".to_string(),
+            go_on: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&request).expect("to value"),
+            serde_json::json!({
+                "kind": "settle_fault_v1",
+                "attempt_id": "attempt-1",
+                "go_on": true,
             })
         );
         let framed = encode_hello_for("token-1", request.clone()).expect("encodes");

@@ -11,6 +11,7 @@ import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type Unif
 import type { ApprovalGate } from "./approvalGate";
 import { mergeSessions } from "./census";
 import { opensChatOnly } from "./chat";
+import { createFaultChoices } from "./faultChoices";
 import { createHomeChatRequests } from "./homeChatRequests";
 import { followWorkingMinutes, workingTurn } from "./workingTurn";
 import { type HomeRow, homeRows, markedAgentId, type NeedsYouCard, openRequests } from "./homeProjection";
@@ -157,6 +158,7 @@ export function createHomeListing(
 		refresh: chat.readAgain,
 		changed: chat.changed,
 	});
+	const faultChoices = chat && createFaultChoices(chat);
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
 		watch: watchCommands.hubPersonalWatch,
@@ -270,6 +272,8 @@ export function createHomeListing(
 		retryTurn: (card: NeedsYouCard) => chatRequests?.retry(card) ?? Promise.resolve(false),
 		/** The model a stopped agent can go on with, and its press (#4621). */
 		modelOffer: (card: NeedsYouCard) => modelOffers?.(card),
+		/** The choice for an agent that goes on after a fault (`faultChoices.ts`). */
+		faultChoices,
 		/** Whether each place answers (`PersonalInbox.reach`). */
 		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */

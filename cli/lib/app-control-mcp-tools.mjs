@@ -19,7 +19,7 @@ const operations = {
     properties: { spaceId: id }, required: ["spaceId"], args: ({ spaceId }) => ["space", "show", spaceId],
   },
   app_project_add: {
-    description: "Register a folder in the connected app's shared project list using the GUI registration owner. Space (ID or unique name) or spaceId selects request context, not project ownership; omission uses the known invoking pane's Space or app default. Local path defaults to CLI cwd; SSH requires an explicit path and registered app hostId. Returns the canonical persisted project; creates no pane, process or worktree. In a local project added only this way, Codex ignores the repository's own .codex settings until a person adds the folder in the app. The app registration is independent of backend projects.register and DURE_BACKEND_PROFILE; registerBackend=true additionally registers an unregistered folder on its backend (local: the local backend; SSH: the one backend profile that reaches that host) so dure run can use it, and reports backendProject.registration (created, existing, not_requested, failed).",
+    description: "Register a folder in the connected app's shared project list using the GUI registration owner. Space (ID or unique name) or spaceId selects request context, not project ownership; omission uses the known invoking pane's Space or app default. Local path defaults to CLI cwd; SSH requires an explicit path and registered app hostId (ID, display name or SSH config alias). Returns the canonical persisted project; creates no pane, process or worktree. In a local project added only this way, Codex ignores the repository's own .codex settings until a person adds the folder in the app. The app registration is independent of backend projects.register and DURE_BACKEND_PROFILE; registerBackend=true additionally registers an unregistered folder on its backend (local: the local backend; SSH: the one backend profile that reaches that host) so dure run can use it, and reports backendProject.registration (created, existing, not_requested, failed).",
     properties: { path: { type: "string", maxLength: 4096 }, space: id, spaceId: id, hostId: id, registerBackend: { type: "boolean" } }, required: [],
     args: ({ path, space, spaceId, hostId, registerBackend }) => ["project", "add", ...(path !== undefined ? [path] : []),
       ...(space !== undefined ? ["--space", space] : []),
@@ -28,7 +28,7 @@ const operations = {
       ...(registerBackend === true ? ["--register-backend"] : [])],
   },
   app_observe: {
-    description: "Discover Dure Spaces, windows and exact pane IDs from the saved client projection, with its age. Follow with app_pane_state for current actions.",
+    description: "Discover Dure Spaces, windows, exact pane IDs and registered SSH hosts from the saved client projection, with its age. Follow with app_pane_state for current actions.",
     properties: {}, required: [], args: () => ["observe"], readOnly: true,
   },
   app_pane_state: {
@@ -75,7 +75,7 @@ const operations = {
     args: ({ path }) => ["pane", "open", "file", path, "--window"],
   },
   app_pane_create: {
-    description: "Create a terminal through the connected app's existing local or registered SSH creation transaction, independently of the runtime backend profile. Choose space (ID or unique name) or spaceId (exact ID without a saved projection); omission uses the invoking pane's Space when known, otherwise the app's active Space. No worktree is created. Local receipts prove attachment; SSH receipts prove durable mount. A failed local create sets error.retryable=true only after confirming its pane and session were removed; otherwise follow error.nextAction. An uncertain response must not be blindly retried.",
+    description: "Create a terminal through the connected app's existing local or registered SSH creation transaction, independently of the runtime backend profile. Choose space (ID or unique name) or spaceId (exact ID without a saved projection); omission uses the invoking pane's Space when known, otherwise the app's active Space. hostId accepts local or a registered app SSH host ID, display name or SSH config alias. No worktree is created. Local receipts prove attachment; SSH receipts prove durable mount. A failed local create sets error.retryable=true only after confirming its pane and session were removed; otherwise follow error.nextAction. An uncertain response must not be blindly retried.",
     properties: { space: id, spaceId: id, hostId: id, cwd: { type: "string", maxLength: 4096 } }, required: [],
     args: ({ space, spaceId, hostId, cwd }) => ["pane", "create",
       ...(space !== undefined ? ["--space", space] : []),

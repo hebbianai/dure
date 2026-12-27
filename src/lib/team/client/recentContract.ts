@@ -61,6 +61,7 @@ function readRecent(value: unknown): TeamRecentConversation | undefined {
 		with: each(doc.with, readParty),
 		...(doc.messagesWithdrawn === true ? { messagesWithdrawn: true } : {}),
 		...(doc.messagesReceived === true ? { messagesReceived: true } : {}),
+		...(doc.messagesUnconfirmed === true ? { messagesUnconfirmed: true } : {}),
 		newest: {
 			seq: newest.seq,
 			atMs: newest.atMs,

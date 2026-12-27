@@ -92,7 +92,9 @@ export async function openStartSignIn(action: Exclude<ChatSignIn, { kind: "backe
 	const ownerId = createPersonalTerminalOwnerId();
 	if (action.kind === "host_terminal") {
 		const shell = await createRemoteHmuxShellSession({
-			hostId: action.host.id, ownerId, commandLine: action.commandLine,
+			// Typed into a shell, which ends with a command that worked. After one
+			// that failed it stays to be read.
+			hostId: action.host.id, ownerId, commandLine: `${action.commandLine} && exit`,
 		});
 		return { ownerId, sessionId: shell.session.sessionId, binding: shell.binding, close: shell.depart };
 	}

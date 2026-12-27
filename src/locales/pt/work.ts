@@ -55,6 +55,7 @@ export const work: Record<string, string> = {
 	"work.conversations.files": "Tem arquivos",
 	"work.conversations.unread": "{count} não lidas",
 	"work.conversations.notSent": "Uma resposta sua não foi enviada",
+	"work.conversations.deliveryUnconfirmed": "Entrega não confirmada",
 	"work.conversations.notRunning": "Não está em execução",
 	"work.conversations.notRunningMessageWaits": "Não está em execução · sua mensagem aguarda",
 	"work.conversations.restingMessageWaits": "Em repouso · sua mensagem aguarda",
