@@ -743,7 +743,8 @@ workflows) ends with it and is not resumed. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
-command waits for that. The app shows the switch as waiting. Stderr names what it
+command waits for that. A terminal session that ends meanwhile is switched too.
+The app shows the switch as waiting. Stderr names what it
 waits on, and again when that differs ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
 switches later; only a command killed outright leaves it waiting until its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it

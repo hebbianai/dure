@@ -240,7 +240,7 @@ changes nothing either.
 For Claude it also lists the background work still running in the session.
 --when-idle waits instead: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, for up to --timeout SECONDS (default 86400), and the
-command waits for that. Nothing changes while it waits, and the app shows the
+command waits for that. A terminal session that ends meanwhile is switched too. Nothing changes while it waits, and the app shows the
 switch as waiting. The backend decides when the session is idle, as for any switch,
 so it waits only for work the session reports. Stderr names what it waits on (JSON
 lines with --json), and again when that differs ten minutes later. A change made meanwhile that keeps the switch, such as a model

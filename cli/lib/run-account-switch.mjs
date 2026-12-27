@@ -7,8 +7,8 @@ import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
-import { formatLastTurnFailure, landedTurnFailure, readLastTurnFailure } from "./last-turn-failure.mjs";
-import { nativeTargetExited, readSourceSession } from "./managed-rehost-source-host.mjs";
+import { formatLastTurnFailure, landedTurnFailure, readLastTurnFailure, terminalSessionEnded } from "./last-turn-failure.mjs";
+import { nativeTargetExited, runningConversation } from "./managed-rehost-source-host.mjs";
 import { registeredAccountLabel } from "./registered-account-profiles.mjs";
 import { readSwitchTarget, switchAccountArgs, switchLimitMessage } from "./run-account-target.mjs";
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
@@ -292,16 +292,16 @@ export async function collectRunAccountSwitch({
   const startedAt = startedOver?.startedAt ?? now();
   const triedBefore = startedOver?.tries ?? 0;
   let tries = triedBefore;
-  const send = async () => {
+  const send = async (basis = { ...asks, replaces: held?.changeId, revision: sourceRevision }) => {
     tries += 1;
     const report = await collectAgentRuntimeCommand({
-      args: ["switch", run.agentId, asks.target], account, credentialGeneration,
-      expectedRevision: sourceRevision, requestId, onlyIfEnded,
+      args: ["switch", run.agentId, basis.target], account, credentialGeneration,
+      expectedRevision: basis.revision, requestId, onlyIfEnded,
       shareConversations: sharesConversations.length > 0, agreementChecked: true,
       // The time left is the change's deadline: one the command leaves
       // behind never applies later than the command said it would wait.
-      ...(waits ? { launchSelection: asks.launchSelection, atRest: {
-        withinMs: Math.max(1, whenIdle.timeoutMs - (now() - startedAt)), ...(held ? { replaces: held.changeId } : {}) } } : {}),
+      ...(waits ? { launchSelection: basis.launchSelection, atRest: {
+        withinMs: Math.max(1, whenIdle.timeoutMs - (now() - startedAt)), ...(basis.replaces ? { replaces: basis.replaces } : {}) } } : {}),
       resolveBackend: async () => backend, requestBackend,
     });
     // A kept source ended this request and changed nothing: a later try
@@ -354,8 +354,8 @@ export async function collectRunAccountSwitch({
     reason = error.reasonCode;
     tell(error);
   };
-  const ask = async () => {
-    const asked = await send();
+  const ask = async (basis) => {
+    const asked = await send(basis);
     if (asked.waits) {
       mine = asked.waits.atRest;
       own = mine.changeId;
@@ -382,6 +382,18 @@ export async function collectRunAccountSwitch({
       }
     }
     return asked;
+  };
+  // A backend starts no Agent for a change that waits, since nobody may be
+  // there (#3902). Here its person is, so once the session has ended the
+  // command asks for the switch in that change's place (#2961).
+  const startEnded = async (kept, seen) => {
+    const rest = carried(kept.choice, agentRuntimeLaunchSource(seen)?.launchSelection);
+    if (!rest) return undefined;
+    requestId = randomUUID();
+    const asked = await ask({ ...rest, replaces: kept.changeId, revision: seen.receipt.selectionRevision });
+    gone = asked?.ok === true;
+    // Something else changed the runtime meanwhile: the next look says what.
+    return asked?.error?.remoteCode === "agent_runtime_transition_conflict" ? undefined : asked;
   };
   // What the runtime says of the switch once no change holds it.
   const settled = (seen) => {
@@ -447,6 +459,8 @@ export async function collectRunAccountSwitch({
       }
       if (typeof latest?.providerConversationRef === "string") conversation = latest.providerConversationRef;
       undone = await failedTurn();
+      if (latest && !signal?.aborted &&
+          await terminalSessionEnded({ observation: seen, backend, requestBackend, signal })) return startEnded(kept, seen);
       const hold = await readHold(backend);
       if (hold) say(busy(hold.reasonCode, "wait", hold.backgroundWork));
       return undefined;
@@ -712,15 +726,6 @@ async function writerNow({ run, sourceRevision, error, backend, requestBackend, 
   if (typeof conversationId !== "string" || !conversationId.trim()) return undefined;
   return agentRunningConversation({ providerId: run.providerId, conversationId, backend, requestBackend, native,
     except: run.agentId });
-}
-
-/** The conversation a running terminal session on this computer names. */
-async function runningConversation({ source, backend, native }) {
-  const terminal = source?.authority?.interactionProfile === "native_cli" ? source.authority.authority : undefined;
-  if (!terminal || !native.command || backend.profile.transport?.kind !== "local") return undefined;
-  const session = await readSourceSession({ ...native, sessionId: terminal.binding.sessionId, workspaceId: terminal.runtimeWorkspaceId });
-  return session?.health === "healthy" && session.host_instance_id === terminal.hostInstanceId &&
-    session.terminal_epoch === terminal.terminalEpoch ? session.providerConversationIdentity?.conversation_id : undefined;
 }
 
 const resumeCommand = (agentId, backend) =>
