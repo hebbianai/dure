@@ -761,7 +761,9 @@ again on the new account, unless it was stopped or removed in Dure. The app show
 the switch as waiting. Stderr names what it waits on, and again when that differs
 ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back,
 so nothing switches later; only a command killed outright leaves it waiting until
-its timeout.
+its timeout. Background work that still holds it after ten minutes comes with the
+command that goes on without it (`--end-background-work` and its IDs). It ends that
+work for good, so run it only when the person, or the agent whose work it is, agrees.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.

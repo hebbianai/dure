@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { endedWorkLines, switchWithoutBackgroundWork, WAITED, waitingLine } from "./account-switch-wait.mjs";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, KEEP_CURRENT_LOGIN_CAPABILITY, keepsTryingMessage,
   readAgentRuntimeChangeOutcome, runtimeHoldReader, underWayMessage } from "./agent-runtime-command.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
@@ -100,8 +101,7 @@ async function keepCurrentLogin({ base, pending, stay, cancels, account, account
  * source rests (#3902). The command waits for that by reading the runtime,
  * and takes the switch back when it gives up, so nothing happens afterwards.
  * `onWaiting` hears each new reason it waits on, as the event
- * formatAccountSwitchWaiting prints. A local backend
- * that an update replaces meanwhile is resolved again, and the wait goes on
+ * formatAccountSwitchWaiting prints. A local backend that an update replaces meanwhile is resolved again, and the wait goes on
  * with the one that takes over. With `onlyIfEnded` the backend refuses a
  * source that still runs, idle or not. `shareConversations` is the person's
  * agreement to what the preview's `sharesConversations` says. */
@@ -278,6 +278,10 @@ export async function collectRunAccountSwitch({
     return failure("backend_transport_profile_capability_missing", `Backend ${backend.profile?.id} is too old to keep a ` +
       `switch until the session is idle. ${backendUpdateAdvice(backend.profile)}. Nothing was stopped or switched.`);
   }
+  const without = switchWithoutBackgroundWork({ agentId: run.agentId, mode, ids: whenIdle?.endWork, requestBackend, command: (...options) =>
+    ["runs", "switch-account", run.agentId, ...confirmedSwitchArgs(account, anyway, sharesConversations), "--when-idle", ...options, "--backend", backend.profile.id] });
+  const cannot = waits ? without.refuses(backend) : undefined;
+  if (cannot) return failure(cannot.code, `${sentence(cannot.message)} Nothing was stopped or switched.`);
   // One request replaces the change that waits, so the switch names it and
   // carries on what else waits there.
   const asks = waits ? carried(waiting?.choice, launch) : { target };
@@ -339,20 +343,22 @@ export async function collectRunAccountSwitch({
   let gone = false; // The runtime said how the switch ended: nothing is left to take back.
   let restMade = false; // Taking the switch back made what else waited, as the Agent rested by then.
   let refused;     // The last answer that only meant "look again".
+  let endedWork;   // The background work the person agreed to end.
   let reason;      // The busy reason said last.
   const isNews = busyNews();
-  const readHold = runtimeHoldReader({ agentId: run.agentId, requestBackend, now, heardAt: startedAt });
+  const readHold = runtimeHoldReader({ agentId: run.agentId, requestBackend, now, heardAt: startedAt,
+    ...(whenIdle?.endWork ? { everyMs: 0 } : {}) });
   let unanswered;  // What a backend answers while an update replaces it.
   // Nothing is said once the command was told to end: a terminal that
   // closed takes no more output, and the switch is still to be taken back.
-  const tell = (error) => {
+  const tell = (error, withoutWork) => {
     if (!signal?.aborted) whenIdle.onWaiting?.({ schemaVersion: 1, kind: "dure.runs.switch_account.waiting",
-      agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}), error });
+      agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}), error, ...(withoutWork ? { withoutWork } : {}) });
   };
-  const say = (error) => {
-    if (!isNews(error)) return;
+  const say = (error, withoutWork) => {
+    if (!isNews(error) && !withoutWork) return;
     reason = error.reasonCode;
-    tell(error);
+    tell(error, withoutWork);
   };
   let stillRuns = false; // Asked for a session read as ended, the backend found it at work.
   const ask = async () => {
@@ -458,7 +464,10 @@ export async function collectRunAccountSwitch({
       if (ended && !stillRuns) return { startOver: seen };
       stillRuns &&= ended;
       const hold = await readHold(backend);
-      if (hold) say(busy(hold.reasonCode, "wait", hold.backgroundWork));
+      const over = hold && latest && !signal?.aborted ? await without.end(hold, latest.selectionRevision, backend) : undefined;
+      if (over?.error) return unsent(over.error);
+      if (over) endedWork = over.work;
+      else if (hold) say(busy(hold.reasonCode, "wait", hold.backgroundWork), without.offer(hold, backend));
       return undefined;
     }
     if (latest?.selectionRevision !== sourceRevision || typeof latest.providerConversationRef !== "string" ||
@@ -542,7 +551,7 @@ export async function collectRunAccountSwitch({
   const waited = waits || watched.gaveUp ? { outcome, waitedMs: Math.max(0, now() - startedAt), tries,
     ...(reason ? { reasonCode: reason } : {}), ...(unanswered ? { backendUnanswered: true } : {}) } : undefined;
   const applied = { ...prepared, ...undone, ...(waited ? { waited } : {}), ...(stillWaits ? { atRest: stillWaits } : {}),
-    ...(restMade ? { restMade } : {}),
+    ...(restMade ? { restMade } : {}), ...(endedWork ? { endedWork } : {}),
     continuation: { ...prepared.continuation, ...request(requestId) } };
   // The backend is making the switch as the command gives up: it finishes it.
   if (report.underWay) {
@@ -831,33 +840,6 @@ const confirmedSwitchArgs = (account, anyway, sharesConversations) =>
 const switchCommandLine = (report, reference, ...options) => runCommandLine(reference, "switch-account",
   ...confirmedSwitchArgs(report.accountLabel ?? report.account, report.anyway, report.sharesConversations), ...options);
 
-/** How a --when-idle wait ended, by `report.waited.outcome`; an Apply the
- * backend admitted at once waited for nothing. */
-const WAITED = {
-  answered: ({ waitedMs, reasonCode }) => reasonCode ? [`Waited ${formatDuration(waitedMs)} while the session was busy.`] : [],
-  timed_out: ({ waitedMs, backendUnanswered }) => [`Waited ${formatDuration(waitedMs)}, and ` +
-    `${backendUnanswered ? "Dure's backend did not answer" : "the session was still not idle"}.`],
-  interrupted: ({ waitedMs }) => [`Stopped waiting after ${formatDuration(waitedMs)}.`],
-};
-
-/** What waits for the session to be idle, or ended without being made, as a
- * preview's `atRest` holds it: the change its backend keeps (#3902). */
-const waitingLine = ({ choice, deadlineMs, cause }) => {
-  const parts = [choice.account && `account ${choice.account.id ?? "default"}`,
-    choice.model && `model ${choice.model.id ?? "default"}`, choice.effort && `effort ${choice.effort.id ?? "default"}`,
-    choice.interactionProfile === "structured_protocol" && "a move into Chat"].filter(Boolean).join(", ");
-  return cause === undefined
-    ? `Waiting until the session is idle, at most until ${new Date(deadlineMs).toISOString()}: ${parts}.`
-    : `Ended without being made (${cause}): ${parts}.`;
-};
-
-/** What --when-idle prints while it waits, for each reason it waits on.
- * `--json` prints the event itself. */
-export function formatAccountSwitchWaiting(event, reference) {
-  return [`${reference.name}: waiting to switch to account ${event.accountLabel ?? event.account} until the session is idle`,
-    `${refusalLabel(event.error)}: ${namedMessage(event.error.message, reference)}`].join("\n");
-}
-
 export function formatRunAccountSwitch(report, reference) {
   if (report.error?.code === "account_switch_limit_reached") return report.error.message;
   const account = report.accountLabel ?? report.account;
@@ -888,7 +870,7 @@ export function formatRunAccountSwitch(report, reference) {
     ...(["preview", "completed"].includes(report.state) && report.recoveryListed === false
       ? [unlistedLine(reference, account)] : []),
     ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
-    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []),
+    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...endedWorkLines(report.endedWork),
     ...(report.restMade ? ["What else waited for the Agent was made as the command stopped waiting, since its session was idle."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
       namedMessage(report.error.message ?? "Account switch failed", reference)] : []),
