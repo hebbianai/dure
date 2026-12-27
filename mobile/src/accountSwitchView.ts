@@ -8,8 +8,8 @@
  * returns once the switch is asked for. Choosing an account opens the
  * confirmation over the sheet — a switch restarts the session, and the
  * computer refuses one that was not confirmed. The account a switch waits
- * for says Cancel instead: one press takes that switch back, with no
- * question, since nothing restarts (#3902).
+ * for says "Cancel switch" instead: one press takes that switch back, with
+ * no question, since nothing restarts (#3902).
  *
  * Draws only. What each answer means is `accountSwitch.ts`; when to ask is
  * `app.ts`.
@@ -169,7 +169,7 @@ function accountRow(choice: SessionAccountChoice, press?: () => void, cancels = 
   row.append(copy);
   if (choice.current) row.append(glyph(iconCheck, 14, "account-sheet__mark"));
   // The row says what its press does, where the others say nothing: they switch.
-  else if (cancels) row.append(element("span", "account-sheet__cancel", t("취소")));
+  else if (cancels) row.append(element("span", "account-sheet__cancel", t("account.cancelSwitch")));
   else if (choice.pending) row.append(glyph(iconHistory, 14, "account-sheet__mark account-sheet__mark--pending"));
   return row;
 }

@@ -7574,10 +7574,10 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(sheet()?.querySelector('[data-account="acct-spare"] .account-sheet__detail')?.textContent)
       .toContain(t("account.pendingDetail", { usage: t("account.usage.unknown") }));
 
-    // The account that waits says Cancel (#3902): one press, with no question,
+    // The account that waits says "Cancel switch" (#3902): one press, with no question,
     // asks for the account the session runs on, as a press of its own.
     const waitingRow = sheet()?.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');
-    expect(waitingRow?.querySelector(".account-sheet__cancel")?.textContent).toBe(t("취소"));
+    expect(waitingRow?.querySelector(".account-sheet__cancel")?.textContent).toBe(t("account.cancelSwitch"));
     waitingRow?.click();
     await settle();
     expect(sheet()?.querySelector(".confirm-dialog")).toBeNull();

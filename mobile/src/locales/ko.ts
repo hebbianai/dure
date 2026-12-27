@@ -174,6 +174,7 @@ export const ko: Record<string, string> = {
   "account.loading": "{computer}에 계정을 묻는 중…",
   "account.reload": "다시 시도",
   "account.switching": "{account} 계정으로 전환하는 중…",
+  "account.cancelSwitch": "전환 취소",
   "account.cancelling": "{account} 계정으로의 전환을 취소하는 중…",
   "account.current": "현재 계정",
   "account.switchTo": "전환할 계정",

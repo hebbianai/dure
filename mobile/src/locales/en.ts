@@ -174,6 +174,7 @@ export const en: Record<string, string> = {
   "account.loading": "Asking {computer} for its accounts…",
   "account.reload": "Try again",
   "account.switching": "Switching to {account}…",
+  "account.cancelSwitch": "Cancel switch",
   "account.cancelling": "Cancelling the switch to {account}…",
   "account.current": "Current",
   "account.switchTo": "Switch to",

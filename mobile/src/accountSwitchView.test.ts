@@ -215,7 +215,7 @@ describe("renderAccountSheet", () => {
 
   /** The account a switch waits for is pressed to change one's mind (#3902):
    * its row says so, and one press takes the switch back with no question. */
-  it("says Cancel on the account a switch waits for, and takes the switch back with one press", () => {
+  it("says Cancel switch on the account a switch waits for, and takes the switch back with one press", () => {
     const waiting: SessionAccountChoice[] = [ACCOUNTS[0], ACCOUNTS[1], { ...ACCOUNTS[2], pending: true }];
     const choose = vi.fn();
     const cancelSwitch = vi.fn();
@@ -226,7 +226,8 @@ describe("renderAccountSheet", () => {
     document.body.append(host);
 
     const row = host.querySelector<HTMLButtonElement>('[data-account="acct-spare"]');
-    expect(row?.querySelector(".account-sheet__cancel")?.textContent).toBe(t("취소"));
+    // It names its act: a bare Cancel in a sheet reads as closing the sheet.
+    expect(row?.querySelector(".account-sheet__cancel")?.textContent).toBe(t("account.cancelSwitch"));
     expect(host.querySelectorAll(".account-sheet__cancel")).toHaveLength(1);
     row?.click();
     expect(cancelSwitch).toHaveBeenCalledWith(waiting[2]);
