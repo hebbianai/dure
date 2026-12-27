@@ -525,7 +525,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.serversChanged": "La lista de servidores ha cambiado. Vuelve atrás y elige de nuevo.",
 	"settings.mobile.pair.failed": "No se ha podido obtener un código de emparejamiento. Inténtalo de nuevo.",
 	"settings.mobile.devices.removeFailed": "No se ha podido confirmar que se haya eliminado el teléfono.",
-	"settings.mobile.pair.desc": "Una vez emparejado, todo lo de este ordenador —de las sesiones locales a las de SSH— se abre en el teléfono.",
+	"settings.mobile.pair.desc": "Tus sesiones locales y SSH se abren en el teléfono.",
 	"settings.mobile.pair.step1": "Abre Dure Mobile en el teléfono.",
 	"settings.mobile.pair.scanButton": "Emparejar escaneando un QR",
 	"settings.mobile.pair.step2": "Pulsa {button}.",

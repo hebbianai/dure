@@ -525,7 +525,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.serversChanged": "La liste des serveurs a changé. Revenez en arrière et faites à nouveau votre choix.",
 	"settings.mobile.pair.failed": "Impossible d’obtenir un code d’appairage. Réessayez.",
 	"settings.mobile.devices.removeFailed": "Impossible de confirmer la suppression du téléphone.",
-	"settings.mobile.pair.desc": "Une fois appairé, tout de cet ordinateur — des sessions locales aux sessions SSH — s'ouvre sur le téléphone.",
+	"settings.mobile.pair.desc": "Vos sessions locales et SSH s'ouvrent sur le téléphone.",
 	"settings.mobile.pair.step1": "Ouvrez Dure Mobile sur le téléphone.",
 	"settings.mobile.pair.scanButton": "Appairer en scannant un QR",
 	"settings.mobile.pair.step2": "Appuyez sur {button}.",

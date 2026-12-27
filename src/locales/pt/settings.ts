@@ -525,7 +525,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.serversChanged": "A lista de servidores mudou. Volte e escolha novamente.",
 	"settings.mobile.pair.failed": "Não foi possível obter um código de pareamento. Tente de novo.",
 	"settings.mobile.devices.removeFailed": "Não foi possível confirmar a remoção do telefone.",
-	"settings.mobile.pair.desc": "Depois de pareado, tudo deste computador — das sessões locais às de SSH — abre no telefone.",
+	"settings.mobile.pair.desc": "Suas sessões locais e SSH abrem no telefone.",
 	"settings.mobile.pair.step1": "Abra o Dure Mobile no telefone.",
 	"settings.mobile.pair.scanButton": "Parear lendo um QR",
 	"settings.mobile.pair.step2": "Toque em {button}.",

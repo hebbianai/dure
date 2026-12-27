@@ -525,7 +525,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.pair.serversChanged": "サーバー一覧が変わりました。戻って選び直してください。",
 	"settings.mobile.pair.failed": "ペアリングコードを取得できませんでした。もう一度お試しください。",
 	"settings.mobile.devices.removeFailed": "スマホの登録が解除されたか確認できませんでした。",
-	"settings.mobile.pair.desc": "ペアリングすると、このコンピュータのローカルセッションから SSH セッションまでスマホでそのまま開けます。",
+	"settings.mobile.pair.desc": "ローカルと SSH のセッションをスマホで開けます。",
 	"settings.mobile.pair.step1": "スマホで Dure Mobile を開きます。",
 	"settings.mobile.pair.scanButton": "QR スキャンでペアリング",
 	"settings.mobile.pair.step2": "{button}をタップします。",
