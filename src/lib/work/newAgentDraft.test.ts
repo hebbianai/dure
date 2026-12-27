@@ -49,6 +49,19 @@ describe("New agent draft", () => {
 			changeNewAgentChoices(current, { provider: "claude" }).cloud,
 		).toBeUndefined();
 	});
+	it("keeps one place: the cloud, the cloud if possible, or a computer", () => {
+		const start = {
+			projectId: "cedar", hostId: null, provider: "codex", accountId: "work", model: "model", effort: null,
+			permission: "inherit", name: null, reportsTo: null, cloud: { kind: "cloud" },
+		} as const;
+		const ifPossible = changeNewAgentChoices(start, { cloudIfPossible: true, hostId: null });
+		// It may run here, so what was picked for this computer stays.
+		expect(ifPossible).toMatchObject({ cloud: undefined, cloudIfPossible: true, projectId: "cedar", model: "model" });
+		expect(changeNewAgentChoices(ifPossible, { projectId: "grove", folderPath: undefined }).cloudIfPossible).toBe(true);
+		expect(changeNewAgentChoices(ifPossible, { cloud: { kind: "cloud" } }).cloudIfPossible).toBeUndefined();
+		expect(changeNewAgentChoices(ifPossible, { hostId: "server" }).cloudIfPossible).toBeUndefined();
+		expect(changeNewAgentChoices(ifPossible, { provider: "grok" }).cloudIfPossible).toBeUndefined();
+	});
 	it("clears credentials and parent when the chosen project moves to another computer", () => {
 		const next = changeNewAgentChoices(
 			{

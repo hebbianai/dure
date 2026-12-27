@@ -22,6 +22,7 @@ export interface WorkNewRunSummaryInput {
 	hostName: string;
 	hasRemoteHosts: boolean;
 	cloud?: CloudPlace;
+	cloudIfPossible?: true;
 	environmentName?: string;
 	isRepo: boolean;
 	checkout: NewAgentCheckout;
@@ -46,10 +47,12 @@ export function buildWorkNewRunSummary(
 	input: WorkNewRunSummaryInput,
 ): WorkNewRunSummaryPart[] {
 	const parts: WorkNewRunSummaryPart[] = [];
-	const cloud = input.cloud ? cloudWriter(input.provider) : undefined;
+	const cloud = input.cloud || input.cloudIfPossible ? cloudWriter(input.provider) : undefined;
 
 	if (input.cloud && cloud) {
 		parts.push({ key: "host", text: t("work.cloud.on", { name: cloud.name }) });
+	} else if (cloud) {
+		parts.push({ key: "host", text: t("work.place.ifPossible", { name: cloud.name }) });
 	} else if (input.hostId !== null || input.hasRemoteHosts) {
 		parts.push({ key: "host", text: input.hostName });
 	}

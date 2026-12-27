@@ -16,7 +16,10 @@
  * them waits. This file decides and draws nothing on screen.
  */
 
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	isFailedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import {
 	readerMessageUnanswered,
@@ -51,6 +54,7 @@ import { accountId, type HeldAccounts } from "./hostAccounts";
 import { agentPlace, isServer } from "./personalPlaces";
 import {
 	type HomeRow,
+	goesOnAfterFault,
 	homeRowDisplayState,
 	homeRows,
 	markedAgentId,
@@ -433,9 +437,9 @@ export function workItemAway(item: WorkItem): RowAgentAway | undefined {
 export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "continues" | undefined {
 	const { talk, view } = item;
 	if (!talk || !view?.row.source.reachable || workRowState(view) === "exited") return undefined;
-	// A computer's open app sends an agent it continues as waiting, and its
-	// hub alone sends the error.
-	const continues = view.displayState === "error" || view.displayState === "waiting" ? view.continuesAtMs : undefined;
+	// A computer's open app sends an agent it continues after a usage limit as
+	// waiting, and its hub alone sends the error.
+	const continues = isFailedDisplayState(view.displayState) || view.displayState === "waiting" ? view.continuesAtMs : undefined;
 	const now: AgentNow | undefined =
 		view.need?.reason === "error"
 			? { kind: "waits", display: "error" }
@@ -443,8 +447,8 @@ export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "contin
 				? undefined
 				: view.switchingAccount
 					? { kind: "responding", display: "connecting", switchingAccount: true }
-					: continues !== undefined && continues > nowMs
-						? { kind: "continues", atMs: continues }
+					: goesOnAfterFault(view, nowMs) || (continues !== undefined && continues > nowMs)
+						? { kind: "continues", atMs: continues ?? nowMs }
 						: undefined;
 	const said = rowAgentNow(now, {
 		words: true,

@@ -11,7 +11,7 @@ import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
-import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
+import { askingTalk, renderTalkAsk, talkAsk, talkAskCard } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
 import { needsYouKey, placeWaits, renderApprovalRow, type WaitActions } from "./workWaits";
 
@@ -126,6 +126,52 @@ describe("what a conversation shows its agent asks (#3113)", () => {
 		const list = everyWait();
 		const row = workItems(list).find((item) => item.talk?.key === talkKey("approves"));
 		expect(talkAsk(list, talkKey("approves"))).toBe(row?.card);
+	});
+});
+
+describe("an agent that goes on by itself after a passing fault (#4529)", () => {
+	beforeEach(() => vi.useFakeTimers({ now }));
+	afterEach(() => vi.useRealTimers());
+
+	const card = (displayState: string, presentation: object) => {
+		const hub: HubSessions = {
+			hubId: "qa-hub",
+			hubLabel: "QA Mac",
+			reachable: true,
+			sessions: [agent("cut", displayState, { presentation: presentation as HubProbeSession["presentation"] })],
+		};
+		const said: RecentSource = { id: "qa-hub", label: "QA Mac", reachable: true, readAtMs: now, rows: [talk("cut")] };
+		return talkAskCard(
+			{
+				listing: () => ({ census: [], hubs: [hub], layout: { desktop_order: [], placements: {} }, said: [said] }),
+				answers: () => ({}),
+				open: vi.fn(),
+				answer: vi.fn(),
+			},
+			{ key: talkKey("cut") },
+		);
+	};
+
+	it("says why it was cut off and when it goes on, and asks nothing", () => {
+		const line = card("waiting", { recoveryFault: { cause: "overloaded" }, continuesAtMs: now + 60_000 });
+		expect(line?.textContent).toMatch(/^The provider was overloaded\. Continues at .+\.$/);
+		expect(line?.querySelector("button")).toBeNull();
+		expect(line?.classList.contains("talk-ask--failed")).toBe(false);
+	});
+
+	it("says that it waits for the provider without a time, or once that has passed", () => {
+		const words = "The connection was lost. Waiting to reach the provider.";
+		const recoveryFault = { cause: "connection_lost" };
+		expect(card("waiting", { recoveryFault })?.textContent).toBe(words);
+		expect(card("waiting", { recoveryFault, continuesAtMs: now - 1 })?.textContent).toBe(words);
+	});
+
+	it("leaves out a cause that it doesn't know, and any line once the agent works", () => {
+		for (const recoveryFault of [{}, { cause: "a_newer_one" }]) {
+			expect(card("waiting", { recoveryFault })?.textContent).toBe("Waiting to reach the provider.");
+		}
+		expect(card("working", { recoveryFault: {} })).toBeUndefined();
+		expect(card("waiting", {})).toBeUndefined();
 	});
 });
 

@@ -34,8 +34,8 @@ fn git(folder: &Path, arguments: &[&str]) {
 impl Person {
     pub(super) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let home = root.path().canonicalize().unwrap().join("home");
-        let folder = home.join("elsewhere/outside");
+        let home = dunce::canonicalize(root.path()).unwrap().join("home");
+        let folder = home.join("elsewhere").join("outside");
         std::fs::create_dir_all(&folder).unwrap();
         git(&folder, &["init", "-q", "-b", "main"]);
         git(&folder, &["commit", "-q", "--allow-empty", "-m", "QA"]);
@@ -192,7 +192,10 @@ fn the_card_says_what_trust_covers() {
         let account = person.account(provider);
         // As a start does before it launches.
         prepare_provider_default_profile_state(provider, dure_home, home);
-        carry_account_trust(provider, &account, dure_home, home, folder).unwrap();
+        // Dure has no account beside the person's own login on Windows yet.
+        if cfg!(unix) {
+            carry_account_trust(provider, &account, dure_home, home, folder).unwrap();
+        }
         carry_repository_trust(provider, home, dure_home, home, folder, &worktree).unwrap();
         let trusts = |root: &Path, folder: &Path| {
             workspace_trusted(provider, root, folder).unwrap().unwrap()
@@ -206,10 +209,8 @@ fn the_card_says_what_trust_covers() {
             trusts(home, &worktree) && words.contains("worktrees"),
             "{words}"
         );
-        assert!(
-            trusts(&account, folder) && words.contains("accounts {where} too"),
-            "{words}"
-        );
+        assert_eq!(trusts(&account, folder), cfg!(unix), "{provider}");
+        assert!(words.contains("accounts {where} too"), "{words}");
         assert_eq!(trusts(home, &inner), inner_too, "{provider}");
         assert_eq!(
             words.contains("the folders inside it and"),

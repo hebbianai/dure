@@ -66,7 +66,11 @@ impl AcceptedKeys {
         loop {
             match lock.try_lock_exclusive() {
                 Ok(()) => return Ok(self.locked(lock)),
-                Err(error) if error.kind() != io::ErrorKind::WouldBlock => return Err(error),
+                Err(error)
+                    if error.raw_os_error() != fs2::lock_contended_error().raw_os_error() =>
+                {
+                    return Err(error);
+                }
                 Err(error) if Instant::now() >= until => return Err(error),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }

@@ -122,6 +122,22 @@ impl Claude {
         pool.close().await;
     }
 
+    /// What the hub's rows read of recovery now, for this Agent: when it goes
+    /// on, why it was cut off while it waits, and whether it was just told to.
+    async fn on_a_row(&self) -> (Option<u64>, Option<Option<String>>, Option<bool>) {
+        let now = u64::try_from(now_ms().unwrap()).unwrap();
+        let read = crate::phone_hub::recovery::recovery(self.state(), now).await;
+        let over = read.faults_over.expect("recovery was read");
+        let id = self.agent_id.as_str();
+        assert_eq!(read.continues_at_ms.get(id), None, "no usage limit");
+        let wait = read.fault_waits.get(id);
+        (
+            wait.and_then(|wait| wait.continues_at_ms),
+            wait.map(|wait| wait.fault.cause.clone()),
+            over.get(id).map(|over| over.went_on),
+        )
+    }
+
     /// The person presses "Go on now" (`go_on`) or "Leave it stopped" on what
     /// `listed` shows; whether that still applied.
     async fn settle(&self, listed: &Value, go_on: bool) -> bool {
@@ -181,8 +197,15 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
         json!([{"agentId": claude.agent_id, "attemptId": listed["waits"][0]["attemptId"],
             "cause": "connection_lost", "unreached": false}])
     );
+    let lost = Some(Some("connection_lost".to_owned()));
+    assert_eq!(
+        claude.on_a_row().await,
+        (u64::try_from(at).ok(), lost.clone(), None)
+    );
 
     claude.wait_is_over().await;
+    // A row never carries a time that has passed.
+    assert_eq!(claude.on_a_row().await, (None, lost, None));
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
     let typed = claude.prompts.requests();
     assert_eq!(typed.len(), 1);
@@ -202,6 +225,7 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
         lists["faultsOver"],
         json!([over(&claude, "cut-1", "went_on")])
     );
+    assert_eq!(claude.on_a_row().await, (None, None, Some(true)));
     assert_eq!(
         claude.calls_after("cut-1", 90_000, 0).await,
         FaultCallV1::NotYet
@@ -435,6 +459,8 @@ async fn a_person_makes_it_go_on_before_its_time() {
     );
     assert!(claude.prompts.requests().is_empty());
     assert_eq!(claude.waits().await["faults"][0]["unreached"], true);
+    // Its next look at the provider is no time it goes on at.
+    assert_eq!(claude.on_a_row().await.0, None);
 
     tokio::spawn(answer_each(new_network().await));
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));

@@ -469,7 +469,7 @@ describe("dure profiles add", () => {
 
     expect(report).toMatchObject({ hostLinked: false, profile: { id: "vm-1" } });
     expect(formatBackendProfileAddReport(report).split("\n")[1]).toBe(
-      `  not recorded as the backend of SSH host ${HOST.id}: it is found by its address`,
+      `  not recorded as the backend of SSH host ${HOST.name} (${HOST.id}): it is found by its address`,
     );
     // Removing it finishes too, leaving the link file as it was.
     const removed = runCli(["profiles", "remove", "vm-1", "--json"], { DURE_HOME: root });

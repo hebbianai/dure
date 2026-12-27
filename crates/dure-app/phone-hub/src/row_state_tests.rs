@@ -30,7 +30,17 @@ struct Case {
     name: String,
     #[serde(default)]
     sign_out_move: Option<SignOutMove>,
+    #[serde(default)]
+    fault: Option<Recorded>,
     steps: Vec<Step>,
+}
+
+/// Recovery's record of a passing fault.
+#[derive(Deserialize)]
+struct Recorded {
+    waits: bool,
+    #[serde(default)]
+    over: Option<FaultOver>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +49,8 @@ struct Step {
     reading: serde_json::Value,
     #[serde(default)]
     sign_out_age_ms: u64,
+    #[serde(default)]
+    fault_age_ms: u64,
     shows: Expected,
 }
 
@@ -78,7 +90,17 @@ fn a_row_shows_what_the_shared_table_says() {
                 .sign_out_move
                 .as_ref()
                 .map(|move_| (move_, step.sign_out_age_ms));
-            let shown = shows(&reading, sign_out);
+            let fault = case.fault.as_ref().map(|fault| {
+                if fault.waits {
+                    Fault::Waits
+                } else {
+                    Fault::Recorded {
+                        over: fault.over.as_ref(),
+                        age_ms: step.fault_age_ms,
+                    }
+                }
+            });
+            let shown = shows(&reading, sign_out, fault);
             let told = Expected {
                 display_state: shown.display_state.as_str().to_owned(),
                 signed_out: shown.signed_out,
@@ -130,6 +152,29 @@ fn every_state_word_the_rule_writes_is_in_the_table() {
     }
 }
 
+/// No Host sends an error without an attention id, so the table has none. One
+/// that came anyway is an error at once: nothing counts how long it waits.
+#[test]
+fn an_error_without_an_attention_id_waits_for_nothing() {
+    let mut reading: Reading = serde_json::from_value(serde_json::json!({
+        "terminal_epoch": "e1",
+        "lifecycle": "running",
+        "activity": "waiting",
+        "attention": "error",
+        "attention_id": "attention-1",
+        "turn_failure": "provider_error",
+    }))
+    .unwrap();
+    let unjudged = Some(Fault::Recorded {
+        over: None,
+        age_ms: 0,
+    });
+    let state = |reading: &Reading| shows(reading, None, unjudged).display_state;
+    assert_eq!(state(&reading), RowState::Waiting);
+    reading.attention_id = None;
+    assert_eq!(state(&reading), RowState::Error);
+}
+
 /// Held messages the rule cannot read are absent, as the desktop reads them,
 /// and the reading still reads: its agent's alerts and row do not go.
 #[test]
@@ -145,7 +190,7 @@ fn unreadable_held_messages_cost_nothing_else() {
     }))
     .unwrap();
     assert_eq!(reading.held_prompts, None);
-    let shown = shows(&reading, None);
+    let shown = shows(&reading, None, None);
     assert_eq!(shown.display_state, RowState::Input);
     assert_eq!(shown.held_prompts, None);
 }
@@ -189,7 +234,7 @@ fn a_chat_row_shows_what_the_shared_table_says() {
     assert!(vectors.chat_cases.len() >= 4);
     for case in vectors.chat_cases {
         for (number, step) in case.steps.iter().enumerate() {
-            let shown = shows(&chat_reading(&step.activity), None);
+            let shown = shows(&chat_reading(&step.activity), None, None);
             assert!(
                 !shown.signed_out && !shown.switching_account && !shown.terminal_dialog,
                 "{}, step {number}: a chat agent has no Host wait",
