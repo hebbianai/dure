@@ -230,19 +230,38 @@ impl ProviderLoginObservationV1 {
             .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
     }
 
-    pub(crate) fn launch_windows<'a>(
+    fn launch_windows<'a>(
         &'a self,
         model: Option<&'a str>,
     ) -> impl Iterator<Item = UsageWindowV1> + 'a {
+        self.named_launch_windows(model).map(|(_, window)| window)
+    }
+
+    /// Keep each name attached. Different windows can have identical
+    /// readings, even when one belongs to a different model.
+    pub(crate) fn named_launch_windows<'a>(
+        &'a self,
+        model: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'static str, UsageWindowV1)> + 'a {
         let group = self.quota_group(model);
         // Include a full general window even when the login could keep
         // working on paid overage. It has no included room for a new Run.
-        [self.usage.five_hour, self.usage.weekly]
+        self.usage
+            .five_hour
             .into_iter()
-            .flatten()
-            .chain(self.model_windows(model).map(|limited| limited.window))
+            .map(|w| ("5h", w))
+            .chain(self.usage.weekly.map(|w| ("weekly", w)))
+            .chain(
+                self.model_windows(model)
+                    .map(|limited| ("weekly", limited.window)),
+            )
             .chain(self.usage.group_windows.iter().filter_map(move |window| {
-                (Some(window.group.as_str()) == group).then_some(window.usage)
+                let kind = match window.window.as_str() {
+                    "5h" => "5h",
+                    "weekly" => "weekly",
+                    _ => "usage",
+                };
+                (Some(window.group.as_str()) == group).then_some((kind, window.usage))
             }))
     }
 }

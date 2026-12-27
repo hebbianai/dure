@@ -261,6 +261,7 @@ struct Checks {
     missing: Option<&'static str>,
     slow: Option<&'static str>,
     paid: bool,
+    status: Option<bool>,
 }
 
 impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Checks {
@@ -311,7 +312,7 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer for Ch
             if self.slow == Some(provider.as_str()) {
                 std::future::pending::<()>().await;
             }
-            Some(true)
+            self.status
         })
     }
 }
@@ -340,6 +341,9 @@ async fn provider_choice_reports_a_cutoff_and_only_preserves_the_sole_ordinary_l
         ("quick", None, Some("claude"), false),
         ("slow", Some("codex"), Some("claude"), false),
         ("uncertain", None, Some("claude"), true),
+        ("absent-probe", Some("codex"), None, false),
+        ("signed-out", Some("codex"), None, false),
+        ("closed-early", Some("claude"), None, false),
     ] {
         state.credential_profiles = Arc::new(
             provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
@@ -354,14 +358,24 @@ async fn provider_choice_reports_a_cutoff_and_only_preserves_the_sole_ordinary_l
                     missing,
                     slow,
                     paid,
+                    status: match key {
+                        "absent-probe" => None,
+                        "signed-out" => Some(false),
+                        _ => Some(true),
+                    },
                 }),
             ),
         );
         wire.body = json!({"schemaVersion":1,"idempotencyKey":key,"note":"Compare options",
             "providerId":"auto","place":{"kind":"project","projectId":"child-result-project"},
             "worktree":{"kind":"project_root"},"prepareOnly":true});
+        if key == "closed-early" {
+            // This runtime has no catalog probe, like a server that closes
+            // before answering. There is no evidence of spare room.
+            wire.body["model"] = json!("fixture-model");
+        }
         let answer = dispatch(state, &wire).await;
-        if paid {
+        if paid || key == "signed-out" {
             assert_eq!(answer.unwrap_err().code, "agent_spawn_no_provider_room");
             continue;
         }
@@ -374,7 +388,14 @@ async fn provider_choice_reports_a_cutoff_and_only_preserves_the_sole_ordinary_l
                 json!([{"providerId":"claude","executionProfile":{"kind":"provider_default"},"reason":"unconfirmed"}])
             );
         } else {
-            assert_eq!(answer["receipt"]["plan"]["request"]["providerId"], "claude");
+            assert_eq!(
+                answer["receipt"]["plan"]["request"]["providerId"],
+                if key == "closed-early" {
+                    "codex"
+                } else {
+                    "claude"
+                }
+            );
             assert_eq!(notice["reason"], "only_login");
             assert!(notice.get("leftOut").is_none());
         }

@@ -6,7 +6,6 @@ use dure_app::{
     ProviderIdV1, ProviderLaunchPermissionOverrideV1, ProviderLaunchRoomV1,
     ProviderRecoveryAccountV1, ProviderRecoveryStore,
 };
-use dure_provider_profile::login_usage::UsageWindowV1;
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
@@ -189,7 +188,7 @@ async fn check(
         .await
         .map_err(|_| unconfirmed())?;
     let needs_catalog = model.is_some() || candidate.effort.is_some();
-    let mut timed_out = false;
+    let mut inconclusive = false;
     let listing = if needs_catalog && provider.as_str() == "codex" {
         let runtime = state
             .structured_runtimes
@@ -203,9 +202,9 @@ async fn check(
             Ok(Err(error)) if error.code == "codex_app_server_credential_unavailable" => {
                 return Err(signed_out());
             }
-            Ok(_) => return Err(unconfirmed()),
-            Err(_) => {
-                timed_out = true;
+            Ok(Err(_)) => return Err(unconfirmed()),
+            Ok(Ok(None)) | Err(_) => {
+                inconclusive = true;
                 None
             }
         }
@@ -215,19 +214,20 @@ async fn check(
                 .credential_profiles
                 .launch_sign_in(provider, profile, now)
                 .await
+                .map_err(|_| unconfirmed())?
             {
-                Some(true) => Ok(()),
+                Some(true) => Ok(true),
                 Some(false) => Err(signed_out()),
+                None if provider.as_str() != "codex" => Ok(false),
                 None => {
-                    let runtime = state
-                        .structured_runtimes
-                        .resolve(provider)
-                        .ok_or_else(unconfirmed)?;
+                    let Some(runtime) = state.structured_runtimes.resolve(provider) else {
+                        return Ok(false);
+                    };
                     match runtime
                         .confirm_login(provider, profile, super::LOGIN_PROBE)
                         .await
                     {
-                        Ok(true) => Ok(()),
+                        Ok(confirmed) => Ok(confirmed),
                         Err(error) if error.code == "codex_app_server_credential_unavailable" => {
                             Err(signed_out())
                         }
@@ -248,14 +248,11 @@ async fn check(
         };
         let (sign_in, listing) =
             tokio::join!(timeout_at(deadline, sign_in), timeout_at(deadline, listing));
-        match sign_in {
-            Ok(result) => result?,
-            Err(_) => timed_out = true,
-        }
+        inconclusive = !sign_in.unwrap_or(Ok(false))?;
         match listing {
             Ok(result) => result?,
             Err(_) => {
-                timed_out = true;
+                inconclusive = true;
                 None
             }
         }
@@ -274,16 +271,16 @@ async fn check(
             return Err(unsupported());
         }
     }
-    apply_timeout(room, timed_out, automatic_group)
+    apply_check_result(room, inconclusive, automatic_group)
 }
 
-fn apply_timeout(
+fn apply_check_result(
     mut room: (ProviderLaunchRoomV1, Value),
-    timed_out: bool,
+    inconclusive: bool,
     automatic_group: bool,
 ) -> Result<(ProviderLaunchRoomV1, Value), Value> {
-    if timed_out {
-        // A timeout is never evidence of sign-in or spare room. The ordinary
+    if inconclusive {
+        // No answer is never evidence of sign-in or spare room. The ordinary
         // start can still validate this exact login if no other is possible.
         if automatic_group {
             return Err(json!({"reason":"unconfirmed"}));
@@ -436,9 +433,9 @@ fn included_room(
     now: i64,
 ) -> Result<(ProviderLaunchRoomV1, Value), Value> {
     let usage = &login.usage;
-    let mut windows: Vec<UsageWindowV1> = login.launch_windows(model).collect();
+    let mut windows: Vec<_> = login.named_launch_windows(model).collect();
     if model.is_none() {
-        windows.extend(usage.model_weekly.iter().map(|m| m.window));
+        windows.extend(usage.model_weekly.iter().map(|m| ("weekly", m.window)));
     }
     let group = login.quota_group(model);
     let group_windows = || {
@@ -454,41 +451,24 @@ fn included_room(
         && group_windows().next().is_none();
     // A separate limit doesn't identify its models. Never assume it cannot apply.
     for limit in &usage.separate_limits {
-        windows.extend([limit.five_hour, limit.weekly].into_iter().flatten());
+        windows.extend(limit.five_hour.map(|w| ("5h", w)));
+        windows.extend(limit.weekly.map(|w| ("weekly", w)));
     }
-    let kind = |window: &UsageWindowV1| {
-        if usage.weekly.as_ref() == Some(window)
-            || usage.model_weekly.iter().any(|m| m.window == *window)
-        {
-            "weekly"
-        } else if usage.five_hour.as_ref() == Some(window) {
-            "5h"
-        } else {
-            match group_windows()
-                .find(|w| w.usage == *window)
-                .map(|w| w.window.as_str())
-            {
-                Some("weekly") => "weekly",
-                Some("5h") => "5h",
-                _ => "usage",
-            }
-        }
-    };
-    if let Some(full) = windows
+    if let Some((kind, full)) = windows
         .iter()
-        .filter(|w| w.used_percent >= 100.0 && w.resets_at_ms.is_none_or(|at| at > now))
-        .max_by_key(|w| w.resets_at_ms.unwrap_or(i64::MAX))
+        .filter(|(_, w)| w.used_percent >= 100.0 && w.resets_at_ms.is_none_or(|at| at > now))
+        .max_by_key(|(_, w)| w.resets_at_ms.unwrap_or(i64::MAX))
     {
         let limit = login
             .launch_limit(model, now)
             .filter(|limit| Some(limit.resets_at_ms) == full.resets_at_ms)
             .map_or_else(
-                || json!({"window":kind(full), "resetsAtMs":full.resets_at_ms}),
+                || json!({"window":kind, "resetsAtMs":full.resets_at_ms}),
                 |limit| json!(limit),
             );
         return Err(json!({"reason":"limit", "limit":limit}));
     }
-    if windows.iter().any(|w| {
+    if windows.iter().any(|(_, w)| {
         w.captured_at_ms > now
             || w.resets_at_ms.is_some_and(|at| at <= now)
             || !(0.0..100.0).contains(&w.used_percent)
@@ -497,12 +477,13 @@ fn included_room(
     }
     let limiting = windows
         .iter()
-        .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent));
+        .max_by(|(_, a), (_, b)| a.used_percent.total_cmp(&b.used_percent));
     let weekly = login
         .week_left(model, now)
         .filter(|_| usage.weekly.is_some());
-    let display = weekly
-        .or_else(|| limiting.map(|w| ((100.0 - w.used_percent).floor() as u8, w.resets_at_ms)));
+    let display = weekly.or_else(|| {
+        limiting.map(|(_, w)| ((100.0 - w.used_percent).floor() as u8, w.resets_at_ms))
+    });
     // A cached reading from a previous subscription cannot promote a paid login.
     let subscription = !login.pay_by_use
         && (!matches!(provider.as_str(), "codex" | "claude") || login.account.is_some());
@@ -511,8 +492,8 @@ fn included_room(
         account: account.cloned(),
         reading: limiting
             .filter(|_| subscription && !missing_group)
-            .zip(windows.iter().map(|w| w.captured_at_ms).min())
-            .map(|(window, at)| (window.used_percent, at)),
+            .zip(windows.iter().map(|(_, w)| w.captured_at_ms).min())
+            .map(|((_, window), at)| (window.used_percent, at)),
         week: login.week(&[model], now).or_else(|| {
             let weekly = group_windows().find(|w| w.window == "weekly")?;
             Some(dure_app::ProviderAccountWeekV1 {
@@ -526,7 +507,7 @@ fn included_room(
         json!({
             "reason":if login.pay_by_use {"paid"} else {"room"}, "accountName":account.map(|a| &a.name),
             "leftPercent":display.map(|(left, _)| left),
-            "window":if weekly.is_some() {Some("weekly")} else {limiting.map(kind)},
+            "window":if weekly.is_some() {Some("weekly")} else {limiting.map(|(kind,_)| *kind)},
             "resetsAtMs":display.and_then(|(_, reset)| reset)
         }),
     ))
@@ -591,7 +572,7 @@ fn version(value: &Value) -> Option<[u64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dure_provider_profile::login_usage::ModelUsageWindowV1;
+    use dure_provider_profile::login_usage::{ModelUsageWindowV1, UsageWindowV1};
 
     #[test]
     fn provider_choice_requires_an_exact_model_effort_and_runtime() {
@@ -679,7 +660,9 @@ mod tests {
                     assert_eq!(result.unwrap_err()["reason"], "limit");
                 } else {
                     let (room, notice) = result.unwrap();
-                    assert!(apply_timeout((room.clone(), notice.clone()), true, true).is_err());
+                    assert!(
+                        apply_check_result((room.clone(), notice.clone()), true, true).is_err()
+                    );
                     assert_eq!(room.reading, Some((10.0, 100)));
                     assert_eq!(notice["window"], "5h");
                     assert_eq!(notice["leftPercent"], 90);
@@ -737,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_choice_only_a_confirmed_sign_out_leaves_one_login() {
+    fn provider_choice_only_confirmed_absences_leave_one_login() {
         let paid = json!({"reason":"paid"});
         for reason in ["unconfirmed", "unsupported", "unknown", "limit"] {
             assert!(!sole_login(&[paid.clone(), json!({"reason":reason})]));

@@ -2152,12 +2152,13 @@ where
         provider: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,
         now: i64,
-    ) -> Option<bool> {
-        let resolved = self.resolve(provider, profile).await.ok()?;
-        let environment = native_provider_state_environment(provider, resolved.as_ref()).ok()?;
-        self.launch_preparer
+    ) -> Result<Option<bool>, ProviderCredentialProfileErrorV1> {
+        let resolved = self.resolve(provider, profile).await?;
+        let environment = native_provider_state_environment(provider, resolved.as_ref())?;
+        Ok(self
+            .launch_preparer
             .login_signed_in(provider, &environment, now)
-            .await
+            .await)
     }
 
     /// The host's latest record of the login one execution profile runs.
