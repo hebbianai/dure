@@ -959,6 +959,50 @@ fn a_failed_turn_tells_the_host_a_sign_out_or_the_accounts_limit() {
     }
 }
 
+/// A broken stream, as Codex 0.180 words it, is told once the parent's last
+/// child settled. When a child works again later, the parent only rests after
+/// it: told again, the old fault would read as a new one, and an agent the
+/// person left stopped would go on (#4529).
+#[test]
+fn a_turn_a_fault_cut_off_is_told_once() {
+    let broke = "stream disconnected before completion: error sending request";
+    for (message, failure) in [
+        (broke, Some(AgentTurnFailure::ProviderError)),
+        ("the request was refused", None),
+    ] {
+        let mut projection = selected();
+        let mut told = |message: Value| {
+            let report = projection.provider(1, &message, &fence()).unwrap().unwrap();
+            projection.admitted(&report);
+            (report.activity, report.turn_failure)
+        };
+        let child = |status: &str| {
+            json!({"method": "thread/status/changed", "params": {
+                "threadId": "child", "status": {"type": status}
+            }})
+        };
+        let working = (AgentRuntimeActivity::Working, None);
+        let resting = (AgentRuntimeActivity::Waiting, None);
+        told(event("turn/started", "parent-turn", "inProgress"));
+        told(json!({"method": "thread/started", "params": {"thread": {
+            "id": "child", "parentThreadId": "thread-main", "status": {"type": "active"}
+        }}}));
+        let mut failed = event("turn/completed", "parent-turn", "failed");
+        failed["params"]["turn"]["error"] = json!({"message": message, "codexErrorInfo": "other"});
+        assert_eq!(told(failed), working, "{message}");
+        assert_eq!(
+            told(child("idle")),
+            (AgentRuntimeActivity::Waiting, failure),
+            "{message}"
+        );
+        assert_eq!(told(child("active")), working, "{message}");
+        assert_eq!(told(child("idle")), resting, "{message}");
+        let reply = reconciliation(&mut projection, "systemError");
+        let read = projection.provider(1, &reply, &fence()).unwrap().unwrap();
+        assert_eq!((read.activity, read.turn_failure), resting, "{message}");
+    }
+}
+
 /// A resumed thread whose last turn stopped at a limit, maybe on the account
 /// the limit moved it off, does not stop at that limit again.
 #[test]

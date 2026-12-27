@@ -41,21 +41,27 @@ fn settings(directory: &Path) -> toml::Table {
 #[must_use]
 pub fn codex_base_url(home: &Path) -> Option<String> {
     let settings = settings(home);
-    let provider = settings
-        .get("model_provider")
+    let provider = active_profile(&settings)
+        .and_then(|profile| profile.get("model_provider"))
+        .or_else(|| settings.get("model_provider"))
         .and_then(toml::Value::as_str)
         .and_then(|name| settings.get("model_providers")?.get(name)?.get("base_url"));
     let address = provider.or_else(|| settings.get("openai_base_url"))?;
-    address.as_str().map(str::to_owned)
+    address
+        .as_str()
+        .filter(|address| !address.trim().is_empty())
+        .map(str::to_owned)
+}
+
+fn active_profile(settings: &toml::Table) -> Option<&toml::Table> {
+    let name = settings.get("profile")?.as_str()?;
+    settings.get("profiles")?.get(name)?.as_table()
 }
 
 /// The active profile's mode counts before the file's own.
 fn disables_sandbox(settings: &toml::Table) -> bool {
     let mode = |table: &toml::Table| Some(table.get("sandbox_mode")?.as_str()? == OFF);
-    settings
-        .get("profile")
-        .and_then(toml::Value::as_str)
-        .and_then(|name| settings.get("profiles")?.get(name)?.as_table())
+    active_profile(settings)
         .and_then(mode)
         .or_else(|| mode(settings))
         .unwrap_or(false)
@@ -78,9 +84,14 @@ mod tests {
                 Some("https://mine.test/v1"),
             ),
             (
+                format!("profile = 'work'\n{mine}\n[profiles.work]\nmodel_provider = 'mine'"),
+                Some("https://mine.test/v1"),
+            ),
+            (
                 "openai_base_url = 'https://other.test'".to_owned(),
                 Some("https://other.test"),
             ),
+            ("openai_base_url = ''".to_owned(), None),
         ] {
             let home = tempfile::tempdir().unwrap();
             std::fs::write(home.path().join("config.toml"), &content).unwrap();
