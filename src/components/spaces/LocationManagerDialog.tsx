@@ -8,6 +8,7 @@ import {
 	Search,
 	Server,
 } from "lucide-react";
+import { ServerSentence } from "@/components/agents/AgentUpdateServers";
 import { EmptyHint } from "@/components/common/StatusBlocks";
 import {
 	AddRemoteProjectDialog,
@@ -212,6 +213,9 @@ export function LocationManagerDialog({
 							autoFocus
 							value={query}
 							onChange={(event) => setQuery(event.target.value)}
+							onKeyDown={(event) => {
+								if (event.key === "Enter") search.enter();
+							}}
 							inputClassName="h-8 pl-8 text-xs"
 							placeholder={t("spaces.locations.searchPlaceholder")}
 						/>
@@ -251,14 +255,22 @@ export function LocationManagerDialog({
 					</div>
 
 					<p role={search.error ? "status" : undefined} className="text-xs text-muted-foreground">
-						{t(search.error
-							? "spaces.locations.searchComputerFailed"
-							: "spaces.locations.searchComputerHint")}
+						{search.server ? (
+							<ServerSentence
+								messageKey="spaces.locations.searchServerHint"
+								server={search.server}
+							/>
+						) : (
+							t(search.error
+								? "spaces.locations.searchComputerFailed"
+								: "spaces.locations.searchComputerHint")
+						)}
 					</p>
-					<div className="min-h-0 overflow-y-auto rounded-md border border-border">
+					<div className="min-h-0 overflow-y-auto rounded-md border border-border empty:hidden">
 						{locations.length === 0 &&
 							suggestions.length === 0 &&
 							!scanning &&
+							!search.waitsForEnter &&
 							!search.error && (
 								<EmptyHint className="px-4 py-8">
 									{query.trim()

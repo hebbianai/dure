@@ -2054,8 +2054,15 @@ fn ssh_copy_account(
     provider: String,
     local_dir: String,
     remote_dir: String,
+    shared_sign_in_chosen: bool,
 ) -> Result<Vec<String>, String> {
-    remote_accounts::copy_account(&opts, &provider, &local_dir, &remote_dir)
+    remote_accounts::copy_account(
+        &opts,
+        &provider,
+        &local_dir,
+        &remote_dir,
+        shared_sign_in_chosen,
+    )
 }
 
 /// 외부 `dure` CLI가 읽는 에이전트 레지스트리를 ~/.dure/agents.json에

@@ -45,6 +45,9 @@ const launchAccount = {
     "account-default-switched", "account-default-picked", "account-cloud"],
 };
 
+const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused"]
+  .flatMap((why) => [`place-${why}`, `place-${why}-ko`]);
+
 const paneHealthHover = {
   page: "scripts/qa/pane-health-hover.fixture.html",
   scenes: ["", "-ko"].flatMap((lang) =>
@@ -88,6 +91,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["new", "reply", "phone", "empty", "minimum"],
     about: "First-start guidance and the empty New greeting, over read-only conversation fixtures",
   },
+  "start-place": {
+    page: "scripts/qa/first-start.fixture.html",
+    viewport: { width: 440, height: 500 },
+    scenes: startPlaceScenes,
+    about: "Where Dure started an agent for the cloud if possible, and why, in a narrow pane",
+  },
   "launch-account": {
     ...launchAccount,
     viewport: { width: 1100, height: 660 },
@@ -102,8 +111,9 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
     scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
-      "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko"],
-    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, a limited account, a start that failed, and one that waits about its folder",
+      "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
+      "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko"],
+    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible, a limited account, a start that failed, and one that waits about its folder",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
@@ -323,6 +333,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["busy", "busy-narrow", "away", "away-narrow", "transcript", "transcript-narrow",
       "busy-ko", "busy-narrow-ko", "away-ko", "away-narrow-ko", "transcript-ko", "transcript-narrow-ko"],
     about: "A slow or unreachable backend in Work and a slow server in an agent transcript, wide and narrow in English and Korean",
+  },
+  "work-list-delivery": {
+    page: "scripts/qa/work-list-delivery.fixture.html",
+    viewport: { width: 304, height: 330 },
+    scenes: ["en", "ko"],
+    about: "The Work list at its narrowest with rows about the person's own message: delivery not confirmed for an agent that isn't running and for one that is, a message that waits, and an agent at work",
   },
   "work-failed-start": {
     page: "scripts/qa/work-failed-start.fixture.html",

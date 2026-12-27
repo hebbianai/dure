@@ -6,8 +6,11 @@
 ;   terminal goes on;
 ; - uninstalling says that terminals are open, and then ends them.
 ;
-; Both close the app first, as Tauri does right after these hooks, so nothing
-; opens another terminal meanwhile.
+; Nor does its uninstaller know what an earlier version installed: it deletes the
+; files of its own version. NSIS_HOOK_POSTUNINSTALL removes the rest.
+;
+; Installing and uninstalling close the app first, as Tauri does right after these
+; hooks, so nothing opens another terminal meanwhile.
 
 Var DureProcesses
 
@@ -127,4 +130,26 @@ Var DureProcesses
       Quit
     ${EndIf}
   ${EndIf}
+!macroend
+
+; Everything any version put beside the programs. An update leaves the files that
+; the new version no longer ships, so A LINE STAYS HERE WHEN ITS RESOURCE IS
+; RETIRED: somebody may have updated from a version that had it. A test fails when
+; a resource of tauri.conf.json or tauri.windows.conf.json has no line
+; (scripts/windows-desktop-contract.test.mjs).
+;
+; /r only for a folder that nobody but Dure writes to. The person can install into
+; a folder with things of their own, so "resources", "plugins" and the install
+; folder go only when they are empty.
+!macro NSIS_HOOK_POSTUNINSTALL
+  RMDir /r "$INSTDIR\plugins\beads"
+  RMDir /r "$INSTDIR\resources\dure-cli"
+  RMDir /r "$INSTDIR\resources\hmux-remote"
+  RMDir /r "$INSTDIR\resources\mobile-simulator"
+  RMDir /r "$INSTDIR\resources\remote-git-checkout-helper"
+  Delete "$INSTDIR\resources\install-hmux.sh"
+  RMDir "$INSTDIR\plugins"
+  RMDir "$INSTDIR\resources"
+  RMDir "$INSTDIR"
+  ClearErrors
 !macroend
