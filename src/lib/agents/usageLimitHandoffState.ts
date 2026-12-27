@@ -1,9 +1,15 @@
+import { switchAsksFirst, switchFailurePasses } from "@/lib/agents/accountSwitchFailure";
+import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+
 type HandoffResult =
 	| { readonly kind: "pending" }
 	/** `continues`: the switch's receipt says the new account goes on with the
 	 * stopped turn. A backend that doesn't do so yet says nothing. */
 	| { readonly kind: "completed"; readonly continues: boolean }
-	| { readonly kind: "failed"; readonly error: string };
+	/** It waits for the agent's rest (#3902); the agent's runtime owns it. */
+	| { readonly kind: "waits" }
+	/** `passes`: the same move may work a moment later. */
+	| { readonly kind: "failed"; readonly error: string; readonly passes?: true };
 
 /** Where an attempt asked to move the agent: its provider and login. */
 export interface HandoffTarget {
@@ -92,5 +98,50 @@ export const usageLimitHandoffState = {
 			result: { kind: "completed", continues: false },
 		});
 		publish();
+	},
+	/** Takes up the failure whose last move failed, for a move that names
+	 * none, such as the account menu's. */
+	beginAgain(agentId: string): HandoffAttempt | undefined {
+		const prior = episodes.get(agentId);
+		return prior?.result.kind === "failed"
+			? this.begin(agentId, prior.attempt.failureAtMs)
+			: undefined;
+	},
+	/** Runs an account move and records how it answered the attempt. One that
+	 * asks its person first answered nothing yet, so the attempt is given up,
+	 * unless they `confirmed` it already; without an attempt the move runs
+	 * alone. */
+	async settleBy(
+		attempt: HandoffAttempt | undefined,
+		perform: () => Promise<AgentCredentialTransitionResult>,
+		confirmed = false,
+	): Promise<AgentCredentialTransitionResult> {
+		if (!attempt) return perform();
+		try {
+			const result = await perform();
+			this.settle(
+				attempt,
+				result.kind === "completed"
+					? {
+							kind: "completed",
+							continues: result.runtime?.continuesTurnStoppedBy !== undefined,
+						}
+					: { kind: "waits" },
+			);
+			return result;
+		} catch (error) {
+			if (!confirmed && switchAsksFirst(error)) {
+				if (episodes.get(attempt.agentId)?.attempt === attempt) {
+					episodes.delete(attempt.agentId);
+					publish();
+				}
+			} else
+				this.settle(attempt, {
+					kind: "failed",
+					error: error instanceof Error ? error.message : String(error),
+					...(switchFailurePasses(error) && { passes: true }),
+				});
+			throw error;
+		}
 	},
 };

@@ -32,6 +32,9 @@ export interface ChatTurnFailureRecovery {
 	readonly switchAccount?: {
 		readonly targetName: string;
 		readonly run: () => void;
+		/** The last press failed for a reason that may pass: `chooseAccount`
+		 * stays beside this one. */
+		readonly again?: true;
 	};
 	readonly manageAccounts?: () => void;
 	readonly chooseAccount?: () => void;
@@ -287,7 +290,23 @@ export function ChatTurnFailureActions({
 		: [];
 	const failureActions = (failure?.recoveries ?? []).flatMap((kind) => {
 		const action = available[kind];
-		return action ? [{ kind, ...action }] : [];
+		if (!action) return [];
+		const menu =
+			kind === "switch_account" &&
+			recovery?.switchAccount?.again &&
+			recovery.chooseAccount;
+		return [
+			{ kind, ...action },
+			...(menu
+				? [
+						{
+							kind: "choose_account",
+							label: t("agents.chat.recovery.chooseAccount"),
+							run: menu,
+						},
+					]
+				: []),
+		];
 	});
 	const actions = recovery?.answered
 		? []

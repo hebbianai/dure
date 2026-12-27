@@ -61,7 +61,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use account_folder::is_this_accounts_folder;
-pub use entry::{Entry, FileId, open_without_following};
+pub use entry::{Entry, FileId, open_without_following, sync_folder};
 pub use left_folders::LeftFolders;
 pub use names::{
     MAX_FILE_NAME_BYTES, MAX_STORED_NAME_BYTES, check_file_name, check_file_names, safe_file_name,

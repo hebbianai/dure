@@ -417,7 +417,7 @@ anything; Dure holds the brief in the session's Host. The receipt ends `prompt_d
 `agent_spawn_prompt_behind_workspace_trust` and `dure ls` shows
 `folder_question` (`input_required` on a backend reached over SSH). Only
 the person answers it, in the agent's pane in the app; once the folder is trusted
-Dure types the held brief, so never send it again. Antigravity asks again in every folder, so Dure records a worktree it
+Dure types the held brief, so don't send it again unless `dure runs show` says that the agent never got it. Antigravity asks again in every folder, so Dure records a worktree it
 makes inside the repository's main folder as trusted there when that login
 already trusts that folder. On Windows a number key as the person's answer still drops
 the held brief when Dure can't see the question in the terminal, or when the program
@@ -690,7 +690,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-An unregistered account needs preparation through Dure's account settings first.
+In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
