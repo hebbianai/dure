@@ -2389,6 +2389,7 @@ describe("StructuredTerminalView resize transaction", () => {
 				expect(visibleTerminalText(shown.container)).toContain("disk full"),
 			);
 			expect(mocks.attach).toHaveBeenCalledOnce();
+			expect(onExit).toHaveBeenCalledTimes(2);
 			expect(onExit).toHaveBeenLastCalledWith(
 				expect.objectContaining({ exitCode: 3 }),
 			);
