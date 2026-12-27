@@ -287,6 +287,20 @@ describe("Work's rows and the counts that lead to them (#3407)", () => {
 		expect(isFinishedWorkRow(lost, noChoices, {}, new Set())).toBe(false);
 	});
 
+	it("counts another agent's order that stopped at a sign-in or a folder question, which only the person can answer (#4436)", () => {
+		seed();
+		mocks.rows = [...mocks.rows, talk("lost", "agent"), talk("held", "agent")];
+		const start = { agentId: "lost", name: "lost", login: { provider: "claude" } } as FailedStart;
+		useFailedStarts.setState({
+			starts: new Map([["local\nlost", start]]),
+			waits: new Map([["local\nheld", { agentId: "held", name: "held" }]]),
+		});
+		expect(readWorkNeedsPerson().get("lost")).toEqual({ reason: "start_failed", sinceMs: 5_000 });
+		expect(readWorkNeedsPerson().get("held")).toEqual({ reason: "folder_trust", sinceMs: 5_000 });
+		expect(nextUp()).toEqual(["approval", "asked", "held", "lost"]);
+		expect(waitingCount()).toBe(4);
+	});
+
 	it("counts no start whose folder the person declined, and hides it until a new start (#4391)", () => {
 		seed();
 		const declined = (startFailedAtMs: number, patch: Partial<FailedStart> = {}) => useFailedStarts.setState({
