@@ -12,7 +12,13 @@ vi.mock("./cliPaneDiagnostics", () => ({
 
 const wakePaneSpace = vi.hoisted(() => vi.fn((_paneId: string) => false));
 vi.mock("@/lib/workspace/desktop/wakePaneSpace", () => ({ wakePaneSpace }));
-const resolvePaneById = vi.hoisted(() => vi.fn(async (_paneId: string, _mayMount: unknown): Promise<unknown> => undefined));
+// As the real one does for a pane that no Space has.
+const resolvePaneById = vi.hoisted(() =>
+	vi.fn(async (paneId: string, _mayMount: unknown): Promise<unknown> => {
+		const { PaneCommandError } = await import("@/lib/workspace/pane/paneCommandError");
+		throw new PaneCommandError("pane_not_found", `pane ${paneId} was not found`);
+	}),
+);
 vi.mock("@/lib/workspace/dock", () => ({ resolvePaneById }));
 const thisWindowShows = vi.hoisted(() => vi.fn(() => true));
 vi.mock("@/lib/workspace/window/spaceWindow", () => ({ thisWindowShows }));
@@ -133,6 +139,7 @@ describe("dispatchCliPaneActionRequest", () => {
 		expect(deps.complete).not.toHaveBeenCalled();
 	});
 	it("says so when the opened Space never shows the pane", async () => {
+		resolvePaneById.mockResolvedValueOnce(undefined);
 		const deps = dependencies();
 		await dispatchCliPaneActionRequest(
 			{ reqId: "never", action: "pane.state", params: { targetPanelId: "term:never" } },
