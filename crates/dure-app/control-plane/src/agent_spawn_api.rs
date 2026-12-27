@@ -444,7 +444,7 @@ async fn preview_inner(
 
 /// The Chat plan a start gets, or none for a terminal. A caller that pinned
 /// the terminal gets one without the provider being asked.
-fn structured_plan(
+pub(crate) fn structured_plan(
     agent_providers: &AgentProviderRegistry,
     preference: Option<AgentSpawnInteractionPreferenceV1>,
     request: AgentProviderStructuredSessionRequestV1<'_>,
