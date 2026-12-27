@@ -164,7 +164,7 @@ function ChatAgentFailedTurn({
 	const model = presentedModel(launchSelection?.presentation);
 	const move = useWorkFailedTurnSwitch(agent, failure, session.page?.recovery, model);
 	const recovery = { ...useWorkTurnRecovery(agent, failure?.createdAtMs), ...move.recovery };
-	const goOn = useGoOn(agent);
+	const goOn = useGoOn(agent, failure?.itemId);
 	// No turn failed: the agent's runtime ended, or a message waits for it.
 	const exit = currentProviderExit(session);
 	if (exit)
@@ -178,18 +178,22 @@ function ChatAgentFailedTurn({
 				/>
 			</AsksPlace>
 		);
-	// Until its session is read, it may still say why.
-	if (!failure)
-		return session.page && !session.activeTurn ? <WorkStoppedAgent agent={agent}>{line}</WorkStoppedAgent> : line;
+	if (!failure) return line;
 	const reason = presentTurnFailure(failure.reason, failure.cause);
-	// A conversation too long for its model would stop at once again.
-	const said =
-		reason.recoveries.length === 0 && failure.reason !== "context_window_exceeded"
-			? { ...reason, recoveries: ["go_on" as const] }
-			: reason;
-	const presentation = recovery.limitedModel ? limitedToModel(said, recovery.limitedModel) : said;
 	const closed = disabled || launchSelection?.presentation.switching === true;
 	const resends = canResendFailedTurn(session, closed || session.liveText.read().length > 0);
+	// Its message can't be sent again, as when the answer broke off midway.
+	const cutOff =
+		!resends &&
+		reason.recoveries.every((way) => way === "retry") &&
+		failure.itemId !== session.resentFailureItemId &&
+		session.queuedMessages.length === 0;
+	// A conversation too long for its model would stop at once again.
+	const said =
+		cutOff && failure.reason !== "context_window_exceeded"
+			? { ...reason, recoveries: [...reason.recoveries, "go_on" as const] }
+			: reason;
+	const presentation = recovery.limitedModel ? limitedToModel(said, recovery.limitedModel) : said;
 	return (
 		<ChatTurnFailureSurfaceProvider
 			recovery={recovery}

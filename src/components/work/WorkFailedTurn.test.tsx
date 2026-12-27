@@ -402,8 +402,16 @@ const terminalAgent = { ...agent, interactionProfile: undefined, runtimeBinding:
 
 /** The conversation of an agent in a terminal that stands at an error, at a
  * limit that `limitResetsAtMs` ends where it is known. */
-function stopped(limitResetsAtMs?: number) {
-	useStore.setState({ agents: [terminalAgent] });
+function stopped(limitResetsAtMs?: number, attentionId = "stop-1") {
+	useStore.setState({
+		agents: [terminalAgent],
+		sessionAgentRuntimeState: {
+			"s-chatty": {
+				terminalEpoch: "terminal-1", revision: "1", observedThroughOutputSeq: "1", source: "provider_event",
+				lifecycle: "running", activity: "waiting", attention: "error", attentionId, attentionSinceUnixMs: 5,
+			},
+		},
+	});
 	useAgentAttention.setState({ displayStates: { chatty: "error" } });
 	return render(
 		<WorkConversationArea rowKey="row" sideOpen>
@@ -426,6 +434,40 @@ it("tells an agent in a terminal to go on, once, and says why that did not go (#
 	expect(screen.getByRole<HTMLButtonElement>("button", { name: goOn }).disabled).toBe(true);
 	await press(goOn);
 	expect(calls.tell).toHaveBeenCalledTimes(2);
+});
+
+it("asks an agent to go on once per stop, also after the person looked elsewhere (#4550)", async () => {
+	calls.tell.mockResolvedValue({ taken: true });
+	const enabled = () => !screen.getByRole<HTMLButtonElement>("button", { name: goOn }).disabled;
+	stopped(undefined, "stop-2");
+	await press(goOn);
+	cleanup();
+	stopped(undefined, "stop-2");
+	expect(enabled()).toBe(false);
+	cleanup();
+	stopped(undefined, "stop-3");
+	expect(enabled()).toBe(true);
+});
+
+it("tells a Chat to go on where its answer broke off, and only sends the message again where it can (#4550)", async () => {
+	calls.tell.mockResolvedValue({ taken: true });
+	const cut = (itemId: string, extra: Partial<AgentChatSessionView>) => {
+		const session = lostConnection(chatComposerSessionFixture("claude"));
+		const rows = session.page.rows.map((row) => row.item.itemId === "failed-1" ? { ...row, item: { ...row.item, itemId } } : row);
+		failed("provider_error", { ...session, page: { ...session.page, latestFailure: { ...session.page.latestFailure, itemId }, rows }, ...extra });
+	};
+	cut("whole", {});
+	expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: goOn })).toBeNull();
+	cleanup();
+	cut("sent-again", { resentFailureItemId: "sent-again" });
+	expect(screen.queryByRole("button", { name: goOn })).toBeNull();
+	cleanup();
+	const { liveText } = chatComposerSessionFixture("claude");
+	cut("broken-off", { liveText: { ...liveText, read: () => [{ itemId: "half", text: "Half an ans" }] as never } });
+	expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+	await press(goOn);
+	expect(calls.tell).toHaveBeenCalledOnce();
 });
 
 it("tells no agent at its limit to go on (#4550)", () => {

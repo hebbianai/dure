@@ -9,6 +9,7 @@ import { WorkConversationAway } from "@/components/work/WorkConversationWait";
 import { AgentContinuesLine, AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { MessageComposer } from "@/components/team/TeamComposer";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { chatDraftIsEmpty } from "@/lib/agents/chat/workMessageDraft";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
@@ -80,7 +81,7 @@ export function WorkWriteFirst({
 			style={{ fontSize, lineHeight }}
 		>
 			{placement === "standalone" && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
-			{waits && agent && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
+			{waits && agent && agentBackendProfileId(agent) === profile && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
 			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} />}
 			<WorkConversationAway profile={profile} />
 			<MessageComposer
