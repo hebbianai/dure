@@ -68,6 +68,8 @@ pub const SESSION_PRESENCE_REQUEST_VERSION: u16 = 18;
 #[serde(deny_unknown_fields)]
 pub struct SessionPresence {
     pub session: hmux_client::SessionCatalogIdentity,
+    /// True only for this session's own exit record. False means no such
+    /// record was found, not that the session still runs.
     pub ended: bool,
 }
 
