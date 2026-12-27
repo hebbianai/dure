@@ -2661,6 +2661,7 @@ mod native {
             agent_id: agent(),
             attempt_id: record.attempt_id.clone(),
             resume_at_ms,
+            repairs_passing_fault: false,
         };
         assert_eq!(store.agent_recovery_waits().await.unwrap(), vec![wait]);
         deliver(&store, &record.attempt_id).await;
@@ -3054,6 +3055,7 @@ mod native {
                 agent_id: agent(),
                 attempt_id: record.attempt_id.clone(),
                 resume_at_ms,
+                repairs_passing_fault: false,
             }]
         );
 
@@ -4176,6 +4178,7 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
             agent_id: record.source.agent_id.clone(),
             attempt_id: record.attempt_id.clone(),
             resume_at_ms,
+            repairs_passing_fault: false,
         }]
     );
     // Once due, the same account resends the failed turn.

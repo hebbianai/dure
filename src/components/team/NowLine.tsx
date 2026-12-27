@@ -1,0 +1,17 @@
+import type { ReactNode } from "react";
+
+const LINE = "flex min-w-0 items-baseline gap-2 text-[0.85em] text-muted-foreground";
+
+/** The line's place, level with the words of the message above it. */
+export function NowLine({ children }: { children: ReactNode }) {
+	return (
+		// No live region: its time changes as the turn goes.
+		<div data-slot="team-agent-now" className="shrink-0 px-2.5 pb-1 @2xl/chat:px-4">
+			<div className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5">
+				<div className="col-start-2 min-w-0">
+					<div className={LINE}>{children}</div>
+				</div>
+			</div>
+		</div>
+	);
+}

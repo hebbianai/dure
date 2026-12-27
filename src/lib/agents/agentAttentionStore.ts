@@ -2,6 +2,7 @@ import type { LimitMove } from "@/lib/ipc/dureAccountRecovery";
 import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
 import type {
+  RecoveryFault,
   RecoveryHold,
   SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
@@ -56,6 +57,8 @@ export interface AgentRecoveryFacts {
   /** agentId → when the quota group whose limit stopped the terminal Agent
    *  runs again (Unix ms), while nothing continues it by itself. */
   readonly limitsReached?: Record<string, number>;
+  /** agentId → the passing fault it waits after (#4529), beside its wait. */
+  readonly faults?: Record<string, RecoveryFault>;
   /** agentId → since when it rests (Unix ms): Dure stopped it while it was
    *  idle and keeps its conversation, until a message or a person wakes it. */
   readonly restingSince?: Record<string, number>;
@@ -110,6 +113,8 @@ interface AgentAttentionStore extends AgentReadFacts {
   /** agentId → when the backend continues it on its own after its usage
    *  limit resets (Unix ms), as its backend's recovery last reported. */
   recoveryWaits: AgentRecoveryFacts["waits"];
+  /** agentId → the passing fault that wait follows, when one does. */
+  recoveryFaults: Readonly<Record<string, RecoveryFault>>;
   /** agentId → the terminal in which its backend's recovery moves its
    *  expired sign-in; the state model reads it. */
   signedOutSwitches: AgentRecoveryFacts["signedOutSwitches"];
@@ -168,6 +173,13 @@ function sameRecord<T>(
   );
 }
 
+/** What a screen reads of each fault, as one value to compare. */
+function faultKeys(faults: Readonly<Record<string, RecoveryFault>>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(faults).map(([id, { attemptId, cause, unreached }]) => [id, `${attemptId}:${cause}:${unreached}`]),
+  );
+}
+
 function sameSignedOutSwitches(
   left: AgentRecoveryFacts["signedOutSwitches"],
   right: AgentRecoveryFacts["signedOutSwitches"],
@@ -207,6 +219,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   switchingAccount: {},
   armedCompletions: {},
   recoveryWaits: {},
+  recoveryFaults: {},
   signedOutSwitches: {},
   recoveryUnknown: {},
   recoveryHeld: {},
@@ -222,6 +235,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     held = {},
     kept = {},
     limitsReached = {},
+    faults = {},
     limitMoves = [],
     restingSince = {},
     restingAfterFailure = {},
@@ -231,6 +245,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (s.limitMoves.length !== limitMoves.length ||
           limitMoves.some((offer, i) => offer !== s.limitMoves[i])) next.limitMoves = limitMoves;
       if (!sameRecord(s.recoveryWaits, waits)) next.recoveryWaits = waits;
+      if (!sameRecord(faultKeys(s.recoveryFaults), faultKeys(faults))) next.recoveryFaults = faults;
       if (!sameSignedOutSwitches(s.signedOutSwitches, signedOutSwitches)) {
         next.signedOutSwitches = signedOutSwitches;
       }
@@ -382,6 +397,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         displayStates: filterKeys(s.displayStates, aliveAgentIds),
         switchingAccount: filterKeys(s.switchingAccount, aliveAgentIds),
         recoveryWaits: filterKeys(s.recoveryWaits, aliveAgentIds),
+        recoveryFaults: filterKeys(s.recoveryFaults, aliveAgentIds),
         signedOutSwitches: filterKeys(s.signedOutSwitches, aliveAgentIds),
         recoveryUnknown: filterKeys(s.recoveryUnknown, aliveAgentIds),
         recoveryHeld: filterKeys(s.recoveryHeld, aliveAgentIds),

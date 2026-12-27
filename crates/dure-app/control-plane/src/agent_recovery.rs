@@ -1079,10 +1079,14 @@ async fn advance_locked(
             if let Some(resume_at_ms) = reset_ahead(&record, observed_at_ms) {
                 return Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms));
             }
-            if record.repairs_passing_fault() && !passing_fault::reaches_provider().await {
-                return Ok(AgentRecoveryHoldV1::WaitsUntil(
-                    observed_at_ms + passing_fault::UNREACHED_RECHECK_MS,
-                ));
+            if record.repairs_passing_fault() {
+                let answered = passing_fault::reaches_provider().await;
+                state.native_limits.provider_answered(agent_id, answered);
+                if !answered {
+                    return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                        observed_at_ms + passing_fault::UNREACHED_RECHECK_MS,
+                    ));
+                }
             }
             break operation_id;
         }

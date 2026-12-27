@@ -97,6 +97,28 @@ impl Claude {
         pool.close().await;
     }
 
+    async fn waits(&self) -> Value {
+        self.recovery("agent_recovery.waits", json!({"schemaVersion": 1}))
+            .await
+    }
+
+    /// The person presses "Go on now" (`go_on`) or "Leave it stopped" on what
+    /// `listed` shows; whether that still applied.
+    async fn settle(&self, listed: &Value, go_on: bool) -> bool {
+        let fault = &listed["faults"][0];
+        let body = json!({"schemaVersion": 1, "agentId": fault["agentId"],
+            "attemptId": fault["attemptId"], "goOn": go_on});
+        self.recovery("agent_recovery.fault.settle", body).await["settled"]
+            .as_bool()
+            .unwrap()
+    }
+
+    async fn recovery(&self, operation: &str, body: Value) -> Value {
+        crate::provider_recovery_api::invoke(self.state(), operation, &body)
+            .await
+            .unwrap()
+    }
+
     /// Whether the agent that started this one hears nothing of its error,
     /// first seen `ago_ms` ago.
     async fn is_no_news(&self, ago_ms: i64) -> bool {
@@ -134,15 +156,13 @@ async fn a_cut_off_turn_goes_on_once_after_a_short_wait() {
     );
     assert!(claude.prompts.requests().is_empty());
     assert!(claude.is_no_news(MINUTE_MS).await);
-    // Clients show each listed wait as a usage limit.
-    assert!(
-        claude
-            .state()
-            .store
-            .agent_recovery_waits()
-            .await
-            .unwrap()
-            .is_empty()
+    // A client shows when it goes on, and why it was cut off.
+    let listed = claude.waits().await;
+    assert_eq!(listed["waits"][0]["resumeAtMs"], at);
+    assert_eq!(
+        listed["faults"],
+        json!([{"agentId": claude.agent_id, "attemptId": listed["waits"][0]["attemptId"],
+            "cause": "connection_lost", "unreached": false}])
     );
 
     claude.wait_is_over().await;
@@ -352,4 +372,45 @@ async fn nothing_is_typed_over_a_person() {
         AgentNativeRecoveryContinuationV1::NotStarted
     );
     assert!(claude.prompts.requests().is_empty());
+}
+
+/// "Go on now" ends the wait, though not the look whether the provider answers.
+#[tokio::test]
+async fn a_person_makes_it_go_on_before_its_time() {
+    let claude = cut_off().await;
+    claude.advance().await.unwrap();
+    let listed = claude.waits().await;
+
+    network_is_gone();
+    assert!(claude.settle(&listed, true).await);
+    let hold = claude.advance().await;
+    assert!(
+        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(_))),
+        "{hold:?}"
+    );
+    assert!(claude.prompts.requests().is_empty());
+    assert_eq!(claude.waits().await["faults"][0]["unreached"], true);
+
+    tokio::spawn(answer_each(new_network().await));
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert_eq!(claude.prompts.requests().len(), 1);
+    // It went on: a press on a list read before changes nothing.
+    assert!(!claude.settle(&listed, true).await);
+    assert!(!claude.settle(&listed, false).await);
+    assert_eq!(claude.waits().await["faults"], json!([]));
+}
+
+/// "Leave it stopped" holds for this error, however often the Host shows it.
+#[tokio::test]
+async fn a_person_leaves_it_stopped() {
+    let claude = cut_off().await;
+    claude.advance().await.unwrap();
+    let listed = claude.waits().await;
+    assert!(claude.settle(&listed, false).await);
+    for _ in 0..2 {
+        assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    }
+    assert!(claude.prompts.requests().is_empty());
+    assert_eq!(claude.waits().await["waits"], json!([]));
+    assert!(!claude.settle(&listed, true).await);
 }

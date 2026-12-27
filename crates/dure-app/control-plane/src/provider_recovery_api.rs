@@ -65,6 +65,18 @@ struct Pin {
     pinned: Option<bool>,
 }
 
+/// What a person chose for an Agent that waits to go on after a passing fault
+/// (#4529): it goes on now, or it stays stopped.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SettleFault {
+    schema_version: u16,
+    agent_id: AgentIdV1,
+    attempt_id: String,
+    go_on: bool,
+}
+
+pub(crate) const FAULT_SETTLE_OPERATION: &str = "agent_recovery.fault.settle";
 pub(crate) const PIN_GET_OPERATION: &str = "agent_recovery.pin.get";
 pub(crate) const PIN_PUT_OPERATION: &str = "agent_recovery.pin.put";
 
@@ -403,8 +415,24 @@ pub(crate) async fn invoke(
             // acted on. A list of its own, since clients read each wait's
             // keys exactly; an older client ignores it.
             let limits_reached = state.native_limits.reached(observed_at_ms);
+            // The waits after a passing fault, with why the turn was cut off
+            // and whether the provider is out of reach, where that is known.
+            let faults: Vec<Value> = waits
+                .iter()
+                .filter(|wait| wait.repairs_passing_fault)
+                .map(|wait| {
+                    let fault = state.native_limits.fault(&wait.agent_id);
+                    json!({
+                        "agentId": wait.agent_id,
+                        "attemptId": wait.attempt_id,
+                        "cause": fault.map(|fault| fault.cause),
+                        "unreached": fault.is_some_and(|fault| fault.unreached),
+                    })
+                })
+                .collect();
             let mut response = json!({
                 "schemaVersion": 1,
+                "faults": faults,
                 "waits": waits,
                 "limitNotices": state.phone_hub.notices.subscribers() > 0,
                 "signedOutSwitches": signed_out_switches,
@@ -418,6 +446,23 @@ pub(crate) async fn invoke(
                 response["limitMoves"] = json!(offers);
             }
             Ok(response)
+        }
+        FAULT_SETTLE_OPERATION => {
+            let request: SettleFault = serde_json::from_value(body.clone())
+                .map_err(|_| "provider_recovery_request_invalid")?;
+            if request.schema_version != 1 {
+                return Err("provider_recovery_request_invalid".into());
+            }
+            let settled = crate::agent_recovery::passing_fault::settle(
+                state,
+                &request.agent_id,
+                &request.attempt_id,
+                request.go_on,
+                now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
+            )
+            .await
+            .map_err(store_error)?;
+            Ok(json!({ "schemaVersion": 1, "settled": settled }))
         }
         _ => Err("provider_recovery_operation_unsupported".into()),
     }

@@ -11,9 +11,9 @@
 use std::time::Duration;
 
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
-    AgentRecoveryStore as _, AgentRuntimeSelectionV1, AgentTurnFailureCauseV1,
-    AgentTurnFailureReasonV1, DomainStoreErrorV1,
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentNativeTurnFailureV1,
+    AgentPassingFaultCauseV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore as _,
+    AgentRuntimeSelectionV1, AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, DomainStoreErrorV1,
 };
 use dure_provider_profile::transcript::{ApiError, writes_api_errors};
 
@@ -61,9 +61,10 @@ pub(super) async fn observe(
         None => None,
     };
     let decision = match recorded {
-        Some(error) if passes(&error, observed_at_ms) => {
+        Some(error) if let Some(cause) = passing(&error, observed_at_ms) => {
             // The attempt owns the episode now.
             state.native_limits.forget(agent_id);
+            state.native_limits.saw_fault(agent_id, cause);
             let last_turn_finished_at_ms = match &conversation {
                 Some(conversation) => last_turn_finished_at(state, source, conversation).await,
                 None => None,
@@ -97,18 +98,17 @@ pub(super) async fn observe(
     NativeObservationV1::Nothing
 }
 
-fn passes(error: &ApiError, observed_at_ms: i64) -> bool {
-    let recent = error
-        .written_at_ms
-        .and_then(|at| i64::try_from(at).ok())
-        .is_some_and(|at| observed_at_ms.saturating_sub(at) <= TAKEN_WITHIN_MS);
-    recent
-        && AgentTurnFailureCauseV1 {
-            error: error.error.clone(),
-            status: error.status,
-            required_runtime_version: None,
-        }
-        .passes()
+fn passing(error: &ApiError, observed_at_ms: i64) -> Option<AgentPassingFaultCauseV1> {
+    let written_at_ms = i64::try_from(error.written_at_ms?).ok()?;
+    if observed_at_ms.saturating_sub(written_at_ms) > TAKEN_WITHIN_MS {
+        return None;
+    }
+    AgentTurnFailureCauseV1 {
+        error: error.error.clone(),
+        status: error.status,
+        required_runtime_version: None,
+    }
+    .passing()
 }
 
 /// Whether the error a child's terminal shows, held back since `since_ms`, is
@@ -141,6 +141,39 @@ pub(crate) async fn is_repaired(
         }
         None => now_ms.saturating_sub(since_ms) < DECIDES_WITHIN_MS,
     })
+}
+
+/// A person chose for the Agent that waits in `attempt_id`: it goes on as
+/// soon as the provider answers, or stays stopped. False when that attempt no
+/// longer waits, such as one that went on meanwhile.
+pub(crate) async fn settle(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    attempt_id: &str,
+    go_on: bool,
+    now_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let waits = state.store.agent_recovery_waits().await?;
+    if !waits.iter().any(|wait| {
+        wait.repairs_passing_fault && wait.agent_id == *agent_id && wait.attempt_id == attempt_id
+    }) {
+        return Ok(false);
+    }
+    if !go_on {
+        let left = state
+            .store
+            .stop_agent_recovery(attempt_id, &AgentRecoveryStopV1::Superseded)
+            .await?;
+        return Ok(left.stopped().is_some());
+    }
+    let waited = state
+        .store
+        .end_passing_fault_wait(attempt_id, now_ms)
+        .await?;
+    if waited {
+        state.goal_wakeup.notify_one();
+    }
+    Ok(waited)
 }
 
 /// Whether the provider answers over the network this computer is on now. A

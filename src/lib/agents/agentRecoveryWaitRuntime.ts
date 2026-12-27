@@ -10,6 +10,7 @@
 // answers a recovery; a change made from here, such as a pin, asks for a
 // read now (`refreshAgentRecovery`) instead of waiting for the backstop.
 import type {
+	RecoveryFault,
 	RecoveryHold,
 	SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
@@ -182,6 +183,7 @@ export function mergeRecoveryWaits(
 	const held: Record<string, RecoveryHold> = {};
 	const kept: Record<string, boolean> = {};
 	const limitsReached: Record<string, number> = {};
+	const faults: Record<string, RecoveryFault> = {};
 	const restingSince: Record<string, number> = {};
 	const restingAfterFailure: Record<string, true> = {};
 	for (const [agentId, profileId] of agentProfiles(state)) {
@@ -197,6 +199,8 @@ export function mergeRecoveryWaits(
 		if (report.lists.resting?.afterFailure[agentId]) restingAfterFailure[agentId] = true;
 		const wait = report.lists.waits.find((entry) => entry.agentId === agentId);
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
+		const fault = report.lists.faults?.find((entry) => entry.agentId === agentId);
+		if (wait && fault) faults[agentId] = fault;
 		const hold = report.lists.held?.find((entry) => entry.agentId === agentId);
 		if (wait && hold) held[agentId] = hold.held;
 		// A backend that predates `kept` keeps only the Agents it pinned.
@@ -227,6 +231,7 @@ export function mergeRecoveryWaits(
 		...(Object.keys(held).length ? { held } : {}),
 		...(Object.keys(kept).length ? { kept } : {}),
 		...(Object.keys(limitsReached).length ? { limitsReached } : {}),
+		...(Object.keys(faults).length ? { faults } : {}),
 		...(Object.keys(restingSince).length ? { restingSince } : {}),
 		...(Object.keys(restingAfterFailure).length ? { restingAfterFailure } : {}),
 	};

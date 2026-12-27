@@ -99,7 +99,7 @@ function useAgentWords(
 	if (!now) return {};
 	// The row has one time, its newest message's.
 	if (now.kind === "stopped") return { words: stopWords(now).text, stopped: true };
-	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
+	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs, fault: now.fault }), stopped: true };
 	if (now.kind !== "responding") {
 		const said = !resting
 			? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])

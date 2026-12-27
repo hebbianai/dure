@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dure_app::AgentIdV1;
+use dure_app::{AgentIdV1, AgentPassingFaultCauseV1};
 
 use crate::provider_login_observation::UsageCheckStampV1;
 
@@ -106,9 +106,46 @@ pub(crate) struct LimitEpisodes {
     /// provider its limit stopped reads as working on that same turn, with
     /// no attention, and the episode stays the dialog's (#2662).
     dialog_turns: Arc<Mutex<BTreeMap<AgentIdV1, DialogTurn>>>,
+    /// What the owner knows of the passing fault each Agent waits after. A
+    /// restarted backend reads it anew at the next fault; until then the wait
+    /// is shown without its cause.
+    faults: Arc<Mutex<BTreeMap<AgentIdV1, PassingFaultV1>>>,
+}
+
+/// A passing fault, as `agent_recovery.waits` names it beside its wait.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PassingFaultV1 {
+    pub(crate) cause: AgentPassingFaultCauseV1,
+    /// The provider did not answer when the wait was over, so there is no
+    /// time to name.
+    pub(crate) unreached: bool,
 }
 
 impl LimitEpisodes {
+    fn faults(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, PassingFaultV1>> {
+        self.faults.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn saw_fault(&self, agent_id: &AgentIdV1, cause: AgentPassingFaultCauseV1) {
+        self.faults().insert(
+            agent_id.clone(),
+            PassingFaultV1 {
+                cause,
+                unreached: false,
+            },
+        );
+    }
+
+    pub(super) fn provider_answered(&self, agent_id: &AgentIdV1, answered: bool) {
+        if let Some(fault) = self.faults().get_mut(agent_id) {
+            fault.unreached = !answered;
+        }
+    }
+
+    pub(crate) fn fault(&self, agent_id: &AgentIdV1) -> Option<PassingFaultV1> {
+        self.faults().get(agent_id).copied()
+    }
+
     fn decided(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, Decided>> {
         self.decided.lock().unwrap_or_else(PoisonError::into_inner)
     }

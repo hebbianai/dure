@@ -9,9 +9,10 @@ import { ChatTurnFailureActions } from "@/components/agents/chat/ChatTurnFailure
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { Titled } from "@/components/ui/tooltip";
+import { AgentContinuesLine } from "@/components/team/AgentContinuesLine";
+import { NowLine } from "@/components/team/NowLine";
 import { WaitBar } from "@/components/team/WaitBar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
-import { agentRecoveryText } from "@/components/agents/AgentRow";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import {
@@ -62,8 +63,6 @@ function Quote({ message, emphasis = false }: { message: string | undefined; emp
 		</span>
 	) : null;
 }
-
-const LINE = "flex min-w-0 items-baseline gap-2 text-[0.85em] text-muted-foreground";
 
 const Dot = () => (
 	<span aria-hidden="true" className="shrink-0">
@@ -212,25 +211,6 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 	);
 }
 
-/** That the agent goes on by itself, and when: no one needs to act (#4550). */
-export function AgentContinuesLine({ atMs }: { atMs: number }) {
-	return <NowLine>{agentRecoveryText({ continuesAtMs: atMs })}</NowLine>;
-}
-
-/** The line's place, level with the words of the message above it. */
-function NowLine({ children }: { children: ReactNode }) {
-	return (
-		// No live region: its time changes as the turn goes.
-		<div data-slot="team-agent-now" className="shrink-0 px-2.5 pb-1 @2xl/chat:px-4">
-			<div className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5">
-				<div className="col-start-2 min-w-0">
-					<div className={LINE}>{children}</div>
-				</div>
-			</div>
-		</div>
-	);
-}
-
 export function TeamAgentNow({
 	listed,
 	sideOpen = false,
@@ -271,7 +251,7 @@ export function TeamAgentNow({
 	if (now === undefined) return null;
 	if (signedOut && app) return <SignedOutBar agent={app} />;
 	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
-	if (now.kind === "continues") return <AgentContinuesLine atMs={now.atMs} />;
+	if (now.kind === "continues") return <AgentContinuesLine atMs={now.atMs} fault={now.fault} />;
 	// An ended session reads as its Work row says it (#3407).
 	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
