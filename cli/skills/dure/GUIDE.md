@@ -594,14 +594,6 @@ nothing to do with yours, don't take it on: give it to another agent, or start
 one with `dure run`. A small question, or a step your own job needs, is not a
 new job. When your job is done, say so, so that you can be ended.
 
-If you lead a project, check for independent work as soon as a job arrives.
-Instructions not to delegate take priority. Leave assigned work with its owner.
-If two parts are still yours and can proceed independently, keep one and
-hand off the other now using the steps below. Do this only within your
-assigned goal, with a free slot and the existing budget and permissions.
-If no slot is free, do the work yourself. Keep integration, checks and cleanup.
-Ask the person before spending money, publishing or getting new access.
-
 ### When you have too much to do
 
 An agent that already has too much should split it. Any agent can get there,
@@ -623,9 +615,10 @@ work can go to another agent:
 Hand over one part at a time, and see whether it helped before you hand over
 another:
 
-1. **Write the brief to a file:** the state of the work, what is open, where it
-   is (branch, worktree, issue), whom to report to, and the limits and safety
-   rules you were given that apply to it. Put no passwords, keys or tokens in
+1. **Check who owns the work.** If another agent already owns it, stop here.
+   Don't send it again. Otherwise write a brief to a file with the state of
+   the work, what is open, where it is (branch, worktree, issue), whom to
+   report to, and the limits and safety rules that apply. Put no secrets in
    it, and keep the file out of what gets committed. Ask the new agent to
    answer once it has read the brief and looked at the current state itself.
 2. **Pass on nothing you can't give.** The new agent has no permission you
@@ -633,8 +626,7 @@ another:
    agent asks again, unless the person said that the approval may go with the
    work: then quote their words in the brief. Decisions that belong to the
    person stay with the person.
-3. **Check who owns the work.** If someone already owns it, stop here.
-   Don't send it again. For unassigned work, check `dure ls` first.
+3. **Choose one agent.** Check `dure ls` first.
    - No idle agent and a free slot? Start one with `dure run --prompt-file brief.md`.
      Check that `parentAgent` or `parent` in `dure runs list --json` links the
      Run to you. If the start is uncertain, find its record before retrying.

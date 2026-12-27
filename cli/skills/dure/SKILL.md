@@ -55,9 +55,6 @@ A session does one job, as far as possible: give a new job that has nothing to
 do with yours to another agent, and say when yours is done. When you compact
 often, or messages come faster than you finish them, the guide's "One session,
 one job" says how to hand part of your work to another agent.
-If you lead a project, check that rule as soon as work arrives. Hand off an
-independent part only within your assigned goal, available slots, budget and
-permissions. Instructions not to delegate come first.
 Other agents and the person's programs run as the same user as you, so a signal
 can reach them. Stop only processes you started, by the process or process group
 ID you recorded when you started them: never by name or pattern (`pkill`,
