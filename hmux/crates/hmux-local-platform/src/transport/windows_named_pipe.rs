@@ -194,6 +194,12 @@ impl WindowsNamedPipeListener {
                     },
                 })
             }
+            // A client may have opened this instance as the wait ended. It
+            // stays, and the next call accepts that client.
+            Err(TransportError::FirstByteTimeout) => {
+                self.pending = Some(pending);
+                Err(TransportError::FirstByteTimeout)
+            }
             Err(error) => {
                 if !self.interrupt.interrupted.load(Ordering::Acquire) {
                     self.pending = Some(create_pipe_instance(&self.encoded_address, false)?);
@@ -1389,6 +1395,47 @@ mod tests {
         drop(accepted);
         release_tx.send(()).unwrap();
         client.join().unwrap();
+    }
+
+    /// Every wait here ends at once, so clients keep arriving as one ends.
+    #[test]
+    fn a_client_that_connects_as_an_accept_times_out_is_still_accepted() {
+        const CLIENTS: u64 = 500;
+        let address = address("accept-timeout-race");
+        let mut listener = WindowsNamedPipeListener::bind(&address).unwrap();
+        let client = thread::spawn(move || {
+            (0..CLIENTS)
+                .filter(|_| {
+                    let transport = WindowsNamedPipeTransport::connect_before(
+                        &address,
+                        Some(Instant::now() + Duration::from_secs(2)),
+                    )
+                    .unwrap();
+                    let (mut reader, _writer, _interrupt) = transport.into_parts();
+                    !matches!(reader.read_frame(&codec()), Ok(Some(_)))
+                })
+                .count()
+        });
+        while !client.is_finished() {
+            match listener.accept_before(Some(Instant::now())) {
+                Ok(accepted) => {
+                    let (mut reader, mut writer, _interrupt) = accepted.transport.into_parts();
+                    writer
+                        .write_frame(&codec().encode(&frame(1, "accepted")).unwrap())
+                        .unwrap();
+                    // The client leaves once it has read the answer.
+                    let _ = reader.read_frame(&codec());
+                }
+                Err(TransportError::FirstByteTimeout) => {}
+                Err(error) => panic!("accept failed: {error}"),
+            }
+        }
+
+        assert_eq!(
+            client.join().unwrap(),
+            0,
+            "clients closed without an answer"
+        );
     }
 
     #[test]
