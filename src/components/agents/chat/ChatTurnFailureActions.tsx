@@ -92,6 +92,10 @@ interface ChatTurnFailureSurface {
 	/** Sends the latest failed turn's message again; none while the session
 	 * cannot, or once it did. */
 	readonly resend: (() => void) | undefined;
+	/** The message whose delivery Dure could not confirm that the session
+	 * can send again now (`unconfirmedToSendAgain`), and the send. */
+	readonly sendAgainFor: string | undefined;
+	readonly sendAgain: ((clientMessageId: string) => void) | undefined;
 }
 
 const ChatTurnFailureSurfaceContext =
@@ -114,6 +118,8 @@ export function ChatTurnFailureSurfaceProvider({
 	offersModelPicker = false,
 	openModelPicker,
 	resend,
+	sendAgainFor,
+	sendAgain,
 	children,
 }: {
 	recovery?: ChatTurnFailureRecovery;
@@ -121,20 +127,35 @@ export function ChatTurnFailureSurfaceProvider({
 	/** Where a surface without a composer of the Agent chooses its model. */
 	openModelPicker?: () => void;
 	resend?: () => void;
+	sendAgainFor?: string;
+	sendAgain?: (clientMessageId: string) => void;
 	children: ReactNode;
 }) {
 	const requests = useModelPickerRequests();
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const chooseModel = openModelPicker ?? modelPicker?.open;
 	const value = useMemo(
-		() => ({ recovery, modelPicker, chooseModel, resend }),
-		[recovery, modelPicker, chooseModel, resend],
+		() => ({ recovery, modelPicker, chooseModel, resend, sendAgainFor, sendAgain }),
+		[recovery, modelPicker, chooseModel, resend, sendAgainFor, sendAgain],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
 			{children}
 		</ChatTurnFailureSurfaceContext.Provider>
 	);
+}
+
+/** Sends the message `clientMessageId` again, whose delivery Dure could not
+ * confirm: the surface's send, or none unless that message is the one its
+ * session can send again now. */
+export function useSendUnconfirmedAgain(
+	clientMessageId: string | null | undefined,
+): (() => void) | undefined {
+	const surface = useContext(ChatTurnFailureSurfaceContext);
+	const sendAgain = surface?.sendAgain;
+	return sendAgain && clientMessageId && surface.sendAgainFor === clientMessageId
+		? () => sendAgain(clientMessageId)
+		: undefined;
 }
 
 /** The one model whose own limit the surface's latest failed turn reached. */
