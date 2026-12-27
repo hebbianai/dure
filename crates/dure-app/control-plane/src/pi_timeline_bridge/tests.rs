@@ -21,6 +21,7 @@ struct FakeSession {
     entries: Vec<Value>,
     /// Whether an agent run is still going, as Pi's `isStreaming` says.
     running: bool,
+    compacting: bool,
     /// Whether Pi refuses the next prompt, as without a key for its model.
     refuses: bool,
     /// Each prompt's status, by its client message ID.
@@ -75,7 +76,7 @@ impl FakeSession {
         Ok(match request["method"].as_str().unwrap() {
             "get_state" => json!({
                 "sessionId": SESSION, "sessionFile": transcript, "isStreaming": self.running,
-                "isCompacting": false, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": self.pending_ui,
+                "isCompacting": self.compacting, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": self.pending_ui,
                 "thinkingLevel": "off", "model": {"provider": "fixture", "id": "model"},
             }),
             "get_entries" => {
@@ -366,6 +367,7 @@ async fn attached() -> (
         projection: Mutex::default(),
         replies: Default::default(),
         established: AtomicBool::new(true),
+        compaction: Default::default(),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
     };
@@ -505,6 +507,20 @@ async fn a_relaunch_reads_waiting_once_pi_is_up_after_the_turn_it_closed() {
         2,
         "the same runtime starts its session once"
     );
+}
+
+#[tokio::test]
+async fn a_pi_stop_clears_compaction_even_if_the_session_still_reports_it() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    send(&service, &binding, &bridge, 1).await.unwrap();
+    pi.session().compacting = true;
+    sync(&bridge).await;
+    assert!(bridge.compacting_since_ms().is_some());
+    stop(&binding, &bridge, 1).await;
+    assert_eq!(bridge.compacting_since_ms(), None);
+    sync(&bridge).await;
+    assert_eq!(bridge.compacting_since_ms(), None);
+    assert_eq!(bridge.compaction.since(), None);
 }
 
 /// A turn someone stopped is canceled, not a failure to look at.
@@ -848,12 +864,20 @@ async fn a_compaction_pi_goes_on_after_is_in_the_turn() {
         send(&service, &binding, &bridge, 1).await.unwrap();
         pi.session().answer("length");
         if synced_between {
+            pi.session().compacting = true;
             sync(&bridge).await;
+            let since = bridge.compacting_since_ms().unwrap();
+            sync(&bridge).await;
+            assert_eq!(bridge.compacting_since_ms(), Some(since));
+            pi.session().compacting = false;
+            // Activity reads use only the last pushed state.
+            assert_eq!(bridge.compacting_since_ms(), Some(since));
         }
         push_compaction(&pi, "compaction-0");
         pi.session().answer("stop");
         pi.session().running = false;
         sync(&bridge).await;
+        assert_eq!(bridge.compacting_since_ms(), None);
         let rows = rows(&newest_page(&service, &binding).await);
         assert_eq!(
             rows.iter()

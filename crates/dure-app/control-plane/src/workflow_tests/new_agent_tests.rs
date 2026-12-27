@@ -883,10 +883,11 @@ async fn a_parent_client_owns_the_order_and_name_even_in_a_desktop_place() {
     }
 }
 
-/// What another agent orders starts with nobody there to answer (#4452). A
-/// person's New is attended, also when it reports to another agent.
+/// What another agent orders, or a script says of its own start, starts with
+/// nobody there to answer (#4452). A person's New is attended, also when it
+/// reports to another agent.
 #[tokio::test]
-async fn only_what_another_agent_orders_starts_unattended() {
+async fn only_what_another_agent_or_a_script_orders_starts_unattended() {
     let reports_to = |mut request: Value| {
         request["parentClaim"] = json!({"agentId":"agent-lead"});
         request
@@ -902,12 +903,18 @@ async fn only_what_another_agent_orders_starts_unattended() {
         // An agent's `dure run` outside a project, with its own key or not.
         ("run-0123456789ab", true),
         ("nightly-check", true),
+        ("script", true),
     ] {
         let (root, state, launcher, _) = backend().await;
         let request = match key {
             "by-hand" => note(key, no_project.clone()),
             "child" => child_note(key, &root),
             "remote" => client_note(key, no_project.clone()),
+            "script" => {
+                let mut request = cli_note(key, &root);
+                request["unattended"] = json!(true);
+                request
+            }
             _ => reports_to(note(key, no_project.clone())),
         };
         let sent = start(&state, request).await.unwrap();
