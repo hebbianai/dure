@@ -81,7 +81,8 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
         Some("First"),
     )
     .await;
-    let cloud = json!({ "kind": "cloud", "environmentId": "ws~asenvcfg_saved" });
+    let cloud = json!({ "kind": "cloud", "environmentId": "ws~asenvcfg_saved",
+        "executionProfile": login });
     assert_eq!(place(&state, "a", "codex", &login).await, cloud);
     // Another login's environments say nothing about this project.
     let own = json!({ "kind": "provider_default" });
@@ -89,8 +90,10 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
 
     // A repeated start keeps its place, whatever changed since.
     fs::write(folder.join("changed"), "changed").unwrap();
+    // It keeps the account Dure took then, also when another is selected now.
     let key = child.plan.request.idempotency_key.as_str();
     assert_eq!(place(&state, key, "codex", &login).await, cloud);
+    assert_eq!(place(&state, key, "codex", &own).await, cloud);
     assert_eq!(
         place(&state, "a", "codex", &login).await,
         json!({ "kind": "here", "why": { "reason": "unpublished", "files": 1, "commits": 0 } })

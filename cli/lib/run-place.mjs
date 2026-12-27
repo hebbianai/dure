@@ -58,6 +58,7 @@ function whyHere(why, { providerId, executionProfile, backend }) {
       why.ahead > 0 && `doesn't have ${counted(why.ahead, "commit", "commits")} of this checkout`,
       why.behind > 0 && `has ${counted(why.behind, "commit", "commits")} that this checkout doesn't have`,
     ].filter(Boolean).join(" and ")}.`;
+    case "account": return `account “${why.id}” ran this project in the cloud before, but Dure can't use it now. Check its sign-in.`;
     case "room": return `no ${providerId === "codex" ? "Codex" : "Claude"} account that can run this project in the cloud has room.`;
     case "unused": return `${cloud} isn't set up for this project yet, as far as Dure knows. Start one task there with ` +
       "dure run --cloud. When that works, later ones can go there by themselves.";

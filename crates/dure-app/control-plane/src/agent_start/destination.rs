@@ -7,6 +7,7 @@ use crate::managed_structured_runtime::cloud;
 use crate::provider_login_observation::ProviderLoginObservationV1;
 use dure_app::{
     AgentExecutionProfileV1, AgentSpawnPreviewIntentV1, AgentSpawnWorktreePolicyV1, ProviderIdV1,
+    ProviderRecoveryStore,
 };
 use dure_source_control::{Budget, GitReader};
 use serde::Serialize;
@@ -76,9 +77,11 @@ enum Why {
         ahead: usize,
         behind: usize,
     },
-    /// No cloud task of this project ran with a usable login yet, so nothing shows
-    /// that one of its environments is for this project.
+    /// No cloud task of this project ran with a login Dure may take yet, so
+    /// nothing shows that an environment is for this project.
     Unused,
+    /// This account ran the project there and has room, but can't be taken now.
+    Account { id: String },
     /// Something is missing that the start itself would be refused for.
     Setup { code: String },
     /// No login that can run the project there has room.
@@ -122,7 +125,10 @@ async fn choose(
         return Ok(match planned.plan.request.worktree {
             AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Ok(Destination::Cloud {
                 environment_id,
-                execution_profile: None,
+                // The account Dure took then, which may be another than the
+                // one selected now.
+                execution_profile: (!request.account_fixed)
+                    .then_some(planned.plan.request.execution_profile),
                 left_percent: None,
                 resets_at_ms: None,
             }),
@@ -208,7 +214,12 @@ async fn choose(
         }
     }
     if let Some(why) = why {
-        return Ok(Err(why));
+        let elsewhere = why == Why::Unused && !request.account_fixed;
+        let blocked = match elsewhere {
+            true => blocked_account(state, provider, &project, now).await,
+            false => None,
+        };
+        return Ok(Err(blocked.unwrap_or(why)));
     }
     let (execution_profile, observed) = taken;
     // An environment belongs to its login, so it is the taken login's own.
@@ -249,6 +260,37 @@ pub(crate) async fn proven_environment(
         AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Some(environment_id),
         _ => None,
     }
+}
+
+/// Why no listed account that did run the project in the cloud was taken, when
+/// there is one.
+async fn blocked_account(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    project: &str,
+    now: i64,
+) -> Option<Why> {
+    let policy = state
+        .store
+        .provider_recovery_policy(provider)
+        .await
+        .ok()??;
+    let mut blocked = None;
+    for account in policy.accounts.iter().filter(|_| policy.enabled) {
+        let login = account.execution_profile();
+        if proven_environment(state, provider, &login, project)
+            .await
+            .is_none()
+        {
+            continue;
+        }
+        if has_room(observe(state, provider, &login, now).await.as_ref()) {
+            let id = login.reference_id()?.to_owned();
+            return Some(Why::Account { id });
+        }
+        blocked = Some(Why::Room);
+    }
+    blocked
 }
 
 async fn observe(
