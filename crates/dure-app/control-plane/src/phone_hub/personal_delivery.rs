@@ -365,7 +365,7 @@ async fn has(
         }
         // The notice stands for an attempt. One that is being typed, that
         // its Host holds or that it let go for a known reason waits.
-        let attempt = state.typed_messages.attempt(&ids.input_id);
+        let attempt = state.typed_messages.attempt(input.as_str());
         let unconfirmed = attempt != Attempt::Typing
             && attempt_reason(state, delivery, attempt).await == Some(UNCONFIRMED);
         return Ok(Has::or_unconfirmed(false, unconfirmed));
