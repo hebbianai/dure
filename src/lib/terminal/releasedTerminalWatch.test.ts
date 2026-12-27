@@ -142,6 +142,21 @@ it("connects again after a lost connection and goes on alerting", async () => {
 	expect(seen.onEvent).toHaveBeenCalledOnce();
 });
 
+it("asks again while the pane's view still lets go of the terminal", async () => {
+	mocks.attach
+		.mockRejectedValueOnce(
+			new HmuxStructuredTerminalAttachError({
+				code: "hmux_structured_attach_conflict",
+				message: "observer or surface is already attached",
+				retryDirective: "retry_after_resync",
+			}),
+		)
+		.mockResolvedValueOnce(attachment(frame(0n)));
+	watch();
+	await vi.advanceTimersByTimeAsync(1_000);
+	expect(mocks.attach).toHaveBeenCalledTimes(2);
+});
+
 it("does not ask again for a session that is gone", async () => {
 	mocks.attach.mockRejectedValue(
 		new HmuxStructuredTerminalAttachError({
