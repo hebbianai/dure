@@ -1,5 +1,5 @@
 import { FilePath } from "@/components/common/FilePath";
-import { Button, ConfirmationButton } from "@/components/ui/button";
+import { ConfirmationButton } from "@/components/ui/button";
 import {
 	Dialog,
 	DialogContent,
@@ -69,17 +69,19 @@ export function UntrustedProjectDialog({
 				</div>
 				<DialogFooter>
 					{MENDED_IN_SETTINGS.has(reason) && (
-						<Button
-							variant="outline"
+						<ConfirmationButton
+							variant="glass"
 							onClick={() => {
 								onDone();
 								openSettingsPage("backends", { server: profileId });
 							}}
 						>
 							{t("ssh.projectUntrusted.openServers")}
-						</Button>
+						</ConfirmationButton>
 					)}
-					<ConfirmationButton onClick={onDone}>{t("common.done")}</ConfirmationButton>
+					<ConfirmationButton autoFocus onClick={onDone}>
+						{t("common.done")}
+					</ConfirmationButton>
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>

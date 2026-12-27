@@ -259,6 +259,7 @@ it("leads to the server's row in Settings where that is the next step (#4448)", 
 	fireEvent.click(screen.getByRole("button", { name: t("ssh.projectBrowser.openFolder") }));
 	await tick();
 	expect(screen.getByText(t("ssh.projectUntrusted.asksFirst"))).toBeTruthy();
+	expect(document.activeElement).toBe(screen.getByRole("button", { name: t("common.done") }));
 	fireEvent.click(screen.getByRole("button", { name: t("ssh.projectUntrusted.openServers") }));
 	expect(onClose).toHaveBeenCalledTimes(1);
 	expect(opened).toHaveBeenCalledExactlyOnceWith("backends", { server: "box" });
