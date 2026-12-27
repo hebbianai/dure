@@ -24,17 +24,30 @@
 //!
 //! While the message stands, it holds other senders back as a person's unsent
 //! text does: also after the Host's Enter, and once a key left it to the
-//! person. The Windows Host writes no Enter of its own, so there it holds them
-//! until the person sends or clears it.
+//! person.
 //!
-//! The prompt shows empty until large pictures are read, so the Host goes on
-//! looking until it has been empty for `MESSAGE_TAKEN`, or until a key: what
-//! then stands there is the person's text, which their draft holds.
+//! Before the message shows, nothing on the screen says what became of it, and
+//! another one written then would not stay a message of its own (#4546).
+//! Claude Code 2.1.358 submits two that arrive together as one, and shows an
+//! empty prompt for seconds while it reads large pictures: a second message
+//! sent then went before the first. So other senders also wait until the
+//! program has taken the message (`sent_message_untaken`): its prompt emptied
+//! after it showed the message, or it was not busy at the Enter and has
+//! reported work since, or that Enter was acknowledged (`turnless_submit`).
+//! None of these counts while the program says that it is still reading. The
+//! first two follow an ordinary message within milliseconds. Where none is
+//! seen, such as after a command that opened a panel during a turn, they wait
+//! `UNSEEN_MESSAGE_HOLD`. A prompt the Host cannot read this way holds nobody.
+//!
+//! The Host goes on looking for the message until its prompt has been empty
+//! for `MESSAGE_TAKEN`, or until a key: what then stands there is the person's
+//! text, which their draft holds.
 use std::time::{Duration, Instant};
 
 use super::TerminalReplay;
 use super::agent_runtime::SubmitWrite;
-use super::line_reading::{LineAnchor, MessageLine, PromptFrame, SteadyLooks};
+use super::line_reading::{LineAnchor, MessageLine, PromptFrame, SteadyLooks, says_pasting};
+use crate::local_protocol::ProgramStatusState;
 
 /// How long the message must have stood at the prompt before the Host takes
 /// its Enter for one the program dropped.
@@ -43,6 +56,12 @@ pub(super) const LEFT_MESSAGE_SETTLE: Duration = Duration::from_secs(3);
 /// How long the prompt must have shown empty before the program has surely
 /// taken the message. Claude Code read two pictures of 18 MB in about 1 s.
 pub(super) const MESSAGE_TAKEN: Duration = Duration::from_secs(10);
+
+/// How long another sender waits, from the last message's Enter, for the
+/// program to show what became of that message. Claude Code shows it within 30
+/// ms, so this is time for a slow machine, and shorter than a prompt from a
+/// chat waits for an Enter before it.
+pub(super) const UNSEEN_MESSAGE_HOLD: Duration = Duration::from_secs(3);
 
 /// The last message a sender submitted, until the program has taken it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,6 +73,19 @@ pub(super) struct SentMessage {
     line: Option<MessageLine>,
     /// Since when every such frame showed the message standing there.
     stands_since: Option<Instant>,
+    /// Whether any such frame showed it: a prompt that shows empty after that
+    /// says the program has taken it.
+    shown: bool,
+    /// Whether the last one said that the program still reads what the message
+    /// pasted.
+    reading: bool,
+    /// When it reached the program with its Enter, if that sent any text.
+    sent_at: Option<Instant>,
+    /// How often the program had reported itself busy by then, unless it was
+    /// busy: work, or a turn, that follows is then this message's.
+    busy_reports_while_free: Option<u64>,
+    /// Whether the provider was to report the turn it starts.
+    awaits_report: bool,
     empty_looks: SteadyLooks,
     enter: HostEnter,
 }
@@ -82,10 +114,16 @@ impl TerminalReplay {
         write: SubmitWrite,
         typed_at: Option<&LineAnchor>,
     ) {
+        // An Enter alone on an empty line sends nothing to wait for. A message
+        // the program still reads may yet need the Host's Enter.
+        let sends_text =
+            write != SubmitWrite::AdmittedEnter || self.has_unsubmitted_controller_draft();
         // Over a message that still stands, the cursor marks no line's start.
         let known = self.sent_message.take().and_then(|sent| sent.typed_at);
         let enter = match write {
-            SubmitWrite::Admitted | SubmitWrite::Brief => HostEnter::Unwritten,
+            SubmitWrite::Admitted | SubmitWrite::AdmittedEnter | SubmitWrite::Brief => {
+                HostEnter::Unwritten
+            }
             // A working program may still show text it has already queued.
             // Keep the hold on that line even if the queue key was refused.
             SubmitWrite::Queueable => HostEnter::Queued { at: Instant::now() },
@@ -96,6 +134,13 @@ impl TerminalReplay {
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
             line: None,
             stands_since: None,
+            // The Host's own Enter is for a message that showed.
+            shown: write == SubmitWrite::Resubmit,
+            reading: false,
+            sent_at: sends_text.then(Instant::now),
+            busy_reports_while_free: (self.program_state() != Some(ProgramStatusState::Working))
+                .then(|| self.program_status.busy_reports()),
+            awaits_report: self.provider_reports_turns(),
             empty_looks: SteadyLooks::default(),
             enter,
         });
@@ -127,20 +172,37 @@ impl TerminalReplay {
                     self.terminal.row_cells(above).ok()
                 })
         });
+        let reading = matches!(line, Some(MessageLine::Empty | MessageLine::Hint))
+            && !sent.shown
+            && self.pasting_below_prompt();
         if let Some(sent) = &mut self.sent_message {
             sent.line = line;
+            sent.reading = reading;
+            sent.shown |= matches!(line, Some(MessageLine::Text { .. }));
             sent.stands_since = match line {
                 Some(MessageLine::Text { .. }) => sent.stands_since.or(Some(now)),
-                Some(MessageLine::Empty) | None => None,
+                Some(MessageLine::Empty | MessageLine::Hint) | None => None,
             };
         }
+    }
+
+    /// Whether a row under the prompt and its rule says `says_pasting`. A
+    /// status line of the person's own may stand between.
+    fn pasting_below_prompt(&self) -> bool {
+        let (row, _) = self.terminal.cursor_position();
+        let (rows, _) = self.terminal.size();
+        (row.saturating_add(2)..rows).any(|below| {
+            self.terminal
+                .row_cells(below)
+                .is_ok_and(|cells| says_pasting(&cells))
+        })
     }
 
     /// Stops following a message whose prompt has shown empty long enough,
     /// looking once per periodic tick.
     pub(super) fn settle_sent_message(&mut self, now: Instant) {
         if let Some(sent) = &mut self.sent_message {
-            let empty = sent.line == Some(MessageLine::Empty);
+            let empty = sent.line == Some(MessageLine::Empty) && !sent.reading;
             if sent.empty_looks.seen_for(empty, MESSAGE_TAKEN, now) {
                 self.sent_message = None;
             }
@@ -152,6 +214,31 @@ impl TerminalReplay {
         self.sent_message
             .as_ref()
             .is_some_and(|sent| sent.stands_since.is_some())
+    }
+
+    /// Whether another sender's message written at `now` might join the last
+    /// one or go before it: that one stands on the line, or the program has not
+    /// shown yet that it took it.
+    pub(super) fn sent_message_untaken(&self, now: Instant) -> bool {
+        self.sent_message.as_ref().is_some_and(|sent| {
+            let taken_up = sent.busy_reports_while_free.is_some_and(|reports| {
+                reports != self.program_status.busy_reports()
+                    || (sent.awaits_report
+                        && self
+                            .pending_controller_input
+                            .unacknowledged_submit()
+                            .is_none())
+            });
+            let gone =
+                sent.shown && matches!(sent.line, Some(MessageLine::Empty | MessageLine::Hint));
+            sent.stands_since.is_some()
+                || sent.reading
+                || (!(gone || taken_up)
+                    && sent.sent_at.is_some_and(|sent_at| {
+                        now.saturating_duration_since(sent_at) < UNSEEN_MESSAGE_HOLD
+                    })
+                    && self.line_view.shows_messages(sent.typed_at.as_ref()))
+        })
     }
 
     /// A provider may handle the next key before it processes the paste
