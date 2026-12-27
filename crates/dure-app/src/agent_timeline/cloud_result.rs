@@ -46,6 +46,10 @@ pub const AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1: &str = "cloud_push_request"
 pub struct AgentCloudPushRequestV1 {
     pub branch: String,
     pub repository: AgentCloudRepositoryV1,
+    /// The person lets agents push to this repository, so Dure asked for a
+    /// push as in a private one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allowed: bool,
 }
 
 /// Who sees a push to the project's repository. Dure asks for one unless the
@@ -70,6 +74,9 @@ pub const AGENT_CLOUD_CHANGES_WAITING_EVIDENCE_KIND_V1: &str = "cloud_changes_wa
 pub struct AgentCloudChangesWaitingV1 {
     pub branch: String,
     pub repository: AgentCloudRepositoryV1,
+    /// Its `owner/name` on GitHub, which a lasting yes is given for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl AgentCloudChangesWaitingV1 {
@@ -172,6 +179,7 @@ mod tests {
         let request = AgentCloudPushRequestV1 {
             branch: "codex/dure-1".into(),
             repository: AgentCloudRepositoryV1::Private,
+            allowed: false,
         };
         assert_eq!(
             serde_json::to_value(request.into_body()).unwrap(),

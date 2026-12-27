@@ -273,10 +273,16 @@ impl CodexCloud {
         // The thread remembers what its first message says for every later one.
         let (input, added) = if binding.provider_conversation_ref.is_none() {
             let repository = cloud::repository::read(&self.cwd, &self.forge).await;
-            let request = result::request(&branch, &repository);
+            let home = self.profiles.dure_home();
+            let allowed = repository.name.as_ref().is_some_and(|name| {
+                repository.seen_by != AgentCloudRepositoryV1::Private
+                    && dure_provider_profile::cloud_push_allowed(home, name)
+            });
+            let request = result::request(&branch, &repository, allowed);
             let added = AgentCloudPushRequestV1 {
                 branch: branch.clone(),
                 repository: repository.seen_by,
+                allowed,
             };
             (format!("{}\n\n{request}", intent.input), Some(added))
         } else {
@@ -864,6 +870,7 @@ impl Turn {
                         let waiting = AgentCloudChangesWaitingV1 {
                             branch: self.branch.clone(),
                             repository: repository.seen_by,
+                            name: repository.name,
                         };
                         self.append([waiting.into_body()]).await?;
                     }

@@ -156,7 +156,7 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
         std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
         format!(
             "hello first\n\n\n{}hello again\n",
-            result::request(&cloud::result_branch(&binding), &unknown())
+            result::request(&cloud::result_branch(&binding), &unknown(), false)
         )
     );
 }
@@ -857,7 +857,7 @@ echo '{{"type":"turn.completed"}}'
         let page = finished(&provider, &binding).await;
 
         let branch = cloud::result_branch(&binding);
-        let request = result::request(&branch, &repository);
+        let request = result::request(&branch, &repository, false);
         assert_eq!(
             std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
             format!("{order}\n\n{request}")
@@ -884,6 +884,7 @@ echo '{{"type":"turn.completed"}}'
         let added = AgentCloudPushRequestV1 {
             branch,
             repository: seen_by,
+            allowed: false,
         }
         .into_body();
         assert_eq!(
@@ -934,6 +935,7 @@ echo '{{"type":"turn.failed","error":{{"message":"No capacity"}}}}'
     let added = AgentCloudPushRequestV1 {
         branch: cloud::result_branch(&binding),
         repository: AgentCloudRepositoryV1::Unknown,
+        allowed: false,
     }
     .into_body();
     assert_eq!(
@@ -985,6 +987,7 @@ echo '{{"type":"turn.completed"}}'
         let waiting = AgentCloudChangesWaitingV1 {
             branch: cloud::result_branch(&binding),
             repository: AgentCloudRepositoryV1::Public,
+            name: Some("sample/repo".into()),
         };
         let said: Vec<_> = page
             .rows
@@ -993,5 +996,62 @@ echo '{{"type":"turn.completed"}}'
             .collect();
         assert_eq!(said, if waits { vec![waiting] } else { vec![] });
         assert_eq!(cloud_results(&page), []);
+    }
+}
+
+/// The person's yes for a repository asks for a push as a private one does, in
+/// that repository alone, and the chat says that they chose it (#4429).
+#[tokio::test]
+async fn a_repository_the_person_allowed_is_asked_for_a_push() {
+    for (yes, allowed) in [("Sample/Repo", true), ("sample/other", false)] {
+        let (temp, mut provider, binding) = client(&format!(
+            r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"turn.completed"}}'
+"#
+        ))
+        .await;
+        for arguments in [
+            &["init", "-q", "."][..],
+            &["remote", "add", "origin", "git@github.com:sample/repo.git"],
+        ] {
+            let status = std::process::Command::new("git")
+                .current_dir(temp.path())
+                .args(arguments)
+                .status();
+            assert!(status.unwrap().success());
+        }
+        let program = temp.path().join("gh");
+        write_fixture_executable(&program, "#!/bin/sh\necho public\n");
+        provider.forge = Forge::at(program);
+        dure_provider_profile::allow_cloud_push(
+            provider.profiles.dure_home(),
+            dure_provider_profile::CloudPushGrant {
+                repository: yes.into(),
+                at_ms: 1,
+            },
+        )
+        .unwrap();
+        let first = intent(&binding, "first");
+        provider
+            .service
+            .start_turn(&provider, &first, None)
+            .await
+            .unwrap();
+        let page = finished(&provider, &binding).await;
+        let prompt = std::fs::read_to_string(temp.path().join("prompts")).unwrap();
+        assert_eq!(
+            prompt.contains("unless the user says not to publish"),
+            allowed,
+            "{yes}"
+        );
+        let added = AgentCloudPushRequestV1 {
+            branch: cloud::result_branch(&binding),
+            repository: AgentCloudRepositoryV1::Public,
+            allowed,
+        }
+        .into_body();
+        assert!(page.rows.iter().any(|row| row.item.body == added), "{yes}");
     }
 }

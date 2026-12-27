@@ -19,6 +19,7 @@ mod account_usage_collector;
 mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
+mod cloud_push;
 mod codex_usage_reader;
 mod codex_trust;
 mod conv;
@@ -223,6 +224,7 @@ const APP_FEATURES: &[&str] = &[
     // accepts or declines it (#1787).
     "ssh.host-key-asks-v1",
     "folder-trust.answers-v1",
+    "cloud-push.allowed-v1",
     "folder-trust.server-answers-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
@@ -2597,6 +2599,9 @@ pub fn run() {
             session_credentials::credential_session_bindings,
             claude_collector::claude_collector_status,
             codex_trust::trust_project_folder,
+            cloud_push::cloud_push_allow,
+            cloud_push::cloud_push_grants,
+            cloud_push::cloud_push_take_back,
             folder_trust::folder_trust_give,
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,

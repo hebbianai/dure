@@ -10,14 +10,14 @@ fn line(branch: &str, commit: &str) -> String {
 
 /// What Dure adds to the first message. A push to a repository that others see
 /// publishes the work and can't be taken back, so only a private one is asked
-/// for by default.
-pub(super) fn request(branch: &str, repository: &Repository) -> String {
+/// for by default, and one that the person allowed.
+pub(super) fn request(branch: &str, repository: &Repository, allowed: bool) -> String {
     let named = line(branch, "COMMIT");
     let place = match &repository.name {
         Some(name) => format!("of {name}"),
         None => "on origin".into(),
     };
-    if repository.seen_by == AgentCloudRepositoryV1::Private {
+    if allowed || repository.seen_by == AgentCloudRepositoryV1::Private {
         return format!(
             "Whenever you change files of the repository in this conversation, and unless the user says not to publish them: commit them and push the commit to the branch {branch} {place}. Push to no other branch, never force a push, and open a pull request only if the user asks for one. Then end your answer with this line, with the full commit ID that you pushed:\n{named}"
         );
@@ -69,7 +69,8 @@ fn an_answer_names_one_full_commit_on_its_own_branch() {
                 &Repository {
                     name: None,
                     seen_by: AgentCloudRepositoryV1::Unknown
-                }
+                },
+                false
             ),
             branch
         ),
