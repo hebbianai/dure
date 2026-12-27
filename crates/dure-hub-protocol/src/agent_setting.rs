@@ -47,7 +47,8 @@ pub enum AgentSetting {
     /// Change an agent that a limit stopped to the `model` its row offers
     /// (`SessionPresentation::go_on_with_model`), then tell it to go on from
     /// that `stop` (#4621). `applied` says the desktop took the press; the
-    /// row says what comes of it, since the agent may have to start again.
+    /// row says what comes of it for as long as the agent stands at that
+    /// stop, since the agent may have to start again.
     GoOnWithModel { stop: String, model: String },
 }
 

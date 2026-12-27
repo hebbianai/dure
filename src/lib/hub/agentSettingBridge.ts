@@ -48,7 +48,7 @@ const AGENT_SETTING_OWNERS: {
 	notifications_muted: (agent, { muted }) =>
 		setAgentNotificationsMuted(agent.id, muted),
 	// Settles once pressed: the change may take longer than a phone waits, and
-	// the agent's row says what comes of it.
+	// the agent's row says what comes of it while it stands at that stop.
 	go_on_with_model: (agent, seen) => pressModelOffer(agent.id, seen),
 };
 

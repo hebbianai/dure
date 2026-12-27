@@ -21,10 +21,10 @@ export function offerModel(agentId: string, offered: ModelOffer): () => void {
 }
 
 /** Presses the offer a phone saw. Throws once the agent's row offers another
- * one or none; a press that is under way already is that same press. */
+ * one or none, and while the model changes already, which the row says. */
 export function pressModelOffer(agentId: string, seen: Pick<HubModelOffer, "stop" | "model">): void {
 	const offered = useModelOffers.getState()[agentId];
-	if (offered?.offer.stop !== seen.stop || offered.offer.model !== seen.model)
-		throw new Error("This agent no longer offers that model");
-	if (!offered.offer.moving) offered.run();
+	if (offered?.offer.stop !== seen.stop || offered.offer.model !== seen.model || offered.offer.moving)
+		throw new Error("This agent doesn't offer that model now");
+	offered.run();
 }

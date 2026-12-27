@@ -76,6 +76,9 @@ export function useGoOnWithModel({
 			shown.current = false;
 		};
 	}, []);
+	// The stop the agent stands at now: a change of model may have ended it.
+	const standing = useRef(goOn?.stop);
+	standing.current = goOn?.stop;
 	const load = useRef(refresh);
 	load.current = refresh;
 	// The button names a model, so the login's models are read for it here and
@@ -119,7 +122,7 @@ export function useGoOnWithModel({
 		const notice = await goOn.run();
 		if (notice === undefined) return;
 		// A terminal agent starts again with the model, and its card is gone.
-		if (shown.current) setFailed({ ...pressed, why: notice });
+		if (shown.current && standing.current === pressed.stop) setFailed({ ...pressed, why: notice });
 		else showErrorToast(untoldText(model.label, notice, false));
 	};
 	return {
@@ -127,7 +130,8 @@ export function useGoOnWithModel({
 		group,
 		model: model.value,
 		name: model.label,
-		moving: busy,
+		moving: launch.switching,
+		...(busy && !launch.switching && { blocked: true }),
 		...(note !== undefined && { failed: note }),
 		...(why !== undefined && { outcome: typeof why === "string" ? why : "untold" }),
 		run: () => void run(),

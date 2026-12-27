@@ -23,6 +23,7 @@ import { useModelOffers } from "@/lib/hub/modelOffers";
 import { currentLang, t } from "@/lib/i18n";
 import { noticeText } from "@/lib/team/teamNotices";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import { beginManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
@@ -895,6 +896,38 @@ it.each(["terminal", "chat"])("offers a phone the same press for a %s agent, and
 	await fromPhone({ stop, model });
 	expect(answers.slice(4)).toEqual(["apply_failed"]);
 	expect(calls.tell).toHaveBeenCalledTimes(2);
+});
+
+it("says on the desktop that a restarted terminal agent wasn't told, where a phone pressed (#4621)", async () => {
+	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
+	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+	groupLimit(2);
+	stoppedAtGroup(14_023);
+	cleanup();
+	useStore.setState({ agents: [grouped] });
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
+	await act(async () => useModelOffers.getState().chatty?.run());
+	expect(calls.tell).toHaveBeenCalledOnce();
+	// The model's own runtime took over. The backend still lists the old stop.
+	act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
+	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
+	expect(calls.toast).toHaveBeenCalledWith(expect.stringContaining(t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" })));
+});
+
+it("offers a phone no model, and a desktop no press, while the agent's account changes (#4621)", async () => {
+	groupLimit(2);
+	stoppedAtGroup(14_024);
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
+	let ended = () => {};
+	act(() => { ended = beginManagedCredentialSwitchTransition("chatty"); });
+	expect(useModelOffers.getState().chatty).toBeUndefined();
+	// Its model stays, so the button doesn't say that it changes.
+	expect((screen.getByRole("button", { name: withNeon }) as HTMLButtonElement).disabled).toBe(true);
+	act(() => ended());
+	await waitFor(() => expect(useModelOffers.getState().chatty?.offer.moving).toBeUndefined());
+	expect(useModelOffers.getState().chatty).toBeDefined();
 });
 
 it("offers a phone no model once the agent stands on its limit no more (#4621)", async () => {

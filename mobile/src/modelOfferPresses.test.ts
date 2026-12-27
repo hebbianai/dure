@@ -59,6 +59,14 @@ it("doesn't say that the model stayed when the answer was lost", async () => {
   await vi.waitFor(() => expect(phone.press()).toMatchObject({ moving: false, problem: t("agents.chat.recovery.goOnWithModelUnconfirmed") }));
 });
 
+it("lets the computer say what came of a press whose answer was lost", async () => {
+  const phone = setUp(() => Promise.reject(new Error("connection reset")));
+  phone.press()?.run();
+  await vi.waitFor(() => expect(phone.press()?.problem).toBe(t("agents.chat.recovery.goOnWithModelUnconfirmed")));
+  phone.says({ ...OFFER, failed: "untold" });
+  expect(phone.press()?.problem).toContain(t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" }));
+});
+
 it("says what the computer's own press came to, and reads a word it doesn't know as unconfirmed", () => {
   const phone = setUp(async () => ({ applied: true, code: null }));
   phone.says({ ...OFFER, failed: "untold" });

@@ -94,7 +94,7 @@ export function createModelOfferPresses(port: {
     const own = pressed.get(agentId);
     const mine = own?.stop === offer.stop ? own : undefined;
     const moving = offer.moving === true || mine?.sending === true;
-    const problem = moving ? undefined : (mine?.problem ?? failedText(offer));
+    const problem = moving ? undefined : (failedText(offer) ?? mine?.problem);
     return { moving, ...(problem !== undefined && { problem }), run: () => void press(hubId, agentId, offer) };
   };
 }
