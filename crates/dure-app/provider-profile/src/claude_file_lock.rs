@@ -32,7 +32,7 @@ const POLL: Duration = Duration::from_millis(10);
 pub(crate) struct ClaudeFileLock {
     path: PathBuf,
     /// The folder this made. While it is open, no other gets its file ID.
-    folder: File,
+    folder: Option<File>,
 }
 
 impl ClaudeFileLock {
@@ -50,6 +50,10 @@ impl ClaudeFileLock {
             match std::fs::create_dir(&path) {
                 Ok(()) => break,
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                // Windows can deny creation until the last handle to a
+                // just-removed folder closes. Use the same bounded wait.
+                #[cfg(windows)]
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => {}
                 Err(error) => return Err(failed(error)),
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -69,7 +73,10 @@ impl ClaudeFileLock {
                 let _ = std::fs::remove_dir(&path);
             })
             .map_err(failed)?;
-        Ok(Self { path, folder })
+        Ok(Self {
+            path,
+            folder: Some(folder),
+        })
     }
 
     /// Says so if a program that ended left a lock on `file` behind.
@@ -91,8 +98,8 @@ impl ClaudeFileLock {
 
     /// Whether the folder there is still the one this made. A Claude can have
     /// put its own there while this process was stopped, as by a sleep.
-    fn is_ours(&self) -> bool {
-        match (Entry::at(&self.path), Entry::of(&self.folder)) {
+    fn is_ours(&self, folder: &File) -> bool {
+        match (Entry::at(&self.path), Entry::of(folder)) {
             (Ok(there), Ok(made)) => !there.is_link() && there.id() == made.id(),
             _ => false,
         }
@@ -107,15 +114,14 @@ impl ClaudeFileLock {
                 "Claude's lock was held too long",
             )
         };
-        let touched = self.folder.metadata().and_then(|folder| folder.modified());
+        let folder = self.folder.as_ref().ok_or_else(lost)?;
+        let touched = folder.metadata().and_then(|folder| folder.modified());
         let age = age(touched.map_err(|_| lost())?);
-        if age >= STALE || !self.is_ours() {
+        if age >= STALE || !self.is_ours(folder) {
             return Err(lost());
         }
         if age >= FRESH {
-            self.folder
-                .set_modified(SystemTime::now())
-                .map_err(|_| lost())?;
+            folder.set_modified(SystemTime::now()).map_err(|_| lost())?;
         }
         Ok(())
     }
@@ -123,7 +129,11 @@ impl ClaudeFileLock {
 
 impl Drop for ClaudeFileLock {
     fn drop(&mut self) {
-        if self.is_ours() {
+        if let Some(folder) = self.folder.take()
+            && self.is_ours(&folder)
+        {
+            #[cfg(windows)]
+            drop(folder);
             // One that can't be removed goes stale, and Claude clears it.
             let _ = std::fs::remove_dir(&self.path);
         }

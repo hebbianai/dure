@@ -201,21 +201,21 @@ fn account_usage_command(
     let invocation = &ANTIGRAVITY_ACCOUNT_INVOCATION_V1;
     let removals = provider_credential_environment_policy_v1(invocation.provider())
         .map_or(&[][..], |policy| policy.selected_environment_removals());
-    let mut command = CommandSpec::new(&agy.executable);
+    let mut command = CommandSpec::new(dunce::simplified(&agy.executable));
     command.clear_env();
     for (key, value) in &agy.environment {
         if !removals.contains(&key.as_str()) {
             command.env(key, value);
         }
     }
-    command.env("HOME", home);
+    command.env("HOME", dunce::simplified(home));
     for (key, value) in invocation.environment() {
         command.env(key, value);
     }
     command
-        .args(invocation.arguments(account))
+        .args(invocation.arguments(dunce::simplified(account)))
         .args(invocation.usage_arguments())
-        .current_dir(workspace)
+        .current_dir(dunce::simplified(workspace))
         .on_output_limit(OutputLimitAction::TerminateProcessTree);
     command
 }

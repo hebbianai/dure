@@ -354,11 +354,9 @@ fn legacy_memory(
         let metadata =
             fs::symlink_metadata(&projects).map_err(|_| error("cannot inspect projects"))?;
         if metadata.file_type().is_symlink() {
-            let canonical = home
-                .join(".claude/projects")
-                .canonicalize()
+            let canonical = dunce::canonicalize(home.join(".claude/projects"))
                 .map_err(|_| error("canonical Claude projects are unavailable"))?;
-            if projects.canonicalize().ok().as_ref() != Some(&canonical) {
+            if dunce::canonicalize(&projects).ok().as_ref() != Some(&canonical) {
                 return Err(error("profile projects link is not the reviewed target"));
             }
         } else {
@@ -576,7 +574,7 @@ mod migration_tests {
     impl Fixture {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let home = root.path().canonicalize().unwrap();
+            let home = dunce::canonicalize(root.path()).unwrap();
             let account = home.join(".dure/accounts/claude-work");
             let cwd = home.join("project one");
             fs::create_dir_all(&account).unwrap();
@@ -620,7 +618,7 @@ mod migration_tests {
                 .join(self.key());
             for (name, contents) in notes {
                 let path = folder.join(name);
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                crate::platform::private_folders(path.parent().unwrap()).unwrap();
                 fs::write(path, contents).unwrap();
             }
             folder
@@ -666,7 +664,8 @@ mod migration_tests {
         );
         let third = f.account_memory("claude-third", &[("only-third.md", "third")]);
         // A removed account's folder still contributes; unrelated entries do not.
-        fs::create_dir_all(f.home.join(".dure/memories/claude/not-an-account")).unwrap();
+        crate::platform::private_folders(&f.home.join(".dure/memories/claude/not-an-account"))
+            .unwrap();
         // Legacy notes were already imported into the launching account's folder.
         fs::create_dir_all(f.legacy()).unwrap();
         fs::write(f.legacy().join("legacy.md"), "legacy").unwrap();
@@ -686,7 +685,7 @@ mod migration_tests {
             )
         );
         let note = &merged[Path::new(MERGE_NOTE)];
-        let canonical = |path: &Path| path.canonicalize().unwrap().display().to_string();
+        let canonical = |path: &Path| dunce::canonicalize(path).unwrap().display().to_string();
         assert!(note.contains(&format!("1. `{}`\n", canonical(&work))));
         assert!(note.contains(&format!(
             "2. `{}` — differs: `MEMORY.md`, `own.md`\n",

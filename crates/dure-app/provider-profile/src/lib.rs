@@ -8,6 +8,10 @@
 
 #[cfg(all(test, windows))]
 mod windows_tests;
+#[cfg(all(test, unix))]
+use tempfile::TempDir as TrustRoot;
+#[cfg(all(test, windows))]
+use windows_tests::TrustRoot;
 
 mod account_servers;
 #[cfg(test)]
@@ -150,7 +154,7 @@ impl WorkspaceTrustRecord {
             .and_then(|name| name.strip_prefix(self.provider))
             .is_some_and(|rest| rest.starts_with('-'))
             && root.parent().and_then(Path::file_name) == Some("accounts".as_ref());
-        root.join(if is_account {
+        dunce::simplified(root).join(if is_account {
             self.account_path
         } else {
             self.path
@@ -159,12 +163,25 @@ impl WorkspaceTrustRecord {
 }
 
 fn account_folders(account_root: &Path) -> Result<Vec<PathBuf>, String> {
-    match std::fs::read_dir(account_root) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+    let folders: Vec<PathBuf> = match std::fs::read_dir(account_root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries
             .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
-            .map_err(|error| format!("accounts: {error}")),
-    }
+            .map_err(|error| format!("accounts: {error}"))?,
+    };
+    // A leftover lock directory is not another login.
+    #[cfg(windows)]
+    let folders = folders
+        .into_iter()
+        .filter(|path| {
+            path.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .split_once('-')
+                    .is_some_and(|(provider, _)| keeps_workspace_trust(provider))
+            })
+        })
+        .collect();
+    Ok(folders)
 }
 
 /// Whether `provider` keeps a folder-trust record Dure reads.
@@ -205,14 +222,25 @@ pub fn takes_folder_trust(provider: &str, root: &Path) -> bool {
 /// A record that can't be written is left as it is and named in the error; the
 /// others are still written.
 pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> Result<(), String> {
-    let platform_home = platform_home
-        .canonicalize()
+    let platform_home = dunce::canonicalize(platform_home)
         .map_err(|error| format!("{}: {error}", platform_home.display()))?;
-    let folder = folder
+    let folder = dunce::simplified(folder)
         .to_str()
         .ok_or("the folder's path is not valid Unicode")?;
+    let accounts = account_folders(&dure_home.join("accounts"))?;
+    if !accounts.is_empty() {
+        require_multiple_accounts()?;
+    }
+    trust_project_in_homes(dure_home, &platform_home, folder, &accounts)
+}
+
+fn trust_project_in_homes(
+    dure_home: &Path,
+    platform_home: &Path,
+    folder: &str,
+    accounts: &[PathBuf],
+) -> Result<(), String> {
     let account_root = dure_home.join("accounts");
-    let accounts = account_folders(&account_root)?;
     let mut refused = Vec::new();
     // Theirs from here on, also where Dure had copied it.
     if let Err(error) = antigravity_trust::release(dure_home, folder) {
@@ -237,7 +265,7 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
         } else {
             None
         };
-        for file in record.files(&platform_home, &accounts) {
+        for file in record.files(platform_home, accounts) {
             let written = if record.provider == "claude" {
                 claude_shared_state::trust_folder_until(&file, folder, deadline)
             } else {
@@ -278,7 +306,7 @@ pub fn repository_to_trust(
     let record = WORKSPACE_TRUST_RECORDS
         .iter()
         .find(|record| record.provider == provider)?;
-    let resolve = |path: &Path| path.canonicalize().ok();
+    let resolve = |path: &Path| dunce::canonicalize(path).ok();
     let worktree = resolve(worktree)?;
     let repository = dure_git_checkout::main_checkout_of_worktree(&worktree, project)?;
     let covers = record.carry.is_none()
@@ -307,10 +335,10 @@ pub fn carry_repository_trust(
     else {
         return Ok(false);
     };
-    let homes = record.files(
-        platform_home,
-        &account_folders(&dure_home.join("accounts"))?,
-    );
+    if dunce::simplified(root) != dunce::simplified(platform_home) {
+        require_multiple_accounts()?;
+    }
+    let homes = record.files(platform_home, &shared_accounts(dure_home)?);
     carry(
         &root.join(record.path),
         &homes,
@@ -340,6 +368,7 @@ pub fn carry_account_trust(
     else {
         return Ok(false);
     };
+    require_multiple_accounts()?;
     let homes = record.files(
         platform_home,
         &account_folders(&dure_home.join("accounts"))?,
@@ -348,13 +377,21 @@ pub fn carry_account_trust(
         .map_err(|error| format!("{}: {error}", record.path))
 }
 
+// A default login on Windows never shares trust with a registered profile.
+fn shared_accounts(dure_home: &Path) -> Result<Vec<PathBuf>, String> {
+    if cfg!(windows) {
+        return Ok(Vec::new());
+    }
+    account_folders(&dure_home.join("accounts"))
+}
+
 /// Takes back the trust Dure carried to worktrees that are gone or replaced, the
 /// trust it carried from where the person has taken it back since, and the trust
 /// for folders it made whose agent or folder is gone. Never an
 /// entry the person made. An entry that can't be taken back is named in the
 /// error and tried again the next time.
 pub fn prune_worktree_trust(dure_home: &Path, platform_home: &Path) -> Result<(), String> {
-    let accounts = account_folders(&dure_home.join("accounts"))?;
+    let accounts = shared_accounts(dure_home)?;
     let homes: Vec<PathBuf> = WORKSPACE_TRUST_RECORDS
         .iter()
         .filter(|record| record.carry.is_some())
@@ -737,7 +774,7 @@ fn require_owned_real_directory(path: &Path, label: &str) -> Result<PathBuf, Str
             format!("{label} must be owned by the current user"),
         ));
     }
-    std::fs::canonicalize(path).map_err(|error| {
+    dunce::canonicalize(path).map_err(|error| {
         typed_error(
             "credential_directory_untrusted",
             format!("{label}: {error}"),
@@ -785,7 +822,7 @@ fn create_or_require_owned_directory(
 fn validate_legacy_app_root_alias(home: &Path) -> Result<Option<PathBuf>, String> {
     let alias = home.join(crate::app_home::LEGACY_DIR_NAME);
     let metadata = match std::fs::symlink_metadata(&alias) {
-        Ok(entry) => entry,
+        Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(typed_error(
@@ -1059,6 +1096,7 @@ pub fn managed_provider_state_environment(
     else {
         return provider_default_state_environment(provider);
     };
+    require_multiple_accounts()?;
     provider_state_environment(provider, home, account_directory)
 }
 
@@ -1085,7 +1123,9 @@ fn provider_state_environment(
     let policy = provider_credential_environment_policy_v1(provider).ok_or_else(|| {
         format!("credential_alias_unsupported: {provider} has no reviewed per-process state root")
     })?;
-    let account_directory = account_directory.to_string_lossy().into_owned();
+    let account_directory = dunce::simplified(&account_directory)
+        .to_string_lossy()
+        .into_owned();
     let mut values = BTreeMap::new();
     if provider == "codex" {
         values.insert(policy.state_roots()[0].to_string(), account_directory);
@@ -1955,18 +1995,18 @@ fn prepare_codex_overlay(
 /// Match Codex's canonicalized source keys, including config about to be
 /// published. Missing sources with no retained overlay have nothing to rekey.
 fn codex_trust_rekey_pairs(home: &Path, account_directory: &Path) -> Vec<(String, String)> {
-    let overlay_root = std::fs::canonicalize(account_directory)
-        .unwrap_or_else(|_| account_directory.to_path_buf());
+    let overlay_root = dunce::canonicalize(account_directory)
+        .unwrap_or_else(|_| dunce::simplified(account_directory).to_path_buf());
     ["hooks.json", "config.toml"]
         .iter()
         .filter_map(|name| {
-            let canonical = home.join(".codex").join(name);
+            let canonical = dunce::simplified(home).join(".codex").join(name);
             let overlay = overlay_root.join(name);
             if !canonical.is_file() && !overlay.is_file() {
                 return None;
             }
             // Match absolute canonical paths, including macOS /var aliases.
-            let canonical = std::fs::canonicalize(&canonical).unwrap_or(canonical);
+            let canonical = dunce::canonicalize(&canonical).unwrap_or(canonical);
             Some((
                 format!("{}:", canonical.to_string_lossy()),
                 format!("{}:", overlay.to_string_lossy()),
@@ -2330,7 +2370,7 @@ pub fn prepare_provider_default_profile_state(
     dure_home: &Path,
     platform_home: &Path,
 ) {
-    if provider == "claude" {
+    if cfg!(unix) && provider == "claude" {
         converge_default_claude_state(platform_home, &dure_home.join("accounts"));
     }
 }
@@ -2514,7 +2554,7 @@ mod tests {
         ] {
             std::fs::create_dir(directory).unwrap();
         }
-        let canonical_codex = std::fs::canonicalize(canonical_codex).unwrap();
+        let canonical_codex = dunce::canonicalize(canonical_codex).unwrap();
         let home = root.path().to_str().unwrap();
 
         let codex = provider_state_environment("codex", home, codex_profile.clone()).unwrap();
@@ -3075,19 +3115,31 @@ command = "/unchanged/server"
             home.to_str().unwrap(),
             Some("acc-crispy"),
             Some(account.to_str().unwrap()),
-        )
-        .unwrap();
+        );
+        #[cfg(unix)]
+        let environment = environment.unwrap();
+        #[cfg(windows)]
+        let environment = {
+            assert_eq!(environment.unwrap_err(), platform::multiple_accounts());
+            // The state roots themselves still use the provider's spelling.
+            provider_state_environment(
+                "codex",
+                home.to_str().unwrap(),
+                account.canonicalize().unwrap(),
+            )
+            .unwrap()
+        };
 
         assert_eq!(
             environment.values().get("CODEX_HOME").map(String::as_str),
-            std::fs::canonicalize(&account).unwrap().to_str()
+            dunce::canonicalize(&account).unwrap().to_str()
         );
         assert_eq!(
             environment
                 .values()
                 .get("CODEX_SQLITE_HOME")
                 .map(String::as_str),
-            std::fs::canonicalize(&canonical).unwrap().to_str()
+            dunce::canonicalize(&canonical).unwrap().to_str()
         );
     }
 

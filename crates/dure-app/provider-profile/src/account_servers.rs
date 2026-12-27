@@ -123,6 +123,16 @@ impl<'a> ServerAccounts<'a> {
         to: &Path,
         chosen: &[ChosenServer],
     ) -> Result<Vec<CopiedServer>, String> {
+        crate::require_multiple_accounts()?;
+        self.copy_settings(from, to, chosen)
+    }
+
+    pub(super) fn copy_settings(
+        &self,
+        from: &Path,
+        to: &Path,
+        chosen: &[ChosenServer],
+    ) -> Result<Vec<CopiedServer>, String> {
         let to = require_owned_real_directory(to, "profile directory")?;
         let name = to.file_name().and_then(|name| name.to_str());
         let (Some(root), Some(name)) = (to.parent(), name) else {

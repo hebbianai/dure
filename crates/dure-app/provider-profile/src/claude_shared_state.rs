@@ -61,7 +61,7 @@ pub(crate) const TRUST_WAIT: Duration = Duration::from_secs(15);
 /// of that repository's trust.
 pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool, String> {
     let source = read_source("unattended-launch".into(), config.to_path_buf())?;
-    let workspace = workspace.canonicalize().map_err(|_| {
+    let workspace = dunce::canonicalize(workspace).map_err(|_| {
         error(
             "credential_shared_state_source_invalid",
             "workspace is unavailable",
@@ -73,7 +73,7 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
             .map_or_else(|error| error.kind() != ErrorKind::NotFound, |_| true)
     });
     let accepted = |folder: &Path| {
-        crate::trust_file::folder_names(folder).any(|folder| {
+        folder.to_str().is_some_and(|folder| {
             source.state.get(&SharedKey::ProjectField(
                 folder.into(),
                 "hasTrustDialogAccepted".into(),
@@ -101,6 +101,7 @@ pub(crate) fn trust_folder_until(
     folder: &str,
     deadline: Instant,
 ) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     if workspace_trusted(state, Path::new(folder))? {
         return Ok(false);
     }
@@ -128,7 +129,12 @@ fn edit(
         return Ok(false);
     }
     let file = settings_file(state);
+    #[cfg(unix)]
     let _folder = file.lock(deadline.saturating_duration_since(Instant::now()))?;
+    // On Windows the directory lock below already serializes every writer
+    // of this file. Check the parent without leaving a lock file in the home.
+    #[cfg(windows)]
+    file.owned_folder()?;
     let _claude = ClaudeFileLock::take(state, deadline)?;
     file.edit_locked(|| {}, change)
 }
@@ -144,6 +150,7 @@ pub(crate) fn settings_file(path: &Path) -> crate::trust_file::TrustFile<'_> {
 
 /// Whether `state` holds an answer that trusts exactly `folder`.
 pub(crate) fn lists_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     let source = read_source("folder-answer".into(), state.to_path_buf())?;
     let answer = SharedKey::ProjectField(folder.into(), "hasTrustDialogAccepted".into());
     Ok(source.state.get(&answer) == Some(&Value::Bool(true)))
@@ -152,6 +159,7 @@ pub(crate) fn lists_folder(state: &Path, folder: &str) -> Result<bool, String> {
 /// Takes out the answer for exactly `folder` and leaves everything else Claude
 /// keeps about it. The other accounts drop it when their state next converges.
 pub(crate) fn untrust_folder(state: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     edit(state, Instant::now() + TRUST_WAIT, |document| {
         Ok(document
             .get_mut("projects")

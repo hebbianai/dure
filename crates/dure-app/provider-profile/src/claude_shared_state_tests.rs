@@ -6,7 +6,7 @@ fn unattended_workspace_trust_reads_prior_decisions_without_writing() {
     let workspace = root.path().join("project");
     let child = workspace.join("child");
     std::fs::create_dir_all(&child).unwrap();
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(workspace).unwrap();
     let config = root.path().join(".claude.json");
     assert!(!workspace_trusted(&config, &child).unwrap());
     assert!(!config.exists());
@@ -17,7 +17,7 @@ fn unattended_workspace_trust_reads_prior_decisions_without_writing() {
     let before = std::fs::read(&config).unwrap();
     assert!(workspace_trusted(&config, &child).unwrap());
     assert_eq!(std::fs::read(&config).unwrap(), before);
-    document["projects"][child.canonicalize().unwrap().to_str().unwrap()] =
+    document["projects"][dunce::canonicalize(&child).unwrap().to_str().unwrap()] =
         serde_json::json!({"hasTrustDialogAccepted": false});
     std::fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
     // Claude Code 2.1.354 starts here too: `false` does not make it ask.
@@ -34,7 +34,7 @@ fn unattended_workspace_trust_reads_prior_decisions_without_writing() {
 #[test]
 fn workspace_trust_covers_the_folders_claude_opens_without_asking() {
     let root = tempfile::tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    let base = dunce::canonicalize(root.path()).unwrap();
     let git = |directory: &Path, arguments: &[&str]| {
         let mut command = Command::new("git");
         for (name, _) in std::env::vars_os() {
@@ -139,8 +139,10 @@ fn workspace_trust_covers_the_folders_claude_opens_without_asking() {
         let mut projects = serde_json::json!({});
         for (folder, answer) in [(Some(accepted), true), (refused, false)] {
             if let Some(folder) = folder {
-                projects[base.join(folder).to_str().unwrap()] =
-                    serde_json::json!({ "hasTrustDialogAccepted": answer });
+                projects[base
+                    .join(PathBuf::from_iter(folder.split('/')))
+                    .to_str()
+                    .unwrap()] = serde_json::json!({ "hasTrustDialogAccepted": answer });
             }
         }
         let document = serde_json::json!({ "projects": projects });
@@ -921,7 +923,7 @@ fn a_rollback_is_done_before_claudes_locks_are_given_back() {
 #[test]
 fn recording_or_taking_back_trust_waits_for_claude() {
     let fixture = shared();
-    let folder = fixture.home.canonicalize().unwrap();
+    let folder = dunce::canonicalize(&fixture.home).unwrap();
     let folder = folder.to_str().unwrap();
     let state = fixture.path("b");
     for change in [trust_folder, untrust_folder] {

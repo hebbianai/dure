@@ -32,7 +32,9 @@ impl UsageHome for TestHome {
 
 fn in_home<R: AccountUsageReader>(root: &Path) -> ProviderAccounts<R> {
     ProviderAccounts::new(Arc::new(TestHome {
-        root: root.to_path_buf(),
+        // A fresh Dure home, created by keep_private. The system temporary
+        // directory can belong to Administrators on Windows.
+        root: root.join(".dure"),
         person: Some(root.join(PERSON_HOME)),
     }))
 }
@@ -329,7 +331,7 @@ fn reading(used: f64) -> ClaudeUsageReading {
 #[test]
 fn claude_readings_survive_failures_and_restarts() {
     let root = tempfile::tempdir().unwrap();
-    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let cache = root.path().join(".dure").join(CLAUDE_USAGE_CHECK);
     let accounts = in_home::<ClaudeShaped>(root.path());
     let account = UsageAccount {
         credential_id: Some("acc-a".into()),
@@ -358,6 +360,7 @@ fn claude_readings_survive_failures_and_restarts() {
     assert_eq!(stored["snapshots"][0]["windows"][0]["kind"], "modelWeekly");
     assert_eq!(stored["snapshots"][0]["windows"][0]["usedPercent"], 100.0);
     assert_eq!(stored["snapshots"][0]["extraUsage"]["isEnabled"], true);
+    dure_private_files::assert_owner_directory(cache.parent().unwrap()).unwrap();
     dure_private_files::assert_owner_regular_file(&cache).unwrap();
     #[cfg(unix)]
     {
@@ -393,7 +396,7 @@ fn claude_readings_survive_failures_and_restarts() {
 #[test]
 fn an_account_kept_under_another_id_goes_on_from_its_folders_reading() {
     let root = tempfile::tempdir().unwrap();
-    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let cache = root.path().join(".dure").join(CLAUDE_USAGE_CHECK);
     let account = |id: &str, folder: &str| UsageAccount {
         credential_id: Some(id.into()),
         directory: Some(root.path().join(folder)),
@@ -981,7 +984,12 @@ async fn an_expired_login_is_renewed_at_most_once_per_interval_and_read_again() 
         )
     );
     let stored: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(root.path().join("renewing-usage-snapshots.json")).unwrap(),
+        &std::fs::read(
+            root.path()
+                .join(".dure")
+                .join("renewing-usage-snapshots.json"),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(stored["snapshots"][0]["renewal"]["outcome"], "failed");
@@ -1105,7 +1113,7 @@ async fn a_login_that_keeps_changing_leaves_the_snapshot_as_it_was() {
 #[test]
 fn a_host_that_defers_reads_the_other_hosts_readings_and_writes_none() {
     let root = tempfile::tempdir().unwrap();
-    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let cache = root.path().join(".dure").join(CLAUDE_USAGE_CHECK);
     let checking = in_home::<ClaudeShaped>(root.path());
     let deferring = in_home::<ClaudeShaped>(root.path());
     let account = UsageAccount {
@@ -1155,7 +1163,7 @@ fn a_host_that_defers_reads_the_other_hosts_readings_and_writes_none() {
 #[test]
 fn a_host_that_checks_here_again_goes_on_from_the_other_hosts_latest_file() {
     let root = tempfile::tempdir().unwrap();
-    let cache = root.path().join(CLAUDE_USAGE_CHECK);
+    let cache = root.path().join(".dure").join(CLAUDE_USAGE_CHECK);
     let checking = in_home::<ClaudeShaped>(root.path());
     let deferring = in_home::<ClaudeShaped>(root.path());
     let account = |name: &str| UsageAccount {

@@ -206,7 +206,7 @@ pub(crate) fn ledger_id(entry: &Entry) -> (u64, u64) {
 /// all the way to the root and fail closed on an unverified ancestor.
 pub(crate) fn profile_root() -> Option<PathBuf> {
     let profile = PathBuf::from(std::env::var_os("USERPROFILE")?);
-    profile.canonicalize().ok()
+    dunce::canonicalize(profile).ok()
 }
 
 pub(crate) fn safe_parent(folder: &Path, above: usize) -> io::Result<bool> {

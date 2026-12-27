@@ -63,7 +63,7 @@ struct Worktree {
 impl Claim {
     pub(crate) fn copy(settings: &Path, entry: &str) -> Self {
         Self {
-            settings: settings.into(),
+            settings: dunce::simplified(settings).into(),
             entry: entry.into(),
             state: ClaimState::Changing,
             worktree: None,
@@ -79,7 +79,7 @@ impl Claim {
         let (device, inode) = ledger_id(&folder);
         Ok(Self {
             worktree: Some(Worktree {
-                repository: repository.into(),
+                repository: dunce::simplified(repository).into(),
                 device,
                 inode,
             }),
@@ -276,7 +276,7 @@ fn read<T>(path: &Path, list: fn(&Value) -> Result<Vec<T>, String>) -> Result<Ve
 }
 
 fn path(dure_home: &Path) -> PathBuf {
-    dure_home.join("worktree-trust/antigravity.json")
+    dunce::simplified(dure_home).join("worktree-trust/antigravity.json")
 }
 
 fn file(path: &Path) -> TrustFile<'_> {

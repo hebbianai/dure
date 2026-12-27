@@ -1119,6 +1119,7 @@ name = "dure-provider-profile"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "dunce",
  "dure-app",
  "dure-git-checkout",
  "dure-private-files",

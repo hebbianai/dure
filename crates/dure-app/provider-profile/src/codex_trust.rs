@@ -33,9 +33,8 @@ pub(crate) fn settings_file(path: &Path) -> TrustFile<'_> {
 /// question of Dure's goes against: that is an error here.
 pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool, String> {
     let document = read(config)?;
-    let workspace = workspace
-        .canonicalize()
-        .map_err(|_| "workspace is unavailable".to_string())?;
+    let workspace =
+        dunce::canonicalize(workspace).map_err(|_| "workspace is unavailable".to_string())?;
     let checkout = workspace
         .ancestors()
         .find(|folder| std::fs::symlink_metadata(folder.join(".git")).is_ok());
@@ -43,7 +42,7 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
     let levels = [Some(workspace.as_path()), checkout, repository.as_deref()]
         .into_iter()
         .flatten()
-        .flat_map(crate::trust_file::folder_names);
+        .filter_map(Path::to_str);
     for folder in levels {
         match level(&document, folder)? {
             Some("trusted") => return Ok(true),
@@ -56,12 +55,14 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
 
 /// Whether exactly `folder` is recorded as trusted.
 pub(crate) fn lists(config: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     Ok(level(&read(config)?, folder)? == Some("trusted"))
 }
 
 /// Adds the person's answer for `folder`, and says whether it wrote. Nothing is
 /// written where Codex would not ask, or over another answer.
 pub(crate) fn trust_folder(config: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     if workspace_trusted(config, Path::new(folder))? {
         return Ok(false);
     }
@@ -98,6 +99,7 @@ pub(crate) fn trust_folder(config: &Path, folder: &str) -> Result<bool, String> 
 
 /// Takes out the answer for exactly `folder` that Dure wrote.
 pub(crate) fn untrust_folder(config: &Path, folder: &str) -> Result<bool, String> {
+    let folder = crate::trust_file::folder_key(folder);
     settings_file(config).edit_text(|source| {
         let mut wanted = parse(source)?;
         if level(&wanted, folder)? != Some("trusted") {

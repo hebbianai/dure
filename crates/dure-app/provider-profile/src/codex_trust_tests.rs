@@ -15,7 +15,7 @@ fn config(source: &str) -> Config {
     let name = "a \"folder\"";
     #[cfg(windows)]
     let name = "a 'folder'";
-    let folder = root.path().canonicalize().unwrap().join(name);
+    let folder = dunce::canonicalize(root.path()).unwrap().join(name);
     std::fs::create_dir(&folder).unwrap();
     let path = root.path().join("config.toml");
     std::fs::write(&path, source).unwrap();

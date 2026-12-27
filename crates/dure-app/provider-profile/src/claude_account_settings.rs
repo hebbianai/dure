@@ -130,7 +130,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let home = root.path().canonicalize().unwrap();
+            let home = dunce::canonicalize(root.path()).unwrap();
             let account = home.join(".dure/accounts/claude-work");
             let cwd = home.join("project");
             for directory in [&account, &cwd, &home.join(".claude"), &home.join("control")] {

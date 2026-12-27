@@ -55,7 +55,7 @@ impl Profile {
     }
 
     fn save_decisions(&self) -> toml::Value {
-        let prefix = std::fs::canonicalize(&self.account).unwrap();
+        let prefix = dunce::canonicalize(&self.account).unwrap();
         let decisions = toml::Value::Table(toml::Table::from_iter([
             (
                 format!("{}:session_start:2:0", prefix.join("hooks.json").display()),
@@ -171,7 +171,7 @@ fn canonical_hook_trust_does_not_replace_an_account_disable() {
     let profile = Profile::new();
     profile.prepare();
     let decisions = profile.save_decisions();
-    let canonical = std::fs::canonicalize(profile.canonical.join("config.toml")).unwrap();
+    let canonical = dunce::canonicalize(profile.canonical.join("config.toml")).unwrap();
     std::fs::write(
         &canonical,
         format!(

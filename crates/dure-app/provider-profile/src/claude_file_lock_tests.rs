@@ -64,7 +64,7 @@ fn a_held_lock_is_kept_fresh_and_one_that_went_stale_is_lost() {
     let path = root.path().join(".claude.json.lock");
     let touch = |ago: u64| {
         let touched = SystemTime::now() - Duration::from_secs(ago);
-        lock.folder.set_modified(touched).unwrap();
+        lock.folder.as_ref().unwrap().set_modified(touched).unwrap();
     };
     touch(8);
     lock.refresh().unwrap();
@@ -90,4 +90,26 @@ fn a_lock_another_process_made_since_stays() {
     assert!(lock.refresh().is_err());
     drop(lock);
     assert!(path.is_dir());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_waiter_takes_the_lock_after_the_previous_holder_closes_it() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join(".claude.json");
+    let first = ClaudeFileLock::take(&file, Instant::now()).unwrap();
+    // An observer can keep deletion pending even after the holder releases.
+    let observer = claude_lock_folder(&lock_path(&file)).unwrap();
+    std::thread::scope(|scope| {
+        let waiter =
+            scope.spawn(|| ClaudeFileLock::take(&file, Instant::now() + Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiter.is_finished());
+        drop(first);
+        std::thread::sleep(Duration::from_millis(50));
+        drop(observer);
+        let next = waiter.join().unwrap().unwrap();
+        next.refresh().unwrap();
+    });
+    assert!(!lock_path(&file).exists());
 }

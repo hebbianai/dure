@@ -178,7 +178,7 @@ async fn probe_profile(
     {
         return Err(NOT_SIGNED_IN);
     }
-    let mut probe = Command::new(&command.executable);
+    let mut probe = Command::new(dunce::simplified(&command.executable));
     probe
         // App Server is the complete probe interface. TUI execution policy
         // flags are unrelated to this protocol and have changed across Codex
@@ -190,7 +190,7 @@ async fn probe_profile(
         // leaving its staging copy in CODEX_HOME every poll. Codex ignores an
         // unrecognized feature override, so older releases still start.
         .args(["-c", "features.plugins=false"])
-        .current_dir(home)
+        .current_dir(dunce::simplified(home))
         .env_clear()
         .envs(
             command
@@ -201,9 +201,9 @@ async fn probe_profile(
         // The selected profile's auth.json is the credential authority. A
         // login-shell token must not silently turn every profile probe into
         // the same ambient account.
-        .env("HOME", home)
-        .env("CODEX_HOME", codex_home)
-        .env("CODEX_SQLITE_HOME", sqlite_home)
+        .env("HOME", dunce::simplified(home))
+        .env("CODEX_HOME", dunce::simplified(codex_home))
+        .env("CODEX_SQLITE_HOME", dunce::simplified(sqlite_home))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
