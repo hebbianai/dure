@@ -407,15 +407,21 @@ pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
     }
 }
 
-/// Take back the one-time code drawn for `device_id`, unless a phone has
-/// redeemed it. The server keys its SSH invite gave go as a removed phone's do
-/// ([`removed_phones::settle_code`]): the app goes on with a server that is off.
+/// End a pairing code without removing a phone that used it. An unused
+/// invite's keys go through the same removal queue as a removed phone's.
 #[tauri::command]
 pub async fn hub_code_withdraw(
     app: tauri::AppHandle,
     device_id: String,
+    legacy: Option<bool>,
 ) -> Result<Withdrawal, String> {
-    withdraw_code(&app, &device_id).await
+    let outcome = withdraw_code(&app, &device_id).await;
+    // A retained legacy phone keeps its keys, but its old SSH listener
+    // must not accept another request, even if the hub failed to answer.
+    if legacy == Some(true) && matches!(outcome, Ok(Withdrawal::Redeemed) | Err(_)) {
+        app.state::<crate::mobile_pairing::PairingProcess>().stop_for(&device_id);
+    }
+    outcome
 }
 
 async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdrawal, String> {

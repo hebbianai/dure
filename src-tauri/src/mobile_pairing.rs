@@ -95,7 +95,6 @@ pub struct PairingStartRequest {
     pub(crate) address: String,
     pub(crate) port: u16,
     pub(crate) ttl_seconds: u64,
-    pub(crate) inventory: Option<String>,
     pub(crate) ssh_host_ids: Vec<String>,
     pub(crate) remote_only: bool,
     /// 이 페어링을 기록할 신원. 허브가 방금 발급한 기기 id 를 그대로 넘긴다.
@@ -334,10 +333,6 @@ fn pairing_arguments(request: &PairingStartRequest) -> Vec<String> {
         "--print-payload".to_string(),
         "--writable".to_string(),
     ];
-    if let Some(path) = request.inventory.as_deref().filter(|path| !path.is_empty()) {
-        arguments.push("--inventory".to_string());
-        arguments.push(path.to_string());
-    }
     if request.remote_only {
         arguments.push("--remote-only".to_string());
     }
@@ -345,13 +340,54 @@ fn pairing_arguments(request: &PairingStartRequest) -> Vec<String> {
         arguments.push("--device-id".to_string());
         arguments.push(id.to_string());
     }
-    // Omitting the flag means all hosts. Keep each ID opaque even if it starts with '-'.
-    if request.ssh_host_ids.is_empty() {
-        arguments.push("--host-ids".to_string());
-    } else {
-        arguments.extend(request.ssh_host_ids.iter().map(|id| format!("--host-ids={id}")));
-    }
     arguments
+}
+
+fn channel_inventory() -> Result<std::path::PathBuf, String> {
+    crate::app_channel::current()
+        .map(|channel| channel.control_dir.join("agents.json"))
+        .map_err(|error| format!("Could not locate the current server list: {error}"))
+}
+
+/// Keep the temporary file alive until Hmux has read the inventory and
+/// printed the payload. Dropping it also covers a failed spawn or start.
+fn prepare_pairing(
+    command: &mut Command,
+    request: &PairingStartRequest,
+    supports_host_ids: bool,
+    inventory: &std::path::Path,
+) -> Result<Option<tempfile::NamedTempFile>, String> {
+    if !supports_host_ids && !request.ssh_host_ids.is_empty() {
+        return Err("hmux_pairing_update_required".to_string());
+    }
+    command.args(pairing_arguments(request));
+    if !supports_host_ids {
+        use std::io::Write as _;
+        let empty = tempfile::NamedTempFile::new()
+            .and_then(|mut file| {
+                file.write_all(br#"{"sshHosts":[]}"#)?;
+                Ok(file)
+            })
+            .map_err(|error| format!("Could not prepare an empty server list: {error}"))?;
+        command.arg("--inventory").arg(empty.path());
+        return Ok(Some(empty));
+    }
+    if inventory.as_os_str().is_empty() {
+        return Err("No server list was specified".into());
+    }
+    command.arg("--inventory").arg(inventory);
+    // A bare option selects none. Keep IDs opaque even if they start with '-'.
+    if request.ssh_host_ids.is_empty() {
+        command.arg("--host-ids");
+    } else {
+        command.args(
+            request
+                .ssh_host_ids
+                .iter()
+                .map(|id| format!("--host-ids={id}")),
+        );
+    }
+    Ok(None)
 }
 
 /// 페어링을 시작하고, 페이로드를 받으면 그것을 돌려준다.
@@ -372,14 +408,15 @@ pub async fn mobile_pairing_start(
     state.stop();
 
     let binary = resolve_hmux(&app)?;
-    if !crate::hmux::supports_pairing_host_ids(&binary)? {
-        return Err("hmux_pairing_update_required".to_string());
-    }
     let mut command = Command::new(&binary);
+    command.arg("pair").arg("start");
+    let _empty = prepare_pairing(
+        &mut command,
+        &request,
+        crate::hmux::supports_pairing_host_ids(&binary)?,
+        &channel_inventory()?,
+    )?;
     command
-        .arg("pair")
-        .arg("start")
-        .args(pairing_arguments(&request))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -637,10 +674,7 @@ fn remove_ssh_keys(
     if listed.is_empty() {
         return Ok(Vec::new());
     }
-    let inventory = crate::app_channel::current()
-        .map_err(|error| format!("Could not locate the current server list: {error}"))?
-        .control_dir
-        .join("agents.json");
+    let inventory = channel_inventory()?;
     let inventory = inventory.is_file().then_some(inventory);
     remove_each(&listed, forget_unreachable, |id| {
         let mut command = Command::new(binary);
@@ -841,12 +875,11 @@ mod tests {
     /// 이 플래그가 빠지면 그 폰은 그 상자의 모든 세션에서 영구히 관찰자가 되고,
     /// 화면의 "입력 켜기" 버튼은 눌러도 아무 일이 없다 — 다시 짝짓기 전까지.
     /// 조용히 사라지는 종류의 값이라, 사라졌다는 것을 여기서만 알 수 있다.
-    fn request(inventory: Option<&str>, remote_only: bool) -> PairingStartRequest {
+    fn request(remote_only: bool) -> PairingStartRequest {
         PairingStartRequest {
             address: "100.64.0.1".to_string(),
             port: 4830,
             ttl_seconds: 120,
-            inventory: inventory.map(str::to_string),
             ssh_host_ids: Vec::new(),
             remote_only,
             device_id: None,
@@ -854,18 +887,72 @@ mod tests {
     }
 
     #[test]
+    fn older_hmux_can_only_receive_a_private_empty_inventory() {
+        let mut command = Command::new("hmux");
+        let mut asked = request(true);
+        let real = std::path::Path::new("active-channel/agents.json");
+        asked.ssh_host_ids.push("build".into());
+        assert_eq!(
+            prepare_pairing(&mut command, &asked, false, real).unwrap_err(),
+            "hmux_pairing_update_required"
+        );
+        assert_eq!(command.get_args().count(), 0);
+        asked.ssh_host_ids.clear();
+        let temporary = prepare_pairing(&mut command, &asked, false, real)
+            .unwrap()
+            .unwrap();
+        let file = temporary.path().to_owned();
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--inventory" && pair[1] == file));
+        assert!(!args
+            .iter()
+            .any(|arg| arg.to_string_lossy().starts_with("--host-ids")));
+        assert_ne!(file, real);
+        assert_eq!(std::fs::read(&file).unwrap(), br#"{"sshHosts":[]}"#);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+        drop(temporary);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn pairing_names_the_channel_inventory_even_when_it_does_not_exist_yet() {
+        let mut command = Command::new("hmux");
+        let mut asked = request(true);
+        asked.ssh_host_ids.push("lab".into());
+        let inventory = std::path::Path::new("active-channel/agents.json");
+        assert!(prepare_pairing(&mut command, &asked, true, inventory)
+            .unwrap()
+            .is_none());
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--inventory" && pair[1] == inventory));
+        assert!(command.get_args().any(|arg| arg == "--host-ids=lab"));
+    }
+
+    #[test]
     fn a_selection_is_explicit_even_when_empty_and_ids_are_opaque() {
-        let mut asked = request(None, true);
-        assert!(pairing_arguments(&asked).contains(&"--host-ids".to_string()));
+        let mut asked = request(true);
+        let inventory = std::path::Path::new("agents.json");
+        let mut command = Command::new("hmux");
+        prepare_pairing(&mut command, &asked, true, inventory).unwrap();
+        assert!(command.get_args().any(|arg| arg == "--host-ids"));
         asked.ssh_host_ids = vec!["a,b".into(), "--port".into()];
-        let args = pairing_arguments(&asked);
-        assert!(args.contains(&"--host-ids=a,b".to_string()));
-        assert!(args.contains(&"--host-ids=--port".to_string()));
+        let mut command = Command::new("hmux");
+        prepare_pairing(&mut command, &asked, true, inventory).unwrap();
+        assert!(command.get_args().any(|arg| arg == "--host-ids=a,b"));
+        assert!(command.get_args().any(|arg| arg == "--host-ids=--port"));
     }
 
     #[test]
     fn a_paired_phone_is_given_input_authority() {
-        let arguments = pairing_arguments(&request(None, false));
+        let arguments = pairing_arguments(&request(false));
 
         assert!(
             arguments.iter().any(|argument| argument == "--writable"),
@@ -876,18 +963,20 @@ mod tests {
     /// 인자를 덧붙이는 자리가 늘어도 순서와 짝이 흔들리지 않아야 한다.
     #[test]
     fn optional_arguments_travel_as_pairs() {
-        let arguments = pairing_arguments(&request(Some("/tmp/inventory"), true));
+        let mut command = Command::new("hmux");
+        let inventory = std::path::Path::new("/tmp/inventory");
+        prepare_pairing(&mut command, &request(true), true, inventory).unwrap();
+        let arguments: Vec<_> = command.get_args().collect();
+        assert!(arguments
+            .windows(2)
+            .any(|pair| pair[0] == "--inventory" && pair[1] == inventory));
+        assert!(command.get_args().any(|arg| arg == "--remote-only"));
 
-        let inventory = arguments
-            .iter()
-            .position(|argument| argument == "--inventory")
-            .expect("인벤토리 인자");
-        assert_eq!(arguments.get(inventory + 1).map(String::as_str), Some("/tmp/inventory"));
-        assert!(arguments.iter().any(|argument| argument == "--remote-only"));
-
-        // 빈 문자열은 경로가 아니다 — 그대로 넘기면 hmux 가 빈 파일을 찾는다.
-        let empty = pairing_arguments(&request(Some(""), false));
-        assert!(!empty.iter().any(|argument| argument == "--inventory"));
+        let mut empty = Command::new("hmux");
+        assert!(
+            prepare_pairing(&mut empty, &request(false), true, std::path::Path::new("")).is_err()
+        );
+        assert!(!empty.get_args().any(|arg| arg == "--inventory"));
     }
 
     /// 화면의 삭제가 서버의 키까지 지우려면, 그 키가 화면이 아는 이름으로
@@ -895,7 +984,7 @@ mod tests {
     /// 허브의 기기 목록과 이어지지 않는다 — 삭제는 절반만 일어난다.
     #[test]
     fn the_hub_identity_travels_into_the_ssh_pairing() {
-        let mut asked = request(None, true);
+        let mut asked = request(true);
         asked.device_id = Some("device_2f9c81aa".to_string());
 
         let arguments = pairing_arguments(&asked);

@@ -39,10 +39,13 @@ export function PairingServers({
 	excluded: ReadonlySet<string>;
 	onChange: (excluded: ReadonlySet<string>) => void;
 }) {
+	const names = hosts.map(({ name, host }) => name.trim() || host);
+	const counts = new Map<string, number>();
+	for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
 	return (
 		<fieldset className="flex min-w-0 flex-col gap-2 text-sm">
 			<legend className="mb-2.5">{t("settings.mobile.pair.servers")}</legend>
-			{hosts.map(({ id, name, host }) => (
+			{hosts.map(({ id, host, user }, index) => (
 				<label key={id} className="flex min-w-0 items-start gap-2">
 					<input
 						type="checkbox"
@@ -55,7 +58,9 @@ export function PairingServers({
 							onChange(next);
 						}}
 					/>
-					<HostNameText text={name.trim() || host} />
+					<HostNameText
+						text={counts.get(names[index]) === 1 ? names[index] : `${names[index]} ${user}@${host}`}
+					/>
 				</label>
 			))}
 		</fieldset>

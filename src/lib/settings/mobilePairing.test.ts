@@ -103,6 +103,13 @@ describe("pairingCodeState", () => {
 		expect(pairingCodeState({ deviceId: "phone-1" }, [listed], true)).toEqual({ kind: "open" });
 	});
 
+	it("shows a legacy phone only after the hub confirms a connection", () => {
+		const legacy = { deviceId: "phone-1" };
+		const phone = { device_id: "phone-1", label: "My phone", connected: true };
+		expect(pairingCodeState(legacy, [{ ...phone, connected: false }], false)).toEqual({ kind: "open" });
+		expect(pairingCodeState(legacy, [phone], false)).toEqual({ kind: "paired", device: phone });
+	});
+
 	/** A clock set back, or a computer that slept, never keeps a code alive. */
 	it("ends a code on whichever clock gets there first", () => {
 		expect(codeEnded(code, { wallMs: 999, monoMs: 49 })).toBe(false);

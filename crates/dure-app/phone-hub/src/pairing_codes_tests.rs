@@ -461,6 +461,57 @@ fn a_phone_repeats_its_redemption_after_the_hub_started_again() {
     assert_eq!(registry.load().unwrap(), [device]);
 }
 
+#[test]
+fn withdrawing_a_legacy_code_keeps_only_a_phone_that_connected() {
+    let hub = hub();
+    let registry = hub.registry();
+    for connected in [true, false] {
+        let phone = registry.register("Phone".into()).unwrap();
+        let id = &phone.device_id;
+        if connected {
+            registry.record_connection(id).unwrap();
+        }
+        let listed = registry.list(None).unwrap();
+        let row = listed.iter().find(|row| row.device_id == *id).unwrap();
+        assert_eq!(serde_json::to_value(row).unwrap()["connected"], connected);
+        let outcome = hub.codes.withdraw(registry, id).unwrap();
+        assert_eq!(
+            outcome,
+            if connected {
+                Withdrawal::Redeemed
+            } else {
+                Withdrawal::Withdrawn
+            }
+        );
+        assert_eq!(
+            registry
+                .load()
+                .unwrap()
+                .iter()
+                .any(|row| row.device_id == *id),
+            connected
+        );
+    }
+}
+
+#[test]
+fn withdrawing_a_legacy_code_rechecks_a_connection_after_the_last_list() {
+    let hub = hub();
+    let registry = hub.registry();
+    let id = registry.register("Phone".into()).unwrap().device_id;
+    let _before_connection = registry.list(None).unwrap();
+    registry.record_connection(&id).unwrap();
+    assert_eq!(
+        hub.codes.withdraw(registry, &id).unwrap(),
+        Withdrawal::Redeemed
+    );
+    let unused = registry.register("Unused".into()).unwrap();
+    assert_eq!(
+        hub.codes.withdraw(registry, &unused.device_id).unwrap(),
+        Withdrawal::Withdrawn
+    );
+}
+
 /// A screen that draws a new code takes the old one back, and must never
 /// remove the phone that has just used it.
 #[test]

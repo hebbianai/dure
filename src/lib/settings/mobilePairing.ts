@@ -107,8 +107,10 @@ export function pairingCodeState(
 	devices: readonly PairedDevice[],
 	ended: boolean,
 ): PairingCodeState {
-	if (code.endsAt === undefined) return { kind: "open" };
 	const device = devices.find((device) => device.device_id === code.deviceId);
+	if (code.endsAt === undefined) {
+		return device?.connected ? { kind: "paired", device } : { kind: "open" };
+	}
 	if (device) return { kind: (device.redeemed?.connected ?? true) ? "paired" : "used", device };
 	return { kind: ended ? "expired" : "open" };
 }

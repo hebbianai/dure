@@ -60,9 +60,10 @@ beforeEach(() => {
 	});
 	ipc.hubRemovals.mockResolvedValue([]);
 	ipc.onHubRemovals.mockResolvedValue(() => {});
-	ipc.hubCodeWithdraw.mockImplementation(async (id: string) =>
-		listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn",
-	);
+	ipc.hubCodeWithdraw.mockImplementation(async (id: string, legacy?: boolean) => {
+		if (legacy) listed = listed.filter((device) => device.device_id !== id || device.connected);
+		return listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn";
+	});
 	ipc.hubHostState.mockResolvedValue({ route: "backend", notice: null });
 	ipc.onHubHostState.mockResolvedValue(() => {});
 	ipc.hubConnectionOn.mockResolvedValue(true);
@@ -396,6 +397,7 @@ describe("a one-time pairing code", () => {
 		await openPairing();
 		ipc.hubCodeWithdraw.mockRejectedValueOnce("The backend did not answer");
 		await press("settings.mobile.pair.regenerate");
+		await press("common.viewErrorDetails");
 		expect(screen.getByText("The backend did not answer")).toBeTruthy();
 		expect(qr()).toBeNull();
 
@@ -419,7 +421,7 @@ describe("a one-time pairing code", () => {
 		// Today's code registered its device when it was drawn, so taking it
 		// back removes that device, as "New code" always has for it.
 		await press("settings.mobile.pair.useOneTime");
-		expect(ipc.hubDeviceRevoke).toHaveBeenLastCalledWith("phone-2", undefined, []);
+		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-2", true);
 		expect(ipc.hubPairingOffer.mock.calls[2][3]).toBe(true);
 		expect(listed).toEqual([]);
 	});
@@ -433,9 +435,10 @@ describe("a one-time pairing code", () => {
 		expect(button("settings.mobile.pair.useOneTime")).toBeNull();
 		expect(button("common.done")?.disabled).toBe(false);
 
-		// Its device is on the list, where the person can remove it.
+		// An unused legacy registration ends with the step too.
 		page.unmount();
-		expect(ipc.hubCodeWithdraw).not.toHaveBeenCalled();
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1", true]]);
+		expect(listed).toEqual([]);
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 	});
 });

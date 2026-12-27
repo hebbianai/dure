@@ -459,6 +459,8 @@ export const remoteLoginPosture = () =>
 
 export interface PairedDevice {
 	device_id: string;
+	/** Whether this phone has ever connected. Older hubs omit this. */
+	connected?: boolean;
 	label: string;
 	/** Set on a phone that redeemed a one-time code: when, and whether it has
 	 *  connected since. */
@@ -578,11 +580,9 @@ export const onHubRemovals = (callback: () => void): Promise<UnlistenFn> =>
  *  it stays paired. */
 export type CodeWithdrawal = "withdrawn" | "redeemed" | "gone";
 
-/** Take back the one-time code drawn for `deviceId`, unless a phone has used it.
- *  The server keys its SSH invite gave go as a removed phone's do
- *  ({@link hubRemovals}). */
-export const hubCodeWithdraw = (deviceId: string) =>
-	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId });
+/** End the code and its SSH invite. The hub keeps a phone that used it. */
+export const hubCodeWithdraw = (deviceId: string, legacy?: boolean) =>
+	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId, legacy });
 
 export interface PairingOffer {
 	/** QR로 그릴 문자열. `dure-hub:4?o=…`, or `dure-hub:3?o=…` for older phone

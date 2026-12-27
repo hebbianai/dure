@@ -895,6 +895,7 @@ mod tests {
         assert_eq!(
             hub.devices().await,
             Ok(vec![PairedDevice {
+                connected: None,
                 device_id: "phone-1".into(),
                 label: "Phone".into(),
                 redeemed: None,

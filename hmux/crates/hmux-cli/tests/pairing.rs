@@ -496,6 +496,36 @@ fn losing_a_selected_server_after_sending_the_key_does_not_stop_the_next_one() {
 }
 
 #[test]
+fn only_selected_rows_must_be_valid_and_omission_still_checks_every_row() {
+    for (field, malformed) in [
+        ("port", serde_json::json!("bad")),
+        ("host", serde_json::json!("")),
+        ("user", serde_json::Value::Null),
+    ] {
+        let fixture = Fixture::remote_only();
+        let mut registry: serde_json::Value =
+            serde_json::from_slice(&read(&fixture.inventory())).unwrap();
+        registry["sshHosts"][1][field] = malformed;
+        std::fs::write(fixture.inventory(), registry.to_string()).unwrap();
+        for args in [&[][..], &["--host-ids", "archive"][..]] {
+            let output = fixture
+                .command()
+                .args(["pair", "start", "--remote-only"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(output.stdout.is_empty());
+            assert!(!fixture.path("ssh.log").exists());
+        }
+        let pairing = fixture.start_pairing_with(&["--remote-only", "--host-ids=build"]);
+        let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(9)));
+        assert_eq!(answer["hosts"][0]["id"], "build");
+        assert!(pairing.finish().0);
+    }
+}
+
+#[test]
 fn offline_uses_the_same_selection() {
     let fixture = Fixture::remote_only();
     let output = fixture

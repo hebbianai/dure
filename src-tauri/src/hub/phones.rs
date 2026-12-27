@@ -734,7 +734,6 @@ impl SshInvites for AppInvites {
                 address: address.to_string(),
                 port: 0,
                 ttl_seconds: CODE_LIFETIME.as_secs(),
-                inventory: None,
                 ssh_host_ids,
                 remote_only: true,
                 device_id: Some(device_id.to_string()),

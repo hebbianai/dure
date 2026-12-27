@@ -35,7 +35,7 @@ interface Watched {
 }
 
 /**
- * What has become of the one-time code on screen, read from the device list
+ * What has become of the code on screen, read from the device list
  * every two seconds while the window shows it, until no phone can use the code
  * any more, its phone connected, or that phone has been quiet for a while
  * ([`pairingCodeSettled`]). Another object for the same code watches it anew.
@@ -53,7 +53,7 @@ export function usePairingCodeState(
 	const [shown, setShown] = useState<Watched>();
 	const visible = useDocumentVisible();
 	const current = shown?.code === code ? shown : undefined;
-	const watching = visible && code?.endsAt !== undefined && !current?.settled;
+	const watching = visible && code !== undefined && !current?.settled;
 
 	useEffect(() => {
 		if (!watching || code === undefined) return;

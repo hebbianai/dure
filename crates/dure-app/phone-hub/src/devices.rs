@@ -159,6 +159,9 @@ pub(super) fn token_digest(token: &str) -> String {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PairedDevice {
     pub device_id: String,
+    /// Whether a phone has ever connected. Older hubs do not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected: Option<bool>,
     pub label: String,
     /// When a phone used a one-time code, and whether it has connected since:
     /// the only sign that someone else used it first. Absent for a device
@@ -300,6 +303,7 @@ impl DeviceRegistry {
             .load()?
             .into_iter()
             .map(|device| PairedDevice {
+                connected: Some(device.has_connected()),
                 answers_declined: device.answers_declined,
                 answers_allowed: match device.answers_allowed_at_ms {
                     Some(_) => Some(true),
@@ -408,6 +412,22 @@ impl DeviceRegistry {
     pub fn revoke(&self, device_id: &str) -> Result<Option<DeviceToken>, IdentityError> {
         let removed = self.remove(|device| device.device_id == device_id)?;
         Ok(removed.into_iter().next())
+    }
+
+    /// A legacy code registers a device before a phone sees it. Check and
+    /// remove under the same writer lock as record_connection, so a stale
+    /// screen cannot remove a phone that has since connected.
+    pub(super) fn withdraw_unused(&self, device_id: &str) -> Result<bool, IdentityError> {
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let removed = list.remove(|device| {
+            device.device_id == device_id && device.redeemed.is_none() && !device.has_connected()
+        });
+        if removed.is_empty() {
+            return Ok(false);
+        }
+        self.save(&list)?;
+        Ok(true)
     }
 
     /// Remove every device, all in one write, and answer them.
@@ -1091,6 +1111,7 @@ mod tests {
         assert_eq!(
             listed,
             vec![PairedDevice {
+                connected: Some(false),
                 device_id: phone.device_id,
                 label: "내 폰".into(),
                 redeemed: None,
@@ -1221,6 +1242,7 @@ mod tests {
     fn only_a_phone_that_never_came_back_for_days_is_abandoned() {
         let now = 1_800_000_000_000;
         let device = |redeemed| PairedDevice {
+            connected: None,
             device_id: "device_1".into(),
             label: "Phone".into(),
             redeemed,
