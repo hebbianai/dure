@@ -197,7 +197,6 @@ export const work: Record<string, string> = {
 	"work.new.installerFinished": "安装程序已结束。重新发送即可启动 {provider}。",
 	"work.new.promptUncertain": "代理已启动，但尚未确认便笺。重新发送前请检查其对话。",
 	"work.side.label": "智能体工作与详情",
-	"work.side.resize": "拖动调整宽度。双击或按 Enter 键恢复默认宽度。",
 	"work.side.tabsLabel": "智能体视图",
 	"work.side.tab.work": "工作",
 	"work.side.work.composerPlaceholder": "发送到此会话…",

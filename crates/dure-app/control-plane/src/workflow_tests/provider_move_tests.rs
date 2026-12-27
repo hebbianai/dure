@@ -473,6 +473,42 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     assert_eq!(again, receipt);
     assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.codex.opens.lock().unwrap().len(), 1);
+    // A press made again where Dure couldn't tell whether the move went ahead
+    // is a new request, built on what the Agent runs on now: it finds the
+    // Agent already there and moves nothing either (#2662).
+    let moved = state
+        .store
+        .agent_runtime_selection(&agent())
+        .await
+        .unwrap()
+        .unwrap();
+    let pressed_again = agent_runtime_transition_apply::apply(
+        state,
+        "move-to-codex-pressed-again",
+        AgentRuntimeTransitionApplyBodyV1 {
+            expected_source_revision: Some(moved.revision),
+            ..go_on_with_codex(&fixture.codex_login)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&pressed_again).unwrap()["providerId"],
+        "codex"
+    );
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(&agent())
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
+        moved.revision
+    );
+    assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.codex.opens.lock().unwrap().len(), 1);
+    assert_eq!(fixture.codex.stops.load(Ordering::SeqCst), 0);
     // A later change of the Agent finds its runtime's lineage across the move.
     assert!(
         state

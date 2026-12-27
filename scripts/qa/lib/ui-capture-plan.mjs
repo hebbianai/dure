@@ -17,6 +17,11 @@ const agentUpdate = {
   scenes: ["large-update-en", "large-update-ko"],
 };
 
+const markdownSvg = {
+  page: "scripts/qa/markdown-svg.fixture.html",
+  scenes: ["picture", "source", "wide", "tall"],
+};
+
 const backendCommands = {
   page: "scripts/qa/backend-host-setup.fixture.html",
   scenes: ["en", "ko"].flatMap((lang) =>
@@ -41,6 +46,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "index.html",
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
+  },
+  "markdown-svg": {
+    ...markdownSvg,
+    viewport: { width: 960, height: 840 },
+    about: "Markdown file diagrams and their SVG source",
+  },
+  "markdown-svg-narrow": {
+    ...markdownSvg,
+    viewport: { width: 380, height: 840 },
+    about: "Markdown file diagrams and their SVG source in a narrow pane",
   },
   "first-start": {
     page: "scripts/qa/first-start.fixture.html",
@@ -95,7 +110,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-cloud": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["cloud_sign_in", "cloud_environment_unavailable", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup"],
+    scenes: ["cloud_sign_in", "cloud_environment_unavailable", "cloud_turn_failed", "cloud_not_resumable", "cloud_cli_missing", "cloud_cli_old", "cloud_refused_followup", "cloud_lost", "cloud_lost-narrow", "cloud_lost-ko", "cloud_answered", "cloud_answered-ko", "cloud_unanswered"],
     about: "Codex Cloud turn failures with Dure's explanation below the reason",
   },
   "chat-cloud-result": {

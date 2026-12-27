@@ -197,7 +197,6 @@ export const work: Record<string, string> = {
 	"work.new.installerFinished": "El instalador ha terminado. Vuelve a enviar para iniciar {provider}.",
 	"work.new.promptUncertain": "El agente se inició, pero no ha confirmado la nota. Revisa su conversación antes de volver a enviarla.",
 	"work.side.label": "Trabajo y detalles del agente",
-	"work.side.resize": "Arrastra para ajustar el ancho. Haz doble clic o pulsa Intro para restablecerlo.",
 	"work.side.tabsLabel": "Vistas del agente",
 	"work.side.tab.work": "Trabajo",
 	"work.side.work.composerPlaceholder": "Enviar a esta sesión…",

@@ -1007,6 +1007,7 @@ version = "0.1.0"
 dependencies = [
  "agent-orchestration",
  "dure-app",
+ "dure-provider-hooks",
  "log",
  "serde",
  "serde_json",

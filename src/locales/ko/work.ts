@@ -197,7 +197,6 @@ export const work: Record<string, string> = {
 	"work.new.installerFinished": "설치 프로그램이 끝났습니다. 다시 보내면 {provider} 에이전트가 시작됩니다.",
 	"work.new.promptUncertain": "에이전트가 시작되었지만 아직 메모를 확인하지 않았습니다. 다시 보내기 전에 대화를 확인하세요.",
 	"work.side.label": "에이전트 작업 및 정보",
-	"work.side.resize": "끌어서 너비를 조절하세요. 두 번 클릭하거나 Enter 키를 누르면 원래 너비로 돌아갑니다.",
 	"work.side.tabsLabel": "에이전트 보기",
 	"work.side.tab.work": "작업",
 	"work.side.work.composerPlaceholder": "이 세션에 직접 보내기…",
