@@ -109,7 +109,11 @@ describe("the Windows build of a release", () => {
   const build = workflow("windows-desktop-build.yml");
   const evaluate = (source, context) =>
     runInNewContext(
-      source.replace(/^\$\{\{\s*|\s*\}\}$/g, "").replaceAll("needs.*.result", "results").replace(/([\w\]])\.(?=[A-Za-z_])/g, "$1?."),
+      source
+        .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+        .replaceAll("needs.*.result", "results")
+        // GitHub reads a missing property as null. A quoted text stays as it is.
+        .replace(/'[^']*'|([\w\]])\.(?=[A-Za-z_])/g, (match, before) => (before ? `${before}?.` : match)),
       { always: () => true, contains: (list, value) => list.includes(value), ...context },
     );
   const finished = (changes = {}) => ({

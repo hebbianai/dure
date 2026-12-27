@@ -231,7 +231,7 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
     expect(windows.jobs.plan.needs).toBeUndefined();
     expect(windows.jobs["macos-turn"]).toMatchObject({ needs: "plan", if: "needs.plan.outputs.build == 'true'" });
     expect(windows.jobs.supply.needs).toBe("macos-turn");
-    expect(windows.jobs.build.needs).toBe("supply");
-    for (const name of ["supply", "build"]) expect(windows.jobs[name].if, name).toBeUndefined();
+    expect(windows.jobs.installer.needs).toBe("supply");
+    for (const name of ["supply", "installer"]) expect(windows.jobs[name].if, name).toBeUndefined();
   });
 });
