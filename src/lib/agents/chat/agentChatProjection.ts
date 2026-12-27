@@ -21,6 +21,11 @@ import {
 	presentTurnFailure,
 	type TurnFailurePresentation,
 } from "@/lib/agents/chat/turnFailureReason";
+import {
+	needsResetForConfirmedRefusedSteer,
+	reconcileSettledDeliveryRow,
+	settleConfirmedDeliveries,
+} from "@/lib/agents/chat/unconfirmedDelivery";
 
 export type AgentChatActiveTurnV1 = AgentTimelineActiveTurnV1;
 
@@ -752,6 +757,8 @@ function withoutRunningInput(row: AgentTimelineRowV1): AgentTimelineRowV1 {
  * ended call has it, so a later read may lack it; the copy with it is kept. */
 function agreedRow(left: AgentTimelineRowV1, right: AgentTimelineRowV1): AgentTimelineRowV1 | undefined {
 	if (sameAsSent(left, right)) return left;
+	const settled = reconcileSettledDeliveryRow(left, right, sameAsSent);
+	if (settled) return settled;
 	const cleared = withoutRunningInput(left);
 	if (!sameAsSent(cleared, withoutRunningInput(right))) return undefined;
 	if (sameAsSent(cleared, right)) return left;
@@ -805,8 +812,11 @@ export function convergeAgentChatHistory(
 		if (!agreed) throw new Error("agent_chat_history_row_conflict");
 		bySequence.set(row.cursor.sequence, agreed);
 	}
-	const rows = [...bySequence.values()].sort(
-		(left, right) => left.cursor.sequence - right.cursor.sequence,
+	const rows = settleConfirmedDeliveries(
+		[...bySequence.values()].sort(
+			(left, right) => left.cursor.sequence - right.cursor.sequence,
+		),
+		current.rows,
 	);
 	if (
 		rows.some(
@@ -866,8 +876,12 @@ export function convergeAgentChatDelta(
 		throw new Error("agent_chat_delta_cursor_invalid");
 	}
 
+	if (needsResetForConfirmedRefusedSteer(current.rows, delta.rows)) {
+		throw new Error("agent_chat_timeline_reset_required");
+	}
+	const baseRows = settleConfirmedDeliveries(current.rows, delta.rows);
 	const combinedRows =
-		delta.rows.length === 0 ? current.rows : [...current.rows, ...delta.rows];
+		delta.rows.length === 0 ? baseRows : [...baseRows, ...delta.rows];
 	const rows =
 		maximumRows !== undefined && combinedRows.length > maximumRows
 			? combinedRows.slice(-maximumRows)

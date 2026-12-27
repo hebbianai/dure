@@ -1208,7 +1208,18 @@ fn map_event(
         // launch whose bind an older backend committed without a start still
         // starts at its init. The store keeps one start per launch.
         "initialized" => mutations.push(start_session(identity, event, observed_at_ms)?),
-        "user_message_accepted" | "provider_turn_result" => {}
+        "user_message_accepted" => {
+            let prompt = client_message_id(string(
+                payload,
+                "clientMessageId",
+                "user_message_accepted_invalid",
+            )?)?;
+            mutations.push(AgentTimelineMutationV1::AcceptInput {
+                client_message_id: prompt,
+                accepted_at_ms: observed_at_ms,
+            });
+        }
+        "provider_turn_result" => {}
         "provider_session_initialized" => {
             mutations.push(AgentTimelineMutationV1::EstablishProviderConversation {
                 provider_conversation_ref: string(
