@@ -49,6 +49,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("offer.sql"),
     include_str!("deadline.sql"),
     include_str!("versions.sql"),
+    include_str!("agent/update.sql"),
 ];
 
 /// Makes the file for a new organization, with `first` writing what it

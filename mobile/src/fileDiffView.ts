@@ -17,11 +17,11 @@
  * one place where "this cannot be undone" is said.
  */
 
-import iconChevronLeft from "./assets/icon-chevron-left.svg";
-import { element, glyph, loader } from "./dom";
+import { element, loader } from "./dom";
 import { type DiffRow, parseUnifiedDiff } from "./fileDiff";
 import { t } from "./i18n";
 import type { FileDiffOutcome } from "./ipc";
+import { backButton } from "./listBack";
 
 /**
  * What the laptop or the box said about this file.
@@ -108,12 +108,7 @@ function fileName(path: string): string {
 function header(model: FileDiffModel, actions: FileDiffActions): HTMLElement {
   const bar = element("header", "session__header session__header--center");
 
-  const back = element("button", "icon-tap");
-  back.type = "button";
-  back.setAttribute("aria-label", t("뒤로"));
-  back.append(glyph(iconChevronLeft, 20));
-  back.addEventListener("click", actions.back);
-  bar.append(back);
+  bar.append(backButton(actions.back));
 
   const text = element("div", "session__heading diff__heading");
   text.append(element("h1", "session__title", fileName(model.path)));

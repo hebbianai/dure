@@ -7,13 +7,20 @@
 //! `notification_withdrawal.rs` keeps so a deleted or edited team message's
 //! toast can be taken out of Action Center with `RemoveGroupedTagWithId`.
 
+use crate::desktop_notification::{
+    native_notification_sound, NativeNotificationSound, NotificationActivation,
+};
 #[cfg(windows)]
-use crate::desktop_notification::DURE_BUNDLE_IDENTIFIER;
-use crate::desktop_notification::{native_notification_sound, NativeNotificationSound};
+use crate::desktop_notification::{NotificationTarget, DURE_BUNDLE_IDENTIFIER};
+use crate::notification_activation::{activation_for, MAX_ACTIVATIONS};
 #[cfg(windows)]
 use crate::notification_withdrawal::{remember_delivered, still_delivered};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use windows::UI::Notifications::ToastNotification;
 
 /// The toast group all Dure notifications share on Windows (at most 64 chars).
 const GROUP: &str = "dure";
@@ -90,6 +97,65 @@ fn toast_xml(title: &str, body: &str, sound: Option<&str>) -> String {
     }
 }
 
+enum ToastEvent {
+    Activated,
+    TimedOut,
+    Dismissed,
+    Failed,
+    Withdrawn,
+}
+
+/// Each tag is minted once by this process. The native object keeps its
+/// subscriptions alive, and the callbacks capture only the tag.
+struct Toasts<T>(Mutex<VecDeque<(String, NotificationActivation, T)>>);
+
+impl<T> Toasts<T> {
+    const fn new() -> Self {
+        Self(Mutex::new(VecDeque::new()))
+    }
+
+    fn keep(&self, tag: &str, activation: NotificationActivation, toast: T) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.push_back((tag.to_owned(), activation, toast));
+        if kept.len() > MAX_ACTIVATIONS {
+            let oldest = kept.pop_front();
+            // Releasing a native object can call Windows.
+            drop(kept);
+            drop(oldest);
+        }
+    }
+
+    /// Return the native object for release outside the lock. Only the
+    /// first terminal event can take it, and only a click takes the route.
+    fn finish(&self, tag: &str, event: ToastEvent) -> Option<(T, Option<NotificationActivation>)> {
+        // The banner can fade while the toast is still in Notification Center.
+        if matches!(event, ToastEvent::TimedOut) {
+            return None;
+        }
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = kept.iter().position(|(key, _, _)| key == tag)?;
+        let (_, activation, toast) = kept.remove(index)?;
+        let clicked = matches!(event, ToastEvent::Activated).then_some(activation);
+        Some((toast, clicked))
+    }
+
+    fn show(
+        &self,
+        tag: &str,
+        activation: NotificationActivation,
+        toast: T,
+        show: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        // Show can deliver a callback before it returns.
+        self.keep(tag, activation, toast);
+        let result = show();
+        if result.is_err() {
+            let _ = self.finish(tag, ToastEvent::Failed);
+        }
+        result
+    }
+}
+
 fn dispatch_with(
     event_id: Option<&str>,
     remember: impl FnOnce(&str, String) -> bool,
@@ -116,10 +182,66 @@ fn dispatch_with(
 }
 
 #[cfg(windows)]
-fn show_toast(tag: &str, title: &str, body: &str, sound: Option<&str>) -> Result<(), String> {
+static TOASTS: Toasts<ToastNotification> = Toasts::new();
+
+#[cfg(windows)]
+fn on_event(tag: &str, event: ToastEvent) {
+    if let Some((toast, clicked)) = TOASTS.finish(tag, event) {
+        // The WinRT callback never waits for the UI or releases the toast.
+        tauri::async_runtime::spawn_blocking(move || {
+            drop(toast);
+            if let Some(activation) = clicked {
+                crate::notification_activation::record_activation(activation);
+            }
+        });
+    }
+}
+
+#[cfg(windows)]
+fn subscribe(toast: &ToastNotification, tag: &str) -> windows::core::Result<()> {
+    use windows::core::IInspectable;
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Notifications::{
+        ToastDismissalReason, ToastDismissedEventArgs, ToastFailedEventArgs,
+    };
+
+    type Handler<A> = TypedEventHandler<ToastNotification, A>;
+
+    let clicked = tag.to_owned();
+    toast.Activated(&Handler::<IInspectable>::new(move |_, _| {
+        on_event(&clicked, ToastEvent::Activated);
+        Ok(())
+    }))?;
+    let dismissed = tag.to_owned();
+    toast.Dismissed(&Handler::<ToastDismissedEventArgs>::new(move |_, args| {
+        let reason = args.as_ref().and_then(|args| args.Reason().ok());
+        let event = if reason == Some(ToastDismissalReason::TimedOut) {
+            ToastEvent::TimedOut
+        } else {
+            ToastEvent::Dismissed
+        };
+        on_event(&dismissed, event);
+        Ok(())
+    }))?;
+    let failed = tag.to_owned();
+    toast.Failed(&Handler::<ToastFailedEventArgs>::new(move |_, _| {
+        on_event(&failed, ToastEvent::Failed);
+        Ok(())
+    }))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn show_toast(
+    tag: &str,
+    title: &str,
+    body: &str,
+    sound: Option<&str>,
+    activation: Option<NotificationActivation>,
+) -> Result<(), String> {
     use windows::core::HSTRING;
     use windows::Data::Xml::Dom::XmlDocument;
-    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::UI::Notifications::ToastNotificationManager;
 
     let xml = XmlDocument::new().map_err(|error| format!("toast xml init: {error}"))?;
     xml.LoadXml(&HSTRING::from(toast_xml(title, body, sound)))
@@ -137,9 +259,16 @@ fn show_toast(tag: &str, title: &str, body: &str, sound: Option<&str>) -> Result
     let aumid = HSTRING::from(DURE_BUNDLE_IDENTIFIER);
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&aumid)
         .map_err(|error| format!("toast notifier: {error}"))?;
-    notifier
-        .Show(&toast)
-        .map_err(|error| format!("toast show: {error}"))
+    let show = || {
+        notifier
+            .Show(&toast)
+            .map_err(|error| format!("toast show: {error}"))
+    };
+    let Some(activation) = activation else {
+        return show();
+    };
+    subscribe(&toast, tag).map_err(|error| format!("toast handlers: {error}"))?;
+    TOASTS.show(tag, activation, toast.clone(), show)
 }
 
 /// Shows one toast notification, tagged by a handle noted under `event_id` so
@@ -150,11 +279,15 @@ pub(crate) fn dispatch(
     body: &str,
     sound: Option<&str>,
     event_id: Option<&str>,
+    target: Option<&NotificationTarget>,
 ) -> Result<(), String> {
+    let activation = target
+        .map(|target| activation_for(event_id, target))
+        .transpose()?;
     dispatch_with(
         event_id,
         remember_delivered,
-        |tag| show_toast(tag, title, body, sound),
+        |tag| show_toast(tag, title, body, sound, activation),
         still_delivered,
         withdraw,
     )
@@ -167,6 +300,9 @@ pub(crate) fn withdraw(tags: &[Delivered]) {
     use windows::core::HSTRING;
     use windows::UI::Notifications::ToastNotificationManager;
 
+    for tag in tags {
+        let _ = TOASTS.finish(tag, ToastEvent::Withdrawn);
+    }
     let Ok(history) = ToastNotificationManager::History() else {
         return;
     };
@@ -181,6 +317,85 @@ pub(crate) fn withdraw(tags: &[Delivered]) {
 mod tests {
     use super::*;
     use crate::desktop_notification::SYSTEM_DEFAULT_SOUND_MARKER;
+    use crate::notification_activation::fixtures::{message, target, work};
+    use std::sync::Arc;
+
+    #[test]
+    fn only_a_known_tag_gives_out_its_exact_target_once_even_after_timeout() {
+        let toasts = Toasts::new();
+        for route in [target(), message(Some("win-1-0")), work(None)] {
+            let activation = activation_for(None, &route).unwrap();
+            let toast = Arc::new(());
+            toasts.keep("shown", activation.clone(), toast.clone());
+            assert!(toasts.finish("unknown", ToastEvent::Activated).is_none());
+            assert!(toasts.finish("shown", ToastEvent::TimedOut).is_none());
+            assert_eq!(Arc::strong_count(&toast), 2);
+            let (native, clicked) = toasts.finish("shown", ToastEvent::Activated).unwrap();
+            assert!(Arc::ptr_eq(&native, &toast));
+            assert_eq!(clicked, Some(activation));
+            assert!(toasts.finish("shown", ToastEvent::Activated).is_none());
+        }
+    }
+
+    #[test]
+    fn the_oldest_toast_and_target_leave_together_at_the_limit() {
+        let toasts = Toasts::new();
+        let first = Arc::new(());
+        let activation = activation_for(Some("event"), &target()).unwrap();
+        toasts.keep("oldest", activation, first.clone());
+        for id in 1..=MAX_ACTIVATIONS {
+            let tag = id.to_string();
+            let activation = activation_for(Some(&tag), &work(None)).unwrap();
+            toasts.keep(&tag, activation, Arc::new(()));
+        }
+        assert_eq!(Arc::strong_count(&first), 1);
+        assert!(toasts.finish("oldest", ToastEvent::Activated).is_none());
+        for id in 1..=MAX_ACTIVATIONS {
+            let tag = id.to_string();
+            let (_, clicked) = toasts.finish(&tag, ToastEvent::Activated).unwrap();
+            assert_eq!(clicked.unwrap().activation_id, tag);
+        }
+    }
+
+    #[test]
+    fn dismissal_failure_and_withdrawal_retire_the_toast_without_opening_it() {
+        let toasts = Toasts::new();
+        for event in [
+            ToastEvent::Dismissed,
+            ToastEvent::Failed,
+            ToastEvent::Withdrawn,
+        ] {
+            let activation = activation_for(None, &message(None)).unwrap();
+            toasts.keep("shown", activation, ());
+            assert_eq!(toasts.finish("shown", event), Some(((), None)));
+            assert!(toasts.finish("shown", ToastEvent::Activated).is_none());
+        }
+    }
+
+    #[test]
+    fn a_failed_show_leaves_no_clickable_target() {
+        let toasts = Toasts::new();
+        let activation = activation_for(None, &target()).unwrap();
+        let result = toasts.show("failed", activation, (), || Err("denied".to_string()));
+        assert_eq!(result, Err("denied".to_string()));
+        assert!(toasts.finish("failed", ToastEvent::Activated).is_none());
+    }
+
+    #[test]
+    fn a_withdrawal_during_show_can_take_the_target_before_show_returns() {
+        let toasts = Toasts::new();
+        let activation = activation_for(None, &work(None)).unwrap();
+        toasts
+            .show("gone", activation, (), || {
+                assert_eq!(
+                    toasts.finish("gone", ToastEvent::Withdrawn),
+                    Some(((), None))
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert!(toasts.finish("gone", ToastEvent::Activated).is_none());
+    }
 
     /// Windows limits a toast notification's tag and group to 64 characters.
     const MAX_TAG_CHARS: usize = 64;

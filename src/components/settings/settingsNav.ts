@@ -101,7 +101,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
     ] },
     { group: t("settings.nav.connections"), items: [
       ...(mac && apps ? [page("apps", LayoutGrid, t("settings.nav.apps"), {
-        apps: [t("settings.mail.title"), t("settings.mail.setup")],
+        apps: [t("settings.mail.title"), t("settings.mail.setup"), t("settings.issues.title")],
       })] : []),
       page("mobile", Smartphone, t("settings.nav.phone"), {
         mobile: [t("settings.mobilePairing.title"), t("settings.mobile.install.pairCta"), t("settings.mobile.devices.title"),

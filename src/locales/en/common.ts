@@ -2,6 +2,7 @@ import type { EnglishTranslationDictionary } from "@/lib/settings/englishTransla
 
 /** Copy shared by multiple product surfaces. */
 export const commonEnglishTranslations = {
+	"common.gitForWindowsMissing": "Git for Windows is missing, so install it to run this command.",
 	"common.backend.thisComputer": "This computer",
 	"common.backend.updatingData": "Updating your data…",
 

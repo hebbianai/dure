@@ -28,7 +28,7 @@ fn record_clicked_notification(notification: &AnyObject) {
     ) else {
         return;
     };
-    crate::macos_notification_center::record_activation(activation);
+    crate::notification_activation::record_activation(activation);
 }
 
 define_class!(

@@ -6,6 +6,7 @@
 // watchers, whose place in it never leaves the fake, and refuses with the
 // core's reasons what the core would refuse. It is not the core: it holds
 // no policy beyond the grants it is seeded with.
+import { deleteAfterRead, editedReceipt } from "@/lib/team/deliveryWait";
 import {
 	keptChange,
 	readNews,
@@ -104,7 +105,7 @@ const refused = (reason: string, why?: unknown) => ({
 /** A message as the wire writes it: the core calls a delivery's reason its
  * `limit`. */
 function wireMessage(message: TeamMessage) {
-	const { notDelivered, ...rest } = message;
+	const { notDelivered, agentDelivery: _delivery, receipt: _receipt, ...rest } = message;
 	return {
 		...rest,
 		onBehalfOf: message.onBehalfOf ?? [],
@@ -145,7 +146,9 @@ function page(messages: readonly TeamMessage[], range: TeamRange, limit: number)
 		picked = after.slice(0, limit);
 		more = after.length > picked.length;
 	}
-	return { answer: "messages", with: { messages: picked.map(wireMessage), more } };
+	const receipts = picked.flatMap(({ seq, receipt }) => receipt ? [{ seq, status: receipt }] : []);
+	const agentDeliveries = picked.flatMap(({ seq, agentDelivery }) => agentDelivery ? [{ seq, ...agentDelivery }] : []);
+	return { answer: "messages", with: { messages: picked.map(wireMessage), more, receipts, agentDeliveries } };
 }
 
 /** The fake, and what a test does as someone else in it. */
@@ -291,6 +294,11 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 					createdAtMs: Date.now(),
 					replies: 0,
 				};
+				if (actor === org.workspace.principal && org.workspace.personal && where.conversation.kind === "dm" &&
+					org.people.some((person) => person.kind === "agent" && where.members.includes(person.id))) {
+					message.receipt = "sent";
+					message.agentDelivery = { previouslyTaken: false };
+				}
 				where.messages.push(message);
 				if (command.thread !== undefined) {
 					const root = where.messages.find((each) => each.seq === command.thread);
@@ -309,9 +317,14 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 				if (command.do === "edit") {
 					if (new TextEncoder().encode(command.body).length > MAX_BODY_BYTES)
 						return refused("invalid_body", "too_long");
+					const receipt = editedReceipt(message, command.body);
+					if (receipt === "sent" && deleteAfterRead(message)) message.agentDelivery = { previouslyTaken: true };
+					message.receipt = receipt;
 					message.body = command.body;
 					message.editedAtMs = Date.now();
 				} else {
+					message.agentDelivery = deleteAfterRead(message) ? { previouslyTaken: true, retractionTaken: false } : undefined;
+					message.receipt = undefined;
 					message.body = "";
 					message.deletedAtMs = Date.now();
 					message.reactions = [];
@@ -339,8 +352,20 @@ export function createFakeTeamHost(seed: readonly FakeOrganization[]): FakeTeamH
 			case "mark_read": {
 				const where = find(org, command.conversation);
 				if (!where) return refused("unknown_conversation");
-				if (actor === org.workspace.principal)
+				if (actor === org.workspace.principal) {
 					where.lastReadSeq = Math.max(where.lastReadSeq, Math.min(command.seq, where.conversation.lastSeq));
+				} else if (org.workspace.personal && where.conversation.kind === "dm" && where.members.includes(actor) &&
+					org.people.some((person) => person.kind === "agent" && person.id === actor)) {
+					for (const message of where.messages) {
+						if (message.seq > command.seq || message.author !== org.workspace.principal) continue;
+						if (message.agentDelivery?.retractionTaken === false) message.agentDelivery.retractionTaken = true;
+						if (message.receipt === "sent") message.receipt = "read";
+					}
+					for (const watcher of org.watchers) {
+						org.gap = true;
+						deliver(org, watcher);
+					}
+				}
 				return { reply: "done" };
 			}
 			// Only a personal workspace's host brings this backend's agents in

@@ -7,7 +7,7 @@ use agent_orchestration::domain::SenderOrigin;
 use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentTurnEffectStateV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::{ConversationKind, Delivery, DeliveryState, MAX_BODY_BYTES};
-use dure_team::host::{Answer, Command, Query};
+use dure_team::host::{Answer, Query};
 use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
 use sha2::{Digest, Sha256};
 
@@ -243,12 +243,18 @@ pub(super) async fn finish_with_read_limit(
     } else {
         return Ok(result);
     };
-    let history = read_before(
-        deadline,
-        source.read(state, at, first.created_at_ms.max(cutoff)),
-    )
-    .await?
-    .map_err(|_| Failure::Unreadable)?;
+    let since = candidates
+        .iter()
+        .map(|m| {
+            m.deleted_at_ms
+                .or(m.edited_at_ms)
+                .unwrap_or(m.created_at_ms)
+        })
+        .min()
+        .unwrap_or(first.created_at_ms);
+    let history = read_before(deadline, source.read(state, at, since.max(cutoff)))
+        .await?
+        .map_err(|_| Failure::Unreadable)?;
     let turns = history.turns;
     result.limited = history.limited;
     result.missing = turns.is_empty() && history.preceding_ms.is_none() && !history.limited;
@@ -257,7 +263,7 @@ pub(super) async fn finish_with_read_limit(
         .and_then(|turn| turn.finished_at_ms)
         .or(history.preceding_ms);
     if let Some(end) = history.preceding_ms
-        && end >= first.created_at_ms
+        && end >= since
         && end < cutoff
         && !turns.iter().any(|turn| turn.finished_at_ms == Some(end))
     {
@@ -266,8 +272,15 @@ pub(super) async fn finish_with_read_limit(
     // An unchanged, exhausted history cannot improve on a timed retry.
     // New input, a workspace wake or a running turn can reopen the search.
     if history.limited
-        || latest
-            .is_some_and(|end| end < cutoff && candidates.iter().all(|m| m.created_at_ms <= end))
+        || latest.is_some_and(|end| {
+            end < cutoff
+                && candidates.iter().all(|m| {
+                    m.deleted_at_ms
+                        .or(m.edited_at_ms)
+                        .unwrap_or(m.created_at_ms)
+                        <= end
+                })
+        })
     {
         result.waiting = false;
     }
@@ -275,14 +288,14 @@ pub(super) async fn finish_with_read_limit(
     // earlier post must therefore stop this pass before any later one.
     for (index, completed) in turns.iter().enumerate() {
         if let Some(end) = completed.finished_at_ms {
-            if end < first.created_at_ms {
+            if end < since {
                 continue;
             }
             if end < cutoff {
                 result.expired.push(completed.key.clone());
                 continue;
             }
-        } else if history.limited || first.created_at_ms < cutoff {
+        } else if history.limited || since < cutoff {
             // No timestamp proves that a partial or old history is recent.
             if !history.limited {
                 result.skipped.push(completed.key.clone());
@@ -443,6 +456,7 @@ async fn finish_unsupported_native(
     let conversation = first.conversation.clone();
     let mut has_inbox_record = false;
     let mut observed_seq: Option<u64> = None;
+    let mut observed = BTreeSet::new();
     for delivery in deliveries {
         if delivery.agent != agent_ref {
             continue;
@@ -460,6 +474,7 @@ async fn finish_unsupported_native(
             .iter()
             .any(|entry| entry.observed_at_ms.is_some() || entry.acknowledged_at_ms.is_some())
         {
+            observed.insert(delivery.id.clone());
             observed_seq = Some(observed_seq.map_or(delivery.seq, |seq| seq.max(delivery.seq)));
         }
     }
@@ -471,14 +486,7 @@ async fn finish_unsupported_native(
         });
     };
     let Decided::Done(_) = opened
-        .run(
-            home,
-            Who::Agent(agent_ref),
-            Command::MarkRead {
-                conversation,
-                seq: received,
-            },
-        )
+        .read_turn(home, agent_ref, conversation, received, observed)
         .await?
     else {
         return Ok(Finished::default());
@@ -597,7 +605,12 @@ pub(crate) async fn conclude(
         let reminded = inputs
             .iter()
             .filter_map(|input| {
-                super::personal_nudges::received_seq(agent.as_str(), &conversation, input)
+                super::personal_nudges::received_seq(
+                    agent.as_str(),
+                    &conversation,
+                    input,
+                    &deliveries,
+                )
             })
             .filter(|seq| candidates.iter().any(|message| message.seq == *seq));
         let mentioned = deliveries.iter().filter(|delivery| {
@@ -609,9 +622,12 @@ pub(crate) async fn conclude(
                         .iter()
                         .any(|input| dure_app::is_edited_input_of(input, &id)))
         });
-        reminded.chain(mentioned.map(|delivery| delivery.seq)).max()
+        reminded
+            .chain(mentioned.map(|delivery| delivery.seq))
+            .collect::<BTreeSet<_>>()
     };
-    let mut received = given(&inputs).max(initial);
+    let mut received = given(&inputs);
+    received.extend(initial);
     for delivery in &deliveries {
         if delivery.agent != agent_ref {
             continue;
@@ -638,27 +654,55 @@ pub(crate) async fn conclude(
             });
         }
         if taken {
-            received = Some(received.map_or(delivery.seq, |seq: u64| seq.max(delivery.seq)));
+            received.insert(delivery.seq);
         }
     }
-    let Some(received) = received else {
+    let consumed: BTreeSet<_> = deliveries
+        .iter()
+        .filter(|d| d.agent == agent_ref && received.contains(&d.seq))
+        .map(|d| d.id.clone())
+        .collect();
+    let Some(&through) = received.last() else {
         return Ok(TurnAnswer::Skipped);
     };
+    // An edit can overtake a transcript read. Check the identity again
+    // under the same lock as handover before marking any version read.
+    let handoff = opened.handoff.lock().await;
+    if let Some(input) = deliveries
+        .iter()
+        .find(|d| d.seq == through && d.agent == agent_ref)
+        && !opened
+            .message_deliveries(conversation.clone(), vec![through])
+            .await?
+            .iter()
+            .any(|d| d.id == input.id)
+    {
+        return Ok(TurnAnswer::Skipped);
+    }
     // Acceptance can still mean waiting inside the provider. A completed
     // turn proves these inputs were taken; keep that fact in the agent's
     // existing read mark, even when the turn supplied no final text.
     let Decided::Done(_) = opened
-        .run(
+        .read_turn(
             home,
-            Who::Agent(agent_ref.clone()),
-            Command::MarkRead {
-                conversation: conversation.clone(),
-                seq: received,
-            },
+            agent_ref.clone(),
+            conversation.clone(),
+            through,
+            consumed.clone(),
         )
         .await?
     else {
         return Err(unavailable("reply_post_failed"));
+    };
+    drop(handoff);
+    let Some(received) = candidates
+        .iter()
+        .filter(|m| m.deleted_at_ms.is_none() && received.contains(&m.seq))
+        .map(|m| m.seq)
+        .max()
+    else {
+        // A retraction is acknowledged, never answered.
+        return Ok(TurnAnswer::Skipped);
     };
     // One turn can hold several answers. Each comes along if a message it
     // answers still waits here: not to somebody else, and not where a notice
@@ -666,7 +710,7 @@ pub(crate) async fn conclude(
     let started_with = turn.inputs.first();
     let started_with = started_with.and_then(|input| input.client_message_id.as_ref());
     let open = |to: &BTreeSet<&str>| {
-        given(to).is_some()
+        !given(to).is_empty()
             || initial.is_some() && started_with.is_some_and(|id| to.contains(id.as_str()))
     };
     let mut last_to = inputs.clone();
@@ -696,6 +740,11 @@ pub(crate) async fn conclude(
         agent: agent_ref,
         conversation: conversation.clone(),
         received_seq: received,
+        inputs: consumed,
+        delivery: deliveries
+            .iter()
+            .find(|d| d.seq == received && d.agent.as_str() == agent.as_str())
+            .map(|d| d.id.clone()),
         client_id: client_id(agent.as_str(), &turn.key, received),
         next_start: next,
     };
@@ -848,7 +897,15 @@ async fn typed_messages(
         .message_deliveries(conversation.clone(), named)
         .await?
     {
-        if delivery.agent.as_str() != agent.as_str() || delivery.state != DeliveryState::Taken {
+        // Typed prompts name only a sequence. A turn starting in the same
+        // millisecond as an edit cannot prove which version it received.
+        if delivery.agent.as_str() != agent.as_str()
+            || delivery.state != DeliveryState::Taken
+            || (delivery.update.is_some()
+                && turn
+                    .started_at_ms
+                    .is_none_or(|at| at <= delivery.created_at_ms))
+        {
             continue;
         }
         let handed_to = handed_to(state, opened, agent, &delivery)
@@ -893,6 +950,7 @@ async fn initial_note(
     };
     if !deliveries.iter().any(|delivery| {
         delivery.seq == message.seq
+            && delivery.id.as_str() == client
             && delivery.agent.as_str() == agent.as_str()
             && delivery.state == dure_team::conversation::DeliveryState::Taken
     }) {

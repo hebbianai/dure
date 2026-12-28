@@ -66,7 +66,8 @@ export const CLIENT_HOST_COMMANDS = Object.freeze({
     {
       about: ["add"],
       text: `The returned host.id works with --host here and with dure profiles add and dure backend install.
-An alias imports ~/.ssh/config. Explicit destinations use a key file or normal SSH authentication.`,
+An alias imports ~/.ssh/config, evaluated as ssh would: Match exec and a ProxyCommand run.
+Explicit destinations use a key file or normal SSH authentication.`,
     },
     {
       about: ["add", "key"],
@@ -91,7 +92,7 @@ for it, and Dure has never checked, connected to or shown that host on this comp
 the person or the server's provider gave, on the first host add: afterwards, and for a
 fingerprint Dure printed, a person accepts the key. trust.given says what became of it; any
 outcome but accepted or alreadyTrusted exits 1. The key is kept in Dure's own known_hosts,
-never in ~/.ssh.`,
+never in ~/.ssh; pairing a phone doesn't read it yet.`,
     },
     {
       about: ["add"],

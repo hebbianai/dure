@@ -105,6 +105,9 @@ const FILTERS: &[OscFilter] = &[
 /// What an adapter that knows a program says of its status.
 type ProgramStatusCheck = fn(&ProgramStatusProjection) -> bool;
 
+/// The same of the menus of a provider's program.
+type MenuRow = fn(&str) -> Option<&'static str>;
+
 /// How the Host is to read what this terminal's program reports, from the
 /// adapter that knows the program.
 #[derive(Clone, Copy, Debug)]
@@ -118,11 +121,15 @@ pub struct ProgramStatusAdapter {
     /// The program reports a status, but this terminal keeps it from doing so,
     /// so its silence does not set it apart (`left_message`).
     pub silenced: bool,
+    /// How the row begins that a provider's program draws under each menu it
+    /// reports no status for (`terminal_dialog`).
+    pub menu_row: MenuRow,
 }
 
 pub(super) struct ProgramStatus {
     ends_turn: ProgramStatusCheck,
     silenced: bool,
+    menu_row: MenuRow,
     scanner: OscScanner,
     open_reviews: OpenReviews,
     records: ProgramStatusRecords,
@@ -161,6 +168,7 @@ impl Default for ProgramStatus {
         Self {
             ends_turn: |_| false,
             silenced: false,
+            menu_row: |_| None,
             scanner: OscScanner::new(FILTERS),
             open_reviews: OpenReviews::default(),
             records: ProgramStatusRecords::default(),
@@ -202,6 +210,7 @@ impl ProgramStatus {
         let Self {
             ends_turn: _,
             silenced: _,
+            menu_row: _,
             scanner,
             open_reviews,
             records,
@@ -445,6 +454,17 @@ impl TerminalReplay {
         self.program_status.open_reviews.is_one = adapter.is_open_review;
         self.program_status.ends_turn = adapter.ends_turn;
         self.program_status.silenced = adapter.silenced;
+        self.program_status.menu_row = adapter.menu_row;
+    }
+
+    /// How the row begins that the running provider's program draws under
+    /// its menus.
+    pub(super) fn menu_row(&self) -> Option<&'static str> {
+        let provider = match self.current_agent_provider() {
+            Some(agent) => agent.as_str(),
+            None => &self.provider_conversation_identity.as_ref()?.provider_id,
+        };
+        (self.program_status.menu_row)(provider)
     }
 
     /// Whether the program is one that reports its status: it has, or only

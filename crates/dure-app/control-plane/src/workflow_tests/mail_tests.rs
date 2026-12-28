@@ -5,8 +5,8 @@ use super::*;
 use crate::apps::{self, Connection};
 use crate::phone_hub::personal_secret::Peer;
 use dure_app::app_sign_in::relay::{
-    ActionV1 as Action, AnswerV1 as Answer, MAX_MESSAGE_BYTES, MessageV1 as Message,
-    ThreadV1 as Thread,
+    ActionV1 as Action, AnswerV1 as Answer, ISSUES_CAPABILITY, IssueV1 as Issue, MAX_MESSAGE_BYTES,
+    MessageV1 as Message, ServiceV1 as Service, ThreadV1 as Thread,
 };
 use dure_app::app_sign_in::{ConnectionIdV1, SignIn, SignInStore, StoreError};
 use hmux_client::exact_local_process_generation;
@@ -124,6 +124,7 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
                                 date: "Monday".into(),
                             }])
                         }
+                        Action::GetIssue(_) | Action::SearchIssues(_) => panic!("wrong service"),
                     }
                 })
                 .unwrap();
@@ -131,6 +132,7 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
         }
     });
     let connection = Connection {
+        service: Service::Mail,
         account: "Work".into(),
         projects: BTreeSet::new(),
         desktop,
@@ -281,6 +283,117 @@ fn replace_desktop(state: &ServiceState) -> mpsc::Receiver<apps::Job> {
     let connection = Arc::get_mut(mail.values_mut().next().unwrap()).unwrap();
     connection.desktop = desktop;
     requests
+}
+
+fn issue(text: &str) -> Issue {
+    Issue {
+        id: "ART-23".into(),
+        title: "Painting".into(),
+        author: "Artist".into(),
+        date: "Monday".into(),
+        text: text.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn issues_require_their_own_grant_and_a_bridge_that_knows_the_service() {
+    let (_root, state, calls) = connected().await;
+    let list = json!({"schemaVersion":1,"session":body()["session"]});
+    let mut search = list.clone();
+    search["query"] = json!("blue");
+    search["connectionId"] = json!(ID);
+    let searching = |input| request(&state, "apps.search_issues", ISSUES_CAPABILITY, input);
+    let getting = |input| request(&state, "apps.get_issue", ISSUES_CAPABILITY, input);
+    allow(&state);
+    assert!(searching(search.clone()).await.is_err());
+    let mut desktop = replace_desktop(&state);
+    {
+        let mut apps = state.mail.write().unwrap();
+        let connection = Arc::get_mut(apps.values_mut().next().unwrap()).unwrap();
+        connection.service = Service::Issues;
+        connection.projects.clear();
+    }
+    assert!(searching(search.clone()).await.is_err());
+    allow(&state);
+    let old = request(&state, "apps.list", "apps.list.v1", list.clone())
+        .await
+        .unwrap();
+    assert_eq!(old["connections"], json!([]));
+    let request_list = test_request(
+        &state,
+        "apps.list",
+        &["apps.list.v1", ISSUES_CAPABILITY],
+        list.clone(),
+    );
+    let peer = Peer(exact_local_process_generation(std::process::id()).unwrap());
+    let new = apps::read(
+        &state,
+        Some(&peer),
+        &serde_json::from_value(request_list).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        new["connections"],
+        json!([{"account":"Work","connectionId":ID,"service":"issues"}])
+    );
+    let mut get = list;
+    get["connectionId"] = json!(ID);
+    get["issueId"] = json!("ART-23");
+    assert!(read(&state, body()).await.is_err());
+    assert!(
+        request(&state, "apps.search", "apps.search.v1", search.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        request(
+            &state,
+            "apps.search_issues",
+            "apps.search.v1",
+            search.clone()
+        )
+        .await
+        .is_err()
+    );
+    assert!(getting(search.clone()).await.is_err());
+    let mut mixed = get.clone();
+    mixed["query"] = json!("blue");
+    assert!(getting(mixed).await.is_err());
+    assert!(desktop.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let serve = async {
+        let (request, reply) = desktop.recv().await.unwrap();
+        assert!(matches!(request.action, Action::SearchIssues(query) if query == "blue"));
+        assert!(reply.send(Answer::Issues(vec![issue("")])).is_ok());
+    };
+    let (found, _) = tokio::join!(searching(search), serve);
+    assert_eq!(found.unwrap()["issues"], json!([issue("")]));
+    for (issues, valid) in [
+        (vec![issue(MAIL)], true),
+        (vec![issue("HTTPS://example.invalid/file")], false),
+        (vec![issue(&"x".repeat(MAX_MESSAGE_BYTES))], false),
+        (
+            vec![Issue {
+                id: "ART-42".into(),
+                ..issue("")
+            }],
+            false,
+        ),
+        (vec![], false),
+    ] {
+        let serve = async {
+            let (request, reply) = desktop.recv().await.unwrap();
+            assert!(matches!(request.action, Action::GetIssue(id) if id == "ART-23"));
+            assert!(reply.send(Answer::Issues(issues)).is_ok());
+        };
+        let (actual, _) = tokio::join!(getting(get.clone()), serve);
+        if valid {
+            assert_eq!(actual.unwrap()["issues"], json!([issue(MAIL)]));
+        } else {
+            assert!(actual.is_err());
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
