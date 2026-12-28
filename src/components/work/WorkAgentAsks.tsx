@@ -12,6 +12,7 @@ import {
 	type ChatGoOn,
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
+	limitedTurnFailure,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useGoOn } from "@/components/agents/chat/useGoOn";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
@@ -33,7 +34,7 @@ import { useWorkFailedTurnSwitch } from "@/components/work/useWorkFailedTurnSwit
 import { useWorkGoOnWithModel } from "@/components/work/useWorkGoOnWithModel";
 import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useTerminalGoOn, WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
-import { currentLang, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
 	type AgentDisplayState,
@@ -49,11 +50,11 @@ import { type LatestTurnFailure, latestTurnFailure } from "@/lib/agents/chat/tur
 import {
 	presentTurnFailure,
 	stoppedAtLimit,
-	stoppedByLimit,
 	type TurnFailurePresentation,
 } from "@/lib/agents/chat/turnFailureReason";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
+import { reportsQuotaGroups } from "@/lib/usage/quotaGroup";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
@@ -105,6 +106,7 @@ function TerminalAgentAsks({
 }) {
 	const { runtime, state } = useNativeAgentResponseState(agent);
 	const limitReached = useAgentAttention((s) => s.recoveryLimits[agent.id]);
+	const waitedLimit = useAgentAttention((s) => s.waitedLimits[agent.id]);
 	// This conversation's one answer, kept for the agent's terminal
 	// generation as its Chat keeps its own.
 	const [requestAnswer, setRequestAnswer] =
@@ -130,9 +132,10 @@ function TerminalAgentAsks({
 			</AsksPlace>
 		);
 	}
-	const matchedLimit = matchedLimitReached(runtime, limitReached);
+	const waits = state === "waiting" && reportsQuotaGroups(agent.provider);
+	const matchedLimit = matchedLimitReached(runtime, waits ? waitedLimit : limitReached);
 	const failure =
-		isFailedDisplayState(state) || state === "input"
+		isFailedDisplayState(state) || state === "input" || (waits && matchedLimit)
 			? terminalTurnFailure(runtime, matchedLimit)
 			: undefined;
 	if (failure && stoppedAtLimit(failure.reason)) {
@@ -144,6 +147,8 @@ function TerminalAgentAsks({
 			<TerminalAgentFailedTurn
 				agent={agent}
 				failure={failure}
+				line={line}
+				onlyOffered={waits}
 				terminalResetAtMs={matchedLimit?.resetsAtMs}
 			/>
 		);
@@ -163,7 +168,8 @@ function TerminalAgentAsks({
 const ASKS: ReadonlySet<AgentDisplayState> = new Set(["blocked", "input"]);
 
 /** A Chat Agent's request, as its session holds it. The session is read
- * only while the agent waits on an approval or an answer, or its turn failed. */
+ * only while the agent waits on an approval, an answer or its limit's reset, or
+ * its turn failed. */
 function ChatAgentAsks({
 	agent,
 	profile,
@@ -174,7 +180,15 @@ function ChatAgentAsks({
 	line: ReactNode;
 }) {
 	const { state } = useAgentDisplayState(agent);
-	if (isFailedDisplayState(state)) return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} />;
+	const waits = useAgentAttention(
+		({ recoveryWaits, recoveryFaults }) =>
+			state === "waiting" &&
+			reportsQuotaGroups(agent.provider) &&
+			recoveryWaits[agent.id] !== undefined &&
+			recoveryFaults[agent.id] === undefined,
+	);
+	if (isFailedDisplayState(state) || waits)
+		return <ChatAgentFailedTurn agent={agent} profile={profile} line={line} onlyOffered={waits} />;
 	return ASKS.has(state) ? (
 		<ChatAgentSessionAsks agent={agent} profile={profile} line={line} />
 	) : (
@@ -189,10 +203,14 @@ function ChatAgentFailedTurn({
 	agent,
 	profile,
 	line,
+	onlyOffered,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	line: ReactNode;
+	/** It goes on by itself after the reset (#4621): the line stays while there
+	 * is no model to go on with now. */
+	onlyOffered: boolean;
 }) {
 	const session = useAgentChatSession(agent.id, profile);
 	const failure = session.activeTurn
@@ -205,6 +223,7 @@ function ChatAgentFailedTurn({
 	const goOn = useGoOn(agent, failure?.itemId);
 	// A cloud conversation has no launch selection to change here.
 	const goOnWithModel = useWorkGoOnWithModel(agent, launchSelection && move.recovery.limit, goOn);
+	if (onlyOffered && !goOnWithModel) return line;
 	// No turn failed: the agent's runtime ended, or a message waits for it.
 	const exit = currentProviderExit(session);
 	if (exit)
@@ -260,10 +279,15 @@ function ChatAgentFailedTurn({
 function TerminalAgentFailedTurn({
 	agent,
 	failure,
+	line,
+	onlyOffered,
 	terminalResetAtMs,
 }: {
 	agent: Agent;
 	failure: LatestTurnFailure;
+	line: ReactNode;
+	/** As `ChatAgentFailedTurn`'s. */
+	onlyOffered: boolean;
 	terminalResetAtMs?: number;
 }) {
 	const { launch } = useWorkLaunchSelection(agent);
@@ -277,6 +301,7 @@ function TerminalAgentFailedTurn({
 	);
 	const goOnWithModel = useWorkGoOnWithModel(agent, move.recovery.limit, useTerminalGoOn(agent));
 	const recovery = { ...useWorkTurnRecovery(agent, failure.createdAtMs), ...move.recovery, goOnWithModel };
+	if (onlyOffered && !goOnWithModel) return line;
 	return (
 		<FailedTurnCard
 			said={presentTurnFailure(failure.reason, failure.cause)}
@@ -321,7 +346,6 @@ function FailedTurnCard({
 	sendAgain?: (clientMessageId: string) => void;
 	children?: ReactNode;
 }) {
-	const presentation = recovery.limit ? stoppedByLimit(said, recovery.limit, currentLang()) : said;
 	return (
 		<ChatTurnFailureSurfaceProvider
 			recovery={recovery}
@@ -334,7 +358,7 @@ function FailedTurnCard({
 			sendAgain={sendAgain}
 		>
 			<FailedTurnBar
-				failure={presentation}
+				failure={limitedTurnFailure(said, recovery)}
 				clientMessageId={clientMessageId}
 				// One time is enough: when it goes on, else when it stopped.
 				stop={recovery.limit?.resetsAtMs === undefined ? { sinceMs: failedAtMs } : undefined}

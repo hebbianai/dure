@@ -104,6 +104,40 @@ async fn an_answer_counts_although_the_rest_of_the_input_finds_nobody() {
     relayed.expect("the backend answered");
 }
 
+/// A program that is just being started can hold the backend's end open for a
+/// moment. The rest of the input then arrives, and stays unread.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_counts_although_the_backend_hangs_up_with_input_unread() {
+    let (gateway, backend) = std::os::unix::net::UnixStream::pair().unwrap();
+    gateway.set_nonblocking(true).unwrap();
+    backend.set_nonblocking(true).unwrap();
+    let gateway = tokio::net::UnixStream::from_std(gateway).unwrap();
+    let held = backend.try_clone().unwrap();
+    let mut backend = tokio::net::UnixStream::from_std(backend).unwrap();
+    let (tell, answered) = tokio::sync::oneshot::channel();
+    let input = LateInput {
+        request: REQUEST,
+        answered: Some(answered),
+    };
+    let mut output = Vec::new();
+
+    let (relayed, ()) = tokio::join!(relay_gateway(gateway, input, &mut output), async {
+        let mut request = [0; REQUEST.len()];
+        backend.read_exact(&mut request).await.unwrap();
+        backend.write_all(RESPONSE).await.unwrap();
+        // Watched from here on, so that only the rest counts as new input.
+        let held = tokio::net::UnixStream::from_std(held).unwrap();
+        drop(backend);
+        tell.send(()).unwrap();
+        held.readable().await.unwrap();
+        drop(held);
+    });
+
+    assert_eq!(output, RESPONSE);
+    relayed.expect("the backend answered");
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_gateway_still_gives_up_on_a_backend_that_never_answers() {
     let (gateway, mut backend) = crate::fixture_stream::pair().await;
