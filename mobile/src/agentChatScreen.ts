@@ -47,6 +47,8 @@ export function createAgentChatPage(chat: (container: HTMLElement) => void) {
   screen.append(body);
   let actions: AgentChatHeaderActions;
   let header: HTMLElement | undefined;
+  // As drawn: the chat adds its context warning to the header itself.
+  let drawn: Node | undefined;
   return {
     show(model: AgentChatHeader, next: AgentChatHeaderActions): HTMLElement {
       actions = next;
@@ -54,8 +56,9 @@ export function createAgentChatPage(chat: (container: HTMLElement) => void) {
         back: () => actions.back(),
         ...(next.work ? { work: () => actions.work?.() } : {}),
       });
-      if (!header?.isEqualNode(fresh)) {
+      if (!drawn?.isEqualNode(fresh)) {
         header?.remove();
+        drawn = fresh.cloneNode(true);
         header = fresh;
         screen.prepend(fresh);
       }

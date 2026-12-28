@@ -38,7 +38,8 @@ use crate::hub_client::{self, HubClientError};
 use crate::CommandError;
 use base64::Engine as _;
 use dure_hub_protocol::agent_chat::{
-    self, AgentChatAnswer, AgentChatRefusal, HubAgentChatActionResult, HubAgentChatTimelineResult,
+    self, AgentChatAnswer, AgentChatRefusal, HubAgentChatActionResult, HubAgentChatContextResult,
+    HubAgentChatTimelineResult,
 };
 use dure_hub_protocol::allow::AllowShown;
 use dure_hub_protocol::background_work::{self, HubAgentBackgroundWorkResult};
@@ -778,6 +779,38 @@ fn agent_chat_timeline_request_from(
     }
 }
 
+fn agent_chat_context_on_stream<S: Read + Write>(
+    stream: &mut S,
+    token: &str,
+    target: AgentChatTarget,
+) -> Result<HubAgentChatContextResult, CommandError> {
+    let request = HubRequest::AgentChatContextV1 {
+        box_id: target.box_id,
+        agent_id: target.agent_id,
+    };
+    ask_on_stream(
+        stream,
+        token,
+        request,
+        agent_chat::read_context,
+        answer_error,
+    )
+}
+
+/// Details does not count as viewing the conversation. An older computer
+/// closes after the acknowledgement, which the sheet handles as NO_ANSWER.
+#[tauri::command]
+pub async fn hub_agent_chat_context(
+    app: tauri::AppHandle,
+    id: String,
+    input: AgentChatTarget,
+) -> Result<HubAgentChatContextResult, CommandError> {
+    exchange(&app, &id, move |stream, token| {
+        agent_chat_context_on_stream(stream, token, input)
+    })
+    .await
+}
+
 /// The chat of a chat-owned agent opened, refreshed, or paged back.
 #[tauri::command]
 pub async fn hub_agent_chat_timeline(
@@ -1408,6 +1441,53 @@ pub(crate) mod tests {
                 .request,
             HubRequest::ResumeSessionV1 { target }
         );
+    }
+
+    #[test]
+    fn details_reads_only_the_providers_counts_after_the_ack() {
+        let mut incoming = ack();
+        let reply = serde_json::json!({"hub_agent_chat_version": 1, "provider_id": "codex",
+            "context_usage": {"used_tokens": 62, "capacity_tokens": 100}});
+        incoming.extend(
+            agent_chat::encode_context(&serde_json::from_value(reply.clone()).unwrap()).unwrap(),
+        );
+        let mut stream = Duplex::new(incoming, End::Dropped);
+        let read = agent_chat_context_on_stream(
+            &mut stream,
+            "token-1",
+            AgentChatTarget {
+                box_id: "box".into(),
+                agent_id: "ada".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), reply);
+    }
+
+    #[test]
+    fn agent_chat_context_never_opens_a_timeline_on_an_older_hub() {
+        for end in [End::Closed, End::Dropped] {
+            let mut stream = Duplex::new(ack(), end);
+            let error = agent_chat_context_on_stream(
+                &mut stream,
+                "token-1",
+                AgentChatTarget {
+                    box_id: "box".into(),
+                    agent_id: "ada".into(),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.code, NO_ANSWER);
+            let mut sent = stream.written.as_slice();
+            let request = hello::read_hello(&mut sent).unwrap().request;
+            assert_eq!(
+                serde_json::to_value(request).unwrap(),
+                serde_json::json!({
+                    "kind":"agent_chat_context_v1", "box_id":"box", "agent_id":"ada",
+                })
+            );
+            assert!(sent.is_empty());
+        }
     }
 
     #[test]
