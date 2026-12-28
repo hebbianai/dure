@@ -2,9 +2,8 @@
 name = "dure-provider-transcript"
 version = "0.1.0"
 edition = "2024"
-# ruzstd 0.9 needs 1.87. Hmux links this crate only in hmux-cli, which russh
-# already holds above that, so no Rust 1.85 gate builds it.
-rust-version = "1.87"
+# Its own let chains. The `follow` feature needs 1.91, as notify-types.
+rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
 description = "Provider-owned Claude Code, Codex and Pi transcript reads shared by Dure and Hmux"

@@ -38,6 +38,16 @@ pub(crate) async fn bring_result(
     }
 }
 
+/// The code a cloud refusal is recorded under. Local providers use the bare
+/// limit codes for their own words.
+pub(crate) fn named(code: &str) -> &str {
+    match code {
+        "usage_limit" => "cloud_usage_limit",
+        "rate_limit" => "cloud_rate_limit",
+        code => code,
+    }
+}
+
 /// Whether `provider` can stop a turn it runs in the cloud.
 pub(crate) fn stops(provider: &ProviderIdV1) -> bool {
     match provider.as_str() {

@@ -123,9 +123,6 @@ describe("Windows desktop build gate", () => {
       "--package hmux-runtime --test windows_native_runtime -- --nocapture",
     );
     expect(packageJson.scripts["app:windows:verify"]).toContain(
-      "cargo +1.85.0 clippy --locked --manifest-path hmux/Cargo.toml",
-    );
-    expect(packageJson.scripts["app:windows:verify"]).toContain(
       "cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure",
     );
     expect(packageJson.scripts["app:windows:verify"]).toContain(
@@ -146,6 +143,18 @@ describe("Windows desktop build gate", () => {
     expect(packageJson.scripts["app:windows:build:implementation"]).toContain(
       "pnpm hmux:runtime:stage:release",
     );
+  });
+
+  // Rust 1.85.0 builds only the terminal core and the terminal-state protocol,
+  // and Hmux's code needs a newer one (#4772).
+  test("lints Hmux with the pinned toolchain", () => {
+    const verify = packageJson.scripts["app:windows:verify"];
+
+    // The whole command, so an argument added or dropped shows.
+    expect(verify.split(" && ")).toContain(
+      "sh scripts/build-hmux-product-runtime.sh x86_64-pc-windows-msvc -- cargo clippy --locked --manifest-path hmux/Cargo.toml --package hmux-host --package hmux-runtime --all-targets -- -D warnings",
+    );
+    expect(verify).not.toMatch(/cargo \+|rustup run|RUSTUP_TOOLCHAIN/);
   });
 
   test("rejects non-Windows, inherited config, and the wrong Rust host", () => {

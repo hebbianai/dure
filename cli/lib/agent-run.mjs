@@ -271,8 +271,10 @@ function launchAccountWarning({ receipt, accountNotice }, selectedProfile, fixed
   return { code: "account_at_limit", cause, message: `${selectedProfile.reference_id ?? "The default account"} is at its ${window} limit${scope} until ${reset}. ${action}` };
 }
 
-export function collectAgentRun(options = {}) {
-  return withLaunchNamesakes(options, startAgentRun);
+export async function collectAgentRun(options = {}) {
+  const start = (chosen) => withLaunchNamesakes(chosen, startAgentRun);
+  if (options.placeChoice?.destination.kind !== "cloud") return start(options);
+  return (await import("./run-cloud-refused.mjs")).startWhereTaken(options, start);
 }
 
 async function startAgentRun({

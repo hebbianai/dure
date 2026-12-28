@@ -39,9 +39,14 @@ describe("the team identity vectors", () => {
   it("show why the weak keys are refused: anyone signs anything under them", () => {
     const { refused, forged } = vectors.weakKeys;
     expect(refused).toContain(forged.key);
-    for (const { input } of vectors.signed) {
-      expect(signatureHolds(forged.key, input, forged.signature)).toBe(true);
-    }
+    // A signature (R, s) holds when s*B = R + h*A, and only h depends on what
+    // is signed. This key A is the neutral point, so h*A adds nothing, and
+    // R = B with s = 1 holds for every input. Node's newer OpenSSL refuses such
+    // a key by itself; the backend's own check doesn't (`a_weak_key_never_reaches_the_check`).
+    const one = `01${"00".repeat(31)}`;
+    const base = `58${"66".repeat(31)}`;
+    expect(forged.key).toBe(one);
+    expect(forged.signature).toBe(base + one);
   });
 
   // Section 13 of the contract. Its author computed these without any of

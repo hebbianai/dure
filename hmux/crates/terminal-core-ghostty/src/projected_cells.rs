@@ -66,6 +66,9 @@ pub struct ProjectedCell {
 pub struct ProjectedRow {
     pub wraps: bool,
     pub continues: bool,
+    /// The last cell is the blank left where a wide character didn't fit. It
+    /// holds nothing of the line, and the engine's cell offsets don't count it.
+    pub spacer_head: bool,
     pub cells: Vec<ProjectedCell>,
 }
 
@@ -86,6 +89,14 @@ struct LinkedStyle {
 }
 
 impl ProjectedCell {
+    /// The cell a row is filled up with after its last character.
+    pub const BLANK: Self = Self {
+        text: 0,
+        style: 0,
+        width: 1,
+        reduced: false,
+    };
+
     #[must_use]
     pub fn text_index(&self) -> usize {
         self.text as usize

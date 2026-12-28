@@ -1,0 +1,149 @@
+// Settings › Privacy › Kept passwords and keys (#4625): what the person keeps
+// on this computer for each project. No value ever comes back here.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FormField } from "@/components/common/FormField";
+import { FlatRow } from "@/components/settings/FlatRow";
+import { useLocalProjects } from "@/components/settings/useLocalProjects";
+import { lastGiven } from "@/components/team/KeptValues";
+import { SecretForm } from "@/components/team/SecretForm";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { Button } from "@/components/ui/button";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
+import { Input } from "@/components/ui/input";
+import { SelectField, SelectOption } from "@/components/ui/select-field";
+import { t } from "@/lib/i18n";
+import { keepsSecretsHere } from "@/lib/ipc/backendWorkspace";
+import { addKept, forgetKept, keptValues, replaceKept } from "@/lib/ipc/keptValues";
+import { projectName } from "@/lib/team/projectDecisions";
+import type { GivenSecret, KeptValue, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+
+/** What is open in place of a row's buttons, or under the list. */
+type Open = { on: "add" } | { on: "replace" | "forget"; id: string };
+
+const typed = (secret: GivenSecret) => (typeof secret === "string" ? secret : "");
+
+export function KeptValuesSection() {
+	const [offered, setOffered] = useState(false);
+	const [values, setValues] = useState<readonly KeptValue[]>([]);
+	const [notice, setNotice] = useState<TeamNotice>();
+	const [forgotten, setForgotten] = useState(false);
+	const [open, setOpen] = useState<Open>();
+	const [busy, setBusy] = useState(false);
+	const read = useCallback(async () => {
+		const answer = await keptValues();
+		if (answer.taken) setValues(answer.values);
+		else setNotice(answer.notice);
+	}, []);
+	useEffect(() => {
+		void read();
+		void keepsSecretsHere().then(setOffered);
+	}, [read]);
+	const change = async (request: () => Promise<TeamOutcome<{ left?: number }>>, forgets = false) => {
+		setBusy(true);
+		setNotice(undefined);
+		setForgotten(false);
+		const outcome = await request();
+		setBusy(false);
+		if (outcome.taken) {
+			setOpen(undefined);
+			setForgotten(forgets && outcome.left === 0);
+		} else setNotice(outcome.notice);
+		void read();
+	};
+	// What was kept can still be forgotten once the backend is an older one.
+	if (!offered && values.length === 0) return null;
+	const row = (value: KeptValue) => {
+		const { id, label, project, removing } = value;
+		if (open?.on === "forget" && open.id === id)
+			return (
+				<InlineConfirmRow
+					question={t("settings.privacy.kept.forgetConfirm", { label })}
+					confirmLabel={t("settings.privacy.kept.forget")}
+					wholeQuestion
+					busy={busy}
+					onConfirm={() => void change(() => forgetKept(id), true)}
+					onCancel={() => setOpen(undefined)}
+				/>
+			);
+		const about = [projectName(project), t("common.backend.thisComputer"), removing ? t("settings.privacy.kept.notRemoved") : lastGiven(value)];
+		return (
+			<>
+				<FlatRow title={label} desc={about.join(" · ")}>
+					<div className="flex gap-1.5">
+						{removing ? (
+							<Button size="xs" variant="outline" disabled={busy} onClick={() => void change(() => forgetKept(id), true)}>
+								{t("common.retry")}
+							</Button>
+						) : <>
+							{offered && <Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "replace", id })}>
+								{t("settings.privacy.kept.replace")}
+							</Button>}
+							<Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "forget", id })}>
+								{t("settings.privacy.kept.forget")}
+							</Button>
+						</>}
+					</div>
+				</FlatRow>
+				{open?.on === "replace" && open.id === id && (
+					<SecretForm
+						label={t("team.secret.value")}
+						off={busy}
+						giveText={t("settings.privacy.kept.replace")}
+						give={(secret) => void change(() => replaceKept(id, typed(secret)))}
+						cancel={() => setOpen(undefined)}
+						cancelText={t("common.cancel")}
+					/>
+				)}
+			</>
+		);
+	};
+	return (
+		<section className="flex w-full flex-col gap-4 border-t border-border py-6">
+			<FlatRow title={t("settings.privacy.kept.title")} desc={t("settings.privacy.kept.desc")}>
+				{offered && open?.on !== "add" && (
+					<Button size="xs" variant="outline" disabled={busy} onClick={() => setOpen({ on: "add" })}>{t("common.add")}</Button>
+				)}
+			</FlatRow>
+			{open?.on === "add" && <AddKept busy={busy} cancel={() => setOpen(undefined)} add={(...kept) => void change(() => addKept(...kept))} />}
+			{values.length > 0 && (
+				<ul className="m-0 flex list-none flex-col gap-4 p-0">
+					{values.map((value) => <li key={value.id} className="flex flex-col gap-2 text-xs">{row(value)}</li>)}
+				</ul>
+			)}
+			{forgotten && <p className="m-0 text-xs text-muted-foreground" role="status">{t("settings.privacy.kept.forgotten")}</p>}
+			{notice && <div className="text-xs"><TeamInlineNotice notice={notice} /></div>}
+		</section>
+	);
+}
+
+function AddKept({ busy, add, cancel }: {
+	busy: boolean;
+	add: (folder: string, label: string, value: string) => void;
+	cancel: () => void;
+}) {
+	const projects = useLocalProjects();
+	const [folder, setFolder] = useState(projects[0]?.path ?? "");
+	const [named, setNamed] = useState(false);
+	const label = useRef<HTMLInputElement>(null);
+	return (
+		<div className="flex max-w-sm flex-col gap-3 text-xs">
+			<FormField label={t("settings.privacy.kept.project")}>
+				<SelectField value={folder} disabled={busy} onValueChange={setFolder}>
+					{projects.map(({ id, name, path }) => <SelectOption key={id} value={path}>{name}</SelectOption>)}
+				</SelectField>
+			</FormField>
+			<FormField label={t("common.name")} description={t("team.secret.nameShown")}>
+				<Input ref={label} disabled={busy} autoComplete="off" onChange={(event) => setNamed(event.target.value.trim() !== "")} />
+			</FormField>
+			<SecretForm
+				label={t("team.secret.value")}
+				off={busy}
+				ready={named && folder !== ""}
+				giveText={t("settings.privacy.kept.save")}
+				give={(secret) => add(folder, label.current?.value ?? "", typed(secret))}
+				cancel={cancel}
+				cancelText={t("common.cancel")}
+			/>
+		</div>
+	);
+}

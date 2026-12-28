@@ -2,7 +2,8 @@
 name = "dure-team-sqlite"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+# As rusqlite.
+rust-version = "1.89"
 license = "Apache-2.0"
 publish = false
 description = "SQLite store for one team-space organization on its host"
