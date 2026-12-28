@@ -63,7 +63,7 @@ const launchAccount = {
 
 const cloudStepScenes = ["waiting", "other", "sent"]
   .flatMap((state) => ["", "-ko"].map((lang) => `cloud_environment_unavailable-${state}-narrow${lang}`))
-const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused"]
+const startPlaceScenes = ["cloud", "unpushed", "files", "picked", "setup", "unused", "busy", "also", "kept"]
   .flatMap((why) => [`place-${why}`, `place-${why}-ko`]);
 
 const paneHealthHover = {
@@ -129,7 +129,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/first-start.fixture.html",
     viewport: { width: 440, height: 500 },
     scenes: startPlaceScenes,
-    about: "Where Dure started an agent for the cloud if possible, and why, in a narrow pane",
+    about: "Where Dure started an agent for the cloud if possible, and why, and the question whether a repository's tasks may use the cloud, in a narrow pane",
   },
   "launch-account": {
     ...launchAccount,
@@ -349,6 +349,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 460, height: 360 },
     scenes: ["one", "few", "many", "one-ko", "few-ko"],
     about: "Bundled 3-day sign-in expiry corner notice with one, few, and many expiring logins",
+  },
+  "account-folder-conflict": {
+    page: "scripts/qa/account-folder-conflict.fixture.html",
+    viewport: { width: 480, height: 640 },
+    scenes: ["menu", "empty", "few", "many", "few-ko"],
+    about: "Account switcher disclosing an occupied target folder (Folder in use) and offering an alternative account and separate sign-in",
   },
   "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
   "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },

@@ -107,6 +107,7 @@
       "agent_spawn.choose_place.v1",
       "agent_spawn.cloud_choice.v1",
       "agent_spawn.cloud_environments.v1",
+      "agent_spawn.cloud_offer.v1",
       "agent_spawn.cloud_reader.v1",
       "agent_spawn.conversation_observation.v1",
       "agent_spawn.discard.v1",

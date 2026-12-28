@@ -29,6 +29,24 @@ async fn unnamed(state: &ServiceState, key: &str, login: &Value) -> Value {
     ask_place(state, key, "codex", login, json!({ "onlyIfChosen": true })).await
 }
 
+/// What New asks the person after a start that stayed here.
+async fn offer(state: &ServiceState, provider: &str, login: &Value, busy: bool) -> Value {
+    let body = place_body("offer", provider, login);
+    let answer = crate::agent_start::cloud_offer_when(state, &body, busy).await;
+    answer.unwrap()["offer"].clone()
+}
+
+fn place_body(key: &str, provider: &str, login: &Value) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "idempotencyKey": key,
+        "providerId": provider,
+        "executionProfile": login,
+        "accountFixed": false,
+        "place": { "kind": "project", "projectId": "child-result-project" },
+    })
+}
+
 async fn ask_place(
     state: &ServiceState,
     key: &str,
@@ -39,14 +57,7 @@ async fn ask_place(
     let mut wire = orchestration_backend_request(state, key, "", Value::Null);
     wire.operation = "agent_spawn.choose_place".into();
     wire.expected.required_capabilities = vec!["agent_spawn.choose_place.v1".into()];
-    wire.body = json!({
-        "schemaVersion": 1,
-        "idempotencyKey": key,
-        "providerId": provider,
-        "executionProfile": login,
-        "accountFixed": false,
-        "place": { "kind": "project", "projectId": "child-result-project" },
-    });
+    wire.body = place_body(key, provider, login);
     wire.body
         .as_object_mut()
         .unwrap()
@@ -279,6 +290,8 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
         json!({ "kind": "here", "why": unpushed })
     );
     git(folder, &["reset", "-q", "--soft", "HEAD~1"]);
+    // New asks nothing where the answer is yes.
+    assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
     // An agent's own worktree in the project is another checkout: what is only
     // there keeps its task here, while the project's folder is clean.
     fs::write(folder.join(".git/info/exclude"), ".worktrees/\n").unwrap();
@@ -306,6 +319,43 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
     git(folder, &["worktree", "remove", "--force", own]);
     dure_provider_profile::take_back_cloud_use(&home, "owner/name").unwrap();
     assert_eq!(unnamed(&state, "a", &login).await, why("not_chosen"));
+    // A yes that can't be read is none, and nothing asks for it.
+    let allowed = home.join("cloud-use/allowed.json");
+    let kept = fs::read(&allowed).unwrap();
+    fs::remove_file(home.join("cloud-use/declined.json")).unwrap();
+    fs::write(&allowed, "{").unwrap();
+    assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
+    fs::write(&allowed, kept).unwrap();
+    choose(&["codex"]);
+    dure_provider_profile::take_back_cloud_use(&home, "owner/name").unwrap();
+    // It was an answer, so New doesn't ask to turn it on again.
+    assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
+    let declined = home.join("cloud-use/declined.json");
+    fs::write(&declined, "{").unwrap();
+    assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
+    fs::remove_file(&declined).unwrap();
+    // Asked while this computer is busy, for a cloud that worked before.
+    let asked = |also: bool| json!({ "repository": "owner/name", "also": also });
+    assert_eq!(offer(&state, "codex", &login, true).await, asked(false));
+    assert_eq!(offer(&state, "codex", &login, false).await, Value::Null);
+    assert_eq!(offer(&state, "claude", &login, true).await, Value::Null);
+    // A yes for another cloud is asked about without that.
+    choose(&["claude"]);
+    assert_eq!(offer(&state, "codex", &login, false).await, asked(true));
+    // It asks only for what the cloud could take now.
+    read_usage(100.0, 0);
+    assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
+    read_usage(40.0, 0);
+    fs::write(folder.join("unpushed"), "unpushed").unwrap();
+    assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
+    fs::remove_file(folder.join("unpushed")).unwrap();
+    let answer = dure_provider_profile::CloudUseGrant {
+        repository: "owner/name".into(),
+        clouds: vec!["codex".into()],
+        at_ms: 1,
+    };
+    dure_provider_profile::decline_cloud_use(&home, answer).unwrap();
+    assert_eq!(offer(&state, "codex", &login, true).await, Value::Null);
     // A start that went there keeps its place, also once that is turned off.
     let went = child.plan.request.idempotency_key.as_str();
     assert_eq!(unnamed(&state, went, &login).await, cloud);

@@ -820,8 +820,10 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             attachments: Vec::new(),
             answers: Some(PersonalAnswers {
                 seq: 1,
-                value: serde_json::from_value(json!({ "kind": "select", "optionIds": ["yes"] }))
-                    .unwrap(),
+                value: Some(
+                    serde_json::from_value(json!({ "kind": "select", "optionIds": ["yes"] }))
+                        .unwrap(),
+                ),
             }),
         };
         let asked = HubRequest::PersonalCommandV1 {
@@ -849,6 +851,29 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
         assert!(!answer.contains("this one"), "{answer}");
     }
     assert!(ask_as(&other.token, question()).is_empty());
+    // A targeted reply in words can also settle an open/passed question in the
+    // backend, so it stays behind the same answer permission gate (#4837).
+    let word_reply = || {
+        (
+            HubRequest::PersonalCommandV1 {
+                box_id: BOX_ID.into(),
+            },
+            encode_command(&PersonalCommand::Post {
+                conversation: "conversation".into(),
+                body: "Yes, that one.".into(),
+                client_id: "reply-1".into(),
+                read_through: None,
+                attachments: Vec::new(),
+                answers: Some(PersonalAnswers {
+                    seq: 1,
+                    value: None,
+                }),
+            })
+            .unwrap(),
+        )
+    };
+    assert!(ask_as(&other.token, word_reply()).is_empty());
+    assert_eq!(ask(word_reply()).len(), 1);
     // Each refusal says why, so the phone sends the person to the app.
     let (request, body) = question();
     let mut phone = hub.ask_as(&other.token, request);

@@ -107,7 +107,9 @@ struct ScreenChats {
 
 pub(super) fn unanswered(why: Unanswered) -> BackendFailure {
     match why {
-        Unanswered::NotAsked => BackendFailure::screen_unreachable(),
+        Unanswered::NotAsked | Unanswered::Unsupported | Unanswered::MissingCapability => {
+            BackendFailure::screen_unreachable()
+        }
         Unanswered::Lost => BackendFailure::deadline_exceeded(),
     }
 }
