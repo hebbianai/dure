@@ -393,6 +393,7 @@ pub fn run() {
             crate::file_drafts::file_drafts_remove_under,
             crate::webview_storage::webview_storage_options,
             full_window::open_desktop_window,
+            full_window::open_secondary_window,
             home_dir,
             codex_sign_in_warning,
             crate::durable_writes::durable_write_take,

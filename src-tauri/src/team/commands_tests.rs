@@ -587,14 +587,22 @@ fn a_window_a_page_names_like_a_full_window_is_not_a_caller() {
     let main = app.get_webview_window("main").unwrap();
     assert_eq!(caller(main.as_ref()), Ok("main".to_owned()));
 
-    // Both may create windows, under labels the team capability names.
+    // main may still create windows for dev/QA harnesses, under labels the team
+    // capability names, but the record still refuses them. Popout windows hold
+    // no window creation permission at all.
+    create_window(&main, "win-9-9").unwrap();
+    let named = app.get_webview_window("win-9-9").unwrap();
+    let refused = invoke(&named, "plugin:team|workspaces", json!({})).unwrap_err();
+    assert!(refused.contains(NOT_ALLOWED), "win-9-9: {refused}");
+
     let popout = window(&app, "win-popout-desk-a");
-    for (page, label) in [(&main, "win-9-9"), (&popout, "win-8-8")] {
-        create_window(page, label).unwrap();
-        let named = app.get_webview_window(label).unwrap();
-        let refused = invoke(&named, "plugin:team|workspaces", json!({})).unwrap_err();
-        assert!(refused.contains(NOT_ALLOWED), "{label}: {refused}");
-    }
+    let creation_refused = create_window(&popout, "win-8-8").unwrap_err();
+    assert!(creation_refused.contains("not allowed"), "win-8-8: {creation_refused}");
+    assert!(app.get_webview_window("win-8-8").is_none());
+
+    let unrecorded = window(&app, "win-8-8");
+    let refused = invoke(&unrecorded, "plugin:team|workspaces", json!({})).unwrap_err();
+    assert!(refused.contains(NOT_ALLOWED), "win-8-8: {refused}");
 }
 
 fn device(organization: &Organization, host: &TestHost) -> Device {
