@@ -603,7 +603,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_compaction_frames_neither_use_nor_advance_replay() {
-        let (client_stream, mut server) = LocalStream::pair().unwrap();
+        let (client_stream, mut server) = crate::fixture_stream::pair().await;
         let (client, mut events, _) = ClaudeDch1Client::from_stream(client_stream, "host-1");
         let mut live = client.compactions();
         let identity = ClaudeDch1QueryIdentity {
@@ -641,7 +641,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_client_demultiplexes_ordered_responses_and_push_events() {
-        let (client_stream, server_stream) = LocalStream::pair().unwrap();
+        let (client_stream, server_stream) = crate::fixture_stream::pair().await;
         let (client, mut events, mut terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         let (mut server_reader, mut server_writer) = server_stream.into_split();
@@ -702,7 +702,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejected_local_frame_does_not_burn_the_wire_request_sequence() {
-        let (client_stream, server_stream) = LocalStream::pair().unwrap();
+        let (client_stream, server_stream) = crate::fixture_stream::pair().await;
         let (client, _events, _terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         let oversized = client
@@ -748,7 +748,7 @@ mod tests {
             (serde_json::json!(7), None),
             (Value::Null, None),
         ] {
-            let (client_stream, server_stream) = LocalStream::pair().unwrap();
+            let (client_stream, server_stream) = crate::fixture_stream::pair().await;
             let (client, _events, _terminal) =
                 ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
             let server = tokio::spawn(async move {
@@ -776,7 +776,7 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_state_survives_when_the_initial_observer_detaches() {
-        let (client_stream, server_stream) = LocalStream::pair().unwrap();
+        let (client_stream, server_stream) = crate::fixture_stream::pair().await;
         let (client, events, terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         drop(events);
@@ -797,7 +797,7 @@ mod tests {
     /// the host (#4301).
     #[tokio::test]
     async fn a_request_the_host_never_answered_says_so() {
-        let (client_stream, server_stream) = LocalStream::pair().unwrap();
+        let (client_stream, server_stream) = crate::fixture_stream::pair().await;
         let (client, _events, _terminal) =
             ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
         let server = tokio::spawn(async move {

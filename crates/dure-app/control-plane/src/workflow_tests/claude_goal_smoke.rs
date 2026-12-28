@@ -40,8 +40,7 @@ async fn exercise(run_goal: bool) {
         &runtime_state,
         &artifact_root,
     ] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     fs::write(workspace.join("CLAUDE.md"), "This is a disposable QA project. Work only on the stated goal, use only the local files and installed dure-orchestration goal tools, and do not contact external services or other agents. Include CONFIG_PRESERVED in your first response.\n").unwrap();
     fs::write(
@@ -91,7 +90,7 @@ async fn exercise(run_goal: bool) {
         })
         .await
         .unwrap();
-    let endpoint = root.join("backend.sock");
+    let endpoint = crate::fixture_stream::endpoint(&root, "backend.sock");
     let config = root.join("provider-install.json");
     fs::write(&config, serde_json::to_vec(&json!({
         "root": root, "workspace": workspace, "provider": "claude", "endpoint": endpoint,

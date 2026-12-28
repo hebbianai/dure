@@ -1,5 +1,3 @@
-use std::os::unix::fs::PermissionsExt as _;
-
 use super::*;
 use dure_app::{
     AgentIdV1, AgentRecordV1, ProjectIdV1, ProjectRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
@@ -27,7 +25,7 @@ struct Fixture {
 
 async fn fixture() -> Fixture {
     let root = TempDir::new().unwrap();
-    let runtime_state = TempDir::new_in("/tmp").unwrap();
+    let runtime_state = crate::fixture_files::private_root();
     let workspace = root.path().join("workspace");
     let discovery_root = root.path().join("discovery");
     let host_state_root = root.path().join("host-state");
@@ -38,8 +36,7 @@ async fn fixture() -> Fixture {
         &host_state_root,
         &host_runtime_root,
     ] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let workspace = workspace.canonicalize().unwrap();
     let store = Arc::new(
@@ -240,8 +237,7 @@ async fn a_retried_start_on_a_forgotten_account_takes_only_a_registered_one() {
     let fixture = fixture().await;
     let accounts = fixture.root.path().join("accounts");
     for directory in [&accounts, &accounts.join("claude-forgotten")] {
-        fs::create_dir(directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(directory).unwrap();
     }
     let claude = ProviderIdV1::new(CLAUDE_PROVIDER_ID).unwrap();
     let profile = fixture

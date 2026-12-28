@@ -40,6 +40,7 @@ vi.mock("@/components/editor/LazyCodeEditor", async () => {
     LazyCodeEditor: (props: {
       value: string;
       readOnly?: boolean;
+      minimap?: boolean;
       onChange?: (value: string) => void;
       onSave?: () => void;
       reveal?: { id: number; line: number };
@@ -54,6 +55,7 @@ vi.mock("@/components/editor/LazyCodeEditor", async () => {
       return (
         <textarea
           aria-label="code editor"
+          data-minimap={props.minimap}
           value={props.value}
           readOnly={props.readOnly}
           onChange={(event) => props.onChange?.(event.target.value)}
@@ -82,7 +84,7 @@ import {
   FileViewerPanel,
   type FileViewerParams,
 } from "@/components/files/FileViewerPanel";
-import { useStore } from "@/store";
+import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import type { FileDraft } from "@/lib/ipc/fileDrafts";
 import { sha256Hex } from "@/lib/platform/sha256";
@@ -359,6 +361,20 @@ function autoSave(enabled: boolean, delay = 200) {
   act(() => useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, autoSaveFiles: enabled, autoSaveDelayMs: delay } })));
 }
 
+it.each([undefined, 200, 60000])("saves one second after editing regardless of the old delay (%s)", async (delay) => {
+  vi.useFakeTimers();
+  const uiPrefs = delay === undefined ? DEFAULT_UI_PREFS : { ...DEFAULT_UI_PREFS, minimap: false, autoSaveDelayMs: delay };
+  useStore.setState({ uiPrefs: { ...uiPrefs, autoSaveFiles: true } });
+  render(<FileViewerPanel {...panelProps({ path: "/notes.txt", source: "ssh", hostId: "ssh-1" })} />);
+  const field = await shownEditor();
+  expect(field.dataset.minimap).toBe(String(delay === undefined));
+  fireEvent.change(field, { target: { value: "first" } });
+  await act(async () => vi.advanceTimersByTimeAsync(999));
+  expect(mocks.sshWriteFile).not.toHaveBeenCalled();
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(mocks.sshWriteFile).toHaveBeenCalledTimes(1);
+});
+
 it("disabling autosave after StrictMode replay cancels rather than flushes the pending edit", async () => {
   vi.useFakeTimers();
   autoSave(true);
@@ -377,7 +393,7 @@ it("flushes the latest edit after an in-flight autosave finishes on close", asyn
   mocks.sshWriteFile.mockReturnValueOnce(pending.promise).mockResolvedValue(20);
   const view = render(<FileViewerPanel {...panelProps({ path: "/notes.txt", source: "ssh", hostId: "ssh-1" })} />);
   fireEvent.change(await shownEditor(), { target: { value: "first" } });
-  await act(async () => vi.advanceTimersByTimeAsync(200));
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
   expect(mocks.sshWriteFile).toHaveBeenCalledTimes(1);
   fireEvent.change(editor(), { target: { value: "last edit before close" } });
   view.unmount();
@@ -410,7 +426,7 @@ it("does not queue a close-flush write after the remote file is deleted during a
   mocks.sshWriteFile.mockReturnValueOnce(pending.promise).mockResolvedValue(20);
   const view = render(<FileViewerPanel {...panelProps({ path: "/notes.txt", source: "ssh", hostId: "ssh-1" })} />);
   fireEvent.change(await shownEditor(), { target: { value: "first" } });
-  await act(async () => vi.advanceTimersByTimeAsync(200));
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
   fireEvent.change(editor(), { target: { value: "last edit" } });
   view.unmount();
   act(() => publishFileDeletion({ source: "ssh", hostId: "ssh-1", path: "/notes.txt", isDirectory: false }));
@@ -752,7 +768,7 @@ describe("a file shown only", () => {
     fireEvent.change(editor(), { target: { value: "changed" } });
     fireEvent.keyDown(editor(), { key: "s", metaKey: true });
     // A save writes a task later, and autosave after its delay.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1000)));
     expect(editor().value).toBe("from the agent");
     expect(screen.queryByRole("button", { name: t("common.save") })).toBeNull();
     expect(writeFile).not.toHaveBeenCalled();

@@ -9,16 +9,21 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import * as diffReview from "@/lib/ipc/diffReview";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import * as firstStart from "@/lib/sessions/launch/managedAgentFirstStart";
+import * as recovery from "@/lib/sessions/managed/managedConversationRecovery";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { momentLabel } from "@/lib/ui/moment";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkPersonalTerminalStore } from "@/lib/work/workPersonalTerminalStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
@@ -29,6 +34,7 @@ import {
 	managedBindingFixture,
 	stopFenceFixture,
 } from "@/test/agentFixtures";
+import { focusByKeyboard } from "@/test/keyboardFocus";
 import type { Agent, Project, Space } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -72,6 +78,9 @@ vi.mock("@/components/agents/chat/ChatMarkdown", () => ({
 vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/workspace/window/windows")>()),
 	openAgentSessionWindow: (...args: unknown[]) => mocks.open(...args),
+}));
+vi.mock("@/components/work/WorkCloudOffer", () => ({
+	WorkCloudOffer: ({ started }: { started: { requestId: string } }) => <p data-testid="cloud-offer">{started.requestId}</p>,
 }));
 vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: async () => {} }));
 vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
@@ -770,8 +779,199 @@ it("moves Open agent pane into the conversation title menu when the app knows th
 });
 
 describe("the Work screen, for an agent that never wrote to the person", () => {
+	afterEach(() => {
+		useWorkConversationStore.setState({ query: null });
+		useWorkListChoices.setState(useWorkListChoices.getInitialState());
+		useBackendCompatibilityStore.setState({ backends: [] });
+	});
+
 	beforeEach(() => {
 		useWorkConversationStore.setState({ selected: "local\nd", all: false });
+	});
+
+	it.each(["branch/topic", "repo/checkout", "CLAUDE", "Claude Code", "builder", "Agent helper"])(
+		"finds and opens a quiet agent by %s", (query) => {
+			const helper = agent("helper", {
+				name: "builder", provider: "claude", branch: "branch/topic", worktreePath: "/repo/checkout",
+			});
+			useStore.setState({ agents: [...useStore.getState().agents, helper] });
+			useAgentAttention.setState({ displayStates: { helper: "waiting" } });
+			useWorkConversationStore.setState({ query });
+			render(<WorkConversationList />);
+			expect(screen.queryByText("Agent d")).toBeNull();
+			fireEvent.click(screen.getByText("Agent helper"));
+			expect(useWorkConversationStore.getState().selected).toBe("local\nhelper");
+		},
+	);
+
+	it("resumes a silent ended agent found by search with its own conversation", async () => {
+		const resume = vi.spyOn(recovery, "recoverManagedConversationPane").mockResolvedValue(undefined);
+		useAgentAttention.setState({ displayStates: { d: "exited" } });
+		useWorkConversationStore.setState({ query: "Agent d" });
+		render(<WorkConversationList />);
+		expect(screen.getByText("Agent d")).toBeTruthy();
+		fireEvent.click(await screen.findByRole("button", { name: t("common.resumeContinue") }));
+		await waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith("d", "agent:d", "conversation-d"));
+	});
+
+	it.each([
+		{ state: undefined, lang: "en", label: "Start" },
+		{ state: "unknown", lang: "ko", label: "시작" },
+	] as const)("starts a kept registration only on request (observation $state)", async ({ state, lang, label }) => {
+		const previous = currentLang();
+		await ensureLangLoaded(lang);
+		setLang(lang);
+		onTestFinished(() => setLang(previous));
+		let finish!: (result: boolean) => void;
+		const start = vi.spyOn(firstStart, "startAgentFirstSessionInPane").mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+		const list = directConversations();
+		vi.spyOn(list, "getState").mockReturnValue({
+			...list.getState(), sources: [{ profile: "local", state: "ready", notSent: [] }],
+		});
+		if (state) useAgentAttention.setState({ displayStates: { kept: state } });
+		useStore.setState({ agents: [agent("kept", { started: false })] });
+		render(<WorkConversationList />);
+		expect(screen.getByText("Agent kept")).toBeTruthy();
+		expect(start).not.toHaveBeenCalled();
+		const button = screen.getByRole("button", { name: label });
+		if (state) expect(screen.getByText("Agent kept").closest("button")?.querySelector("[data-agent-tone]")).toBeTruthy();
+		focusByKeyboard(button);
+		expect(screen.getByRole("tooltip").textContent).toBe(label);
+		fireEvent.click(button);
+		await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith("kept", "agent:kept"));
+		expect(button.getAttribute("aria-busy")).toBe("true");
+		expect(button.getAttribute("aria-label")).toBe(label);
+		// The create receipt may arrive before opening the session finishes.
+		if (!state) act(() => useStore.setState({ agents: [agent("kept", {
+			started: true, runtimeBinding: managedBindingFixture({ sessionId: "s-kept", stopFence: stopFenceFixture() }),
+		})] }));
+		expect(screen.queryByRole("button", { name: t("common.resumeContinue") })).toBeNull();
+		await act(async () => finish(true));
+		const after = state ? label : t("common.resumeContinue");
+		expect(screen.getByRole("button", { name: after }).hasAttribute("aria-busy")).toBe(false);
+	});
+
+	it("puts Start first in a kept agent's menu and starts the same registration", async () => {
+		const start = vi.spyOn(firstStart, "startAgentFirstSessionInPane").mockResolvedValue(true);
+		useStore.setState({ agents: [agent("kept", { started: false })] });
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(screen.getByText("Agent kept"));
+		const items = screen.getAllByRole("menuitem");
+		expect(items[0].textContent?.trim()).toBe(t("plugins.issueTracker.work.start"));
+		expect(screen.queryByRole("menuitem", { name: t("common.resumeContinue") })).toBeNull();
+		fireEvent.click(items[0]);
+		await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith("kept", "agent:kept"));
+	});
+
+	it("only calls a read timeline empty when its computer can be reached", () => {
+		const app = agent("solo");
+		const row = directRow(app);
+		const source = directSource(app, "dm")!;
+		const snapshot = { ...source.snapshot, messages: new Map([[conversationKey("org-test", "dm"), []]]) };
+		const list = directConversations();
+		const state = { ...list.getState(), sources: [{ profile: "local", state: "ready", notSent: [] }] } as const;
+		const read = vi.spyOn(list, "getState").mockReturnValue(state);
+		const show = () => (
+			<TeamChannelsProvider source={{ ...source, snapshot }}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>
+		);
+		const view = render(show());
+		const empty = () => screen.queryByText(t("work.conversation.nothingYet"));
+		expect(empty()).toBeTruthy();
+		act(() => useBackendCompatibilityStore.setState({ backends: [{ profileId: "local", remote: null, kind: "unreachable" }] }));
+		expect(empty()).toBeNull();
+		act(() => useBackendCompatibilityStore.setState({ backends: [] }));
+		expect(empty()).toBeTruthy();
+		read.mockReturnValue({ ...state, sources: [{ profile: "local", state: "unreachable", notSent: [] }] });
+		view.rerender(show());
+		expect(empty()).toBeNull();
+		expect(screen.getByText(t("agents.quickDispatch.unreachableHere"))).toBeTruthy();
+		read.mockReturnValue(state);
+		view.rerender(show());
+		expect(empty()).toBeTruthy();
+	});
+
+	it("keeps an unreachable server's quiet agent selectable without claiming it ended", () => {
+		useBackendCompatibilityStore.setState({ backends: [{ profileId: "studio", remote: null, kind: "unreachable" }] });
+		useStore.setState({ agents: [agent("away", {
+			sessionKind: "ssh",
+			runtimeBinding: { ...managedBindingFixture({ sessionId: "s-away" }), source: "ssh", hostId: "host",
+				backendProfileId: "studio", commandBridgeNonce: "nonce", createIdempotencyKey: "create-away" },
+		})] });
+		render(<WorkConversationList />);
+		expect(screen.getByText(t("work.conversations.unreachable"))).toBeTruthy();
+		expect(screen.queryByRole("button", { name: t("common.resumeContinue") })).toBeNull();
+		fireEvent.click(screen.getByText("Agent away"));
+		expect(useWorkConversationStore.getState().selected).toBe("studio\naway");
+		act(() => {
+			useBackendCompatibilityStore.setState({ backends: [] });
+			useAgentAttention.setState({ displayStates: { away: "exited" } });
+		});
+		fireEvent.click(screen.getByText(t("work.list.finished.label")));
+		expect(screen.getByText("Agent away")).toBeTruthy();
+		expect(screen.queryByText(t("work.conversations.unreachable"))).toBeNull();
+		expect(screen.getByRole("button", { name: t("common.resumeContinue") })).toBeTruthy();
+	});
+
+	it("opens a worker under its lead and restores it from Hidden without a pane", () => {
+		useStore.setState({ agents: [agent("child", { runParent: { agentId: "solo" } }), agent("solo")] });
+		render(<WorkConversationList />);
+		const child = () => screen.getByText("Agent child");
+		expect(child().closest("li")?.previousElementSibling?.textContent).toContain("Agent solo");
+		expect(child().closest("button")?.dataset.under).toBe("true");
+		fireEvent.contextMenu(child());
+		fireEvent.click(screen.getByText(t("common.hideFromList")));
+		expect(screen.queryByText("Agent child")).toBeNull();
+		fireEvent.click(screen.getByText(t("work.row.hidden", { count: 1 })));
+		fireEvent.click(child());
+		expect(useWorkConversationStore.getState().selected).toBe("local\nchild");
+		fireEvent.contextMenu(child());
+		fireEvent.click(screen.getByText(t("work.row.restore")));
+		expect(child().closest("button")?.dataset.under).toBe("true");
+	});
+
+	it.each(["closed", "popout"])("opens the quiet agent of a %s Space in Work without switching Spaces", async (kind) => {
+		const { spaces } = useStore.getState();
+		useStore.setState({
+			spaces: kind === "closed" ? spaces : [...spaces, { id: "other", kind: "popout", name: "Window", originSpaceId: "space-a" }],
+			layouts: { other: { panels: { slot: { contentComponent: "agent", params: { agentRef: { agentId: "d" } } } } } },
+		});
+		useWorkConversationStore.setState({ selected: "local\nsolo" });
+		render(<><WorkConversationList /><WorkMain /></>);
+		fireEvent.click(screen.getByText("Agent d"));
+		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
+		expect(composerOf(screen.getByRole("region", { name: t("work.conversation.label") }))).toBeTruthy();
+		expect(useStore.getState().activeSpaceId).toBe("space-a");
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ view: "a transcript", app: recordedAgent("codex"), transcript: true },
+		{ view: "the first message box", app: agent("solo", { provider: "gemini" }), transcript: false },
+	])("opens the counted changes above the composer in $view before a direct conversation exists", async ({ app, transcript }) => {
+		const stat = vi.spyOn(diffReview, "agentDiffStat").mockResolvedValue({
+			baseRef: "main", mergeBase: "b",
+			files: [
+				{ path: "a.ts", oldPath: null, status: "M", added: 2, deleted: 1 },
+				{ path: "b.ts", oldPath: null, status: "A", added: 4, deleted: 0 },
+			],
+		});
+		useStore.setState({ agents: [app, agent("other", { worktreePath: "/other" })] });
+		useWorkConversationStore.setState({ selected: `local\n${app.id}` });
+		render(<><WorkConversationList /><WorkMain /></>);
+		const content = await screen.findByText(transcript ? "Fix the flaky test" : t("work.conversation.nothingYet"));
+		const action = (await screen.findByText(t("work.review.files", { n: 2, base: "main" }))).closest("button")!;
+		expect(stat).toHaveBeenCalledExactlyOnceWith(app.worktreePath);
+		expect(action.textContent).toContain("+6 −1");
+		expect(content.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		const box = transcript
+			? composerOf(screen.getByRole("region", { name: t("work.conversation.label") }))
+			: screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent solo" }));
+		expect(action.nextElementSibling?.contains(box)).toBe(true);
+		fireEvent.click(action);
+		expect(screen.getByRole("tabpanel", { name: t("work.review.open") })).toBeTruthy();
+		expect(useWorkSideStore.getState().byRow.get(`local\n${app.id}`)?.tab).toBe("review");
 	});
 
 	it.each(["lead", "person"])("keeps the transcript and sends a first message to a resting terminal started by a %s", async (by) => {
@@ -1064,6 +1264,36 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(leftBox.getAttribute("aria-label")).not.toBe(
 			rightBox.getAttribute("aria-label"),
 		);
+	});
+});
+
+describe("the question whether a repository may use the cloud (#4429)", () => {
+	const started = (cloudOffer = true) => ({
+		requestId: "req-1", agentId: "solo", name: "Agent solo", profile: "local", conversation: "dm", seq: 0, place: "/app",
+		...(cloudOffer ? { cloudOffer: { provider: "codex" as const, body: {} } } : {}),
+	});
+	const show = (author: string) => {
+		const app = agent("solo", { worktreePath: "/app" });
+		render(
+			<TeamChannelsProvider source={directSource(app, "dm", { author })}>
+				<WorkDirectConversation row={directRow(app)} />
+			</TeamChannelsProvider>,
+		);
+		return { line: document.querySelector('[data-slot="work-new-started"]'), question: screen.queryByTestId("cloud-offer") };
+	};
+
+	it("stands on its own after the agent's first message, until the person writes", () => {
+		useWorkNewStore.setState({ started: started() });
+		const answered = show("prn-d");
+		expect(answered.line).toBeNull();
+		expect(answered.question?.textContent).toBe("req-1");
+		cleanup();
+		expect(show("prn-me").question).toBeNull();
+	});
+
+	it("isn't there after a start that has nothing to ask", () => {
+		useWorkNewStore.setState({ started: started(false) });
+		expect(show("prn-d").question).toBeNull();
 	});
 });
 

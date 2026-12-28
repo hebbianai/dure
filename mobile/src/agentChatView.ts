@@ -23,7 +23,6 @@
  */
 
 import "./agentChatView.css";
-import { turnErrorDetail } from "@/lib/agents/chat/turnFailureReason";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
   AGENT_CHAT_ACTIVE_POLL_MS,
@@ -46,15 +45,13 @@ import {
   pollDelay,
   questionAnswers,
   shownItems,
-  statusKey,
   timelineFailure,
   toolRunCall,
   turnFailures,
-  unconfirmedKey,
-  unconfirmedMessage,
   unconfirmedMessages,
 } from "./agentChat";
-import { detailText, failedTurnRow, failureLook, type FailureLook } from "./agentChatFailureRow";
+import { failureLook } from "./agentChatFailureRow";
+import { itemRow, personRow } from "./agentChatRow";
 import type { GoesOn } from "./goesOn";
 import { openedDiffs } from "./agentChatFiles";
 import { limitResetsText } from "./agentRowText";
@@ -66,33 +63,27 @@ import {
   questionOptionButton,
   sendAgentChatAnswer,
 } from "./agentChatPending";
-import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
-import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
-import { attachedFiles } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { chatStatusClock, compactionCaption, type LiveTurn, workingWords } from "./workingTurn";
-import { createChatFrame, type LogRow } from "./chatFrame";
-import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
-import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
-import { skippedHooksRow } from "./chatSkippedHooksRow";
-import { summaryRow } from "./chatSummaryRow";
+import { createChatFrame } from "./chatFrame";
+import { messageRow, queuedLook } from "./chatMessageRow";
+import { queuedNoticeRow } from "./chatNoticeRow";
+import { type CloudAnswers, pushMessage, waitingChanges } from "./cloudChanges";
+import { type AgentChatHeader, type AgentChatHeaderActions, createAgentChatPage } from "./agentChatScreen";
 import { gatherToolRuns, isToolRun } from "./chatTools";
 import { toolRunRow } from "./chatToolRun";
-import { element, glyph, loader, withMessageLang } from "./dom";
+import { element, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
-import { listBack } from "./listBack";
 import { chatItemNotice } from "./agentChatItemNotice";
-import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
 import type { AllowRefusals } from "./allowRefusals";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 import { newActionId } from "./actionId";
 import { keepReadingCards } from "./requestCardsScroll";
-import { createRequestPresses, type RequestPresses } from "./requestPress";
-import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
+import { createRequestPresses } from "./requestPress";
 
 export interface AgentChatViewOptions {
   readonly agentName?: string;
@@ -103,6 +94,8 @@ export interface AgentChatViewOptions {
   readonly act: (action: AgentChatAction) => Promise<AgentChatActionAnswer | undefined>;
   /** The Allows this agent's computer refused, shared with its Needs you card. */
   readonly refusals: AllowRefusals;
+  /** What the person answered about its changes in the cloud. */
+  readonly cloudAnswers: CloudAnswers;
   /** What a code block's copy button calls. */
   readonly copyText: CopyText;
   /** Opens a page in the system browser, and says so when it can't. */
@@ -154,85 +147,6 @@ const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_desktop: "agentChat.fallback.updateDesktop",
   update_phone: "agentChat.fallback.updatePhone",
 };
-
-/** The line of a delivery that could not be confirmed, from what the backend wrote. */
-function unconfirmedText(written: string): string {
-  const key = unconfirmedKey(written);
-  return key ? t(key) : written;
-}
-
-/** How one item draws. `failure`: the turn it ends failed, and the computer
- * said why. `unconfirmed`: it is a message nobody knows reached the agent, and
- * what the computer wrote about that. */
-interface ItemRowContext {
-  readonly compacting?: string;
-  readonly copyText: CopyText;
-  readonly opened: Set<string>;
-  readonly failure?: FailureLook;
-  readonly presses: RequestPresses;
-  readonly unconfirmed?: string;
-  readonly recover: (recovery: AgentChatRecovery) => void;
-  readonly onRemove?: () => void;
-}
-
-/** A person's message, or one of theirs that waits: their words with the files
- * they attached by name (`splitPromptAttachments`), as a terminal agent's chat
- * draws them. */
-function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLElement {
-  const { body, attachments, replyTo } = splitPromptAttachments(text);
-  return messageRow("user", body, truncated, copyText, undefined, attachedFiles(attachments), replyTo);
-}
-
-function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
-  const { copyText, opened, failure, presses, unconfirmed, recover, onRemove } = context;
-  const heldCaption = item.kind === "message" && item.held ? context.compacting ?? t("agentChat.held") : undefined;
-  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, unconfirmed, heldCaption]), draw });
-  switch (item.kind) {
-    case "message": {
-      if (item.text.trim() === "") return undefined;
-      // Dure's notice reads as the desktop draws it; one this phone can't
-      // read, as the message it is.
-      const notice = item.role === "user" ? chatItemNotice(item.notice) : undefined;
-      return row(() => {
-        const message = notice
-          ? noticeRow(
-              notice,
-              { markdown: item.text, truncated: item.truncated === true },
-              copyText,
-              opened,
-              `notice:${item.sequence}`,
-            )
-          : item.role === "user"
-            ? personRow(item.text, item.truncated === true, copyText)
-            : messageRow(item.role, item.text, item.truncated === true, copyText);
-        if (unconfirmed !== undefined) {
-          return withMeta(message, element("span", "chat__meta-text", unconfirmedText(unconfirmed)));
-        }
-        // The agent has it but has not taken it up: it keeps its place.
-        return heldCaption ? queuedLook(message, heldCaption) : message;
-      });
-    }
-    case "status":
-      return row(() =>
-        failure ? failedTurnRow(failure, presses, recover, onRemove) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
-      );
-    case "error":
-      return row(() =>
-        // Here only while its message is not (`shownItems`).
-        unconfirmedMessage(item) !== undefined
-          ? element("p", "agent-chat__status-row", unconfirmedText(item.message))
-          : element("p", "agent-chat__error-row", detailText(turnErrorDetail(item))),
-      );
-    case "conversation_summary":
-      return row(() => summaryRow(item, copyText, opened, String(item.sequence)));
-    case "skipped_hooks": {
-      const skipped = parseSkippedHooks({ count: item.count, hooks: item.hooks ?? [] });
-      return skipped && row(() => skippedHooksRow(skipped, opened, `hooks:${item.sequence}`));
-    }
-    default:
-      return undefined;
-  }
-}
 
 function noticeText(notice: AgentChatNotice): string {
   return t(notice.key, notice.values);
@@ -326,6 +240,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const resets = stoppedAtLimit() ? limitResetsText(options.limitResetsAtMs?.()) : undefined;
     const standing = timeline && standingFailure(timeline);
     const repairs = standing === undefined || options.closed ? undefined : options.repairs?.();
+    const waiting = timeline && !options.closed && sending === undefined ? waitingChanges(timeline) : undefined;
+    const asks = waiting && !options.cloudAnswers.has(waiting) ? waiting : undefined;
     const drawn = JSON.stringify([
       timeline?.items,
       timeline?.live_text,
@@ -338,6 +254,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       retried,
       resets,
       repairs,
+      asks?.sequence,
+      fallback,
     ]);
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
@@ -369,6 +287,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
               if (sequence !== undefined) recover(sequence, recovery);
             },
             ...(options.onRemove && !quiet ? { onRemove: options.onRemove } : {}),
+            ...(asks && item.kind === "cloud_changes" && item.sequence === asks.sequence
+              ? { question: { off: fallback !== undefined, bring: () => void bring(asks), notNow: () => {
+                  options.cloudAnswers.notNow(asks);
+                  paint();
+                } } }
+              : {}),
           });
           return row ? [row] : [];
         }),
@@ -523,11 +447,16 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         "div",
         described ? "agent-chat__options agent-chat__options--described" : "agent-chat__options",
       );
+      const other = question.allow_other ? element("input", "agent-chat__other") : undefined;
       question.options.forEach((option, optionIndex) => {
         const button = questionOptionButton(option, "agent-chat");
         const selected = draft.selections[index]?.has(optionIndex) === true;
         button.setAttribute("aria-pressed", String(selected));
         presses.wire(button, pending.request_id, () => false, () => {
+          if (other) {
+            other.value = "";
+            draft.others[index] = "";
+          }
           draft.selections[index] = choose(draft.selections[index], optionIndex, question.multi_select);
           for (const [other, node] of [...options.children].entries()) {
             node.setAttribute("aria-pressed", String(draft.selections[index]?.has(other) === true));
@@ -537,13 +466,16 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
         options.append(button);
       });
       card.append(options);
-      if (question.allow_other) {
-        const other = element("input", "agent-chat__other");
+      if (other) {
         other.type = question.is_secret ? "password" : "text";
         other.placeholder = t("agentChat.question.other");
         other.value = draft.others[index] ?? "";
         other.addEventListener("input", () => {
           draft.others[index] = other.value;
+          if (other.value && draft.selections[index]?.size) {
+            draft.selections[index] = new Set();
+            for (const node of options.children) node.setAttribute("aria-pressed", "false");
+          }
           refreshSubmit();
         });
         card.append(other);
@@ -757,30 +689,48 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   /** Send `text` as the person's message: the composer's, or a failed turn's again. */
-  const sendMessage = async (text: string) => {
+  const sendMessage = async (text: string, id = actionId()) => {
+    let result: AgentChatActionAnswer | undefined;
     sending = text;
     notice = undefined;
     frame.pin();
     paint();
     try {
-      const result = await options.act({ kind: "send", actionId: actionId(), text });
-      if (disposed) return;
+      result = await options.act({ kind: "send", actionId: id, text });
+      if (disposed) return result;
       notice = result && actionNotice("send", result);
     } catch {
-      if (disposed) return;
+      if (disposed) return result;
       notice = actionError("send");
     } finally {
       sending = undefined;
     }
+    return result;
+  };
+  /** The same, given back to the box where it did not go. */
+  const sendWords = async (text: string) => {
+    await sendMessage(text);
+    if (disposed) return;
     if (notice?.giveBack) giveBack(text);
     paint();
     void refresh();
   };
+
+  /** Ask the agent to push `changes`. Where that did not go, the question
+   * stands again, so the box stays as the person left it. */
+  async function bring(changes: NonNullable<ReturnType<typeof waitingChanges>>): Promise<void> {
+    if (!canSend(pushMessage(changes))) return;
+    const { id, text } = options.cloudAnswers.press(changes, actionId);
+    options.cloudAnswers.settle(changes, await sendMessage(text, id));
+    if (disposed) return;
+    paint();
+    void refresh();
+  }
   send.addEventListener("click", () => {
     const text = input.value;
     if (!canSend(text)) return;
     input.value = "";
-    void sendMessage(text);
+    void sendWords(text);
   });
   input.addEventListener("input", () => {
     send.disabled = !canSend(input.value);
@@ -791,7 +741,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   function recover(sequence: number, recovery: AgentChatRecovery): void {
     if (recovery.kind === "retry" && canSend(recovery.text)) {
       retried = sequence;
-      void sendMessage(recovery.text);
+      void sendWords(recovery.text);
     }
   }
 
@@ -852,43 +802,10 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   };
 }
 
-/**
- * The screen of an agent that is its chat alone: a header and its chat,
- * nothing else (`chatOnlyScreen.ts`). There is no terminal tab — a chat-owned
- * agent has no terminal, and an ended agent's is gone.
- */
+/** One page of a chat, for a screen that is drawn anew. */
 export function renderAgentChatScreen(
-  model: {
-    readonly title: string;
-    readonly machine: string;
-    /** What waits on the Work list its back opens (`waitingElsewhere`). */
-    readonly waiting?: number;
-  },
-  actions: {
-    readonly back: () => void;
-    readonly chat: (container: HTMLElement) => void;
-    /** Opens the agent's own session, from a conversation with it. */
-    readonly work?: () => void;
-  },
+  model: AgentChatHeader,
+  { chat, ...actions }: AgentChatHeaderActions & { readonly chat: (container: HTMLElement) => void },
 ): HTMLElement {
-  const screen = element("div", "session agent-chat-screen");
-  const bar = element("header", "session__header session__header--center");
-  const back = listBack(actions.back, model.waiting);
-  const heading = element("div", "session__heading");
-  heading.append(element("h1", "session__title", model.title));
-  if (model.machine) heading.append(element("p", "agent-chat-screen__machine", model.machine));
-  const icons = element("div", "session__icons");
-  if (actions.work) {
-    const work = element("button", "icon-tap");
-    work.type = "button";
-    work.setAttribute("aria-label", t("talk.work"));
-    work.append(glyph(iconArrowUpRight, 20));
-    work.addEventListener("click", actions.work);
-    icons.append(work);
-  }
-  bar.append(back, heading, icons);
-  const body = element("div", "session__chat");
-  actions.chat(body);
-  screen.append(bar, body);
-  return screen;
+  return createAgentChatPage(chat).show(model, actions);
 }

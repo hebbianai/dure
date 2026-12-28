@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { withoutLocalGitOverrides } from "../../../../scripts/lib/git-environment.mjs";
 import { allowProcessTestTime } from "@/test/processTests";
 import type { Project } from "@/types";
+import { readFileDiff } from "../desktopGit";
 import {
 	type GitInfo,
 	GitHostDisconnected,
@@ -134,6 +135,25 @@ it.each(["local", "ssh"] as const)(
 			xy: "M.",
 			path: "dirty.txt",
 		});
+	},
+);
+
+it.each(["local", "ssh"] as const)(
+	"%s status passes the exact renamed Unicode path to the file diff",
+	async (kind) => {
+		const root = fixture();
+		const project = realGitProject(root, kind);
+		const name = "작업 기록.txt";
+		expect((await gitExec(project, ["config", "core.quotePath", "true"])).code).toBe(0);
+		expect((await gitExec(project, ["config", "status.renames", "true"])).code).toBe(0);
+		expect((await gitExec(project, ["mv", "clean.txt", name])).code).toBe(0);
+		writeFileSync(join(root, name), "renamed and edited\n");
+
+		const info = await readStatus(project);
+		const renamed = info.files.find((file) => file.xy === "RM")!;
+		expect(await readFileDiff(project, renamed.path)).toContain("+renamed and edited");
+		expect(renamed.path).toBe(name);
+		expect(info.files).toHaveLength(4);
 	},
 );
 

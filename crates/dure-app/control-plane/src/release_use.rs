@@ -122,6 +122,7 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(unix)]
     #[test]
     fn the_processes_that_name_a_release_are_answered_by_release() {
         let roots = tempfile::tempdir().unwrap();
@@ -159,6 +160,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_discovery_root_that_cannot_be_read_leaves_the_use_unknown() {
         let folder = tempfile::tempdir().unwrap();

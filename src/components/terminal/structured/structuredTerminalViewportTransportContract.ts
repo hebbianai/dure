@@ -65,6 +65,7 @@ export type AttachmentRecoveryHighWater =
 	| { readonly state: "waiting_for_seed" }
 	| {
 			readonly state: "waiting_for_progress";
+			readonly projection: "viewport" | "runtime";
 			readonly projectionRevision: bigint;
 	  };
 
@@ -128,6 +129,7 @@ export interface StructuredTerminalViewportTransport {
 	readonly writable: boolean;
 	readonly replica: TerminalViewportFrameReplica<InstalledTerminalViewportFrame>;
 	readonly readLatestCompleteFrame: () => InstalledTerminalViewportFrame | null;
+	readonly stateOnlyAttached: boolean;
 	readonly presentationIsCurrent: boolean;
 	readonly error: string | undefined;
 	readonly errorMessageId: TerminalFailureMessageId | undefined;

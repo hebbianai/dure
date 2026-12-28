@@ -9,6 +9,7 @@ use hmux_client::{
 };
 use hmux_host::local_discovery::{DiscoveryRegistrationCapacity, ManifestLimits};
 use hmux_host::local_protocol::{PROTOCOL_V1, SCREEN_SNAPSHOT_PROFILE_CAPABILITY};
+use hmux_local_platform::processor_load::{ProcessorLoad, physical_memory_bytes};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -1010,52 +1011,6 @@ fn host_name() -> Option<String> {
 }
 
 #[cfg(unix)]
-fn one_minute_load() -> Option<f64> {
-    let mut load = [0.0_f64; 1];
-    // SAFETY: getloadavg writes at most the explicitly supplied one f64.
-    let count = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
-    (count == 1 && load[0].is_finite() && load[0] >= 0.0).then_some(load[0])
-}
-
-#[cfg(not(unix))]
-fn one_minute_load() -> Option<f64> {
-    None
-}
-
-#[cfg(target_os = "macos")]
-fn physical_memory_bytes() -> Option<u64> {
-    let mut bytes = 0_u64;
-    let mut size = std::mem::size_of::<u64>();
-    // SAFETY: hw.memsize writes one u64 into the supplied output buffer.
-    let status = unsafe {
-        libc::sysctlbyname(
-            c"hw.memsize".as_ptr(),
-            (&raw mut bytes).cast(),
-            &raw mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (status == 0 && size == std::mem::size_of::<u64>() && bytes > 0).then_some(bytes)
-}
-
-#[cfg(target_os = "linux")]
-fn physical_memory_bytes() -> Option<u64> {
-    // SAFETY: sysconf reads process-global immutable configuration values.
-    let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
-    // SAFETY: same as above.
-    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    u64::try_from(pages)
-        .ok()?
-        .checked_mul(u64::try_from(page_size).ok()?)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn physical_memory_bytes() -> Option<u64> {
-    None
-}
-
-#[cfg(unix)]
 fn peak_resident_bytes() -> Option<u64> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // SAFETY: getrusage initializes the supplied structure on success.
@@ -1076,19 +1031,8 @@ fn peak_resident_bytes() -> Option<u64> {
 }
 
 fn resource_pressure(observed_at_ms: u64) -> ResourcePressure {
-    let logical_cores = std::thread::available_parallelism()
-        .ok()
-        .map(std::num::NonZeroUsize::get);
-    let load = one_minute_load();
-    let load_per_core = load
-        .zip(logical_cores)
-        .map(|(value, cores)| value / cores as f64);
-    let level = match load_per_core {
-        Some(value) if value <= 1.0 => "normal",
-        Some(value) if value <= 2.0 => "elevated",
-        Some(_) => "critical",
-        None => "unknown",
-    };
+    let load = ProcessorLoad::read();
+    let level = load.level();
     ResourcePressure {
         state: if level == "unknown" {
             "unavailable"
@@ -1097,9 +1041,9 @@ fn resource_pressure(observed_at_ms: u64) -> ResourcePressure {
         },
         level,
         basis: "load_average_per_logical_core",
-        one_minute_load: load,
-        load_per_logical_core: load_per_core,
-        logical_cores,
+        one_minute_load: load.one_minute,
+        load_per_logical_core: load.per_core(),
+        logical_cores: load.logical_cores,
         physical_memory_bytes: physical_memory_bytes(),
         producer_peak_resident_bytes: peak_resident_bytes(),
         observed_at_ms,

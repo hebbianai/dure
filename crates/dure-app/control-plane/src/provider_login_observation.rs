@@ -50,6 +50,8 @@ pub(crate) struct ProviderLoginObservationV1 {
 
 pub(crate) type MoveWindow<'a> = (&'a LaunchLimit, &'a [Option<String>]);
 
+pub(crate) type ScopedWindow<'a> = (&'static str, Option<(&'static str, &'a str)>, UsageWindowV1);
+
 impl ProviderLoginObservationV1 {
     /// A recovery group alone cannot identify the provider's ambient login.
     pub(crate) fn allows_alternative(&self, source: &dure_app::AgentExecutionProfileV1) -> bool {
@@ -260,25 +262,42 @@ impl ProviderLoginObservationV1 {
         &'a self,
         model: Option<&'a str>,
     ) -> impl Iterator<Item = (&'static str, UsageWindowV1)> + 'a {
+        self.scoped_launch_windows(model)
+            .map(|(kind, _, window)| (kind, window))
+    }
+
+    /// Keep the provider's model or group identity for notices about a
+    /// specific window, even when it resets with the general one.
+    pub(crate) fn scoped_launch_windows<'a>(
+        &'a self,
+        model: Option<&'a str>,
+    ) -> impl Iterator<Item = ScopedWindow<'a>> + 'a {
         let group = self.quota_group(model);
         // Include a full general window even when the login could keep
         // working on paid overage. It has no included room for a new Run.
         self.usage
             .five_hour
             .into_iter()
-            .map(|w| ("5h", w))
-            .chain(self.usage.weekly.map(|w| ("weekly", w)))
-            .chain(
-                self.model_windows(model)
-                    .map(|limited| ("weekly", limited.window)),
-            )
+            .map(|w| ("5h", None, w))
+            .chain(self.usage.weekly.map(|w| ("weekly", None, w)))
+            .chain(self.model_windows(model).map(|limited| {
+                (
+                    "weekly",
+                    Some(("model", limited.model.as_str())),
+                    limited.window,
+                )
+            }))
             .chain(self.usage.group_windows.iter().filter_map(move |window| {
                 let kind = match window.window.as_str() {
                     "5h" => "5h",
                     "weekly" => "weekly",
                     _ => "usage",
                 };
-                (Some(window.group.as_str()) == group).then_some((kind, window.usage))
+                (Some(window.group.as_str()) == group).then_some((
+                    kind,
+                    Some(("group", window.group.as_str())),
+                    window.usage,
+                ))
             }))
     }
 }
@@ -743,12 +762,6 @@ pub(crate) fn claude_auth_status_detail(
     })
 }
 
-/// Claude Code's own `auth status --json` answer as a boolean.
-#[cfg(test)]
-pub(crate) fn claude_auth_status(output: &[u8], observed_at_ms: i64) -> Option<bool> {
-    claude_auth_status_detail(output, observed_at_ms).map(ClaudeAuthStatus::is_signed_in)
-}
-
 /// When a credential file was last written.
 pub(crate) fn file_written_at_ms(path: &Path) -> Option<i64> {
     let written = fs::metadata(path).ok()?.modified().ok()?;
@@ -882,6 +895,3 @@ fn grok_login_stored_since(check: &UsageCheckV1, auth: &Path) -> bool {
     fs::metadata(auth).is_ok_and(|auth| auth.is_file())
         && file_written_at_ms(auth).is_some_and(|written| written > check.checked_at_ms)
 }
-#[cfg(test)]
-#[path = "provider_login_observation_tests.rs"]
-mod tests;

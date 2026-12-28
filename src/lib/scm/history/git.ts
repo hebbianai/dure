@@ -118,10 +118,11 @@ export interface UnreadableCheckout {
 /** 브랜치/ahead·behind + 변경 파일 목록 */
 export async function gitInfo(project: Project): Promise<GitInfo | UnreadableCheckout> {
   // Keep both local and SSH observations from refreshing the repository index.
-  const r = await gitExec(project, ["--no-optional-locks", "status", "--porcelain=v2", "--branch"]);
+  const r = await gitExec(project, ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z"]);
   if (r.code !== 0) return { unreadable: r };
   const info: GitInfo = { branch: "", ahead: 0, behind: 0, files: [] };
-  for (const line of r.stdout.split("\n")) {
+  const records = r.stdout.split("\0").values();
+  for (const line of records) {
     if (line.startsWith("# branch.head ")) info.branch = line.slice(14).trim();
     else if (line.startsWith("# branch.ab ")) {
       for (const p of line.slice(12).split(/\s+/)) {
@@ -133,7 +134,8 @@ export async function gitInfo(project: Project): Promise<GitInfo | UnreadableChe
       info.files.push({ xy: parts[1], path: parts.slice(8).join(" ") });
     } else if (line.startsWith("2 ")) {
       const parts = line.split(" ");
-      info.files.push({ xy: parts[1], path: parts.slice(9).join(" ").split("\t")[0] });
+      info.files.push({ xy: parts[1], path: parts.slice(9).join(" ") });
+      records.next(); // With -z the original path follows the rename or copy.
     } else if (line.startsWith("? ")) {
       info.files.push({ xy: "??", path: line.slice(2) });
     } else if (line.startsWith("u ")) {

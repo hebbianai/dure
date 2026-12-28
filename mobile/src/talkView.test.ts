@@ -11,7 +11,8 @@ import { turnClock } from "./computerClock";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery, ReceivedFile } from "./personalCommands";
 import type { Draft } from "./personalKept";
-import { createTalkView, type TalkController } from "./talkView";
+import { createTalkView } from "./talkView";
+import type { TalkController } from "./talkViewOptions";
 import type { TalkViewOptions } from "./talkViewOptions";
 
 const AT = new Date(2026, 11, 20, 14, 5).getTime();
@@ -93,6 +94,40 @@ describe("talkView", () => {
 		host.querySelector<HTMLButtonElement>(".chat__send")!.click();
 		await settle();
 	};
+
+	it("posts a message the person didn't type, and leaves the box as it is (#4429)", async () => {
+		query.mockResolvedValue(page([message(1, "Fixed.")]));
+		command.mockResolvedValue(DONE);
+		open();
+		await settle();
+		input().value = "Half a thought";
+		input().dispatchEvent(new Event("input"));
+		// It stands there at once, before the computer lists it.
+		query.mockReturnValue(new Promise(() => {}));
+		expect(await view?.post("Push your changes.", "press-1")).toBeUndefined();
+		await settle();
+		expect(sent("post")).toEqual([{ do: "post", conversation: "cnv-1", body: "Push your changes.", clientId: "press-1" }]);
+		expect(host.textContent).toContain("Push your changes.");
+		expect(input().value).toBe("Half a thought");
+		command.mockRejectedValueOnce(new Error("gone"));
+		expect(await view?.post("Push your changes.", "press-2")).toMatchObject({ why: expect.any(String) });
+		expect(input().value).toBe("Half a thought");
+	});
+
+	it("leaves the agent's line about its changes to the card that asks about them, while it stands (#4429)", async () => {
+		const body = "Fixed.\n\nChanges not pushed.";
+		query.mockResolvedValue(page([message(1, body), message(2, body)]));
+		let asked = true;
+		const offer = document.createElement("li");
+		offer.dataset.cloudChanges = "";
+		open({ asks: () => (asked ? offer : document.createElement("li")) });
+		await settle();
+		const lines = () => words().map((each) => each?.includes("Changes not pushed."));
+		expect(lines()).toEqual([true, false]);
+		asked = false;
+		view?.asked();
+		expect(lines()).toEqual([true, true]);
+	});
 
 	it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }] }])("renders an old or newer receipt page: %j", async ({ receipts }) => {
 		query.mockResolvedValue({ result: { answer: { answer: "messages", with: {
@@ -307,7 +342,7 @@ describe("talkView", () => {
 	describe("the way to a waiting message's terminal", () => {
 		const held = (seq: number, limit = "delivery.waiting", agent = AGENT) =>
 			mine(seq, `Message ${seq}`, { notDelivered: [{ agent, limit }] });
-		const button = () => host.querySelector<HTMLButtonElement>(".chat__meta button");
+		const button = () => host.querySelector<HTMLButtonElement>(".chat__meta .talk__terminal");
 		const waiting = () => t("talk.delivery.other", { agent: "login-fix" });
 
 		it.each(["listing", "read"])("keeps the waiting row and later rows when the %s fails and recovers", async (change) => {
@@ -347,7 +382,7 @@ describe("talkView", () => {
 			expect(rows[1].textContent).toContain(waiting());
 			expect(host.querySelectorAll(".talk__terminal")).toHaveLength(1);
 			expect([...host.querySelectorAll(".talk__again")].map((each) => each.closest(".chat__row"))).toEqual([rows[5]]);
-			expect(rows[1].querySelector("button")).toBe(button());
+			expect(rows[1].querySelector(".talk__terminal")).toBe(button());
 			expect(button()?.textContent).toBe(t("chat.openTerminal"));
 			button()?.click();
 			expect(openTerminal).toHaveBeenCalledOnce();
@@ -542,7 +577,7 @@ describe("talkView", () => {
 		open();
 		await settle();
 		const row = host.querySelector(".chat__messages .chat__row")!;
-		expect([...row.querySelectorAll(".chat__p, .chat__files, button:not(.chat__file)")].map((each) => each.textContent)).toEqual([
+		expect([...row.querySelectorAll(".chat__p, .chat__files, button:not(.chat__file):not(.talk__action)")].map((each) => each.textContent)).toEqual([
 			"It is ready.", expect.stringContaining("a.md"), "Which one?", "The chart", "A table",
 		]);
 	});
@@ -1689,5 +1724,618 @@ describe("talkView", () => {
 		expect(host.querySelector(".chat__file-name")?.textContent).toBe("report.pdf");
 		expect(host.querySelector("textarea")).toBeNull();
 		expect(host.querySelector(".chat__closed")?.textContent).toBe(t("talk.gone", { agent: "login-fix" }));
+		expect(host.querySelector(".talk__reply")).toBeNull();
+	});
+
+	describe("replying to a specific message", () => {
+		const replyButtons = () => [...host.querySelectorAll<HTMLButtonElement>(".talk__reply")];
+		const replyBar = () => host.querySelector<HTMLElement>(".talk__reply-bar")!;
+		const replyBarQuote = () => host.querySelector<HTMLButtonElement>(".talk__reply-bar-quote")!;
+		const replyBarClear = () => host.querySelector<HTMLButtonElement>(".talk__reply-bar-clear")!;
+
+		const openWithDraft = (options: Partial<TalkViewOptions> = {}) =>
+			open({
+				draft: {
+					read: () => left,
+					write: (draft) => {
+						const empty =
+							draft.text.trim() === "" &&
+							(draft.items?.length ?? 0) === 0 &&
+							draft.replyTo === undefined &&
+							draft.answer === undefined;
+						left = empty ? undefined : draft;
+					},
+				},
+				...options,
+			});
+
+		it("picks the older of two grouped messages, sends its sequence, and shows a jumpable quote", async () => {
+			query.mockResolvedValue(
+				page([
+					message(1, "First update: migration ready."),
+					message(2, "Second update: lint passed."),
+				]),
+			);
+			command.mockResolvedValue(DONE);
+			openWithDraft();
+			await settle();
+
+			// Both grouped messages offer Reply.
+			expect(replyButtons().map((each) => each.dataset.replySeq)).toEqual(["1", "2"]);
+
+			// Draft text and an attachment stay intact when selecting Reply.
+			input().value = "Ship that one.";
+			input().dispatchEvent(new Event("input"));
+			const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+			Object.defineProperty(fileInput, "files", {
+				value: [new File(["plan"], "plan.pdf", { type: "application/pdf" })],
+				configurable: true,
+			});
+			fileInput.dispatchEvent(new Event("change"));
+			await settle();
+
+			replyButtons()[0].click();
+			expect(replyBar().hidden).toBe(false);
+			expect(replyBarQuote().textContent).toBe("login-fix: First update: migration ready.");
+			expect(replyButtons()[0].getAttribute("aria-pressed")).toBe("true");
+			expect(input().value).toBe("Ship that one.");
+			expect(host.querySelector(".chat__picture-name")?.textContent).toBe("plan.pdf");
+
+			// Switching target or cancelling keeps the draft and attachments.
+			replyButtons()[1].click();
+			expect(replyBarQuote().textContent).toBe("login-fix: Second update: lint passed.");
+			replyBarClear().click();
+			expect(replyBar().hidden).toBe(true);
+			expect(input().value).toBe("Ship that one.");
+			expect(host.querySelector(".chat__picture-name")?.textContent).toBe("plan.pdf");
+
+			// Pick the older message again and send (with Escape check first).
+			replyButtons()[0].click();
+			input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+			expect(replyBar().hidden).toBe(true);
+			expect(input().value).toBe("Ship that one.");
+
+			replyButtons()[0].click();
+			command.mockImplementation(async (asked) => {
+				if (asked.do === "upload_begin") return { result: { upload: "u-1" } };
+				if (asked.do === "upload_part") return { result: { received: 4 } };
+				if (asked.do === "upload_end") return { result: { reply: { reply: "uploaded", attachment: "att-1" } } };
+				return DONE;
+			});
+			query.mockResolvedValue(
+				page([
+					message(1, "First update: migration ready."),
+					message(2, "Second update: lint passed."),
+					mine(3, "Ship that one.", { clientId: "answer-1", answers: { seq: 1 } }),
+				]),
+			);
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await vi.waitFor(() => expect(sent("post")).toHaveLength(1));
+			await settle();
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Ship that one.",
+					clientId: "answer-1",
+					readThrough: 2,
+					attachments: ["att-1"],
+					answers: { seq: 1 },
+				},
+			]);
+			expect(replyBar().hidden).toBe(true);
+
+			// The stored reply renders its quote and tapping it focuses the target row.
+			const quoteLink = host.querySelector<HTMLButtonElement>(".talk__quote-link")!;
+			expect(quoteLink.textContent).toBe("login-fix: First update: migration ready.");
+			const targetRow = host.querySelector<HTMLElement>('.chat__messages > [data-seq="1"]')!;
+			const focus = vi.spyOn(targetRow, "focus");
+			quoteLink.click();
+			expect(focus).toHaveBeenCalled();
+		});
+
+		it("never turns a targeted reply into a plain message on an older host", async () => {
+			query.mockResolvedValue(page([message(1, "First update."), message(2, "Second update.")]));
+			command.mockImplementation(async (asked) =>
+				asked.do === "post" ? { failed: "invalid_request" } : DONE,
+			);
+			openWithDraft();
+			await settle();
+
+			replyButtons()[0].click();
+			await write("Ship it.");
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Ship it.",
+					clientId: "answer-1",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+			]);
+			expect(note().textContent).toBe(t("talk.refused.replyUpdate", { computer: "Laptop" }));
+			// Draft text and reply target stay intact so the user chooses next.
+			expect(input().value).toBe("Ship it.");
+			expect(replyBar().hidden).toBe(false);
+			expect(left?.replyTo).toBe(1);
+		});
+
+		it("retries a targeted reply after a lost response with the same clientId and no duplicate", async () => {
+			const messages = [message(1, "First update."), message(2, "Second update.")];
+			query.mockResolvedValue(page(messages));
+			command.mockImplementation(async (asked) =>
+				asked.do === "post" ? { failed: "unavailable" } : DONE,
+			);
+			openWithDraft();
+			await settle();
+
+			replyButtons()[0].click();
+			await write("Go ahead.");
+
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+			expect(input().value).toBe("Go ahead.");
+			expect(replyBar().hidden).toBe(false);
+			expect(left?.replyTo).toBe(1);
+			expect(left?.answer).toEqual({ text: "Go ahead.", clientId: "answer-1", replyTo: 1 });
+
+			// Retrying sends the exact same clientId and answers sequence.
+			command.mockResolvedValue(DONE);
+			query.mockResolvedValue(
+				page([...messages, mine(3, "Go ahead.", { clientId: "answer-1", answers: { seq: 1 } })]),
+			);
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Go ahead.",
+					clientId: "answer-1",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Go ahead.",
+					clientId: "answer-1",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+			]);
+			expect(input().value).toBe("");
+			expect(replyBar().hidden).toBe(true);
+		});
+
+		it("keeps question cards separate from the composer's reply target", async () => {
+			query.mockResolvedValue(
+				page([
+					message(1, "Status update from earlier."),
+					message(2, "Which option?", {
+						ask: {
+							state: "open",
+							response: {
+								kind: "select",
+								minSelections: 1,
+								maxSelections: 1,
+								options: [
+									{ id: "a", label: "Option A" },
+									{ id: "b", label: "Option B" },
+								],
+							},
+						},
+					}),
+				]),
+			);
+			command.mockResolvedValue(DONE);
+			openWithDraft();
+			await settle();
+
+			replyButtons()[0].click();
+			input().value = "Note about status update";
+			input().dispatchEvent(new Event("input"));
+
+			// Answering the question card sends its structured value without disturbing the reply draft.
+			host.querySelector<HTMLButtonElement>(".talk-question__option")!.click();
+			await settle();
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "",
+					clientId: "answer-1",
+					answers: { seq: 2, value: { kind: "select", optionIds: ["a"] } },
+				},
+			]);
+			expect(input().value).toBe("Note about status update");
+			expect(replyBar().hidden).toBe(false);
+			expect(replyBarQuote().textContent).toBe("login-fix: Status update from earlier.");
+		});
+
+		it("keeps a persisted reply target when its message is earlier than the loaded page", async () => {
+			left = { text: "Referring back.", replyTo: 1 };
+			query.mockResolvedValue(page([message(60, "Much later update.")], true));
+			command.mockResolvedValue(DONE);
+			openWithDraft();
+			await settle();
+
+			expect(replyBar().hidden).toBe(false);
+			expect(replyBarQuote().textContent).toBe(t("chat.quoteEarlier"));
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await vi.waitFor(() => expect(sent("post")).toHaveLength(1));
+			await settle();
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Referring back.",
+					clientId: "answer-1",
+					readThrough: 60,
+					answers: { seq: 1 },
+				},
+			]);
+		});
+
+		it("does not offer Reply on deleted, removed, or password-request messages", async () => {
+			query.mockResolvedValue(
+				page([
+					message(1, "Live message."),
+					message(2, "Deleted.", { deletedAtMs: AT }),
+					message(3, "Removed.", { deletedAtMs: AT, shownAs: "removed" }),
+					message(4, "Needs token.", { ask: { state: "open", response: { kind: "secret" } } }),
+					message(5, "Token given.", { ask: { state: "answered", response: { kind: "secret" } } }),
+					message(6, "Token withdrawn.", { ask: { state: "withdrawn", response: { kind: "secret" } } }),
+					message(7, "Full secret card.", {
+						ask: {
+							state: "open",
+							response: { kind: "secret", label: "NPM token", name: "NPM_TOKEN", command: "npm publish", folder: "/app" },
+						},
+					}),
+				]),
+			);
+			openWithDraft();
+			await settle();
+			expect(replyButtons().map((each) => each.dataset.replySeq)).toEqual(["1"]);
+		});
+
+		it("keeps an unconfirmed notice when removing the quote while text remains, and surfaces replyNotAllowed with a way on", async () => {
+			query.mockResolvedValue(page([message(1, "First update."), message(2, "Second update.")]));
+			command.mockImplementation(async (asked) =>
+				asked.do === "post" ? { failed: "unavailable" } : DONE,
+			);
+			openWithDraft();
+			await settle();
+
+			replyButtons()[0].click();
+			await write("Ship it.");
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+
+			// Removing the quote while unconfirmed text remains must keep the unconfirmed warning.
+			replyBarClear().click();
+			expect(replyBar().hidden).toBe(true);
+			expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+
+			// A phone not allowed to answer sees reply-specific guidance without downgrading.
+			command.mockImplementation(async (asked) =>
+				asked.do === "post" ? { failed: "phone_not_allowed" } : DONE,
+			);
+			replyButtons()[0].click();
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+			expect(note().textContent).toBe(t("talk.refused.replyNotAllowed", { computer: "Laptop" }));
+			expect(replyBar().hidden).toBe(false);
+			replyBarClear().click();
+			expect(note().hidden).toBe(true);
+		});
+
+		it("clears the arrived reply target when an unconfirmed targeted reply with a removed file already landed", async () => {
+			const messages = [message(1, "First update."), message(2, "Second update.")];
+			left = {
+				text: "Ship it.",
+				replyTo: 1,
+				answer: { text: "Ship it.", clientId: "answer-1", files: ["f-1"], replyTo: 1 },
+			};
+			query.mockResolvedValue(
+				page([...messages, mine(3, "Ship it.", { clientId: "answer-1", answers: { seq: 1 } })]),
+			);
+			command.mockResolvedValue(DONE);
+			openWithDraft();
+			await settle();
+
+			// Because the page loaded with the arrived answer, settle() cleared both text and replyTo.
+			expect(input().value).toBe("");
+			expect(replyBar().hidden).toBe(true);
+			expect(left).toBeUndefined();
+
+			// Now test the inPlaceOf path directly: initial page didn't show it yet, user taps Send without the file,
+			// and the refresh inside inPlaceOf discovers it arrived.
+			view?.dispose();
+			host.replaceChildren();
+			left = {
+				text: "Ship it.",
+				replyTo: 1,
+				answer: { text: "Ship it.", clientId: "answer-2", files: ["f-2"], replyTo: 1 },
+			};
+			query.mockResolvedValueOnce(page(messages));
+			openWithDraft();
+			await settle();
+			expect(replyBar().hidden).toBe(false);
+
+			query.mockResolvedValue(
+				page([...messages, mine(3, "Ship it.", { clientId: "answer-2", answers: { seq: 1 } })]),
+			);
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+
+			expect(sent("post")).toEqual([]);
+			expect(note().textContent).toBe(t("talk.refused.arrived"));
+			expect(input().value).toBe("");
+			expect(replyBar().hidden).toBe(true);
+			expect(left).toBeUndefined();
+		});
+
+		it("blocks picking another reply target while a send is pending, and preserves B's text, files, and quote if unconfirmed A later arrives", async () => {
+			const messages = [message(1, "Update A."), message(2, "Update B.")];
+			query.mockResolvedValue(page(messages));
+			let finishA: (outcome: PersonalOutcome) => void = () => {};
+			command.mockImplementation((asked) =>
+				asked.do === "post" ? new Promise((resolve) => (finishA = resolve)) : Promise.resolve(DONE),
+			);
+			openWithDraft();
+			await settle();
+
+			// Send reply targeting A (seq 1).
+			replyButtons()[0].click();
+			input().value = "Ship A";
+			input().dispatchEvent(new Event("input"));
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+
+			// While A is pending, Reply buttons are disabled so B cannot be picked until A settles.
+			expect(replyButtons().every((each) => each.disabled)).toBe(true);
+			replyButtons()[1].click();
+			expect(replyBar().hidden).toBe(true);
+
+			// A loses confirmation: giveBack restores A's words, quote, and clientId, and re-enables Reply.
+			finishA({ failed: "unavailable" });
+			await settle();
+			expect(replyButtons().every((each) => !each.disabled)).toBe(true);
+			expect(input().value).toBe("Ship A");
+			expect(replyBarQuote().textContent).toBe("login-fix: Update A.");
+			expect(left?.replyTo).toBe(1);
+			expect(left?.answer).toEqual({ text: "Ship A", clientId: "answer-1", replyTo: 1 });
+
+			// Now the person switches to B, replaces the text with a reply to B, and attaches a file for B.
+			replyButtons()[1].click();
+			expect(replyBarQuote().textContent).toBe("login-fix: Update B.");
+			input().value = "For B";
+			input().dispatchEvent(new Event("input"));
+			const fileInput = host.querySelector<HTMLInputElement>("input[type=file]")!;
+			const bFile = new File(["notes"], "b.txt", { type: "text/plain" });
+			Object.defineProperty(fileInput, "files", { configurable: true, value: [bFile] });
+			fileInput.dispatchEvent(new Event("change"));
+			await vi.waitFor(() => expect(host.querySelector(".chat__picture-name")?.textContent).toBe("b.txt"));
+
+			// A arrives on refresh: settle() clears A's unconfirmed state while keeping B's text, file, and quote.
+			query.mockResolvedValue(
+				page([...messages, mine(3, "Ship A", { clientId: "answer-1", answers: { seq: 1 } })]),
+			);
+			view!.told();
+			await settle();
+			expect(input().value).toBe("For B");
+			expect(host.querySelector(".chat__picture-name")?.textContent).toBe("b.txt");
+			expect(replyBar().hidden).toBe(false);
+			expect(replyBarQuote().textContent).toBe("login-fix: Update B.");
+			expect(left?.replyTo).toBe(2);
+			expect(left?.answer).toBeUndefined();
+
+			// Sending now uploads B's file and posts "For B" under B (seq 2) with a fresh clientId.
+			command.mockImplementation(async (asked) => {
+				if (asked.do === "upload_begin") return { result: { upload: "u-b" } };
+				if (asked.do === "upload_part") return { result: { received: asked.offset + atob(asked.data).length } };
+				if (asked.do === "upload_end") return { result: { reply: { reply: "uploaded", attachment: "att-b" } } };
+				return DONE;
+			});
+			query.mockResolvedValue(
+				page([
+					...messages,
+					mine(3, "Ship A", { clientId: "answer-1", answers: { seq: 1 } }),
+					mine(4, "For B", { clientId: "answer-2", answers: { seq: 2 } }),
+				]),
+			);
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await vi.waitFor(() => expect(sent("post")).toHaveLength(2));
+
+			expect(sent("post")).toEqual([
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "Ship A",
+					clientId: "answer-1",
+					readThrough: 2,
+					answers: { seq: 1 },
+				},
+				{
+					do: "post",
+					conversation: "cnv-1",
+					body: "For B",
+					clientId: "answer-2",
+					readThrough: 2,
+					attachments: ["att-b"],
+					answers: { seq: 2 },
+				},
+			]);
+		});
+
+		it.each(["send-first", "refresh-first"] as const)(
+			"keeps the reply target on appended text when an unconfirmed targeted reply already delivered (%s)",
+			async (order) => {
+				const messages = [message(1, "Update A."), message(2, "Update B.")];
+				query.mockResolvedValue(page(messages));
+				command.mockImplementation(async (asked) =>
+					asked.do === "post" ? { failed: "unavailable" } : DONE,
+				);
+				openWithDraft();
+				await settle();
+
+				// A loses confirmation, though it actually landed on the computer.
+				replyButtons()[0].click();
+				await write("Ship A");
+				expect(note().textContent).toBe(t("talk.refused.unconfirmed", { computer: "Laptop" }));
+
+				// User appends text while keeping A quoted.
+				input().value = "Ship A\nAlso check the logs.";
+				input().dispatchEvent(new Event("input"));
+				command.mockResolvedValue(DONE);
+				query.mockResolvedValue(
+					page([...messages, mine(3, "Ship A", { clientId: "answer-1", answers: { seq: 1 } })]),
+				);
+
+				if (order === "refresh-first") {
+					// Background refresh settles A before Send: appended text and quote stay intact in UI and saved draft.
+					view!.told();
+					await settle();
+					expect(input().value).toBe("Also check the logs.");
+					expect(replyBar().hidden).toBe(false);
+					expect(replyBarQuote().textContent).toBe("login-fix: Update A.");
+					expect(left).toEqual({ text: "Also check the logs.", replyTo: 1 });
+				}
+
+				host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+				await settle();
+
+				// Only the appended text is posted, and both orders keep answers: { seq: 1 }.
+				expect(sent("post")).toEqual([
+					{
+						do: "post",
+						conversation: "cnv-1",
+						body: "Ship A",
+						clientId: "answer-1",
+						readThrough: 2,
+						answers: { seq: 1 },
+					},
+					{
+						do: "post",
+						conversation: "cnv-1",
+						body: "Also check the logs.",
+						clientId: "answer-2",
+						readThrough: 2,
+						answers: { seq: 1 },
+					},
+				]);
+			},
+		);
+
+		it("keeps or clears the saved draft's reply target on late completion after dispose", async () => {
+			const messages = [message(1, "Update A."), message(2, "Update B.")];
+			query.mockResolvedValue(page(messages));
+			let finish: (outcome: PersonalOutcome) => void = () => {};
+			command.mockImplementation((asked) =>
+				asked.do === "post" ? new Promise((resolve) => (finish = resolve)) : Promise.resolve(DONE),
+			);
+			openWithDraft();
+			await settle();
+
+			// Send targeted reply A and leave before confirmation; draft has appended words under A.
+			replyButtons()[0].click();
+			input().value = "Ship A";
+			input().dispatchEvent(new Event("input"));
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+			view!.dispose();
+			left = { text: "Ship A\nAlso check the logs.", answer: left?.answer, replyTo: 1 };
+
+			finish(DONE);
+			await settle();
+			expect(left).toEqual({ text: "Also check the logs.", replyTo: 1 });
+
+			// When nothing remains in the saved draft, late completion clears the settled quote too.
+			host.replaceChildren();
+			left = undefined;
+			command.mockImplementation((asked) =>
+				asked.do === "post" ? new Promise((resolve) => (finish = resolve)) : Promise.resolve(DONE),
+			);
+			openWithDraft();
+			await settle();
+			replyButtons()[0].click();
+			input().value = "Ship A";
+			input().dispatchEvent(new Event("input"));
+			host.querySelector<HTMLButtonElement>(".chat__send")!.click();
+			await settle();
+			view!.dispose();
+
+			finish(DONE);
+			await settle();
+			expect(left).toBeUndefined();
+		});
+	});
+
+	describe("copying a whole message (#4837)", () => {
+		const copyButtons = () => [...host.querySelectorAll<HTMLButtonElement>(".talk__copy")];
+
+		it("copies the whole text of agent and user messages and places Copy before Reply", async () => {
+			const copyText = vi.fn(async () => true);
+			query.mockResolvedValue(
+				page([
+					message(1, "First paragraph.\n\nSecond paragraph."),
+					mine(2, "Looks good, ship it."),
+				]),
+			);
+			open({ copyText });
+			await settle();
+
+			const rows = [...host.querySelectorAll<HTMLElement>(".chat__messages .chat__row")];
+			expect(rows).toHaveLength(2);
+			for (const rowEl of rows) {
+				const buttons = [...rowEl.querySelectorAll<HTMLButtonElement>(".talk__actions button")];
+				expect(buttons.map((each) => each.getAttribute("aria-label"))).toEqual([
+					t("common.copy"),
+					t("team.message.answer"),
+				]);
+			}
+
+			copyButtons()[0].click();
+			await vi.waitFor(() =>
+				expect(copyText).toHaveBeenCalledWith("First paragraph.\n\nSecond paragraph."),
+			);
+			expect(copyButtons()[0].dataset.copied).toBe("true");
+
+			copyButtons()[1].click();
+			await vi.waitFor(() => expect(copyText).toHaveBeenCalledWith("Looks good, ship it."));
+			expect(copyButtons()[1].dataset.copied).toBe("true");
+		});
+
+		it("omits Copy on deleted, removed, file-only, sent-secret, and secret-card messages, while keeping Copy when closed", async () => {
+			const file = [{ id: "f-1", name: "log.txt", mediaType: "text/plain", bytes: 4, sha256: "00" }];
+			query.mockResolvedValue(
+				page([
+					message(1, "Live message."),
+					message(2, "Deleted.", { deletedAtMs: AT }),
+					message(3, "Removed.", { deletedAtMs: AT, shownAs: "removed" }),
+					message(4, "", { attachments: file }),
+					mine(5, "Top secret value.", { clientId: `offer-${"a".repeat(32)}` }),
+					message(6, "Needs token.", { ask: { state: "open", response: { kind: "secret" } } }),
+					message(7, "Needs key.", {
+						ask: {
+							state: "open",
+							response: { kind: "secret", label: "NPM token", name: "NPM_TOKEN", command: "npm publish", folder: "/app" },
+						},
+					}),
+				]),
+			);
+			open({ row: { ...row, with: [{ ...row.with[0], here: false }] } });
+			await settle();
+
+			// Only message 1 offers Copy (even though the conversation is closed and Reply is hidden).
+			expect(copyButtons()).toHaveLength(1);
+			expect(copyButtons()[0].closest<HTMLElement>(".chat__row")?.dataset.seq).toBe("1");
+			expect(host.querySelector(".talk__reply")).toBeNull();
+		});
 	});
 });

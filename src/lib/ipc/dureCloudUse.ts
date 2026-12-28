@@ -16,5 +16,9 @@ export const cloudUseGrants = () => invoke<CloudUseGrant[]>("cloud_use_grants");
 export const allowCloudUse = (repository: string, clouds: readonly string[]) =>
 	invoke<void>("cloud_use_allow", { repository, clouds });
 
+/** Not asked about these clouds again. */
+export const declineCloudUse = (repository: string, clouds: readonly string[]) =>
+	invoke<void>("cloud_use_decline", { repository, clouds });
+
 export const takeBackCloudUse = (repository: string) =>
 	invoke<void>("cloud_use_take_back", { repository });

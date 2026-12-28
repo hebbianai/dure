@@ -2130,6 +2130,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_queue::context::CREATE,
+    crate::agent_hand_offs::CREATE,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
@@ -2167,6 +2168,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_RUNTIME_TRANSITIONS,
     CREATE_AGENT_RUNTIME_TRANSITIONS_ACTIVE_INDEX,
     crate::agent_runtime_transition::request_replay::CREATE_REQUEST_RECEIPTS,
+    crate::agent_runtime_at_rest::ADD_RESTART_OUTCOMES,
+    crate::agent_runtime_at_rest::INDEX_RESTART_OUTCOMES,
     CREATE_AGENT_RUNTIME_CLOSES,
     CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX,
     ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN,
@@ -2271,6 +2274,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_link_consents::CREATE_PROMPT_PAUSE,
     crate::provider_launch_defaults::ADD_LAUNCH_FEATURES,
     crate::agent_spawn::ADD_LAUNCH_FEATURES,
+    crate::agent_spawn::ADD_STARTED_BY_AGENT,
     crate::client_link_consents::CREATE_CLIENT,
     crate::client_link_delivery::CREATE_ALL[0],
     crate::client_link_delivery::CREATE_ALL[1],
@@ -2287,6 +2291,11 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::remote_servers::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[1],
     crate::agent_lifecycle::CREATE_AGENT_LIFECYCLES,
+    crate::agent_runtime_removal::CREATE_COMPLETED_REMOVAL_INDEX,
+    crate::agent_names::CREATE_GIVEN_NAME_INDEX,
+    crate::agent_spawn::CREATE_STATE_AGENT_NAME_INDEX,
+    crate::orchestration::message_progress::CREATE_OPENED_INTERACTION_INDEX,
+    crate::orchestration::message_progress::CREATE_DELIVERY_EVENT_CURSOR_INDEX,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4311,16 +4320,89 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             113 => {
-                // Durable dismissals ("It's fine as it is") of unfinished-agent
-                // episodes (#4859).
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     113,
                     114,
-                    &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
+                    &[crate::agent_hand_offs::CREATE],
                     "migrate_v113_to_v114",
+                )
+                .await?;
+            }
+            114 => {
+                let statements: &[&str] =
+                    if table_column_exists(pool, "agent_spawn_events", "started_by_agent").await? {
+                        &[]
+                    } else {
+                        &[crate::agent_spawn::ADD_STARTED_BY_AGENT]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    114,
+                    115,
+                    statements,
+                    "migrate_v114_to_v115",
+                )
+                .await?;
+            }
+            115 => {
+                let mut statements = Vec::new();
+                if !table_column_exists(
+                    pool,
+                    "agent_runtime_transition_requests",
+                    "restart_outcomes_json",
+                )
+                .await?
+                {
+                    statements.push(crate::agent_runtime_at_rest::ADD_RESTART_OUTCOMES);
+                }
+                statements.push(crate::agent_runtime_at_rest::INDEX_RESTART_OUTCOMES);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    115,
+                    116,
+                    &statements,
+                    "migrate_v115_to_v116",
+                )
+                .await?;
+            }
+            116 => {
+                // Indexes for occupied-name reads, given-name lookups and
+                // message-progress lookups (#4890). Purely additive.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    116,
+                    117,
+                    &[
+                        crate::agent_runtime_removal::CREATE_COMPLETED_REMOVAL_INDEX,
+                        crate::agent_names::CREATE_GIVEN_NAME_INDEX,
+                        crate::agent_spawn::CREATE_STATE_AGENT_NAME_INDEX,
+                        crate::orchestration::message_progress::CREATE_OPENED_INTERACTION_INDEX,
+                        crate::orchestration::message_progress::CREATE_DELIVERY_EVENT_CURSOR_INDEX,
+                    ],
+                    "migrate_v116_to_v117",
+                )
+                .await?;
+            }
+            117 => {
+                // Durable dismissals ("It's fine as it is") of unfinished-agent
+                // episodes (#4859).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    117,
+                    118,
+                    &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
+                    "migrate_v117_to_v118",
                 )
                 .await?;
             }

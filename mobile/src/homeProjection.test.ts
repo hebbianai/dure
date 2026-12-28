@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { routesForRow } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import type { CensusModel } from "./censusView";
 import { homeRowDisplayState, homeRows, sessionLimitResetMs } from "./homeProjection";
@@ -139,9 +140,12 @@ it("reads a reached usage limit for an agent in error and shows it in the sessio
 		...session("two", now, "claude"),
 		presentation: { displayState: "waiting", limitResetsAtMs: future },
 	};
-	expect(sessionLimitResetMs({ h1: { reachable: true, sessions: [limited, idle] } }, "one")).toBe(future);
-	expect(sessionLimitResetMs({ h1: { reachable: true, sessions: [limited, idle] } }, "two")).toBeUndefined();
-	expect(sessionLimitResetMs({ h1: { reachable: false, sessions: [limited] } }, "one")).toBeUndefined();
+	const reset = (key: string, reachable = true) => sessionLimitResetMs(routesForRow({
+		census: [], hubs: [{ ...model.hubs[0], reachable, sessions: [limited, idle] }],
+	}, key));
+	expect(reset("one")).toBe(future);
+	expect(reset("two")).toBeUndefined();
+	expect(reset("one", false)).toBeUndefined();
 
 	const actions = {
 		back: vi.fn(),

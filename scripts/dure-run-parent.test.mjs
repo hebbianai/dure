@@ -485,7 +485,8 @@ describe("dure wait --children", () => {
       .toMatchObject({ subject: "children", childrenMode: "any", query: "session-lead", workspaceId: "workspace-lead" });
     expect(() => parseWaitArguments(["--children", "some"])).toThrow(/--children next, any or all/);
     expect(() => parseWaitArguments(["--children", "all", "--workspace", "w"])).toThrow(/--workspace/);
-    expect(() => parseWaitArguments(["--children", "all", "--operation-id", "spawn-1"])).toThrow(/exactly one/);
+    expect(() => parseWaitArguments(["--children", "all", "--operation-id", "spawn-1"]))
+      .toThrow("A wait has one target: give one of --children, --operation-id.");
   });
 });
 
@@ -601,6 +602,23 @@ describe("dure wait <chat agent>", () => {
       observation: { turnCompletedSequence: "9" },
     });
     expect(observeRun).toHaveBeenCalledTimes(4);
+  });
+
+  it("counts a turn that finishes between resolving the Chat agent and polling it", async () => {
+    const { result } = waitOnAgent("agent-a", [conversation(), finishedTurn("2")]);
+    expect(await result).toMatchObject({
+      state: "completed", exitCode: 0, target: { afterTurnSequence: null }, observation: { turnCompletedSequence: "2" },
+    });
+  });
+
+  it("rejects a conversation replaced between resolving the Chat agent and polling it", async () => {
+    const replacement = { interactionSessionId: "chat-b", timelineEpoch: "timeline-b" };
+    const { result } = waitOnAgent("agent-a", [
+      conversation(), conversation(replacement), { ...finishedTurn("2"), ...replacement },
+    ]);
+    expect(await result).toMatchObject({
+      exitCode: 2, error: { code: "wait_generation_changed" }, target: { interactionSessionId: "chat-a" },
+    });
   });
 
   it("completes on the first finished turn of a conversation that had none", async () => {
@@ -1079,7 +1097,8 @@ describe("dure wait --children next", () => {
       cursorOf({ "spawn-a": [] }), cursorOf({ "spawn-a": [5] }), cursorOf({ "spawn-a": Array(5).fill("x") }), cursorOf({ "": ["x"] })]) {
       expect(() => parseWaitArguments(["--children", "next", "--after", malformed])).toThrow(/--after/);
     }
-    expect(() => parseWaitArguments(["agent-a", "--after", cursor])).toThrow(/exactly one/);
+    expect(() => parseWaitArguments(["agent-a", "--after", cursor]))
+      .toThrow("--after goes with dure wait --children next|any|all, not with dure wait AGENT.");
   });
 });
 

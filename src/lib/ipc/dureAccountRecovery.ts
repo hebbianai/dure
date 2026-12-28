@@ -1,6 +1,11 @@
 import {
+	isAccountFolderEntryName,
+	OWN_ENTRY_CHECKS,
+} from "../../../cli/lib/contracts/account-preparation-check.mjs";
+import {
 	type AgentRecoveryRead,
 	isRecoveryHold,
+	parseGoOnAccounts,
 	parseRecoveryFaults,
 	parseRecoveryFaultsOver,
 	parseRecoveryHeld,
@@ -75,6 +80,49 @@ function ownConversations(
 	return own;
 }
 
+/** An account whose folder has conflicting own entries where Dure links
+ * shared provider state (`blockedProfiles` in `provider_recovery.get`, #3530). */
+export interface BlockedProfile {
+	readonly profile: RecoveryProfile;
+	readonly check:
+		| "credential_overlay_wrong_type"
+		| "credential_overlay_wrong_target";
+	readonly entries: readonly string[];
+	readonly more: number;
+}
+
+const BLOCKED_PROFILE_CHECKS: ReadonlySet<string> = new Set(OWN_ENTRY_CHECKS);
+
+function blockedProfiles(
+	value: unknown,
+	providerId: string,
+): BlockedProfile[] | undefined {
+	if (!Array.isArray(value)) return;
+	const blocked: BlockedProfile[] = [];
+	for (const entry of value) {
+		const { check, entries, more = 0, ...rest } = asRecord(entry) ?? {};
+		const profile = parseRecoveryProfile(rest);
+		if (
+			profile?.providerId !== providerId ||
+			typeof check !== "string" ||
+			!BLOCKED_PROFILE_CHECKS.has(check) ||
+			!Array.isArray(entries) ||
+			entries.length === 0 ||
+			!entries.every(isAccountFolderEntryName) ||
+			!Number.isSafeInteger(more) ||
+			(more as number) < 0
+		)
+			return;
+		blocked.push({
+			profile,
+			check: check as BlockedProfile["check"],
+			entries: entries as string[],
+			more: more as number,
+		});
+	}
+	return blocked;
+}
+
 export interface RecoverySettingsSnapshot {
 	providerId: string;
 	policy: RecoveryPolicy | null;
@@ -85,6 +133,10 @@ export interface RecoverySettingsSnapshot {
 	/** The registered accounts that keep conversations of their own still;
 	 * null from a backend that predates sharing them. */
 	ownConversations: OwnConversations[] | null;
+	/** Registered accounts whose folder holds conflicting own entries where
+	 * Dure links shared provider state; null from a backend that predates the
+	 * list (#3530). */
+	blockedProfiles?: BlockedProfile[] | null;
 	/** What the backend observed of each login on its host, by credential
 	 * generation; null unless asked for and served. */
 	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
@@ -94,6 +146,9 @@ export interface RecoverySettingsSnapshot {
 	 * from a backend that keeps no names. The backend owns them: the app, the
 	 * CLI and the phone show these. */
 	names?: ReadonlyMap<string, string> | null;
+	/** Accounts of other providers its Chat agents go on with by themselves
+	 * at a limit (#2857); null from a backend that can't. */
+	goOnWith?: RecoveryAccount[] | null;
 	routeAuthority: DureBackendRouteAuthorityV1;
 }
 
@@ -232,14 +287,24 @@ export function createAccountRecoveryClient(
 				response.result.ownConversations === undefined
 					? null
 					: ownConversations(response.result.ownConversations, providerId);
+			const blocked =
+				response.result.blockedProfiles === undefined
+					? null
+					: blockedProfiles(response.result.blockedProfiles, providerId);
 			const names = loginNames(response.result.names);
+			const goOnWith =
+				response.result.goOnWith === undefined
+					? null
+					: parseGoOnAccounts(response.result.goOnWith, providerId);
 			if (
 				policy === undefined ||
 				(policy && policy.providerId !== providerId) ||
 				!profiles ||
 				agentRan === undefined ||
 				own === undefined ||
-				names === undefined
+				blocked === undefined ||
+				names === undefined ||
+				goOnWith === undefined
 			)
 				invalid();
 			return {
@@ -248,11 +313,13 @@ export function createAccountRecoveryClient(
 				profiles,
 				agentRan,
 				ownConversations: own,
+				blockedProfiles: blocked,
 				logins: registeredLoginReadings(response.result),
 				...(typeof response.result.defaultFirstSetupOpen === "boolean"
 					? { defaultFirstSetupOpen: response.result.defaultFirstSetupOpen }
 					: {}),
 				names,
+				goOnWith,
 				routeAuthority: response.routeAuthority,
 			};
 		},
@@ -266,10 +333,12 @@ export function createAccountRecoveryClient(
 				continueAfterReset?: boolean;
 				/** The policy's groups as read, so saving keeps them. */
 				groups?: RecoveryGroup[];
+				/** Only to change them: absent, the backend keeps them. */
+				goOnWith?: RecoveryAccount[];
 			},
 			routeAuthority: DureBackendRouteAuthorityV1,
 		): Promise<RecoveryPolicy> {
-			const { continueAfterReset, groups, ...policyBody } = body;
+			const { continueAfterReset, groups, goOnWith, ...policyBody } = body;
 			const response = await request(
 				"provider_recovery.put",
 				{
@@ -279,6 +348,7 @@ export function createAccountRecoveryClient(
 					// keeps accepting the policy, and turning it off is omission.
 					...(continueAfterReset ? { continueAfterReset } : {}),
 					...(groups?.length ? { groups } : {}),
+					...(goOnWith ? { goOnWith } : {}),
 				},
 				{ kind: "exact", authority: routeAuthority },
 			);
@@ -322,9 +392,11 @@ export function createAccountRecoveryClient(
 				!faultsOver
 			)
 				invalid();
-			// It only says when a limit resets, so an odd list costs nothing else.
-			const chatLimitsReached = (parseRecoveryLimitsReached(response.result.chatLimitsReached) ?? [])
-				.filter(({ resetsAtMs }) => resetsAtMs > 0);
+			// They only add to what a card says, so an odd list costs nothing else.
+			const shownLimits = (value: unknown) =>
+				(parseRecoveryLimitsReached(value) ?? []).filter(({ resetsAtMs }) => resetsAtMs > 0);
+			const chatLimitsReached = shownLimits(response.result.chatLimitsReached);
+			const waitedLimits = shownLimits(response.result.waitedLimits);
 			const offers = response.result.limitMoves;
 			const limitMoves = Array.isArray(offers) ? offers.flatMap((raw): LimitMove[] => {
 				const { id, target, name, limit } = asRecord(raw) ?? {};
@@ -343,6 +415,7 @@ export function createAccountRecoveryClient(
 				...(kept ? { kept } : {}),
 				...(limitsReached.length ? { limitsReached } : {}),
 				...(chatLimitsReached.length ? { chatLimitsReached } : {}),
+				...(waitedLimits.length ? { waitedLimits } : {}),
 				...(faults.length ? { faults } : {}),
 				...(faultsOver.length ? { faultsOver } : {}),
 				...(Array.isArray(faultProviders) ? { faultProviders: faultProviders.filter(nonEmptyString) } : {}),

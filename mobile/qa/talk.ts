@@ -59,6 +59,8 @@
  *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
  *   cause its computer doesn't know. With `&choice` its computer takes the
  *   two choices; `&choice=sending|goes_on|over|unavailable|not_reached`: after a press.
+ * - `cloud-changes`: the changes of its last turn are still in the cloud
+ *   (#4429). `&seen=public|internal|unknown`: who would see the branch;
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
@@ -74,6 +76,7 @@
  * `&works` has the agent work now.
  */
 import "../src/styles.css";
+import "./device.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { bytesToBase64, base64ToBytes } from "@/lib/platform/base64";
 import { sha256Hex } from "@/lib/platform/sha256";
@@ -88,7 +91,8 @@ import { createModelOfferPresses } from "../src/modelOfferPresses";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
 import { turnClock } from "../src/computerClock";
 import { createTalkView } from "../src/talkView";
-import { talkAskCard } from "../src/talkAsk";
+import { talkAgentRow, talkAskCard } from "../src/talkAsk";
+import { createTalkCloud } from "../src/talkCloud";
 import type { HubProbeSession } from "../src/ipc";
 import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
@@ -102,6 +106,7 @@ import { picturePng } from "./pictures";
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 watchTextSize();
+if (query.has("light")) document.documentElement.classList.add("qa-light");
 document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
@@ -249,6 +254,10 @@ const versions = async () => {
 	return { folded, answered: [] };
 };
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	"cloud-changes": () => [
+		me(14, "Fix the login test that fails now and then."),
+		agent(2, "The test waited for a fixed time. It now waits for the page.\n\nChanges not pushed."),
+	],
 	working: () => [
 		me(14, "What changed in the sign-in flow?"),
 		agent(12, "A second window can now use the same session."),
@@ -297,6 +306,45 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		me(1, "And add a line to the release notes."),
 		me(0, "Also tell docs-search about it."),
 	],
+	reply: () => [
+		me(52, "Check both the migration and the lint failure."),
+		agent(14, "Migration is ready on branch fix/auth-refresh."),
+		agent(14, "Lint is green after fixing the unused import."),
+	],
+	"reply-sent": () => {
+		const asked = me(52, "Check both the migration and the lint failure.");
+		const first = agent(14, "Migration is ready on branch fix/auth-refresh.");
+		const second = agent(14, "Lint is green after fixing the unused import.");
+		return [
+			asked,
+			first,
+			second,
+			said("me", 2, "Ship that one first.", { answers: { seq: first.seq } }),
+			agent(1, "Starting the migration deploy now."),
+		];
+	},
+	"reply-many": () => {
+		const asked = me(48, "Please triage all four items from the release checklist.");
+		const item1 = agent(40, "1. Auth token rotation passes all integration tests.");
+		const item2 = agent(35, "2. Push notification badge count resets on read.");
+		const item3 = agent(30, "3. Build script skips macOS signing in local dry runs.");
+		const item4 = agent(
+			25,
+			"4. Release notes draft is ready in docs/releases/v0.3.92.md for a very long review cycle with several stakeholders.",
+		);
+		return [
+			asked,
+			item1,
+			item2,
+			item3,
+			item4,
+			said("me", 18, "Good, merge #1 right away.", { answers: { seq: item1.seq } }),
+			said("me", 10, "Hold #3 until the release tag is cut.", { answers: { seq: item3.seq } }),
+			agent(4, "Merged #1 and holding #3."),
+		];
+	},
+	"reply-update": () => SCENES.reply(),
+	"reply-not-allowed": () => SCENES.reply(),
 	files: async () => [
 		me(52, "The sign-in button sits too low on small phones.", [await shot(0, "sign-in.png", 390, 844)]),
 		agent(31, "Fixed. Before and after, and the numbers for every size I checked:", {
@@ -398,6 +446,7 @@ const attached = [
 ];
 const ITEMS: Record<string, readonly ComposerItem[]> = {
 	attach: attached,
+	reply: [attached[0]],
 	sending: attached,
 	"attach-refused": attached,
 	"attach-many": [
@@ -409,12 +458,28 @@ const ITEMS: Record<string, readonly ComposerItem[]> = {
 };
 const items = ITEMS[scene];
 const filesLost = scene === "attach-lost";
-const left = givenBack ?? ((items || filesLost) && "B, please. This is how it should look.");
-const draft = left && {
-	text: left,
+const seqAt = (index: number) => (messages[index] as { seq?: number } | undefined)?.seq;
+const replyDraft =
+	scene === "reply" || scene === "reply-update" || scene === "reply-not-allowed"
+		? seqAt(1)
+		: scene === "reply-many"
+			? seqAt(4)
+			: undefined;
+const left =
+	givenBack ??
+	(scene === "reply"
+		? "Ship that one first."
+		: scene === "reply-many"
+			? "Looks good — add the mobile screenshot note."
+			: scene === "reply-update" || scene === "reply-not-allowed"
+				? "Ship that one first."
+				: (items || filesLost) && "B, please. This is how it should look.");
+const draft = (left || replyDraft !== undefined) && {
+	text: left || "",
+	...(replyDraft !== undefined ? { replyTo: replyDraft } : {}),
 	...(items ? { items } : {}),
 	...(filesLost ? { filesLost: ["item-sign-in.png"] } : {}),
-	...(scene === "given-back-unsure" ? { answer: { text: left, clientId: "alert-4" } } : {}),
+	...(scene === "given-back-unsure" ? { answer: { text: left || "", clientId: "alert-4" } } : {}),
 };
 const reached = async (outcome: PersonalOutcome) => {
 	if (away) throw new Error("away");
@@ -451,7 +516,8 @@ const fileAnswer = (asked: Extract<PersonalQuery, { read: "file" }>): Promise<Pe
  * stays on its way after two parts (`halted`). */
 let halted = false;
 const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
-	if (scene === "attach-refused") return reached({ failed: "invalid_request" });
+	if (scene === "attach-refused" || scene === "reply-update") return reached({ failed: "invalid_request" });
+	if (scene === "reply-not-allowed") return reached({ failed: "phone_not_allowed" });
 	if (asked.do === "post" && asked.answers) {
 		return reached(scene === "choice-refused" ? { failed: "invalid_request" } : { result: { reply: { reply: "posted", seq: 4 } } });
 	}
@@ -502,20 +568,24 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-model-waits": ["error", true],
 	"asks-failed-model-waits-input": ["error", true],
 	"asks-failed-model-waits-byhand": ["error", true],
+	"continues-model": ["waiting", true],
+	"continues-model-waits": ["waiting", true],
 	"goes-on": ["waiting", true],
 	"goes-on-unreached": ["waiting", true],
 	"goes-on-unknown": ["waiting", true],
+	"cloud-changes": ["waiting", true],
 	"go-on-untold": ["waiting", true],
 };
-/** The model the computer offers in the `asks-failed-model` scenes. */
-const modelOffer: HubModelOffer | undefined = scene.startsWith("asks-failed-model") && !scene.startsWith("asks-failed-model-waits") ? {
+/** The model the computer offers in the `asks-failed-model` scenes, and in
+ * `continues-model` to an agent that goes on by itself after the reset. */
+const modelOffer: HubModelOffer | undefined = /^(asks-failed|continues)-model(?!-waits)/.test(scene) ? {
 	group: "Claude and GPT models", stop: "4", model: "gemini-4-neon", name: query.get("name") ?? "Gemini 4 Neon",
 	...(scene.endsWith("-moving") ? { moving: true } : {}),
 	...(scene.endsWith("-failed") ? { failed: "unchanged" } : {}),
 	...(scene.endsWith("-untold") ? { failed: "untold" } : {}),
 } : undefined;
-/** The change of model that waits in the `asks-failed-model-waits` scenes. */
-const modelWait: HubModelChangeWait | undefined = scene.startsWith("asks-failed-model-waits") ? {
+/** The change of model that waits in the `-model-waits` scenes. */
+const modelWait: HubModelChangeWait | undefined = /^(asks-failed|continues)-model-waits/.test(scene) ? {
 	group: "Claude and GPT models", name: query.get("name") ?? "Gemini 4 Neon",
 	after: scene.endsWith("-input") ? "input" : "work",
 	...(scene.endsWith("-byhand") ? {} : { told: true }),
@@ -539,13 +609,15 @@ const FAILED: Record<string, { readonly reason: string; readonly error?: string;
 	"asks-failed-model-waits-byhand": LIMITED,
 };
 const failedTurn = FAILED[scene];
+/** Its last turn left changes in the cloud. */
+const cloudChanges = scene === "cloud-changes";
 const asking = scene in ASKING ? ASKING[scene] : undefined;
 const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubProbeSession => ({
 	session_id: "session-login",
 	session_name: agentName,
 	workspace_id: "qa",
-	session_class: failedTurn ? "chat_owned" : "standalone",
-	...(failedTurn ? { agent_chat: true } : {}),
+	session_class: failedTurn || cloudChanges ? "chat_owned" : "standalone",
+	...(failedTurn || cloudChanges ? { agent_chat: true } : {}),
 	lifecycle: "ready",
 	provider_id: "claude",
 	runner_principal: "qa",
@@ -565,13 +637,14 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		activityAt: now - 2 * MINUTE,
 		projectName: "dure",
 		kind: "agent",
-		provider: "claude",
+		provider: cloudChanges ? "codex" : "claude",
 		agentId: "agent-login",
 		...(scene.startsWith("goes-on") ? { recoveryFault: {
 			...(scene === "goes-on-unknown" ? {} : { cause: "connection_lost" }),
 			...(query.has("choice") ? { attemptId: "attempt-1" } : {}),
 		} } : {}),
 		...(scene === "goes-on" || scene === "goes-on-unknown" ? { continuesAtMs: now + MINUTE } : {}),
+		...(scene.startsWith("continues-model") ? { continuesAtMs: now + 100 * MINUTE } : {}),
 		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(modelOffer ? { goOnWithModel: modelOffer } : {}),
 		...(modelWait ? { modelChangeWaits: modelWait } : {}),
@@ -627,6 +700,17 @@ const listing = () => ({
 	said: [{ id: "laptop", label: computer, reachable: true, readAtMs: now, rows: [row] }],
 	chatFailures: chatRequests.failures(),
 });
+const cloud = createTalkCloud({
+	agent: () => talkAgentRow(listing(), recentKey("laptop", row.conversation)),
+	read: async () => ({ outcome: "timeline", timeline: {
+		provider_id: "codex",
+		items: [{ kind: "cloud_changes", sequence: 1, place: "waiting", branch: "codex/fix-login-test-4k2", seen_by: (query.get("seen") ?? "private") as "private" }],
+		history_complete: true, latest: 1, pending: [], queued: [],
+	} }),
+	post: (body, clientId) => view.post(body, clientId),
+	changed: () => view.asked(),
+	storage: { getItem: () => null, setItem: () => {} },
+});
 const asks =
 	asking &&
 	(() =>
@@ -664,7 +748,7 @@ const view = createTalkView({
 		give: async () => scene === "secret-unknown" ? { result: "unknown" } : { result: "refused", reason: "no_room" },
 		takeBack: async () => ({ result: "taken_back" }),
 	} } : {}),
-	...(asks ? { asks } : {}),
+	...(asks ? { asks: () => asks() ?? cloud.card() } : {}),
 	...(scene === "account" ? { launch: { seq: seq - 1, notice: { reason: "first", leftPercent: 43, resetsAtMs: now + 21.5 * 60 * MINUTE,
 		name: query.has("long") ? "client-project-shared-account" : "Home" } } } : {}),
 	computer,
@@ -688,6 +772,7 @@ const view = createTalkView({
 	copyText: async () => true,
 	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
+if (cloudChanges) cloud.follow(true);
 if (failedTurn) {
 	const cards = () => openRequests(homeRows(listing()).rows, undefined, chatRequests.failures());
 	chatRequests.observe(cards());
@@ -757,6 +842,13 @@ if (scene === "files-opening" || scene === "files-failed") {
 			chip.click();
 			while (chip.getAttribute("aria-busy") === "true") await soon();
 		}
+	document.documentElement.dataset.tapped = "all";
+}
+if (scene === "reply-update" || scene === "reply-not-allowed") {
+	while (!document.querySelector(".talk__reply-bar:not([hidden])")) await soon();
+	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
+	const refused = t(scene === "reply-update" ? "talk.refused.replyUpdate" : "talk.refused.replyNotAllowed", { computer });
+	while (!document.body.textContent?.includes(refused)) await soon();
 	document.documentElement.dataset.tapped = "all";
 }
 if (scene === "versions-open") {

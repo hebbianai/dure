@@ -161,6 +161,12 @@ enum WorktreeBaseReconciliation {
     ServiceResolved,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct StartIdentity<'a> {
+    pub nonce: &'a str,
+    pub started_by_agent: bool,
+}
+
 struct PreviewInput<'a> {
     backend_id: &'a str,
     backend_generation: &'a str,
@@ -168,7 +174,7 @@ struct PreviewInput<'a> {
     request: AgentSpawnPreviewIntentV1,
     worktree_base_reconciliation: WorktreeBaseReconciliation,
     recorded_at_ms: i64,
-    nonce: Option<&'a str>,
+    start: Option<StartIdentity<'a>>,
 }
 
 pub(crate) fn runtime_kind_id() -> RuntimeKindIdV1 {
@@ -231,7 +237,7 @@ pub(crate) async fn preview(
             request,
             worktree_base_reconciliation: WorktreeBaseReconciliation::Exact,
             recorded_at_ms,
-            nonce: None,
+            start: None,
         },
     )
     .await
@@ -256,7 +262,7 @@ pub(crate) async fn preview_with_service_resolved_base(
             request,
             worktree_base_reconciliation: WorktreeBaseReconciliation::ServiceResolved,
             recorded_at_ms,
-            nonce: None,
+            start: None,
         },
     )
     .await
@@ -271,9 +277,9 @@ pub(crate) async fn preview_for_start(
     project: ProjectProjection,
     request: AgentSpawnPreviewIntentV1,
     recorded_at_ms: i64,
-    identity: (&str, bool),
+    identity: (StartIdentity<'_>, bool),
 ) -> Result<AgentSpawnJournalReceiptV1, String> {
-    let (nonce, service_resolved_base) = identity;
+    let (start, service_resolved_base) = identity;
     preview_inner(
         store,
         agent_providers,
@@ -283,7 +289,7 @@ pub(crate) async fn preview_for_start(
             project,
             request,
             recorded_at_ms,
-            nonce: Some(nonce),
+            start: Some(start),
             worktree_base_reconciliation: if service_resolved_base {
                 WorktreeBaseReconciliation::ServiceResolved
             } else {
@@ -306,7 +312,7 @@ async fn preview_inner(
         request,
         worktree_base_reconciliation,
         recorded_at_ms,
-        nonce,
+        start,
     } = input;
     let authority = spawn_authority(backend_id, backend_generation, project)?;
     let runtime = spawn_runtime_plan();
@@ -342,7 +348,7 @@ async fn preview_inner(
         );
     }
 
-    let nonce = nonce.map(str::to_owned).map_or_else(random_nonce, Ok)?;
+    let nonce = start.map_or_else(random_nonce, |start| Ok(start.nonce.to_owned()))?;
     let draft = build_intent_draft(
         authority.clone(),
         request.clone(),
@@ -370,6 +376,7 @@ async fn preview_inner(
             draft,
             event_id,
             recorded_at_ms,
+            start.is_some_and(|start| start.started_by_agent),
             |plan| {
                 if matches!(plan.launch, AgentSpawnLaunchPlanV1::StructuredProtocol) {
                     return Ok(plan);
@@ -985,31 +992,63 @@ mod tests {
         );
     }
 
+    struct ReplayFixture {
+        store: SqliteDomainStore,
+        providers: AgentProviderRegistry,
+        _root: tempfile::TempDir,
+    }
+
+    impl ReplayFixture {
+        async fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+                .await
+                .unwrap();
+            Self {
+                store,
+                providers: crate::provider_extension::test_local_agent_provider_registry(),
+                _root: root,
+            }
+        }
+
+        async fn preview(
+            &self,
+            request: AgentSpawnPreviewIntentV1,
+            sequence: i64,
+        ) -> Result<AgentSpawnJournalReceiptV1, String> {
+            preview(
+                &self.store,
+                &self.providers,
+                "dure-local",
+                "generation-1",
+                project(),
+                request,
+                sequence,
+            )
+            .await
+        }
+
+        async fn list(&self, selector: Option<String>) -> serde_json::Value {
+            list(
+                &self.store,
+                &Default::default(),
+                false,
+                AgentSpawnListBody {
+                    schema_version: 1,
+                    after: None,
+                    selector,
+                },
+            )
+            .await
+            .unwrap()
+        }
+    }
+
     #[tokio::test]
     async fn concurrent_identical_preview_converges_and_divergence_mutates_nothing() {
-        let root = tempfile::tempdir().unwrap();
-        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
-            .await
-            .unwrap();
-        let providers = crate::provider_extension::test_local_agent_provider_registry();
-        let first = preview(
-            &store,
-            &providers,
-            "dure-local",
-            "generation-1",
-            project(),
-            request("codex-1"),
-            1,
-        );
-        let second = preview(
-            &store,
-            &providers,
-            "dure-local",
-            "generation-1",
-            project(),
-            request("codex-1"),
-            2,
-        );
+        let fixture = ReplayFixture::new().await;
+        let first = fixture.preview(request("codex-1"), 1);
+        let second = fixture.preview(request("codex-1"), 2);
         let (first, second) = tokio::join!(first, second);
         let first = first.unwrap();
         let second = second.unwrap();
@@ -1029,8 +1068,8 @@ mod tests {
         );
 
         let successor = preview(
-            &store,
-            &providers,
+            &fixture.store,
+            &fixture.providers,
             "dure-local",
             "generation-2",
             project(),
@@ -1043,8 +1082,8 @@ mod tests {
 
         assert_eq!(
             preview(
-                &store,
-                &providers,
+                &fixture.store,
+                &fixture.providers,
                 "different-backend",
                 "generation-2",
                 project(),
@@ -1057,21 +1096,11 @@ mod tests {
         );
 
         assert_eq!(
-            preview(
-                &store,
-                &providers,
-                "dure-local",
-                "generation-1",
-                project(),
-                request("codex-2"),
-                5,
-            )
-            .await
-            .unwrap_err(),
+            fixture.preview(request("codex-2"), 5).await.unwrap_err(),
             "agent_spawn_idempotency_conflict"
         );
         let stored = status(
-            &store,
+            &fixture.store,
             AgentSpawnStatusBody {
                 schema_version: AGENT_SPAWN_SCHEMA_VERSION_V1,
                 operation_id: None,
@@ -1363,11 +1392,7 @@ mod tests {
 
     #[tokio::test]
     async fn parent_link_is_recorded_listed_and_fenced_by_the_idempotency_key() {
-        let root = tempfile::tempdir().unwrap();
-        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
-            .await
-            .unwrap();
-        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let fixture = ReplayFixture::new().await;
         let parent = AgentSpawnParentV1 {
             session_id: "session-lead".into(),
             workspace_id: "workspace-lead".into(),
@@ -1375,34 +1400,13 @@ mod tests {
         let mut linked = request("pi-child");
         linked.provider_id = ProviderIdV1::new("pi").unwrap();
         linked.parent = Some(parent.clone());
-        let receipt = preview(
-            &store,
-            &providers,
-            "dure-local",
-            "generation-1",
-            project(),
-            linked.clone(),
-            1,
-        )
-        .await
-        .unwrap();
+        let receipt = fixture.preview(linked.clone(), 1).await.unwrap();
         assert_eq!(receipt.plan.request.parent, Some(parent.clone()));
         let AgentSpawnLaunchPlanV1::NativeCli { session_id, .. } = &receipt.plan.launch else {
             panic!("expected a native test launch");
         };
 
-        let listed = list(
-            &store,
-            &Default::default(),
-            false,
-            AgentSpawnListBody {
-                schema_version: 1,
-                after: None,
-                selector: None,
-            },
-        )
-        .await
-        .unwrap();
+        let listed = fixture.list(None).await;
         assert_eq!(
             listed["runs"][0]["parent"],
             serde_json::json!({ "sessionId": "session-lead", "workspaceId": "workspace-lead" })
@@ -1421,73 +1425,28 @@ mod tests {
         });
         for divergent in [unlinked, relinked] {
             assert_eq!(
-                preview(
-                    &store,
-                    &providers,
-                    "dure-local",
-                    "generation-1",
-                    project(),
-                    divergent,
-                    2,
-                )
-                .await
-                .unwrap_err(),
+                fixture.preview(divergent, 2).await.unwrap_err(),
                 "agent_spawn_idempotency_conflict"
             );
         }
-        let replay = preview(
-            &store,
-            &providers,
-            "dure-local",
-            "generation-1",
-            project(),
-            linked,
-            3,
-        )
-        .await
-        .unwrap();
+        let replay = fixture.preview(linked, 3).await.unwrap();
         assert_eq!(replay, receipt);
     }
 
     #[tokio::test]
     async fn parent_agent_is_recorded_listed_and_fenced_by_the_idempotency_key() {
-        let root = tempfile::tempdir().unwrap();
-        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
-            .await
-            .unwrap();
-        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let fixture = ReplayFixture::new().await;
         let parent_agent = AgentSpawnParentAgentV1 {
             agent_id: AgentIdV1::new("agent-coordinator").unwrap(),
         };
         let mut linked = request("pi-child");
         linked.provider_id = ProviderIdV1::new("pi").unwrap();
         linked.parent_agent = Some(parent_agent.clone());
-        let receipt = preview(
-            &store,
-            &providers,
-            "dure-local",
-            "generation-1",
-            project(),
-            linked.clone(),
-            1,
-        )
-        .await
-        .unwrap();
+        let receipt = fixture.preview(linked.clone(), 1).await.unwrap();
         assert_eq!(receipt.plan.request.parent_agent, Some(parent_agent));
         assert_eq!(receipt.plan.request.parent, None);
 
-        let listed = list(
-            &store,
-            &Default::default(),
-            false,
-            AgentSpawnListBody {
-                schema_version: 1,
-                after: None,
-                selector: None,
-            },
-        )
-        .await
-        .unwrap();
+        let listed = fixture.list(None).await;
         assert_eq!(
             listed["runs"][0]["parentAgent"],
             serde_json::json!({ "agentId": "agent-coordinator" })
@@ -1502,72 +1461,29 @@ mod tests {
         });
         for divergent in [unlinked, relinked] {
             assert_eq!(
-                preview(
-                    &store,
-                    &providers,
-                    "dure-local",
-                    "generation-1",
-                    project(),
-                    divergent,
-                    2,
-                )
-                .await
-                .unwrap_err(),
+                fixture.preview(divergent, 2).await.unwrap_err(),
                 "agent_spawn_idempotency_conflict"
             );
         }
-        let replay = preview(
-            &store,
-            &providers,
-            "dure-local",
-            "generation-1",
-            project(),
-            linked,
-            3,
-        )
-        .await
-        .unwrap();
+        let replay = fixture.preview(linked, 3).await.unwrap();
         assert_eq!(replay, receipt);
     }
 
     #[tokio::test]
     async fn send_delivery_is_recorded_listed_and_fenced_by_the_idempotency_key() {
-        let root = tempfile::tempdir().unwrap();
-        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
-            .await
-            .unwrap();
-        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let fixture = ReplayFixture::new().await;
         let mut inbox = request("codex-inbox");
         inbox.interaction_preference = Some(AgentSpawnInteractionPreferenceV1::NativeCli);
         inbox.send_delivery = Some(AgentSpawnSendDeliveryV1::Inbox);
-        let receipt = preview(
-            &store,
-            &providers,
-            "dure-local",
-            "generation-1",
-            project(),
-            inbox.clone(),
-            1,
-        )
-        .await
-        .unwrap();
+        let receipt = fixture.preview(inbox.clone(), 1).await.unwrap();
         assert_eq!(
             receipt.plan.request.send_delivery,
             Some(AgentSpawnSendDeliveryV1::Inbox)
         );
 
-        let listed = list(
-            &store,
-            &Default::default(),
-            false,
-            AgentSpawnListBody {
-                schema_version: 1,
-                after: None,
-                selector: Some(receipt.plan.agent_id.as_str().into()),
-            },
-        )
-        .await
-        .unwrap();
+        let listed = fixture
+            .list(Some(receipt.plan.agent_id.as_str().into()))
+            .await;
         assert_eq!(
             listed["runs"][0]["sendDelivery"],
             serde_json::json!("inbox")
@@ -1583,17 +1499,7 @@ mod tests {
         let mut terminal = inbox.clone();
         terminal.send_delivery = None;
         assert_eq!(
-            preview(
-                &store,
-                &providers,
-                "dure-local",
-                "generation-1",
-                project(),
-                terminal,
-                2,
-            )
-            .await
-            .unwrap_err(),
+            fixture.preview(terminal, 2).await.unwrap_err(),
             "agent_spawn_idempotency_conflict"
         );
 
@@ -1602,63 +1508,24 @@ mod tests {
         unpinned.idempotency_key = "spawn-request-unpinned".into();
         unpinned.send_delivery = Some(AgentSpawnSendDeliveryV1::Inbox);
         assert_eq!(
-            preview(
-                &store,
-                &providers,
-                "dure-local",
-                "generation-1",
-                project(),
-                unpinned,
-                3,
-            )
-            .await
-            .unwrap_err(),
+            fixture.preview(unpinned, 3).await.unwrap_err(),
             "agent_spawn_plan_invalid"
         );
     }
 
     #[tokio::test]
     async fn agent_name_supplied_is_recorded_listed_and_fenced_by_the_idempotency_key() {
-        let root = tempfile::tempdir().unwrap();
-        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
-            .await
-            .unwrap();
-        let providers = crate::provider_extension::test_local_agent_provider_registry();
-        let (store, providers) = (&store, &providers);
-        let preview_with = move |request, sequence| {
-            preview(
-                store,
-                providers,
-                "dure-local",
-                "generation-1",
-                project(),
-                request,
-                sequence,
-            )
-        };
-        let listed_supplied = move |agent_id: String| async move {
-            list(
-                store,
-                &Default::default(),
-                false,
-                AgentSpawnListBody {
-                    schema_version: 1,
-                    after: None,
-                    selector: Some(agent_id),
-                },
-            )
-            .await
-            .unwrap()["runs"][0]["agentNameSupplied"]
-                .clone()
-        };
+        let fixture = ReplayFixture::new().await;
 
         let mut named = request("lead-auth");
         named.idempotency_key = "lead-auth-request".into();
         named.agent_name_supplied = true;
-        let receipt = preview_with(named.clone(), 1).await.unwrap();
+        let receipt = fixture.preview(named.clone(), 1).await.unwrap();
         assert!(receipt.plan.request.agent_name_supplied);
         assert_eq!(
-            listed_supplied(receipt.plan.agent_id.as_str().into()).await,
+            fixture
+                .list(Some(receipt.plan.agent_id.as_str().into()))
+                .await["runs"][0]["agentNameSupplied"],
             serde_json::json!(true)
         );
         assert!(
@@ -1671,7 +1538,7 @@ mod tests {
         // recorded plan, so the fact stays.
         let mut unrecorded = named;
         unrecorded.agent_name_supplied = false;
-        assert_eq!(preview_with(unrecorded, 2).await.unwrap(), receipt);
+        assert_eq!(fixture.preview(unrecorded, 2).await.unwrap(), receipt);
 
         // A Run without the fact, as every Run started before it: a name
         // Dure made up ends in its key's digest, and the app's Add Agent names
@@ -1689,9 +1556,11 @@ mod tests {
         {
             let mut older = request(name);
             older.idempotency_key = key.into();
-            let older = preview_with(older, 3 + sequence as i64).await.unwrap();
+            let older = fixture.preview(older, 3 + sequence as i64).await.unwrap();
             assert_eq!(
-                listed_supplied(older.plan.agent_id.as_str().into()).await,
+                fixture
+                    .list(Some(older.plan.agent_id.as_str().into()))
+                    .await["runs"][0]["agentNameSupplied"],
                 serde_json::json!(supplied),
                 "{name} under {key}"
             );
@@ -1700,23 +1569,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_plan_recorded_before_the_name_fact_replays_for_a_retry_that_records_it() {
-        let root = tempfile::tempdir().unwrap();
-        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
-            .await
-            .unwrap();
-        let providers = crate::provider_extension::test_local_agent_provider_registry();
-        let (store, providers) = (&store, &providers);
-        let preview_with = move |request, sequence| {
-            preview(
-                store,
-                providers,
-                "dure-local",
-                "generation-1",
-                project(),
-                request,
-                sequence,
-            )
-        };
+        let fixture = ReplayFixture::new().await;
 
         // A named Run planned before this build, retried with the same
         // --name, and an older `dure runs resume` whose Apply line passes its
@@ -1735,12 +1588,12 @@ mod tests {
             let sequence = 1 + 2 * sequence as i64;
             let mut legacy = request(&name);
             legacy.idempotency_key = key.into();
-            let receipt = preview_with(legacy.clone(), sequence).await.unwrap();
+            let receipt = fixture.preview(legacy.clone(), sequence).await.unwrap();
             assert!(!receipt.plan.request.agent_name_supplied);
             let mut retry = legacy;
             retry.agent_name_supplied = true;
             assert_eq!(
-                preview_with(retry, sequence + 1).await.unwrap(),
+                fixture.preview(retry, sequence + 1).await.unwrap(),
                 receipt,
                 "{name}"
             );
@@ -1752,34 +1605,20 @@ mod tests {
         let mut recorded = request(&agent_name::made_up_agent_name("codex", key));
         recorded.idempotency_key = key.into();
         recorded.agent_name_supplied = true;
-        preview_with(recorded.clone(), 5).await.unwrap();
+        fixture.preview(recorded.clone(), 5).await.unwrap();
         recorded.agent_name_supplied = false;
         assert_eq!(
-            preview_with(recorded, 6).await.unwrap_err(),
+            fixture.preview(recorded, 6).await.unwrap_err(),
             "agent_spawn_idempotency_conflict"
         );
     }
 
     #[tokio::test]
     async fn launch_selection_divergence_is_an_idempotency_conflict() {
-        let root = tempfile::tempdir().unwrap();
-        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
-            .await
-            .unwrap();
-        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let fixture = ReplayFixture::new().await;
         let mut selected = request("codex-1");
         selected.model = Some(AgentSpawnModelSelectionV1::parse("opus").unwrap());
-        let first = preview(
-            &store,
-            &providers,
-            "dure-local",
-            "generation-1",
-            project(),
-            selected.clone(),
-            1,
-        )
-        .await
-        .unwrap();
+        let first = fixture.preview(selected.clone(), 1).await.unwrap();
         assert_eq!(first.plan.request.model, selected.model);
 
         let mut other = request("codex-1");
@@ -1788,32 +1627,12 @@ mod tests {
         other_effort.effort = Some(AgentSpawnEffortSelectionV1::parse("xhigh").unwrap());
         for divergent in [request("codex-1"), other, other_effort] {
             assert_eq!(
-                preview(
-                    &store,
-                    &providers,
-                    "dure-local",
-                    "generation-1",
-                    project(),
-                    divergent,
-                    2,
-                )
-                .await
-                .unwrap_err(),
+                fixture.preview(divergent, 2).await.unwrap_err(),
                 "agent_spawn_idempotency_conflict"
             );
         }
 
-        let replay = preview(
-            &store,
-            &providers,
-            "dure-local",
-            "generation-1",
-            project(),
-            selected,
-            3,
-        )
-        .await
-        .unwrap();
+        let replay = fixture.preview(selected, 3).await.unwrap();
         assert_eq!(replay, first);
     }
 

@@ -76,8 +76,8 @@ describe("the ways an approval's answer leaves the phone", () => {
 		[/\bsendApprovalAnswer\(/, ["homeApprovalAnswer.ts"]],
 		[/\bsendQuestionAnswer\(/, ["homeApprovalAnswer.ts"]],
 		// A chat-owned agent's own card, and its card on home, Work and above a
-		// conversation's box, all past home's gate.
-		[/\bsendChatAction\(/, ["chatOnlyScreen.ts", "homeChatRequests.ts"]],
+		// conversation's box, and its alert, all past home's gate.
+		[/\bsendChatAction\(/, ["alertTaps.ts", "chatOnlyScreen.ts", "homeChatRequests.ts"]],
 		// A key's card: home's gate, or for an accept the owner every time.
 		[/\bsendKeyAnswer\(/, ["homeKeyAskAnswer.ts"]],
 		// A folder's card: home's gate, or for a Trust the owner every time.
@@ -134,6 +134,7 @@ describe("the ways an approval's answer leaves the phone", () => {
 		expect(naming(shell, /\bAgentQuestionAnswerV1 \{/)).toEqual(["hub_conversation.rs"]);
 		expect(naming(shell, /\bquestion_answer_request\(/)).toEqual(["hub_conversation.rs"]);
 		expect(naming(shell, /\bAgentChatAnswerV1 \{/)).toEqual(["hub_conversation.rs"]);
+		expect(naming(shell, /\bAgentChatAlertAnswerV1 \{/)).toEqual(["hub_conversation.rs"]);
 	});
 });
 
@@ -419,7 +420,7 @@ describe("a chat-owned agent's own card", () => {
 			return () => {};
 		});
 		// The list stands beside the conversation, as in a wide window, and is read on.
-		const beside = vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
+		vi.stubGlobal("innerWidth", 840);
 		try {
 			dispose = startApp(root);
 			await settle();
@@ -441,7 +442,8 @@ describe("a chat-owned agent's own card", () => {
 		} finally {
 			dispose?.();
 			dispose = undefined;
-			for (const mock of [query, watch, beside]) mock.mockRestore();
+			vi.unstubAllGlobals();
+			for (const mock of [query, watch]) mock.mockRestore();
 		}
 	}
 

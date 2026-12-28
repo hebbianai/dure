@@ -733,7 +733,7 @@ function completedStructuredBinding(completed) {
     ?.evidence.binding ?? null;
 }
 
-function completedRuntimeSession(completed) {
+export function completedRuntimeSession(completed) {
   return completed.find((item) => item.evidence.stage === "runtime_launch")
     ?.evidence.session ?? null;
 }
@@ -1073,7 +1073,12 @@ function previewRequestMatches(plan, expectedRequest) {
   if (expected.parentClaim !== undefined) {
     if (!recordsParentClaim(actual, expected.parentClaim)) return false;
     delete expected.parentClaim;
-    Object.assign(expected, spawnParentFieldsOf(actual));
+    if (actual.parent) expected.parent = actual.parent;
+    if (actual.parentAgent) expected.parentAgent = actual.parentAgent;
+  } else if (!expected.parent && !expected.parentAgent && (!expected.parentClient || !actual.parentClient)) {
+    // The caller lookup can fail on either attempt. Two supplied clients
+    // still have to match, and the receipt keeps the original route.
+    expected.parentClient = actual.parentClient;
   }
   // A plan recorded before the backend recorded agentNameSupplied replays
   // without it: its key and name, matched here, say the same.
@@ -1190,14 +1195,6 @@ function promptDigest(prompt) {
     : null;
 }
 
-/** The parent fields a Run's request recorded. */
-function spawnParentFieldsOf(request) {
-  return {
-    ...(request.parent === undefined ? {} : { parent: request.parent }),
-    ...(request.parentAgent === undefined ? {} : { parentAgent: request.parentAgent }),
-  };
-}
-
 function previewRequest(options) {
   return {
     schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION,
@@ -1234,7 +1231,7 @@ export async function collectAgentSpawnQuery({
   action,
   newAgent = false,
   implicitProject = false,
-  accountChoice, unattended = false,
+  accountChoice, unattended = false, startedByAgent,
   projectId,
   projectPath,
   providerId,
@@ -1334,11 +1331,11 @@ export async function collectAgentSpawnQuery({
     (detail) => spawnFailureDetail(detail, request));
   if (backend?.error || !profile) return failure(backend?.error);
   const starts = newAgent && action !== "status";
-  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile, unattended) : {};
+  const { required, unsupported, accountChoice: choice } = starts ? startSupport(profile, request.worktree, request.providerId, accountChoice, request.executionProfile, unattended, startedByAgent) : {};
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, { deadlineMs: effectiveDeadlineMs, ...unsupported.details });
   const operation = starts ? "agent_spawn.start" : `agent_spawn.${action}`;
   const body = starts
-    ? startRequest(request, { prompt, implicitProject, accountChoice: choice, unattended,
+    ? startRequest(request, { prompt, implicitProject, accountChoice: choice, unattended, required,
         name: agentNameSupplied ? agentName : undefined, prepareOnly: action === "preview" })
     : action === "status"
       ? { schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION, ...(operationId !== undefined ? { operationId } : { idempotencyKey }) }

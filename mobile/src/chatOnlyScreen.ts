@@ -4,7 +4,7 @@
  * an ended agent's last conversation, read only (#844), whose terminal
  * is gone, and the conversation with an agent that said something to the
  * person (#2824). All open without attaching anything, and stand on one
- * screen: a header over the chat (`renderAgentChatScreen`). Which rows open
+ * screen: a header over the chat (`createAgentChatPage`). Which rows open
  * on one of the first two is `chat.opensChatOnly`.
  */
 
@@ -13,7 +13,9 @@ import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
-import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
+import { createAgentChatPage } from "./agentChatScreen";
+import { createAgentChatView } from "./agentChatView";
+import { cloudAnswers } from "./cloudChanges";
 import type { hubSessionOrigin } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
@@ -34,11 +36,13 @@ import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "
 import { isServer, placeOf, writablePlace } from "./personalPlaces";
 import { sessionRestingSince } from "./sessionRows";
 import { type RemoteSession, sessionTitle } from "./sessions";
-import { type TalkAskApp, talkAskCard } from "./talkAsk";
+import { type TalkAskApp, talkAgentRow, talkAskCard } from "./talkAsk";
+import { createTalkCloud } from "./talkCloud";
 import { seenPictures } from "./talkFiles";
 import type { QuestionDraft } from "./talkQuestion";
 import { secretPort } from "./secretCards";
-import { createTalkView, type TalkController } from "./talkView";
+import { createTalkView } from "./talkView";
+import type { TalkController } from "./talkViewOptions";
 
 /** The computer's row a chat-only screen opened from. */
 interface SessionChat {
@@ -83,6 +87,14 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const listed = () => asks?.listing().hubs.find((each) => each.hubId === hubId);
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
+  let shown = false;
+  const cloud = asks && createTalkCloud({
+    agent: () => talkAgentRow(asks.listing(), talk.key),
+    read: ipc.hubAgentChatTimeline,
+    post: (body, clientId) => view.post(body, clientId),
+    changed: () => view.asked(),
+    storage: localStorage,
+  });
   const view = createTalkView({
     row,
     computer: source.label,
@@ -117,11 +129,25 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     showFile: personalCommands.showReceivedFile,
     pictures: seenPictures,
     holdBack: deps.holdBack,
-    ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
+    // What the agent waits for comes before what Dure offers.
+    ...(asks ? { asks: () => talkAskCard(asks, talk) ?? cloud?.card() } : {}),
   });
   return {
     ...view,
+    setVisible(visible) {
+      shown = visible;
+      view.setVisible(visible);
+    },
+    asked() {
+      cloud?.follow(shown);
+      view.asked();
+    },
+    dispose() {
+      cloud?.dispose();
+      view.dispose();
+    },
     listed() {
+      cloud?.follow(shown);
       view.agentWorks(agentId ? deps.agent(agentId, source.id).works ?? false : false);
       view.listed();
     },
@@ -179,6 +205,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
             hubId: source.id,
             agentId: offers.presentation?.agentId ?? session.session_id,
             sessionId: session.session_id,
+            source,
             title: sessionTitle(session),
           })
         : undefined;
@@ -189,6 +216,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) =>
         sendChatAction(deps.approvalGate, { hubId: source.id, target, terminalEpoch }, action),
+      cloudAnswers: cloudAnswers(localStorage, { hubId: source.id, agentId: target.agentId }),
       copyText: deps.copyText,
       openLink: deps.openLink,
       ...(onRemove ? { onRemove } : {}),
@@ -254,6 +282,7 @@ interface ChatOnlyDeps {
     readonly hubId: string;
     readonly agentId: string;
     readonly sessionId: string;
+    readonly source: SessionChat["source"];
     readonly title: string;
   }) => void;
 }
@@ -270,6 +299,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     readonly key: string;
     readonly hubId: string;
     readonly chat: ChatOnlyController;
+    readonly page: ReturnType<typeof createAgentChatPage>;
     /** Made for an agent that took no messages then. */
     readonly forReading: boolean;
   } | undefined;
@@ -309,23 +339,23 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       if (kept?.key !== key || (kept.forReading && !forReading)) {
         letGo();
         const { source } = "talk" in screen ? screen.talk : screen;
-        kept = { key, hubId: source.id, chat: leaving.get(key) ?? chatOf(screen, deps), forReading };
+        const chat = leaving.get(key) ?? chatOf(screen, deps);
+        kept = { key, hubId: source.id, chat, page: createAgentChatPage((container) => chat.mount(container)), forReading };
         leaving.delete(key);
         if ("talk" in screen) deps.talking(source.id);
       }
-      const { chat } = kept;
-      const mount = (container: HTMLElement) => chat.mount(container);
+      const { chat, page } = kept;
       if (!("talk" in screen)) {
         const { agent_chat, presentation } = screen.session;
         const place = screen.source.label;
-        return renderAgentChatScreen(
+        return page.show(
           {
             title: sessionTitle(screen.session),
             // A Chat agent's own chat says its limit itself.
             machine: agent_chat === true ? place : limitedPlace(place, presentation, Date.now()),
             waiting,
           },
-          { back, chat: mount },
+          { back },
         );
       }
       const { source, row } = screen.talk;
@@ -334,13 +364,13 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const current = () => party?.agentId ? deps.agent(party.agentId, source.id) : undefined;
       const agent = current();
       chat.agentWorks?.(agent?.works ?? false);
-      return renderAgentChatScreen(
+      return page.show(
         {
           title: party?.name ?? t("talk.agent"),
           machine: [agent?.project, source.label].filter(Boolean).join(" · "),
           waiting,
         },
-        { back, chat: mount, ...(agent?.open ? { work: () => current()?.open?.() } : {}) },
+        { back, ...(agent?.open ? { work: () => current()?.open?.() } : {}) },
       );
     },
     giveFirst(key: string): void {

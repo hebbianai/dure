@@ -56,7 +56,7 @@ const MESSAGES = Object.freeze({
     "first, and its folder if that is still there",
   backend_remove_other_backend:
     "the backend there isn't the one this profile pinned, or has changed since. Pin it again with dure backend " +
-    "repin, then look again",
+    "repin <ID>, then look again",
   backend_remove_backend_silent:
     "its backend doesn't answer, so agents may be running there that can't be listed. dure backend update <ID> starts one that " +
     "stopped, and says so when it hangs; then look again",
@@ -80,19 +80,20 @@ const MESSAGES = Object.freeze({
     "the removal stopped before it was through, and can be run again: it goes on from what is left",
   backend_remove_team_hosted: "that backend hosts a team, whose members would lose it",
   backend_remove_update_first:
-    "the Dure release there is too old to be removed safely. Update it with dure backend update, then look again",
+    "the Dure release there is too old to be removed safely. Update it with dure backend update <ID>, then look again",
   // Those that the app runs there over SSH, without the backend, are counted
   // too: they share one folder of sessions with the backend's.
   backend_remove_agents_running:
-    "agents are running there, or may be. Stop them first, also those the app runs there over SSH",
+    "agents are running there, or may be. Stop them first: dure stop <AGENT> --keep --backend <ID> stops one that the " +
+    "backend runs and keeps it for reading. Those that the app runs there over SSH count too; stop them in the app",
 });
 
 export class BackendRemoveError extends Error {
   /** `step` is the last one a removal began, `reason` the server's code,
    * `lost` what the backend has lost by then, with the commands that bring it
    * back, and `then` the same in sentences of its own. */
-  constructor(code, { detail, step, reason, lost, then, ...options } = {}) {
-    super(then ? `${sentence(code, detail)}. ${then}` : sentence(code, detail), options);
+  constructor(code, { detail, step, reason, lost, then, profileId, message = sentence(code, detail, profileId), ...options } = {}) {
+    super(then ? `${message}. ${then}` : message, options);
     this.code = code;
     this.step = step;
     this.reason = reason;
@@ -101,9 +102,13 @@ export class BackendRemoveError extends Error {
   }
 }
 
-const sentence = (code, detail) => (detail ? `${MESSAGES[code]} (${detail})` : MESSAGES[code]);
+/** The message, its commands ready to run where `profileId` is given. */
+const sentence = (code, detail, profileId = "<ID>") => {
+  const message = MESSAGES[code].replaceAll("<ID>", () => profileId);
+  return detail ? `${message} (${detail})` : message;
+};
 
-const refusal = (code, detail) => ({ code, message: sentence(code, detail) });
+const refusal = (code, detail) => ({ code, detail });
 
 async function readFacts(host) {
   const exchange = await host.run(SSH_STDIN_SHELL, Buffer.from(HOST_REMOVE_FACTS_SCRIPT, "utf8"), {
@@ -111,6 +116,11 @@ async function readFacts(host) {
     maxResponseBytes: MAX_FACTS_BYTES,
   });
   if (exchange?.kind !== "success") {
+    if (exchange?.loginDenied) {
+      throw new BackendRemoveError("backend_remove_ssh_failed", {
+        message: `${describeSshFailure(exchange)} Nothing there was removed or changed.`,
+      });
+    }
     // ssh ends with 255 when it got no connection. A script that took too long
     // or wrote too much ran on a server it did reach.
     const reached =
@@ -133,7 +143,10 @@ async function readFacts(host) {
 async function withReleases(facts, host) {
   const none = { leftovers: [], keptReleases: [], listsReleases: true };
   if (facts.system !== "Linux") return { ...facts, ...none };
-  if (facts.current !== "works") return { ...facts, ...none, listsReleases: false };
+  if (facts.current !== "works") {
+    const leftovers = [...facts.aside, ...facts.leftovers, ...facts.deleting];
+    return { ...facts, ...none, leftovers, listsReleases: false };
+  }
   const exchange = await host.run(SSH_STDIN_SHELL, Buffer.from(HOST_RELEASES_SCRIPT, "utf8"), {
     deadlineMs: RELEASES_DEADLINE_MS,
     maxResponseBytes: MAX_RELEASES_BYTES,
@@ -196,13 +209,15 @@ async function agentName({ profile, request }, session, deadlineMs) {
   }
 }
 
-/** The agents' names, by session, as far as the time for them goes. */
+/** The agents' names, by session, as far as the time for them goes. The
+ * listing names a Chat's agent itself; only the others are asked for. */
 async function agentNames(backend, sessions) {
-  const names = new Map();
+  const names = new Map(sessions.flatMap(({ sessionId, chatRuntime }) =>
+    chatRuntime?.name ? [[sessionId, shown(chatRuntime.name)]] : []));
   const { capabilities } = backend.profile.expected;
   if (![SESSION_AGENT_CAPABILITY, RUNS_CAPABILITY].every((name) => capabilities.includes(name))) return names;
   const end = Date.now() + NAMES_DEADLINE_MS;
-  const waiting = sessions.slice(0, MAX_NAMED_AGENTS);
+  const waiting = sessions.filter(({ sessionId }) => !names.has(sessionId)).slice(0, MAX_NAMED_AGENTS);
   const read = async () => {
     for (let session = waiting.shift(); session; session = waiting.shift()) {
       const left = end - Date.now();
@@ -338,6 +353,7 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
     };
     const asked = stopped ? { ...answered, stops: NOTHING_STOPS } : answered;
     const { stops, worktrees } = asked;
+    const refused = refusalOf(facts, backend, asked, continues);
     return {
       schemaVersion: 1,
       apiVersion: API_VERSION,
@@ -346,7 +362,7 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
       destination: host.destination,
       generation: host.profile.expected.generation,
       backend,
-      refusal: refusalOf(facts, backend, asked, continues),
+      refusal: refused && { code: refused.code, message: sentence(refused.code, refused.detail, profileId) },
       /** How much a removal that was cut off had left to do: "rest" where its
        * backend has stopped, "files" where only deleting is left, or null. */
       continues,
@@ -411,10 +427,11 @@ const megabytes = (bytes) => (bytes === null ? "size unknown" : `${Math.ceil(byt
 const counted = (list, one, many, label = (item) => item) =>
   `${list.length} ${list.length === 1 ? one : many}: ${list.map(label).join(", ")}`;
 
-/** An agent as a person knows it: a server's listing has no names, so by what
- * it runs and where, or by its session when the listing has no folder for it. */
+/** An agent by what dure stop takes, its name or else its session, and where
+ * it works. */
 const agentLabel = ({ sessionId, name, provider, cwd, stateKnown }) =>
-  `${name ? `${name} (${provider})` : provider} ${cwd ? `in ${cwd}` : `session ${sessionId}`}${stateKnown ? "" : " (may have ended)"}`;
+  [name ? `${name} (${provider})` : `${provider} session ${sessionId}`, ...(cwd ? [`in ${cwd}`] : []),
+    ...(stateKnown ? [] : ["(may have ended)"])].join(" ");
 
 const GOES_ON = Object.freeze({
   untold: "whether something there uses it can't be told now",
@@ -474,19 +491,24 @@ function worktreeLines({ worktrees, data }) {
 /** The plan in words: what stops, goes and stays. */
 export function formatBackendRemovalPlan({ profileId, destination, refusal, continues, stops, removes, keeps, here, token }) {
   const section = (title, lines) => (lines.length === 0 ? [] : [title, ...lines.map((line) => `  ${line}`)]);
+  // Then nothing stops there, this removes nothing, and no command of Dure's
+  // is left to run: what is still there is the person's to delete.
+  const gone = refusal?.code === "backend_remove_nothing_there";
+  const unused = gone ? ", once nothing there uses it, which can't be told now" : "";
   return [
     `Removing the Dure backend from ${destination} (backend profile ${profileId})`,
     "This only shows the plan: nothing was changed.",
     ...(continues ? ["An earlier removal stopped halfway. This is what it left."] : []),
-    ...(refusal ? ["", `It can't be removed now: ${refusal.message}.`] : []),
+    ...(refusal ? ["", `${gone ? "Nothing to stop or remove" : "It can't be removed now"}: ${refusal.message}.`] : []),
     "",
-    ...section("What stops:", stopLines(stops)),
-    ...section("Removed from the server:", [
-      ...removes.releases.map(({ name, bytes }) => `Dure ${name} (${megabytes(bytes)})`),
-      ...removes.leftovers.map(({ name, bytes }) => `what an earlier cleanup left of Dure ${name} (${megabytes(bytes)})`),
-      ...(removes.releasesChecked
+    ...section("What stops:", gone ? [] : stopLines(stops)),
+    ...section(gone ? "Left there of Dure, for you to delete:" : "Removed from the server:", [
+      ...removes.releases.map(({ name, bytes }) => `Dure ${name} (${megabytes(bytes)})${unused}`),
+      ...removes.leftovers.map(({ name, bytes }) => `what an earlier cleanup left of Dure ${name} (${megabytes(bytes)})${unused}`),
+      ...(gone || removes.releasesChecked || removes.releases.length === 0
         ? []
-        : ["  if nothing else there uses them: the Dure release there is too old to tell. dure backend update brings one that can"]),
+        : ["  if nothing else there uses them: the Dure release there is too old to tell. " +
+            `dure backend update ${profileId} brings one that can`]),
       ...(removes.releases.some(({ processes = 0 }) => processes > 0)
         ? ["  a release that a program there still runs from by then stays, and is named"]
         : []),
@@ -529,15 +551,17 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, cont
         ? ["lingering, which keeps your programs there running after you sign out; loginctl disable-linger turns it off"]
         : []),
       ...(keeps.skills
-        ? ["skills put there with dure skills install; dure skills remove takes each out, while the command is there"]
+        ? [gone
+            ? "skills put there with dure skills install, in the agents' skills folders. Delete the folders there whose names start with dure yourself"
+            : "skills put there with dure skills install; dure skills remove takes each out, while the command is there"]
         : []),
       ...(keeps.settingsCopies.length > 0
         ? [`your settings as they were before Dure changed them: ${keeps.settingsCopies.join(", ")}`]
         : []),
       "Dure's entries in a project's own settings, which this can't look for: where you ran dure integration " +
-        "install without --global, run dure integration uninstall first",
+        `install without --global, ${gone ? "take them out yourself" : "run dure integration uninstall first"}`,
     ]),
-    ...section("Removed from this computer:", [
+    ...section("Removed from this computer:", gone ? [] : [
       `backend ${here.profiles.length === 1 ? "profile" : "profiles"} ${here.profiles.join(", ")}, with the ` +
         "host keys pinned for it; the SSH Host stays",
     ]),
