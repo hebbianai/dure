@@ -736,6 +736,88 @@ fn hermes_waits_for_the_session_then_for_the_exact_paste_and_its_hint() {
     }
 }
 
+// Ink can paint the label, overwrite the old suggestion with the
+// expansion hint, then return the cursor to the label in separate reads.
+#[test]
+fn hermes_waits_for_the_cursor_to_return_from_painting_the_hint() {
+    let label = "[[ DURE_FIRST 2 3 4 5 6 7 [7 lines] ]]";
+    for (partial, key) in [
+        ("", false),
+        ("Ctrl+P", false),
+        (HINT.trim_start(), false),
+        ("Ctrl+P", true),
+    ] {
+        let mut replay = ready("hermes", 100, false);
+        draws(
+            &mut replay,
+            &hermes_frame(READY, "Try \"explain this codebase\"", false),
+        );
+        let paste = replay
+            .deferred_paste("DURE_FIRST\n2\n3\n4\n5\n6\n7")
+            .unwrap();
+        let id = replay.record_deferred_paste(paste).unwrap();
+        let start = Instant::now();
+        let drawing = format!("\x1b[?25h\x1b[38;1H{READY}\r\n ❯ {label}\x1b[K\r\n   {partial}");
+        replay.ingest_output_at(drawing.as_bytes(), start).unwrap();
+        assert!(replay.message_left_on_line());
+        assert!(!replay.claim_resubmit(start + LATER));
+        assert_eq!(replay.deferred_enter(id, start + LATER), Some(false));
+        if key {
+            replay.record_controller_key_input();
+        }
+        let returned = start + LATER;
+        let rest = format!(
+            "{}\x1b[40;1H\x1b[39;42H",
+            &HINT.trim_start()[partial.len()..]
+        );
+        replay.ingest_output_at(rest.as_bytes(), returned).unwrap();
+        if key {
+            assert_eq!(replay.deferred_enter(id, returned + LATER), None);
+            continue;
+        }
+        assert_eq!(
+            replay.deferred_enter(id, returned + Duration::from_millis(149)),
+            Some(false)
+        );
+        assert_eq!(
+            replay.deferred_enter(id, returned + Duration::from_millis(150)),
+            Some(true)
+        );
+    }
+}
+
+#[test]
+fn hermes_waits_for_the_transcript_scrollbar_to_clear_the_paste() {
+    let mut replay = ready("hermes", 100, false);
+    draws(&mut replay, &hermes_frame(READY, "", false));
+    let text = format!("DURE_LONG_{}", "x".repeat(590));
+    let paste = replay.deferred_paste(&text).unwrap();
+    let id = replay.record_deferred_paste(paste).unwrap();
+
+    // The 600-character smoke wraps onto seven rows. Ink first leaves
+    // the old transcript scrollbar at the right of the new first row.
+    let rows = text
+        .as_bytes()
+        .chunks(94)
+        .map(|row| std::str::from_utf8(row).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut draft = hermes_frame(READY, &rows, false);
+    draft.extend_from_slice("\x1b[34;100H┃\x1b[40;40H".as_bytes());
+    let start = Instant::now();
+    replay.ingest_output_at(&draft, start).unwrap();
+    assert_eq!(replay.deferred_enter(id, start + LATER), Some(false));
+    let clear = start + LATER;
+    replay
+        .ingest_output_at(b"\x1b[34;100H \x1b[40;40H", clear)
+        .unwrap();
+    assert_eq!(replay.deferred_enter(id, clear), Some(false));
+    assert_eq!(
+        replay.deferred_enter(id, clear + Duration::from_millis(150)),
+        Some(true)
+    );
+}
+
 #[test]
 fn hermes_never_submits_an_orphan_or_someone_elses_text() {
     for (body, hint) in [
@@ -757,6 +839,8 @@ fn hermes_never_submits_an_orphan_or_someone_elses_text() {
             Some(true)
         );
         assert!(!replay.claim_resubmit(Instant::now() + LATER));
+        draws(&mut replay, &hermes_frame(READY, LABEL_SEVEN, true));
+        assert_eq!(replay.deferred_enter(id, Instant::now() + LATER), None);
     }
 }
 
@@ -792,7 +876,9 @@ fn goose_needs_the_live_readline_prompt_and_never_repeats_a_submit() {
         .unwrap();
     for width in [40, 100] {
         let mut replay = ready("goose", width, false);
-        let empty = format!("\x1b[H\x1b[2J{usage}\r\n> \x1b[2m{hint}\x1b[0m\r\x1b[2C");
+        // DIALOG hides the cursor. Clearing the screen and moving it
+        // back to the readline prompt leave that mode unchanged.
+        let empty = format!("\x1b[?25h\x1b[H\x1b[2J{usage}\r\n> \x1b[2m{hint}\x1b[0m\r\x1b[2C");
         draws(&mut replay, empty.as_bytes());
         assert!(replay.startup_editor_pending());
         assert!(!replay.input_reserved_for_person());
@@ -809,6 +895,8 @@ fn goose_needs_the_live_readline_prompt_and_never_repeats_a_submit() {
         draws(&mut replay, DIALOG);
         assert!(replay.startup_editor_pending());
         draws(&mut replay, empty.as_bytes());
+        assert!(!replay.startup_editor_pending());
+        assert!(!replay.input_reserved_within(DraftGuardScope::OverDraft));
         replay
             .record_written_submit(
                 SubmitWrite::Admitted,
