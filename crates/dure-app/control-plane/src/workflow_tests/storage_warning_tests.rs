@@ -188,8 +188,7 @@ async fn receipts_go_only_while_this_backend_holds_the_store_and_then_once_a_day
 
 #[tokio::test]
 async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
-    use dure_git_checkout::auto_remove::{project_states, update_pref};
-    use std::collections::BTreeMap;
+    use dure_git_checkout::auto_remove::{WorktreeAutoRemoveProgress, project_states, update_pref};
     use std::time::{Duration, SystemTime};
 
     let (root, mut state, _launcher, prompt_deliverer) =
@@ -307,9 +306,9 @@ async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
             + Duration::from_secs(60)
     };
 
-    let mut cursors = BTreeMap::new();
+    let mut progress = WorktreeAutoRemoveProgress::default();
     // Off by default: removes nothing.
-    let removed = storage_warning::auto_remove_tick(&state, &mut cursors, now, 1_700_000_000_000)
+    let removed = storage_warning::auto_remove_tick(&state, &mut progress, now, 1_700_000_000_000)
         .await
         .unwrap();
     assert_eq!(removed, 0);
@@ -322,7 +321,7 @@ async fn auto_remove_tick_sweeps_opted_in_project_and_records_quiet_history() {
     })
     .unwrap();
 
-    let removed = storage_warning::auto_remove_tick(&state, &mut cursors, now, 1_700_000_000_000)
+    let removed = storage_warning::auto_remove_tick(&state, &mut progress, now, 1_700_000_000_000)
         .await
         .unwrap();
     assert_eq!(removed, 1);

@@ -205,7 +205,9 @@ pub(super) fn checkout_cleanliness_with_timeout(
         Err(cause) => Err(command_failure(&args, cause)),
         Ok(output) if output.status.success() => {
             let status = classify_status_output(path, instance_token, &output.stdout);
-            if status != CheckoutCleanliness::Dirty && has_autostash(path, timeout)? {
+            if status != CheckoutCleanliness::Dirty
+                && (has_autostash(path, timeout)? || has_hidden_index_edits(path, timeout)?)
+            {
                 return Ok(CheckoutCleanliness::Dirty);
             }
             Ok(status)
@@ -275,6 +277,62 @@ fn has_autostash(path: &Path, timeout: Duration) -> Result<bool, GitCheckoutInst
         }
     }
     Ok(false)
+}
+
+/// Checks `git ls-files -v -z` for tracked files whose edits `git status`
+/// hides via `--assume-unchanged` (lowercase tag) or `--skip-worktree` (`S`
+/// while the file still exists in the working tree). Excess output or an
+/// unreadable path also fails closed as dirty.
+fn has_hidden_index_edits(
+    path: &Path,
+    timeout: Duration,
+) -> Result<bool, GitCheckoutInstanceError> {
+    let args = ["ls-files", "-v", "-z"];
+    match run_status(path, &args, timeout, MAX_GIT_OUTPUT_BYTES) {
+        Err(CommandFailure::OutputLimit) => Ok(true),
+        Err(cause) => Err(command_failure(&args, cause)),
+        Ok(output) if output.status.success() => {
+            Ok(ls_files_has_hidden_entries(path, &output.stdout))
+        }
+        Ok(_) => Err(GitCheckoutInstanceError::new(
+            "worktree_git_failed",
+            "git ls-files failed during clean-checkout preflight",
+        )),
+    }
+}
+
+fn ls_files_has_hidden_entries(checkout: &Path, stdout: &[u8]) -> bool {
+    for record in stdout.split(|byte| *byte == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        if record.len() < 3 || record[1] != b' ' {
+            return true;
+        }
+        let tag = record[0];
+        if tag.is_ascii_lowercase() {
+            return true;
+        }
+        if tag == b'S' {
+            let raw_path = &record[2..];
+            #[cfg(unix)]
+            let rel_path = {
+                use std::os::unix::ffi::OsStrExt;
+                Some(Path::new(OsStr::from_bytes(raw_path)))
+            };
+            #[cfg(not(unix))]
+            let rel_path = std::str::from_utf8(raw_path).ok().map(Path::new);
+            let Some(rel_path) = rel_path else {
+                return true;
+            };
+            match std::fs::symlink_metadata(checkout.join(rel_path)) {
+                Ok(_) => return true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return true,
+            }
+        }
+    }
+    false
 }
 
 fn classify_status_output(

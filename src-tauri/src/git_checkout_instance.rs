@@ -139,7 +139,7 @@ fn auto_remove_dure_home() -> Result<std::path::PathBuf, GitCheckoutInstanceErro
     crate::app_home::app_root_resolution()
         .map(|(home, _)| home)
         .map_err(|message| GitCheckoutInstanceError {
-            code: "worktree_auto_remove_unavailable",
+            code: "worktree_path_unavailable",
             message,
         })
 }

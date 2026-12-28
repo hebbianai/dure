@@ -14,7 +14,7 @@
 //! to overwrite a corrupt or unreadable file so other projects' settings are
 //! never silently wiped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -268,6 +268,116 @@ pub fn read_prefs(dure_home: &Path) -> BTreeMap<String, WorktreeAutoRemovePref> 
     read_prefs_strict(dure_home).unwrap_or_default()
 }
 
+/// True only when `worktree-auto-remove-v1.json` is strictly readable and
+/// `repo_key` is currently enabled. Missing, corrupt, unreadable, symlinked,
+/// or disabled records return `false`.
+pub fn is_project_enabled(dure_home: &Path, repo_key: &str) -> bool {
+    read_prefs_strict(dure_home)
+        .ok()
+        .and_then(|prefs| prefs.get(repo_key).map(|pref| pref.enabled))
+        .unwrap_or(false)
+}
+
+/// Cross-pass resume state for automatic finished-worktree sweeps across
+/// registered projects: remembers the last project that hit the sweep budget
+/// (so the next pass starts with the next project) and each project's last
+/// visited worktree path.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WorktreeAutoRemoveProgress {
+    pub project_cursor: Option<String>,
+    pub worktree_cursors: BTreeMap<String, Option<String>>,
+}
+
+/// Sweeps opted-in repositories in deterministic key order, resuming with the
+/// next project after the one that used the previous pass's budget so later
+/// projects never starve, and rechecking each project's switch under the
+/// removal permit immediately before every removal.
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_opted_in_repositories(
+    dure_home: &Path,
+    roots: &[PathBuf],
+    protected_roots: &[PathBuf],
+    now: SystemTime,
+    min_age: Duration,
+    max_per_project: usize,
+    progress: &mut WorktreeAutoRemoveProgress,
+    stopped: impl Fn() -> bool + Sync,
+) -> Vec<(String, WorktreeAutoRemoveOutcome)> {
+    let enabled_keys: BTreeSet<String> = read_prefs(dure_home)
+        .into_iter()
+        .filter_map(|(key, pref)| pref.enabled.then_some(key))
+        .collect();
+    if enabled_keys.is_empty() {
+        progress.project_cursor = None;
+        progress.worktree_cursors.clear();
+        return Vec::new();
+    }
+    progress
+        .worktree_cursors
+        .retain(|key, _| enabled_keys.contains(key));
+
+    let mut by_key: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for root in roots {
+        if let Some(key) = repository_key(root)
+            && enabled_keys.contains(&key)
+        {
+            by_key.entry(key).or_insert_with(|| root.clone());
+        }
+    }
+    let targets: Vec<(String, PathBuf)> = by_key.into_iter().collect();
+    if targets.is_empty() {
+        progress.project_cursor = None;
+        return Vec::new();
+    }
+
+    let start = progress
+        .project_cursor
+        .as_deref()
+        .map(|after| {
+            targets
+                .iter()
+                .position(|(key, _)| key.as_str() > after)
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+
+    let mut outcomes = Vec::new();
+    let mut last_project: Option<String> = None;
+    let mut completed = true;
+    for index in (start..targets.len()).chain(0..start) {
+        if stopped() {
+            completed = false;
+            break;
+        }
+        let (key, root) = &targets[index];
+        last_project = Some(key.clone());
+        let cursor = progress.worktree_cursors.entry(key.clone()).or_insert(None);
+        if let Ok(outcome) = auto_remove_repository_worktrees(
+            root,
+            protected_roots,
+            now,
+            min_age,
+            max_per_project,
+            cursor,
+            || is_project_enabled(dure_home, key),
+            &stopped,
+        ) && outcome.removed_count > 0
+        {
+            outcomes.push((key.clone(), outcome));
+        }
+        if stopped() {
+            completed = false;
+            break;
+        }
+    }
+    if completed {
+        progress.project_cursor = None;
+    } else if let Some(last_project) = last_project {
+        progress.project_cursor = Some(last_project);
+    }
+    outcomes
+}
+
 /// Reads per-repository last auto-removal summaries from `dure_home`.
 pub fn read_history(dure_home: &Path) -> BTreeMap<String, WorktreeAutoRemoveHistory> {
     let Some(file) = read_private_json::<HistoryFile>(&history_path(dure_home)) else {
@@ -493,10 +603,13 @@ pub fn is_idle_for(
 /// expires; clears `*cursor` when a full pass completes.
 ///
 /// Under the authoritative removal permit (`reclaim_checkout_if`), verifies
-/// that the permit's authority revision immediately follows the pre-check
-/// revision (so no claim slipped in without treating the permit's own write as
-/// a use), that `HEAD`, `logs/HEAD` and the checkout root are still idle, and
-/// that HEAD is still merged into the default branch.
+/// that `still_enabled()` is still true (stopping immediately if the person
+/// switched it off or the prefs file became unreadable), that the permit's
+/// authority revision immediately follows the pre-check revision (so no claim
+/// slipped in without treating the permit's own write as a use), that `HEAD`,
+/// `logs/HEAD` and the checkout root are still idle, and that HEAD is still
+/// merged into the default branch.
+#[allow(clippy::too_many_arguments)]
 pub fn auto_remove_repository_worktrees(
     repository: &Path,
     protected_roots: &[PathBuf],
@@ -504,9 +617,10 @@ pub fn auto_remove_repository_worktrees(
     min_age: Duration,
     max_removals: usize,
     cursor: &mut Option<String>,
+    still_enabled: impl Fn() -> bool,
     stopped: impl Fn() -> bool + Sync,
 ) -> Result<WorktreeAutoRemoveOutcome, GitCheckoutInstanceError> {
-    if max_removals == 0 || stopped() {
+    if max_removals == 0 || stopped() || !still_enabled() {
         return Ok(WorktreeAutoRemoveOutcome::default());
     }
     let root = observe_repository(repository)?.checkout_root;
@@ -534,7 +648,7 @@ pub fn auto_remove_repository_worktrees(
     let mut last_visited: Option<String> = None;
     let mut completed = true;
     for index in (start..linked.len()).chain(0..start) {
-        if attempted >= max_removals || stopped() {
+        if attempted >= max_removals || stopped() || !still_enabled() {
             completed = false;
             break;
         }
@@ -580,18 +694,28 @@ pub fn auto_remove_repository_worktrees(
         attempted += 1;
         let instance = &candidate.instance;
         let expected_permit_revision = expected_revision.checked_add(1);
-        if let GitCheckoutReclaimOutcome::Removed { freed_bytes } = reclaim_checkout_if(
+        let mut disabled_under_permit = false;
+        let reclaim_outcome = reclaim_checkout_if(
             &root,
             instance,
             protected_roots,
             &[],
             |admitted_path, permit_revision| {
+                if !still_enabled() {
+                    disabled_under_permit = true;
+                    return false;
+                }
                 expected_permit_revision.is_some()
                     && permit_revision == expected_permit_revision
                     && checkout_files_idle_for(instance, now, min_age)
                     && head_is_merged_into_default_branch(admitted_path).unwrap_or(false)
             },
-        ) {
+        );
+        if disabled_under_permit {
+            completed = false;
+            break;
+        }
+        if let GitCheckoutReclaimOutcome::Removed { freed_bytes } = reclaim_outcome {
             outcome.removed_count = outcome.removed_count.saturating_add(1);
             outcome.freed_bytes = outcome.freed_bytes.saturating_add(freed_bytes);
         }

@@ -250,6 +250,7 @@ fn real_clock_removes_25_hour_old_worktree_with_fresh_admin_dir_and_index() {
         AUTO_REMOVE_MIN_AGE,
         16,
         &mut cursor,
+        || true,
         || false,
     )
     .unwrap();
@@ -280,6 +281,7 @@ fn packed_authority_ref_still_enforces_24_hour_idle_window() {
         AUTO_REMOVE_MIN_AGE,
         16,
         &mut cursor,
+        || true,
         || false,
     )
     .unwrap();
@@ -295,6 +297,7 @@ fn packed_authority_ref_still_enforces_24_hour_idle_window() {
         AUTO_REMOVE_MIN_AGE,
         16,
         &mut cursor,
+        || true,
         || false,
     )
     .unwrap();
@@ -357,6 +360,7 @@ fn auto_remove_respects_merge_age_claims_and_ignored_files() {
         AUTO_REMOVE_MIN_AGE,
         16,
         &mut cursor,
+        || true,
         || false,
     )
     .unwrap();
@@ -396,6 +400,7 @@ fn budget_stop_resumes_from_cursor_on_next_pass() {
         AUTO_REMOVE_MIN_AGE,
         16,
         &mut cursor,
+        || true,
         || pass1_checks.fetch_add(1, Ordering::Relaxed) >= 4,
     )
     .unwrap();
@@ -416,6 +421,7 @@ fn budget_stop_resumes_from_cursor_on_next_pass() {
         AUTO_REMOVE_MIN_AGE,
         16,
         &mut cursor,
+        || true,
         || pass2_checks.fetch_add(1, Ordering::Relaxed) >= 3,
     )
     .unwrap();
@@ -433,6 +439,7 @@ fn budget_stop_resumes_from_cursor_on_next_pass() {
         AUTO_REMOVE_MIN_AGE,
         16,
         &mut cursor,
+        || true,
         || false,
     )
     .unwrap();
@@ -443,4 +450,246 @@ fn budget_stop_resumes_from_cursor_on_next_pass() {
     assert!(young_a.exists());
     assert!(young_b.exists());
     assert_eq!(cursor, None, "completed pass resets the resume cursor");
+}
+
+#[test]
+fn hidden_index_edits_keep_worktree_across_cleanliness_reclaim_and_auto_remove() {
+    use crate::git_process::{CheckoutCleanliness, checkout_cleanliness};
+    use crate::reclaim::{GitCheckoutReclaimHold, scan_reclaimable_checkouts};
+    use crate::{
+        GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1, remove_git_checkout_instance,
+    };
+
+    let repo = TestRepo::new();
+
+    // 1. Tracked edit hidden behind --assume-unchanged.
+    let (assumed, assumed_inst) = repo.created_worktree("assumed-wt", true);
+    git(
+        &assumed,
+        &["update-index", "--assume-unchanged", "README.md"],
+    );
+    fs::write(assumed.join("README.md"), "hidden assume-unchanged edit\n").unwrap();
+    repo.age_worktree(&assumed_inst, TWENTY_FIVE_HOURS);
+
+    // 2. Tracked edit hidden behind --skip-worktree (file present on disk).
+    let (skipped, skipped_inst) = repo.created_worktree("skipped-wt", true);
+    git(&skipped, &["update-index", "--skip-worktree", "README.md"]);
+    fs::write(skipped.join("README.md"), "hidden skip-worktree edit\n").unwrap();
+    repo.age_worktree(&skipped_inst, TWENTY_FIVE_HOURS);
+
+    // 3. Sparse-checkout style --skip-worktree where the file is absent: still clean.
+    let (sparse, sparse_inst) = repo.created_worktree("sparse-wt", true);
+    git(&sparse, &["update-index", "--skip-worktree", "README.md"]);
+    fs::remove_file(sparse.join("README.md")).unwrap();
+    repo.age_worktree(&sparse_inst, TWENTY_FIVE_HOURS);
+
+    assert_eq!(
+        checkout_cleanliness(&assumed, &assumed_inst.instance_token).unwrap(),
+        CheckoutCleanliness::Dirty
+    );
+    assert_eq!(
+        checkout_cleanliness(&skipped, &skipped_inst.instance_token).unwrap(),
+        CheckoutCleanliness::Dirty
+    );
+    assert_eq!(
+        checkout_cleanliness(&sparse, &sparse_inst.instance_token).unwrap(),
+        CheckoutCleanliness::Clean
+    );
+
+    // Storage/reclaim scan holds both hidden-edit worktrees as Dirty.
+    let scan = scan_reclaimable_checkouts(&repo.root, &[]).unwrap();
+    let hold_of = |branch: &str| {
+        scan.checkouts
+            .iter()
+            .find(|c| c.branch.as_deref() == Some(branch))
+            .unwrap()
+            .hold
+    };
+    assert_eq!(hold_of("assumed-wt"), Some(GitCheckoutReclaimHold::Dirty));
+    assert_eq!(hold_of("skipped-wt"), Some(GitCheckoutReclaimHold::Dirty));
+    assert_eq!(hold_of("sparse-wt"), None);
+
+    // Plain manual removal refuses both hidden-edit worktrees.
+    for instance in [&assumed_inst, &skipped_inst] {
+        let refused = remove_git_checkout_instance(&GitCheckoutRemovalRequestV1 {
+            repository_path: repo.root.to_string_lossy().into_owned(),
+            instance: instance.clone(),
+            policy: GitCheckoutRemovalPolicyV1::RequireClean,
+        });
+        assert!(refused.is_err(), "plain removal must keep hidden edits");
+    }
+
+    // Automatic removal keeps both hidden-edit worktrees and removes only the absent-S one.
+    let mut cursor = None;
+    let outcome = auto_remove_repository_worktrees(
+        &repo.root,
+        &[],
+        SystemTime::now(),
+        AUTO_REMOVE_MIN_AGE,
+        16,
+        &mut cursor,
+        || true,
+        || false,
+    )
+    .unwrap();
+    assert_eq!(outcome.removed_count, 1);
+    assert!(!sparse.exists());
+    assert_eq!(
+        fs::read_to_string(assumed.join("README.md")).unwrap(),
+        "hidden assume-unchanged edit\n"
+    );
+    assert_eq!(
+        fs::read_to_string(skipped.join("README.md")).unwrap(),
+        "hidden skip-worktree edit\n"
+    );
+}
+
+#[test]
+fn switching_off_between_two_worktrees_keeps_the_second_under_permit() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = TestRepo::new();
+    let key = repository_key(&repo.root).unwrap();
+    update_pref(home.path(), &repo.root, |pref| pref.enabled = true).unwrap();
+
+    let (first, first_inst) = repo.created_worktree("wt-1", true);
+    let (second, second_inst) = repo.created_worktree("wt-2", true);
+    repo.age_worktree(&first_inst, TWENTY_FIVE_HOURS);
+    repo.age_worktree(&second_inst, TWENTY_FIVE_HOURS);
+
+    // `still_enabled` is checked at entry (0), before wt-1 (1), under wt-1's
+    // permit (2), before wt-2 (3), and under wt-2's permit (4). Flip the
+    // persisted switch OFF right before wt-2's under-permit check so the
+    // second worktree's permit aborts cleanly and wt-2 stays usable.
+    let calls = AtomicUsize::new(0);
+    let mut cursor = None;
+    let outcome = auto_remove_repository_worktrees(
+        &repo.root,
+        &[],
+        SystemTime::now(),
+        AUTO_REMOVE_MIN_AGE,
+        16,
+        &mut cursor,
+        || {
+            if calls.fetch_add(1, Ordering::Relaxed) == 4 {
+                update_pref(home.path(), &repo.root, |pref| pref.enabled = false).unwrap();
+            }
+            is_project_enabled(home.path(), &key)
+        },
+        || false,
+    )
+    .unwrap();
+
+    assert_eq!(calls.load(Ordering::Relaxed), 5);
+    assert_eq!(outcome.removed_count, 1);
+    assert!(!first.exists(), "first worktree was removed while enabled");
+    assert!(
+        second.exists(),
+        "second worktree must stay when switched off under its permit"
+    );
+    let registration = GitCheckoutRegistrationV1 {
+        repository_path: repo.root.to_string_lossy().into_owned(),
+        instance: second_inst,
+    };
+    assert_eq!(
+        reclaim_membership(&registration).unwrap(),
+        ReclaimMembership::Idle,
+        "aborted permit must leave second worktree idle and usable"
+    );
+}
+
+#[test]
+fn sweep_resumes_at_next_project_after_budget_expires() {
+    let home = tempfile::tempdir().unwrap();
+    let repo_a = TestRepo::new();
+    let repo_b = TestRepo::new();
+
+    // Order the two repos by repository_key so we know which runs first.
+    let key_a = repository_key(&repo_a.root).unwrap();
+    let key_b = repository_key(&repo_b.root).unwrap();
+    let (first_repo, first_key, second_repo, second_key) = if key_a < key_b {
+        (&repo_a, key_a, &repo_b, key_b)
+    } else {
+        (&repo_b, key_b, &repo_a, key_a)
+    };
+
+    update_pref(home.path(), &first_repo.root, |pref| pref.enabled = true).unwrap();
+    update_pref(home.path(), &second_repo.root, |pref| pref.enabled = true).unwrap();
+
+    let (first_wt1, first_inst1) = first_repo.created_worktree("a1", true);
+    let (first_wt2, first_inst2) = first_repo.created_worktree("a2", true);
+    first_repo.age_worktree(&first_inst1, TWENTY_FIVE_HOURS);
+    first_repo.age_worktree(&first_inst2, TWENTY_FIVE_HOURS);
+
+    let (second_wt1, second_inst1) = second_repo.created_worktree("b1", true);
+    let (second_wt2, second_inst2) = second_repo.created_worktree("b2", true);
+    second_repo.age_worktree(&second_inst1, TWENTY_FIVE_HOURS);
+    second_repo.age_worktree(&second_inst2, TWENTY_FIVE_HOURS);
+
+    let roots = vec![first_repo.root.clone(), second_repo.root.clone()];
+    let mut progress = WorktreeAutoRemoveProgress::default();
+
+    // Pass 1: budget runs out right after first_repo removes a1 (before a2).
+    let pass1 = sweep_opted_in_repositories(
+        home.path(),
+        &roots,
+        &roots,
+        SystemTime::now(),
+        AUTO_REMOVE_MIN_AGE,
+        16,
+        &mut progress,
+        || !first_wt1.exists(),
+    );
+    assert_eq!(pass1.len(), 1);
+    assert_eq!(pass1[0].0, first_key);
+    assert_eq!(pass1[0].1.removed_count, 1);
+    assert!(!first_wt1.exists());
+    assert!(first_wt2.exists());
+    assert!(second_wt1.exists());
+    assert_eq!(
+        progress.project_cursor.as_deref(),
+        Some(first_key.as_str()),
+        "exhausted budget records the project that used it"
+    );
+
+    // Pass 2: budget stops right after second_repo removes b1. Resuming at the
+    // next project guarantees second_repo runs before revisiting first_repo.
+    let pass2 = sweep_opted_in_repositories(
+        home.path(),
+        &roots,
+        &roots,
+        SystemTime::now(),
+        AUTO_REMOVE_MIN_AGE,
+        16,
+        &mut progress,
+        || !second_wt1.exists(),
+    );
+    assert_eq!(pass2.len(), 1);
+    assert_eq!(pass2[0].0, second_key);
+    assert_eq!(pass2[0].1.removed_count, 1);
+    assert!(!second_wt1.exists());
+    assert!(second_wt2.exists());
+    assert!(
+        first_wt2.exists(),
+        "second project must run before revisiting the first"
+    );
+    assert_eq!(
+        progress.project_cursor.as_deref(),
+        Some(second_key.as_str())
+    );
+
+    // Pass 3: ample budget finishes both remaining worktrees and resets cursors.
+    let pass3 = sweep_opted_in_repositories(
+        home.path(),
+        &roots,
+        &roots,
+        SystemTime::now(),
+        AUTO_REMOVE_MIN_AGE,
+        16,
+        &mut progress,
+        || false,
+    );
+    assert_eq!(pass3.len(), 2);
+    assert!(!first_wt2.exists());
+    assert!(!second_wt2.exists());
+    assert_eq!(progress.project_cursor, None);
 }
