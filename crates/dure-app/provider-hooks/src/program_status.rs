@@ -91,23 +91,36 @@ const LIMIT_MENU_TITLES: [&str; 3] = [
     "Upgrade to keep going",
 ];
 
-/// Whether `screen` shows a menu the provider's program opened by itself at
-/// a usage limit: below its prompt, a row that begins as one of those does and
-/// the row that ends every menu. Escape closes it, and the agent stays stopped
-/// at its prompt. Nothing here says so of a menu the person opened.
+/// A menu the provider's program draws below its prompt ([`menu_row`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenMenu {
+    /// One the program opened by itself at a usage limit. Escape closes it,
+    /// and the agent stays stopped at its prompt.
+    AtLimit,
+    /// One the person may have opened, or whose title the screen cuts off.
+    Other,
+}
+
+/// The menu `screen` shows open.
 #[must_use]
-pub fn limit_menu_open(provider: &str, screen: &str) -> bool {
-    let Some(last_row) = menu_row(provider) else {
-        return false;
-    };
+pub fn open_menu(provider: &str, screen: &str) -> Option<OpenMenu> {
+    let last_row = menu_row(provider)?;
     let below_prompt = || {
         screen
             .lines()
             .rev()
             .take_while(|row| !row.starts_with("───"))
     };
-    below_prompt().any(|row| row.starts_with(last_row))
-        && below_prompt().any(|row| LIMIT_MENU_TITLES.iter().any(|title| row.starts_with(title)))
+    if !below_prompt().any(|row| row.starts_with(last_row)) {
+        return None;
+    }
+    let at_limit =
+        below_prompt().any(|row| LIMIT_MENU_TITLES.iter().any(|title| row.starts_with(title)));
+    Some(if at_limit {
+        OpenMenu::AtLimit
+    } else {
+        OpenMenu::Other
+    })
 }
 
 /// agy accepts successive messages while a command runs, but reports no
@@ -164,28 +177,29 @@ mod tests {
     }
 
     #[test]
-    fn only_the_menu_agy_opens_at_a_limit_is_one() {
+    fn only_the_menu_agy_opens_at_a_limit_is_one_of_a_limit() {
         let rule = "─".repeat(80);
-        let screen = |above: &str, below: &str| format!("{above}\n{rule}\n>\n{rule}\n{below}\n");
+        let open = |provider: &str, above: &str, below: &str| {
+            open_menu(provider, &format!("{above}\n{rule}\n>\n{rule}\n{below}\n"))
+        };
         let keys = "Keyboard: ↑/↓ Navigate  enter Select  esc Close";
         for title in LIMIT_MENU_TITLES {
             let menu =
                 format!("Antigravity CLI\n{title}  (Google AI Ultra)\n> Add AI credits\n{keys}");
-            assert!(limit_menu_open("antigravity", &screen("", &menu)));
-            assert!(!limit_menu_open("claude", &screen("", &menu)));
+            assert_eq!(open("antigravity", "", &menu), Some(OpenMenu::AtLimit));
+            assert_eq!(open("claude", "", &menu), None);
             // An answer that quotes it stands above the prompt.
-            assert!(!limit_menu_open(
-                "antigravity",
-                &screen(&menu, "? for shortcuts")
-            ));
-            // The notice that stays after the menu closed takes no keys.
-            assert!(!limit_menu_open("antigravity", &screen("", title)));
+            assert_eq!(open("antigravity", &menu, "? for shortcuts"), None);
+            assert_eq!(open("antigravity", "", title), None);
         }
-        let person = format!("Switch Model\n> Gemini 4 Neon\n{keys}");
-        assert!(!limit_menu_open(
-            "antigravity",
-            &screen("Quota limit reached", &person)
-        ));
+        // A pane too short for the title says nothing of a limit.
+        for menu in ["Switch Model\n> Gemini 4 Neon", "> Add AI credits"] {
+            let menu = format!("{menu}\n{keys}");
+            assert_eq!(
+                open("antigravity", "Quota limit reached", &menu),
+                Some(OpenMenu::Other)
+            );
+        }
     }
 
     /// What agy says while it works or asks ends nothing, nor does its error,
