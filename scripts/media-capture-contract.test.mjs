@@ -2984,8 +2984,8 @@ describe("native multi-window media", () => {
       channel: "dure-native-media-window-v1",
       proof,
       requestId: 1,
-      command: "plugin:webview|create_webview_window",
-      args: { options: {} },
+      command: "open_secondary_window",
+      args: { role: { kind: "sessionWindow", agentId: "agent-1" }, title: "Dure" },
     };
     expect(parseNativeWindowBridgeRequest(request, proof)).toBe(request);
     expect(
@@ -3160,14 +3160,13 @@ describe("native multi-window media", () => {
     ).toEqual(["desktop"]);
     expect(
       assertNativeInteractionWindowRequest({
-        label: "win-session-agent-runtime-observer",
-        options: {
-          label: "win-session-agent-runtime-observer",
-          url: "index.html?sessionWindow=agent-runtime-observer&sourceWindow=main&sourcePane=desk-observe%3Aagent%3Aagent-runtime-observer",
-          width: 1_180,
-          height: 880,
-          focus: true,
+        role: {
+          kind: "sessionWindow",
+          agentId: "agent-runtime-observer",
+          sourceWindow: "main",
+          sourcePane: "desk-observe:agent:agent-runtime-observer",
         },
+        options: { focus: true },
         scenarioId: "hmux-multiple-views",
       }),
     ).toMatchObject({

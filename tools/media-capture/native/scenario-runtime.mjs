@@ -583,7 +583,7 @@ export async function runNativeScenarioAction(action) {
         window.__DURE_MEDIA_CAPTURE_MOCK__.diagnostics().nativeWindowBridge,
       "native media window bridge",
     );
-    const createCommand = "plugin:webview|create_webview_window";
+    const createCommand = "open_secondary_window";
     const focusCommand = "plugin:window|set_focus";
     const createdBefore = bridge?.completedCounts?.[createCommand] ?? 0;
     const focusedBefore = bridge?.completedCounts?.[focusCommand] ?? 0;
