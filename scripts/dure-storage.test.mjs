@@ -804,11 +804,11 @@ describe("dure storage refusals", () => {
       },
     };
     const text = formatStorage(partial, { backendId: "local" });
-    expect(text).toContain("At least 18.0 GiB · the measurement stopped after 30 seconds");
+    expect(text).toContain("At least 18.0 GiB in 90 files · stopped after 30 seconds");
     // Single provider: omits provider breakdown.
     expect(text).toContain("  App · 18.0 GiB\n");
     expect(text).toContain("Claude Code is set not to keep conversations.");
-    expect(text).toContain("Gemini CLI removes its conversations after 7d by itself.");
+    expect(text).toContain("Gemini CLI removes its conversations after 7 days by itself.");
 
     const subSecond = formatStorage(
       {
@@ -820,7 +820,7 @@ describe("dure storage refusals", () => {
       },
       { backendId: "local" },
     );
-    expect(subSecond).toContain("At least 18.0 GiB · the measurement stopped after 1 second");
+    expect(subSecond).toContain("At least 18.0 GiB in 90 files · stopped after 1 second");
     expect(subSecond).not.toContain("1 seconds");
   });
 

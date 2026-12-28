@@ -5,8 +5,9 @@ import type {
 } from "@/lib/ipc/dureStorage";
 import {
 	conversationRows,
-	shouldMeasureConversationsOnOpen,
+	parseGeminiRetentionAge,
 	STALE_CONVERSATION_SNAPSHOT_MS,
+	shouldMeasureConversationsOnOpen,
 	stoppedElapsedSeconds,
 } from "@/lib/settings/conversationStorage";
 
@@ -170,5 +171,15 @@ describe("conversationStorage rules", () => {
 	it("clamps elapsed time to at least 1 second", () => {
 		expect(stoppedElapsedSeconds(0)).toBe(1);
 		expect(stoppedElapsedSeconds(29_600)).toBe(30);
+	});
+
+	it("parses Gemini retention maxAge into whole days or hours and rejects unreadable values", () => {
+		expect(parseGeminiRetentionAge("7d")).toEqual({ unit: "day", count: 7 });
+		expect(parseGeminiRetentionAge("1D")).toEqual({ unit: "day", count: 1 });
+		expect(parseGeminiRetentionAge("2w")).toEqual({ unit: "day", count: 14 });
+		expect(parseGeminiRetentionAge("12h")).toEqual({ unit: "hour", count: 12 });
+		expect(parseGeminiRetentionAge("0d")).toBeNull();
+		expect(parseGeminiRetentionAge("soon")).toBeNull();
+		expect(parseGeminiRetentionAge(null)).toBeNull();
 	});
 });

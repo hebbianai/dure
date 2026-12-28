@@ -395,6 +395,18 @@ function conversationElapsed(milliseconds) {
   return value === 1 ? "1 second" : `${value} seconds`;
 }
 
+function formatGeminiMaxAge(raw) {
+  if (typeof raw !== "string") return null;
+  const match = /^(\d+)\s*([dhw])$/i.exec(raw.trim());
+  if (!match) return null;
+  const count = Number(match[1]);
+  if (!Number.isSafeInteger(count) || count <= 0) return null;
+  const unit = match[2].toLowerCase();
+  if (unit === "d") return count === 1 ? "1 day" : `${count} days`;
+  if (unit === "w") return `${count * 7} days`;
+  return count === 1 ? "1 hour" : `${count} hours`;
+}
+
 function conversationLines(conversations, conversationsError) {
   if (!conversations) {
     return conversationsError ? ["", "Agent conversations", `  ${conversationsError}`] : [];
@@ -407,23 +419,20 @@ function conversationLines(conversations, conversationsError) {
   } else if (snapshot.totalBytes === 0 && snapshot.fileCount === 0) {
     lines.push(
       snapshot.stoppedEarly
-        ? `  At least ${formatBytes(0)} · the measurement stopped after ${conversationElapsed(snapshot.elapsedMs)}`
+        ? `  At least ${formatBytes(0)} · stopped after ${conversationElapsed(snapshot.elapsedMs)}`
         : "  No conversation files found.",
     );
   } else {
-    if (snapshot.stoppedEarly) {
-      lines.push(
-        `  At least ${formatBytes(snapshot.totalBytes)} · the measurement stopped after ${conversationElapsed(snapshot.elapsedMs)}`,
-      );
-    }
-    const summary = [
-      `${formatBytes(snapshot.totalBytes)} in ${snapshot.fileCount} file${snapshot.fileCount === 1 ? "" : "s"}`,
-    ];
+    const fileHead = `${formatBytes(snapshot.totalBytes)} in ${snapshot.fileCount} file${snapshot.fileCount === 1 ? "" : "s"}`;
+    const summary = [snapshot.stoppedEarly ? `At least ${fileHead}` : fileHead];
     if (snapshot.oldBytes > 0) {
       summary.push(`${formatBytes(snapshot.oldBytes)} from agents that ended more than ${cutoff} days ago`);
     }
     if (snapshot.helperBytes > 0) {
       summary.push(`${formatBytes(snapshot.helperBytes)} in helpers`);
+    }
+    if (snapshot.stoppedEarly) {
+      summary.push(`stopped after ${conversationElapsed(snapshot.elapsedMs)}`);
     }
     lines.push(`  ${summary.join(" · ")}`);
     for (const project of snapshot.projects ?? []) {
@@ -448,8 +457,9 @@ function conversationLines(conversations, conversationsError) {
     );
   }
   const gemini = conversations.retention?.gemini;
-  if (gemini?.present && gemini.enabled && gemini.maxAge) {
-    lines.push(`  Gemini CLI removes its conversations after ${gemini.maxAge} by itself.`);
+  const geminiAge = gemini?.present && gemini.enabled ? formatGeminiMaxAge(gemini.maxAge) : null;
+  if (geminiAge) {
+    lines.push(`  Gemini CLI removes its conversations after ${geminiAge} by itself.`);
   }
   const noCleanup = (snapshot?.providersWithoutCleanup ?? []).map(providerLabel);
   if (noCleanup.length === 1) {

@@ -218,7 +218,7 @@ describe("ConversationStorageSection", () => {
 		});
 	});
 
-	it("renders stopped-early wording and disabled Claude persistence", async () => {
+	it("renders stopped-early as one summary line with stop time in age, Gemini age in words, and disabled Claude persistence", async () => {
 		const partial = report({
 			retention: {
 				claude: {
@@ -252,18 +252,52 @@ describe("ConversationStorageSection", () => {
 		mocks.inspect.mockResolvedValueOnce(partial);
 		render(<ConversationStorageSection />);
 
+		expect(await screen.findByText("At least 18 GB in 90 files")).toBeTruthy();
 		expect(
-			await screen.findByText(
-				"At least 18 GB · the measurement stopped after 30 seconds",
-			),
+			screen.getByText("Measured just now · stopped after 30 seconds"),
 		).toBeTruthy();
 		expect(
 			screen.getByText("Claude Code is set not to keep conversations."),
 		).toBeTruthy();
 		expect(
 			screen.getByText(
-				"Gemini CLI removes its conversations after 7d by itself.",
+				"Gemini CLI removes its conversations after 7 days by itself.",
 			),
 		).toBeTruthy();
+	});
+
+	it("omits an unreadable Gemini maxAge and formats failures as one sentence with refresh guidance", async () => {
+		mocks.inspect.mockRejectedValueOnce(new Error("storage_busy"));
+		render(<ConversationStorageSection />);
+
+		expect(
+			await screen.findByText(
+				"Couldn't measure conversations. Refresh to try again: storage_busy",
+			),
+		).toBeTruthy();
+
+		cleanup();
+		resetConversationStorageStoreForTest();
+		mocks.inspect.mockResolvedValueOnce(
+			report({
+				retention: {
+					claude: {
+						present: false,
+						cleanupPeriodDays: 30,
+						isDefault: true,
+						settingsPath: null,
+					},
+					gemini: {
+						present: true,
+						enabled: true,
+						maxAge: "unreadable",
+						settingsPath: "/tmp/qa-home/.gemini/settings.json",
+					},
+				},
+			}),
+		);
+		render(<ConversationStorageSection />);
+		await screen.findByText(/45 GB in 1,240 files/);
+		expect(screen.queryByText(/Gemini CLI removes/)).toBeNull();
 	});
 });

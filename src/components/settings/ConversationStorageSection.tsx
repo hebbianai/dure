@@ -22,6 +22,8 @@ import {
 	type ConversationRowModel,
 	conversationProviderLabel,
 	conversationRows,
+	type GeminiRetentionAge,
+	parseGeminiRetentionAge,
 	stoppedElapsedSeconds,
 } from "@/lib/settings/conversationStorage";
 import {
@@ -40,22 +42,41 @@ function elapsedLabel(seconds: number): string {
 		: t("settings.storage.conversations.manySeconds", { count: seconds });
 }
 
+function geminiAgeLabel(age: GeminiRetentionAge): string {
+	if (age.unit === "day") {
+		return age.count === 1
+			? t("settings.storage.conversations.oneDay")
+			: t("settings.storage.conversations.manyDays", { count: age.count });
+	}
+	return age.count === 1
+		? t("settings.storage.conversations.oneHour")
+		: t("settings.storage.conversations.manyHours", { count: age.count });
+}
+
 function summaryText(
 	snapshot: ConversationStorageSnapshot,
 	cutoffDays: number,
 ): string {
-	const parts = [
-		snapshot.fileCount === 1
-			? t("settings.storage.conversations.summaryOne", {
-					size: formatSize(snapshot.totalBytes),
-				})
-			: t("settings.storage.conversations.summaryMany", {
-					size: formatSize(snapshot.totalBytes),
-					count: new Intl.NumberFormat(currentLang()).format(
-						snapshot.fileCount,
-					),
-				}),
-	];
+	const size = formatSize(snapshot.totalBytes);
+	const count = new Intl.NumberFormat(currentLang()).format(snapshot.fileCount);
+	let head: string;
+	if (snapshot.stoppedEarly) {
+		head =
+			snapshot.fileCount === 0
+				? t("settings.storage.conversations.summaryAtLeastEmpty", { size })
+				: snapshot.fileCount === 1
+					? t("settings.storage.conversations.summaryAtLeastOne", { size })
+					: t("settings.storage.conversations.summaryAtLeastMany", {
+							size,
+							count,
+						});
+	} else {
+		head =
+			snapshot.fileCount === 1
+				? t("settings.storage.conversations.summaryOne", { size })
+				: t("settings.storage.conversations.summaryMany", { size, count });
+	}
+	const parts = [head];
 	if (snapshot.oldBytes > 0) {
 		parts.push(
 			t("settings.storage.conversations.summaryOld", {
@@ -74,11 +95,22 @@ function summaryText(
 	return parts.join(" · ");
 }
 
-function MeasuredAge({ measuredAtMs }: { measuredAtMs: number }) {
+function MeasuredAge({
+	measuredAtMs,
+	stoppedAfterSeconds,
+}: {
+	measuredAtMs: number;
+	stoppedAfterSeconds: number | null;
+}) {
 	const age = useClockValue((nowMs) => formatRelativeAge(measuredAtMs, nowMs));
 	return (
 		<p className="text-xs text-muted-foreground">
-			{t("settings.storage.conversations.measuredAt", { age })}
+			{stoppedAfterSeconds === null
+				? t("settings.storage.conversations.measuredAt", { age })
+				: t("settings.storage.conversations.measuredStopped", {
+						age,
+						time: elapsedLabel(stoppedAfterSeconds),
+					})}
 		</p>
 	);
 }
@@ -120,12 +152,12 @@ function ProviderRetentionNotes({
 	providersWithoutCleanup: readonly string[];
 }) {
 	const showClaude = retention.claude.present;
-	const showGemini =
-		retention.gemini.present &&
-		retention.gemini.enabled &&
-		Boolean(retention.gemini.maxAge);
+	const geminiAge =
+		retention.gemini.present && retention.gemini.enabled
+			? parseGeminiRetentionAge(retention.gemini.maxAge)
+			: null;
 	const noCleanupNames = providersWithoutCleanup.map(conversationProviderLabel);
-	if (!showClaude && !showGemini && noCleanupNames.length === 0) return null;
+	if (!showClaude && !geminiAge && noCleanupNames.length === 0) return null;
 
 	return (
 		<div className="flex flex-col gap-2 pt-1 text-xs text-muted-foreground">
@@ -155,10 +187,10 @@ function ProviderRetentionNotes({
 					) : null}
 				</div>
 			) : null}
-			{showGemini && retention.gemini.maxAge ? (
+			{geminiAge ? (
 				<p>
 					{t("settings.storage.conversations.geminiRetention", {
-						age: retention.gemini.maxAge,
+						age: geminiAgeLabel(geminiAge),
 					})}
 				</p>
 			) : null}
@@ -198,20 +230,10 @@ function SnapshotBody({
 		<div className="flex flex-col gap-3">
 			{snapshot ? (
 				<div className="flex flex-col gap-1">
-					{snapshot.stoppedEarly ? (
-						<p className="text-xs tabular-nums text-muted-foreground">
-							{t("settings.storage.conversations.stoppedEarly", {
-								size: formatSize(snapshot.totalBytes),
-								time: elapsedLabel(stoppedElapsedSeconds(snapshot.elapsedMs)),
-							})}
+					{empty && !snapshot.stoppedEarly ? (
+						<p className="text-xs text-muted-foreground">
+							{t("settings.storage.conversations.empty")}
 						</p>
-					) : null}
-					{empty ? (
-						!snapshot.stoppedEarly ? (
-							<p className="text-xs text-muted-foreground">
-								{t("settings.storage.conversations.empty")}
-							</p>
-						) : null
 					) : (
 						<p className="text-xs tabular-nums text-foreground">
 							{summaryText(snapshot, report.oldCutoffDays)}
@@ -222,7 +244,14 @@ function SnapshotBody({
 							{t("settings.storage.conversations.measuring")}
 						</p>
 					) : (
-						<MeasuredAge measuredAtMs={snapshot.measuredAtMs} />
+						<MeasuredAge
+							measuredAtMs={snapshot.measuredAtMs}
+							stoppedAfterSeconds={
+								snapshot.stoppedEarly
+									? stoppedElapsedSeconds(snapshot.elapsedMs)
+									: null
+							}
+						/>
 					)}
 				</div>
 			) : measuring ? (
@@ -281,12 +310,11 @@ export function ConversationStorageSection() {
 			</div>
 
 			{state.status === "error" ? (
-				<div className="flex flex-col gap-1">
-					<p className="text-xs text-muted-foreground">
-						{t("settings.storage.conversations.unavailable")}
-					</p>
-					<ErrorText className="text-xs">{state.message}</ErrorText>
-				</div>
+				<ErrorText className="text-xs">
+					{t("settings.storage.conversations.measureFailed", {
+						message: state.message,
+					})}
+				</ErrorText>
 			) : null}
 
 			{report ? (

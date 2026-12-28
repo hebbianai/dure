@@ -38,6 +38,27 @@ export function stoppedElapsedSeconds(elapsedMs: number): number {
 	return Math.max(1, Math.round(elapsedMs / 1000));
 }
 
+export type GeminiRetentionAge =
+	| { readonly unit: "day"; readonly count: number }
+	| { readonly unit: "hour"; readonly count: number };
+
+/** Parses Gemini CLI's `sessionRetention.maxAge` (e.g. `"30d"`, `"2w"`, `"12h"`)
+ * into whole days or hours. Returns `null` when absent or unreadable so the UI
+ * omits the sentence rather than displaying raw config text. */
+export function parseGeminiRetentionAge(
+	raw: string | null | undefined,
+): GeminiRetentionAge | null {
+	if (!raw) return null;
+	const match = /^(\d+)\s*([dhw])$/i.exec(raw.trim());
+	if (!match) return null;
+	const count = Number(match[1]);
+	if (!Number.isSafeInteger(count) || count <= 0) return null;
+	const unit = match[2].toLowerCase();
+	if (unit === "d") return { unit: "day", count };
+	if (unit === "w") return { unit: "day", count: count * 7 };
+	return { unit: "hour", count };
+}
+
 export interface ConversationRowModel {
 	readonly key: string;
 	readonly name: string;
