@@ -33,20 +33,20 @@ fn provider_error(attention: &str) -> Value {
 }
 
 /// The computer is on a network over which nothing reaches the provider.
-fn network_is_gone() {
+pub(super) fn network_is_gone() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     PROVIDER.set(Some(format!("http://{}", listener.local_addr().unwrap())));
 }
 
 /// The computer is on a new network, over which the provider answers at an
 /// address of its own, though only with a refusal, since nobody logs in.
-async fn new_network() -> tokio::net::TcpListener {
+pub(super) async fn new_network() -> tokio::net::TcpListener {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     PROVIDER.set(Some(format!("http://{}", listener.local_addr().unwrap())));
     listener
 }
 
-async fn answer_each(listener: tokio::net::TcpListener) {
+pub(super) async fn answer_each(listener: tokio::net::TcpListener) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     loop {
         let (mut stream, _) = listener.accept().await.unwrap();
