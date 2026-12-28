@@ -374,13 +374,17 @@ mod tests {
             .unwrap()
             .1
         );
-        assert!(!reviewed_command_accepts_launch_prompt(
-            "qwen-code",
-            PermissionMode::Default,
-            None,
-            &qwen_command,
-            "ship it",
-        ));
+        // On Windows a managed launch has no startup hook either.
+        assert_eq!(
+            reviewed_command_accepts_launch_prompt(
+                "qwen-code",
+                PermissionMode::Default,
+                None,
+                &qwen_command,
+                "ship it",
+            ),
+            cfg!(windows)
+        );
     }
 
     #[cfg(unix)]
