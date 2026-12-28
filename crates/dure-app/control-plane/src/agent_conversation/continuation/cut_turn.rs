@@ -44,11 +44,13 @@
 //! ([`dure_app::cut_turn_only_messages`]). A message its sender deleted
 //! while the turn held it is no message of the turn any more (#4937): the
 //! notice leaves it out, takes the second ID of the first that is left, and
-//! is not given where none is. A second ID has none of its own,
+//! is not given where none is. One deleted once the notice is put together
+//! leaves it in the store's own writes (#5005). A second ID has none of its own,
 //! so the store does not queue this notice again, and when the turn it began
 //! or joined is cut too, the agent is told of that cut in the plain words,
 //! once.
 
+use dure_agent_transcripts::handover::newest_step;
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1,
     AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentNoticeV1, AgentQueuedInputRouteV1,
@@ -66,7 +68,6 @@ use super::Stalled;
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_conversation_outcome::lost_turn;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, input_intent};
-use crate::agent_runtime_transition_apply::newest_step;
 use crate::{ServiceState, now_ms};
 
 /// The newest rows read for the cut: its end, what came after, and the steps

@@ -164,60 +164,237 @@ interface TurnSettingsValues {
 }
 
 /** What a Chat's runtime reports of its model and effort (#2718): what it
- * runs, null where the page holds no report of it, and the newest turn that
- * started with values it had not said it runs, with whether a report of what
- * it ran came after it. */
+ * runs, null where the page holds no report of it, the newest turn that
+ * started with values it had not said it runs (with whether a report of what
+ * it ran came after it), and whether the runtime applies picks mid-turn from
+ * the next step (`inSession: true`). */
 export interface ObservedTurnSettings extends TurnSettingsValues {
 	readonly started?: TurnSettingsValues & { readonly ended: boolean };
+	readonly inSession?: true;
 }
 
-/** What a Chat's runtime says of its model and effort: a Codex thread's, as
- * its thread started or resumed and as its rollout recorded each turn, and
- * the values each turn started with that it hadn't said it runs. Only a
- * runtime that takes a pick of its model and effort from its next turn,
- * without a restart, reports them. The newest reports win, of the session the
- * page shows last: null when that session began or ended after them, or for a
- * runtime that reports none; undefined when the page holds neither reports
- * nor a session's start or end, which a turn longer than the page pushes out. */
-export function observedTurnSettings(
+const TURN_SETTINGS_EVIDENCE_KINDS = new Set([
+	"turn_settings",
+	"session_turn_settings",
+]);
+
+interface TurnSettingsScan {
+	readonly observed: ObservedTurnSettings | null | undefined;
+	readonly hasRan: boolean;
+	readonly ranId: string | null;
+	readonly ranAfterTurnEnd: boolean;
+	readonly ranCount: number;
+	readonly turnEndsSeen: number;
+	readonly bounded: boolean;
+	readonly clearsStarted: boolean;
+}
+
+/** Kept state for `reduceObservedTurnSettings` across timeline page updates:
+ * pairs the visible `ObservedTurnSettings` with the `itemId` of the newest
+ * `ran` row so a carried `ended: true` pick survives non-turn refreshes of the
+ * same turn and clears once a newer turn's `ran` row arrives (#2718). */
+export interface KeptTurnSettings {
+	readonly observed: ObservedTurnSettings | null | undefined;
+	readonly ranId: string | null;
+}
+
+function scanTurnSettings(
 	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
-): ObservedTurnSettings | null | undefined {
-	if (!page) return undefined;
+): TurnSettingsScan {
+	if (!page) {
+		return {
+			observed: undefined,
+			hasRan: false,
+			ranId: null,
+			ranAfterTurnEnd: false,
+			ranCount: 0,
+			turnEndsSeen: 0,
+			bounded: false,
+			clearsStarted: false,
+		};
+	}
 	let ran: TurnSettingsValues | undefined;
+	let ranId: string | null = null;
 	let started: ObservedTurnSettings["started"];
+	let inSession = false;
+	let sawTurnSettings = false;
+	let ranCount = 0;
+	let ranAfterTurnEnd = false;
+	let turnEndsSeen = 0;
 	let bounded = false;
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
-		const body = page.rows[index]?.item.body;
-		if (
-			body?.type === "lifecycle" &&
-			(body.state === "session_ready" || body.state === "session_exited")
-		) {
-			bounded = true;
-			break;
+		const row = page.rows[index];
+		const body = row?.item.body;
+		if (body?.type === "lifecycle") {
+			if (body.state === "session_ready" || body.state === "session_exited") {
+				bounded = true;
+				break;
+			}
+			if (
+				body.state === "turn_completed" ||
+				body.state === "turn_failed" ||
+				body.state === "turn_canceled"
+			) {
+				turnEndsSeen += 1;
+				if (turnEndsSeen >= 2 && ran !== undefined) break;
+			}
+			continue;
 		}
 		if (
 			body?.type !== "provider_evidence" ||
-			body.kind !== "turn_settings" ||
+			!TURN_SETTINGS_EVIDENCE_KINDS.has(body.kind) ||
 			typeof body.value !== "object" ||
 			body.value === null
 		) {
 			continue;
 		}
 		const { phase, model, effort } = body.value as Record<string, unknown>;
+		if (phase !== "ran" && phase !== "started") continue;
+		sawTurnSettings = true;
+		if (body.kind === "session_turn_settings") inSession = true;
 		const values = {
 			model: typeof model === "string" && model ? model : null,
 			effort: typeof effort === "string" && effort ? effort : null,
 		};
-		if (phase === "ran") ran ??= values;
-		else if (phase === "started")
-			started ??= { ...values, ended: ran !== undefined };
+		if (phase === "ran") {
+			ranCount += 1;
+			if (ran === undefined) {
+				ran = values;
+				ranId = row?.item.itemId ?? null;
+				ranAfterTurnEnd = turnEndsSeen === 0;
+				// A turn ended after this `ran` with no newer `ran`: any
+				// earlier `started` belongs to that aborted/empty turn or an
+				// older one and must not be attached.
+				if (turnEndsSeen > 0) break;
+			} else {
+				// Reached a prior turn's `ran` before finding `started`, so
+				// the newest turn carried no unconfirmed `started`.
+				break;
+			}
+		} else if (phase === "started") {
+			if (turnEndsSeen === 0 || (ran !== undefined && turnEndsSeen === 1)) {
+				started ??= { ...values, ended: ran !== undefined };
+			}
+		}
 		if (ran && started) break;
 	}
-	if (!ran && !started) return bounded ? null : undefined;
+	const clearsStarted =
+		turnEndsSeen > 0 && ran === undefined && started === undefined;
+	if (!ran && !started) {
+		const observed = sawTurnSettings
+			? {
+					model: null,
+					effort: null,
+					...(inSession ? { inSession: true as const } : {}),
+				}
+			: bounded
+				? null
+				: undefined;
+		return {
+			observed,
+			hasRan: false,
+			ranId: null,
+			ranAfterTurnEnd: false,
+			ranCount,
+			turnEndsSeen,
+			bounded,
+			clearsStarted,
+		};
+	}
 	return {
-		model: ran?.model ?? null,
-		effort: ran?.effort ?? null,
-		...(started ? { started } : {}),
+		observed: {
+			model: ran?.model ?? null,
+			effort: ran?.effort ?? null,
+			...(started ? { started } : {}),
+			...(inSession ? { inSession: true as const } : {}),
+		},
+		hasRan: ran !== undefined,
+		ranId,
+		ranAfterTurnEnd,
+		ranCount,
+		turnEndsSeen,
+		bounded,
+		clearsStarted,
+	};
+}
+
+/** What a Chat's runtime says of its model and effort: a Codex thread's
+ * (`turn_settings`), as its thread started or resumed and as its rollout
+ * recorded each turn; a Claude Chat's (`session_turn_settings`), as its Query
+ * initialized and as its transcript recorded each completed turn; and the
+ * values each turn started with that it hadn't said it runs. Only a runtime
+ * that takes a pick of its model and effort without a restart reports them.
+ * The newest reports win, of the session the page shows last: null when that
+ * session began or ended after them, or for a runtime that reports none;
+ * undefined when the page holds neither reports nor a session's start or end,
+ * which a turn longer than the page pushes out. */
+export function observedTurnSettings(
+	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
+): ObservedTurnSettings | null | undefined {
+	return scanTurnSettings(page).observed;
+}
+
+/** Merges the newest page's turn-settings scan with the previous observation
+ * kept for the same runtime (#2718). Preserves the previously reported
+ * `model`/`effort` while a long turn pushes `ran` off the 128-row page, keeps
+ * a turn's `started` as `ended: true` across `turn_completed` + `ran` and any
+ * subsequent refreshes of that same `ran` row (so a capped pick keeps
+ * reporting `not_taken` until a newer turn reports `ran`), and clears a kept
+ * `started` when that turn ends without writing a `ran` row. */
+export function reduceObservedTurnSettings(
+	previous: KeptTurnSettings | undefined,
+	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
+): KeptTurnSettings {
+	const scan = scanTurnSettings(page);
+	if (scan.bounded) return { observed: scan.observed, ranId: scan.ranId };
+	const previousObserved = previous?.observed;
+	if (scan.hasRan) {
+		const sameRanRow =
+			scan.ranId !== null && previous?.ranId === scan.ranId;
+		if (
+			scan.observed &&
+			!scan.observed.started &&
+			scan.ranAfterTurnEnd &&
+			scan.ranCount === 1 &&
+			scan.turnEndsSeen <= 1 &&
+			previousObserved?.started &&
+			(!previousObserved.started.ended || sameRanRow)
+		) {
+			return {
+				observed: {
+					...scan.observed,
+					started: { ...previousObserved.started, ended: true },
+				},
+				ranId: scan.ranId,
+			};
+		}
+		return { observed: scan.observed, ranId: scan.ranId };
+	}
+	if (!scan.observed) {
+		if (scan.clearsStarted && previousObserved?.started) {
+			return {
+				observed: {
+					model: previousObserved.model,
+					effort: previousObserved.effort,
+					...(previousObserved.inSession ? { inSession: true as const } : {}),
+				},
+				ranId: previous?.ranId ?? null,
+			};
+		}
+		return previous ?? { observed: undefined, ranId: null };
+	}
+	if (!previousObserved) return { observed: scan.observed, ranId: null };
+	const inSession = scan.observed.inSession || previousObserved.inSession;
+	return {
+		observed: {
+			model: previousObserved.model,
+			effort: previousObserved.effort,
+			...(scan.observed.started && !scan.clearsStarted
+				? { started: scan.observed.started }
+				: {}),
+			...(inSession ? { inSession: true as const } : {}),
+		},
+		ranId: previous?.ranId ?? null,
 	};
 }
 

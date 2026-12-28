@@ -15,7 +15,7 @@ impl SystemSignIns {
         Self(store)
     }
 
-    fn store(&self) -> Result<&Keystore, StoreError> {
+    pub(crate) fn store(&self) -> Result<&Keystore, StoreError> {
         // Even a disposable QA home must not put a sign-in in a file.
         self.0
             .as_ref()

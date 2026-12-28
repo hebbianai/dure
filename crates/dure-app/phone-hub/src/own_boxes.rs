@@ -80,6 +80,9 @@ pub enum Unreached {
     Revoked,
     /// Its SSH configuration leads nowhere this hub follows.
     Route,
+    /// A file that says where it is or which key it has can't be relied on:
+    /// another account may write it, or it is a link or can't be opened.
+    UnsafeFiles,
     /// It showed another host key than the trusted one. Nobody signed in.
     OtherHostKey,
     /// It refused the key the hub signs in with.
@@ -92,6 +95,15 @@ pub enum Unreached {
 }
 
 impl Unreached {
+    // A platform without proxy support has no hops to check. An empty
+    // list there cannot vouch for the jump host.
+    fn refused_route(proxy: Option<&hmux_ssh_transport::ProxyRoute>) -> Self {
+        match proxy {
+            Some(hmux_ssh_transport::ProxyRoute::Jump(_)) => Self::Untrusted,
+            _ => Self::Route,
+        }
+    }
+
     /// What became of a connection that failed with the transport's `code`.
     /// `accepted`: the box had shown a trusted key. The transport calls a
     /// handshake that breaks off after any key a rejected one. A phone learns that
@@ -127,7 +139,7 @@ impl Unreached {
             Unreached::KeyUnusable => Failure::KeyUnusable,
             Unreached::Untrusted => Failure::Untrusted,
             Unreached::Revoked => Failure::Revoked,
-            Unreached::Route => Failure::Route,
+            Unreached::Route | Unreached::UnsafeFiles => Failure::Route,
             Unreached::OtherHostKey => Failure::OtherHostKey,
             Unreached::LoginRefused => Failure::LoginRefused,
             Unreached::Unreachable => Failure::Unreachable,
@@ -193,6 +205,10 @@ impl fmt::Display for Unreached {
                 "The computer could not reach this server. It may be off or on another network"
             }
             Self::Route => "The computer's SSH config for this server could not be followed",
+            Self::UnsafeFiles => {
+                "Dure can't rely on the computer's SSH files for this server: another account there \
+                 can change one of them, or it is a link or can't be opened"
+            }
             Self::OtherHostKey => {
                 "This server showed another host key than the one the computer trusts. Open Dure \
                  there to check it"
@@ -215,6 +231,8 @@ pub struct PersonsSsh {
     accepted: AcceptedKeys,
     /// Where `~` leads, for a key path and for the [`USUAL_KEYS`].
     home: PathBuf,
+    #[cfg(windows)]
+    computers_config: PathBuf,
 }
 
 impl PersonsSsh {
@@ -222,17 +240,14 @@ impl PersonsSsh {
     /// keys they accepted in the Dure of `dure_home`.
     #[must_use]
     pub fn of(ssh: impl Into<PathBuf>, home: PathBuf, dure_home: &Path) -> Self {
-        let openssh = OpenSsh::new(ssh, home.join(".ssh").join("config"));
-        Self::new(openssh, AcceptedKeys::at(dure_home.join("ssh")), home)
-    }
-
-    /// `openssh` as this person uses it, also trusting the keys they accepted in
-    /// Dure, which the folder `accepted` keeps.
-    fn new(openssh: OpenSsh, accepted: AcceptedKeys, home: PathBuf) -> Self {
+        let openssh = OpenSsh::new(ssh, config_path(&home));
+        let accepted = AcceptedKeys::at(dure_home.join("ssh"));
         Self {
             openssh: openssh.with_accepted_keys(accepted.known_hosts()),
             accepted,
             home,
+            #[cfg(windows)]
+            computers_config: hmux_ssh_transport::computers_config(),
         }
     }
 
@@ -253,15 +268,44 @@ impl PersonsSsh {
             sends_password: false,
         };
         let alias = address.ssh_config_alias.as_deref();
-        let located = self
-            .openssh
+        let openssh = self.openssh.clone();
+        #[cfg(windows)]
+        let (openssh, configs) = {
+            let theirs = config_path(&self.home);
+            let configs = TrustedFiles::of([&theirs, &self.computers_config])?;
+            // What isn't there to be checked is not read either.
+            let openssh = if configs.missing.contains(&self.computers_config) {
+                openssh.without_the_computers_config()
+            } else {
+                openssh
+            };
+            (openssh, configs)
+        };
+        let located = openssh
             .locate_saved_machine(saved, alias, LOOKUP_LIMIT)
             .map_err(|failure| match failure {
                 NotLocated::Route(_) => Unreached::Route,
                 NotLocated::Untrusted { why, .. } => why.into(),
             })?;
-        let jump_host = self
-            .openssh
+        #[cfg(windows)]
+        configs.still()?;
+        #[cfg(windows)]
+        let mut located = located;
+        if located.destination.refusal().is_some() {
+            return Err(Unreached::refused_route(located.destination.proxy()));
+        }
+        #[cfg(windows)]
+        let theirs = {
+            let host = &mut located.known_host;
+            // Not held yet: Dure may replace its own file below.
+            TrustedFiles::of(&host.accepted_in_dure)?;
+            let lists = host.user_files.iter().chain(&host.global_files);
+            let theirs = TrustedFiles::of(lists.chain(&host.revoked_keys))?;
+            theirs.leave_out_missing(&mut host.user_files);
+            theirs.leave_out_missing(&mut host.global_files);
+            theirs
+        };
+        let jump_host = openssh
             .untrusted_jump_host(&located.destination, LOOKUP_LIMIT)
             .map_err(|_| Unreached::Route)?;
         if let Some(jump_host) = jump_host {
@@ -272,7 +316,13 @@ impl PersonsSsh {
         if let Err(error) = self.accepted.retire_superseded(&located.known_host) {
             report(HubTrouble::KeptHostKey, error.raw_os_error(), &error);
         }
+        #[cfg(windows)]
+        let accepted = TrustedFiles::of(&located.known_host.accepted_in_dure)?;
         let keys = located.trusted_keys()?;
+        #[cfg(windows)]
+        for files in [theirs, accepted] {
+            files.still()?;
+        }
         if keys
             .iter()
             .all(|key| host_key_algorithms_for(&key.key_type).is_empty())
@@ -284,8 +334,8 @@ impl PersonsSsh {
         let authentication = self.key_file(address, named)?;
         let mut config =
             SshExecConfig::new(endpoint, address.user.clone(), authentication, host_key);
-        config.route = SshRoute::for_config_alias(alias, reached, &self.openssh)
-            .map_err(|_| Unreached::Route)?;
+        config.route =
+            SshRoute::for_config_alias(alias, reached, &openssh).map_err(|_| Unreached::Route)?;
         Ok(config)
     }
 
@@ -301,7 +351,11 @@ impl PersonsSsh {
                 .find(|path| path.is_file())
                 .ok_or(Unreached::NoKeyFile)?,
         };
-        let openssh_pem = std::fs::read_to_string(&path).map_err(|_| Unreached::NoKeyFile)?;
+        #[cfg(unix)]
+        let pem = std::fs::read_to_string(&path);
+        #[cfg(windows)]
+        let pem = read_windows_key(&path);
+        let openssh_pem = pem.map_err(|_| Unreached::NoKeyFile)?;
         let key = SshAuthentication::PrivateKey {
             openssh_pem,
             passphrase: None,
@@ -329,6 +383,85 @@ impl PersonsSsh {
             None => Path::new(path).to_path_buf(),
         }
     }
+}
+
+fn config_path(home: &Path) -> PathBuf {
+    home.join(".ssh").join("config")
+}
+
+/// The private key is read through the checked handle. Never take ownership
+/// of a person's SSH files, even when an administrator created them.
+#[cfg(any(windows, test))]
+fn read_windows_key(path: &Path) -> std::io::Result<String> {
+    // OpenSSH's SSH_KEY_MAX_SIZE, before allocating space for the file.
+    const MAX_KEY_BYTES: u64 = 1024 * 1024;
+    let bytes = dure_private_files::read_owned_file(path, MAX_KEY_BYTES)?;
+    String::from_utf8(bytes).map_err(|_| std::io::ErrorKind::InvalidData.into())
+}
+
+/// The files a lookup goes by, as they were checked.
+#[cfg(any(windows, test))]
+struct TrustedFiles {
+    /// Open, so that nobody puts another file in their place meanwhile.
+    held: Vec<std::fs::File>,
+    missing: Vec<PathBuf>,
+}
+
+#[cfg(any(windows, test))]
+impl TrustedFiles {
+    fn of<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Result<Self, Unreached> {
+        let (mut held, mut missing) = (Vec::new(), Vec::new());
+        for path in paths {
+            match trust_file(path)? {
+                Some(file) => held.push(file),
+                None => missing.push(path.clone()),
+            }
+        }
+        Ok(Self { held, missing })
+    }
+
+    /// No key is taken from a list that wasn't there to be checked.
+    fn leave_out_missing(&self, lists: &mut Vec<PathBuf>) {
+        lists.retain(|list| !self.missing.contains(list));
+    }
+
+    /// Once the lookup is over: a file that came meanwhile has to be one to
+    /// rely on too.
+    fn still(self) -> Result<(), Unreached> {
+        Self::of(&self.missing)?;
+        drop(self.held);
+        Ok(())
+    }
+}
+
+/// Config and public keys may be readable, but nobody else may write them.
+/// While it is open, nobody can move it or put another in its place; who may
+/// write it, as the person's own `ssh`, still can.
+#[cfg(any(windows, test))]
+fn trust_file(path: &Path) -> Result<Option<std::fs::File>, Unreached> {
+    use dure_private_files::{Entry, open_without_following};
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    let file = match open_without_following(path, &mut options) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Unreached::UnsafeFiles),
+    };
+    let entry = Entry::of(&file).map_err(|_| Unreached::UnsafeFiles)?;
+    if !entry.metadata().is_file()
+        || !(entry.is_this_accounts() || entry.is_the_systems())
+        || entry.others_may_write()
+    {
+        return Err(Unreached::UnsafeFiles);
+    }
+    Ok(Some(file))
 }
 
 /// The boxes this hub reaches itself.

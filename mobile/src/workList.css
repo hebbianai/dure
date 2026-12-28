@@ -129,7 +129,24 @@
   color: var(--primary-foreground);
 }
 
+.work-match__excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+  font: 400 calc(14 * var(--type))/1.42 var(--font-ui);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.work-match mark {
+  background: transparent;
+  color: var(--foreground);
+  font-weight: 600;
+}
+
 .work-search__none {
+  overflow-wrap: anywhere;
   margin: 4px 8px;
   color: var(--muted-foreground);
   font: 400 calc(13 * var(--type))/1.4 var(--font-ui);
@@ -145,6 +162,17 @@
 
 .work-heading .group-heading {
   margin: 4px 8px;
+}
+
+/* iOS can start selecting a label before the row's hold reaches its menu.
+   Work and Search share the button. Keep vertical scrolling available. */
+.work-row__open,
+.work-fold {
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* A group's heading, which folds its rows: the Pinned label's type, its
@@ -164,7 +192,6 @@
   background: none;
   color: var(--muted-foreground);
   text-align: start;
-  -webkit-tap-highlight-color: transparent;
 }
 
 .work-fold .group-heading {
@@ -224,7 +251,6 @@
   color: inherit;
   font-family: var(--font-ui);
   text-align: start;
-  -webkit-tap-highlight-color: transparent;
 }
 
 /* A worker under its lead, the row before it: in by half a mark. */
@@ -289,6 +315,7 @@
 }
 
 .work-row__name {
+  padding-inline-end: 1px;
   overflow: hidden;
   color: var(--foreground);
   font: 500 calc(14.5 * var(--type))/1.3 var(--font-ui);
@@ -638,9 +665,17 @@
 
 /* Below 840px the list stands over the conversation it was opened from, whose
    edge stays in sight: the peek. A dim, never a blur (SOUL §4). From 840px
-   the list is the sidebar beside it, as before. */
+   the list is the sidebar beside it, as before.
+   `--work-progress` says how far the page went, from 0, the conversation, to 1,
+   the list. A slide sets it on the way (`workDrawer.ts`), and everything the
+   slide moves is drawn from it, so both of its ends look as the screens at rest. */
 .workspace {
   --work-peek: 44px;
+  --work-progress: 0;
+}
+
+.workspace--drawer {
+  --work-progress: 1;
 }
 
 @media (max-width: 340px) {
@@ -679,24 +714,34 @@
 
   .workspace--sliding > .workspace__detail,
   .workspace--drawer > .workspace__detail {
-    --work-travel: calc(100% - var(--work-peek));
     display: block;
     position: fixed;
     inset: 0;
     z-index: 2;
     overflow: hidden;
-    border-left: 1px solid var(--border);
     box-shadow: -8px 0 28px rgb(0 0 0 / 50%);
-    transform: translateX(clamp(0px, var(--work-offset, 0px) + var(--work-start, 0px), var(--work-travel)));
+    transform: translateX(calc(var(--work-progress) * (100% - var(--work-peek))));
+    /* One layer from the first move to the page at rest. */
+    will-change: transform;
   }
 
-  .workspace--drawer > .workspace__detail {
-    --work-start: var(--work-travel);
-  }
-
-  .workspace--sliding > .workspace__peek {
-    opacity: 0;
+  /* The dim and the edge's hairline lie over the page: neither takes room in it. */
+  .workspace--sliding > .workspace__detail::after,
+  .workspace--drawer > .workspace__detail::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: rgb(0 0 0 / 64%);
+    box-shadow: inset 1px 0 var(--border);
+    opacity: var(--work-progress);
     pointer-events: none;
+  }
+
+  /* The grip rides the page's edge. */
+  .workspace--sliding > .workspace__peek {
+    pointer-events: none;
+    transform: translateX(calc((var(--work-progress) - 1) * (100vw - var(--work-peek))));
   }
 
   /* The session header explicitly accepts pointer events. Catch the next
@@ -713,12 +758,12 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .workspace--settling > .workspace__detail {
-      transition: transform var(--motion-base) var(--ease-decelerate);
-    }
-
-    .workspace--drawer > .workspace__peek {
-      transition: opacity var(--motion-base);
+    .workspace--settling > .workspace__detail,
+    .workspace--settling > .workspace__detail::after,
+    .workspace--settling > .workspace__peek {
+      transition-property: transform, opacity;
+      transition-duration: var(--motion-base);
+      transition-timing-function: var(--ease-decelerate);
     }
   }
 
@@ -726,6 +771,7 @@
     display: none;
   }
 
+  .workspace--sliding > .workspace__peek,
   .workspace--drawer > .workspace__peek {
     position: fixed;
     inset: 0 0 0 auto;
@@ -736,7 +782,8 @@
     width: var(--work-peek);
     padding: 0;
     border: 0;
-    background: rgb(0 0 0 / 64%);
+    background: none;
+    opacity: var(--work-progress);
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -749,10 +796,12 @@
 }
 
 /* While a swiped-back terminal is still attaching, keep the header live
-   for Back and swipe-right while the chat composer stays visibly off. */
+   for Back and swipe-right while the chat composer stays visibly off. It
+   dims late: an attach that is soon done changes nothing in sight. */
 .session--connecting .chat__composer {
   opacity: 0.45;
   pointer-events: none;
+  transition: opacity var(--motion-base) 300ms;
 }
 
 @media (min-width: 840px) {

@@ -1159,6 +1159,14 @@ describe("dure backend install", () => {
     expect(profiles()).toEqual(["other", "vm-1"]);
   });
 
+  it("explains a refused Auto login instead of asking for the same install again", async () => {
+    const sshExchange = async () => ({ kind: "nonzero", code: 255, loginDenied: true });
+    const error = await refusal(machine({ sshExchange }).run());
+    expect(error.code).toBe("backend_install_ssh_failed");
+    expect(error.message).toMatch(/default keys in ~\/.ssh.*Key file.*ssh-add/);
+    expect(error.message).not.toContain("run the command again");
+  });
+
   it("reports a connection that ended during the install without rolling back", async () => {
     const host = linuxHost({ install: () => ({ kind: "timeout", stdout: Buffer.from(`${STEP} extract\n`) }) });
     const { run } = machine(host);

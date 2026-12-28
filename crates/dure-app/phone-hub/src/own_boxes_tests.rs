@@ -5,29 +5,38 @@
 use super::*;
 use crate::trouble::{TerminalStep, take_reported};
 use std::fs;
+use std::io::Write as _;
 use std::process::Command;
 
 const NAME: &str = "[build.test]:2222";
 
 /// A person's home: an SSH config, a known_hosts and keys, and Dure's folder.
 struct Person {
-    home: tempfile::TempDir,
+    _root: tempfile::TempDir,
+    home: PathBuf,
 }
 
 impl Person {
     fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
         let person = Self {
-            home: tempfile::tempdir().unwrap(),
+            home: root.path().join("home"),
+            _root: root,
         };
-        fs::create_dir_all(person.path(".ssh")).unwrap();
-        fs::create_dir_all(person.path(".dure/ssh")).unwrap();
-        fs::write(
-            person.path(".ssh/config"),
-            format!(
-                "Host *\n UserKnownHostsFile \"{}\"\n GlobalKnownHostsFile none\n \
+        // Keys outside .ssh inherit the home directory's access list too.
+        dure_private_files::create_private_folders(&person.path(".ssh")).unwrap();
+        dure_private_files::create_private_folders(&person.path(".dure/ssh")).unwrap();
+        let mut config =
+            dure_private_files::create_private_file(&person.path(".ssh/config")).unwrap();
+        write!(
+            config,
+            "Host *\n UserKnownHostsFile \"{}\"\n GlobalKnownHostsFile none\n \
                  KnownHostsCommand none\n RevokedHostKeys none\n",
-                person.path(".ssh/known_hosts").display()
-            ),
+            person
+                .path(".ssh/known_hosts")
+                .to_str()
+                .unwrap()
+                .replace(std::path::MAIN_SEPARATOR, "/")
         )
         .unwrap();
         person
@@ -41,7 +50,7 @@ impl Person {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.home.path().join(name)
+        self.home.join(name)
     }
 
     /// Makes a key pair at `path`, and answers its public line.
@@ -70,11 +79,18 @@ impl Person {
     }
 
     fn ssh(&self) -> PersonsSsh {
-        PersonsSsh::new(
-            OpenSsh::new("ssh", self.path(".ssh/config")),
-            AcceptedKeys::at(self.path(".dure/ssh")),
-            self.home.path().to_path_buf(),
-        )
+        self.ssh_run_by("ssh".into())
+    }
+
+    /// Where the computer keeps its own config, this scratch computer does too.
+    fn ssh_run_by(&self, client: PathBuf) -> PersonsSsh {
+        let ssh = PersonsSsh::of(client, self.home.clone(), &self.path(".dure"));
+        #[cfg(windows)]
+        let ssh = PersonsSsh {
+            computers_config: self.path("computer/ssh_config"),
+            ..ssh
+        };
+        ssh
     }
 
     fn opens(&self, address: &BoxAddress, named: bool) -> Result<SshExecConfig, Unreached> {
@@ -96,6 +112,184 @@ fn address(key_path: Option<&str>) -> BoxAddress {
 
 const ED25519: [&str; 2] = ["-t", "ed25519"];
 const RSA: [&str; 4] = ["-t", "rsa", "-b", "2048"];
+
+#[test]
+fn a_private_key_must_be_a_plain_file() {
+    let person = Person::new();
+    let path = person.path("key");
+    dure_private_files::create_private_file(&path)
+        .unwrap()
+        .write_all(b"secret")
+        .unwrap();
+    assert_eq!(read_windows_key(&path).unwrap(), "secret");
+    assert!(read_windows_key(&person.home).is_err());
+    assert!(trust_file(&person.path("missing")).unwrap().is_none());
+    assert!(trust_file(&person.path(".ssh/config")).unwrap().is_some());
+    assert!(trust_file(&person.home).is_err());
+    #[cfg(unix)]
+    {
+        let link = person.path("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(read_windows_key(&link).is_err());
+        assert!(trust_file(&link).is_err());
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o622)).unwrap();
+        assert!(read_windows_key(&path).is_err());
+        assert!(trust_file(&path).is_err());
+    }
+    assert_eq!(fs::read(path).unwrap(), b"secret");
+}
+
+/// Each of the files that say which key a box has, one after another.
+#[cfg(windows)]
+#[test]
+fn a_file_another_account_can_write_opens_no_box() {
+    for shared in [
+        ".ssh/config",
+        "computer/ssh_config",
+        ".ssh/known_hosts",
+        ".dure/ssh/known_hosts",
+    ] {
+        let person = Person::new();
+        dure_private_files::create_private_folders(&person.path("computer")).unwrap();
+        dure_private_files::create_private_file(&person.path("computer/ssh_config")).unwrap();
+        person.key(".ssh/id_ed25519", &ED25519);
+        let host = person.key("host", &ED25519);
+        let trusted = if shared.ends_with("config") {
+            ".ssh/known_hosts"
+        } else {
+            shared
+        };
+        person.file(trusted, &[&host]);
+        person.opens(&address(None), false).unwrap();
+        let granted = Command::new("icacls")
+            .arg(person.path(shared))
+            .args(["/grant", "*S-1-1-0:(M)"])
+            .output()
+            .unwrap();
+        assert!(granted.status.success(), "{granted:?}");
+        let refused = person.opens(&address(None), false).unwrap_err();
+        assert_eq!(refused, Unreached::UnsafeFiles, "{shared}");
+    }
+}
+
+/// Nobody else may write it now, but the account it belongs to can change that.
+#[cfg(windows)]
+#[test]
+fn a_config_that_belongs_to_another_account_opens_no_box() {
+    const GUESTS: &str = "*S-1-5-32-546";
+    for theirs in [".ssh/config", "computer/ssh_config"] {
+        let person = Person::new();
+        person.key(".ssh/id_ed25519", &ED25519);
+        let host = person.key("host", &ED25519);
+        person.trusts(&[&host]);
+        dure_private_files::create_private_folders(&person.path("computer")).unwrap();
+        let config = person.path(theirs);
+        if !config.exists() {
+            dure_private_files::create_private_file(&config).unwrap();
+        }
+        person.opens(&address(None), false).unwrap();
+        let given = Command::new("icacls")
+            .arg(&config)
+            .args(["/setowner", GUESTS])
+            .output()
+            .unwrap();
+        assert!(given.status.success(), "{given:?}");
+        let refused = person.opens(&address(None), false).unwrap_err();
+        assert_eq!(refused, Unreached::UnsafeFiles, "{theirs}");
+    }
+}
+
+/// A config that isn't there when the lookup begins, and that another account
+/// can write once it is over. The client here makes it, then answers as `ssh`.
+#[cfg(windows)]
+#[test]
+fn a_config_that_comes_during_a_lookup_opens_no_box() {
+    for late in [None, Some(".ssh/config"), Some("computer/ssh_config")] {
+        let person = Person::new();
+        person.key(".ssh/id_ed25519", &ED25519);
+        let host = person.key("host", &ED25519);
+        person.trusts(&[&host]);
+        dure_private_files::create_private_folders(&person.path("computer")).unwrap();
+        let read = person.path("read");
+        fs::rename(person.path(".ssh/config"), &read).unwrap();
+        let mut client = String::from("@echo off\r\n");
+        if let Some(late) = late {
+            let late = person.path(late);
+            let late = late.display();
+            client += &format!("echo # late> \"{late}\"\r\n");
+            client += &format!("icacls \"{late}\" /grant *S-1-1-0:(M) > nul\r\n");
+        }
+        client += &format!(
+            "ssh -F \"{}\" -G -p 2222 -l dev -- build.test\r\n",
+            read.display()
+        );
+        let path = person.path("client.cmd");
+        fs::write(&path, client).unwrap();
+        let opened = person.ssh_run_by(path).config(&address(None), false);
+        let expected = late.map(|_| Unreached::UnsafeFiles);
+        assert_eq!(opened.err(), expected, "{late:?}");
+    }
+}
+
+/// The person's own `ssh` may add a host key during a lookup, but nobody can
+/// put another file in the place of one that was checked.
+#[cfg(windows)]
+#[test]
+fn a_checked_file_stays_the_one_that_was_checked() {
+    let person = Person::new();
+    person.trusts(&[]);
+    let (list, other) = (person.path(".ssh/known_hosts"), person.path("other"));
+    fs::write(&other, "other").unwrap();
+    let held = TrustedFiles::of([&list]).unwrap();
+    let mut open = fs::File::options().append(true).open(&list).unwrap();
+    open.write_all(b"# added\n").unwrap();
+    drop(open);
+    assert!(fs::rename(&other, &list).is_err());
+    held.still().unwrap();
+    fs::rename(&other, &list).unwrap();
+}
+
+#[test]
+fn a_file_that_comes_during_a_lookup_is_checked_too() {
+    let person = Person::new();
+    let late = person.path("late");
+    let looked = || TrustedFiles::of([&late]).unwrap();
+    looked().still().unwrap();
+    let before = looked();
+    let known = person.path(".ssh/config");
+    let mut lists = vec![late.clone(), known.clone()];
+    before.leave_out_missing(&mut lists);
+    assert_eq!(lists, [known], "it is not read");
+    fs::create_dir(&late).unwrap();
+    assert_eq!(before.still(), Err(Unreached::UnsafeFiles));
+}
+
+#[test]
+fn a_lookup_leaves_the_persons_ssh_files_as_they_were() {
+    let person = Person::new();
+    assert!(
+        dure_private_files::Entry::at(&person.home)
+            .unwrap()
+            .owner_only()
+    );
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    let snapshot = || {
+        [".ssh/config", ".ssh/known_hosts", ".ssh/id_ed25519"].map(|name| {
+            let path = person.path(name);
+            let entry = dure_private_files::Entry::at(&path).unwrap();
+            (entry.id(), entry.changed(), fs::read(path).unwrap())
+        })
+    };
+    let before = snapshot();
+    person.opens(&address(None), false).unwrap();
+    assert!(
+        snapshot() == before,
+        "the lookup changed a person's SSH files"
+    );
+}
 
 #[test]
 fn a_box_is_opened_only_with_a_host_key_the_person_trusts() {
@@ -191,7 +385,15 @@ fn a_reason_names_nothing_of_how_a_box_is_reached() {
 /// told by the transport's codes, so the transport says which those are.
 #[test]
 fn a_failure_the_person_can_mend_is_named() {
-    use hmux_ssh_transport::{FailedJumpHost, JumpHostFailure, SshTransportError as Error};
+    use hmux_ssh_transport::{
+        FailedJumpHost, JumpHostFailure, ProxyRoute, SshTransportError as Error,
+    };
+    let jump = ProxyRoute::Jump(vec!["gate.test".into()]);
+    assert_eq!(Unreached::refused_route(Some(&jump)), Unreached::Untrusted);
+    assert_eq!(
+        Unreached::refused_route(Some(&ProxyRoute::Command)),
+        Unreached::Route
+    );
     let target = || "build.test:2222".to_string();
     let detail = || "refused".to_string();
     let rejected = Error::HostKeyRejected {

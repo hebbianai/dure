@@ -1,4 +1,7 @@
 [
+  "agents.runtime.fromNextStep",
+  "agents.runtime.namedFromNextStep",
+  "agents.runtime.pickAppliesNextStep",
   "agents.startFailure.effortUnsupported",
   "agents.startFailure.modelUnsupported",
   "agents.startFailure.pathMissingHere",

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
+import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { mergeRecoveryWaits } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentRuntimeChangeWatch } from "@/lib/agents/agentRuntimeChangeWatch";
 import { installAgentRuntimeProjectionReconciliationRuntime } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
@@ -247,7 +248,8 @@ describe("listUnlistedAgent", () => {
 				expect(useStore.getState().agentActivity[agentId]).toBe("exited");
 				useAgentAttention.setState({ displayStates: { [agentId]: "exited" } });
 				const lists = { waits: [], signedOutSwitches: [], resting: { since: { [agentId]: 5 }, afterFailure: {} } };
-				const reports = new Map([["local", { lists, covers: new Set([agentId]), failures: 0 }]]);
+				const covers = new Map(useStore.getState().agents.map((a) => [a.id, agentCredentialReferenceId(a)]));
+				const reports = new Map([["local", { lists, covers, failures: 0 }]]);
 				useAgentAttention.getState().setRecoveryFacts(mergeRecoveryWaits(useStore.getState(), reports));
 				expect(useAgentAttention.getState().restingSince[agentId]).toBe(5);
 				const row = readWorkConversationList([]).rows.find((item) => item.key === agentKey("local", agentId));

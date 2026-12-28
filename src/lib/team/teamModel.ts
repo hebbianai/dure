@@ -252,6 +252,11 @@ export interface TeamReaction {
 	by: readonly PrincipalId[];
 }
 
+export interface AttachmentStream {
+	src: string;
+	release(): void;
+}
+
 export interface TeamAttachment {
 	id: string;
 	name: string;
@@ -748,9 +753,11 @@ export interface TeamChannelsActions {
 		seq: number,
 		limit: number,
 	): Promise<{ bytes: Uint8Array; whole: boolean }>;
+	/** A selected video in Work. The player owns the stream until it closes. */
+	streamVideo?(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<AttachmentStream>;
 	/** Puts one attachment of message `seq` in front of the person. Rejects
 	 * when it can't; its chip says so. */
-	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<void>;
+	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number, target?: "default"): Promise<void>;
 	createChannel(
 		organization: OrganizationId,
 		channel: TeamChannelDraft,

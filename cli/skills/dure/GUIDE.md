@@ -62,10 +62,10 @@ dure send NAME --track "..."                 # kept in its inbox, with a receipt
 dure wait NAME --timeout 600                 # its next finished turn
 ```
 
-The recipient is the first word; there is no `--to`. Options go before the
-text, and text that begins with `--` after a lone `--`. When a send says the
-terminal is the person's just now, nothing was written: come back later or use
-`--track`, and `dure wait --message RECEIPT` says when the agent read it.
+The recipient is the first word. Options go before the text, and text that
+begins with `--` after a lone `--`. When a send says the terminal is the
+person's just now, nothing was written: come back later or use `--track`, and
+`dure wait --message RECEIPT` says when the agent read it.
 `dure send-keys NAME KEY...` presses keys in a terminal agent. → send
 
 ## Hand work over
@@ -153,8 +153,9 @@ dure schedule list
 dure schedule runs
 ```
 
-The backend runs it, with the app closed too. The first form starts a new agent
-each time, the second writes to one that exists. → schedules
+The backend keeps it and starts its runs, with the app closed too unless they
+run in a terminal. The first form starts a new agent each time, the second
+writes to one that exists. → schedules
 
 ## Other computers
 
@@ -188,6 +189,11 @@ terminal. `dure workflow delegate` hands one task to a new worker, and
 
 `dure storage` shows what fills the disk and `dure storage reclaim` which
 finished worktrees can go. → storage
+
+Wrap heavy builds and test suites (`cargo test`, `cargo build`, `pnpm test`,
+`xcodebuild`) with `dure turn -- <command>` so agents on this computer take
+turns instead of slowing each other and the person down; `dure turn --list`
+shows who runs and who waits. Quick checks need no turn. → turn
 
 When Dure itself looks wrong, `dure diagnostics` says what it finds; before
 you report a defect of Dure, read `dure skills get dure-feedback`. Keep using

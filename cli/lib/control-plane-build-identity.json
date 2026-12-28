@@ -85,6 +85,7 @@
       "agent_runtime.transition.at_rest.goes_on.v1",
       "agent_runtime.transition.only_if_ended.v1",
       "agent_runtime.transition.provider_move.v1",
+      "agent_runtime.transition.provider_move.terminal.v1",
       "agent_runtime.transition.keep_current_login.v1",
       "agent_runtime.wake",
       "agent_runtime.wake.message.v1",
@@ -93,7 +94,9 @@
       "agent_secret.send_first.v1",
       "agent_secret.until.v1",
       "agent_secret.send_first_until.v1",
+      "apps.list.v1",
       "apps.read.v1",
+      "apps.search.v1",
       "agent_spawn.account_choice.v1",
       "agent_spawn.account_choice.v2",
       "agent_spawn.account_choice.v3",
@@ -128,6 +131,7 @@
       "agent_spawn.send_delivery.v1",
       "agent_spawn.status",
       "agent_spawn.start.v1",
+      "agent_spawn.started_by_agent.v1",
       "agent_spawn.suggest_provider.v1",
       "agent_spawn.unattended.v1",
       "backend.connection.persistent",
@@ -173,6 +177,7 @@
       "schedule.interaction_preference_v1",
       "schedule.agent_target_v1",
       "schedule.progress_v1",
+      "schedule.cleanup_v1",
       "schedule.inspect",
       "schedule.run_once",
       "schedule.show",
@@ -195,8 +200,10 @@
       "backend.scope.v1",
       "agent_goal.v1",
       "work_claim.v1",
+      "heavy_turn.v1",
       "storage.v1",
       "storage.time_limit.v1",
+      "storage.partial_build_output.v1",
       "workspace_environment.v1",
       "workflow.delegate_once",
       "workflow.delegate_once.complete",
@@ -219,6 +226,9 @@
       "provider_launch_defaults.features.v1"
     ],
     "platformCapabilities": {
+      "macos": [
+        "apps.relay.v1"
+      ],
       "linux": [
         "account_usage.collect.claude.v1",
         "account_usage.collect.codex.v1",
