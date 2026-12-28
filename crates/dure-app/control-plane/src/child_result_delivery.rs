@@ -1835,7 +1835,8 @@ async fn read_settlement(
     Ok(match child_runtime(state, agent_id).await? {
         ChildRuntime::Stopped { operation_id, .. } => {
             if let Some((receipt, answer)) = prompt {
-                *answer = crate::agent_spawn_apply::first_prompt_of_stopped(state, receipt).await;
+                use crate::agent_spawn_apply::{Ask, first_prompt_of_stopped};
+                *answer = first_prompt_of_stopped(state, receipt, Ask::Host).await;
             }
             (
                 json!({ "state": ChildOutcomeV1::Stopped.code() }),

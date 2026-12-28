@@ -60,9 +60,7 @@ impl UsageHome for AppHome {
     }
 
     fn person_home(&self) -> Option<PathBuf> {
-        std::env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from)
+        crate::app_home::person_home()
     }
 }
 
@@ -386,7 +384,7 @@ pub fn account_usage_profiles_sync(
     state.sync_profiles(profiles)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::usage::CodexRateLimitUsage;

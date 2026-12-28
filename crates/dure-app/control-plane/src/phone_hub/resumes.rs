@@ -303,6 +303,7 @@ pub(crate) async fn resume(
                     wake_after_stop: true,
                     scheduled_work_holds: false,
                     stop_background_work: false,
+                    stop_processes: Vec::new(),
                     ended_conversation: Some(EndedConversationV1 {
                         id: Some(conversation.to_owned()),
                     }),

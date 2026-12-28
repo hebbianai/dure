@@ -19,7 +19,8 @@ import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/tu
 import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { answerHubAgentSetting } from "@/lib/hub/agentSettingBridge";
-import { useModelOffers } from "@/lib/hub/modelOffers";
+import type { HubModelOffer } from "@/lib/hub/agentSettingWire";
+import { pressModelOffer, useModelOffers } from "@/lib/hub/modelOffers";
 import { currentLang, t } from "@/lib/i18n";
 import { noticeText } from "@/lib/team/teamNotices";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
@@ -871,8 +872,37 @@ it.each([
 	expect(calls.hold).toHaveBeenCalledWith("local", "chatty");
 	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
 	expect(calls.tell).not.toHaveBeenCalled();
+	// The phone's row says the same, also while this window is hidden.
+	cleanup();
+	calls.hold.mockClear();
+	const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
 	render(<HubModelOffers />);
-	expect(useModelOffers.getState().chatty).toBeUndefined();
+	await waitFor(() => expect(useModelOffers.getState().chatty?.waits).toEqual({
+		group: claudeGroup,
+		name: model,
+		after: reason === undefined ? "rest" : reason === "agent_input_pending" ? "input" : "work",
+		...(from === "this stop" && { told: true }),
+	}));
+	expect(calls.hold).toHaveBeenCalledWith("local", "chatty");
+	expect(() => pressModelOffer("chatty", { stop: `epoch-1:failed-${at}`, model: "gemini-4-neon" })).toThrow();
+	hidden.mockRestore();
+});
+
+it("still says a change of model waits once another agent used up the group it moves to (#4621)", async () => {
+	const at = 14_037;
+	calls.hold.mockResolvedValue("agent_background_work");
+	groupLimit(100, {
+		pending: {
+			requestId: "change-full",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			goesOnFrom: `epoch-1:failed-${at}`,
+		},
+	});
+	stoppedAtGroup(at);
+	expect(await screen.findByText(t("agents.chat.recovery.goOnWithModelAfterWork", { model: "Gemini 4 Neon" }), { exact: false })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty?.waits).toMatchObject({ after: "work", told: true }));
 });
 
 it("knows a Chat's stop in the wish its backend keeps (#4621)", async () => {
@@ -991,7 +1021,7 @@ it("says on the desktop that a restarted terminal agent wasn't told, where a pho
 	useStore.setState({ agents: [grouped] });
 	render(<HubModelOffers />);
 	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
-	await act(async () => useModelOffers.getState().chatty?.run());
+	await act(async () => pressModelOffer("chatty", useModelOffers.getState().chatty?.offer as HubModelOffer));
 	expect(calls.tell).toHaveBeenCalledOnce();
 	// The model's own runtime took over. The backend still lists the old stop.
 	act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
@@ -1010,7 +1040,7 @@ it("offers a phone no model, and a desktop no press, while the agent's account c
 	// Its model stays, so the button doesn't say that it changes.
 	expect((screen.getByRole("button", { name: withNeon }) as HTMLButtonElement).disabled).toBe(true);
 	act(() => ended());
-	await waitFor(() => expect(useModelOffers.getState().chatty?.offer.moving).toBeUndefined());
+	await waitFor(() => expect(useModelOffers.getState().chatty?.offer?.moving).toBeUndefined());
 	expect(useModelOffers.getState().chatty).toBeDefined();
 });
 

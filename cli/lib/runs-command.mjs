@@ -11,7 +11,7 @@ import { collectManagedRehostPreview } from "./managed-rehost-preview.mjs";
 import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } from "./run-presentation.mjs";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "./run-account-switch.mjs";
-import { formatAccountSwitchWaiting, validWorkIds } from "./account-switch-wait.mjs";
+import { formatAccountSwitchWaiting, parseStopProcesses, validWorkIds } from "./account-switch-wait.mjs";
 import { switchAccountArgs } from "./run-account-target.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
 import { createPreviewWait, previewTimeoutText } from "./agent-spawn-preview.mjs";
@@ -60,7 +60,8 @@ export const RUNS_HELP = `Usage:
   dure runs move <agent-id> --project PROJECT --move-plan PLAN --confirm-restart [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default [--anyway]
                            [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]
-                           [--without-background-work ID[,ID...]]]] [--backend ID] [--json]
+                           [--without-background-work ID[,ID...]
+                            [--stop-processes PID:START[,PID:START...]]]]] [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
@@ -268,7 +269,11 @@ lines with --json), and again when that differs ten minutes later. Background wo
 that still holds the switch then is named with the command that goes on without
 it: --without-background-work and its IDs. That restarts the session once on its
 old account, and the switch follows. The session loses the named work and any wakeup
-it set; a script it started may run on by itself. It restarts nothing while the
+it set. The notice also names the processes that session started, by ID and
+program, and its command lists them after --stop-processes with their start times:
+once the old session has ended, Dure stops those and no other, unless another
+process has the ID by then. Without that list a script may run on by itself, as may
+one the notice didn't name. It restarts nothing while the
 provider's records name other work, and still waits for a running turn, an open
 question or unsent text. A change made meanwhile that keeps the switch, such as a model
 picked in the app, leaves the command waiting; one that takes the switch out ends
@@ -341,7 +346,7 @@ export function parseRunsOptions(args) {
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
       "run-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
-      "without-background-work": { type: "string" },
+      "without-background-work": { type: "string" }, "stop-processes": { type: "string" },
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
       "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
@@ -372,7 +377,7 @@ export function parseRunsOptions(args) {
     throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
   }
   return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
-    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], withoutWork: values["without-background-work"]?.split(","), shareConversations: values["share-conversations"],
+    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], withoutWork: values["without-background-work"]?.split(","), stopProcesses: values["stop-processes"], shareConversations: values["share-conversations"],
     confirmRestart: values["confirm-restart"], permissionOverride: values["permission-override"], backendSpecified: values.backend !== undefined };
 }
 
@@ -476,6 +481,7 @@ export async function collectRunsCommand({
       (opts.shareConversations && (!["resume", "switch-account"].includes(action) || !opts.confirmRestart || !opts.account)) ||
       (opts.timeout !== undefined && (!opts.whenIdle || !validWaitSeconds(opts.timeout))) ||
       (opts.withoutWork && (!opts.whenIdle || !validWorkIds(opts.withoutWork))) ||
+      (opts.stopProcesses !== undefined && (!opts.withoutWork || !parseStopProcesses(opts.stopProcesses))) ||
       (action === "move" ? (!SELECTOR.test(opts.project ?? "") || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
       (action === "switch-account" ? !SELECTOR.test(opts.account ?? "") : opts.account !== undefined)) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
@@ -619,6 +625,7 @@ export async function collectRunsCommand({
         stay: opts.stay, anyway: opts.anyway, environment,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? { withoutWork: opts.withoutWork,
+          stopProcesses: opts.stopProcesses === undefined ? undefined : parseStopProcesses(opts.stopProcesses),
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
           resolveBackend: () => resolveBackend({ takesChanges: true }), onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
             : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
@@ -664,7 +671,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
-      opts.whenIdle || opts.withoutWork || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
+      opts.whenIdle || opts.withoutWork || opts.stopProcesses !== undefined || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
       // Only the Agent that has the conversation moves between accounts.
       (opts.shareConversations && (opts.newAgent || !opts.confirmRestart || opts.account === undefined)) ||
       (opts.agent !== undefined && (opts.newAgent || !isDureDomainIdV1(opts.agent) ||

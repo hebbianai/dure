@@ -3,11 +3,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
-import { t } from "@/lib/i18n";
+import { currentLang, setLang, t } from "@/lib/i18n";
 import { NONE_OPEN } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
+import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 import { PROVIDERS } from "@/types";
 
@@ -134,6 +135,25 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.click(screen.getByRole("menuitem", { name: t("work.row.markUnread") }));
 		expect(mocks.revealAgent).not.toHaveBeenCalled();
 		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("puts the pending pull request choice next to Keep awake only while the menu is open", () => {
+		const language = currentLang();
+		setLang("en");
+		const agent = managedAgentFixture({ id: "maple" });
+		useStore.setState({ agents: [agent] });
+		try {
+			mocks.rows = [row("maple", true, agent)];
+			render(<WorkConversationList />);
+			expect(entries()).toEqual([]);
+			fireEvent.contextMenu(named("maple"));
+			const awake = screen.getByRole("menuitem", { name: t("agents.keepAwake.on") });
+			expect(awake.nextElementSibling?.textContent?.trim()).toBe("Follow its pull request");
+		} finally {
+			cleanup();
+			setLang(language);
+			useStore.setState({ agents: [] });
+		}
 	});
 
 	it("pins from the row and unpins from the title through the same action", () => {

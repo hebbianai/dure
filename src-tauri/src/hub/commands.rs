@@ -863,6 +863,40 @@ mod tests {
     }
 
     #[test]
+    fn login_expires_at_ms_crosses_the_window_boundary_when_signed_in() {
+        let reply: HubSessionAccountReply = serde_json::from_value(serde_json::json!({
+            "outcome": "listed",
+            "accounts": [
+                {
+                    "accountId": "account-work",
+                    "label": "Work",
+                    "current": true,
+                    "loginExpiresAtMs": 1_800_000_000_000_i64
+                },
+                {
+                    "accountId": "account-out",
+                    "label": "Out",
+                    "signedOut": { "sinceMs": 1_700_000_000_000_i64, "lastSeen": "login_expired" },
+                    "loginExpiresAtMs": 1_800_000_000_000_i64
+                },
+                {
+                    "accountId": "account-zero",
+                    "label": "Zero",
+                    "loginExpiresAtMs": 0
+                }
+            ]
+        }))
+        .expect("reads");
+        let result = reply.into_result();
+        assert_eq!(
+            result.accounts[0].login_expires_at_ms,
+            Some(1_800_000_000_000)
+        );
+        assert_eq!(result.accounts[1].login_expires_at_ms, None);
+        assert_eq!(result.accounts[2].login_expires_at_ms, None);
+    }
+
+    #[test]
     fn git_status_reply_deserializes_as_one_named_value() {
         let reply: HubGitStatusReply = serde_json::from_value(serde_json::json!({
             "files": [{ "path": "src/main.ts", "status": "M" }],
@@ -1491,6 +1525,8 @@ struct HubSessionAccountChoiceReply {
     unnamed: bool,
     #[serde(default)]
     signed_out: Option<HubAccountSignedOutReply>,
+    #[serde(default)]
+    login_expires_at_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -1575,12 +1611,21 @@ impl HubSessionAccountReply {
                     .collect(),
                 agent_ran: choice.agent_ran,
                 unnamed: choice.unnamed,
-                signed_out: choice.signed_out.map(|signed_out| AccountSignedOut {
-                    since_ms: signed_out.since_ms.filter(|ms| *ms >= 0),
-                    last_seen: signed_out
-                        .last_seen
-                        .filter(|obs| *obs != AccountSignedOutObservation::Other),
-                }),
+                signed_out: choice
+                    .signed_out
+                    .as_ref()
+                    .map(|signed_out| AccountSignedOut {
+                        since_ms: signed_out.since_ms.filter(|ms| *ms >= 0),
+                        last_seen: signed_out
+                            .last_seen
+                            .filter(|obs| *obs != AccountSignedOutObservation::Other),
+                    }),
+                login_expires_at_ms: choice
+                    .signed_out
+                    .is_none()
+                    .then_some(choice.login_expires_at_ms)
+                    .flatten()
+                    .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)),
             })
             .collect();
         let mut result = HubSessionAccountResult::answered(self.outcome, accounts);

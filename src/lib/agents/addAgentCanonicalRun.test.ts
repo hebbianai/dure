@@ -97,7 +97,10 @@ import {
 	presentManagedRun,
 } from "@/lib/cli/cliManagedRunPresentation";
 import { presentManagedRunInBackground } from "@/lib/cli/managedRunBackgroundPresentation";
+import { t } from "@/lib/i18n";
 import { gitExecLocal } from "@/lib/ipc/git";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
+import type { Project } from "@/types";
 
 beforeEach(() => {
 	backendRequest.mockClear();
@@ -356,6 +359,26 @@ describe("prepared canonical Add Agent action", () => {
 			);
 		},
 	);
+
+	it("refuses a Codex agent on a Windows computer before it asks a backend (#1954)", async () => {
+		setDesktopPlatform("windows");
+		resolveRoute.mockClear();
+		const start = (project: Project) =>
+			prepareCanonicalAddAgentRun({
+				project,
+				actionId: "on-windows",
+				agentName: "fix-x",
+				provider: "codex",
+				accountId: null,
+				useWorktree: false,
+				setupCommand: null,
+			});
+		const here = { id: "p1", name: "P", path: "C:\\p", isRepo: true } as const;
+		await expect(start({ ...here, kind: "local" })).rejects.toThrow(
+			t("agents.startFailure.notOnWindows", { label: "Codex" }),
+		);
+		expect(resolveRoute).not.toHaveBeenCalled();
+	});
 
 	it("reuses the exact resolved request after an unknown outcome", async () => {
 		run.mockClear();

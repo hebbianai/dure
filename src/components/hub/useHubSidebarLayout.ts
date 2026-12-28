@@ -293,6 +293,7 @@ export function useHubSidebarLayoutForSpaces(
 					matchedLimitResetMs(displayState, runtimeStates[agent.sessionId], recoveryLimits[agent.id], Date.now()) ??
 					(failed ? chatLimits[agent.id]?.resetsAtMs : undefined),
 				goOnWithModel: failed ? modelOffers[agent.id]?.offer : undefined,
+				modelChangeWaits: failed ? modelOffers[agent.id]?.waits : undefined,
 				restingSinceMs: restingSince[agent.id],
 				waitsForLead: waitsForLead[agent.id],
 				switchingAccount: switchingAccount[agent.id],
