@@ -2767,6 +2767,28 @@ describe("a message its sender deleted (#5097)", () => {
     expect(alone.querySelector(".agent-chat__status-row")).toBeNull();
   });
 
+  it("offers no Send again for it, where the chat still holds what was not confirmed (#5076)", async () => {
+    const again = t("team.notDelivered.sendAgain");
+    const line = t("ipc.agentConversation.deliveryUnconfirmed");
+    // A turn that failed because nobody confirmed its message, as the chat
+    // read it before the delete.
+    const turn: Items = [
+      { ...said, sequence: 4 },
+      { ...unconfirmed, sequence: 5 },
+      { kind: "status", sequence: 6, state: "turn_failed", reason: "provider_error", client_message_id: "steered" },
+    ];
+    const before = await openOn(timeline({ items: turn, latest: 6, latest_failure: { sequence: 6, user_input: "Also run lint" } }));
+    expect(read(before)).toEqual(["Also run lint", line + again]);
+    controller?.dispose();
+    const after = await openOn(timeline({
+      items: [...turn, { ...deleted, sequence: 7 }],
+      latest: 7,
+      latest_failure: { sequence: 6, user_input: null },
+    }));
+    expect(read(after)).toEqual([t("talk.deleted"), line]);
+    expect(after.querySelector(".talk__again")).toBeNull();
+  });
+
   it("leaves a turn that failed because nobody confirmed it saying so (#4817)", async () => {
     const container = await openOn(timeline({
       items: [
