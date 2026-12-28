@@ -55,5 +55,5 @@ export function useWorkAccountSwitch(agent: Agent, failedAtMs?: number) {
 		transitioning,
 		setTransitioning,
 	});
-	return { ...account, transitioning };
+	return { ...account, transitioning, moves };
 }

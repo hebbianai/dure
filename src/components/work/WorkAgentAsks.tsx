@@ -53,8 +53,8 @@ import {
 	type TurnFailurePresentation,
 } from "@/lib/agents/chat/turnFailureReason";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
+import { goesOnElsewhere } from "@/lib/agents/providerMove";
 import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
-import { reportsQuotaGroups } from "@/lib/usage/quotaGroup";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
@@ -132,7 +132,7 @@ function TerminalAgentAsks({
 			</AsksPlace>
 		);
 	}
-	const waits = state === "waiting" && reportsQuotaGroups(agent.provider);
+	const waits = state === "waiting" && goesOnElsewhere(agent.provider);
 	const matchedLimit = matchedLimitReached(runtime, waits ? waitedLimit : limitReached);
 	const failure =
 		isFailedDisplayState(state) || state === "input" || (waits && matchedLimit)
@@ -183,7 +183,7 @@ function ChatAgentAsks({
 	const waits = useAgentAttention(
 		({ recoveryWaits, recoveryFaults }) =>
 			state === "waiting" &&
-			reportsQuotaGroups(agent.provider) &&
+			goesOnElsewhere(agent.provider) &&
 			recoveryWaits[agent.id] !== undefined &&
 			recoveryFaults[agent.id] === undefined,
 	);
@@ -209,7 +209,7 @@ function ChatAgentFailedTurn({
 	profile: AgentStructuredInteractionProfileV1;
 	line: ReactNode;
 	/** It goes on by itself after the reset (#4621): the line stays while there
-	 * is no model to go on with now. */
+	 * is no model or other provider to go on with now. */
 	onlyOffered: boolean;
 }) {
 	const session = useAgentChatSession(agent.id, profile);
@@ -218,12 +218,20 @@ function ChatAgentFailedTurn({
 		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
 	const { disabled, launchSelection } = useWorkChatComposerInputs(agent, session);
 	const model = presentedModel(launchSelection?.presentation);
-	const move = useWorkFailedTurnSwitch(agent, failure, session.page?.recovery, model);
+	const presented = launchSelection?.presentation;
+	const move = useWorkFailedTurnSwitch(
+		agent,
+		failure,
+		session.page?.recovery,
+		model,
+		undefined,
+		presented?.loaded ? presented.permissionMode : undefined,
+	);
 	const recovery = { ...useWorkTurnRecovery(agent, failure?.createdAtMs), ...move.recovery };
 	const goOn = useGoOn(agent, failure?.itemId);
 	// A cloud conversation has no launch selection to change here.
 	const goOnWithModel = useWorkGoOnWithModel(agent, launchSelection && move.recovery.limit, goOn);
-	if (onlyOffered && !goOnWithModel) return line;
+	if (onlyOffered && !goOnWithModel && !move.recovery.goOnWith && !move.recovery.moveFailure) return line;
 	// No turn failed: the agent's runtime ended, or a message waits for it.
 	const exit = currentProviderExit(session);
 	if (exit)
@@ -298,10 +306,11 @@ function TerminalAgentFailedTurn({
 		undefined,
 		launch?.loaded ? launch.model : null,
 		terminalResetAtMs,
+		launch?.loaded ? launch.permissionMode : undefined,
 	);
 	const goOnWithModel = useWorkGoOnWithModel(agent, move.recovery.limit, useTerminalGoOn(agent));
 	const recovery = { ...useWorkTurnRecovery(agent, failure.createdAtMs), ...move.recovery, goOnWithModel };
-	if (onlyOffered && !goOnWithModel) return line;
+	if (onlyOffered && !goOnWithModel && !move.recovery.goOnWith && !move.recovery.moveFailure) return line;
 	return (
 		<FailedTurnCard
 			said={presentTurnFailure(failure.reason, failure.cause)}

@@ -670,6 +670,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.failure.permissionWindows": "Permite que las aplicaciones de escritorio usen el micrófono en Configuración › Privacidad y seguridad › Micrófono.",
 	"agents.chat.dictation.failure.unsupported": "El procesador de este equipo es demasiado antiguo para convertir voz en texto.",
 	"agents.chat.dictation.failure.download": "No se pudo descargar el modelo de voz. Comprueba la conexión e inténtalo de nuevo.",
+	"agents.chat.dictation.failure.downloadInProgress": "Ya se está descargando otro modelo de voz.",
 	"agents.chat.dictation.failure.corrupt": "El archivo descargado no era el modelo de voz, así que se eliminó. Inténtalo de nuevo.",
 	"agents.chat.dictation.failure.modelGone": "El modelo de voz de este equipo faltaba o estaba dañado, así que lo que dijiste no se pudo convertir en texto. Pulsa el micrófono para descargarlo de nuevo.",
 	"agents.chat.dictation.failure.reading": "No se pudo convertir tu voz en texto. Inténtalo de nuevo.",
@@ -806,6 +807,9 @@ export const agents: Record<string, string> = {
 		"La cuenta «{account}» tiene la sesión cerrada donde se ejecuta el agente, así que no se cambió nada.",
 	"agents.accountSwitch.targetOtherFolder":
 		"Donde se ejecuta el agente, Codex no usa la carpeta de la cuenta «{account}», así que no se cambió nada.",
+	"agents.move.unsentText": "Tienes texto sin enviar en la terminal de {name}. Envíalo o bórralo y luego continúa con {to}.",
+	"agents.move.conversationUnread": "Dure no puede leer la conversación de {from} de este agente, así que {to} empezaría sin ella.",
+	"agents.move.stays": "{name} sigue en {from}.",
 	"agents.accountSwitch.stateUnknown": "Dure aún no puede saber si el agente está inactivo, porque no ha informado de nada desde que se inició. Envíale un mensaje y cambia de cuenta cuando haya respondido.",
 	"agents.accountSwitch.accountFolder":
 		"La carpeta de esa cuenta ya tiene sus propios {entries} donde Dure comparte los del proveedor.",

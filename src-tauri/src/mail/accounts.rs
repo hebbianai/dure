@@ -1,9 +1,10 @@
 //! Only the system store holds the index. A writable preferences file must
 //! never be enough to grant a project access, even by restoring an old copy.
 
-use super::{oauth, relay::Project, ConnectionIdV1};
+use super::{oauth, relay::Project, ConnectionIdV1, Service};
 use crate::app_sign_in::SystemSignIns;
 use crate::keystore::Item;
+use dure_app::app_sign_in::relay::{MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS};
 use dure_app::app_sign_in::{Retention, SignIn, SignInStore, StoreError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -56,7 +57,12 @@ impl Credential {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Account {
+    #[serde(default, skip_serializing_if = "Service::is_mail")]
+    pub service: Service,
     pub id: ConnectionIdV1,
+    // A rotated grant can outlive the old one even if the store is locked.
+    #[serde(skip)]
+    renewal: Option<Zeroizing<Vec<u8>>>,
     credential: Credential,
     pub name: String,
     pub address: String,
@@ -70,6 +76,14 @@ pub(super) struct Account {
 }
 
 impl Account {
+    pub fn renewal_pending(&self) -> bool {
+        self.renewal.is_some()
+    }
+
+    pub fn permits(&self, service: Service, project: &Project) -> bool {
+        self.service == service && self.active() && self.projects.contains(project)
+    }
+
     pub fn active(&self) -> bool {
         !self.unsaved && !self.removing && !self.needs_sign_in && !self.projects.is_empty()
     }
@@ -214,6 +228,9 @@ impl<S: Vault> Accounts<S> {
     }
 
     fn loaded(&self, row: &Account) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        if let Some(renewal) = &row.renewal {
+            return Ok(Some(renewal.clone()));
+        }
         if !row.temporary {
             return row.credential.load(&self.store);
         }
@@ -222,6 +239,23 @@ impl<S: Vault> Accounts<S> {
             .ok_or(STORAGE)?
             .read(&self.store, |bytes| Some(Zeroizing::new(bytes.to_vec())))
             .map_err(|_| STORAGE)
+    }
+
+    pub fn for_read(
+        &mut self,
+        id: &ConnectionIdV1,
+        service: Service,
+        project: &Project,
+    ) -> Result<(u64, Zeroizing<Vec<u8>>)> {
+        let row = self.find(id)?;
+        if !row.permits(service, project) {
+            return Err("unavailable");
+        }
+        if row.renewal_pending() {
+            // A locked store need not interrupt reads from the in-memory grant.
+            let _ = self.save_renewal(id);
+        }
+        Ok((self.revision, self.token(id)?))
     }
 
     pub fn token(&mut self, id: &ConnectionIdV1) -> Result<Zeroizing<Vec<u8>>> {
@@ -274,41 +308,96 @@ impl<S: Vault> Accounts<S> {
 
     pub fn connect(
         &mut self,
+        service: Service,
         previous: Option<&ConnectionIdV1>,
         name: Option<String>,
         auth: oauth::Authorized,
     ) -> Result<()> {
-        let mut rows = self.rows().to_vec();
         let old = previous.map(|id| self.find(id).cloned()).transpose()?;
-        let key = random_id()?;
-        let credential = Credential::new(key.clone(), &auth.token);
-        let mut row = if let Some(account) = old.as_ref() {
-            if account.removing || account.address != auth.email {
-                return Err("wrong_account");
+        if let Some(row) = &old {
+            if row.removing || row.unsaved || row.service != service {
+                return Err(STORAGE);
             }
-            account.clone()
+            if service.is_mail() {
+                if row.address != auth.email {
+                    return Err("wrong_account");
+                }
+                return self.save(row.clone(), old, auth.token);
+            }
+            // A new browser grant cannot prove the same user and workspace.
+            // Replace an expired connection, including its ID and grants.
+            if !row.needs_sign_in {
+                return Err("duplicate");
+            }
         } else {
-            if rows.len() >= 64
-                || rows
-                    .iter()
-                    .any(|a| a.address.eq_ignore_ascii_case(&auth.email))
+            let limit = match service {
+                Service::Mail => MAX_MAIL_ACCOUNTS,
+                Service::Issues => MAX_ISSUE_ACCOUNTS,
+            };
+            let mut same = self.rows().iter().filter(|a| a.service == service);
+            if same.clone().count() >= limit
+                || same.any(|a| a.address.eq_ignore_ascii_case(&auth.email))
             {
                 return Err("duplicate");
             }
-            let id = random_id()?;
-            Account {
-                id,
-                credential: credential.clone(),
-                name: name.unwrap_or_else(|| auth.email.clone()),
-                address: auth.email,
-                projects: BTreeSet::new(),
-                needs_sign_in: false,
-                temporary: false,
-                removing: false,
-                revoked: false,
-                unsaved: false,
-            }
+        }
+        let row = Account {
+            service,
+            id: random_id()?,
+            credential: Credential::new(random_id()?, &auth.token),
+            name: name.unwrap_or_else(|| auth.email.clone()),
+            address: auth.email,
+            projects: BTreeSet::new(),
+            needs_sign_in: false,
+            temporary: false,
+            removing: false,
+            revoked: false,
+            unsaved: false,
+            renewal: None,
         };
+        self.save(row, old, auth.token)
+    }
+
+    // Keep the freshest token for both reads and revocation. Retry persistence
+    // without repeating the exchange or changing the connection's grants.
+    pub fn renew(&mut self, id: &ConnectionIdV1, auth: oauth::Authorized) -> Result<()> {
+        let row = self
+            .current
+            .accounts
+            .iter_mut()
+            .find(|a| &a.id == id)
+            .ok_or(STORAGE)?;
+        if row.service != Service::Issues || row.address != auth.email {
+            return Err("wrong_account");
+        }
+        row.renewal = Some(auth.token);
+        self.revision += 1;
+        self.save_renewal(id)
+    }
+
+    pub fn save_renewal(&mut self, id: &ConnectionIdV1) -> Result<()> {
+        let mut row = self.find(id)?.clone();
+        if row.unsaved || (row.needs_sign_in && !row.removing) {
+            return Ok(());
+        }
+        if let Some(token) = row.renewal.take() {
+            self.save(row, Some(self.find(id)?.clone()), token)?;
+        }
+        Ok(())
+    }
+
+    fn save(
+        &mut self,
+        mut row: Account,
+        old: Option<Account>,
+        token: Zeroizing<Vec<u8>>,
+    ) -> Result<()> {
+        let mut rows = self.rows().to_vec();
+        if old.as_ref().is_some_and(|previous| previous.id == row.id) {
+            row.credential = Credential::new(random_id()?, &token);
+        }
+        let credential = row.credential.clone();
+        let key = credential.id.clone();
         if row.label().len() > 512
             || row.label().chars().any(char::is_control)
             || row.name.trim().is_empty()
@@ -319,18 +408,17 @@ impl<S: Vault> Accounts<S> {
             // Publish the cleanup obligation before creating the item.
             // If the process stops now the next open discards any orphan.
             self.commit(self.rows().to_vec(), true, Some(credential.clone()))?;
-            SignIn::connect(&self.store, key.clone(), auth.token).map_err(|_| STORAGE)?
+            SignIn::connect(&self.store, key.clone(), token).map_err(|_| STORAGE)?
         } else {
-            SignIn::until_quit(key.clone(), auth.token).map_err(|_| STORAGE)?
+            SignIn::until_quit(key.clone(), token).map_err(|_| STORAGE)?
         };
-        row.credential = credential.clone();
         row.temporary = sign_in.retention() == Retention::UntilQuit;
         row.needs_sign_in = false;
         if row.temporary && old.as_ref().is_some_and(|a| !a.temporary) {
             return Err(STORAGE);
         }
         let saved = !row.temporary;
-        rows.retain(|a| a.id != row.id);
+        rows.retain(|a| old.as_ref().is_none_or(|previous| a.id != previous.id));
         rows.push(row);
         let retire = old
             .as_ref()
@@ -391,6 +479,11 @@ impl<S: Vault> Accounts<S> {
             row.projects.clear();
             row.removing = true;
         })
+    }
+
+    pub fn persist_restriction(&mut self, id: &ConnectionIdV1) -> Result<Service> {
+        self.save_restrictions(id)?;
+        Ok(self.find(id)?.service)
     }
 
     pub fn revocation(&self, id: &ConnectionIdV1) -> Result<Option<Zeroizing<Vec<u8>>>> {

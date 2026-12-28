@@ -671,6 +671,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.failure.permissionWindows": "请在设置 › 隐私和安全性 › 麦克风中允许桌面应用使用麦克风。",
 	"agents.chat.dictation.failure.unsupported": "这台电脑的处理器太旧，无法把语音转成文字。",
 	"agents.chat.dictation.failure.download": "无法下载语音模型。请检查连接后重试。",
+	"agents.chat.dictation.failure.downloadInProgress": "另一个语音模型正在下载中。",
 	"agents.chat.dictation.failure.corrupt": "下载的文件不是语音模型，已将其删除。请重试。",
 	"agents.chat.dictation.failure.modelGone": "这台电脑上的语音模型缺失或已损坏，刚才说的内容未能转成文字。请按麦克风重新下载。",
 	"agents.chat.dictation.failure.reading": "无法将语音转换为文字。请重试。",
@@ -807,6 +808,9 @@ export const agents: Record<string, string> = {
 		"在代理运行的位置，账户“{account}”已退出登录，因此未做任何更改。",
 	"agents.accountSwitch.targetOtherFolder":
 		"在代理运行的位置，Codex 没有使用账户“{account}”的文件夹，因此未做任何更改。",
+	"agents.move.unsentText": "{name} 的终端里有未发送的文本。请先发送或清除，然后用 {to} 继续。",
+	"agents.move.conversationUnread": "Dure 无法读取此智能体的 {from} 对话，{to} 将在没有该对话的情况下开始。",
+	"agents.move.stays": "{name} 仍留在 {from}。",
 	"agents.accountSwitch.stateUnknown": "代理启动后还没有报告任何状态，Dure 无法判断它是否空闲。请给它发一条消息，等它回答后再切换。",
 	"agents.accountSwitch.accountFolder":
 		"该账户的文件夹在 Dure 共享提供方文件的位置已有自有 {entries}。",

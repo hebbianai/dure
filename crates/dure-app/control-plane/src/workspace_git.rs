@@ -11,22 +11,15 @@ use sha2::{Digest, Sha256};
 
 mod checkout;
 mod cloud_branch;
-mod destination;
+pub(crate) mod destination;
 mod existing_checkout;
-mod process;
+pub(crate) mod process;
 use checkout::{acquire_workspace, resolve_workspace, restore_workspace};
 pub(crate) use cloud_branch::bring_branch;
-#[cfg(test)]
-use destination::dedicated_path;
 use destination::{
     ensure_worktree_root, prepare_workspace_destination, resolve_workspace_destination,
 };
-pub(crate) use existing_checkout::{
-    capture_existing_checkout, capture_existing_checkout_at, frozen_checkout_reference,
-    frozen_checkout_root_is,
-};
-#[cfg(test)]
-use process::checkout_limit;
+pub(crate) use existing_checkout::*;
 #[cfg(test)]
 pub(crate) use process::slow_reads;
 use process::{Anchor, GitRead, git_output, git_output_bound, git_read};
@@ -61,7 +54,7 @@ impl WorkspaceFailure {
             detail: None,
         }
     }
-    fn with_detail(code: &'static str, message: &str) -> Self {
+    pub(crate) fn with_detail(code: &'static str, message: &str) -> Self {
         Self {
             code: code.into(),
             detail: bounded_detail(message),
@@ -208,12 +201,12 @@ pub(crate) fn bounded_detail(message: &str) -> Option<String> {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct WorktreeEntry {
-    path: PathBuf,
+pub(crate) struct WorktreeEntry {
+    pub(crate) path: PathBuf,
     head: String,
-    branch_ref: Option<String>,
+    pub(crate) branch_ref: Option<String>,
     /// Git still holds its own lock from a `worktree add` that never finished.
-    initializing: bool,
+    pub(crate) initializing: bool,
 }
 
 pub(crate) async fn resolve_base_commit(
@@ -291,7 +284,9 @@ pub(crate) async fn validate_preview_policy(
 
 pub(crate) const AGENT_SPAWN_WORKTREE_BRANCH_EXISTS: &str = "agent_spawn_worktree_branch_exists";
 
-fn canonical_project_root(request: &WorkspaceAcquireRequest) -> Result<PathBuf, WorkspaceFailure> {
+pub(crate) fn canonical_project_root(
+    request: &WorkspaceAcquireRequest,
+) -> Result<PathBuf, WorkspaceFailure> {
     if !request.project_root.is_absolute()
         || !request.project_root.is_dir()
         || request.project_root.to_str().is_none()
@@ -328,7 +323,7 @@ fn is_exact_directory(path: &Path) -> bool {
     })
 }
 
-fn lease_ref(workspace_id: &WorkspaceIdV1) -> String {
+pub(crate) fn lease_ref(workspace_id: &WorkspaceIdV1) -> String {
     let digest = Sha256::digest(workspace_id.as_str().as_bytes());
     format!("refs/dure/workspaces/{digest:x}")
 }
@@ -342,7 +337,7 @@ async fn validate_branch(project_root: &Path, branch: &str) -> Result<(), Worksp
     }
 }
 
-async fn read_ref(
+pub(crate) async fn read_ref(
     project_root: &Path,
     reference: &str,
 ) -> Result<Option<String>, WorkspaceFailure> {
@@ -366,7 +361,7 @@ async fn read_ref(
     Err(WorkspaceFailure::new("workspace_repository_unavailable"))
 }
 
-async fn create_ownership_refs(
+pub(crate) async fn create_ownership_refs(
     project_root: &Path,
     lease_ref: &str,
     branch_ref: &str,
@@ -395,7 +390,9 @@ async fn create_ownership_refs(
     }
 }
 
-async fn list_worktrees(project_root: &Path) -> Result<Vec<WorktreeEntry>, WorkspaceFailure> {
+pub(crate) async fn list_worktrees(
+    project_root: &Path,
+) -> Result<Vec<WorktreeEntry>, WorkspaceFailure> {
     let output = git_read(project_root, GitRead::WorktreeList).await?;
     if !output.status.success() {
         return Err(WorkspaceFailure::new("workspace_repository_unavailable"));
@@ -459,34 +456,46 @@ fn single_line(source: &[u8]) -> Option<&str> {
 pub(crate) mod tests {
     use super::*;
 
-    #[test]
-    fn checkout_failure_detail_remains_bounded_single_line_evidence() {
-        let failure = WorkspaceFailure::with_detail(
-            "worktree_git_failed",
-            "\n fatal:\0\tunsupported\u{2028}format\r\n",
-        );
-        assert_eq!(failure.code, "worktree_git_failed");
-        assert_eq!(failure.detail.as_deref(), Some("fatal: unsupported format"));
-        let long = WorkspaceFailure::with_detail("worktree_git_failed", &"가".repeat(1024));
-        assert_eq!(long.code, "worktree_git_failed");
-        assert_eq!(long.detail.as_deref(), Some("가".repeat(341).as_str()));
-        assert!(
-            WorkspaceFailure::with_detail("worktree_git_failed", "\0\n\t")
-                .detail
-                .is_none()
-        );
-    }
+    pub(crate) mod existing_checkout_tests {
+        use super::*;
+        use dure_app::{GitCheckoutCaptureRequestV1, GitCheckoutReferenceV1};
+        use dure_git_checkout::capture_git_checkout_instance;
 
-    mod cloud_branch_tests;
-    mod creation_recovery_tests;
-    mod destination_tests;
-    mod existing_branch_tests;
-    pub(crate) mod existing_checkout_tests;
-    mod lifecycle_tests;
-    mod membership_tests;
-    #[cfg(unix)]
-    mod process_lifetime_tests;
-    mod slow_read_tests;
+        pub(crate) async fn selected_checkout(root: &Path) -> GitCheckoutReferenceV1 {
+            let root = root.canonicalize().unwrap();
+            let checkout = root.join("preexisting-checkout");
+            assert!(
+                git_output(
+                    &root,
+                    [
+                        "worktree",
+                        "add",
+                        "-b",
+                        "user/work",
+                        checkout.to_str().unwrap(),
+                        "HEAD"
+                    ],
+                    None,
+                )
+                .await
+                .unwrap()
+                .status
+                .success()
+            );
+            let instance = capture_git_checkout_instance(&GitCheckoutCaptureRequestV1 {
+                repository_path: root.to_str().unwrap().into(),
+                checkout_path: checkout.to_str().unwrap().into(),
+            })
+            .unwrap();
+            GitCheckoutReferenceV1 {
+                canonical_path: instance.canonical_path,
+                git_common_dir: instance.git_common_dir,
+                git_dir: instance.git_dir,
+                branch: "user/work".into(),
+                head: resolve_base_commit(&checkout, None).await.unwrap(),
+            }
+        }
+    }
 
     pub(crate) async fn repository() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
@@ -534,20 +543,5 @@ pub(crate) mod tests {
         }
         assert_ne!(resolve_base_commit(root, None).await.unwrap(), base);
         base
-    }
-
-    async fn request(root: &Path) -> WorkspaceAcquireRequest {
-        WorkspaceAcquireRequest {
-            project_root: root.to_path_buf(),
-            workspace_id: WorkspaceIdV1::new("workspace-fixture").unwrap(),
-            registration_id: OperationIdV1::new("spawn-fixture").unwrap(),
-            registration: None,
-            policy: AgentSpawnWorktreePolicyV1::Dedicated {
-                base_commit_sha: resolve_base_commit(root, None).await.unwrap(),
-                branch: "agent/feature-x".into(),
-                branch_mode: Default::default(),
-                checkout_path: None,
-            },
-        }
     }
 }

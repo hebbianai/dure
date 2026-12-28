@@ -1016,6 +1016,27 @@ fn a_caller_who_says_nothing_is_let_go_without_the_hosts_word() {
     assert_eq!(call.ask(QUERY), Err(HubClientError::ConnectionLost));
 }
 
+fn dial_ended(end: &std::io::Result<usize>, windows: bool) -> bool {
+    // Winsock can report the peer's close as a reset.
+    matches!(end, Ok(0))
+        || (windows && matches!(end, Err(error) if error.kind() == ErrorKind::ConnectionReset))
+}
+
+#[test]
+fn a_quiet_dial_must_end_without_sending_a_byte() {
+    for windows in [false, true] {
+        assert!(dial_ended(&Ok(0), windows));
+        assert_eq!(
+            dial_ended(&Err(ErrorKind::ConnectionReset.into()), windows),
+            windows
+        );
+        assert!(!dial_ended(&Ok(1), windows));
+        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock, ErrorKind::Other] {
+            assert!(!dial_ended(&Err(kind.into()), windows));
+        }
+    }
+}
+
 /// A relay announces callers and never answers the hub's dials. A dial ends at its
 /// deadline, more callers than there are places are still dialled for, and a stop
 /// does not wait for the relay.
@@ -1048,7 +1069,10 @@ fn a_relay_that_stays_quiet_keeps_no_place_and_no_stop() {
     let (_, mut dial) = relay.dials.recv_timeout(wait).expect("a dial");
     dial.set_read_timeout(Some(pairing * 4)).unwrap();
     let end = dial.read(&mut [0]);
-    assert!(matches!(end, Ok(0)), "the hub still waits: {end:?}");
+    assert!(
+        dial_ended(&end, cfg!(windows)),
+        "the hub still waits: {end:?}"
+    );
     link.stop();
     link.join();
 

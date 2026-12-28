@@ -37,6 +37,7 @@ mod cadence;
 mod derive;
 pub(crate) mod follow;
 mod forge;
+pub(crate) mod review;
 mod status;
 mod store;
 #[cfg(test)]
@@ -71,6 +72,7 @@ pub(crate) struct PullRequestService {
     forge: Arc<dyn PullRequestForge>,
     observations: PullRequestObservations,
     runs_changed: Notify,
+    review_changed: Notify,
 }
 
 impl PullRequestService {
@@ -80,6 +82,7 @@ impl PullRequestService {
             forge: Arc::new(GhPullRequestForge::new(Forge::on_path())),
             observations: PullRequestObservations::default(),
             runs_changed: Notify::new(),
+            review_changed: Notify::new(),
         }
     }
 

@@ -517,9 +517,9 @@ pub(crate) async fn withdraw(
 /// turn ended without reading it), and what its person sent again as an
 /// edit. For a Message that is gone: [`withdraw`] asks what became of one
 /// input, and leaves such a copy. Typed text and a Session's inbox are past
-/// taking back. So is the notice of a cut turn that gives several messages
-/// again: it is one input, under the second ID of the first, and the others'
-/// words stay with it.
+/// taking back. The notice of a cut turn that gives several messages again
+/// is one input, which the others' words stay with: the store takes this
+/// message out of it (#5005), in the write below.
 ///
 /// What a turn took is past taking back too, but a turn that ends without
 /// reading it, or whose provider refuses it, gives it back. It is left
@@ -540,12 +540,19 @@ pub(crate) async fn withdraw_all(
     };
     let (store, session) = (&state.store, binding.interaction_session_id);
     let (original, mut after) = (ids.input_id.as_str(), Some(0));
-    let held = async || match AgentClientMessageIdV1::new(original) {
-        Ok(held) => store
-            .withdraw_held_agent_input(&session, &held)
-            .await
-            .map_err(|_| BackendDispatchError::from("agent_queue_store_failed")),
-        Err(_) => Ok(()),
+    let held = async || {
+        let Ok(held) = AgentClientMessageIdV1::new(original) else {
+            return Ok(());
+        };
+        let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+        let reworded = store.withdraw_held_agent_input(&session, &held, now);
+        let reworded = reworded.await.map_err(|_| "agent_queue_store_failed")?;
+        // A notice that waits says less now, where it is the same input
+        // without a row that says so.
+        if reworded {
+            conversations.announce_queue_change(&session).await;
+        }
+        Ok::<(), BackendDispatchError>(())
     };
     let mut done = held().await;
     while let Some(sequence) = after {
@@ -778,6 +785,7 @@ async fn open_message(
 pub(crate) enum Typing<'a> {
     Work(WorkTyping<'a>),
     PullRequest(&'a Delivery),
+    Review(i64),
     Context {
         before: &'a dure_app_sqlite::ContextAction,
         after: &'a dure_app_sqlite::ContextAction,
@@ -794,6 +802,19 @@ impl Typing<'_> {
     ) -> Result<(), BackendDispatchError> {
         match self {
             Self::Work(work) => work.record(sending).await,
+            Self::Review(id) => {
+                let status = if sending { "uncertain" } else { "waiting" };
+                if !state.is_mutation_authority()
+                    || !state
+                        .store
+                        .review_delivery(*id, status, 0)
+                        .await
+                        .map_err(|_| "agent_runtime_store_failed")?
+                {
+                    return Err("agent_inbox_busy".into());
+                }
+                Ok(())
+            }
             Self::PullRequest(f) => f.typing(state, sending).await,
             // As with Work, commit the claim immediately before typing and
             // restore it only on a definite refusal.
@@ -901,6 +922,10 @@ async fn type_message(
                             key,
                             attempt: HeldAttempt::Work(work.attempt()),
                         }),
+                        Some(Typing::Review(id)) => HeldFor::Note(HeldNote {
+                            key,
+                            attempt: HeldAttempt::Review(id),
+                        }),
                         Some(Typing::PullRequest(f)) => HeldFor::Note(HeldNote {
                             key,
                             attempt: HeldAttempt::PullRequest(f.clone()),
@@ -959,6 +984,7 @@ pub(crate) async fn prompt_host(
 enum HeldAttempt {
     Work(TypingAttempt),
     PullRequest(Delivery),
+    Review(i64),
 }
 
 /// A tracked message the Host holds as the agent's first prompt.
@@ -991,6 +1017,9 @@ impl HeldNote {
         if arrived {
             match self.attempt {
                 HeldAttempt::Work(work) => work.arrived(state).await,
+                HeldAttempt::Review(id) => {
+                    let _ = state.store.review_delivery(id, "told", 0).await;
+                }
                 HeldAttempt::PullRequest(f) => {
                     let _ = f.record(state, "told").await;
                 }
