@@ -340,10 +340,14 @@ if (shown === "notices" || shown === "diff") {
     message: "Message delivery could not be confirmed. Check the conversation before sending again.",
     client_message_id,
   });
+  const first = said("user", "Run the login suite now.", "prompt-2");
+  // The deleted one crosses without its words, with the row that says so
+  // right after it and again where the delete happened.
+  const gone = said("user", "", "steered");
   items.push(
-    said("user", "Run the login suite now.", "prompt-2"),
-    // The deleted one crosses without its words.
-    said("user", "", "steered"),
+    first,
+    gone,
+    { kind: "message_deleted", sequence, client_message_id: "steered" },
     said("user", "And send me the numbers.", "later"),
     { kind: "status", sequence: ++sequence, state: "turn_failed", reason: "runtime_replaced", client_message_id: "prompt-2" },
     unconfirmed("prompt-2"),
