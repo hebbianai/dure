@@ -12,16 +12,19 @@ pub(super) async fn inspect(
     state: &ServiceState,
     run: &ScheduleOccurrenceRecordV2,
 ) -> Option<Value> {
-    if run.agent_id.is_some() || !matches!(run.trigger, ScheduleTriggerV1::Scheduled { .. }) {
+    if run.agent_id.is_some() {
         return None;
     }
     let operation = OperationIdV1::new(run.operation_id.clone()?).ok()?;
     let spawn = state.store.agent_spawn_receipt(&operation).await.ok()??;
     let id = &spawn.plan.agent_id;
-    let _guard = state.agent_operations.try_acquire(id)?;
     let name = name(state, &spawn).await?;
     let mut fact = json!({"agentId":id,"name":name});
-    match check(state, run, &spawn, &name).await {
+    let result = match state.agent_operations.try_acquire(id) {
+        Some(_guard) => check(state, run, &spawn, &name).await,
+        None => Err("unreadable"),
+    };
+    match result {
         Ok((revision, _)) => fact["revision"] = json!(revision),
         Err(reason) => fact["reason"] = json!(reason),
     }
@@ -34,11 +37,13 @@ async fn name(state: &ServiceState, spawn: &AgentSpawnJournalReceiptV1) -> Optio
     Some(given.unwrap_or_else(|| spawn.plan.request.agent_name.clone()))
 }
 
+/// The outer option confirms the exact observation. Only Chat also needs
+/// a cursor for the input check inside the close transaction.
 pub(crate) async fn confirm(
     state: &ServiceState,
     operation: &OperationIdV1,
     revision: &str,
-) -> Option<AgentTimelineCursorV1> {
+) -> Option<Option<AgentTimelineCursorV1>> {
     let store = &state.store;
     let spawn = store.agent_spawn_receipt(operation).await.ok()??;
     let key = &spawn.plan.request.idempotency_key;
@@ -59,8 +64,12 @@ async fn check(
     run: &ScheduleOccurrenceRecordV2,
     spawn: &AgentSpawnJournalReceiptV1,
     name: &str,
-) -> Result<(String, AgentTimelineCursorV1), &'static str> {
-    if run.launch_state != ScheduleLaunchStateV1::Started
+) -> Result<(String, Option<AgentTimelineCursorV1>), &'static str> {
+    if !matches!(run.trigger, ScheduleTriggerV1::Scheduled { .. }) {
+        return Err("manual");
+    }
+    if run.agent_id.is_some()
+        || run.launch_state != ScheduleLaunchStateV1::Started
         || run.operation_id.as_deref() != Some(spawn.operation_id.as_str())
         || spawn.plan.request.idempotency_key != run.idempotency_key
         || spawn.state != AgentSpawnJournalStateV1::Succeeded
@@ -85,54 +94,40 @@ async fn check(
         ),
         _ => return Err("unreadable"),
     };
-    // A terminal's pending draft says nothing about already submitted input.
-    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = authority else {
-        return Err("history");
+    let facts = (run, selection, rest, name);
+    let (snapshot, cursor) = match authority {
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            // The Host cannot prove past typing. Keep prune's idle terminal
+            // rule only until a report arrives, and never wake a sleeper.
+            if rest.is_some() || run.run.as_ref().is_some_and(|r| r.completed) {
+                return Err("history");
+            }
+            let host = crate::agent_final_response::inspect_terminal(state, selection, authority)
+                .await
+                .map_err(unreadable)?
+                .ok_or("unreadable")?;
+            let revision = host.runtime_revision().ok_or("unreadable")?;
+            if host.is_agent_working()
+                || host.has_background_work()
+                || host.controller_input_pending == Some(true)
+            {
+                return Err("working");
+            }
+            (
+                serde_json::to_vec(&(facts, authority, revision, &host.output_seq)),
+                None,
+            )
+        }
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            let page =
+                check_chat(state, spawn, binding, selection.revision, rest.is_some()).await?;
+            (
+                serde_json::to_vec(&(facts, &page.binding, &page.final_cursor)),
+                Some(page.final_cursor),
+            )
+        }
     };
-    let original = agent_spawn_apply::structured_binding(spawn).map_err(|_| "history")?;
-    let page = conversation::read(state, binding)
-        .await
-        .map_err(unreadable)?;
-    if selection.revision != 1
-        || original.interaction_session_id != binding.interaction_session_id
-        || !page.binding.history_complete
-    {
-        return Err("history");
-    }
-    if store
-        .schedule_has_input(binding, &spawn.operation_id)
-        .await
-        .map_err(unreadable)?
-    {
-        return Err("input");
-    }
-    let activity = ConversationOutcome::read(&page, &state.agent_conversation_runtimes).activity;
-    let asking = !page.pending_requests.is_empty();
-    if rest.is_none() {
-        let runtimes = &state.structured_runtimes;
-        let provider = runtimes.resolve(&binding.provider_id).ok_or("unreadable")?;
-        let live = provider
-            .source_activity(binding)
-            .await
-            .map_err(unreadable)?;
-        if provider.reports_background_work()
-            && live.as_ref().and_then(|a| a.background_work).is_none()
-        {
-            return Err("unreadable");
-        }
-        if live.is_some_and(|a| {
-            a.background_work == Some(true) || a.input_pending || (a.working && !asking)
-        }) {
-            return Err("working");
-        }
-    }
-    if (!activity.quiescent && !asking && activity.person_wait.is_none())
-        || crate::agent_recovery::holds_turn(state, id)
-            .await
-            .map_err(unreadable)?
-    {
-        return Err("working");
-    }
+    let snapshot = snapshot.map_err(unreadable)?;
     if crate::agent_runtime_stake::manages(state, id)
         .await
         .map_err(unreadable)?
@@ -159,14 +154,60 @@ async fn check(
             return Err("worktree");
         }
     }
-    let facts = (
-        run,
-        selection,
-        &page.binding,
-        &page.final_cursor,
-        rest,
-        name,
-    );
-    let snapshot = serde_json::to_vec(&facts).map_err(unreadable)?;
-    Ok((format!("{:x}", Sha256::digest(snapshot)), page.final_cursor))
+    Ok((format!("{:x}", Sha256::digest(snapshot)), cursor))
+}
+
+async fn check_chat(
+    state: &ServiceState,
+    spawn: &AgentSpawnJournalReceiptV1,
+    binding: &dure_app::AgentInteractionBindingV1,
+    revision: i64,
+    resting: bool,
+) -> Result<dure_app::AgentTimelinePageV1, &'static str> {
+    let original = agent_spawn_apply::structured_binding(spawn).map_err(|_| "history")?;
+    let page = conversation::read(state, binding)
+        .await
+        .map_err(unreadable)?;
+    if revision != 1
+        || original.interaction_session_id != binding.interaction_session_id
+        || !page.binding.history_complete
+    {
+        return Err("history");
+    }
+    if state
+        .store
+        .schedule_has_input(binding, &spawn.operation_id)
+        .await
+        .map_err(unreadable)?
+    {
+        return Err("input");
+    }
+    let activity = ConversationOutcome::read(&page, &state.agent_conversation_runtimes).activity;
+    let asking = !page.pending_requests.is_empty();
+    if !resting {
+        let runtimes = &state.structured_runtimes;
+        let provider = runtimes.resolve(&binding.provider_id).ok_or("unreadable")?;
+        let live = provider
+            .source_activity(binding)
+            .await
+            .map_err(unreadable)?;
+        if provider.reports_background_work()
+            && live.as_ref().and_then(|a| a.background_work).is_none()
+        {
+            return Err("unreadable");
+        }
+        if live.is_some_and(|a| {
+            a.background_work == Some(true) || a.input_pending || (a.working && !asking)
+        }) {
+            return Err("working");
+        }
+    }
+    if (!activity.quiescent && !asking && activity.person_wait.is_none())
+        || crate::agent_recovery::holds_turn(state, &spawn.plan.agent_id)
+            .await
+            .map_err(unreadable)?
+    {
+        return Err("working");
+    }
+    Ok(page)
 }

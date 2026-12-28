@@ -1074,7 +1074,6 @@ dure schedule set <schedule-id> --disabled --expected-revision <revision> \
   --idempotency-key <stable-key> --backend devbox --json
 dure schedule delete <schedule-id> --expected-revision <revision> \
   --idempotency-key <stable-key> --backend devbox --json
-dure schedule clean <schedule-id> --backend devbox [--yes] [--json]
 dure schedule prune <schedule-id> --backend devbox [--yes] [--json]
 ```
 
@@ -1187,18 +1186,10 @@ folder trust. Never answer a trust or other startup prompt yourself. While the
 app is open there, Dure asks at the next run: use a new run-once key or wait for
 the next scheduled occurrence.
 
-`schedule clean` previews unused agents from stuck or finished timed runs and explains
-which ones it keeps, including those with incomplete input history.
-Add `--yes` to remove the listed agents as `dure remove` does.
-
-`schedule prune` lists the schedule's idle Runs: started, no report yet, and no
-turn running, such as a Run stuck at a provider startup prompt, a sign-in or a
-usage limit, or one that finished without reporting. It changes nothing until
-`--yes`, which removes each listed Run the way `dure remove` does and keeps its
-workspace. Working, sleeping and unobserved Runs are left alone and counted; run
-it again for Runs whose status was not observed in time. Disable the schedule
-first if it should launch no more Runs. It needs
-`schedule.runtime_observation_v1`. Exit 0 means every listed stop succeeded.
+`schedule prune` previews idle agents from timed runs, including agents stuck at
+a prompt, sign-in or usage limit and, on current backends, finished Chat agents.
+Check the terminal warnings before adding `--yes` to remove the listed agents
+as `dure remove` does and keep their workspaces.
 
 `schedule runs` and `schedule inspect` include current runtime attention and exact
 session/workspace IDs when the backend supports `schedule.runtime_observation_v1`.

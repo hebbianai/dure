@@ -71,14 +71,9 @@ export const SCHEDULE_COMMANDS = Object.freeze({
       summary: ["Read the retained report of one scheduled run"],
     },
     {
-      name: "clean",
-      usage: ["dure schedule clean <id> [--yes] [--backend ID] [--json]"],
-      summary: ["Preview unused agents from stuck or finished timed runs. Add --yes to remove them."],
-    },
-    {
       name: "prune",
       usage: ["dure schedule prune <id> [--yes] [--backend ID] [--json]"],
-      summary: ["List or remove idle, stalled Runs of a schedule"],
+      summary: ["Preview or remove idle agents from a schedule"],
     },
   ],
   notes: [
@@ -131,10 +126,8 @@ Project, provider, permissions, credentials and workspace policy are kept as rec
     },
     {
       about: ["prune"],
-      text: `Prune lists the schedule's idle Runs: started, no report, and no turn running, such as a
-Run stuck at a provider prompt or limit. --yes removes each one as dure remove does, keeping its
-workspace; working, sleeping and unobserved Runs are left alone. Disable the schedule first
-if it should launch no more. Prune needs backend capability schedule.runtime_observation_v1.`,
+      text: `Prune lists idle agents from timed runs, including stuck runs and, on current backends,
+finished Chat runs. Add --yes to remove them as dure remove does and keep their workspaces.`,
     },
     {
       about: ["runs", "inspect"],

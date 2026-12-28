@@ -440,7 +440,7 @@ export async function collectRunRecordRemoval({
     const failure = error instanceof RunRecordStopError
       ? { code: error.code, message: error.message }
       : backendRequestFailure(error, backend?.profile);
-    if (cleanup && refusedAsStalePlan(error)) failure.message = "The agent changed or is in use. Run schedule clean again to review it.";
+    if (cleanup && refusedAsStalePlan(error)) failure.message = "The agent changed or is in use. Run schedule prune again to review it.";
     return {
       ok: false,
       error: removalFailure(failure, undiscarded, backend?.profile),

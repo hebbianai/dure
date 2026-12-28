@@ -78,8 +78,8 @@ export async function runScheduleCli(args, opts, { backendProfileQueryContext, b
     return;
   }
   if (!hasCommand(SCHEDULE_COMMANDS, sub)) fail(unknownCommand(SCHEDULE_COMMANDS, sub));
-  if (sub === "prune" || sub === "clean") {
-    await runScheduleCleanup(opts, { backendProfileQueryContext, fail, loadServer });
+  if (sub === "prune") {
+    await runSchedulePrune(opts, { backendProfileQueryContext, fail, loadServer });
     return;
   }
   const action =
@@ -228,28 +228,24 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
   await writeScheduleReport(report, opts);
 }
 
-async function runScheduleCleanup(opts, { backendProfileQueryContext, fail, loadServer }) {
+async function runSchedulePrune(opts, { backendProfileQueryContext, fail, loadServer }) {
   const [sub, scheduleId] = opts.rest;
-  if (opts.rest.length !== 2 || !scheduleId || (sub === "clean" && (opts.all || opts.allBackends))) fail(subcommandUsage(sub));
+  if (opts.rest.length !== 2 || !scheduleId || opts.all || opts.allBackends) fail(subcommandUsage(sub));
   const { collectSchedulePrune, formatSchedulePrune, schedulePruneExitCode } = await import("./schedule-prune.mjs");
-  const { collectScheduleClean, formatScheduleClean, scheduleCleanExitCode } = await import("./schedule-clean.mjs");
-  const [collect, format, exitCode] = sub === "clean"
-    ? [collectScheduleClean, formatScheduleClean, scheduleCleanExitCode]
-    : [collectSchedulePrune, formatSchedulePrune, schedulePruneExitCode];
   const removeAgent = async (selector, backend, cleanup) => {
     const { collectAgentRemoval } = await import("./agent-remove-command.mjs");
     const target = cleanup ? { agentId: selector, backendId: backend.profile.id, cleanup } : { selector };
     return collectAgentRemoval({ ...target, appServer: loadServer(), resolveBackend: async () => backend });
   };
-  const report = await collect({
+  const report = await collectSchedulePrune({
     scheduleId,
     apply: Boolean(opts.yes),
     backend: await backendProfileQueryContext(opts),
     deadlineMs: deadlineOption(opts),
     removeAgent,
   });
-  process.stdout.write(`${opts.json ? JSON.stringify(report) : format(report)}\n`);
-  process.exitCode = exitCode(report);
+  process.stdout.write(`${opts.json ? JSON.stringify(report) : formatSchedulePrune(report)}\n`);
+  process.exitCode = schedulePruneExitCode(report);
 }
 
 function announceRetryKey(idempotencyKey, opts) {

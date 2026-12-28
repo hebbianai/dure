@@ -7,31 +7,7 @@ async fn scheduled() -> (TempDir, ServiceState, DispatchStopSeed, ChatConversati
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let seed = seed_dispatch_stop(&state, &root, SpawnWorkspaceOwnership::DureOwned).await;
     install_runtime(&mut state, seed.provider_id.clone(), None);
-    let request: SchedulePutRequestV1 = serde_json::from_value(json!({
-        "schemaVersion":1,"scheduleId":"daily","expectedRevision":0,
-        "idempotencyKey":"create","name":"Daily","enabled":true,
-        "expression":"* * * * *","timezone":"UTC",
-        "runTemplate":{"projectId":"dispatch-project","providerId":"codex","prompt":"Review"}
-    }))
-    .unwrap();
-    state.store.put_schedule(&request, 0).await.unwrap();
-    state
-        .store
-        .claim_schedule_occurrence(&request.schedule_id, 1, 60000, KEY, 60000)
-        .await
-        .unwrap()
-        .unwrap();
-    let operation = seed.spawn_operation_id.as_str();
-    state
-        .store
-        .bind_schedule_spawn(KEY, operation)
-        .await
-        .unwrap();
-    state
-        .store
-        .finish_schedule_launch(KEY, Some(operation), None, 60001)
-        .await
-        .unwrap();
+    register_run(&state, &seed, false).await;
     let binding = state
         .store
         .agent_interaction_for_agent(&seed.agent_id)
@@ -49,6 +25,42 @@ async fn scheduled() -> (TempDir, ServiceState, DispatchStopSeed, ChatConversati
     )
 }
 
+async fn register_run(state: &ServiceState, seed: &DispatchStopSeed, manual: bool) {
+    let request: SchedulePutRequestV1 = serde_json::from_value(json!({
+        "schemaVersion":1,"scheduleId":"daily","expectedRevision":0,
+        "idempotencyKey":"create","name":"Daily","enabled":true,
+        "expression":"* * * * *","timezone":"UTC",
+        "runTemplate":{"projectId":"dispatch-project","providerId":"codex","prompt":"Review"}
+    }))
+    .unwrap();
+    state.store.put_schedule(&request, 0).await.unwrap();
+    if manual {
+        state
+            .store
+            .run_schedule_once(&request.schedule_id, 1, KEY, 60000)
+            .await
+            .unwrap();
+    } else {
+        state
+            .store
+            .claim_schedule_occurrence(&request.schedule_id, 1, 60000, KEY, 60000)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let operation = seed.spawn_operation_id.as_str();
+    state
+        .store
+        .bind_schedule_spawn(KEY, operation)
+        .await
+        .unwrap();
+    state
+        .store
+        .finish_schedule_launch(KEY, Some(operation), None, 60001)
+        .await
+        .unwrap();
+}
+
 async fn read(state: &ServiceState, capabilities: &[String]) -> Value {
     schedule_runtime::invoke(
         state,
@@ -63,6 +75,91 @@ async fn read(state: &ServiceState, capabilities: &[String]) -> Value {
 
 async fn cleanup(state: &ServiceState) -> Value {
     read(state, &["schedule.cleanup_v1".into()]).await["cleanup"].clone()
+}
+
+async fn terminal() -> (TempDir, ServiceState, DispatchStopSeed, PathBuf, Value) {
+    let (root, state, _, _) = fixture(Vec::new()).await;
+    let seed = seed_native_dispatch_stop(&state, &root).await;
+    register_run(&state, &seed, false).await;
+    let path = state
+        .hmux_identity
+        .discovery_root
+        .join("current-session.json");
+    let host = runtime_native_rehost_tests::ready_hmux_session_json(
+        seed.current_session.as_ref().unwrap(),
+        "dispatch-conversation-current",
+        None,
+        Some(1),
+    );
+    fs::write(&path, host.to_string()).unwrap();
+    (root, state, seed, path, host)
+}
+
+#[tokio::test]
+async fn a_manual_start_has_a_name_but_no_revision() {
+    let (root, state, _, _) = fixture(Vec::new()).await;
+    let seed = seed_native_dispatch_stop(&state, &root).await;
+    register_run(&state, &seed, true).await;
+    let fact = cleanup(&state).await;
+    assert_eq!(fact["name"], "dispatch-agent");
+    assert_eq!(fact["reason"], "manual");
+    assert!(fact.get("revision").is_none());
+}
+
+#[tokio::test]
+async fn an_idle_terminal_is_bound_to_the_exact_host_revision() {
+    let (_root, state, seed, path, mut host) = terminal().await;
+    let proof = cleanup(&state).await;
+    assert!(proof["revision"].is_string(), "{proof}");
+    let preview = preview_stop_with_workspace_disposition(
+        &state,
+        "plan",
+        &seed.spawn_operation_id,
+        "preserve",
+    )
+    .await
+    .unwrap();
+    let mut body = apply_body(&preview);
+    body["cleanup"] = proof["revision"].clone();
+    assert!(
+        schedule_runtime::cleanup::confirm(
+            &state,
+            &seed.spawn_operation_id,
+            proof["revision"].as_str().unwrap()
+        )
+        .await
+        .is_some()
+    );
+    host["agentRuntimeState"]["revision"] = json!("2");
+    fs::write(&path, host.to_string()).unwrap();
+    assert_ne!(cleanup(&state).await["revision"], proof["revision"]);
+    let err = call_dispatch_stop(&state, "confirm", "dispatch.stop.apply", body)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "agent_dispatch_stop_conflict");
+    assert_eq!(runtime_close_count(&state, &seed.agent_id).await, 0);
+}
+
+#[tokio::test]
+async fn a_working_or_unreadable_terminal_stays() {
+    let (_root, state, _, path, mut host) = terminal().await;
+    host["agentRuntimeState"]["activity"] = json!("working");
+    fs::write(&path, host.to_string()).unwrap();
+    assert_eq!(cleanup(&state).await["reason"], "working");
+    fs::write(&path, "{}").unwrap();
+    assert_eq!(cleanup(&state).await["reason"], "unreadable");
+}
+
+#[tokio::test]
+async fn terminal_agents_keep_the_worktree_and_manager_protections() {
+    let (_root, state, seed, _, _) = terminal().await;
+    fs::write(seed.checkout.join("local"), "mine").unwrap();
+    assert_eq!(cleanup(&state).await["reason"], "worktree");
+    known_agent(&state, "worker", "worker-project").await;
+    agent_manager_tests::choose(&state, &["worker"], json!({"agentId":seed.agent_id}))
+        .await
+        .unwrap();
+    assert_eq!(cleanup(&state).await["reason"], "manager");
 }
 
 #[tokio::test]

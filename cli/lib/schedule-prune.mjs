@@ -1,6 +1,6 @@
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { isScheduleRuntimeIdle, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
+import { isScheduleRuntimeIdle, scheduleRuntimeStatus, SCHEDULE_CLEANUP_CAPABILITY, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
 import { formatAgentRemovalReport } from "./agent-remove-command.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { listRunRecords } from "./run-agent-selection.mjs";
@@ -8,24 +8,41 @@ import { collectScheduleCommand, errorReport, MAX_SCHEDULE_OCCURRENCES, occurren
 
 /** The Agent ID a schedule occurrence launched, from its Run record. */
 async function occurrenceAgentId({ backend, requestBackend, operationId }) {
-  try {
-    const listed = await listRunRecords({ backend, requestBackend, selector: operationId });
-    if (listed.error) return { error: listed.error };
-    const run = listed.page.runs.find((entry) => entry.operationId === operationId);
-    return run ? { agentId: run.agentId }
-      : { error: { code: "run_not_found", message: `No Run record on backend ${backend.profile.id} matches ${operationId}.` } };
-  } catch (error) {
-    return { error: backendRequestFailure(error, backend.profile) };
-  }
+  const listed = await listRunRecords({ backend, requestBackend, selector: operationId });
+  if (listed.error) return { error: listed.error };
+  const run = listed.page.runs.find((entry) => entry.operationId === operationId);
+  return run ? { agentId: run.agentId }
+    : { error: { code: "run_not_found", message: `No Run record on backend ${backend.profile.id} matches ${operationId}.` } };
 }
 
-/**
- * Stops the idle Runs one schedule launched: Runs that hold a runtime but run
- * no turn (see isScheduleRuntimeIdle). Without `apply` it only lists them.
- * Each Run is removed through `removeAgent`, the path `dure remove` takes, so its
- * workspace is kept. A working, sleeping or unobserved Run is left alone and
- * counted by status; a stopped one has nothing left to stop.
- */
+const reasons = {
+  manual: "started by hand",
+  prompt: "messages to an existing agent",
+  pending: "pending start",
+  failed: "failed to start",
+  removed: "already removed",
+  working: "still working",
+  input: "written to after launch",
+  manager: "manages other agents",
+  history: "complete input history unavailable",
+  worktree: "worktree has uncommitted or untracked changes, commits outside the default branch, or could not be verified",
+  unreadable: "agent state unreadable",
+  asleep: "asleep without a report",
+};
+
+function protection({ agentId, trigger, launchState, cleanup, runtime, run }, status) {
+  if (agentId) return "prompt";
+  if (trigger.kind !== "scheduled") return "manual";
+  if (launchState !== "started") return launchState;
+  if (cleanup?.reason) return Object.hasOwn(reasons, cleanup.reason) ? cleanup.reason : "unreadable";
+  if (!cleanup?.revision) return "unreadable";
+  if (run?.completed && runtime?.state === "observed") return "history";
+  if (status === "providerWorking") return "working";
+  if (status === "asleep") return run?.completed ? null : "asleep";
+  if (status === "stopped") return "removed";
+  return isScheduleRuntimeIdle(runtime) ? null : "unreadable";
+}
+
 export async function collectSchedulePrune({
   scheduleId, apply = false, backend, deadlineMs, removeAgent, requestBackend = performBackendProfileRequest,
 }) {
@@ -35,33 +52,50 @@ export async function collectSchedulePrune({
       message: `Backend ${profile.id} does not report the runtime of scheduled Runs, so idle Runs cannot be ` +
         "told apart. Update the backend, or remove each Run with dure remove." });
   }
-  const read = await collectScheduleCommand({ action: "occurrences", scheduleId, backend, deadlineMs, requestBackend });
-  if (read.kind === "dure.schedules.error") return { ...read, action: "prune" };
-  const { occurrences, ...base } = read;
+  // Older backends only observe unreported Runs and resolve the Agent ID on apply.
+  const guarded = profile?.expected?.capabilities?.includes(SCHEDULE_CLEANUP_CAPABILITY);
+  const options = { scheduleId, backend, deadlineMs: deadlineMs ?? (guarded ? 10_000 : undefined), requestBackend };
+  const shown = guarded && await collectScheduleCommand({ ...options, action: "show" });
+  if (shown?.error) return { ...shown, action: "prune" };
+  const messages = Boolean(shown?.schedule?.agentPrompt);
+  const read = messages ? shown : await collectScheduleCommand({ ...options, action: "occurrences", cleanup: guarded });
+  if (read.error) return { ...read, action: "prune" };
+  const { occurrences = [], schedule, ...base } = read;
   const runs = [];
   const skipped = {};
-  // Only a started Run that has not reported carries a runtime observation.
-  // A prompt for an agent that exists started none: its agent is not the
-  // schedule's to remove.
-  const started = (item) => item.launchState === "started" && item.runtime && item.agentId === undefined;
-  for (const occurrence of occurrences.filter(started)) {
-    const runtimeStatus = scheduleRuntimeStatus(occurrence.runtime);
-    if (isScheduleRuntimeIdle(occurrence.runtime)) {
-      runs.push({ idempotencyKey: occurrence.idempotencyKey, operationId: occurrence.operationId, runtimeStatus,
-        status: occurrenceStatus(occurrence) });
-    } else if (runtimeStatus !== "stopped") {
-      skipped[runtimeStatus] = (skipped[runtimeStatus] ?? 0) + 1;
+  const leftAlone = [];
+  for (const item of occurrences) {
+    const { idempotencyKey, operationId, runtime, cleanup } = item;
+    const started = item.launchState === "started" && runtime && item.agentId === undefined;
+    if (!guarded && !started) continue;
+    const runtimeStatus = scheduleRuntimeStatus(runtime);
+    const row = { idempotencyKey, operationId, runtimeStatus, status: item.run?.completed ? "Finished" : occurrenceStatus(item) };
+    if (guarded) Object.assign(row, { agentId: cleanup?.agentId ?? item.agentId, name: cleanup?.name,
+      scheduledForMs: item.trigger.scheduledForMs, blockedReason: item.blockedReason });
+    const reason = guarded ? protection(item, runtimeStatus) : !isScheduleRuntimeIdle(runtime);
+    if (reason) {
+      if (started && runtimeStatus !== "stopped") skipped[runtimeStatus] = (skipped[runtimeStatus] ?? 0) + 1;
+      if (guarded) leftAlone.push({ ...row, reason, message: reasons[reason] });
+      continue;
     }
-  }
-  if (apply) {
-    for (const run of runs) {
-      const agent = await occurrenceAgentId({ backend, requestBackend, operationId: run.operationId });
-      run.stop = agent.error ? { apiVersion: "dure.agent-stop/v1", ok: false, error: agent.error }
-        : await removeAgent(agent.agentId, backend);
+    if (guarded && runtime.state === "observed") row.warning = "Dure can't tell whether someone typed in this terminal.";
+    if (apply) {
+      try {
+        if (guarded) {
+          row.stop = await removeAgent(row.agentId, backend, { operationId, revision: cleanup.revision });
+        } else {
+          const agent = await occurrenceAgentId({ backend, requestBackend, operationId });
+          row.stop = agent.error ? { apiVersion: "dure.agent-stop/v1", ok: false, error: agent.error }
+            : await removeAgent(agent.agentId, backend);
+        }
+      } catch (error) {
+        row.stop = { apiVersion: "dure.agent-stop/v1", ok: false, error: backendRequestFailure(error, profile) };
+      }
     }
+    runs.push(row);
   }
   return { ...base, kind: "dure.schedules.prune", action: "prune", complete: occurrences.length < MAX_SCHEDULE_OCCURRENCES,
-    scheduleId, applied: apply, runs, skipped };
+    scheduleId, applied: apply, runs, skipped, ...(guarded ? { messages, leftAlone } : {}) };
 }
 
 export function schedulePruneExitCode(report) {
@@ -83,6 +117,7 @@ export function formatSchedulePrune(report) {
       (report.error.message ? `\n${report.error.message}` : "");
   }
   const { scheduleId, runs, applied } = report;
+  if (report.messages) return `Schedule ${scheduleId} sends messages to an existing agent. Nothing to prune.`;
   const stopped = runs.filter((run) => run.stop?.ok).length;
   const lines = [runs.length === 0
     ? `Schedule ${scheduleId}: no idle Runs to stop.`
@@ -90,14 +125,23 @@ export function formatSchedulePrune(report) {
       ? `Schedule ${scheduleId}: stopped ${stopped} of ${plural(runs.length, "idle Run")}; workspaces are kept.`
       : `Schedule ${scheduleId}: ${plural(runs.length, "idle Run")} would be stopped; workspaces are kept.`];
   if (runs.length > 0) {
-    lines.push(applied ? "RUN KEY\tRESULT" : "RUN KEY\tSTATUS");
+    const columns = report.leftAlone ? "AGENT\tRUN TIME\t" + (applied ? "STATUS\t" : "") : "";
+    lines.push(`RUN KEY\t${columns}${applied ? "RESULT" : "STATUS"}`);
     for (const run of runs) {
-      lines.push(`${run.idempotencyKey}\t${applied ? formatAgentRemovalReport(run.stop, run.operationId) : run.status}`);
+      const agent = run.name ? `${run.name} (${run.agentId})\t${new Date(run.scheduledForMs).toISOString()}\t` : "";
+      const status = applied && !report.leftAlone ? "" : run.status + (applied ? "\t" : "");
+      const result = applied ? formatAgentRemovalReport(run.stop, run.name ?? run.operationId) : run.warning ? " — " + run.warning : "";
+      lines.push(`${run.idempotencyKey}\t${agent}${status}${result}`);
     }
   }
   const skipped = Object.entries(report.skipped).map(([status, count]) => SKIPPED_LABELS[status]?.(count) ??
     `${count} ${status}`);
-  if (skipped.length > 0) lines.push(`Left alone: ${skipped.join(", ")}.`);
+  if (report.leftAlone) {
+    for (const [reason, group] of Map.groupBy(report.leftAlone, row => row.reason)) {
+      const names = group.map(row => row.name ?? row.agentId ?? row.idempotencyKey);
+      lines.push(`Left alone: ${group.length} ${reasons[reason]} (${names.join(", ")})`);
+    }
+  } else if (skipped.length > 0) lines.push(`Left alone: ${skipped.join(", ")}.`);
   if (!report.complete) lines.push(`Read the newest ${MAX_SCHEDULE_OCCURRENCES} occurrences only; older Runs are not included.`);
   if (!applied && runs.length > 0) {
     lines.push(`Stop them: ${dureCommandLine(["schedule", "prune", scheduleId, "--backend", report.source.profileId, "--yes"])}`);

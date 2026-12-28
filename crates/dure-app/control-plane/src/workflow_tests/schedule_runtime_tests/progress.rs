@@ -584,6 +584,15 @@ async fn recovery_before_ten_minutes(evidence: &str) {
             "Done",
         )
         .await;
+        let form = ScheduleForm::of(&["schedule.cleanup_v1".into()]);
+        let body = json!({"schemaVersion":1,"idempotencyKey":"run-daily-2","includeRuntime":true});
+        let result = schedule_runtime::invoke(&state, form, "schedule.inspect", &body)
+            .await
+            .unwrap();
+        let run = &result["occurrence"];
+        assert_eq!(run["run"]["completed"], true);
+        assert_eq!(run["cleanup"]["reason"], "history");
+        assert!(run["cleanup"].get("revision").is_none());
     } else {
         host["agentRuntimeState"]["turn_completed_count"] = json!("1");
     }

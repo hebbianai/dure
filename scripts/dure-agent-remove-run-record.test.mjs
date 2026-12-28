@@ -66,6 +66,7 @@ describe("removing a Run the app has not opened", () => {
       cleanup: { operationId: run.operationId, revision: "a".repeat(64) } });
     expect(report.ok).toBe(false);
     expect(report.error.message).toMatch(/changed|in use/i);
+    expect(report.error.message).toContain("schedule prune");
     expect(f.operations()).toEqual(["agent_spawn.list", "dispatch.stop.status", "dispatch.stop.apply"]);
     expect(f.bodies().at(-1)).toMatchObject({ expectedJournalRevision: 1, planToken: `sha256:${"a".repeat(64)}`, cleanup: "a".repeat(64) });
     expect(f.requestBackend.mock.calls.at(-1)[1].requiredCapabilities).toContain("schedule.cleanup_v1");

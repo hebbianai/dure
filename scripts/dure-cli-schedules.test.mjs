@@ -982,20 +982,30 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
     expect(manifest.identity.capabilities).toContain("schedule.cleanup_v1");
   });
 
+  it("offers only prune and rejects the unreleased clean command without a request", () => {
+    const fixture = installRemoteFixture();
+    const help = run(fixture, ["--help"]);
+    expect(help.stdout).toContain("dure schedule prune");
+    expect(help.stdout).not.toContain("dure schedule clean");
+    expect(help.stdout).toMatch(/finished/i);
+    expect(run(fixture, ["clean", "nightly", "--yes"]).status).not.toBe(0);
+    expect(requested(fixture)).toEqual([]);
+  });
+
   it("previews one schedule as JSON on the selected SSH backend", () => {
     const fixture = installRemoteFixture({ capabilities: ["schedule.cleanup_v1", "schedule.progress_v1", "schedule.runtime_observation_v1"] });
-    const result = run(fixture, ["clean", "nightly", "--backend", "remote", "--json"]);
+    const result = run(fixture, ["prune", "nightly", "--backend", "remote", "--json"]);
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ kind: "dure.schedules.clean", applied: false, scheduleId: "nightly",
+    expect(JSON.parse(result.stdout)).toMatchObject({ kind: "dure.schedules.prune", applied: false, scheduleId: "nightly",
       runs: [{ agentId: "agent-fixture", name: "Review", status: expect.stringContaining("sign-in required") }] });
     expect(requested(fixture).map(r => r.operation)).toEqual(["schedule.show", "schedule.occurrences"]);
   });
 
   it.each([[], ["first", "second"], ["--all"], ["nightly", "--all"], ["nightly", "--all-backends"]])("requires exactly one schedule (%s)", (...args) => {
     const fixture = installRemoteFixture();
-    const result = run(fixture, ["clean", ...args, "--yes"]);
+    const result = run(fixture, ["prune", ...args, "--yes"]);
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toMatch(/schedule clean|--all/);
+    expect(result.stderr).toMatch(/schedule prune|--all/);
     expect(requested(fixture)).toEqual([]);
   });
 
