@@ -5,7 +5,7 @@ import path from "node:path";
 import { sendTrackedMessage, readMessageTracking, queryTrackedMessage } from "../cli/lib/tracked-message.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import { formatDelivery } from "../cli/lib/send-command.mjs";
-import { deferredWake, inboxReadWakeNotice } from "../cli/lib/deferred-wake.mjs";
+import { deferredWake, formatLimitMenuWait, inboxReadWakeNotice } from "../cli/lib/deferred-wake.mjs";
 import { BACKEND_TRANSPORT_API_VERSION, BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { parseBackendProfiles } from "../cli/lib/backend-profiles.mjs";
 import { runAnswer } from "../cli/lib/run-answer.mjs";
@@ -293,6 +293,101 @@ test("a deferred wake explains why no prompt was written, without implying a res
   expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("or what a person's Enter opened there (such as a /model list)");
   expect(deferredWake([{ wake: { state: "triggered", effectRef: "effect" } }])).toBeNull();
   expect(deferredWake(undefined)).toBeNull();
+});
+
+test("an Antigravity limit-menu wake names the menu and its reset clock, without calling readWaits for other wakes (#5049)", async () => {
+  const sameDayNow = new Date(2026, 6, 15, 20, 0).getTime();
+  const resetAt938 = new Date(2026, 6, 15, 21, 38).getTime();
+  expect(formatLimitMenuWait(resetAt938, sameDayNow)).toBe(
+    "Waits until Antigravity's limit menu is closed (the limit resets at 9:38 PM)",
+  );
+  expect(formatLimitMenuWait(null, sameDayNow)).toBe(
+    "Waits until Antigravity's limit menu is closed",
+  );
+  expect(formatLimitMenuWait(sameDayNow - 1_000, sameDayNow)).toBe(
+    "Waits until Antigravity's limit menu is closed",
+  );
+
+  const queued = [{ wake: { state: "queued_until_next_turn", reasonCode: "hmux_input_limit_menu" } }];
+  expect(deferredWake(queued, { limitResetsAtMs: resetAt938, nowMs: sameDayNow })).toEqual({
+    reason: "wake_deferred",
+    wakeReasonCode: "hmux_input_limit_menu",
+    limitResetsAtMs: resetAt938,
+    message: "Waits until Antigravity's limit menu is closed (the limit resets at 9:38 PM)",
+  });
+
+  // Tracked send reads recovery waits only when a wake is held behind the limit menu.
+  const futureReset = Date.now() + 60 * 60_000;
+  const agyLive = {
+    session: {
+      ...live.session,
+      provider: { id: "antigravity" },
+      runtime: {
+        ...live.session.runtime,
+        agentRuntimeState: { terminalEpoch: "epoch", limitMenuSinceMs: Date.now() - 10_000 },
+      },
+    },
+  };
+  const readWaits = vi.fn(async () => ({
+    waits: [],
+    limits: [],
+    waitedLimits: [],
+    limitMenus: [{ terminalEpoch: "epoch", sinceUnixMs: agyLive.session.runtime.agentRuntimeState.limitMenuSinceMs, resetsAtMs: futureReset }],
+  }));
+  const options = { ...fixture(), querySession: vi.fn(async () => agyLive), readWaits };
+  const sent = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", {
+    ...options,
+    request: async (_, method) => method.startsWith("dispatch.context") ? context : { deliveries: queued },
+  });
+  expect(readWaits).toHaveBeenCalledTimes(1);
+  expect(sent.limitResetsAtMs).toBe(futureReset);
+  const agent = { id: "agent-1", name: "worker" };
+  const text = formatDelivery(agent, sent, { json: false });
+  expect(text).toContain("Waits until Antigravity's limit menu is closed (the limit resets at ");
+  const report = JSON.parse(formatDelivery(agent, sent, { json: true }));
+  expect(report.diagnostic).toMatchObject({
+    reason: "wake_deferred",
+    wakeReasonCode: "hmux_input_limit_menu",
+    limitResetsAtMs: futureReset,
+    message: expect.stringContaining("Waits until Antigravity's limit menu is closed (the limit resets at "),
+  });
+
+  // `dure wait --message --timeout 0` surfaces the same line and reset time.
+  const tracking = readMessageTracking(sent.receipt.receiptPath);
+  const progress = {
+    interactionId: tracking.query.interactionId,
+    acceptedAtMs: 1,
+    deliveries: [{ delivery: { receiptId: "delivery-1", wake: queued[0].wake }, queuedAtMs: 1, observedAtMs: null, acknowledgedAtMs: null }],
+  };
+  const waited = await collectWait(parseWaitArguments(["--message", sent.receipt.receiptPath, "--timeout", "0"]), {
+    backend,
+    tracking,
+    queryMessage: (args) => queryTrackedMessage({
+      ...args,
+      request: async () => progress,
+      querySession: async () => agyLive,
+      readWaits,
+    }),
+  });
+  expect(waited).toMatchObject({
+    exitCode: 124,
+    diagnostic: {
+      wakeReasonCode: "hmux_input_limit_menu",
+      limitResetsAtMs: futureReset,
+      message: expect.stringContaining("Waits until Antigravity's limit menu is closed (the limit resets at "),
+    },
+  });
+
+  // A normal wake does not issue a recovery-waits call.
+  const unusedReadWaits = vi.fn();
+  await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", {
+    ...fixture(),
+    readWaits: unusedReadWaits,
+    request: async (_, method) => method.startsWith("dispatch.context")
+      ? context
+      : { deliveries: [{ wake: { state: "triggered", effectRef: "effect" } }] },
+  });
+  expect(unusedReadWaits).not.toHaveBeenCalled();
 });
 
 test("a Session reading its own inbox learns why its messages have no wake line yet and what ends the wait", () => {

@@ -22,6 +22,7 @@ fn working(ends_turn: fn(&ProgramStatusProjection) -> bool) -> TerminalReplay {
         ends_turn,
         silenced: false,
         menu_row: |_| None,
+        limit_menu_heading: |_| None,
     });
     begins_turn(&mut replay);
     replay

@@ -43,6 +43,8 @@ pub(crate) struct NativeFailures {
     sent: BTreeSet<Episode>,
     /// The open episodes this pass read.
     failing: BTreeSet<Episode>,
+    /// The open usage-limit menus this pass read.
+    limit_menus: BTreeSet<(AgentIdV1, String, u64)>,
     /// The Agents of this pass whose switched runtime the owner waits on.
     watched: BTreeSet<AgentIdV1>,
     /// The watched Agents this pass read unchanged.
@@ -70,6 +72,7 @@ impl NativeFailures {
             wake,
             sent: BTreeSet::new(),
             failing: BTreeSet::new(),
+            limit_menus: BTreeSet::new(),
             watched: BTreeSet::new(),
             unchanged_watched: BTreeSet::new(),
             recovering: BTreeSet::new(),
@@ -126,6 +129,16 @@ impl HostReader for NativeFailures {
     }
 
     fn read(&mut self, _state: &ServiceState, reading: &HostReading) {
+        let open_limit_menu = reading
+            .runtime
+            .limit_menu_since_unix_ms()
+            .map(|since| (reading.terminal_epoch(), since));
+        self.limits
+            .saw_limit_menu(&reading.agent_id, open_limit_menu);
+        if let Some((epoch, since)) = open_limit_menu {
+            self.limit_menus
+                .insert((reading.agent_id.clone(), epoch.to_owned(), since));
+        }
         if self.watched.contains(&reading.agent_id) {
             if self.watches.read(reading) {
                 self.unchanged_watched.insert(reading.agent_id.clone());
@@ -168,12 +181,14 @@ impl HostReader for NativeFailures {
 
     fn finish(&mut self, complete: bool) {
         let failing = std::mem::take(&mut self.failing);
+        let limit_menus = std::mem::take(&mut self.limit_menus);
         let unchanged = std::mem::take(&mut self.unchanged_watched);
         self.watched.clear();
         self.recovering.clear();
         self.quota_groups.clear();
         if complete {
             self.limits.retain_dialog_turns(&self.dialogs);
+            self.limits.retain_limit_menus(&limit_menus);
         }
         self.dialogs.clear();
         for agent_id in self.watches.finish(&unchanged, complete) {

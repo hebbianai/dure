@@ -1,5 +1,5 @@
 use super::{
-    ControlReceiptState, FrameBody, Hello, HelloAck, InputReceiptState,
+    ControlReceiptState, DismissLimitMenuState, FrameBody, Hello, HelloAck, InputReceiptState,
     ManagedProviderStopReceiptState, OperationReceiptReason, ProcessProof, ProtocolVersion,
     ResizeReceiptState, SessionFence, StandaloneTerminateReceiptState, VersionRange, WireFrame,
 };
@@ -398,6 +398,24 @@ fn validate_body(
             )?;
             validate_managed_provider_stop_receipt(frame)
         }
+        FrameBody::DismissLimitMenu(frame) => {
+            request_id("dismiss_limit_menu.request_id", &frame.request_id, limits)
+        }
+        FrameBody::DismissLimitMenuReceipt(frame) => {
+            request_id(
+                "dismiss_limit_menu_receipt.request_id",
+                &frame.request_id,
+                limits,
+            )?;
+            let requires_reason = matches!(
+                frame.state,
+                DismissLimitMenuState::Refused | DismissLimitMenuState::Failed
+            );
+            if requires_reason != frame.reason.is_some() {
+                return Err(inconsistent("dismiss_limit_menu_receipt.reason"));
+            }
+            Ok(())
+        }
         FrameBody::ManagedAuthorizationGrantRequest(frame) => request_id(
             "managed_authorization_grant_request.request_id",
             &frame.request_id,
@@ -718,6 +736,11 @@ fn validate_agent_runtime_state_projection(
                 && projection.held_prompts.is_none()))
     {
         return Err(inconsistent("agent_runtime_state.input_reason"));
+    }
+    if projection.limit_menu_since_unix_ms.is_some()
+        && projection.lifecycle != AgentRuntimeLifecycle::Running
+    {
+        return Err(inconsistent("agent_runtime_state.limit_menu_since_unix_ms"));
     }
     Ok(())
 }
@@ -1648,6 +1671,61 @@ mod tests {
     }
 
     #[test]
+    fn dismiss_limit_menu_receipt_requires_reason_only_when_not_written() {
+        use crate::{DismissLimitMenuReceipt, DismissLimitMenuRefusal};
+
+        assert!(
+            frame(FrameBody::DismissLimitMenuReceipt(
+                DismissLimitMenuReceipt {
+                    request_id: "dismiss-1".into(),
+                    state: DismissLimitMenuState::Written,
+                    reason: None,
+                }
+            ))
+            .validate(&FrameLimits::default())
+            .is_ok()
+        );
+        assert!(
+            frame(FrameBody::DismissLimitMenuReceipt(
+                DismissLimitMenuReceipt {
+                    request_id: "dismiss-1".into(),
+                    state: DismissLimitMenuState::Written,
+                    reason: Some(DismissLimitMenuRefusal::NotOpen),
+                }
+            ))
+            .validate(&FrameLimits::default())
+            .is_err()
+        );
+        for state in [
+            DismissLimitMenuState::Refused,
+            DismissLimitMenuState::Failed,
+        ] {
+            assert!(
+                frame(FrameBody::DismissLimitMenuReceipt(
+                    DismissLimitMenuReceipt {
+                        request_id: "dismiss-1".into(),
+                        state,
+                        reason: None,
+                    }
+                ))
+                .validate(&FrameLimits::default())
+                .is_err()
+            );
+            assert!(
+                frame(FrameBody::DismissLimitMenuReceipt(
+                    DismissLimitMenuReceipt {
+                        request_id: "dismiss-1".into(),
+                        state,
+                        reason: Some(DismissLimitMenuRefusal::PersonActive),
+                    }
+                ))
+                .validate(&FrameLimits::default())
+                .is_ok()
+            );
+        }
+    }
+
+    #[test]
     fn receipt_reasons_must_match_the_operation_and_final_state() {
         let impossible = [
             frame(FrameBody::InputReceipt(InputReceipt {
@@ -2110,6 +2188,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         let sender = |agent_id: Option<&str>, label: Option<&str>, messages| HeldMessageSender {
             agent_id: agent_id.map(str::to_owned),
@@ -2216,6 +2295,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         let draft = |revision: u64, preview: String| HeldDraftProjection { revision, preview };
         let longest = format!("{}…", "x".repeat(MAX_HELD_DRAFT_PREVIEW_CHARS));
@@ -2307,6 +2387,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         let state = frame(FrameBody::AgentRuntimeState(valid.clone()));
         assert!(state.validate(&FrameLimits::default()).is_ok());
@@ -2520,6 +2601,7 @@ mod tests {
                 startup_gate: None,
                 input_reason: None,
                 fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
             }),
             provider_conversation_identity: None,
             process_load: None,
@@ -2740,6 +2822,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(busy.clone()))
@@ -2985,6 +3068,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(projection.clone()))
@@ -3134,6 +3218,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(failed.clone()))
@@ -3307,6 +3392,7 @@ mod tests {
             input_reason: None,
             startup_gate: Some(AgentStartupGate::Login),
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(signed_out.clone()))
@@ -3428,6 +3514,7 @@ mod tests {
             startup_gate: None,
             input_reason: Some(AgentInputReason::TerminalDialog),
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(dialog.clone()))
@@ -3614,6 +3701,67 @@ mod tests {
     }
 
     #[test]
+    fn limit_menu_since_rides_only_beside_a_running_agent() {
+        let running = AgentRuntimeStateProjection {
+            approval_request: None,
+            question_request: None,
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: 2,
+            observed_through_output_seq: 4,
+            lifecycle: AgentRuntimeLifecycle::Running,
+            activity: AgentRuntimeActivity::Waiting,
+            attention: AgentRuntimeAttention::Error,
+            attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
+            attention_id: Some("attention-2".into()),
+            source: AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 1,
+            last_turn_by_person: false,
+            program_status: None,
+            background_work: false,
+            scheduled_only: false,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+            fresh_prompt: None,
+            limit_menu_since_unix_ms: Some(1_000),
+        };
+        assert!(
+            frame(FrameBody::AgentRuntimeState(running.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        assert_eq!(
+            serde_json::to_value(&running).unwrap()["limit_menu_since_unix_ms"],
+            1_000
+        );
+        let closed = AgentRuntimeStateProjection {
+            limit_menu_since_unix_ms: None,
+            ..running.clone()
+        };
+        assert!(
+            serde_json::to_value(&closed)
+                .unwrap()
+                .get("limit_menu_since_unix_ms")
+                .is_none()
+        );
+        let exited = AgentRuntimeStateProjection {
+            lifecycle: AgentRuntimeLifecycle::Exited,
+            attention: AgentRuntimeAttention::None,
+            attention_id: None,
+            ..running
+        };
+        assert_eq!(
+            frame(FrameBody::AgentRuntimeState(exited)).validate(&FrameLimits::default()),
+            Err(FrameValidationError::Inconsistent {
+                field: "agent_runtime_state.limit_menu_since_unix_ms",
+            })
+        );
+    }
+
+    #[test]
     fn a_held_prompts_wait_rides_only_beside_the_prompts_it_counts() {
         use crate::{AgentInputReason, HeldAgentPromptsProjection};
 
@@ -3647,6 +3795,7 @@ mod tests {
             startup_gate: None,
             input_reason: Some(AgentInputReason::HeldPrompts),
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         };
         assert!(
             frame(FrameBody::AgentRuntimeState(held.clone()))

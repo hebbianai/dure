@@ -9,9 +9,9 @@
  * what the person has in it.
  */
 
-import { AGENT_STEP, canSendAgain, DELIVERY_WAITING, sentAgainAs, visibleReceipt } from "@/lib/team/deliveryWait";
+import { AGENT_STEP, canSendAgain, DELIVERY_LIMIT_MENU, DELIVERY_WAITING, sentAgainAs, visibleReceipt } from "@/lib/team/deliveryWait";
 import { isSentSecret, type PrincipalId, type TeamMessage, type TeamParty } from "@/lib/team/teamModel";
-import { CLOCK, formatMomentIn } from "@/lib/ui/clockMoment";
+import { CLOCK, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
 import type { ComposerItem } from "./composerPictures";
 import { element } from "./dom";
 import { currentLanguage, t } from "./i18n";
@@ -105,7 +105,9 @@ export function messageCaption(options: {
 		waitingAgent !== undefined &&
 		!isOther &&
 		message.deletedAtMs === undefined &&
-		!!message.notDelivered?.some((hold) => hold.agent === waitingAgent && hold.reason === DELIVERY_WAITING);
+		!!message.notDelivered?.some(
+			(hold) => hold.agent === waitingAgent && (hold.reason === DELIVERY_WAITING || hold.reason === DELIVERY_LIMIT_MENU),
+		);
 	return { lines, waiting };
 }
 
@@ -180,12 +182,26 @@ export function createTalkDelivery(options: TalkDeliveryOptions) {
 			(message.notDelivered ?? [])
 				// Where its words stand again, what became of them is said there.
 				.filter(({ agent, reason }) => !canSendAgain(reason) || !options.stands(sentAgainAs(message, agent)))
-				.map(({ agent, reason }) => ({
-					parts: partsAround(
-						reason === AGENT_STEP && agent === compacting ? "talk.delivery.compacting" : DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
-						"agent",
-						nameOf(agent),
-					),
+				.map(({ agent, reason, untilMs }) => ({
+					parts:
+						reason === DELIVERY_LIMIT_MENU
+							? [
+									{
+										text:
+											untilMs !== undefined
+												? t("talk.delivery.limitMenuWithReset", {
+														time: momentLabelIn(currentLanguage(), untilMs, Date.now()),
+													})
+												: t("talk.delivery.limitMenu"),
+									},
+								]
+							: partsAround(
+									reason === AGENT_STEP && agent === compacting
+										? "talk.delivery.compacting"
+										: DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
+									"agent",
+									nameOf(agent),
+								),
 					...(partyOf(agent) && offers(message, reason) ? { again: agent } : {}),
 				})),
 		/** A line under `message`, with the button after it where it goes again.

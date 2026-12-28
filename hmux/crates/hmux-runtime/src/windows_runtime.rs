@@ -41,9 +41,10 @@ use hmux_host::local_discovery::{
 use hmux_host::local_protocol::{
     AGENT_RUNTIME_STATE_CAPABILITY, AGENT_STATE_REPORT_CAPABILITY,
     AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY, AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY,
-    AttachMode, AuthorizationPosture, ErrorCode, ErrorFrame,
+    AttachMode, AuthorizationPosture, DismissLimitMenuReceipt, DismissLimitMenuRefusal,
+    DismissLimitMenuState, ErrorCode, ErrorFrame,
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY, FrameBody, FrameCodec, FrameLimits,
-    HelloAck, InputReceipt, InputReceiptState, LifecycleState,
+    HelloAck, InputReceipt, InputReceiptState, LIMIT_MENU_DISMISS_CAPABILITY, LifecycleState,
     MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
     MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
     MANAGED_PROVIDER_SEMANTIC_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
@@ -225,6 +226,7 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
         hmux_host::local_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
+        LIMIT_MENU_DISMISS_CAPABILITY,
         PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
         PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
         PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
@@ -1528,6 +1530,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             ends_turn: dure_provider_hooks::program_status::ends_turn,
             silenced: dure_provider_hooks::conpty::silences_status(&packet.provider_id),
             menu_row: dure_provider_hooks::program_status::menu_row,
+            limit_menu_heading: dure_provider_hooks::program_status::limit_menu_heading,
         },
     )?;
     // ConPTY may keep the program's own status (OSC 7501) from the Host.
@@ -2813,6 +2816,10 @@ fn serve_client(
         .requested_capabilities
         .iter()
         .any(|capability| capability == MANAGED_PROVIDER_STOP_CAPABILITY);
+    let limit_menu_dismiss_requested = hello
+        .requested_capabilities
+        .iter()
+        .any(|capability| capability == LIMIT_MENU_DISMISS_CAPABILITY);
     let agent_state_report_requested = hello
         .requested_capabilities
         .iter()
@@ -2880,6 +2887,7 @@ fn serve_client(
     } else {
         if managed
             && (managed_stop_requested
+                || limit_menu_dismiss_requested
                 || agent_state_report_requested
                 || managed_agent_prompt)
         {
@@ -2973,6 +2981,11 @@ fn serve_client(
         && selected_capabilities
             .iter()
             .any(|capability| capability == MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY);
+    let limit_menu_dismiss = hello.requested_mode == AttachMode::Observer
+        && managed
+        && selected_capabilities
+            .iter()
+            .any(|capability| capability == LIMIT_MENU_DISMISS_CAPABILITY);
     let agent_state_report = hello.requested_mode == AttachMode::Observer
         && selected_capabilities
             .iter()
@@ -3264,6 +3277,45 @@ fn serve_client(
                         break;
                     }
                 }
+                FrameBody::DismissLimitMenu(request) => {
+                    let receipt = if !limit_menu_dismiss {
+                        DismissLimitMenuReceipt {
+                            request_id: request.request_id,
+                            state: DismissLimitMenuState::Refused,
+                            reason: Some(DismissLimitMenuRefusal::AuthorizationDenied),
+                        }
+                    } else if state.stopping.load(Ordering::Acquire) {
+                        DismissLimitMenuReceipt {
+                            request_id: request.request_id,
+                            state: DismissLimitMenuState::Refused,
+                            reason: Some(DismissLimitMenuRefusal::HostExiting),
+                        }
+                    } else {
+                        let escape = crate::input_transaction::dismiss_limit_menu_escape_intent();
+                        let _publication = lock(&state.structured_publication)?;
+                        let mut host = lock(&state.host)?;
+                        let outcome = match state.apply_pty_input_transaction(
+                            &mut host,
+                            crate::input_transaction::PtyInput::Structured(&escape),
+                            ControllerInputEffect::ControlOnly,
+                            crate::input_transaction::InputAdmission::DismissLimitMenu,
+                            Some(hmux_host::local_protocol::InputActor::Automated),
+                        )? {
+                            Ok(transaction) => transaction.outcome,
+                            Err(failure) => failure.outcome(),
+                        };
+                        crate::input_transaction::dismiss_limit_menu_receipt(
+                            request.request_id,
+                            outcome,
+                        )
+                    };
+                    state.enqueue(
+                        client_id,
+                        WindowsOutboundRecord::Control(Box::new(
+                            FrameBody::DismissLimitMenuReceipt(receipt),
+                        )),
+                    )?;
+                }
                 FrameBody::AgentStateReport(report) => {
                     let _publication = lock(&state.structured_publication)?;
                     let mut host = lock(&state.host)?;
@@ -3536,6 +3588,7 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
         let ingested = lock(&state.host)?.ingest_output(&state.fence, &buffer[..read])?;
         state.broadcast_classic_output(FrameBody::OutputDelta(ingested.delta));
         // A republished agent state observes this delta, so it follows it.
+        let runtime_state_changed = ingested.agent_runtime_state.is_some();
         if let Some(runtime_state) = ingested.agent_runtime_state {
             state.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
         }
@@ -3544,7 +3597,7 @@ fn output_loop(mut output: std::fs::File, state: Arc<WindowsServerState>) -> Res
             state.provider.write_all(&ingested.pty_replies)?;
         }
         // A brief waiting for the program's dialog to close looks again.
-        if ingested.program_records_changed {
+        if ingested.program_records_changed || runtime_state_changed {
             state.agent_prompt_admission.notify();
         }
     }

@@ -1,7 +1,15 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { followDeliveryWait } from "./deliveryWait";
+import type { TeamMessage } from "@/lib/team/teamModel";
+import { DELIVERY_LIMIT_MENU, followDeliveryWait, hasDeliveryWait } from "./deliveryWait";
 
 afterEach(() => vi.useRealTimers());
+
+it("counts Antigravity's limit-menu hold as a delivery wait", () => {
+	const msg = (reason: string) =>
+		({ notDelivered: [{ agent: "prn-a", reason }] }) as unknown as TeamMessage;
+	expect(hasDeliveryWait([msg(DELIVERY_LIMIT_MENU)])).toBe(true);
+	expect(hasDeliveryWait([msg("delivery.write_failed")])).toBe(false);
+});
 
 it("reads only a visible waiting page, without overlapping, and stops after release", async () => {
 	vi.useFakeTimers();

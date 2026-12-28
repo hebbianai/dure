@@ -924,3 +924,269 @@ async fn the_group_of_a_model_picked_inside_the_terminal_is_judged() {
         Some(resets_s * 1000)
     );
 }
+
+/// While Antigravity's limit menu is open before its reset, inbox wakes stay
+/// queued with `hmux_input_limit_menu`, `agent_recovery.waits` exposes the
+/// exact reset time in `limitMenus` (even with no error attention), and
+/// `dismiss_limit_menu` is never called. Once Dure's own reading shows the
+/// limit has reset, person activity still holds the menu; once quiet, Dure
+/// dismisses the menu and delivers waiting messages in order (#5049).
+#[tokio::test]
+async fn antigravity_limit_menu_holds_wakes_until_reset_then_dismisses_and_delivers_in_order() {
+    use std::collections::HashMap;
+
+    let mut agy = agy("gemini-neon").await;
+    let now_ms = crate::now_ms().unwrap();
+    let now_s = now_ms / 1000;
+    let opened_ms = (now_ms - 5 * 60_000) as u64;
+    let future_reset_s = now_s + 3600;
+    let future_reset_ms = future_reset_s * 1000;
+
+    // Bind a Dispatch to `g`'s exact session so inbox messages target it.
+    let authority = agy
+        .state()
+        .store
+        .agent_checkpoint_binding_authority(&agy.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut run_body = existing_session_run_body();
+    let session_json = json!({
+        "sessionId": authority.binding.session_id,
+        "workspaceId": authority.runtime_workspace_id,
+        "providerId": AGY,
+        "runnerPrincipal": authority.runner_principal,
+        "runnerInstance": authority.runner_instance,
+        "channelEpoch": authority.channel_epoch,
+        "hostInstanceId": authority.host_instance_id,
+        "terminalEpoch": authority.terminal_epoch,
+    });
+    run_body["session"] = session_json.clone();
+    run_body["idempotencyKey"] = json!("limit-menu-run-create");
+    run_body["createdAtMs"] = json!(now_ms - 60_000);
+    let created =
+        invoke_orchestration(agy.state(), "limit-menu-run-create", "run.create", run_body).await;
+    let context = created["receipt"]["context"].clone();
+
+    // Limit menu is open even with `attention = none` (no provider error event).
+    let mut menu_open = resting(3);
+    menu_open["limit_menu_since_unix_ms"] = json!(opened_ms);
+    agy.show(menu_open.clone());
+    agy.read_usage(
+        now_s - 60,
+        &[("Gemini Models", "5h", 100.0, Some(future_reset_s))],
+    );
+
+    // Send two messages while the limit is active.
+    let open_msg = |id: &str, body: &str, at_ms: i64| {
+        json!({
+            "schemaVersion": 1,
+            "session": session_json,
+            "expectedEndpointRef": context["endpointFence"]["endpointRef"],
+            "idempotencyKey": id,
+            "interactionId": id,
+            "title": id,
+            "descriptionMarkdown": body,
+            "openedAtMs": at_ms,
+        })
+    };
+    let first = invoke_orchestration(
+        agy.state(),
+        "msg-1",
+        "interaction.message.open.exact-session",
+        open_msg("msg-1", "First waiting message", now_ms - 120_000),
+    )
+    .await;
+    assert_eq!(
+        first["receipt"]["deliveries"][0]["wake"]["state"],
+        "queued_until_next_turn"
+    );
+    assert_eq!(
+        first["receipt"]["deliveries"][0]["wake"]["reasonCode"],
+        crate::interaction_wake::LIMIT_MENU_WAKE_REASON
+    );
+    let second = invoke_orchestration(
+        agy.state(),
+        "msg-2",
+        "interaction.message.open.exact-session",
+        open_msg("msg-2", "Second waiting message", now_ms - 119_000),
+    )
+    .await;
+    assert_eq!(
+        second["receipt"]["deliveries"][0]["wake"]["reasonCode"],
+        crate::interaction_wake::LIMIT_MENU_WAKE_REASON
+    );
+    assert!(
+        agy.prompts.limit_menu_dismiss_requests().is_empty(),
+        "Escape must never be attempted before the limit resets"
+    );
+    assert!(agy.prompts.requests().is_empty());
+
+    // `agent_recovery.waits` exposes `limitMenus` for CLI (`dure send`) even without `attention_id`.
+    let waits = agy.waits().await;
+    assert_eq!(
+        waits["limitMenus"],
+        json!([{
+            "agentId": agy.agent_id,
+            "terminalEpoch": authority.terminal_epoch,
+            "sinceUnixMs": opened_ms,
+            "resetsAtMs": future_reset_ms,
+        }])
+    );
+
+    // Work personal delivery helper sees the exact future reset timestamp.
+    let selection = agy
+        .state()
+        .store
+        .agent_runtime_selection(&agy.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let inspected = crate::query_hmux_with_lifecycle(
+        &agy.state().hmux_identity,
+        &authority.binding.session_id,
+        &authority.runtime_workspace_id,
+        &crate::HmuxStopFence {
+            runner_principal: authority.runner_principal.clone(),
+            runner_instance: authority.runner_instance.clone(),
+            channel_epoch: authority.channel_epoch.clone(),
+            host_instance_id: authority.host_instance_id.clone(),
+            terminal_epoch: authority.terminal_epoch.clone(),
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::limit_menu::waiting_reset_for_agent(
+            agy.state(),
+            &agy.agent_id,
+            &selection,
+            &inspected,
+            now_ms,
+        )
+        .await,
+        Some(future_reset_ms)
+    );
+
+    // After the limit resets, if the person typed into the menu recently, Host
+    // refuses Escape and no wake is written.
+    let passed_reset_s = now_s - 30;
+    agy.read_usage(
+        now_s - 60,
+        &[("Gemini Models", "5h", 100.0, Some(passed_reset_s))],
+    );
+    agy.prompts
+        .push_limit_menu_dismiss(WorkflowLimitMenuDismissOutcomeV1::Refused {
+            person_active: true,
+        });
+    let mut attempted = HashMap::new();
+    crate::interaction_wake::retry_queued_wakes(agy.state(), now_ms + 60_000, &mut attempted)
+        .await;
+    assert_eq!(agy.prompts.limit_menu_dismiss_requests().len(), 1);
+    assert!(
+        agy.prompts.requests().is_empty(),
+        "person activity in the limit menu must keep wakes queued"
+    );
+
+    // Once quiet, dismiss closes the menu and the waiting messages go in order.
+    agy.prompts
+        .push_limit_menu_dismiss(WorkflowLimitMenuDismissOutcomeV1::Closed);
+    crate::interaction_wake::retry_queued_wakes(agy.state(), now_ms + 180_000, &mut attempted)
+        .await;
+    assert_eq!(agy.prompts.limit_menu_dismiss_requests().len(), 2);
+    assert_eq!(agy.prompts.requests().len(), 1);
+    let read_events = invoke_orchestration(
+        agy.state(),
+        "limit-menu-read-events",
+        "events.read",
+        json!({
+            "schemaVersion": 1,
+            "authority": context["target"]["authority"],
+            "target": context["target"],
+            "participant": context["coordinatorGrant"]["participant"],
+            "deliveryCapability": context["coordinatorGrant"]["deliveryCapability"],
+            "after": 0,
+            "limit": 10,
+        }),
+    )
+    .await;
+    let ids: Vec<&str> = read_events["receipt"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["interactionId"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["msg-1", "msg-2"]);
+
+    // Once the Host reports the menu closed, `HostPass` clears `limitMenus`.
+    agy.show(resting(3));
+    let mut sent = BTreeSet::new();
+    agy.scan(&mut sent).await;
+    assert!(agy.waits().await.get("limitMenus").is_none());
+}
+
+/// Post-reset native account recovery (`continue_after_reset`) closes
+/// Antigravity's limit menu with bare Escape only after the reset and holds
+/// `Owned` while a person is active in the menu (#5049).
+#[tokio::test]
+async fn antigravity_recovery_dismisses_limit_menu_only_after_reset_and_respects_person_activity() {
+    let mut agy = agy("gemini-neon").await;
+    let now = now_ms().unwrap();
+    let now_s = now / 1000;
+    let opened_ms = (now - 30 * 60_000) as u64;
+    let mut menu_error = error_without_a_reason("attention-limit-menu");
+    menu_error["limit_menu_since_unix_ms"] = json!(opened_ms);
+    agy.show(menu_error);
+    agy.recover(false, true).await;
+
+    let passed_reset_ms = now - 10 * 60_000;
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: "g-terminal".into(),
+        attention_id: "attention-limit-menu".into(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: now - 30 * 60_000,
+        turn_completed_count: Some(1),
+        limit_resets_at_ms: Some(passed_reset_ms),
+        source_credential_generation: None,
+    };
+    let Some(AgentRecoveryAttemptV1::Native(waiting)) = agy
+        .state()
+        .store
+        .prepare_agent_recovery(
+            &agy.agent_id,
+            failure.observed_at_ms,
+            Some((&failure).into()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a native recovery attempt");
+    };
+    assert!(waiting.resume_at_ms.is_some_and(|at| at <= now));
+    agy.read_usage(
+        now_s - 60,
+        &[("Gemini Models", "5h", 100.0, Some(passed_reset_ms / 1000))],
+    );
+
+    // Person active in the menu: dismiss refuses, continuation is NOT sent.
+    agy.prompts
+        .push_limit_menu_dismiss(WorkflowLimitMenuDismissOutcomeV1::Refused {
+            person_active: true,
+        });
+    assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert_eq!(agy.prompts.limit_menu_dismiss_requests().len(), 1);
+    assert!(agy.prompts.requests().is_empty());
+
+    // Person quiet: dismiss closes the menu, then continuation goes out.
+    agy.prompts
+        .push_limit_menu_dismiss(WorkflowLimitMenuDismissOutcomeV1::Closed);
+    assert!(agy.advance().await.unwrap().owns());
+    assert_eq!(agy.prompts.limit_menu_dismiss_requests().len(), 2);
+    assert_eq!(agy.prompts.requests().len(), 1);
+    assert_eq!(
+        agy.prompts.requests()[0].handoff,
+        "Your previous turn stopped at a usage limit, which has now reset; continue where you \
+         left off."
+    );
+}

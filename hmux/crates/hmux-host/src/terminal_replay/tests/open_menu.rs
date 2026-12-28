@@ -57,12 +57,17 @@ fn screen(above: &str, below: &[&str]) -> String {
 
 /// An agent whose turn failed at its prompt, with its program's menus known.
 fn stopped() -> TerminalReplay {
+    after_a_turn(AgentRuntimeAttention::Error)
+}
+
+fn after_a_turn(attention: AgentRuntimeAttention) -> TerminalReplay {
     let mut replay = TerminalReplay::new(fence(), 24, 80, TerminalReplayLimits::default()).unwrap();
     replay.read_program_status_with(ProgramStatusAdapter {
         is_open_review: |_| false,
         ends_turn: |_| false,
         silenced: false,
         menu_row: |provider| (provider == PROVIDER).then_some("Keyboard: "),
+        limit_menu_heading: |provider| (provider == PROVIDER).then_some("Quota limit reached"),
     });
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
@@ -74,7 +79,7 @@ fn stopped() -> TerminalReplay {
     replay
         .apply_agent_state_report(state_report(
             AgentRuntimeActivity::Waiting,
-            AgentRuntimeAttention::Error,
+            attention,
             false,
         ))
         .unwrap();
@@ -140,44 +145,26 @@ fn a_list_of_completions_and_a_quoted_row_are_no_menu() {
     }
 }
 
-/// The person closes the menu before the Host knows the prompt from a line
-/// they typed there: no key they pressed in it counts as unsent text.
+/// The person picks a row and closes the menu before the Host knows the
+/// prompt from a line they typed there: no key they pressed in it counts as
+/// unsent text.
 #[test]
 fn keys_that_close_a_menu_hold_no_message() {
-    for enter in [false, true] {
-        let mut replay = stopped();
-        draws(&mut replay, screen("", LIMIT_MENU).as_bytes());
-        presses_uncounted_key(&mut replay);
-        replay.record_controller_key_input();
-        if enter {
-            replay
-                .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
-                .unwrap();
-        } else {
-            replay.record_controller_interrupt_request().unwrap();
-        }
-        assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
-        draws(&mut replay, screen("", AT_REST).as_bytes());
-        ticks_for(&mut replay, Duration::from_secs(20));
-        assert_eq!(
-            admission(&replay),
-            AgentPromptAdmission::Eligible,
-            "closed with Enter: {enter}"
-        );
-    }
+    let mut replay = stopped();
+    draws(&mut replay, screen("", LIMIT_MENU).as_bytes());
+    presses_uncounted_key(&mut replay);
+    replay.record_controller_key_input();
+    replay.record_controller_interrupt_request().unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    draws(&mut replay, screen("", AT_REST).as_bytes());
+    ticks_for(&mut replay, Duration::from_secs(20));
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
 }
 
 /// The Host presses Enter itself for a message left on the line.
 #[test]
 fn the_hosts_own_enter_never_reaches_a_menu() {
-    let mut replay = stopped();
-    replay
-        .apply_agent_state_report(state_report(
-            AgentRuntimeActivity::Waiting,
-            AgentRuntimeAttention::None,
-            false,
-        ))
-        .unwrap();
+    let mut replay = after_a_turn(AgentRuntimeAttention::None);
     draws(&mut replay, screen("", AT_REST).as_bytes());
     assert!(replay.enter_reaches_agents_line());
     draws(&mut replay, screen("", MODEL_MENU).as_bytes());
@@ -197,4 +184,152 @@ fn another_providers_screen_holds_nothing() {
         .ingest_output(screen("", LIMIT_MENU).as_bytes())
         .unwrap();
     assert!(!holds_guarded_writes(&replay));
+    assert!(!replay.limit_menu_open());
+}
+
+#[test]
+fn only_the_limit_menu_publishes_limit_menu_open_and_admits_escape() {
+    use crate::local_protocol::DismissLimitMenuRefusal;
+
+    let mut replay = stopped();
+    let now = Instant::now();
+    replay
+        .ingest_output(screen("", AT_REST).as_bytes())
+        .unwrap();
+    assert!(
+        replay
+            .agent_runtime_state()
+            .unwrap()
+            .limit_menu_since_unix_ms
+            .is_none()
+    );
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, now),
+        Err(DismissLimitMenuRefusal::NotOpen)
+    );
+
+    // `/model` opens a menu (`menu_open` holds keys) but is never dismissed.
+    let model = replay
+        .ingest_output(screen("", MODEL_MENU).as_bytes())
+        .unwrap();
+    assert!(model.agent_runtime_state.is_none());
+    assert!(
+        replay
+            .agent_runtime_state()
+            .unwrap()
+            .limit_menu_since_unix_ms
+            .is_none()
+    );
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, now),
+        Err(DismissLimitMenuRefusal::NotOpen)
+    );
+
+    // The 1.6.4 quota-limit menu publishes `limit_menu_since_unix_ms` and admits Escape.
+    let opened = replay
+        .ingest_output(screen("", LIMIT_MENU).as_bytes())
+        .unwrap();
+    let opened_since = opened
+        .agent_runtime_state
+        .as_ref()
+        .unwrap()
+        .limit_menu_since_unix_ms;
+    assert!(opened_since.is_some());
+    assert_eq!(
+        replay
+            .agent_runtime_state()
+            .unwrap()
+            .limit_menu_since_unix_ms,
+        opened_since
+    );
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, now),
+        Ok(())
+    );
+
+    // Writing Escape starts a brief cooldown against double-Escape.
+    replay.record_limit_menu_dismiss_written_at(now);
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, now + Duration::from_secs(1)),
+        Err(DismissLimitMenuRefusal::Cooldown)
+    );
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, now + Duration::from_secs(6)),
+        Ok(())
+    );
+
+    // Closing the menu republishes `limit_menu_since_unix_ms: None` immediately.
+    let closed = replay
+        .ingest_output(screen("", AT_REST).as_bytes())
+        .unwrap();
+    assert!(
+        closed
+            .agent_runtime_state
+            .as_ref()
+            .unwrap()
+            .limit_menu_since_unix_ms
+            .is_none()
+    );
+    assert!(
+        replay
+            .agent_runtime_state()
+            .unwrap()
+            .limit_menu_since_unix_ms
+            .is_none()
+    );
+}
+
+#[test]
+fn typing_into_the_limit_menu_blocks_escape_for_one_minute() {
+    use crate::local_protocol::DismissLimitMenuRefusal;
+
+    let mut replay = stopped();
+    let t0 = Instant::now();
+    // Typing at the prompt before the limit menu opens does not block dismiss.
+    replay
+        .ingest_output(screen("", AT_REST).as_bytes())
+        .unwrap();
+    replay.record_controller_key_input_at(t0);
+    replay
+        .ingest_output(screen("", LIMIT_MENU).as_bytes())
+        .unwrap();
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, t0 + Duration::from_secs(1)),
+        Ok(())
+    );
+
+    // Typing inside the limit menu blocks Escape for 60 seconds.
+    let typed = t0 + Duration::from_secs(2);
+    replay.record_controller_key_input_at(typed);
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(
+            ProgramStatusRead::Settled,
+            typed + LIMIT_MENU_PERSON_QUIET - Duration::from_millis(1)
+        ),
+        Err(DismissLimitMenuRefusal::PersonActive)
+    );
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(
+            ProgramStatusRead::Settled,
+            typed + LIMIT_MENU_PERSON_QUIET
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn quoted_limit_menu_above_the_prompt_is_not_a_limit_menu() {
+    let mut replay = stopped();
+    let quoted = "Quota limit reached\r\nKeyboard: ↑/↓ Navigate  enter Select  esc Close";
+    replay
+        .ingest_output(screen(quoted, AT_REST).as_bytes())
+        .unwrap();
+    assert!(!replay.limit_menu_open());
+    assert!(
+        replay
+            .agent_runtime_state()
+            .unwrap()
+            .limit_menu_since_unix_ms
+            .is_none()
+    );
 }

@@ -103,6 +103,31 @@ pub(crate) struct AgentLimitReachedV1 {
     pub(crate) resets_at_ms: i64,
 }
 
+/// An open Antigravity usage-limit menu whose reset time Dure read from usage,
+/// as `agent_recovery.waits` exposes it (`limitMenus`) until the menu closes
+/// or resets (#5049).
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentLimitMenuV1 {
+    pub(crate) agent_id: AgentIdV1,
+    pub(crate) terminal_epoch: String,
+    pub(crate) since_unix_ms: u64,
+    pub(crate) resets_at_ms: i64,
+}
+
+#[derive(Clone, Debug)]
+struct LimitMenuReset {
+    terminal_epoch: String,
+    since_unix_ms: u64,
+    resets_at_ms: i64,
+}
+
+impl LimitMenuReset {
+    fn is(&self, terminal_epoch: &str, since_unix_ms: u64) -> bool {
+        self.terminal_epoch == terminal_epoch && self.since_unix_ms == since_unix_ms
+    }
+}
+
 /// How an error episode ended for recovery.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -172,6 +197,11 @@ pub(crate) struct LimitEpisodes {
     /// backend reads it anew at its next look; until then the wait is shown
     /// without its cause.
     faults: Arc<Mutex<BTreeMap<AgentIdV1, PassingFaultV1>>>,
+    /// Open usage-limit menus whose reset time Dure read from usage, keyed by
+    /// `(terminal_epoch, since_unix_ms)` so `dure send` and post-reset checks
+    /// share the reading even when the provider raised no error attention
+    /// (#5049).
+    limit_menu_resets: Arc<Mutex<BTreeMap<AgentIdV1, LimitMenuReset>>>,
 }
 
 /// A passing fault, as `agent_recovery.waits` names it beside its wait.
@@ -301,6 +331,101 @@ impl LimitEpisodes {
     /// The owner left the Agent's episode to an attempt, or to its next look.
     pub(crate) fn forget(&self, agent_id: &AgentIdV1) {
         self.decided().remove(agent_id);
+    }
+
+    /// The reset time already decided for this exact `(terminal_epoch,
+    /// attention_id)`, whether still ahead or already passed, so a limit-menu
+    /// check can tell that this episode's recorded reset has passed.
+    pub(crate) fn recorded_reset_for(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        attention_id: &str,
+    ) -> Option<i64> {
+        let decided = self.decided();
+        let decided = decided
+            .get(agent_id)
+            .filter(|decided| decided.is(terminal_epoch, attention_id))?;
+        match decided.decision {
+            LimitDecisionV1::Reached { resets_at_ms, .. } => Some(resets_at_ms),
+            _ => None,
+        }
+    }
+
+    fn limit_menu_resets(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, LimitMenuReset>> {
+        self.limit_menu_resets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes the reset time Dure read for an Agent's open usage-limit menu.
+    pub(crate) fn note_limit_menu_reset(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        since_unix_ms: u64,
+        resets_at_ms: i64,
+    ) {
+        self.limit_menu_resets().insert(
+            agent_id.clone(),
+            LimitMenuReset {
+                terminal_epoch: terminal_epoch.to_owned(),
+                since_unix_ms,
+                resets_at_ms,
+            },
+        );
+    }
+
+    /// The reset time already recorded for this exact `(terminal_epoch,
+    /// since_unix_ms)` limit menu, whether still ahead or already passed.
+    pub(crate) fn recorded_limit_menu_reset(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        since_unix_ms: u64,
+    ) -> Option<i64> {
+        self.limit_menu_resets()
+            .get(agent_id)
+            .filter(|entry| entry.is(terminal_epoch, since_unix_ms))
+            .map(|entry| entry.resets_at_ms)
+    }
+
+    /// The pass read the Agent's Host showing `open` limit menu, or none:
+    /// any other menu's reset record ended.
+    pub(crate) fn saw_limit_menu(&self, agent_id: &AgentIdV1, open: Option<(&str, u64)>) {
+        let mut resets = self.limit_menu_resets();
+        if resets.get(agent_id).is_some_and(|entry| {
+            open.is_none_or(|(terminal_epoch, since_unix_ms)| {
+                !entry.is(terminal_epoch, since_unix_ms)
+            })
+        }) {
+            resets.remove(agent_id);
+        }
+    }
+
+    /// A complete pass saw only `open` limit menus open: forget any others.
+    pub(crate) fn retain_limit_menus(&self, open: &BTreeSet<(AgentIdV1, String, u64)>) {
+        self.limit_menu_resets().retain(|agent_id, entry| {
+            open.contains(&(
+                agent_id.clone(),
+                entry.terminal_epoch.clone(),
+                entry.since_unix_ms,
+            ))
+        });
+    }
+
+    /// Open usage-limit menus whose recorded reset is still ahead of `now_ms`.
+    pub(crate) fn limit_menus(&self, now_ms: i64) -> Vec<AgentLimitMenuV1> {
+        self.limit_menu_resets()
+            .iter()
+            .filter(|(_, entry)| entry.resets_at_ms > now_ms)
+            .map(|(agent_id, entry)| AgentLimitMenuV1 {
+                agent_id: agent_id.clone(),
+                terminal_epoch: entry.terminal_epoch.clone(),
+                since_unix_ms: entry.since_unix_ms,
+                resets_at_ms: entry.resets_at_ms,
+            })
+            .collect()
     }
 
     /// Whether the Agent's episode stands decided as the latest reading,

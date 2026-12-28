@@ -84,6 +84,17 @@ pub fn menu_row(provider: &str) -> Option<&'static str> {
     (provider == "antigravity").then_some("Keyboard: ")
 }
 
+/// How a row begins inside `provider`'s usage-limit menu, below its prompt and
+/// beside [`menu_row`], so the Host tells that menu apart from `/model`,
+/// `/config` and its other panels.
+///
+/// agy (1.6.4) titles that menu "Quota limit reached" (followed by the plan
+/// name) and closes it on Escape.
+#[must_use]
+pub fn limit_menu_heading(provider: &str) -> Option<&'static str> {
+    (provider == "antigravity").then_some("Quota limit reached")
+}
+
 /// agy accepts successive messages while a command runs, but reports no
 /// new provider step until the command returns. Only the durable Work
 /// sender opts into this queue.
@@ -135,6 +146,11 @@ mod tests {
     fn only_agy_draws_a_known_row_under_its_menus() {
         assert_eq!(menu_row("antigravity"), Some("Keyboard: "));
         assert_eq!(menu_row("claude"), None);
+        assert_eq!(
+            limit_menu_heading("antigravity"),
+            Some("Quota limit reached")
+        );
+        assert_eq!(limit_menu_heading("claude"), None);
     }
 
     /// What agy says while it works or asks ends nothing, nor does its error,

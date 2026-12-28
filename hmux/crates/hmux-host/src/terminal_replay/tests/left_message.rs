@@ -288,6 +288,7 @@ fn a_program_its_terminal_silences_gets_the_enter_once_too() {
         ends_turn: |_| false,
         silenced: true,
         menu_row: |_| None,
+        limit_menu_heading: |_| None,
     });
     submits(&mut replay, SubmitWrite::Admitted);
     shows(&mut replay, LEFT);

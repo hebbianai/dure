@@ -81,7 +81,7 @@ use hmux_host::local_protocol::{
     ControlReceipt, ControlReceiptState,
     EXECUTION_LOCATION_PROJECTION_CAPABILITY, ErrorCode, ErrorFrame,
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY, FrameBody, FrameCodec, FrameLimits,
-    HelloAck, InputReceipt, LifecycleState,
+    HelloAck, InputReceipt, LIMIT_MENU_DISMISS_CAPABILITY, LifecycleState,
     MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
     MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
     MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
@@ -375,6 +375,7 @@ fn managed_host_capabilities() -> Vec<String> {
         hmux_host::local_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
         MANAGED_AUTHORIZATION_GRANT_CAPABILITY,
+        LIMIT_MENU_DISMISS_CAPABILITY,
         hmux_host::local_protocol::MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY,
     ]
     .map(str::to_string)
@@ -2591,6 +2592,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             ends_turn: dure_provider_hooks::program_status::ends_turn,
             silenced: false,
             menu_row: dure_provider_hooks::program_status::menu_row,
+            limit_menu_heading: dure_provider_hooks::program_status::limit_menu_heading,
         },
     )?;
     if let Some(start) = provider_start::expected(
@@ -4539,6 +4541,7 @@ fn connection_class(
         MANAGED_PROVIDER_STOP_CAPABILITY,
         MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY,
         MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
+        LIMIT_MENU_DISMISS_CAPABILITY,
         AGENT_STATE_REPORT_CAPABILITY,
         FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY,
         PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
@@ -4710,6 +4713,10 @@ fn serve_client(
     let managed_provider_conversation_fenced_stop = managed_provider_stop
         && state.common.lists_capability(MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY)
         && requests(MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY);
+    let limit_menu_dismiss = hello.requested_mode == AttachMode::Observer
+        && state.common.session_class == SessionClass::Managed
+        && state.common.lists_capability(LIMIT_MENU_DISMISS_CAPABILITY)
+        && requests(LIMIT_MENU_DISMISS_CAPABILITY);
     let agent_state_report = hello.requested_mode == AttachMode::Observer
         && state.common.lists_capability(AGENT_STATE_REPORT_CAPABILITY)
         && requests(AGENT_STATE_REPORT_CAPABILITY);
@@ -4808,10 +4815,16 @@ fn serve_client(
             owns_control = true;
             granted
         } else {
-            if managed_provider_stop || managed_agent_state_report || managed_agent_prompt {
+            if managed_provider_stop
+                || managed_agent_state_report
+                || managed_agent_prompt
+                || limit_menu_dismiss
+            {
                 if !state.authorize_managed_connection(
                     hello.authorization_proof_reference.as_deref(),
-                    managed_authorization_grant_requested || managed_agent_prompt,
+                    managed_authorization_grant_requested
+                        || managed_agent_prompt
+                        || limit_menu_dismiss,
                     token,
                 )? {
                     return refuse(
@@ -4846,6 +4859,7 @@ fn serve_client(
                 && (requested.as_str()
                     != MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY
                     || managed_provider_conversation_fenced_stop)
+                && (requested.as_str() != LIMIT_MENU_DISMISS_CAPABILITY || limit_menu_dismiss)
                 && (requested.as_str() != SESSION_RETIREMENT_ADMIN_CAPABILITY
                     || hello.requested_mode == AttachMode::Observer)
                 && (requested.as_str() != UNPRESENTED_CREATION_ABANDON_CAPABILITY
@@ -4941,6 +4955,7 @@ fn serve_client(
         && (shared
             || standalone_termination
             || managed_provider_stop
+            || limit_menu_dismiss
             || agent_state_report
             || fenced_provider_conversation_identity_report
             || provider_conversation_identity_only_report
@@ -5283,6 +5298,7 @@ fn serve_client(
             managed_provider_stop,
             managed_provider_quiescent_stop,
             managed_provider_conversation_fenced_stop,
+            limit_menu_dismiss,
             screen_snapshot_profile,
             agent_state_report,
             agent_state_report_completion_id,
@@ -5344,6 +5360,7 @@ struct ClientPermissions {
     managed_provider_stop: bool,
     managed_provider_quiescent_stop: bool,
     managed_provider_conversation_fenced_stop: bool,
+    limit_menu_dismiss: bool,
     screen_snapshot_profile: bool,
     agent_state_report: bool,
     agent_state_report_completion_id: bool,
@@ -5671,6 +5688,25 @@ fn client_read_loop(
                     state: receipt_state,
                     reason,
                 })
+            }
+            FrameBody::DismissLimitMenu(request) if permissions.limit_menu_dismiss => {
+                let escape = crate::input_transaction::dismiss_limit_menu_escape_intent();
+                let application = apply_pty_input(
+                    state,
+                    PtyInput::Structured(&escape),
+                    ControllerInputEffect::ControlOnly,
+                    InputAdmission::DismissLimitMenu,
+                    Some(hmux_host::local_protocol::InputActor::Automated),
+                    None,
+                    None,
+                    None,
+                )?;
+                FrameBody::DismissLimitMenuReceipt(
+                    crate::input_transaction::dismiss_limit_menu_receipt(
+                        request.request_id,
+                        application.outcome,
+                    ),
+                )
             }
             FrameBody::ManagedAuthorizationGrantRequest(request)
                 if permissions.managed_authorization_grant =>
@@ -6669,6 +6705,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         });
         let ordinary = FrameBody::Detach(Detach { reason: None });
 
@@ -6727,6 +6764,7 @@ mod tests {
                 startup_gate: None,
                 input_reason: None,
                 fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
             }),
             provider_conversation_identity: Some(Box::new(
                 hmux_host::local_protocol::ProviderConversationIdentityProjection {

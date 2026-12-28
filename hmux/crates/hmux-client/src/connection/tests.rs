@@ -1602,6 +1602,7 @@ fn terminal_surface_carries_initial_and_live_runtime_state_with_one_revision_fen
         startup_gate: None,
         input_reason: None,
         fresh_prompt: None,
+        limit_menu_since_unix_ms: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -1716,6 +1717,7 @@ fn terminal_surface_advances_output_before_delivering_runtime_state_at_that_view
         startup_gate: None,
         input_reason: None,
         fresh_prompt: None,
+        limit_menu_since_unix_ms: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -1852,6 +1854,7 @@ fn terminal_surface_with_controls_between_frames() -> crate::TerminalSurfaceAtta
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+        limit_menu_since_unix_ms: None,
         }),
     );
     write_viewport(&mut host, 2);
@@ -1959,6 +1962,7 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
         startup_gate: None,
         input_reason: None,
         fresh_prompt: None,
+        limit_menu_since_unix_ms: None,
     };
     let (client, mut host) = MemoryEndpoint::pair();
     let mut ack = hello_ack(&[
@@ -3599,6 +3603,7 @@ fn terminal_surface_delivery_counts_hidden_future_controls_against_the_pull_cap(
                         startup_gate: None,
                         input_reason: None,
                         fresh_prompt: None,
+        limit_menu_since_unix_ms: None,
                     }),
                 })
                 .unwrap(),
@@ -6683,6 +6688,7 @@ fn terminal_stream_reducer_fences_agent_runtime_state_by_output_and_revision() {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+        limit_menu_since_unix_ms: None,
         })
     };
     let mut reducer = TerminalStreamReducer::new(fence(), 2, None, Some(3), None, None);
@@ -6803,6 +6809,7 @@ fn structured_semantic_staging_keeps_fences_revisions_and_identity_fail_closed()
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+        limit_menu_since_unix_ms: None,
         })
     };
     let identity = |conversation_id: &str, revision: u64, output_seq: u64| {

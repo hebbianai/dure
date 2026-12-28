@@ -6,7 +6,8 @@ use hmux_host::local_protocol::{
     LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY, PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
 };
 use hmux_host::local_protocol::{
-    AgentRuntimeStateProjection, AnswerRefusal, OperationReceiptReason, SessionFence,
+    AgentRuntimeStateProjection, AnswerRefusal, DismissLimitMenuReceipt, DismissLimitMenuRefusal,
+    DismissLimitMenuState, OperationReceiptReason, SessionFence,
 };
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{ProgramStatusRead, SubmitWrite};
@@ -44,6 +45,64 @@ pub(crate) enum InputAdmission {
     /// (`resubmit`), admitted only while the text still waits on that Enter
     /// alone (`SessionHost::resubmit_admitted`).
     Resubmit,
+    /// A single bare Escape requested by a managed caller to close the
+    /// provider's usage-limit menu after the limit resets, admitted only while
+    /// that menu is still open on the settled screen and untouched by the
+    /// person within the quiet window (`SessionHost::dismiss_limit_menu_admitted`).
+    DismissLimitMenu,
+}
+
+/// The only key a `DismissLimitMenu` request can ever encode: one bare Escape,
+/// never Enter or text.
+pub(crate) fn dismiss_limit_menu_escape_intent() -> terminal_state_protocol::InputIntent {
+    terminal_state_protocol::InputIntent {
+        intent: Some(terminal_state_protocol::input_intent::Intent::Key(
+            terminal_state_protocol::KeyInputIntent {
+                key: "Escape".to_string(),
+                code: "Escape".to_string(),
+                modifiers: 0,
+                repeat: false,
+            },
+        )),
+    }
+}
+
+/// Projects one `DismissLimitMenu` PTY transaction outcome into its wire
+/// receipt, shared by the Unix and Windows Hosts.
+pub(crate) fn dismiss_limit_menu_receipt(
+    request_id: String,
+    outcome: InputTransactionOutcome,
+) -> DismissLimitMenuReceipt {
+    let (state, reason) = match outcome {
+        InputTransactionOutcome::Written => (DismissLimitMenuState::Written, None),
+        InputTransactionOutcome::LimitMenuRefused(refusal) => {
+            (DismissLimitMenuState::Refused, Some(refusal))
+        }
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::HostExiting) => (
+            DismissLimitMenuState::Refused,
+            Some(DismissLimitMenuRefusal::HostExiting),
+        ),
+        InputTransactionOutcome::NotWritten(
+            OperationReceiptReason::AuthorizationDenied
+            | OperationReceiptReason::ControllerConflict
+            | OperationReceiptReason::StaleControllerGeneration,
+        ) => (
+            DismissLimitMenuState::Refused,
+            Some(DismissLimitMenuRefusal::AuthorizationDenied),
+        ),
+        InputTransactionOutcome::NotWritten(_)
+        | InputTransactionOutcome::Failed(_)
+        | InputTransactionOutcome::HandedOver
+        | InputTransactionOutcome::AnswersRefused(_) => (
+            DismissLimitMenuState::Failed,
+            Some(DismissLimitMenuRefusal::PtyWriteFailed),
+        ),
+    };
+    DismissLimitMenuReceipt {
+        request_id,
+        state,
+        reason,
+    }
 }
 
 /// The fenced writes one writable attachment may send, as the capabilities
@@ -319,6 +378,7 @@ impl InputAdmission {
                 }
             }
             Self::Resubmit => SubmitWrite::Resubmit,
+            Self::DismissLimitMenu => SubmitWrite::AdmittedEnter,
         }
     }
 
@@ -343,7 +403,7 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
-            Self::Resubmit => None,
+            Self::Resubmit | Self::DismissLimitMenu => None,
         }
     }
 
@@ -438,7 +498,10 @@ impl InputAdmission {
                 .then_some(OperationReceiptReason::DraftChanged),
             Self::Resubmit => (!host.resubmit_admitted(fence)?)
                 .then_some(OperationReceiptReason::AgentRuntimeChanged),
-            Self::Ordinary | Self::AgentPrompt(_) | Self::QuestionAnswers(_) => None,
+            Self::Ordinary
+            | Self::AgentPrompt(_)
+            | Self::QuestionAnswers(_)
+            | Self::DismissLimitMenu => None,
         })
     }
 
@@ -466,6 +529,7 @@ impl InputAdmission {
                     | Self::AttentionResponse(_)
                     | Self::QuestionAnswers(_)
                     | Self::Resubmit
+                    | Self::DismissLimitMenu
             ) || terminal_dialog_open())
     }
 
@@ -480,7 +544,7 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
-            Self::Resubmit => None,
+            Self::Resubmit | Self::DismissLimitMenu => None,
         }
     }
 
@@ -495,7 +559,7 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
-            Self::Resubmit => None,
+            Self::Resubmit | Self::DismissLimitMenu => None,
         }
     }
 
@@ -522,7 +586,7 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => false,
-            Self::Resubmit => false,
+            Self::Resubmit | Self::DismissLimitMenu => false,
         }
     }
 
@@ -561,7 +625,8 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. }
-            | Self::Resubmit => None,
+            | Self::Resubmit
+            | Self::DismissLimitMenu => None,
         }
     }
 
@@ -601,7 +666,8 @@ impl InputAdmission {
             | Self::DraftGuarded { .. }
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. }
-            | Self::Resubmit => None,
+            | Self::Resubmit
+            | Self::DismissLimitMenu => None,
         }
     }
 
@@ -633,7 +699,7 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => AgentPromptAdmission::Eligible,
-            Self::Resubmit => AgentPromptAdmission::Eligible,
+            Self::Resubmit | Self::DismissLimitMenu => AgentPromptAdmission::Eligible,
         })
     }
 
@@ -679,7 +745,8 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. }
-            | Self::Resubmit => (OperationReceiptReason::HostExiting, None),
+            | Self::Resubmit
+            | Self::DismissLimitMenu => (OperationReceiptReason::HostExiting, None),
         }
     }
 }
@@ -722,6 +789,9 @@ pub(crate) enum InputTransactionOutcome {
     /// Answers went to the hook that waits for them, not to the PTY.
     HandedOver,
     AnswersRefused(AnswerRefusal),
+    /// A guarded Escape to close a usage-limit menu was refused before any
+    /// byte reached the PTY.
+    LimitMenuRefused(DismissLimitMenuRefusal),
 }
 
 impl InputTransactionOutcome {

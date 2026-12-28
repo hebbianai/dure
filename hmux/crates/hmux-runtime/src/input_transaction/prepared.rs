@@ -101,6 +101,27 @@ impl<'a> PreparedInput<'a> {
         // The caller holds the serialized PTY input frame here, so no other
         // keystroke can land between this check and the first written byte.
         if self.written == 0 {
+            if matches!(self.admission, InputAdmission::DismissLimitMenu) {
+                if scanner.is_in_paste() {
+                    return Ok(InputStep::Complete(InputTransaction {
+                        outcome: InputTransactionOutcome::LimitMenuRefused(
+                            DismissLimitMenuRefusal::PasteOpen,
+                        ),
+                        runtime_state: None,
+                        admitted_agent_runtime_revision: None,
+                    }));
+                }
+                if let Err(reason) = host
+                    .dismiss_limit_menu_admitted(fence, read)
+                    .map_err(InputTransactionFailure::before_write)?
+                {
+                    return Ok(InputStep::Complete(InputTransaction {
+                        outcome: InputTransactionOutcome::LimitMenuRefused(reason),
+                        runtime_state: None,
+                        admitted_agent_runtime_revision: None,
+                    }));
+                }
+            }
             if let Some(reason) = self
                 .admission
                 .refusal_before_first_byte(host, fence, read, scanner.is_in_paste())
@@ -146,6 +167,10 @@ impl<'a> PreparedInput<'a> {
             self.admitted_revision = prepared_revision;
         }
         if start == 0 && !prefix.is_empty() {
+            if matches!(self.admission, InputAdmission::DismissLimitMenu) {
+                host.record_limit_menu_dismiss_written(fence)
+                    .map_err(InputTransactionFailure::after_write)?;
+            }
             if let Some(key) = self.admission.fresh_prompt_key() {
                 host.fresh_prompt_reached_terminal(fence, key)
                     .map_err(InputTransactionFailure::after_write)?;
@@ -158,7 +183,9 @@ impl<'a> PreparedInput<'a> {
             host.record_controller_key_input(fence)
                 .map_err(InputTransactionFailure::after_write)?;
         }
-        let runtime_state = if prefix.is_empty() {
+        let runtime_state = if prefix.is_empty()
+            || matches!(self.admission, InputAdmission::DismissLimitMenu)
+        {
             None
         } else {
             match self.effect.draft_fold() {

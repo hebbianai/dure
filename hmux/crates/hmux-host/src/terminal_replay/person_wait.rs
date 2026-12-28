@@ -245,6 +245,7 @@ impl TerminalReplay {
         }
         published.compacting_since_unix_ms = self.compacting_since();
         published.attention_since_unix_ms = self.attention_since(&published);
+        published.limit_menu_since_unix_ms = self.published_limit_menu_since(&published);
         self.published_agent_runtime_state = Some(published.clone());
         Some(published)
     }
@@ -431,6 +432,7 @@ mod tests {
             startup_gate: None,
             input_reason: None,
             fresh_prompt: None,
+            limit_menu_since_unix_ms: None,
         }
     }
 
