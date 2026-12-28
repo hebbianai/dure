@@ -26,6 +26,12 @@ export function cloudTask(task, push) {
 
 export function cloudRunProblem(providerId, opts) {
   if (opts.here && (opts.cloud || opts.cloudIfPossible)) return "Pass --here or a cloud option, not both.";
+  if (opts.whenRoom && (opts.cloud || opts.cloudIfPossible)) {
+    return "Pass --when-room for work on a computer, not with --cloud or --cloud-if-possible.";
+  }
+  if (opts.whenRoom && providerId === "auto" && opts.account !== undefined) {
+    return "Omit --account with --provider auto; Dure picks the login when room opens.";
+  }
   if (opts.cloudIfPossible) {
     if (opts.cloud) return "Pass --cloud or --cloud-if-possible, not both.";
     if (opts.listEnvironments || opts.environmentId !== undefined || opts.push) {

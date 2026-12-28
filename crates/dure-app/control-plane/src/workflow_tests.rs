@@ -74,6 +74,7 @@ mod agent_name_tests;
 mod agent_read_tests;
 mod agent_recovery_tests;
 mod agent_stake_tests;
+mod agent_start_queue_tests;
 mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
@@ -1787,6 +1788,7 @@ async fn fixture_with_source_launch_authority(
         agent_start_names: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
+        start_queue: Default::default(),
         agent_directory_root: root.path().join("Dure/Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
@@ -2097,6 +2099,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_start_names: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
+        start_queue: Default::default(),
         agent_directory_root: state.agent_directory_root.clone(),
         run_links: Default::default(),
         child_hosts: Default::default(),

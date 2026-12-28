@@ -83,7 +83,7 @@ impl HostReading {
 
     /// Whether the Host reported the agent at work: neither waiting on a
     /// person, nor idle, nor exited.
-    fn working(&self) -> bool {
+    pub(crate) fn working(&self) -> bool {
         self.runtime.lifecycle != AgentRuntimeLifecycle::Exited
             && self.runtime.activity == AgentRuntimeActivity::Working
             && self.runtime.attention == AgentRuntimeAttention::None

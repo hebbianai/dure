@@ -968,6 +968,7 @@ async fn prepare_control_plane(
         agent_start_names: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
+        start_queue: Default::default(),
         agent_directory_root: std::env::var_os(crate::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)

@@ -104,6 +104,7 @@ pub(super) fn policy_for(
         | "browser.resource"
         | "dispatch.stop.apply"
         | "agent_spawn.start"
+        | crate::agent_start_queue::START_NOW_OPERATION
         | "agent_spawn.apply"
         | agent_spawn_discard::OPERATION
         | folder_questions::SETTLE

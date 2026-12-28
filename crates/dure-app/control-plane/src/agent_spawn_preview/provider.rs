@@ -63,6 +63,46 @@ pub(super) async fn choose(
     Ok(notice)
 }
 
+/// Checks whether Auto has an eligible login with included room right now,
+/// using the exact same `select` rules as planning a start.
+pub(crate) async fn check_room(
+    state: &ServiceState,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let settings = Settings {
+        schema_version: 1,
+        model: body
+            .get("model")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value(v).ok()),
+        effort: body
+            .get("effort")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value(v).ok()),
+        interaction_preference: body
+            .get("interactionPreference")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value(v).ok()),
+        send_delivery: body
+            .get("sendDelivery")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value(v).ok()),
+        permission_override: body
+            .get("permissionOverride")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value(v).ok()),
+        has_setup_command: body.get("setupCommand").is_some_and(|v| !v.is_null()),
+    };
+    select(state, settings, None, Instant::now() + CHECK_TIME)
+        .await
+        .map(|(_, notice)| notice)
+}
+
 /// A suggestion uses the same constraints and existing allocations, but has
 /// no parent and never participates in recording a start.
 async fn select(

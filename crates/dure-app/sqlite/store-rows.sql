@@ -461,3 +461,9 @@ VALUES ('agent-2', NULL, 'terminal-2', 'handover-2', 1, 100, '{"asked_at_ms":100
 -- step 111 -> 112
 INSERT INTO child_result_terminal_deliveries (outcome_id, message_id)
 VALUES ('message.child-result.144db6004b00fc44799fac1c61721c38', 'message.child-results.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+
+-- step 112 -> 113
+INSERT INTO agent_start_queue (queue_id, idempotency_key, position, created_at_ms, updated_at_ms, request_json, wait_reason_json)
+VALUES ('queue-1', 'run-queue-1', 1, 1699999980000, 1699999980000, '{"schemaVersion":1,"startBody":{"schemaVersion":1,"idempotencyKey":"run-queue-1","note":"Review auth","place":{"kind":"no_project"},"providerId":"claude","permissionOverride":"require_approvals"},"source":"desktop_or_cli","title":"Review auth"}', '{"kind":"computer_busy","workingAgents":4,"maxWorking":4}');
+INSERT INTO agent_start_queue_settings (singleton, max_working, updated_at_ms)
+VALUES (1, 4, 1699999980000);

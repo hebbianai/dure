@@ -1954,15 +1954,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   if (!opts.idempotencyKey) {
     process.stderr.write(`Retry key: ${idempotencyKey}\n`);
   }
-  const {
-    agentRunExitCode,
-    collectAgentRun,
-    runDestination,
-    formatAgentRun,
-    interactionFallbackNotice,
-    resolveAgentRunInterface,
-    resolveAgentRunAccount,
-  } = await import("./lib/agent-run.mjs");
+  const { agentRunExitCode, collectAgentRun, runDestination, formatAgentRun,
+    interactionFallbackNotice, resolveAgentRunInterface, resolveAgentRunAccount } = await import("./lib/agent-run.mjs");
   const backend = await backendProfileQueryContext(opts);
   const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error");
   if (!runParent) return;
@@ -1980,8 +1973,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
   let runInterface, executionProfile, place;
   try {
-    executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
-    if (!legacySpawn && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
+    executionProfile = providerId === "auto" ? undefined : await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
+    if (!legacySpawn && !opts.whenRoom && (place = await (await import("./lib/run-place.mjs")).placeForRun(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim: runParent.parent, opts, app: { descriptor: loadServer(), presenting: presentationTarget.state === "requested" } }))) ({ executionProfile } = place);
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -2000,6 +1993,13 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     return;
   }
   const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
+  if (opts.whenRoom) {
+    const { enqueueAgentRun, formatQueuedRun } = await import("./lib/run-queue.mjs");
+    const queued = await enqueueAgentRun({ explicitName: opts.name, appSelected: opts.account === undefined, implicitProject: !opts.projectSpecified && !opts.pathSpecified, projectId: opts.project || undefined, projectPath, providerId, worktree, permissionOverride: opts.skipPermissions ? "bypass_approvals" : opts.permissionOverride, setupCommand: opts.setupCommand, model: opts.model, effort: opts.effort, executionProfile, ...runInterface, parent: runParent.parent, sendDelivery: opts.sendDelivery, notify, noRecovery: opts.noRecovery === true, ephemeral: opts.ephemeral === true, prompt: runPrompt, idempotencyKey, generatedKey: !opts.idempotencyKey, backend, deadlineMs, json: opts.json === true });
+    process.stdout.write(`${opts.json ? JSON.stringify(queued) : formatQueuedRun(queued)}\n`);
+    process.exitCode = queued.ok ? 0 : 2;
+    return;
+  }
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
     newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile, issue: opts.issue,

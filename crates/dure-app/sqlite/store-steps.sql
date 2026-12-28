@@ -2551,3 +2551,21 @@ CREATE TABLE IF NOT EXISTS child_result_terminal_deliveries (
     outcome_id TEXT PRIMARY KEY NOT NULL,
     message_id TEXT NOT NULL
 );
+
+-- step 112 -> 113 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS agent_start_queue (
+    queue_id TEXT PRIMARY KEY NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= created_at_ms),
+    request_json TEXT NOT NULL,
+    wait_reason_json TEXT
+);
+CREATE INDEX IF NOT EXISTS agent_start_queue_order_idx
+ON agent_start_queue (position, created_at_ms, queue_id);
+CREATE TABLE IF NOT EXISTS agent_start_queue_settings (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    max_working INTEGER CHECK (max_working IS NULL OR (max_working >= 1 AND max_working <= 32)),
+    updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0)
+);

@@ -31,7 +31,7 @@ mod destination;
 pub(crate) use destination::{CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, choose_place, proven_environment};
 mod environments;
 pub(crate) use environments::{CLOUD_ENVIRONMENTS, cloud_environments};
-mod place;
+pub(crate) mod place;
 use place::Place;
 
 pub(crate) enum Source {
@@ -154,6 +154,19 @@ fn title_from_note(note: &str, occupied: &BTreeSet<String>) -> Option<AgentNameI
     }
     let title = title.chars().take(MAX_TITLE_CHARS).collect();
     AgentNameInputV1::new(&unoccupied(title, ' ', occupied)).ok()
+}
+
+/// Short display title for a queued start before an Agent exists, derived the
+/// same way as `agent_start::start`.
+pub(crate) fn preview_title(name: Option<&str>, note: &str) -> String {
+    if let Some(title) = name.and_then(|words| AgentNameInputV1::new(words).ok()) {
+        return title.as_str().to_owned();
+    }
+    let empty = BTreeSet::new();
+    title_from_note(note, &empty).map_or_else(
+        || name_from_note(note, &empty),
+        |title| title.as_str().to_owned(),
+    )
 }
 
 /// A draft can show what its Agent will be called without planning or launching

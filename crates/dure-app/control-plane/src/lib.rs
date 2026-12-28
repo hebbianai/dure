@@ -68,6 +68,7 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod agent_start_queue;
 mod asked_folders;
 mod attach_progress;
 pub mod backend_log;
@@ -917,6 +918,8 @@ struct ServiceState {
     provider_suggestions: agent_spawn_preview::suggest::Queue,
     /// Progress probes run at most once a minute, independently of admissions.
     schedule_review: Mutex<schedule_runtime::Review>,
+    /// Waiting line of new-agent starts waiting for computer and login room (#4858).
+    start_queue: Arc<agent_start_queue::StartQueue>,
     agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
@@ -4710,6 +4713,18 @@ async fn dispatch_authorized(
         }
         agent_spawn_preview::suggest::OPERATION => {
             boxed_operation(|| agent_spawn_preview::suggest::read(state, request)).await
+        }
+        operation if agent_start_queue::takes(operation) => {
+            boxed_operation(|| {
+                agent_start_queue::invoke(
+                    state,
+                    &authority,
+                    operation,
+                    &request.expected.required_capabilities,
+                    &request.body,
+                )
+            })
+            .await
         }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !agent_start::supported(&request.body, &request.expected.required_capabilities) {

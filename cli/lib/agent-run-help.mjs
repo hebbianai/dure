@@ -13,7 +13,7 @@ Usage:
   dure run --cloud --list-environments [--account ACCOUNT] [--project PROJECT | --path PATH] [--json]
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
            [--cloud [--env NAME|ID|default] [--push | --no-push] | --cloud-if-possible | --here | --worktree NAME [--base-commit SHA] [--branch REF]]
-           [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral]
+           [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery] [--ephemeral] [--when-room]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
            [--permission-override require_approvals|auto_edit|bypass_approvals]
@@ -139,6 +139,10 @@ in its Session's inbox and is woken; a Chat parent gets it as its next input.
 --notify chooses which of those reach the parent: all (default), attention (everything but
 finished turns and the stop of a resting child) or none. all and attention need a parent;
 dure runs notify CHILD MODE changes it later.
+--when-room puts the start in the target backend's waiting line and returns immediately
+with its position and wait reason. It starts automatically with the chosen permissions,
+account and model once this computer and an allowed login have room. Manage queued work
+with dure runs queue [list|start|up|remove|limit].
 --ephemeral opts the Agent into automatic cleanup once all observed PRs for it merge and it is
 idle past the grace period (default 30m); workspaces, worktrees and conversation history are kept.
 dure runs lifecycle AGENT [ephemeral|persistent] inspects or changes it later.
