@@ -186,11 +186,58 @@ pub fn write_local_from(
     if let Some(meta) = replaced {
         let _ = std::fs::set_permissions(&tmp, meta.permissions());
     }
-    if let Err(e) = std::fs::rename(&tmp, p) {
+    if let Err(e) = replace_keeping_access(&tmp, p) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("{path}: {e}"));
     }
     Ok(written)
+}
+
+/// Moves `source` to `target` in the same folder. On Windows a file that is
+/// there gives it its access list; elsewhere `source` has its mode already.
+pub(crate) fn replace_keeping_access(
+    source: &std::path::Path,
+    target: &std::path::Path,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if target.try_exists()? {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{
+            ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, WIN32_ERROR,
+        };
+        use windows::Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS};
+
+        // The full name, as `rename` makes it: a path may be longer than 260.
+        let wide = |path: &std::path::Path| -> Vec<u16> {
+            let full = path
+                .parent()
+                .and_then(|folder| std::fs::canonicalize(folder).ok())
+                .zip(path.file_name())
+                .map_or_else(|| path.to_path_buf(), |(folder, name)| folder.join(name));
+            full.as_os_str().encode_wide().chain([0]).collect()
+        };
+        let (from, to) = (wide(source), wide(target));
+        // SAFETY: both names end in a zero and outlive the call.
+        let replaced = unsafe {
+            ReplaceFileW(
+                PCWSTR(to.as_ptr()),
+                PCWSTR(from.as_ptr()),
+                PCWSTR::null(),
+                REPLACE_FILE_FLAGS(0),
+                None,
+                None,
+            )
+        };
+        let Err(error) = replaced else { return Ok(()) };
+        match WIN32_ERROR::from_error(&error) {
+            // Some network and foreign drives can't. They keep no such list.
+            Some(ERROR_CALL_NOT_IMPLEMENTED | ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED) => {}
+            Some(code) => return Err(std::io::Error::from_raw_os_error(code.0 as i32)),
+            None => return Err(std::io::Error::other(error)),
+        }
+    }
+    std::fs::rename(source, target)
 }
 
 const REMOTE_DELETE_OK: &str = "__DURE_REMOTE_DELETE_OK_V1__";
@@ -664,6 +711,21 @@ mod tests {
         assert_eq!(mode(&file), mode(&other));
         std::fs::remove_file(&other).unwrap();
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    /// A file with keys in it, in a project folder that others may read.
+    #[cfg(windows)]
+    #[test]
+    fn a_local_save_keeps_a_file_closed_to_other_accounts() {
+        use crate::managed_hooks::windows_tests::{folder_open_to_all, opens_for_this_account_only};
+
+        let (folder, _) = folder_open_to_all("other");
+        let path = folder.path().join(".env");
+        drop(dure_private_files::create_private_file(&path).unwrap());
+        write_local(path.to_str().unwrap(), "after").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after");
+        assert!(opens_for_this_account_only(&path));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
     }
 
     #[test]
