@@ -124,7 +124,7 @@ fn reclaiming_removes_only_what_is_still_safe_and_keeps_branches() {
     let offered_resumed = offered(&repository, "resumed");
     assert!(offered_edited.hold.is_none() && offered_resumed.hold.is_none());
 
-    let outcome = reclaim_checkout(&repository.root, &offered_clean.instance, &[]);
+    let outcome = reclaim_checkout(&repository.root, &offered_clean.instance, &[], &[]);
     assert_eq!(
         outcome,
         GitCheckoutReclaimOutcome::Removed {
@@ -137,9 +137,10 @@ fn reclaiming_removes_only_what_is_still_safe_and_keeps_branches() {
     // Changed after it was offered: every check runs again.
     fs::write(edited.join("tracked.txt"), "edited\n").unwrap();
     assert_eq!(
-        reclaim_checkout(&repository.root, &offered_edited.instance, &[]),
+        reclaim_checkout(&repository.root, &offered_edited.instance, &[], &[]),
         GitCheckoutReclaimOutcome::Kept {
-            hold: GitCheckoutReclaimHold::Dirty
+            hold: GitCheckoutReclaimHold::Dirty,
+            ignored_files: None,
         }
     );
     assert!(edited.exists());
@@ -149,16 +150,17 @@ fn reclaiming_removes_only_what_is_still_safe_and_keeps_branches() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        reclaim_checkout(&repository.root, &offered_resumed.instance, &[]),
+        reclaim_checkout(&repository.root, &offered_resumed.instance, &[], &[]),
         GitCheckoutReclaimOutcome::Kept {
-            hold: GitCheckoutReclaimHold::InUse
+            hold: GitCheckoutReclaimHold::InUse,
+            ignored_files: None,
         }
     );
     assert!(resumed.exists());
 
     // Gone already: nothing is removed twice.
     assert!(matches!(
-        reclaim_checkout(&repository.root, &offered_clean.instance, &[]),
+        reclaim_checkout(&repository.root, &offered_clean.instance, &[], &[]),
         GitCheckoutReclaimOutcome::Failed { code, .. } if code == "worktree_identity_changed"
     ));
 }
@@ -192,12 +194,6 @@ fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
             .unwrap()
             .hold
     };
-    for checkout in [&outer, &hosting] {
-        assert!(
-            checkout_is_clean_for_plain_remove(checkout).unwrap(),
-            "Git status sees nothing nested: only the hold keeps it"
-        );
-    }
     for name in ["outer", "hosting", "registered", "containing"] {
         assert_eq!(
             held(name),
@@ -205,12 +201,23 @@ fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
             "{name}"
         );
     }
-    // Removal checks again, whatever the caller was offered.
+    // Removal checks again, whatever the caller was offered, even when passed
+    // the exact ignored-files digest of the folder containing the nested repo.
     let offered_outer = offered(&repository, "outer");
+    let hosting_digest = match crate::git_process::checkout_cleanliness(&hosting).unwrap() {
+        crate::git_process::CheckoutCleanliness::IgnoredFiles(ignored) => vec![ignored.digest],
+        other => panic!("expected ignored .worktrees/ in hosting, got {other:?}"),
+    };
     assert_eq!(
-        reclaim_checkout(&repository.root, &offered_outer.instance, &[]),
+        reclaim_checkout(
+            &repository.root,
+            &offered_outer.instance,
+            &[],
+            &hosting_digest
+        ),
         GitCheckoutReclaimOutcome::Kept {
-            hold: GitCheckoutReclaimHold::ContainsCheckout
+            hold: GitCheckoutReclaimHold::ContainsCheckout,
+            ignored_files: None,
         }
     );
     assert!(nested.join("unsaved.txt").exists());
@@ -218,10 +225,12 @@ fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
         reclaim_checkout(
             &repository.root,
             &offered(&repository, "hosting").instance,
-            &[]
+            &[],
+            &hosting_digest,
         ),
         GitCheckoutReclaimOutcome::Kept {
-            hold: GitCheckoutReclaimHold::ContainsCheckout
+            hold: GitCheckoutReclaimHold::ContainsCheckout,
+            ignored_files: None,
         }
     );
     assert!(clone.join("only-copy.txt").exists());
@@ -229,13 +238,142 @@ fn a_worktree_holding_another_checkout_or_a_project_is_kept() {
         reclaim_checkout(
             &repository.root,
             &offered(&repository, "registered").instance,
-            &protected
+            &protected,
+            &hosting_digest,
         ),
         GitCheckoutReclaimOutcome::Kept {
-            hold: GitCheckoutReclaimHold::ContainsCheckout
+            hold: GitCheckoutReclaimHold::ContainsCheckout,
+            ignored_files: None,
         }
     );
     assert!(registered.exists());
+}
+
+#[test]
+fn non_regenerable_ignored_files_hold_the_worktree_until_opted_in() {
+    let repository = Repository::new();
+    fs::write(
+        repository.root.join(".gitignore"),
+        ".env\n.env.local\noutput/\n*.log\nnode_modules/\ntarget/\n",
+    )
+    .unwrap();
+    git(&repository.root, &["add", ".gitignore"]);
+    git(&repository.root, &["commit", "-m", "ignore rules"]);
+
+    let kept_wt = repository.finished_checkout("kept-ignored");
+    fs::write(kept_wt.join(".env"), "SECRET=1\n").unwrap();
+    fs::create_dir_all(kept_wt.join("output")).unwrap();
+    fs::write(kept_wt.join("output/shot.png"), "png\n").unwrap();
+    fs::write(kept_wt.join("a.log"), "log\n").unwrap();
+    fs::write(kept_wt.join("b.log"), "log\n").unwrap();
+
+    // A detached unreachable checkout with ignored files keeps DetachedUnreachable (never IgnoredFiles).
+    let orphaned = repository.finished_checkout("orphaned-ignored");
+    git(&orphaned, &["switch", "--detach"]);
+    fs::write(orphaned.join("tracked.txt"), "only here\n").unwrap();
+    git(&orphaned, &["commit", "-am", "only here"]);
+    fs::write(orphaned.join(".env"), "SECRET=2\n").unwrap();
+
+    // A nested repo inside a regenerable target/ folder still reads as ContainsCheckout.
+    let nested_in_target = repository.finished_checkout("nested-in-target");
+    let clone = nested_in_target.join("target/nested");
+    fs::create_dir_all(&clone).unwrap();
+    git(&clone, &["init", "-b", "main"]);
+
+    let kept_candidate = offered(&repository, "kept-ignored");
+    assert_eq!(
+        kept_candidate.hold,
+        Some(GitCheckoutReclaimHold::IgnoredFiles)
+    );
+    assert!(kept_candidate.size_bytes.is_some_and(|bytes| bytes > 0));
+    let shown = kept_candidate
+        .ignored_files
+        .as_ref()
+        .expect("ignored_files details present");
+    assert_eq!(shown.entries, vec![".env", "a.log"]);
+    assert_eq!(shown.more, 2);
+    assert_eq!(shown.digest.len(), 64);
+    assert_eq!(
+        offered(&repository, "orphaned-ignored").hold,
+        Some(GitCheckoutReclaimHold::DetachedUnreachable)
+    );
+    assert_eq!(
+        offered(&repository, "nested-in-target").hold,
+        Some(GitCheckoutReclaimHold::ContainsCheckout)
+    );
+
+    // Plain reclaim (no digest) keeps it and reports its ignored files.
+    assert_eq!(
+        reclaim_checkout(&repository.root, &kept_candidate.instance, &[], &[]),
+        GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::IgnoredFiles,
+            ignored_files: kept_candidate.ignored_files.clone(),
+        }
+    );
+    assert!(kept_wt.join(".env").exists());
+
+    // If another ignored file appears after the scan, the old digest no longer
+    // authorizes removal: the worktree stays and reports its new names.
+    fs::write(kept_wt.join(".env.local"), "EXTRA=1\n").unwrap();
+    let stale_outcome = reclaim_checkout(
+        &repository.root,
+        &kept_candidate.instance,
+        &[],
+        std::slice::from_ref(&shown.digest),
+    );
+    let GitCheckoutReclaimOutcome::Kept {
+        hold: GitCheckoutReclaimHold::IgnoredFiles,
+        ignored_files: Some(updated),
+    } = stale_outcome
+    else {
+        panic!("stale digest must keep the worktree: {stale_outcome:?}");
+    };
+    assert_eq!(updated.entries, vec![".env", ".env.local"]);
+    assert_eq!(updated.more, 3);
+    assert_ne!(updated.digest, shown.digest);
+    assert!(kept_wt.join(".env.local").exists());
+
+    // Opt-in reclaim with the current digest removes it and keeps the branch.
+    let updated_candidate = offered(&repository, "kept-ignored");
+    assert_eq!(
+        reclaim_checkout(
+            &repository.root,
+            &updated_candidate.instance,
+            &[],
+            std::slice::from_ref(&updated.digest),
+        ),
+        GitCheckoutReclaimOutcome::Removed {
+            freed_bytes: updated_candidate.size_bytes.unwrap(),
+        }
+    );
+    assert!(!kept_wt.exists());
+    assert!(repository.has_branch("kept-ignored"));
+
+    // Opt-in reclaim never overrides DetachedUnreachable or ContainsCheckout.
+    assert_eq!(
+        reclaim_checkout(
+            &repository.root,
+            &offered(&repository, "orphaned-ignored").instance,
+            &[],
+            std::slice::from_ref(&updated.digest),
+        ),
+        GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::DetachedUnreachable,
+            ignored_files: None,
+        }
+    );
+    assert_eq!(
+        reclaim_checkout(
+            &repository.root,
+            &offered(&repository, "nested-in-target").instance,
+            &[],
+            std::slice::from_ref(&updated.digest),
+        ),
+        GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::ContainsCheckout,
+            ignored_files: None,
+        }
+    );
 }
 
 /// The desktop parses exactly these shapes (src/lib/scm/worktrees/worktreeReclaim.ts).
@@ -248,9 +386,25 @@ fn outcomes_and_holds_keep_their_wire_names() {
     );
     assert_eq!(
         json(&GitCheckoutReclaimOutcome::Kept {
-            hold: GitCheckoutReclaimHold::DetachedUnreachable
+            hold: GitCheckoutReclaimHold::DetachedUnreachable,
+            ignored_files: None,
         }),
         serde_json::json!({ "outcome": "kept", "hold": "detached_unreachable" })
+    );
+    assert_eq!(
+        json(&GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::IgnoredFiles,
+            ignored_files: Some(GitCheckoutIgnoredFiles {
+                entries: vec![".env".into(), "output/".into()],
+                more: 2,
+                digest: "a".repeat(64),
+            }),
+        }),
+        serde_json::json!({
+            "outcome": "kept",
+            "hold": "ignored_files",
+            "ignoredFiles": { "entries": [".env", "output/"], "more": 2, "digest": "a".repeat(64) }
+        })
     );
     assert_eq!(
         json(&GitCheckoutReclaimOutcome::Failed {

@@ -366,3 +366,105 @@ async fn reclaiming_a_worktree_takes_back_only_the_trust_dure_added() {
     );
     trust.assert_as_before();
 }
+
+#[tokio::test]
+async fn storage_reclaim_keeps_ignored_files_unless_include_ignored_is_requested() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let repository = crate::workspace_git::tests::repository().await;
+    let repository_root = repository.path().canonicalize().unwrap();
+    fs::write(
+        repository_root.join(".gitignore"),
+        ".env\n.env.local\noutput/\n",
+    )
+    .unwrap();
+    git(&repository_root, &["add", ".gitignore"]);
+    git(&repository_root, &["commit", "-m", "ignore local files"]);
+    register_project(
+        &state.projects_catalog_path,
+        "app".into(),
+        "app".into(),
+        repository_root.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let worktree = finished_worktree(&repository_root, "has-env");
+    fs::write(worktree.join(".env"), "TOKEN=secret\n").unwrap();
+    fs::create_dir_all(worktree.join("output")).unwrap();
+    fs::write(worktree.join("output/report.txt"), "kept\n").unwrap();
+    let state = Arc::new(state);
+
+    let inspected = storage_request(&state, "storage.inspect", json!({ "schemaVersion": 1 })).await;
+    let checkout = &inspected["result"]["repositories"][0]["storage"]["checkouts"][1];
+    assert_eq!(checkout["reclaim"]["hold"], "ignored_files", "{inspected}");
+    assert_eq!(
+        checkout["reclaim"]["ignoredFiles"]["entries"],
+        json!([".env", "output/"])
+    );
+    assert_eq!(checkout["reclaim"]["ignoredFiles"]["more"], 0);
+    let digest = checkout["reclaim"]["ignoredFiles"]["digest"]
+        .as_str()
+        .expect("digest is a string")
+        .to_owned();
+    assert_eq!(digest.len(), 64);
+    assert!(checkout["reclaim"]["sizeBytes"].is_u64());
+    let instance = checkout["reclaim"]["instance"].clone();
+
+    // Plain reclaim without includeIgnored keeps it.
+    let kept = storage_request(
+        &state,
+        "storage.reclaim",
+        json!({ "schemaVersion": 1, "projectId": "app", "instances": [instance.clone()] }),
+    )
+    .await;
+    assert_eq!(kept["result"]["outcomes"][0]["outcome"], "kept", "{kept}");
+    assert_eq!(kept["result"]["outcomes"][0]["hold"], "ignored_files");
+    assert!(worktree.join(".env").exists());
+
+    // A second ignored file appearing after inspection invalidates the shown digest.
+    fs::write(worktree.join(".env.local"), "SECOND=1\n").unwrap();
+    let stale = storage_request(
+        &state,
+        "storage.reclaim",
+        json!({
+            "schemaVersion": 1,
+            "projectId": "app",
+            "instances": [instance.clone()],
+            "includeIgnored": [digest],
+        }),
+    )
+    .await;
+    assert_eq!(stale["result"]["outcomes"][0]["outcome"], "kept", "{stale}");
+    assert_eq!(stale["result"]["outcomes"][0]["hold"], "ignored_files");
+    assert_eq!(
+        stale["result"]["outcomes"][0]["ignoredFiles"]["entries"],
+        json!([".env", ".env.local"])
+    );
+    assert_eq!(stale["result"]["outcomes"][0]["ignoredFiles"]["more"], 1);
+    let updated_digest = stale["result"]["outcomes"][0]["ignoredFiles"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(worktree.join(".env.local").exists());
+
+    // Opt-in includeIgnored with the current digest removes it and keeps its branch.
+    let removed = storage_request(
+        &state,
+        "storage.reclaim",
+        json!({
+            "schemaVersion": 1,
+            "projectId": "app",
+            "instances": [instance],
+            "includeIgnored": [updated_digest],
+        }),
+    )
+    .await;
+    assert_eq!(
+        removed["result"]["outcomes"][0]["outcome"], "removed",
+        "{removed}"
+    );
+    assert!(!worktree.exists());
+    git(
+        &repository_root,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/has-env"],
+    );
+}

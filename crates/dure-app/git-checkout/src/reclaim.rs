@@ -19,7 +19,10 @@ use serde::Serialize;
 use super::authority::{ReclaimMembership, reclaim_membership};
 use super::background::{in_background, lower_current_thread};
 use super::disk_usage::{Measure, Usage, measure};
-use super::git_process::{GIT_TIMEOUT, capture_git_output, checkout_is_clean_for_plain_remove};
+use super::git_process::{
+    CheckoutCleanliness, GIT_TIMEOUT, capture_git_output, checkout_cleanliness,
+};
+use super::ignored_files::GitCheckoutIgnoredFiles;
 use super::{
     GitCheckoutInstanceError, GitCheckoutInstanceV1, GitCheckoutRegistrationV1,
     GitCheckoutRemovalOperation, GitCheckoutRemovalPolicyV1, GitCheckoutRemovalRequestV1,
@@ -44,6 +47,8 @@ pub enum GitCheckoutReclaimHold {
     Dirty,
     /// Its detached HEAD is on no branch, tag or remote ref.
     DetachedUnreachable,
+    /// Clean to Git, except for ignored files that cannot simply be made again.
+    IgnoredFiles,
     /// Git could not answer one of the checks.
     Unavailable,
 }
@@ -56,8 +61,12 @@ pub struct GitCheckoutReclaimCandidate {
     pub branch: Option<String>,
     /// `None` when it may be removed.
     pub hold: Option<GitCheckoutReclaimHold>,
-    /// Bytes on disk, measured only for a checkout that may be removed.
+    /// Bytes on disk, measured for removable checkouts and those held only for
+    /// ignored files.
     pub size_bytes: Option<u64>,
+    /// Present when `hold` is `Some(GitCheckoutReclaimHold::IgnoredFiles)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored_files: Option<GitCheckoutIgnoredFiles>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -75,8 +84,11 @@ pub enum GitCheckoutReclaimOutcome {
         freed_bytes: u64,
     },
     /// It changed since it was offered and is kept for this reason.
+    #[serde(rename_all = "camelCase")]
     Kept {
         hold: GitCheckoutReclaimHold,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ignored_files: Option<GitCheckoutIgnoredFiles>,
     },
     Failed {
         code: String,
@@ -265,7 +277,7 @@ pub fn scan_reclaimable_checkouts(
         repository_path: path_string(&root, "repository checkout root")?,
         checkouts: in_parallel(&worktrees.linked, &|| false, |worktree| {
             let mut candidate = classify(&root, worktree, &occupants)?;
-            if candidate.hold.is_none() {
+            if candidate.needs_whole_walk() {
                 let checkout = Path::new(&candidate.instance.canonical_path);
                 let usage = measure(checkout, Measure::Everything, || false).ok()?;
                 settle_removable(&mut candidate, &usage);
@@ -279,13 +291,23 @@ pub fn scan_reclaimable_checkouts(
     })
 }
 
-/// Completes a removable candidate from the walk of the whole checkout: its
-/// size, or the hold that keeps it after all when another repository or
-/// worktree lies below it. Git status cannot show one that is ignored, as
-/// `.worktrees/` is.
+impl GitCheckoutReclaimCandidate {
+    /// Whether this candidate is removable (plain or after opting to remove
+    /// ignored files) and therefore needs a whole-checkout walk to check for
+    /// nested repositories and measure its size.
+    pub(super) fn needs_whole_walk(&self) -> bool {
+        self.hold.is_none() || self.hold == Some(GitCheckoutReclaimHold::IgnoredFiles)
+    }
+}
+
+/// Completes a removable (or ignored-files-held) candidate from the walk of
+/// the whole checkout: its size, or the hold that keeps it after all when
+/// another repository or worktree lies below it. Git status cannot show one
+/// that is ignored, as `.worktrees/` is.
 pub(super) fn settle_removable(candidate: &mut GitCheckoutReclaimCandidate, usage: &Usage) {
     if usage.holds_repository {
         candidate.hold = Some(GitCheckoutReclaimHold::ContainsCheckout);
+        candidate.ignored_files = None;
         candidate.size_bytes = None;
     } else {
         candidate.size_bytes = Some(usage.total_bytes);
@@ -310,40 +332,54 @@ pub(super) fn classify(
         return None;
     }
     let checkout = PathBuf::from(&registration.instance.canonical_path);
-    let hold = first_hold(repository, &checkout, worktree, membership, occupants)
-        .unwrap_or(Some(GitCheckoutReclaimHold::Unavailable));
+    let (hold, ignored_files) = first_hold(repository, &checkout, worktree, membership, occupants)
+        .unwrap_or((Some(GitCheckoutReclaimHold::Unavailable), None));
     Some(GitCheckoutReclaimCandidate {
         size_bytes: None,
         branch: worktree.branch_name(),
         hold,
+        ignored_files,
         instance: registration.instance,
     })
 }
 
-/// The first reason to keep it, cheapest check first.
+/// The first reason to keep it, cheapest check first. Hard holds come before
+/// `IgnoredFiles` so a checkout with unreachable commits or uncommitted changes
+/// is never offered for ignored-file opt-in removal.
 fn first_hold(
     repository: &Path,
     checkout: &Path,
     worktree: &ListedWorktree,
     membership: ReclaimMembership,
     occupants: &Occupants,
-) -> Result<Option<GitCheckoutReclaimHold>, GitCheckoutInstanceError> {
+) -> Result<
+    (
+        Option<GitCheckoutReclaimHold>,
+        Option<GitCheckoutIgnoredFiles>,
+    ),
+    GitCheckoutInstanceError,
+> {
     if membership == ReclaimMembership::Held {
-        return Ok(Some(GitCheckoutReclaimHold::InUse));
+        return Ok((Some(GitCheckoutReclaimHold::InUse), None));
     }
     if worktree.locked {
-        return Ok(Some(GitCheckoutReclaimHold::Locked));
+        return Ok((Some(GitCheckoutReclaimHold::Locked), None));
     }
     if occupants.hold(checkout) {
-        return Ok(Some(GitCheckoutReclaimHold::ContainsCheckout));
+        return Ok((Some(GitCheckoutReclaimHold::ContainsCheckout), None));
     }
-    if !checkout_is_clean_for_plain_remove(checkout)? {
-        return Ok(Some(GitCheckoutReclaimHold::Dirty));
-    }
+    let ignored_files = match checkout_cleanliness(checkout)? {
+        CheckoutCleanliness::Clean => None,
+        CheckoutCleanliness::Dirty => return Ok((Some(GitCheckoutReclaimHold::Dirty), None)),
+        CheckoutCleanliness::IgnoredFiles(ignored) => Some(ignored),
+    };
     if worktree.branch.is_none() && !head_is_reachable(repository, worktree.head.as_deref())? {
-        return Ok(Some(GitCheckoutReclaimHold::DetachedUnreachable));
+        return Ok((Some(GitCheckoutReclaimHold::DetachedUnreachable), None));
     }
-    Ok(None)
+    if let Some(ignored) = ignored_files {
+        return Ok((Some(GitCheckoutReclaimHold::IgnoredFiles), Some(ignored)));
+    }
+    Ok((None, None))
 }
 
 /// Whether a branch, tag or remote ref keeps `head` after its checkout goes.
@@ -381,16 +417,20 @@ fn head_is_reachable(
 /// Remove one offered checkout if it is still exactly what was offered and
 /// still safe: every check runs again, `protected_roots` included, and the
 /// authority's removal admission fences claims once more before plain
-/// `git worktree remove`.
+/// `git worktree remove`. A checkout held solely for `IgnoredFiles` is removed
+/// only when its current ignored-file digest appears in `include_ignored`; if
+/// another ignored file appeared since the scan, it is kept with its new names.
 pub fn reclaim_checkout(
     repository: &Path,
     instance: &GitCheckoutInstanceV1,
     protected_roots: &[PathBuf],
+    include_ignored: &[String],
 ) -> GitCheckoutReclaimOutcome {
-    reclaim(repository, instance, protected_roots).unwrap_or_else(|error| {
+    reclaim(repository, instance, protected_roots, include_ignored).unwrap_or_else(|error| {
         if error.code == "checkout_use_in_use" {
             return GitCheckoutReclaimOutcome::Kept {
                 hold: GitCheckoutReclaimHold::InUse,
+                ignored_files: None,
             };
         }
         GitCheckoutReclaimOutcome::Failed {
@@ -400,10 +440,25 @@ pub fn reclaim_checkout(
     })
 }
 
+fn accepted_ignored_digest(
+    candidate: &GitCheckoutReclaimCandidate,
+    include_ignored: &[String],
+) -> Option<String> {
+    if candidate.hold != Some(GitCheckoutReclaimHold::IgnoredFiles) {
+        return None;
+    }
+    let digest = &candidate.ignored_files.as_ref()?.digest;
+    include_ignored
+        .iter()
+        .any(|accepted| accepted == digest)
+        .then(|| digest.clone())
+}
+
 fn reclaim(
     repository: &Path,
     instance: &GitCheckoutInstanceV1,
     protected_roots: &[PathBuf],
+    include_ignored: &[String],
 ) -> Result<GitCheckoutReclaimOutcome, GitCheckoutInstanceError> {
     let changed = || {
         GitCheckoutInstanceError::new(
@@ -426,8 +481,14 @@ fn reclaim(
     if candidate.instance != *instance {
         return Err(changed());
     }
-    if let Some(hold) = candidate.hold {
-        return Ok(GitCheckoutReclaimOutcome::Kept { hold });
+    let accepted_digest = accepted_ignored_digest(&candidate, include_ignored);
+    if let Some(hold) = candidate.hold
+        && hold != GitCheckoutReclaimHold::IgnoredFiles
+    {
+        return Ok(GitCheckoutReclaimOutcome::Kept {
+            hold,
+            ignored_files: None,
+        });
     }
     let request = GitCheckoutRemovalRequestV1 {
         repository_path: path_string(&root, "repository checkout root")?,
@@ -445,15 +506,26 @@ fn reclaim(
         .hold(&checkout)
     {
         measured.hold = Some(GitCheckoutReclaimHold::ContainsCheckout);
+        measured.ignored_files = None;
     }
-    if let Some(hold) = measured.hold {
-        return Ok(GitCheckoutReclaimOutcome::Kept { hold });
+    if let Some(hold) = measured.hold
+        && !(accepted_digest.is_some() && hold == GitCheckoutReclaimHold::IgnoredFiles)
+    {
+        return Ok(GitCheckoutReclaimOutcome::Kept {
+            hold,
+            ignored_files: measured.ignored_files,
+        });
     }
     let freed_bytes = usage.total_bytes;
     let operation_id = OperationIdV1::new(format!("checkout-reclaim-{}", instance.instance_token))
         .map_err(|_| GitCheckoutInstanceError::new("worktree_request_invalid", "invalid token"))?;
     let removal = || GitCheckoutRemovalOperation::new(&request, &operation_id);
-    removal()?.admit()?.remove().inspect_err(|_| {
+    let admitted = removal()?.admit()?;
+    let removed = match accepted_digest.as_deref() {
+        Some(digest) => admitted.remove_with_ignored_digest(digest),
+        None => admitted.remove(),
+    };
+    removed.inspect_err(|_| {
         // Leave it usable: a held permit would refuse the next session there.
         let _ = removal().and_then(GitCheckoutRemovalOperation::abort);
     })?;
