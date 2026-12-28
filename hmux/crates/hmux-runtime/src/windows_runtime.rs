@@ -1530,7 +1530,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         },
     )?;
     // ConPTY may keep the program's own status (OSC 7501) from the Host.
-    if let Some(start) = provider_start::expected(
+    let start = provider_start::expected(
         &provider_start::Launch {
             provider_id: &packet.provider_id,
             program: &packet.provider_program,
@@ -1543,9 +1543,12 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
             },
         },
         false,
-    ) {
-        session_host.expect_start(&fence, start)?;
-    }
+    );
+    session_host.observe_provider_start(
+        &fence,
+        hmux_host::local_protocol::AgentProvider::from_id(&packet.provider_id),
+        start,
+    )?;
     if let Some(agent) = launched_agent {
         session_host.observe_agent_identity(
             &fence,

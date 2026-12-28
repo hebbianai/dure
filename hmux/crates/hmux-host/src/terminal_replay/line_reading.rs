@@ -976,6 +976,15 @@ impl super::TerminalReplay {
                 && self.gemini_question())
     }
 
+    /// A startup answer can go to a question on screen or one a
+    /// provider reports. A draft or a queued message is neither.
+    pub(super) fn gemini_start_question(&self) -> bool {
+        self.terminal_dialog_open()
+            || self.has_open_provider_prompt()
+            || self.agent_startup_gate().is_some()
+            || self.gemini_question()
+    }
+
     fn gemini_question(&self) -> bool {
         let screen = self.screen_contents();
         let rows: Vec<_> = screen.lines().map(str::trim).collect();

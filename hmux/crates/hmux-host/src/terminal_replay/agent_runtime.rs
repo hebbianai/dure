@@ -1770,10 +1770,22 @@ impl TerminalReplay {
     /// Text submitted as a prompt and anything admitted for a sender
     /// keep the stricter answer, whatever the program reports.
     fn submitted_input(&self, write: SubmitWrite) -> SubmittedInput {
+        if write != SubmitWrite::OrdinaryEnter {
+            return SubmittedInput::Prompt;
+        }
         let startup = self.before_startup_answer() && self.has_unsubmitted_controller_draft();
-        if !(write == SubmitWrite::OrdinaryEnter
-            && (startup || self.terminal_dialog_open() || self.start_held()))
+        // Without a report to settle the person's Enter, Gemini must
+        // actually show the question. A hook can be absent altogether,
+        // or the first editor can be up while we still expect the hook.
+        let dialog = if self.provider_start != ProviderStart::Ready
+            && self.is_gemini()
+            && !self.provider_reports_turns()
         {
+            !self.synchronized_update.is_open() && self.gemini_start_question()
+        } else {
+            self.terminal_dialog_open() || self.start_held()
+        };
+        if !startup && !dialog {
             return SubmittedInput::Prompt;
         }
         match &self.unsubmitted_controller_draft {
@@ -1910,12 +1922,13 @@ impl TerminalReplay {
     /// appears. Require that editor again when the writer takes the keys.
     pub(super) fn startup_editor_pending(&self) -> bool {
         if self.is_gemini() {
-            // Only the launch brief waits for a first look at Gemini's editor.
-            return self.provider_start != ProviderStart::Ready
-                && (self.gemini_resume.is_some()
-                    || self.synchronized_update.is_open()
-                    || !self.line_view.gemini_editor_settled(Instant::now())
-                    || self.gemini_holds_input());
+            // Even after Ready the next frame may be opening a dialog
+            // between admission and the writer checking again.
+            return self.synchronized_update.is_open()
+                || (self.provider_start != ProviderStart::Ready
+                    && (self.gemini_resume.is_some()
+                        || !self.line_view.gemini_editor_settled(Instant::now())
+                        || self.gemini_holds_input()));
         }
         self.provider_conversation_identity
             .as_ref()
@@ -1928,13 +1941,26 @@ impl TerminalReplay {
     }
 
     pub(super) fn follow_startup_editor(&mut self, now: Instant) {
-        if self.provider_start != ProviderStart::Ready && self.is_gemini() {
-            if self.synchronized_update.is_open() {
+        if self.is_gemini() {
+            if self.synchronized_update.is_open()
+                || (self.provider_start == ProviderStart::Ready && self.held_fresh_prompt.is_none())
+            {
                 return;
             }
-            let empty = self.at_available_gemini_editor();
+            let question = self.gemini_start_question();
+            self.follow_held_brief_question(question, now);
+            if self.provider_start == ProviderStart::Ready {
+                return;
+            }
+            let empty = !question && self.at_available_gemini_editor();
             let settled = self.line_view.observe_gemini_start(empty, now);
-            let screen = self.screen_contents();
+            // Time spent answering a question cannot settle the layout
+            // or prove the resumed history arrived.
+            let screen = if question {
+                String::new()
+            } else {
+                self.screen_contents()
+            };
             let drawn = !screen.trim().is_empty();
             let overdue = match self.provider_start {
                 ProviderStart::Unreported => {
@@ -1953,14 +1979,10 @@ impl TerminalReplay {
                 }
                 ProviderStart::Ready => false,
             };
-            if self.gemini_resume_pending(&screen, now) {
+            if self.gemini_resume_pending(&screen, now) || question {
                 return;
             }
-            if (settled || (!empty && overdue))
-                && !self.gemini_holds_input()
-                && !self.has_open_provider_prompt()
-                && !self.terminal_dialog_open()
-            {
+            if (settled || (!empty && overdue)) && !self.gemini_holds_input() {
                 self.start_hold.end();
                 self.finish_provider_start(false);
             }

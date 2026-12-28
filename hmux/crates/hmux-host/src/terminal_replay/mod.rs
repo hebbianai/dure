@@ -311,7 +311,12 @@ fn runtime_agent_prompt_admission(
     // reports a dialog after drawing it, and some dialogs never, so silence
     // refuses. Its submit is then input submitted over that turn, as a
     // person's is.
+    // Admission asks for ControllerInput on a fresh brief only for
+    // Gemini's confirmed startup answer. The working estimate for that
+    // Enter need not expire before the editor takes the brief.
     let prompt_accepts_input = runtime.activity == AgentRuntimeActivity::Waiting
+        || (target.started_by_report()
+            && required_source == AgentRuntimeStateSource::ControllerInput)
         || runtime.background_work
         || terminal.interrupt_requested
         || (target.accepts_input_while_working() && terminal.program_working);
@@ -704,6 +709,9 @@ pub struct TerminalReplay {
     fresh_agent_prompt_consumed: bool,
     /// How far the provider's start has progressed in this terminal epoch.
     provider_start: ProviderStart,
+    /// The launch packet can name the provider even when its launcher
+    /// isn't recognized as an agent and no startup hook was installed.
+    launch_provider: Option<AgentProvider>,
     /// A SessionStart can confirm the launch identity before Gemini loads
     /// the resumed chat. Preserve the launch fact across that confirmation.
     gemini_resume: Option<line_reading::GeminiResume>,
@@ -1096,6 +1104,7 @@ impl TerminalReplay {
             held_agent_prompts: HeldAgentPrompts::default(),
             fresh_agent_prompt_consumed: false,
             provider_start: ProviderStart::Unreported,
+            launch_provider: None,
             gemini_resume: None,
             past_start_question: false,
             input_before_provider_start: false,
@@ -1660,7 +1669,7 @@ impl TerminalReplay {
         self.provider_conversation_identity.as_ref().map_or_else(
             || {
                 self.current_agent_provider()
-                    .or_else(|| self.start_hold.provider())
+                    .or_else(|| self.launch_provider.filter(|_| self.start_held()))
                     == Some(AgentProvider::Gemini)
             },
             |identity| identity.provider_id == AgentProvider::Gemini.as_str(),
@@ -1706,12 +1715,15 @@ impl TerminalReplay {
                 && self.provider_start == ProviderStart::Ready
                 && self.current_agent_provider() == Some(AgentProvider::Gemini)
                 && let Some(runtime) = self.agent_runtime_state.as_ref()
-                && runtime.source == AgentRuntimeStateSource::ProcessLifecycle
+                && (runtime.source == AgentRuntimeStateSource::ProcessLifecycle
+                    || (runtime.source == AgentRuntimeStateSource::ControllerInput
+                        && self.input_before_provider_start
+                        && self.past_start_question))
             {
                 return runtime_agent_prompt_admission(
                     target,
                     runtime,
-                    AgentRuntimeStateSource::ProcessLifecycle,
+                    runtime.source,
                     self.terminal_prompt_facts(),
                 );
             }

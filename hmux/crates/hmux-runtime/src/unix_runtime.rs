@@ -2592,7 +2592,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             silenced: false,
         },
     )?;
-    if let Some(start) = provider_start::expected(
+    let start = provider_start::expected(
         &provider_start::Launch {
             provider_id: &packet.provider_id,
             program: &packet.provider_program,
@@ -2605,9 +2605,12 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
             },
         },
         true,
-    ) {
-        session_host.expect_start(&fence, start)?;
-    }
+    );
+    session_host.observe_provider_start(
+        &fence,
+        hmux_host::local_protocol::AgentProvider::from_id(&packet.provider_id),
+        start,
+    )?;
 
     let provider_wake = Arc::new(ProviderWake::default());
     let (termination_tx, termination_rx) = provider_stop_channel(&provider_wake);

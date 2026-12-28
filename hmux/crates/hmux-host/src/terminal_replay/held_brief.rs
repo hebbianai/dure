@@ -24,7 +24,9 @@
 //! (`fresh_prompt`) for the rest of the epoch, because its sender was only
 //! told that the Host holds it: held, written, or let go and why.
 
-use super::{AgentPromptAdmission, AgentPromptKey, AgentPromptTarget, TerminalReplay};
+use super::{
+    AgentPromptAdmission, AgentPromptKey, AgentPromptTarget, AgentProvider, TerminalReplay,
+};
 use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, FreshPromptLetGoReason,
     FreshPromptProjection, FreshPromptState,
@@ -41,12 +43,17 @@ use std::time::{Duration, Instant};
 /// give up an unwritable brief at that point (`fresh_prompt_end`).
 pub(super) const HELD_BRIEF_START_GRACE: Duration = Duration::from_secs(10);
 
+/// A loaded Gemini took up to 21 seconds to reach the model on resume.
+/// A question can take arbitrarily longer and gets a fresh grace on close.
+const GEMINI_BRIEF_START_GRACE: Duration = Duration::from_secs(30);
+
 /// A brief the Host holds: its text, and when the agent's start last moved
 /// while it waited.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct HeldBrief {
     key: AgentPromptKey,
-    start_moved_at: Instant,
+    /// None while a Gemini question owns the keys.
+    start_moved_at: Option<Instant>,
 }
 
 /// What became of the brief a sender left with the Host in this epoch.
@@ -83,14 +90,19 @@ impl TerminalReplay {
         match self.held_fresh_prompt {
             // Without a runtime projection nobody could hear that we let
             // go. Refuse at the sender's deadline so its inbox can take over.
-            None if self.gemini_launch_identity() && self.agent_runtime_state.is_none() => {
+            None if self.agent_runtime_state.is_none()
+                && (self.launch_provider == Some(AgentProvider::Gemini) || self.is_gemini()) =>
+            {
                 FreshPromptHold::Unavailable
             }
             None => {
                 self.held_fresh_prompt = Some(HeldBrief {
                     key,
-                    start_moved_at: now,
+                    start_moved_at: Some(now),
                 });
+                if self.is_gemini() && !self.synchronized_update.is_open() {
+                    self.follow_held_brief_question(self.gemini_start_question(), now);
+                }
                 self.left_brief = Some(LeftBrief {
                     key,
                     fate: FreshPromptProjection::HELD,
@@ -105,9 +117,36 @@ impl TerminalReplay {
     /// The program changed its status: the start of an agent whose brief is
     /// held moved, and the brief keeps the terminal for another grace.
     pub(super) fn held_brief_start_moved(&mut self, now: Instant) {
-        if let Some(held) = &mut self.held_fresh_prompt {
-            held.start_moved_at = now;
+        if let Some(held) = &mut self.held_fresh_prompt
+            && let Some(moved) = &mut held.start_moved_at
+        {
+            *moved = now;
         }
+    }
+
+    /// Only a finished frame can show that the question left. Count
+    /// from that frame, even if the brief arrived during the question.
+    pub(super) fn follow_held_brief_question(&mut self, question: bool, now: Instant) {
+        if let Some(held) = &mut self.held_fresh_prompt {
+            if question {
+                held.start_moved_at = None;
+            } else {
+                held.start_moved_at.get_or_insert(now);
+            }
+        }
+    }
+
+    fn within_brief_grace(&self, held: HeldBrief, now: Instant) -> bool {
+        let grace = if self.is_gemini() {
+            if self.synchronized_update.is_open() {
+                return true;
+            }
+            GEMINI_BRIEF_START_GRACE
+        } else {
+            HELD_BRIEF_START_GRACE
+        };
+        held.start_moved_at
+            .is_none_or(|at| now.saturating_duration_since(at) < grace)
     }
 
     /// Lets the held brief go once its writer is done with it: for `unwritten`
@@ -184,7 +223,7 @@ impl TerminalReplay {
         self.awaited_fresh_prompts != 0
             || self.held_fresh_prompt.is_some_and(|held| {
                 self.provider_start != super::ProviderStart::Unreported
-                    || now.saturating_duration_since(held.start_moved_at) < HELD_BRIEF_START_GRACE
+                    || self.within_brief_grace(held, now)
             })
             || self.brief_enter_untaken(now)
     }
@@ -210,7 +249,7 @@ impl TerminalReplay {
         }
         if !target.started_by_report()
             || !self.is_gemini()
-            || self.held_fresh_prompt?.start_moved_at.elapsed() < HELD_BRIEF_START_GRACE
+            || self.within_brief_grace(self.held_fresh_prompt?, Instant::now())
         {
             return None;
         }
