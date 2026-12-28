@@ -109,6 +109,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["setup", "setup-ko", "accounts", "accounts-ko", "grant", "grant-ko", "disconnect", "disconnect-ko", "empty", "empty-ko", "recovery", "recovery-ko"],
     about: "Settings › Apps with personal mail setup, separate accounts, an expired sign-in and disconnect",
   },
+  "apps-narrow": {
+    page: "scripts/qa/mail.fixture.html",
+    viewport: { width: 390, height: 780 },
+    scenes: ["connect", "tracker", "expired", "renewal"].flatMap((scene) => [scene, `${scene}-ko`]),
+    about: "Settings › Apps with mail and an issue tracker before and after sign-in",
+  },
   "kept-values": {
     page: "scripts/qa/kept-values.fixture.html",
     viewport: { width: 760, height: 760 },

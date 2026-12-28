@@ -34,7 +34,7 @@ pub(super) fn scrub_git_environment(command: &mut Command) {
     command.env_clear().envs(git_environment());
 }
 
-fn git_command(repository: &Path) -> CommandSpec {
+pub(super) fn git_command(repository: &Path) -> CommandSpec {
     let mut command = CommandSpec::new("git");
     command
         .args(git_arguments(repository))

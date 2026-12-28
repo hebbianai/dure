@@ -61,7 +61,7 @@ function parseFlags(flags, rest) {
   return options;
 }
 
-export function parseEnvironmentCommand(args) {
+export function parseEnvironmentCommand(args, platform = process.platform) {
   const [action, ...rest] = args;
   if (!action || ["help", "--help", "-h"].includes(action)) return { action: "help" };
   if (!Object.hasOwn(ACTION_FLAGS, action)) throw new Error(ENVIRONMENT_HELP);
@@ -69,7 +69,9 @@ export function parseEnvironmentCommand(args) {
   const base = { schemaVersion: 1 };
   if (action === "list") return { action, body: { ...base, action } };
   if (["recipes", "doctor", "create"].includes(action)) {
-    if (!options["--project"]?.startsWith("/")) throw new Error(ENVIRONMENT_HELP);
+    const project = options["--project"] ?? "";
+    const windowsPath = platform === "win32" && /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/u.test(project);
+    if (!project.startsWith("/") && !windowsPath) throw new Error(ENVIRONMENT_HELP);
     if (action === "recipes") return { action, body: { ...base, action, projectPath: options["--project"] } };
     if (action === "doctor") {
       return { action, projectPath: options["--project"], recipeId: options["--recipe"] ?? null,
