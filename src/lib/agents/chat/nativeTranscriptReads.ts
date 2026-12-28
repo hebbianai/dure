@@ -50,8 +50,8 @@ interface Entry {
 	failed?: { readonly cursor: string };
 	retainers: number;
 	wanted?: WantedRead;
-	/** The cursor of the whole read in flight. */
-	reading?: string;
+	/** The whole read in flight. The same cursor can come around again. */
+	reading?: WantedRead;
 	followers: number;
 	endFollow?: () => void;
 }
@@ -115,13 +115,17 @@ export class NativeTranscriptReads {
 	readAt(ownerKey: string, wanted: WantedRead) {
 		const entry = this.entries.get(ownerKey);
 		if (!entry) return;
-		entry.wanted = wanted;
 		if (
-			entry.snapshot?.cursor === wanted.cursor ||
-			entry.reading === wanted.cursor
+			entry.reading?.cursor === wanted.cursor ||
+			(entry.wanted?.cursor === wanted.cursor &&
+				entry.snapshot?.cursor === wanted.cursor &&
+				!entry.failed)
 		) {
 			return;
 		}
+		// Work can start and stop without a new completed turn. Give each
+		// refresh its own identity even when the idle cursor repeats.
+		entry.wanted = { ...wanted };
 		void this.readWhole(ownerKey, entry);
 	}
 
@@ -153,9 +157,9 @@ export class NativeTranscriptReads {
 	private async readWhole(ownerKey: string, entry: Entry) {
 		const wanted = entry.wanted;
 		if (!wanted) return;
-		entry.reading = wanted.cursor;
+		entry.reading = wanted;
 		const current = () =>
-			this.entries.get(ownerKey) === entry && entry.reading === wanted.cursor;
+			this.entries.get(ownerKey) === entry && entry.reading === wanted;
 		try {
 			const read = await this.io.read(wanted.source);
 			if (!current()) return;
@@ -180,7 +184,7 @@ export class NativeTranscriptReads {
 				});
 			}
 		} finally {
-			if (entry.reading === wanted.cursor) entry.reading = undefined;
+			if (entry.reading === wanted) entry.reading = undefined;
 		}
 	}
 
