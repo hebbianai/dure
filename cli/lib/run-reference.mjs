@@ -1,7 +1,27 @@
 import { dureCommandLine, quoteArgument } from "./dure-command-line.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { nameOrShortId, shortId } from "./short-id.mjs";
 
 const whole = (id) => id;
+
+/** The public fields of an Agent named by the backend, including one that
+ * continues another Agent's conversation. A name alone cannot select it. */
+export function namedAgent(value) {
+  if (!isDureDomainIdV1(value?.agentId)) return undefined;
+  const { agentId, name } = value;
+  return { agentId, name: typeof name === "string" && name.trim() && !/\p{Cc}/u.test(name) ? name : agentId };
+}
+
+export const holderLabel = ({ agentId, name }) => name === agentId ? agentId : `${name} [${agentId}]`;
+
+export const supersededMessage = (holder) =>
+  `This run is superseded. Agent ${holderLabel(holder)} now runs this conversation.`;
+
+export function supersededRefusal(observation) {
+  const supersededBy = namedAgent(observation.supersededBy);
+  return supersededBy && { ok: false, state: "refused", supersededBy,
+    error: { code: "run_superseded", message: supersededMessage(supersededBy) } };
+}
 
 /**
  * How `dure runs` text names the Agent a command selected. Reports keep exact

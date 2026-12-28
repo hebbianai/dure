@@ -154,6 +154,48 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("login_agent_names", error))
     }
 
+    /// Candidates for a shared conversation, including agents on the default
+    /// login. Only the selected surface counts. A binding alone says nothing
+    /// about whether the provider still runs.
+    pub async fn shared_conversation_agents(
+        &self,
+        provider: &ProviderIdV1,
+        conversation: Option<&str>,
+    ) -> Result<Vec<(AgentIdV1, String)>, DomainStoreErrorV1> {
+        let query = sqlx::AssertSqlSafe(format!(
+            "WITH current AS (
+                SELECT selections.agent_id, COALESCE(a.given_name, a.display_name) AS name,
+                       CASE selections.interaction_profile WHEN 'native_cli'
+                           THEN b.provider_conversation_id ELSE i.provider_conversation_ref END AS conversation
+                FROM agent_runtime_selections selections JOIN agents a USING(agent_id)
+                LEFT JOIN session_bindings b USING(agent_id)
+                LEFT JOIN agent_interaction_sessions i USING(agent_id)
+                WHERE selections.provider_id = ?1 AND {}
+             )
+             SELECT agent_id, name FROM current WHERE conversation IN (
+                 SELECT conversation FROM current WHERE conversation IS NOT NULL
+                   AND (?2 IS NULL OR conversation = ?2)
+                 GROUP BY conversation HAVING count(*) > 1
+             )",
+            active_assignment()
+        ));
+        sqlx::query_as::<_, (String, String)>(query)
+            .bind(provider.as_str())
+            .bind(conversation)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("shared_conversation_agents", error))?
+            .into_iter()
+            .map(|(id, name)| {
+                AgentIdV1::new(id)
+                    .map(|agent| (agent, name))
+                    .map_err(|error| {
+                        crate::error::corrupt_identifier("conversation agent_id", error)
+                    })
+            })
+            .collect()
+    }
+
     /// The same active assignments as the account list, including default
     /// logins and the selected model for limits that apply only to it.
     pub async fn active_login_agents(

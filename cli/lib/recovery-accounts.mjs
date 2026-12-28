@@ -5,6 +5,7 @@ import { appRootDirectory } from "./app-control-location.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { isAccountFolderEntryName, OWN_ENTRY_CHECKS } from "./contracts/account-preparation-check.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { holderLabel, namedAgent } from "./run-reference.mjs";
 import {
   CHECK_ERROR_SIGNED_OUT,
   formatLoginExpiryRow,
@@ -385,8 +386,12 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       ...(result.agents && { agents: ids.flatMap((id) => {
         const agents = result.agents[id];
         if (!Array.isArray(agents)) return [];
-        return agents.filter((agent) => isDureDomainIdV1(agent?.agentId)).map(({ agentId, name }) =>
-          ({ agentId, name: typeof name === "string" && name.trim() && !/\p{Cc}/u.test(name) ? name : agentId }));
+        return agents.flatMap((agent) => {
+          const named = namedAgent(agent);
+          if (!named) return [];
+          const supersededBy = namedAgent(agent.supersededBy);
+          return supersededBy ? [{ ...named, supersededBy }] : [named];
+        });
       }) }),
       agentRan: agentRan ? agentRan.has(credentialGeneration) : null,
       recoveryListed: listed ? ids.every((id) => listed(id, credentialGeneration)) : null,
@@ -576,7 +581,8 @@ export function accountRows({ accounts, boundary, providerId }, nowMs) {
     const notes = [
       ...(signedOutNote ? [signedOutNote] : []),
       ...(account.aliasReferenceIds.length ? [`same login, also registered as ${account.aliasReferenceIds.join(", ")}`] : []),
-      ...(account.agents?.length ? [`Agents: ${account.agents.slice(0, 3).map((agent) => agent.name).join(", ")}` +
+      ...(account.agents?.length ? [`Agents: ${account.agents.slice(0, 3).map(({ name, supersededBy }) =>
+        supersededBy ? `${name} (superseded by ${holderLabel(supersededBy)})` : name).join(", ")}` +
         (account.agents.length > 3 ? ` and ${account.agents.length - 3} more` : "")] : []),
       ...(account.agentRan === false ? [NO_AGENT_RAN] : []),
     ];

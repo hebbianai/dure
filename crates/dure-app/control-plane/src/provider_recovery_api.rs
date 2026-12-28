@@ -265,6 +265,8 @@ pub(crate) async fn invoke(
                 {
                     result["defaultFirstSetupOpen"] = json!(open);
                 }
+                let superseded =
+                    crate::host_pass::superseded(state, &request.provider_id, None).await;
                 let mut agents = std::collections::BTreeMap::<String, Vec<Value>>::new();
                 for (account, agent_id, name) in state
                     .store
@@ -273,10 +275,11 @@ pub(crate) async fn invoke(
                     .map_err(store_error)?
                 {
                     let name = crate::account_usage::by_agent::agent_name(&agent_id, &name);
-                    agents
-                        .entry(account)
-                        .or_default()
-                        .push(json!({"agentId":agent_id, "name":name}));
+                    let mut agent = json!({"agentId":agent_id, "name":name});
+                    if let Some(holder) = superseded.get(&agent_id) {
+                        agent["supersededBy"] = json!(holder);
+                    }
+                    agents.entry(account).or_default().push(agent);
                 }
                 result["agents"] = json!(agents);
             }

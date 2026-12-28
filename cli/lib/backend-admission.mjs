@@ -33,16 +33,20 @@ function stillRefused(error, refusal, pauses) {
  * refusal says how long it lasted. A refusal at admission ran nothing, so a
  * request that changes something may be sent again as well, when its
  * operation answers these codes only there and never after it acted. */
-export async function requestPastAdmission(request, { pauses = ADMISSION_RETRY_PAUSES_MS, pause = sleep } = {}) {
+export async function requestPastAdmission(request, {
+  pauses = ADMISSION_RETRY_PAUSES_MS, pause = sleep, canRetry = () => true,
+} = {}) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await request();
     } catch (error) {
       const refusal = backendRefusalCode(error);
-      if (!BACKEND_ADMISSION_REFUSALS.has(refusal)) throw error;
+      if (!BACKEND_ADMISSION_REFUSALS.has(refusal) || !canRetry(refusal)) throw error;
       if (attempt === pauses.length) throw stillRefused(error, refusal, pauses);
+      if (!canRetry(refusal, pauses[attempt])) throw error;
+      await pause(pauses[attempt]);
+      if (!canRetry(refusal)) throw error;
     }
-    await pause(pauses[attempt]);
   }
 }
 

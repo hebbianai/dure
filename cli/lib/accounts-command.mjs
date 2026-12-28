@@ -63,7 +63,8 @@ list --json returns providers, each {providerId, policy, loginsObserved,
 registeredAccounts}, with registeredAccounts as in dure recovery get --json;
 loginsObserved is false when the backend predates sign-in and usage checks.
 
-When available, agents lists each current agent as {agentId, name}.
+When available, agents lists {agentId, name} and adds supersededBy with the
+current agent's name and ID when it continues an earlier run's conversation.
 
 usage counts calls and tokens in Claude and Codex logs on this backend for
 the last 24 hours, or --hours 1 to 720. It groups agents by login, busiest

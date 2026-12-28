@@ -8,6 +8,7 @@ import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/
 import { FORGET_CAPABILITY } from "../cli/lib/accounts-forget.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
+import { runRecoveryCommand } from "../cli/lib/recovery-command.mjs";
 
 const registered = (providerId, referenceId) => ({ schemaVersion: 1, profile: { schemaVersion: 1,
   providerId, referenceId, credentialGeneration: "credential-v2-generation" } });
@@ -503,6 +504,25 @@ test("usage distinguishes old backends, an unknown account and an empty span", a
   assert.equal(await runAccountsCommand(["usage"], empty.options), true);
   assert.match(empty.output[0], /No usage/u);
 });
+
+for (const [command, action] of [[runAccountsCommand, "list"], [runRecoveryCommand, "get"]]) {
+  test(`${action} distinguishes a superseded agent from its namesake on another login`, async () => {
+    const current = { agentId: "current", name: "Anne" };
+    const old = { agentId: "old", name: "Anne", supersededBy: current };
+    const unreachable = { agentId: "unreachable", name: "Bob" };
+    const f = fixture(servesListings({ codex: { ...listed("codex", [["work", "a"], ["home", "b"]]),
+      agents: { work: [old, unreachable], home: [current] } } }));
+    assert.equal(await command([action, "codex"], f.options), true);
+    assert.match(f.output[0], /Anne \(superseded by Anne \[current\]\), Bob/u);
+    assert.match(f.output[0], /Agents: Anne$/mu);
+    assert.equal(await command([action, "codex", "--json"], f.options), true);
+    const json = JSON.parse(f.output[1]);
+    const accounts = (json.providers?.[0] ?? json).registeredAccounts;
+    assert.deepEqual(accounts.find((a) => a.referenceId === "work").agents, [old, unreachable]);
+    assert.deepEqual(accounts.find((a) => a.referenceId === "home").agents, [current]);
+    assert.equal(f.requests.length, 2);
+  });
+}
 
 test("list names current agents across aliases without another request", async () => {
   const agents = ["Anne", "Bob", "Cal", "Dee", "Eli"].map((name, i) => ({ agentId: "a" + i, name }));
