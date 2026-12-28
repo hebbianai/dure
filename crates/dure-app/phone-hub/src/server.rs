@@ -134,7 +134,8 @@ pub(super) struct ServedHub<'a> {
     pub agent_remove_sink: Option<&'a super::agent_remove::AgentRemoveSink>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
-    /// The side that reads and drives a chat-owned agent's conversation.
+    /// The backend that owns context requests for either kind of agent.
+    pub agent_contexts: Option<&'a dyn super::agent_context::AgentContexts>,
     pub agent_chats: Option<&'a dyn super::agent_chat::AgentChatSink>,
     /// The side that keeps what this box's agents say to the person: its
     /// backend. None: it keeps nothing, and a phone's question reads as
@@ -249,7 +250,8 @@ pub struct HubServices {
     pub(crate) agent_remove_sink: Option<Arc<super::agent_remove::AgentRemoveSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
-    /// The side that reads and drives a chat-owned agent's conversation.
+    /// The backend that owns context requests for either kind of agent.
+    pub(crate) agent_contexts: Option<Arc<dyn super::agent_context::AgentContexts>>,
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
     /// The side that keeps what this box's agents say to the person.
     pub(crate) personal: Option<Arc<dyn super::personal::PersonalBackend>>,
@@ -313,6 +315,7 @@ impl HubServices {
             agent_removals: None,
             agent_remove_sink: None,
             conversations: None,
+            agent_contexts: None,
             agent_chats: None,
             personal: None,
             secrets: None,
@@ -367,6 +370,7 @@ impl HubServices {
             agent_removals: self.agent_removals.as_deref(),
             agent_remove_sink: self.agent_remove_sink.as_deref(),
             conversations: self.conversations.as_deref(),
+            agent_contexts: self.agent_contexts.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
             personal: self.personal.as_ref(),
             secrets: self.secrets.as_deref(),
@@ -645,6 +649,15 @@ impl HubServices {
         backend: Arc<dyn super::agent_spawn::AgentSpawnBackend>,
     ) -> Self {
         self.agent_spawn = Some(backend);
+        self
+    }
+
+    #[must_use]
+    pub fn serving_agent_contexts(
+        mut self,
+        backend: Arc<dyn super::agent_context::AgentContexts>,
+    ) -> Self {
+        self.agent_contexts = Some(backend);
         self
     }
 
@@ -1705,7 +1718,14 @@ pub(super) fn serve_one(
             ..
         }
     );
-    if listener::write_ack_for(&mut tls, hello.device, outcome).is_err() {
+    if listener::write_ack_for(
+        &mut tls,
+        hello.device,
+        outcome,
+        hello.agent_load_v1 && hub.agent_contexts.is_some(),
+    )
+    .is_err()
+    {
         return;
     }
 

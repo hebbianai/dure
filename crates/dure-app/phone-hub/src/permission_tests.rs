@@ -254,6 +254,27 @@ impl ConversationSink for Sides {
     }
 }
 
+impl crate::agent_context::AgentContexts for Sides {
+    fn act(
+        &self,
+        _: &dure_hub_protocol::HubCatalog,
+        _: &str,
+        agent: &str,
+        _: dure_hub_protocol::agent_context::ContextRequest,
+        permission: &PhonePermission,
+    ) -> dure_hub_protocol::agent_context::ContextOutcome {
+        self.write(agent, permission);
+        dure_hub_protocol::agent_context::ContextOutcome::Accepted
+    }
+    fn watch(
+        &self,
+        _: crate::agent_context::Target<'_>,
+        _: crate::agent_context::Publish,
+    ) -> Option<Box<dyn Send>> {
+        None
+    }
+}
+
 impl AgentChatSink for Sides {
     fn timeline(
         &self,
@@ -786,6 +807,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .holding_mutes(sides.clone())
             .settling_faults(sides.clone())
             .serving_agent_chats(sides.clone())
+            .serving_agent_contexts(sides.clone())
             .serving_personal(sides.clone())
             .serving_local_secrets(sides.clone())
             .serving_agent_spawn(sides.clone())
