@@ -366,7 +366,8 @@ export function openRemoteHmuxTerminalDetached(
 			error,
 			(detail, refused) => refused
 				? detail
-				: t("hmux.remote.openFailed", { host: input.hostName || input.hostId, detail }),		);
+				: t("hmux.remote.openFailed", { host: input.hostName || input.hostId, detail }),
+		);
 		return undefined;
 	});
 }
