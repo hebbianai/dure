@@ -277,6 +277,28 @@ describe("agent spawn query contract", () => {
       expect(JSON.stringify(report)).not.toContain("private path");
     });
 
+  it("explains the cloud task limit without telling the person to fix setup or replay the task", () => {
+    const request = { providerId: "codex", worktree: { kind: "cloud" } };
+    const recovery = { stage: "structured_prompt_delivery", error_code: "cloud_task_limit" };
+    const advice = runReceiptGuidance({ receipt: { plan: { request }, recovery } });
+    expect(advice).toContain("Codex Cloud can't take more tasks on this login right now.");
+    expect(advice).not.toContain("thread");
+    expect(advice).not.toContain("new --idempotency-key");
+  });
+
+  it("names the login with room in a task limit refusal before a plan", async () => {
+    const report = await collectAgentSpawnQuery({
+      action: "status", idempotencyKey: "spawn-request-1", backend: { profile: profile() },
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "cloud_task_limit", alternative: "spare", message: "private path" },
+        });
+      },
+    });
+    expect(formatAgentSpawnQuery(report)).toContain("Login “spare” has room.");
+    expect(JSON.stringify(report)).not.toContain("private path");
+  });
+
   it("names the step a cloud start is missing, whose it is and what it means", async () => {
     const report = (code, over = {}, stage = "structured_prompt_delivery") => {
       const request = { providerId: "codex", idempotencyKey: "spawn-request-1", worktree: { kind: "cloud" }, ...over };

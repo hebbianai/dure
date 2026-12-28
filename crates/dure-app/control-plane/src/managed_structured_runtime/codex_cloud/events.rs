@@ -62,6 +62,24 @@ impl Diagnostics {
         }
     }
 
+    // Only the start RPC's own status counts. In particular -32000 alone
+    // carries no information about the gRPC failure.
+    pub fn task_limit(&self) -> bool {
+        String::from_utf8_lossy(&self.prefix).lines().any(|line| {
+            let Some(status) = line
+                .trim()
+                .strip_prefix("Error: thread/start failed: gRPC failed")
+            else {
+                return false;
+            };
+            let status = status
+                .strip_prefix("; request outcome may be unknown")
+                .unwrap_or(status);
+            let status = status.strip_suffix(" (code -32000)").unwrap_or(status);
+            status.starts_with(": RpcStatus { code: 8,") && status.ends_with('}')
+        })
+    }
+
     pub fn is_ambiguous(&self) -> bool {
         !connection_failed(&String::from_utf8_lossy(&self.prefix))
     }

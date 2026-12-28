@@ -284,8 +284,8 @@ describe("New's account preview", () => {
 		describe("when the cloud refuses the task", () => {
 			const refusal = { ...cloud, executionProfile: home,
 				refused: { code: "cloud_usage_limit", executionProfile: home, agentId: "agent-1", operationId: "start-1" } };
-			const failed = (sent: StartNewAgentRequest, code = "cloud_usage_limit") => {
-				const call = planned({ ...sent, cloud }, home);
+			const failed = (sent: StartNewAgentRequest, code = "cloud_usage_limit", login = home) => {
+				const call = planned({ ...sent, cloud }, login);
 				return { ...call, result: { ...call.result, receipt: { ...call.result.receipt, state: "retry_required",
 					recovery: { kind: "retry_required", stage: "structured_prompt_delivery", failed_attempt: 1, error_code: code } } } };
 			};
@@ -312,6 +312,34 @@ describe("New's account preview", () => {
 					if (step === "status") return known;
 					return { workspaceDisposition: "preserve", spawnOperationId, status: step === "preview" ? "planned" : ends ? "workspace_preserved" : "source_retained" };
 				});
+			});
+
+			it("keeps a named login at its task limit and starts nothing else", async () => {
+				const sent = asked({ accountChoice: "fixed" });
+				const refused = { ...refusal.refused, code: "cloud_task_limit", executionProfile: work, alternative: "spare" };
+				backend(sent, [cloud, { ...cloud, refused }], failed(sent, refused.code, work));
+				const error = await startNewAgent(sent).catch((cause: Error) => cause.message);
+				expect(error).toContain(t("work.cloud.taskLimit"));
+				expect(error).toContain("spare");
+				expect(steps).toEqual(["choose_place", "start", "choose_place"]);
+			});
+
+			it("asks for a different cloud login after ending the refused agent and checking again", async () => {
+				const sent = asked();
+				const refused = { ...refusal.refused, code: "cloud_task_limit" };
+				const limited = { ...refusal, refused };
+				const other = { kind: "cloud", environmentId: "asenvcfg_work" } as const;
+				backend(sent, [{ ...cloud, executionProfile: home }, limited, limited, { ...other, executionProfile: work }],
+					failed(sent, refused.code));
+				const answer = fixture.request.getMockImplementation()!;
+				fixture.request.mockImplementation(async (operation: string, body: { idempotencyKey: string }) => {
+					if (operation === "agent_spawn.start" && body.idempotencyKey === hereKey(sent.requestId))
+						return planned({ ...sent, cloud: other, requestId: body.idempotencyKey }, work);
+					return answer(operation, body);
+				});
+				expect(await startNewAgent(sent)).toMatchObject({ cloud: true, placeNotice: { place: other } });
+				expect(steps.slice(-2)).toEqual(["choose_place", "choose_place here"]);
+				expect(fixture.request.mock.lastCall?.[1]).toMatchObject({ executionProfile: work, worktree: other });
 			});
 
 			it("ends that agent and goes on here once, with the account that was selected", async () => {
@@ -1079,6 +1107,15 @@ describe("New's shared start adapter", () => {
 			startNewAgent({ ...kept.request, checkOnly: true }),
 		).resolves.toMatchObject({ agentId: "agent-1" });
 		expect(fixture.status).toHaveBeenCalledWith(sent.requestId, route);
+		expect(fixture.request).toHaveBeenCalledOnce();
+		expect(readNewAgentAttempt()).toBeNull();
+	});
+	it("names a login with room when a fixed cloud start is still cooling down", async () => {
+		fixture.request.mockRejectedValueOnce(new DureBackendRequestError(
+			"cloud_task_limit", "Unavailable", { kind: "operation", disposition: "terminal" }, { alternative: "spare" },
+		));
+		const sent = request({ accountChoice: "fixed", cloud: { kind: "cloud" } });
+		await expect(startNewAgent(sent)).rejects.toThrow(/Codex Cloud.*spare/);
 		expect(fixture.request).toHaveBeenCalledOnce();
 		expect(readNewAgentAttempt()).toBeNull();
 	});

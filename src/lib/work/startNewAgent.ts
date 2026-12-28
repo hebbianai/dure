@@ -13,7 +13,7 @@ import {
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace, startCloud } from "./cloudPlace";
 import { placeStart } from "./startPlace";
 import { goOnHere, refusedThere } from "./goOnHere";
-import { unknownPlace } from "./startPlaceNotice";
+import { cloudTaskLimit, unknownPlace } from "./startPlaceNotice";
 import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
 import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
@@ -339,9 +339,9 @@ async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt)
 				await keepNewAgentAttempt(retained);
 				const status = await statusOf(retained);
 				if (missingReceipt(status)) {
-					const message =
-						cloud &&
-						cloudProvider(request.provider)?.failure(cause.code);
+					const message = cloud && (cause.code === "cloud_task_limit"
+						? cloudTaskLimit(cause.details?.alternative, useStore.getState().accounts)
+						: cloudProvider(request.provider)?.failure(cause.code));
 					return unlock(
 						retained,
 						message ? new Error(message) : agentRunTransportError(cause),

@@ -159,6 +159,8 @@ export const work: Record<string, string> = {
 	"work.cloud.setup": "Configurar entornos",
 	"work.cloud.invalidId": "Pega el ID completo de un entorno publicado.",
 	"work.cloud.textOnly": "La nube solo admite texto. Quita los archivos adjuntos para continuar.",
+	"work.cloud.loginWithRoom": "La cuenta «{account}» aún tiene capacidad.",
+	"work.cloud.taskLimit": "Codex Cloud no puede aceptar más tareas con esta cuenta por ahora.",
 	"work.cloud.notResumable": "Este agente no puede continuar sin el ID del hilo en la nube. Consulta el hilo en {provider}.",
 	"work.cloud.review": "{name} empieza con el código enviado a GitHub. Revisa los cambios en {provider}.",
 	"work.new.computer": "Se ejecuta en",

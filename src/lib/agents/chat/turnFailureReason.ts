@@ -177,6 +177,8 @@ export function cloudTurnFailure(code?: string | null) {
 			return { key: "agents.chat.cloudContactLost.check" };
 		case "cloud_not_resumable":
 			return { key: "work.cloud.notResumable", vars };
+		case "cloud_task_limit":
+			return { key: "work.cloud.taskLimit" };
 		case "cloud_usage_limit":
 			return { key: REASON_COPY.usage_limit.copy };
 		case "cloud_rate_limit":

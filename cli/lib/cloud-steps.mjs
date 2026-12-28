@@ -1,7 +1,14 @@
 // What `dure run` says when a cloud start is missing a step that only the
 // person can do: the step, what it opens, and what to know before agreeing.
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { hostSignInCommand } from "./accounts-by-hand.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+
+export const TASK_LIMIT = "Codex Cloud can't take more tasks on this login right now.";
+
+export function taskLimit(alternative) {
+  return TASK_LIMIT + (isDureDomainIdV1(alternative) ? ` Login “${alternative}” has room.` : "");
+}
 
 const CLOUDS = {
   codex: { name: "Codex Cloud", company: "OpenAI", page: "Codex" },
@@ -48,6 +55,9 @@ export function cloudStepGuidance({ receipt, source }) {
   const { recovery, plan } = receipt ?? {};
   const request = plan?.request;
   if (request?.worktree?.kind !== "cloud") return null;
+  if (recovery?.error_code === "cloud_task_limit") {
+    return recovery.error_detail ? "This task limit is separate from weekly usage." : TASK_LIMIT;
+  }
   const step = cloudStep(recovery?.error_code, request.executionProfile, source?.profileId);
   if (!step) return null;
   const { page } = CLOUDS[STEPS[recovery.error_code].providerId];

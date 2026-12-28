@@ -315,19 +315,41 @@ pub(crate) async fn preview_agent_spawn_at(
     if !cloud && existing.is_none() && provider_notice.is_none() {
         refuse_unusable_account(state, &request).await?;
     }
-    let account_notice = match incoming.account_choice {
-        Some(choice) => {
-            account::choose(
+    let account_notice = if cloud
+        && existing.is_none()
+        && request.provider_id.as_str() == "codex"
+        && let Ok(now) = now_ms()
+        && state
+            .store
+            .codex_cloud_task_limited(&request.execution_profile, now)
+            .await
+            .unwrap_or(false)
+    {
+        Some(
+            account::after_task_limit(
                 state,
                 &mut request,
-                names_account,
-                choice,
-                existing.as_ref(),
+                incoming.account_choice,
+                now,
                 project.root(),
             )
-            .await
+            .await?,
+        )
+    } else {
+        match incoming.account_choice {
+            Some(choice) => {
+                account::choose(
+                    state,
+                    &mut request,
+                    names_account,
+                    choice,
+                    existing.as_ref(),
+                    project.root(),
+                )
+                .await
+            }
+            None => None,
         }
-        None => None,
     };
     if !cloud
         && existing.is_none()

@@ -17,7 +17,7 @@ use std::time::Duration;
 pub(crate) const CHOOSE_PLACE: &str = "agent_spawn.choose_place";
 
 /// What a login must have left for a task nobody sent there by name.
-const ROOM_PERCENT: f64 = 15.0;
+pub(crate) const ROOM_PERCENT: f64 = 15.0;
 /// The task is better off here than waiting longer for an answer.
 pub(crate) const CHOOSE_PLACE_CHECKS: Duration = Duration::from_secs(45);
 
@@ -60,7 +60,7 @@ enum Destination {
         /// This start went there and the cloud surely took nothing of it, so
         /// its task may go on here. An older client starts it again as it was.
         #[serde(skip_serializing_if = "Option::is_none")]
-        refused: Option<Refused>,
+        refused: Option<Box<Refused>>,
     },
     Here {
         why: Why,
@@ -71,6 +71,8 @@ enum Destination {
 #[serde(rename_all = "camelCase")]
 struct Refused {
     code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alternative: Option<String>,
     /// The login it was refused for.
     execution_profile: AgentExecutionProfileV1,
     /// The agent that never got its task, and the start that made it.
@@ -157,14 +159,26 @@ async fn choose(
         .await
         .map_err(crate::agent_spawn_support::store_error)?
     {
-        let refused = (state.store.refused_cloud_start(&planned).await)
-            .map_err(crate::agent_spawn_support::store_error)?
-            .map(|code| Refused {
-                code,
-                execution_profile: planned.plan.request.execution_profile.clone(),
-                agent_id: planned.plan.agent_id.clone(),
-                operation_id: planned.operation_id.clone(),
-            });
+        let refusal = (state.store.refused_cloud_start(&planned).await)
+            .map_err(crate::agent_spawn_support::store_error)?;
+        let original = &planned.plan.request;
+        let alternative = if request.account_fixed && refusal.as_deref() == Some("cloud_task_limit")
+        {
+            state
+                .credential_profiles
+                .cloud_task_advice(&original.provider_id, &original.execution_profile)
+                .await
+                .0
+        } else {
+            None
+        };
+        let refused = refusal.map(|code| Refused {
+            code,
+            alternative,
+            execution_profile: original.execution_profile.clone(),
+            agent_id: planned.plan.agent_id.clone(),
+            operation_id: planned.operation_id.clone(),
+        });
         return Ok(match planned.plan.request.worktree {
             AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Ok(Destination::Cloud {
                 environment_id,
@@ -175,7 +189,7 @@ async fn choose(
                 left_percent: None,
                 resets_at_ms: None,
                 set_for: None,
-                refused,
+                refused: refused.map(Box::new),
             }),
             _ if request.only_if_chosen => Err(Why::NotChosen),
             _ => Err(Why::Planned),
@@ -255,7 +269,15 @@ async fn check(
             .is_none();
     let mut why = if unused {
         Some(Why::Unused)
-    } else if !has_room(own.as_ref()) {
+    } else if !has_room(own.as_ref())
+        || (codex
+            && !request.account_fixed
+            && state
+                .store
+                .codex_cloud_task_limited(login, now)
+                .await
+                .unwrap_or(false))
+    {
         Some(Why::Room)
     } else {
         (unasked && !measured(own.as_ref(), now)).then_some(Why::Unmeasured)
@@ -370,7 +392,13 @@ async fn blocked_account(
         {
             continue;
         }
-        if has_room(observe(state, provider, &login, now).await.as_ref()) {
+        if has_room(observe(state, provider, &login, now).await.as_ref())
+            && !state
+                .store
+                .codex_cloud_task_limited(&login, now)
+                .await
+                .unwrap_or(false)
+        {
             let id = login.reference_id()?.to_owned();
             return Some(Why::Account { id });
         }
@@ -439,7 +467,7 @@ fn has_room(login: Option<&ProviderLoginObservationV1>) -> bool {
 }
 
 /// Whether a recent reading says how much of the plan is used.
-fn measured(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
+pub(crate) fn measured(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
     login.is_some_and(|ProviderLoginObservationV1 { usage, .. }| {
         (usage.five_hour.is_some() || usage.weekly.is_some())
             && (usage.captured_at_ms)

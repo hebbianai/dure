@@ -433,7 +433,17 @@ impl CodexCloud {
             };
             let _ = stream.finish(end, &running, &errors, &status).await;
         });
-        receipt.await.map_err(|_| unconfirmed())?
+        let mut result = receipt.await.map_err(|_| unconfirmed())?;
+        if let Err(error) = &mut result
+            && error.code == "cloud_task_limit"
+        {
+            let (_, message) = self
+                .profiles
+                .cloud_task_advice(&binding.provider_id, &binding.execution_profile)
+                .await;
+            error.detail = message;
+        }
+        result
     }
 
     pub(super) async fn interrupt(
@@ -718,7 +728,18 @@ impl Turn {
     ) -> Result<(), CommandError> {
         let interrupted = client.interrupted;
         let before_start = self.committed.is_some() && self.thread.is_some();
-        let diagnostic = || stderr.failure(before_start);
+        let diagnostic = || {
+            // The diagnostic explains the limit. Only the existing exit and
+            // stream evidence above can prove the task was never submitted.
+            if self.begins && self.thread.is_none() && self.ack.is_some() && stderr.task_limit() {
+                Failure {
+                    reason: AgentTurnFailureReasonV1::ProviderError,
+                    error: CommandError::new("cloud_task_limit", cloud::TASK_LIMIT),
+                }
+            } else {
+                stderr.failure(before_start)
+            }
+        };
         // A dropped stream, a Stop, or malformed output cannot prove
         // rejection. Never turn an ambiguous submission into a retry.
         let unknown = match &end {

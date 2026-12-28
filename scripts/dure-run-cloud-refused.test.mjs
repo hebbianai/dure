@@ -108,6 +108,46 @@ describe("a cloud start that Dure chose and the cloud refused", () => {
     expect(unsent.warned).toBe("");
   });
 
+  it("checks another login and its own environment only after proving the task never arrived", async () => {
+    const limit = refused("cloud_task_limit");
+    const otherLogin = { ...work, credential_generation: "work-3" };
+    const other = { kind: "cloud", executionProfile: otherLogin, environmentId: "asenvcfg_work" };
+    const { starts, steps } = await run([cloud, limit, limit, other], { results: [failed("cloud_task_limit"), ok] });
+    expect(steps).toEqual(["ask", "start", "ask", "remove agent-cloud", "ask", "ask", "start"]);
+    expect(starts[1]).toMatchObject({ idempotencyKey: "key-1-here", executionProfile: otherLogin, appSelected: false,
+      worktree: { kind: "cloud", environmentId: "asenvcfg_work" } });
+    // Two references can share a login generation.
+    const alias = await run([cloud, limit, limit, { ...other, executionProfile: work }], { results: [failed("cloud_task_limit"), ok] });
+    expect(alias.starts[1].worktree.kind).toBe("project_root");
+    expect(line(alias.starts[1])).toContain("Codex Cloud can't take more tasks on this login right now.");
+    const unknown = await run([cloud], { results: [failed("cloud_task_limit")] });
+    expect(unknown.steps).toEqual(["ask", "start", "ask"]);
+    expect(unknown.warned).toContain("doesn't know whether Codex Cloud has the task");
+    const moved = await run([cloud, { kind: "here", why: { reason: "room" } }], { results: [failed("cloud_task_limit")] });
+    expect(moved.starts).toHaveLength(1);
+    const mismatch = { ...limit, refused: { ...limit.refused, operationId: "another" } };
+    const replaced = await run([cloud, limit, mismatch], { results: [failed("cloud_task_limit")] });
+    expect(replaced.starts).toHaveLength(1);
+    const changed = await run([cloud, limit, cloud], { results: [failed("cloud_task_limit")] });
+    expect(changed.starts).toHaveLength(1);
+  });
+
+  it("never switches a named login or starts locally on its task limit", async () => {
+    const first = failed("cloud_task_limit");
+    first.report.receipt.recovery.error_detail = "Codex Cloud can't take more tasks on this login right now. Logins with room include work.";
+    const { result, steps } = await run([cloud, refused("cloud_task_limit")], { results: [first], flags: ["--account", "home"] });
+    expect(result).toBe(first);
+    expect(steps).toEqual(["ask", "start", "ask"]);
+  });
+
+  it("still names the alternative on a repeated fixed start without applying it again", async () => {
+    const limit = refused("cloud_task_limit");
+    limit.refused.alternative = "spare";
+    const { starts, result } = await run([limit], { flags: ["--account", "home"] });
+    expect(starts).toHaveLength(0);
+    expect(result.report.error.message).toContain("Login “spare” has room.");
+  });
+
   it("names the step for a refusal that has one", async () => {
     const { starts } = await run([cloud, refused("cloud_cli_old")], { results: [failed("cloud_cli_old"), ok] });
     expect(line(starts[1])).toBe("Dure chose this computer: Codex CLI on the backend's computer is too old for Codex Cloud. Update it to 0.179.0 or later.");

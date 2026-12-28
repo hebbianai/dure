@@ -1000,6 +1000,17 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		expect(view.root.textContent).not.toContain("if possible");
 	});
 
+	it("explains a task limit without asking the person to set up the cloud", async () => {
+		const refused = { ...cloudResult("retry_required", "cloud_task_limit"), cloudRefused: "cloud_task_limit" };
+		const start = vi.fn(async () => answered<NewResult>(refused));
+		const view = await shown({ start });
+		view.send().click();
+		await settle();
+		expect(view.root.textContent).toContain("Codex Cloud can't take more tasks on this login right now.");
+		expect(view.root.textContent).not.toContain("isn't set up");
+		expect(start).toHaveBeenCalledOnce();
+	});
+
 	it("offers the computer once the cloud surely has nothing of the task", async () => {
 		const refused = {
 			...cloudResult("retry_required", "cloud_usage_limit"),

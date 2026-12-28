@@ -813,6 +813,7 @@ export const ko: Record<string, string> = {
   "agents.chat.cloudContactLost.check": "다시 요청하기 전에 Codex에서 스레드를 확인하세요.",
   "work.cloud.install": "{name}에서 실행하려면 {provider} CLI {version} 이상을 설치하세요.",
   "work.cloud.update": "{name}에서 실행하려면 {provider} CLI를 {version} 이상으로 업데이트하세요.",
+  "work.cloud.taskLimit": "지금은 이 계정으로 Codex Cloud에 작업을 더 맡길 수 없어요.",
   "work.cloud.notResumable": "클라우드 스레드 ID가 없어 이 에이전트를 재개할 수 없어요. {provider}에서 스레드를 확인하세요.",
   "agents.chat.lifecycle.turn_failed": "응답 실패",
   "agents.chat.turnFailure.usageLimit": "이 계정의 사용량 한도에 도달했습니다.",
