@@ -102,6 +102,10 @@ mod exact_path;
 mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
+#[cfg(test)]
+mod fixture_files;
+#[cfg(test)]
+mod fixture_stream;
 mod folder_questions;
 mod gateway;
 mod generation_lock;

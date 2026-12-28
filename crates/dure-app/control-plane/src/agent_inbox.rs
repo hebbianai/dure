@@ -511,6 +511,64 @@ pub(crate) async fn withdraw(
     queued_input(state, agent_id, ids, true).await
 }
 
+/// Takes back all that still waits of one Message in the queue of the
+/// agent's conversation, so that no later turn starts with any of it: the
+/// input itself, its copy under a second ID (a steer was refused, or its
+/// turn ended without reading it), and what its person sent again as an
+/// edit. For a Message that is gone: [`withdraw`] asks what became of one
+/// input, and leaves such a copy. What a turn took, typed text and a
+/// Session's inbox are past taking back. So is the notice of a cut turn
+/// that gives several messages again: it is one input, under the second ID
+/// of the first, and the others' words stay with it.
+pub(crate) async fn withdraw_all(
+    state: &ServiceState,
+    agent_id: &dure_app::AgentIdV1,
+    ids: &InboxMessageIds,
+) -> Result<(), BackendDispatchError> {
+    use dure_app::AgentQueuedTurnStore as _;
+    let conversations = &state.agent_conversations;
+    let binding = conversations.service().binding_for_agent(agent_id).await;
+    let binding = binding.map_err(|_| BackendDispatchError::from(RECIPIENT_UNAVAILABLE))?;
+    let Some(binding) = binding else {
+        return Ok(());
+    };
+    let (store, session) = (&state.store, binding.interaction_session_id);
+    let (original, mut after, mut done) = (ids.input_id.as_str(), Some(0), Ok(()));
+    while let Some(sequence) = after {
+        let page = store.read_queued_agent_turns(&session, sequence);
+        let page = page.await.map_err(|_| "agent_queue_store_failed")?;
+        after = page.next_after;
+        for input in page.inputs {
+            let id = input.client_message_id.as_str();
+            let again = dure_app::refused_steer_original_id(id);
+            if again.unwrap_or(id) != original && !dure_app::is_edited_input_of(id, original) {
+                continue;
+            }
+            if again.is_some() {
+                let kept = store.inspect_agent_input(&session, &input.client_message_id);
+                let kept = kept.await.map_err(|_| "agent_queue_store_failed")?;
+                let alone = kept.is_some_and(|kept| {
+                    dure_app::cut_notice_messages(&kept.intent().input).len() < 2
+                });
+                if !alone {
+                    continue;
+                }
+            }
+            let withdrawal = dure_app::AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: session.clone(),
+                client_message_id: input.client_message_id,
+                notice_revision: None,
+            };
+            // Go on with the rest: each would start a turn of its own.
+            if let Err(error) = withdraw_queued(state, &withdrawal).await {
+                done = Err(error);
+            }
+        }
+    }
+    done
+}
+
 /// Inspect a queued input even if its sender is still waiting for fresh evidence.
 pub(crate) async fn queued_input(
     state: &ServiceState,

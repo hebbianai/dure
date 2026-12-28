@@ -577,12 +577,11 @@ impl Drop for HubRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn backend_root() -> tempfile::TempDir {
-        let home = tempfile::tempdir().unwrap();
-        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        home
+        crate::fixture_files::private_root()
     }
 
     fn read_record(path: &Path) -> HubRunRecordV1 {
@@ -662,8 +661,13 @@ mod tests {
         assert_eq!(started.build_id, "build-1");
         assert_eq!(started.launch, launch());
         assert_eq!(started.exit, None);
-        let mode = fs::metadata(&recorder.path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0, "the record is owner-only");
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&recorder.path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "the record is owner-only");
+        }
+        #[cfg(windows)]
+        dure_private_files::assert_owner_regular_file(&recorder.path).unwrap();
 
         recorder.heartbeat().unwrap();
         assert!(read_record(&recorder.path).last_alive_at_ms >= started.started_at_ms);

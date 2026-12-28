@@ -30,6 +30,8 @@ pub mod hub;
 mod image_size;
 mod images;
 pub mod inbox_wake;
+mod metadata_lines;
+pub use metadata_lines::visit_metadata_lines;
 pub mod person_home;
 mod pi;
 pub mod prompt_attachments;

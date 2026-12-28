@@ -40,7 +40,7 @@ async fn backend() -> (TempDir, Arc<ServiceState>, FakeLauncher) {
     state.phone_hub.host(Weak::new()).await.unwrap();
     (root, Arc::new(state), launcher)
 }
-async fn ask(
+pub(super) async fn ask(
     state: &Arc<ServiceState>,
     kind: Ask,
     body: Value,

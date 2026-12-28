@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -103,8 +102,6 @@ fn scan_claude_sessions(home: &Path, cwd: &str) -> (u32, Option<u64>) {
 fn scan_codex_sessions(home: &Path) -> HashMap<String, (u32, u64)> {
     let mut files: Vec<(PathBuf, u64)> = Vec::new();
     collect_jsonl(&home.join(".codex").join("sessions"), &mut files, 5);
-    files.sort_by_key(|file| std::cmp::Reverse(file.1));
-    files.truncate(CODEX_SCAN_CAP);
 
     let mut map: HashMap<String, (u32, u64)> = HashMap::new();
     for (p, mtime) in files {
@@ -130,20 +127,29 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<(PathBuf, u64)>, depth: u32) {
         if p.is_dir() {
             collect_jsonl(&p, out, depth - 1);
         } else if p.extension().is_some_and(|x| x == "jsonl") {
-            out.push((p, mtime_ms(&e).unwrap_or(0)));
+            let time = mtime_ms(&e).unwrap_or(0);
+            // Equal mtimes keep directory order, as in the stable sort.
+            let at = out.partition_point(|(_, other)| *other >= time);
+            if at < CODEX_SCAN_CAP {
+                out.insert(at, (p, time));
+                out.truncate(CODEX_SCAN_CAP);
+            }
         }
     }
 }
 
 fn codex_session_cwd(p: &Path) -> Option<String> {
-    let f = std::fs::File::open(p).ok()?;
-    let mut line = String::new();
-    std::io::BufReader::new(f).read_line(&mut line).ok()?;
-    let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
-    if v.get("type")?.as_str()? != "session_meta" {
+    let mut header = None;
+    dure_provider_profile::transcript::visit_metadata_lines(p, 0, |line, _| {
+        header = line.and_then(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok());
+        false
+    })
+    .ok()?;
+    let header = header?;
+    if header.get("type")?.as_str()? != "session_meta" {
         return None;
     }
-    Some(v.get("payload")?.get("cwd")?.as_str()?.to_string())
+    header.pointer("/payload/cwd")?.as_str().map(str::to_owned)
 }
 
 fn mtime_ms(e: &std::fs::DirEntry) -> Option<u64> {
@@ -269,6 +275,17 @@ pub fn parse_scan(output: &str) -> Vec<DetectedWorktree> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worktree_discovery_bounds_candidates_before_opening_rollouts() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..3 * super::CODEX_SCAN_CAP {
+            std::fs::File::create(dir.path().join(format!("{i}.jsonl"))).unwrap();
+        }
+        let mut paths = Vec::new();
+        super::collect_jsonl(dir.path(), &mut paths, 5);
+        assert!(paths.len() <= super::CODEX_SCAN_CAP);
+    }
+
     #[test]
     fn parse_scan_output() {
         let out = "\
