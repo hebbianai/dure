@@ -51,6 +51,9 @@ fn usage() -> ! {
         "       dure-control-plane mcp-stdio-relay --node <PATH> --worker <PATH> --catalogue <PATH> --receipt-json <JSON> [--idle-ms <MS>]"
     );
     eprintln!(
+        "       dure-control-plane mcp-stdio-relay --launch-env <VAR> [--retired-env <VAR>...] [--marker-env <VAR>...]"
+    );
+    eprintln!(
         "       dure-control-plane mcp-memory-relay --node <PATH> --worker <PATH> --memory-file <PATH> [--idle-ms <MS>]"
     );
     std::process::exit(2);
@@ -463,6 +466,15 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
 
 fn main() {
     let command = parse_args();
+    if let Command::McpStdioRelay(arguments) = &command
+        && let Some(result) = dure_control_plane::mcp_stdio_relay::maybe_run_launch_env(arguments)
+    {
+        if let Err(error) = result {
+            eprintln!("dure-control-plane: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Hooks and MCP endpoints forward serial I/O, not service work. Each owns
     // its completed input reader and does not need a resident worker pool.
     let (mut builder, owns_stdin) = match &command {

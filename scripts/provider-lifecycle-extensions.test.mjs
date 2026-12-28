@@ -18,7 +18,10 @@ describe("dure doctor's provider lifecycle extensions", () => {
     try {
       const absent = providerLifecycleExtensionsDependency({ home, controlDirectory: path.join(home, "no-app") });
       expect(absent.ok).toBe(true);
-      expect(absent.details).toEqual(["dure-lifecycle-v2", "dure-inbox-v1", "dure-inbox-read-v1", "dure-orchestration-v1", "dure-lifecycle-v1"].map((name) => ({
+      expect(absent.details).toEqual([
+        "dure-lifecycle-v2", "dure-inbox-v2", "dure-inbox-read-v2",
+        "dure-inbox-v1", "dure-inbox-read-v1", "dure-orchestration-v1", "dure-lifecycle-v1",
+      ].map((name) => ({
         provider: "antigravity",
         name,
         path: plugin(name),
@@ -29,7 +32,7 @@ describe("dure doctor's provider lifecycle extensions", () => {
 
       fs.mkdirSync(plugin("dure-lifecycle-v2"), { recursive: true });
       const installed = providerLifecycleExtensionsDependency({ home, controlDirectory: null });
-      expect(installed.details.map((detail) => detail.installed)).toEqual([true, false, false, false, false]);
+      expect(installed.details.map((detail) => detail.installed)).toEqual([true, false, false, false, false, false, false]);
       const odd = fs.mkdtempSync(path.join(os.tmpdir(), "dure-lifecycle-extensions-odd-"));
       fs.writeFileSync(path.join(odd, ".gemini"), "not a folder");
       expect(providerLifecycleExtensionsDependency({ home: odd, controlDirectory: null }).details.some((detail) => detail.installed)).toBe(false);
@@ -65,6 +68,11 @@ describe("dure doctor's provider lifecycle extensions", () => {
       fs.mkdirSync(path.join(installRoot, "versions/build-1/bin"), { recursive: true, mode: 0o755 });
       fs.copyFileSync(process.execPath, path.join(installRoot, "versions/build-1/bin/node"), fs.constants.COPYFILE_FICLONE);
       fs.chmodSync(path.join(installRoot, "versions/build-1/bin/node"), 0o755);
+      fs.writeFileSync(
+        path.join(installRoot, "versions/build-1/bin/dure-control-plane"),
+        "#!/bin/sh\nprintf '       dure-control-plane mcp-stdio-relay --launch-env <VAR>\\n' >&2\nexit 2\n",
+        { mode: 0o755 },
+      );
       fs.symlinkSync("versions/build-1", path.join(installRoot, "current"));
       for (const file of ["managed-antigravity-plugin.mjs", "managed-antigravity-mcp.mjs", "managed-antigravity-inbox-read.mjs",
         "managed-hook-extension.mjs", "managed-antigravity-hook.mjs", "managed-hook-report.mjs"]) {
@@ -84,14 +92,14 @@ describe("dure doctor's provider lifecycle extensions", () => {
       }, "dure-lifecycle-v1");
 
       const dependency = providerLifecycleExtensionsDependency({ home, controlDirectory: control });
-      // The server's first name is only ever retired, never installed.
-      expect(dependency.details.map((detail) => detail.installed)).toEqual([true, true, true, false, true]);
+      // The retired server names are not installed on a fresh v2 setup.
+      expect(dependency.details.map((detail) => detail.installed)).toEqual([true, true, true, false, false, false, true]);
       const [command] = new Set(dependency.details.map((detail) => detail.removeCommand));
       expect(command).toBe(`node '${root}/channel '"'"'dev'"'"'/managed-antigravity-plugin.mjs' --remove`);
       const removed = spawnSync("/bin/sh", ["-c", command],
         { env: { HOME: home, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` }, encoding: "utf8" });
       expect([removed.status, removed.stdout])
-        .toEqual([0, "Removed dure-lifecycle-v2, dure-inbox-v1, dure-inbox-read-v1, dure-lifecycle-v1\n"]);
+        .toEqual([0, "Removed dure-lifecycle-v2, dure-inbox-v2, dure-inbox-read-v2, dure-lifecycle-v1\n"]);
       expect(fs.readdirSync(path.join(home, ".gemini/config/plugins"))).toEqual([]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
