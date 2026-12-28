@@ -455,6 +455,18 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["work", "work-narrow", "work-approval", "work-terminal", "team", "team-servers", "team-unmanaged", "team-unmanaged-one", "files", "file-preview", "file-preview-log", "file-preview-html", "about", "about-kept", "about-kept-all", "about-kept-failed", "about-kept-all-failed"],
     about: "A Work conversation with its right-side tabs open (Work, narrow Work, Work approval card, Work terminal, Team, Team with agents on a server, Team while a server's agents have no manager, Files, File previews, About, and About with a change kept for the working agent: its model, all of model, effort and account, and either one not applied)",
   },
+  "settings-dictation": {
+    page: "scripts/qa/settings-dictation.fixture.html",
+    viewport: { width: 760, height: 760 },
+    scenes: ["ready", "ready-ko", "downloading", "downloading-ko", "failed", "failed-ko", "fresh", "fresh-ko"],
+    about: "Settings › Appearance & language › Dictation speech model picker: ready with installed choices, downloading while active dictation runs, failed download keeping previous model, and fresh install",
+  },
+  "settings-dictation-narrow": {
+    page: "scripts/qa/settings-dictation.fixture.html",
+    viewport: { width: 320, height: 760 },
+    scenes: ["ready", "ready-ko", "downloading", "failed"],
+    about: "Settings › Appearance & language › Dictation speech model picker in a narrow layout",
+  },
   "work-versions": {
     page: "scripts/qa/work-versions.fixture.html",
     viewport: { width: 900, height: 760 },

@@ -217,7 +217,8 @@ export function useDictation({
 				// Each composer that waits hears of it, and one of them is enough.
 				if (seen.current) showToast(t("agents.chat.dictation.ready"));
 			} else if (next.model === "missing") {
-				if (seen.current) failed(next.downloadFailure ?? "model_download_failed");
+				if (next.downloadFailure === "model_download_cancelled") setPhase("idle");
+				else if (seen.current) failed(next.downloadFailure ?? "model_download_failed");
 				else setPhase("idle");
 			}
 		};

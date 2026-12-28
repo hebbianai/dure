@@ -4,22 +4,25 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 
 use crate::{
     DictationError, Engine, ModelDescriptor, Reading, Speech, Stop, Transcriber, Transcript,
+    WhisperModel,
 };
 
-/// OpenAI's Whisper run by whisper.cpp: one multilingual model that hears
+/// OpenAI's Whisper run by whisper.cpp: a multilingual model that hears
 /// which language is spoken, so Korean and English need no switch.
-pub struct WhisperEngine;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WhisperEngine {
+    model: WhisperModel,
+}
 
-/// One of the models whisper.cpp publishes, at one revision of its repository.
-/// The turbo model reads Korean about as
-/// well as the full large one at a fraction of its time, and its 5-bit
-/// quantization brings 1.5 GiB down to what a person will wait for.
-const MODEL: ModelDescriptor = ModelDescriptor {
-    file_name: "ggml-large-v3-turbo-q5_0.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
-    sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-    bytes: 574_041_195,
-};
+impl WhisperEngine {
+    pub const fn new(model: WhisperModel) -> Self {
+        Self { model }
+    }
+
+    pub const fn selected_model(self) -> WhisperModel {
+        self.model
+    }
+}
 
 /// More threads than this stop helping whisper.cpp and take the machine
 /// from the agents that are running on it.
@@ -31,7 +34,7 @@ impl Engine for WhisperEngine {
     }
 
     fn model(&self) -> &'static ModelDescriptor {
-        &MODEL
+        self.model.descriptor()
     }
 
     /// What .cargo/config.toml builds whisper.cpp for. Without these it would

@@ -623,3 +623,12 @@ it("keeps Plugins collapsed on Agents until opened, and expands it for openSetti
   expect(document.querySelector<HTMLDetailsElement>('[data-section="plugins"]')?.open).toBe(true);
   await waitFor(() => expect(reads.plugins).toHaveBeenCalledOnce());
 });
+
+it("finds the Dictation speech model setting by keyword and navigates to Appearance & language", () => {
+  render(<SettingsDialog initialPage="storage" onClose={vi.fn()} />);
+  const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+  fireEvent.change(input, { target: { value: "Whisper" } });
+  const result = screen.getByRole("button", { name: "Whisper" });
+  fireEvent.click(result);
+  expect(screen.getByRole("tab", { name: t("settings.nav.appearance"), selected: true })).toBeTruthy();
+});

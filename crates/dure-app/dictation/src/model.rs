@@ -4,7 +4,69 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{DictationError, Engine};
+use crate::{DictationError, Engine, Stop};
+
+/// Supported local Whisper models from one pinned revision of whisper.cpp.
+/// `LargeV3TurboQ5` stays the default so existing setups keep working without
+/// opening Settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum WhisperModel {
+    SmallQ5,
+    #[default]
+    LargeV3TurboQ5,
+    LargeV3Q5,
+}
+
+const WHISPER_SMALL_Q5: ModelDescriptor = ModelDescriptor {
+    file_name: "ggml-small-q5_1.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
+    sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+    bytes: 190_085_487,
+};
+
+const WHISPER_LARGE_V3_TURBO_Q5: ModelDescriptor = ModelDescriptor {
+    file_name: "ggml-large-v3-turbo-q5_0.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
+    sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+    bytes: 574_041_195,
+};
+
+const WHISPER_LARGE_V3_Q5: ModelDescriptor = ModelDescriptor {
+    file_name: "ggml-large-v3-q5_0.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-q5_0.bin",
+    sha256: "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+    bytes: 1_081_140_203,
+};
+
+impl WhisperModel {
+    /// Every supported local Whisper model, ordered from smallest to largest.
+    pub const ALL: &'static [Self] = &[Self::SmallQ5, Self::LargeV3TurboQ5, Self::LargeV3Q5];
+
+    /// Stable across releases: persisted in desktop settings and passed over IPC.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::SmallQ5 => "whisper-small-q5_1",
+            Self::LargeV3TurboQ5 => "whisper-large-v3-turbo-q5_0",
+            Self::LargeV3Q5 => "whisper-large-v3-q5_0",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|model| model.id() == id)
+    }
+
+    pub const fn descriptor(self) -> &'static ModelDescriptor {
+        match self {
+            Self::SmallQ5 => &WHISPER_SMALL_Q5,
+            Self::LargeV3TurboQ5 => &WHISPER_LARGE_V3_TURBO_Q5,
+            Self::LargeV3Q5 => &WHISPER_LARGE_V3_Q5,
+        }
+    }
+
+    pub const fn is_default(self) -> bool {
+        matches!(self, Self::LargeV3TurboQ5)
+    }
+}
 
 /// The model file an engine runs, and how to tell it arrived whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,12 +135,14 @@ impl ModelStore {
     }
 
     /// Fetches the model beside its final place, checks its digest, and only
-    /// then gives it its name. `progress` hears the bytes
-    /// received so far. A file that fails the check is removed.
+    /// then gives it its name. `progress` hears the bytes received so far.
+    /// Stopping via `stop` or failing the check removes the partial file
+    /// without disturbing other installed models.
     pub fn install(
         &self,
         engine: &dyn Engine,
         fetch: &dyn Fetch,
+        stop: &Stop,
         progress: &dyn Fn(u64),
     ) -> Result<PathBuf, DictationError> {
         let model = engine.model();
@@ -86,12 +150,19 @@ impl ModelStore {
         if self.installed(engine) {
             return Ok(path);
         }
+        if stop.stopped() {
+            return Err(DictationError::ModelDownloadCancelled);
+        }
         let failed = |error: std::io::Error| DictationError::ModelDownloadFailed(error.to_string());
         let dir = path.parent().unwrap_or(Path::new("."));
         fs::create_dir_all(dir).map_err(failed)?;
         let partial = dir.join(format!("{}.part", model.file_name));
-        let result = fetch_checked(&partial, model, fetch, progress)
-            .and_then(|()| fs::rename(&partial, &path).map_err(failed));
+        let result = fetch_checked(&partial, model, fetch, stop, progress).and_then(|()| {
+            if stop.stopped() {
+                return Err(DictationError::ModelDownloadCancelled);
+            }
+            fs::rename(&partial, &path).map_err(failed)
+        });
         if result.is_err() {
             let _ = fs::remove_file(&partial);
         }
@@ -103,6 +174,7 @@ fn fetch_checked(
     partial: &Path,
     model: &ModelDescriptor,
     fetch: &dyn Fetch,
+    stop: &Stop,
     progress: &dyn Fn(u64),
 ) -> Result<(), DictationError> {
     let failed = |error: std::io::Error| DictationError::ModelDownloadFailed(error.to_string());
@@ -110,6 +182,9 @@ fn fetch_checked(
     let mut digest = Sha256::new();
     let mut received = 0u64;
     fetch.fetch(model.url, &mut |chunk| {
+        if stop.stopped() {
+            return Err(DictationError::ModelDownloadCancelled);
+        }
         received += chunk.len() as u64;
         // A longer body is not the model: stop before the disk fills with it.
         if received > model.bytes {
@@ -120,6 +195,9 @@ fn fetch_checked(
         progress(received);
         Ok(())
     })?;
+    if stop.stopped() {
+        return Err(DictationError::ModelDownloadCancelled);
+    }
     file.sync_all().map_err(failed)?;
     if hex(digest.finalize()) != model.sha256 {
         return Err(DictationError::ModelCorrupt);
@@ -206,31 +284,41 @@ mod tests {
         assert!(!store.installed(&Fake));
         let seen = RefCell::new(Vec::new());
         let path = store
-            .install(&Fake, &Serves(BODY), &|n| seen.borrow_mut().push(n))
+            .install(&Fake, &Serves(BODY), &Stop::default(), &|n| {
+                seen.borrow_mut().push(n)
+            })
             .unwrap();
         assert_eq!(path, root.path().join("fake").join("test.bin"));
         assert_eq!(fs::read(&path).unwrap(), BODY);
         assert!(store.installed(&Fake));
         assert_eq!(*seen.borrow(), vec![4, 8, 12, 15]);
         // Installed already: nothing is fetched again.
-        store.install(&Fake, &Refuses, &|_| {}).unwrap();
+        store
+            .install(&Fake, &Refuses, &Stop::default(), &|_| {})
+            .unwrap();
     }
 
     #[test]
     fn a_model_that_was_changed_or_cut_after_its_download_is_not_read_and_is_fetched_again() {
         let root = tempfile::tempdir().unwrap();
         let store = ModelStore::new(root.path());
-        let path = store.install(&Fake, &Serves(BODY), &|_| {}).unwrap();
+        let path = store
+            .install(&Fake, &Serves(BODY), &Stop::default(), &|_| {})
+            .unwrap();
         assert_eq!(store.read(&Fake).unwrap(), BODY);
         // Same length, one byte changed.
         fs::write(&path, b"hello dictatioN").unwrap();
         assert_eq!(store.read(&Fake), Err(DictationError::ModelMissing));
         assert!(!path.exists());
-        store.install(&Fake, &Serves(BODY), &|_| {}).unwrap();
+        store
+            .install(&Fake, &Serves(BODY), &Stop::default(), &|_| {})
+            .unwrap();
         fs::write(&path, b"hello").unwrap();
         assert!(!store.installed(&Fake));
         assert_eq!(store.read(&Fake), Err(DictationError::ModelMissing));
-        store.install(&Fake, &Serves(BODY), &|_| {}).unwrap();
+        store
+            .install(&Fake, &Serves(BODY), &Stop::default(), &|_| {})
+            .unwrap();
         assert_eq!(store.read(&Fake).unwrap(), BODY);
     }
 
@@ -239,7 +327,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = ModelStore::new(root.path());
         // Same length, other bytes.
-        let result = store.install(&Fake, &Serves(b"HELLO DICTATION"), &|_| {});
+        let result = store.install(
+            &Fake,
+            &Serves(b"HELLO DICTATION"),
+            &Stop::default(),
+            &|_| {},
+        );
         assert_eq!(result, Err(DictationError::ModelCorrupt));
         assert!(files_in(&root.path().join("fake")).is_empty());
     }
@@ -253,7 +346,7 @@ mod tests {
             &b"hello"[..],
             &b"hello dictation and a great deal more than that"[..],
         ] {
-            let result = store.install(&Fake, &Serves(body), &|_| {});
+            let result = store.install(&Fake, &Serves(body), &Stop::default(), &|_| {});
             assert_eq!(result, Err(DictationError::ModelCorrupt));
             assert!(files_in(&root.path().join("fake")).is_empty());
         }
@@ -263,12 +356,104 @@ mod tests {
     fn a_fetch_that_fails_says_so_and_leaves_nothing() {
         let root = tempfile::tempdir().unwrap();
         let store = ModelStore::new(root.path());
-        let result = store.install(&Fake, &Refuses, &|_| {});
+        let result = store.install(&Fake, &Refuses, &Stop::default(), &|_| {});
         assert_eq!(
             result,
             Err(DictationError::ModelDownloadFailed("offline".into()))
         );
         assert!(files_in(&root.path().join("fake")).is_empty());
         assert!(!store.installed(&Fake));
+    }
+
+    #[test]
+    fn cancelling_or_failing_a_second_model_leaves_the_installed_one_intact() {
+        const SECOND_BODY: &[u8] = b"second model";
+        const SECOND_MODEL: ModelDescriptor = ModelDescriptor {
+            file_name: "second.bin",
+            url: "https://models.invalid/second.bin",
+            // `printf "second model" | sha256sum`
+            sha256: "bd7a78c523db9d65b1c1dac69e1b42936b96eabb46cb7384d072dba0cf689431",
+            bytes: SECOND_BODY.len() as u64,
+        };
+        struct Second;
+        impl Engine for Second {
+            fn id(&self) -> &'static str {
+                "fake"
+            }
+            fn model(&self) -> &'static ModelDescriptor {
+                &SECOND_MODEL
+            }
+            fn load(&self, _: &[u8]) -> Result<Box<dyn crate::Transcriber>, DictationError> {
+                unreachable!("a store loads nothing")
+            }
+        }
+        struct ServesSecond(&'static [u8]);
+        impl Fetch for ServesSecond {
+            fn fetch(
+                &self,
+                url: &str,
+                sink: &mut dyn FnMut(&[u8]) -> Result<(), DictationError>,
+            ) -> Result<(), DictationError> {
+                assert_eq!(url, SECOND_MODEL.url);
+                self.0.chunks(4).try_for_each(sink)
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path());
+        store
+            .install(&Fake, &Serves(BODY), &Stop::default(), &|_| {})
+            .unwrap();
+
+        let stop = Stop::default();
+        let cancelled = store.install(&Second, &ServesSecond(SECOND_BODY), &stop, &|_| {
+            stop.stop();
+        });
+        assert_eq!(cancelled, Err(DictationError::ModelDownloadCancelled));
+        assert!(!store.installed(&Second));
+        assert!(store.installed(&Fake));
+        assert_eq!(store.read(&Fake).unwrap(), BODY);
+        assert_eq!(files_in(&root.path().join("fake")), vec!["test.bin"]);
+    }
+
+    #[test]
+    fn every_whisper_model_has_unique_id_file_pinned_url_and_valid_digest() {
+        let mut ids = std::collections::HashSet::new();
+        let mut files = std::collections::HashSet::new();
+        let mut defaults = 0usize;
+        for model in WhisperModel::ALL.iter().copied() {
+            assert!(ids.insert(model.id()), "duplicate id {}", model.id());
+            assert_eq!(WhisperModel::parse(model.id()), Some(model));
+            let descriptor = model.descriptor();
+            assert!(
+                files.insert(descriptor.file_name),
+                "duplicate file {}",
+                descriptor.file_name
+            );
+            assert!(descriptor.bytes > 0);
+            assert!(
+                descriptor.url.starts_with(
+                    "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/"
+                ),
+                "unpinned url {}",
+                descriptor.url
+            );
+            assert!(descriptor.url.ends_with(descriptor.file_name));
+            assert_eq!(descriptor.sha256.len(), 64);
+            assert!(
+                descriptor
+                    .sha256
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                "invalid sha256 {}",
+                descriptor.sha256
+            );
+            if model.is_default() {
+                defaults += 1;
+            }
+        }
+        assert_eq!(defaults, 1);
+        assert!(WhisperModel::default().is_default());
+        assert_eq!(WhisperModel::parse("unknown"), None);
     }
 }

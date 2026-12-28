@@ -1,20 +1,29 @@
 //! Dictation in the composer: the thin wiring between the webview and
 //! `dure-dictation`.
 //!
-//! Which engine hears, which device listens and how a model arrives are
-//! chosen in `shelf`, `microphone` and `Https` and nowhere else; the commands below know only the
-//! traits. Speech is read on this computer and is never sent anywhere: the
-//! one request this module makes is the download of the model's file.
+//! Which speech model is active (persisted in `model.json` under
+//! `$DURE_HOME/dictation`), which device listens and how a model arrives are
+//! chosen here; the session knows only the traits. Speech is read on this
+//! computer and is never sent anywhere: the only network request this module
+//! makes is an explicit verified download of a model file.
 
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use dure_dictation::{
     AudioSource, Dictation, DictationError, DictationFault, Ended, Engine, Fetch, Meter,
-    ModelStore, Stop, WhisperEngine,
+    ModelStore, Stop, WhisperEngine, WhisperModel,
 };
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+/// Told to open windows whenever the active model or a download state changes.
+const MODELS_EVENT: &str = "dictation:models-changed";
+const MODEL_CHOICE_FILE: &str = "model.json";
+const MODEL_CHOICE_SCHEMA_VERSION: u32 = 1;
+const MODEL_CHOICE_MAX_BYTES: u64 = 1024;
 
 /// A loaded model holds as much memory as its file is long; one nobody has
 /// spoken to for this long is let go and loaded again when next needed.
@@ -25,19 +34,145 @@ const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the app's end waits for a turn it has stopped.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// What dictation reads with, and where that is kept. To change the engine,
-/// change what `shelf` returns.
-#[derive(Clone)]
-struct Shelf {
-    engine: Arc<dyn Engine>,
-    store: ModelStore,
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ModelChoiceDocument {
+    schema_version: u32,
+    model_id: String,
 }
 
-fn shelf() -> Result<Shelf, String> {
-    Ok(Shelf {
-        engine: Arc::new(WhisperEngine),
-        store: ModelStore::new(home()?.join("models")),
-    })
+/// Persisted speech-to-text model choice on this computer (`model.json` under
+/// `$DURE_HOME/dictation`), written atomically with owner-only permissions.
+#[derive(Clone)]
+struct ModelChoiceStore {
+    path: PathBuf,
+}
+
+impl ModelChoiceStore {
+    fn in_directory(directory: &Path) -> Self {
+        Self {
+            path: directory.join(MODEL_CHOICE_FILE),
+        }
+    }
+
+    fn read(&self) -> Result<Option<WhisperModel>, String> {
+        let metadata = match std::fs::symlink_metadata(&self.path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err("dictation model choice path is not a regular file".into());
+        }
+        if metadata.len() > MODEL_CHOICE_MAX_BYTES {
+            return Err("dictation model choice file exceeds the size limit".into());
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        std::fs::File::open(&self.path)
+            .map_err(|error| error.to_string())?
+            .take(MODEL_CHOICE_MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > MODEL_CHOICE_MAX_BYTES {
+            return Err("dictation model choice file exceeds the size limit".into());
+        }
+        let document: ModelChoiceDocument =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        if document.schema_version != MODEL_CHOICE_SCHEMA_VERSION {
+            return Err("dictation model choice document version is not supported".into());
+        }
+        WhisperModel::parse(&document.model_id)
+            .map(Some)
+            .ok_or_else(|| format!("unknown dictation model id: {}", document.model_id))
+    }
+
+    fn write(&self, model: WhisperModel) -> Result<(), String> {
+        let directory = self
+            .path
+            .parent()
+            .ok_or_else(|| "dictation model choice path has no directory".to_string())?;
+        std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        if std::fs::symlink_metadata(&self.path)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            return Err("dictation model choice path cannot be a symlink".into());
+        }
+        let document = ModelChoiceDocument {
+            schema_version: MODEL_CHOICE_SCHEMA_VERSION,
+            model_id: model.id().to_owned(),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
+        bytes.push(b'\n');
+        let mut temporary = tempfile::Builder::new()
+            .prefix(&format!(".{MODEL_CHOICE_FILE}."))
+            .suffix(".tmp")
+            .tempfile_in(directory)
+            .map_err(|error| error.to_string())?;
+        temporary
+            .as_file_mut()
+            .write_all(&bytes)
+            .map_err(|error| error.to_string())?;
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|error| error.to_string())?;
+        temporary
+            .persist(&self.path)
+            .map(|_| ())
+            .map_err(|error| error.error.to_string())
+    }
+}
+
+/// Where dictation models and the chosen model live on this computer.
+struct Shelf {
+    store: ModelStore,
+    choice: ModelChoiceStore,
+    active: Mutex<WhisperModel>,
+}
+
+impl Shelf {
+    fn in_directory(directory: &Path) -> Self {
+        let choice = ModelChoiceStore::in_directory(directory);
+        let active = match choice.read() {
+            Ok(Some(model)) => model,
+            Ok(None) => WhisperModel::default(),
+            Err(error) => {
+                eprintln!("[dictation] ignoring saved model choice: {error}");
+                WhisperModel::default()
+            }
+        };
+        Self {
+            store: ModelStore::new(directory.join("models")),
+            choice,
+            active: Mutex::new(active),
+        }
+    }
+
+    fn active_model(&self) -> WhisperModel {
+        *lock(&self.active)
+    }
+
+    fn engine_for(model: WhisperModel) -> Arc<dyn Engine> {
+        Arc::new(WhisperEngine::new(model))
+    }
+
+    fn active_engine(&self) -> Arc<dyn Engine> {
+        Self::engine_for(self.active_model())
+    }
+
+    /// Switches the active model once its verified file is already installed.
+    fn select_installed(&self, model: WhisperModel) -> Result<(), String> {
+        let engine = WhisperEngine::new(model);
+        if !self.store.installed(&engine) {
+            return Err(refused(DictationError::ModelMissing));
+        }
+        self.choice.write(model)?;
+        *lock(&self.active) = model;
+        Ok(())
+    }
+}
+
+fn shelf() -> Result<Arc<Shelf>, String> {
+    Ok(Arc::new(Shelf::in_directory(&home()?)))
 }
 
 fn home() -> Result<std::path::PathBuf, String> {
@@ -89,7 +224,7 @@ pub(crate) struct DictationState {
     /// longer. Nothing that only looks waits for it.
     dictation: Mutex<Option<Dictation>>,
     turns: Mutex<Turns>,
-    shelf: OnceLock<Shelf>,
+    shelf: OnceLock<Arc<Shelf>>,
     download: Arc<Download>,
     /// True once a recording has opened or reported `microphone_not_allowed` in
     /// this app run, so macOS will not show the first-time permission prompt.
@@ -180,10 +315,47 @@ impl Turns {
 
 #[derive(Default)]
 struct Download {
-    running: Mutex<bool>,
+    state: Mutex<DownloadState>,
     received: AtomicU64,
-    /// The code of what stopped the last download, until the next one starts.
-    failure: Mutex<Option<&'static str>>,
+}
+
+#[derive(Default)]
+struct DownloadState {
+    active: Option<ActiveDownload>,
+    /// The model and code of what stopped the last download, until that model
+    /// starts downloading again or succeeds.
+    failure: Option<(WhisperModel, &'static str)>,
+    /// True when the last download ended because the person cancelled it, so
+    /// composers watching it return to idle quietly instead of showing an error.
+    cancelled: bool,
+}
+
+struct ActiveDownload {
+    model: WhisperModel,
+    /// When true, completing the download makes `model` the active choice.
+    /// Cleared if the person explicitly switches to another installed model
+    /// while this download is still running.
+    activate_when_ready: bool,
+    stop: Arc<Stop>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+}
+
+impl Download {
+    fn cancel_active(&self) -> bool {
+        let state = lock(&self.state);
+        let Some(active) = &state.active else {
+            return false;
+        };
+        active.stop.stop();
+        active.cancel_notify.notify_waiters();
+        true
+    }
+}
+
+fn notify_models_changed<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(error) = app.emit(MODELS_EVENT, ()) {
+        eprintln!("[dictation] windows were not told of model change: {error}");
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -207,11 +379,11 @@ fn refused(error: DictationError) -> String {
 }
 
 impl DictationState {
-    fn shelf(&self) -> Result<&Shelf, String> {
+    fn shelf(&self) -> Result<Arc<Shelf>, String> {
         if self.shelf.get().is_none() {
             let _ = self.shelf.set(shelf()?);
         }
-        Ok(self.shelf.get().expect("set above"))
+        Ok(Arc::clone(self.shelf.get().expect("set above")))
     }
 
     /// Runs `f` on the one dictation, made on first use: the app's home may
@@ -224,10 +396,26 @@ impl DictationState {
     ) -> Result<T, String> {
         let mut slot = lock(&self.dictation);
         if slot.is_none() {
-            let Shelf { engine, store } = self.shelf()?.clone();
-            *slot = Some(Dictation::new(engine, microphone(app, &home()?)?, store));
+            let shelf = self.shelf()?;
+            *slot = Some(Dictation::new(
+                shelf.active_engine(),
+                microphone(app, &home()?)?,
+                shelf.store.clone(),
+            ));
         }
         f(slot.as_mut().expect("made above")).map_err(refused)
+    }
+
+    /// Applies the currently selected model to an idle `Dictation` immediately
+    /// so the previous model leaves memory. Never blocks or interrupts an
+    /// active recording or transcription.
+    fn sync_engine_if_idle(&self, model: WhisperModel) {
+        let Ok(mut slot) = self.dictation.try_lock() else {
+            return;
+        };
+        if let Some(dictation) = slot.as_mut() {
+            let _ = dictation.set_engine(Shelf::engine_for(model));
+        }
     }
 }
 
@@ -290,6 +478,7 @@ async fn close<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 /// model that is still there when the process ends can stop it with a crash.
 pub(crate) fn end<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<DictationState>();
+    state.download.cancel_active();
     if let Some(turn) = lock(&state.turns).0.take() {
         turn.stop.stop();
     }
@@ -329,18 +518,155 @@ pub(crate) struct DictationStatus {
     ended: Option<&'static str>,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DictationModelEntry {
+    id: &'static str,
+    is_default: bool,
+    bytes: u64,
+    installed: bool,
+    downloading: bool,
+    received_bytes: u64,
+    download_failure: Option<&'static str>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DictationModelsState {
+    supported: bool,
+    on_graphics_chip: bool,
+    busy: bool,
+    active_model_id: &'static str,
+    models: Vec<DictationModelEntry>,
+}
+
+fn snapshot_models(shelf: &Shelf, download: &Download, busy: bool) -> DictationModelsState {
+    let active_model = shelf.active_model();
+    let default_engine = WhisperEngine::new(active_model);
+    let download_state = lock(&download.state);
+    let downloading_model = download_state.active.as_ref().map(|entry| entry.model);
+    let failure = download_state.failure;
+    drop(download_state);
+    let received_bytes = download.received.load(Ordering::Relaxed);
+    let models = WhisperModel::ALL
+        .iter()
+        .copied()
+        .map(|model| {
+            let engine = WhisperEngine::new(model);
+            let downloading = downloading_model == Some(model);
+            DictationModelEntry {
+                id: model.id(),
+                is_default: model.is_default(),
+                bytes: model.descriptor().bytes,
+                installed: shelf.store.installed(&engine),
+                downloading,
+                received_bytes: if downloading { received_bytes } else { 0 },
+                download_failure: failure
+                    .filter(|(failed_model, _)| *failed_model == model)
+                    .map(|(_, code)| code),
+            }
+        })
+        .collect();
+    DictationModelsState {
+        supported: default_engine.supported(),
+        on_graphics_chip: default_engine.on_graphics_chip(),
+        busy,
+        active_model_id: active_model.id(),
+        models,
+    }
+}
+
+/// Lists every supported local speech-to-text model, its size, installed state,
+/// active selection and download progress. Never starts a download.
+#[tauri::command]
+pub(crate) async fn dictation_models<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<DictationModelsState, String> {
+    let state = app.state::<DictationState>();
+    let shelf = state.shelf()?;
+    let busy = lock(&state.turns).0.is_some();
+    Ok(snapshot_models(&shelf, &state.download, busy))
+}
+
+/// Switches the active speech-to-text model to one already installed on this
+/// computer. Applies to the next dictation in Work, Chat and Quick Message
+/// without disrupting an active recording or transcription.
+#[tauri::command]
+pub(crate) async fn dictation_model_select<R: Runtime>(
+    app: AppHandle<R>,
+    model_id: String,
+) -> Result<DictationModelsState, String> {
+    let target = WhisperModel::parse(&model_id).ok_or_else(|| "unknown_model".to_owned())?;
+    let state = app.state::<DictationState>();
+    let shelf = state.shelf()?;
+    {
+        // Serialize with download completion so a newer explicit choice is
+        // never overwritten when an earlier background download finishes.
+        let mut download_state = lock(&state.download.state);
+        if let Some(active) = download_state.active.as_mut() {
+            if active.model != target {
+                active.activate_when_ready = false;
+            }
+        }
+        if download_state
+            .failure
+            .is_some_and(|(failed_model, _)| failed_model == target)
+        {
+            download_state.failure = None;
+        }
+        download_state.cancelled = false;
+        shelf.select_installed(target)?;
+    }
+    state.sync_engine_if_idle(target);
+    notify_models_changed(&app);
+    let busy = lock(&state.turns).0.is_some();
+    Ok(snapshot_models(&shelf, &state.download, busy))
+}
+
+/// Cancels an in-progress model download, leaving the previous active model
+/// untouched and cleaning up partial bytes.
+#[tauri::command]
+pub(crate) async fn dictation_model_download_cancel<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<(), String> {
+    let state = app.state::<DictationState>();
+    if state.download.cancel_active() {
+        notify_models_changed(&app);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn dictation_status<R: Runtime>(
     app: AppHandle<R>,
     webview: tauri::Webview<R>,
 ) -> Result<DictationStatus, String> {
     let state = app.state::<DictationState>();
-    let Shelf { engine, store } = state.shelf()?;
+    let shelf = state.shelf()?;
+    let active_model = shelf.active_model();
+    let engine = WhisperEngine::new(active_model);
     if !engine.supported() {
         return Err(refused(DictationError::EngineUnsupported));
     }
-    let downloading = *lock(&state.download.running);
-    let download_failure = *lock(&state.download.failure);
+    let active_installed = shelf.store.installed(&engine);
+    let (downloading_target, download_failure) = {
+        let download_state = lock(&state.download.state);
+        let downloading_target = download_state
+            .active
+            .as_ref()
+            .filter(|entry| entry.model == active_model || entry.activate_when_ready)
+            .map(|entry| entry.model);
+        let failure = if active_installed {
+            None
+        } else if let Some((_, code)) = download_state.failure {
+            Some(code)
+        } else if download_state.cancelled {
+            Some(DictationError::ModelDownloadCancelled.code())
+        } else {
+            None
+        };
+        (downloading_target, failure)
+    };
     // Reading the level keeps a recording going, so only its own window does.
     let open = match &lock(&state.turns).0 {
         Some(Turn {
@@ -351,15 +677,22 @@ pub(crate) async fn dictation_status<R: Runtime>(
         }) if window == webview.label() => Some((*id, Arc::clone(meter))),
         _ => None,
     };
+    let (model_state, model_bytes, received_bytes) = if active_installed {
+        ("ready", active_model.descriptor().bytes, 0)
+    } else if let Some(target) = downloading_target {
+        (
+            "downloading",
+            target.descriptor().bytes,
+            state.download.received.load(Ordering::Relaxed),
+        )
+    } else {
+        ("missing", active_model.descriptor().bytes, 0)
+    };
     Ok(DictationStatus {
-        model: match (store.installed(engine.as_ref()), downloading) {
-            (true, _) => "ready",
-            (false, true) => "downloading",
-            (false, false) => "missing",
-        },
-        model_bytes: engine.model().bytes,
+        model: model_state,
+        model_bytes,
         on_graphics_chip: engine.on_graphics_chip(),
-        received_bytes: state.download.received.load(Ordering::Relaxed),
+        received_bytes,
         download_failure,
         recording: open.as_ref().map(|(id, _)| *id),
         level: open.as_ref().map_or(0.0, |(_, meter)| meter.level()),
@@ -372,42 +705,131 @@ pub(crate) async fn dictation_status<R: Runtime>(
     })
 }
 
-/// Starts fetching the model and returns at once; `dictation_status`
-/// says how far it is. A download that is already going on is left alone.
+/// Starts fetching a model and returns at once; `dictation_status` and
+/// `dictation_models` report its progress. When `model_id` is omitted, fetches
+/// the active model (used by composers on first use). When `model_id` is
+/// supplied (full windows only), keeps the current model active until the new
+/// file passes SHA-256 verification and then activates it.
 #[tauri::command]
-pub(crate) async fn dictation_model_download<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+pub(crate) async fn dictation_model_download<R: Runtime>(
+    app: AppHandle<R>,
+    webview: tauri::Webview<R>,
+    model_id: Option<String>,
+) -> Result<(), String> {
     let state = app.state::<DictationState>();
-    let Shelf { engine, store } = state.shelf()?.clone();
-    let download = Arc::clone(&state.download);
-    {
-        let mut running = lock(&download.running);
-        if *running {
-            return Ok(());
+    let shelf = state.shelf()?;
+    let target = match model_id {
+        Some(id) => {
+            if crate::full_window::caller(&webview).is_none() {
+                return Err("full_window_required".to_owned());
+            }
+            Some(WhisperModel::parse(&id).ok_or_else(|| "unknown_model".to_owned())?)
         }
-        *running = true;
+        None => None,
+    };
+    let explicit_target = target.is_some();
+    let target = target.unwrap_or_else(|| shelf.active_model());
+    let engine = Arc::new(WhisperEngine::new(target));
+    if !engine.supported() {
+        return Err(refused(DictationError::EngineUnsupported));
+    }
+    if shelf.store.installed(engine.as_ref()) {
+        // Already installed: make it active without fetching anything.
+        {
+            let mut download_state = lock(&state.download.state);
+            if let Some(active) = download_state.active.as_mut() {
+                if active.model != target {
+                    active.activate_when_ready = false;
+                }
+            }
+            shelf.select_installed(target)?;
+        }
+        state.sync_engine_if_idle(target);
+        notify_models_changed(&app);
+        return Ok(());
+    }
+    let download = Arc::clone(&state.download);
+    let stop = Arc::new(Stop::default());
+    let cancel_notify = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut download_state = lock(&download.state);
+        if let Some(active) = download_state.active.as_mut() {
+            if active.model == target {
+                active.activate_when_ready = true;
+                return Ok(());
+            }
+            if !explicit_target && active.activate_when_ready {
+                // A composer asked for a model while Settings is already
+                // downloading one to activate; follow that download instead.
+                return Ok(());
+            }
+            return Err("download_in_progress".to_owned());
+        }
+        download_state.active = Some(ActiveDownload {
+            model: target,
+            activate_when_ready: true,
+            stop: Arc::clone(&stop),
+            cancel_notify: Arc::clone(&cancel_notify),
+        });
+        download_state.failure = None;
+        download_state.cancelled = false;
     }
     download.received.store(0, Ordering::Relaxed);
-    *lock(&download.failure) = None;
+    notify_models_changed(&app);
     let spawned = std::thread::Builder::new()
         .name("dictation-model".into())
         .spawn({
+            let app = app.clone();
+            let shelf = Arc::clone(&shelf);
             let download = Arc::clone(&download);
+            let fetcher = Https {
+                stop: Arc::clone(&stop),
+                cancel_notify: Arc::clone(&cancel_notify),
+            };
             move || {
-                let result = store.install(engine.as_ref(), &Https, &|received| {
+                let result = shelf.store.install(engine.as_ref(), &fetcher, &stop, &|received| {
                     download.received.store(received, Ordering::Relaxed)
                 });
-                if let Err(error) = result {
-                    eprintln!("[dictation] {error}");
-                    if let Some(fault) = DictationFault::from_error(&error) {
-                        record_fault(fault, 1);
+                let mut activated = false;
+                {
+                    let mut download_state = lock(&download.state);
+                    let activate = download_state
+                        .active
+                        .take()
+                        .is_some_and(|entry| entry.activate_when_ready);
+                    match result {
+                        Ok(_) => {
+                            if activate {
+                                if let Err(error) = shelf.select_installed(target) {
+                                    eprintln!("[dictation] failed to save model choice: {error}");
+                                } else {
+                                    activated = true;
+                                }
+                            }
+                        }
+                        Err(DictationError::ModelDownloadCancelled) => {
+                            download_state.cancelled = true;
+                        }
+                        Err(error) => {
+                            eprintln!("[dictation] {error}");
+                            if let Some(fault) = DictationFault::from_error(&error) {
+                                record_fault(fault, 1);
+                            }
+                            download_state.failure = Some((target, error.code()));
+                        }
                     }
-                    *lock(&download.failure) = Some(error.code());
                 }
-                *lock(&download.running) = false;
+                if activated {
+                    app.state::<DictationState>().sync_engine_if_idle(target);
+                }
+                notify_models_changed(&app);
             }
         });
     if let Err(error) = spawned {
-        *lock(&download.running) = false;
+        let mut download_state = lock(&download.state);
+        download_state.active = None;
+        drop(download_state);
+        notify_models_changed(&app);
         return Err(refused(DictationError::ModelDownloadFailed(
             error.to_string(),
         )));
@@ -446,10 +868,13 @@ pub(crate) async fn dictation_start<R: Runtime>(
         let may_prompt = !state.permission_answered.load(Ordering::Relaxed);
         crate::quick_message::dictation_opening(&app, may_prompt, Arc::clone(&stop))
     });
+    let active_engine = state.shelf()?.active_engine();
     let state_of = app.clone();
     let started = aside(app.clone(), move |dictation| {
         // One whose turn has ended and that nobody closed yet.
         dictation.cancel();
+        // Pick up any model switch made since the last dictation.
+        dictation.set_engine(active_engine)?;
         // The turn may have ended while this waited, and while it opens.
         let opened = if stop.stopped() {
             Err(DictationError::NotRecording)
@@ -467,6 +892,8 @@ pub(crate) async fn dictation_start<R: Runtime>(
     .await;
     if started.is_err() {
         lock(&state.turns).end(turn);
+    } else {
+        notify_models_changed(&app);
     }
     let answered = permission_answered(&started);
     if answered {
@@ -485,6 +912,7 @@ pub(crate) async fn dictation_cancel<R: Runtime>(
 ) -> Result<(), String> {
     let cancelled = lock(&app.state::<DictationState>().turns).cancel(turn);
     if cancelled {
+        notify_models_changed(&app);
         close(app).await?;
     }
     Ok(())
@@ -508,6 +936,12 @@ pub(crate) async fn dictation_finish<R: Runtime>(
         .ok_or_else(|| refused(DictationError::NotRecording))?;
     let read = aside(app.clone(), move |dictation| dictation.finish(&stop)).await;
     lock(&state.turns).end(turn);
+    notify_models_changed(&app);
+    // If the person chose another model while this turn was active, let the
+    // previous model leave memory now instead of waiting for the idle timer.
+    if let Ok(shelf) = state.shelf() {
+        state.sync_engine_if_idle(shelf.active_model());
+    }
     // Also after a reading that failed or was cancelled: the model is loaded.
     let _ = std::thread::Builder::new()
         .name("dictation-idle".into())
@@ -526,8 +960,11 @@ pub(crate) async fn dictation_finish<R: Runtime>(
 }
 
 /// The model's file over HTTPS, following its publisher's redirects as long
-/// as each of them stays on HTTPS.
-struct Https;
+/// as each of them stays on HTTPS, and stopping promptly when cancelled.
+struct Https {
+    stop: Arc<Stop>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+}
 
 impl Fetch for Https {
     fn fetch(
@@ -540,7 +977,7 @@ impl Fetch for Https {
             .https_only(true)
             .build()
             .map_err(|error| failed(error.to_string()))?;
-        receive(&client, url, sink)
+        receive(&client, url, &self.stop, &self.cancel_notify, sink)
     }
 }
 
@@ -555,25 +992,50 @@ fn client() -> reqwest::ClientBuilder {
         .read_timeout(READ_TIMEOUT)
 }
 
-/// Hands the body at `url` to `sink` as it arrives.
+async fn next_or_cancel<T, F: std::future::Future<Output = T>>(
+    future: F,
+    stop: &Stop,
+    notify: &tokio::sync::Notify,
+) -> Option<T> {
+    let mut future = std::pin::pin!(future);
+    let mut notified = std::pin::pin!(notify.notified());
+    std::future::poll_fn(|cx| {
+        if stop.stopped() {
+            return std::task::Poll::Ready(None);
+        }
+        if notified.as_mut().poll(cx).is_ready() || stop.stopped() {
+            return std::task::Poll::Ready(None);
+        }
+        future.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
+/// Hands the body at `url` to `sink` as it arrives, stopping promptly when
+/// `stop` is triggered.
 fn receive(
     client: &reqwest::Client,
     url: &str,
+    stop: &Stop,
+    notify: &tokio::sync::Notify,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), DictationError>,
 ) -> Result<(), DictationError> {
     let failed = |detail: String| DictationError::ModelDownloadFailed(detail);
     tauri::async_runtime::block_on(async {
-        let mut response = client
-            .get(url)
-            .send()
-            .await
+        let Some(response) = next_or_cancel(client.get(url).send(), stop, notify).await else {
+            return Err(DictationError::ModelDownloadCancelled);
+        };
+        let mut response = response
             .and_then(reqwest::Response::error_for_status)
             .map_err(|error| failed(error.without_url().to_string()))?;
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| failed(error.without_url().to_string()))?
-        {
+        loop {
+            let Some(chunk) = next_or_cancel(response.chunk(), stop, notify).await else {
+                return Err(DictationError::ModelDownloadCancelled);
+            };
+            let Some(chunk) = chunk.map_err(|error| failed(error.without_url().to_string()))?
+            else {
+                break;
+            };
             sink(&chunk)?;
         }
         Ok(())
@@ -658,7 +1120,15 @@ mod tests {
         sink: &mut dyn FnMut(&[u8]) -> Result<(), DictationError>,
     ) -> Result<(), DictationError> {
         let client = client().build().expect("a client");
-        receive(&client, &format!("http://127.0.0.1:{port}/model.bin"), sink)
+        let stop = Stop::default();
+        let notify = tokio::sync::Notify::new();
+        receive(
+            &client,
+            &format!("http://127.0.0.1:{port}/model.bin"),
+            &stop,
+            &notify,
+            sink,
+        )
     }
 
     #[test]
@@ -710,12 +1180,183 @@ mod tests {
     #[test]
     fn a_model_is_never_fetched_over_plain_http() {
         let port = serve(200, vec![7; 1024]);
-        let refused = Https.fetch(&format!("http://127.0.0.1:{port}/model.bin"), &mut |_| {
+        let https = Https {
+            stop: Arc::new(Stop::default()),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
+        };
+        let refused = https.fetch(&format!("http://127.0.0.1:{port}/model.bin"), &mut |_| {
             panic!("nothing may arrive")
         });
         assert!(
             matches!(refused, Err(DictationError::ModelDownloadFailed(_))),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn model_choice_persists_atomically_and_rejects_unknown_or_invalid_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ModelChoiceStore::in_directory(directory.path());
+        assert_eq!(store.read().unwrap(), None);
+
+        store.write(WhisperModel::SmallQ5).unwrap();
+        assert_eq!(store.read().unwrap(), Some(WhisperModel::SmallQ5));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(directory.path().join(MODEL_CHOICE_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        let path = directory.path().join(MODEL_CHOICE_FILE);
+        std::fs::write(&path, r#"{"schema_version":1,"model_id":"unknown"}"#).unwrap();
+        assert!(store.read().unwrap_err().contains("unknown"));
+
+        std::fs::write(&path, r#"{"schema_version":2,"model_id":"whisper-small-q5_1"}"#).unwrap();
+        assert!(store.read().unwrap_err().contains("version"));
+
+        std::fs::write(&path, "x".repeat(MODEL_CHOICE_MAX_BYTES as usize + 1)).unwrap();
+        assert!(store.read().unwrap_err().contains("size limit"));
+
+        // Shelf falls back cleanly to the default without clobbering the file.
+        let shelf = Shelf::in_directory(directory.path());
+        assert_eq!(shelf.active_model(), WhisperModel::default());
+    }
+
+    #[test]
+    fn shelf_refuses_selecting_an_uninstalled_model_and_keeps_the_previous_one_active() {
+        let directory = tempfile::tempdir().unwrap();
+        let shelf = Shelf::in_directory(directory.path());
+        assert_eq!(shelf.active_model(), WhisperModel::LargeV3TurboQ5);
+
+        let default_path = shelf
+            .store
+            .path(&WhisperEngine::new(WhisperModel::LargeV3TurboQ5));
+        std::fs::create_dir_all(default_path.parent().unwrap()).unwrap();
+        std::fs::File::create(&default_path)
+            .unwrap()
+            .set_len(WhisperModel::LargeV3TurboQ5.descriptor().bytes)
+            .unwrap();
+
+        // Uninstalled target cannot become active.
+        assert_eq!(
+            shelf.select_installed(WhisperModel::SmallQ5),
+            Err(DictationError::ModelMissing.code().to_owned())
+        );
+        assert_eq!(shelf.active_model(), WhisperModel::LargeV3TurboQ5);
+
+        // Once installed, selecting persists and survives reload.
+        let small_path = shelf.store.path(&WhisperEngine::new(WhisperModel::SmallQ5));
+        std::fs::File::create(&small_path)
+            .unwrap()
+            .set_len(WhisperModel::SmallQ5.descriptor().bytes)
+            .unwrap();
+        shelf.select_installed(WhisperModel::SmallQ5).unwrap();
+        assert_eq!(shelf.active_model(), WhisperModel::SmallQ5);
+
+        let reloaded = Shelf::in_directory(directory.path());
+        assert_eq!(reloaded.active_model(), WhisperModel::SmallQ5);
+    }
+
+    #[test]
+    fn snapshot_reports_downloading_and_failure_per_model_without_clearing_the_active_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let shelf = Shelf::in_directory(directory.path());
+        let default_path = shelf
+            .store
+            .path(&WhisperEngine::new(WhisperModel::LargeV3TurboQ5));
+        std::fs::create_dir_all(default_path.parent().unwrap()).unwrap();
+        std::fs::File::create(&default_path)
+            .unwrap()
+            .set_len(WhisperModel::LargeV3TurboQ5.descriptor().bytes)
+            .unwrap();
+
+        let download = Download::default();
+        download.received.store(42_000, Ordering::Relaxed);
+        lock(&download.state).active = Some(ActiveDownload {
+            model: WhisperModel::LargeV3Q5,
+            activate_when_ready: true,
+            stop: Arc::new(Stop::default()),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
+        });
+
+        let during = snapshot_models(&shelf, &download, true);
+        assert_eq!(during.active_model_id, WhisperModel::LargeV3TurboQ5.id());
+        assert!(during.busy);
+        let turbo = during
+            .models
+            .iter()
+            .find(|entry| entry.id == WhisperModel::LargeV3TurboQ5.id())
+            .unwrap();
+        assert!(turbo.installed && !turbo.downloading && turbo.is_default);
+        let large = during
+            .models
+            .iter()
+            .find(|entry| entry.id == WhisperModel::LargeV3Q5.id())
+            .unwrap();
+        assert!(!large.installed && large.downloading && large.received_bytes == 42_000);
+
+        {
+            let mut state = lock(&download.state);
+            state.active = None;
+            state.failure = Some((WhisperModel::LargeV3Q5, "model_download_failed"));
+        }
+        let after_failure = snapshot_models(&shelf, &download, false);
+        assert_eq!(
+            after_failure.active_model_id,
+            WhisperModel::LargeV3TurboQ5.id()
+        );
+        let failed = after_failure
+            .models
+            .iter()
+            .find(|entry| entry.id == WhisperModel::LargeV3Q5.id())
+            .unwrap();
+        assert_eq!(failed.download_failure, Some("model_download_failed"));
+        let turbo_after = after_failure
+            .models
+            .iter()
+            .find(|entry| entry.id == WhisperModel::LargeV3TurboQ5.id())
+            .unwrap();
+        assert_eq!(turbo_after.download_failure, None);
+    }
+
+    #[test]
+    fn cancelling_a_stalled_fetch_stops_promptly_without_waiting_for_read_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a local port");
+        let port = listener.local_addr().unwrap().port();
+        // Accept the connection and never send a response so the fetch blocks.
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            }
+        });
+
+        let stop = Arc::new(Stop::default());
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let stop_trigger = Arc::clone(&stop);
+        let notify_trigger = Arc::clone(&notify);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            stop_trigger.stop();
+            notify_trigger.notify_waiters();
+        });
+
+        let started = Instant::now();
+        let client = client().build().expect("a client");
+        let result = receive(
+            &client,
+            &format!("http://127.0.0.1:{port}/model.bin"),
+            &stop,
+            &notify,
+            &mut |_| Ok(()),
+        );
+        let _ = done_tx.send(());
+        assert_eq!(result, Err(DictationError::ModelDownloadCancelled));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

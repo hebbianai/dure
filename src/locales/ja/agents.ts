@@ -667,6 +667,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.failure.permissionWindows": "設定 › プライバシーとセキュリティ › マイクで、デスクトップアプリのマイク使用を許可してください。",
 	"agents.chat.dictation.failure.unsupported": "このコンピューターのプロセッサーは古いため、音声を文字にできません。",
 	"agents.chat.dictation.failure.download": "音声モデルをダウンロードできませんでした。接続を確認してもう一度お試しください。",
+	"agents.chat.dictation.failure.downloadInProgress": "別の音声モデルをダウンロード中です。",
 	"agents.chat.dictation.failure.corrupt": "ダウンロードしたファイルが音声モデルではなかったため削除しました。もう一度お試しください。",
 	"agents.chat.dictation.failure.modelGone": "このコンピューターの音声モデルがないか壊れているため、話した内容を文字にできませんでした。マイクを押して、もう一度ダウンロードしてください。",
 	"agents.chat.dictation.failure.reading": "音声を文字に変換できませんでした。もう一度お試しください。",

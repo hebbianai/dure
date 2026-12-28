@@ -667,6 +667,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.failure.permissionWindows": "请在设置 › 隐私和安全性 › 麦克风中允许桌面应用使用麦克风。",
 	"agents.chat.dictation.failure.unsupported": "这台电脑的处理器太旧，无法把语音转成文字。",
 	"agents.chat.dictation.failure.download": "无法下载语音模型。请检查连接后重试。",
+	"agents.chat.dictation.failure.downloadInProgress": "另一个语音模型正在下载中。",
 	"agents.chat.dictation.failure.corrupt": "下载的文件不是语音模型，已将其删除。请重试。",
 	"agents.chat.dictation.failure.modelGone": "这台电脑上的语音模型缺失或已损坏，刚才说的内容未能转成文字。请按麦克风重新下载。",
 	"agents.chat.dictation.failure.reading": "无法将语音转换为文字。请重试。",

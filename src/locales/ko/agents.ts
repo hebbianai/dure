@@ -666,6 +666,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.dictation.failure.permissionWindows": "설정 › 개인 정보 및 보안 › 마이크에서 데스크톱 앱의 마이크 사용을 허용하세요.",
 	"agents.chat.dictation.failure.unsupported": "이 컴퓨터의 프로세서가 오래되어 말을 글로 바꿀 수 없습니다.",
 	"agents.chat.dictation.failure.download": "음성 모델을 다운로드하지 못했습니다. 연결을 확인하고 다시 시도하세요.",
+	"agents.chat.dictation.failure.downloadInProgress": "다른 음성 모델을 다운로드하고 있습니다.",
 	"agents.chat.dictation.failure.corrupt": "받은 파일이 음성 모델이 아니어서 지웠습니다. 다시 시도하세요.",
 	"agents.chat.dictation.failure.modelGone": "이 컴퓨터의 음성 모델이 없거나 손상되어 방금 한 말을 글로 바꾸지 못했습니다. 마이크를 눌러 다시 다운로드하세요.",
 	"agents.chat.dictation.failure.reading": "말을 글로 바꾸지 못했습니다. 다시 시도하세요.",
