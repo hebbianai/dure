@@ -118,15 +118,31 @@ impl TerminalEndingBatch {
 }
 
 /// Per-parent coalesce deadlines kept in memory across passes.
-#[derive(Default)]
 pub(super) struct EndingWindows {
+    coalesce: Duration,
     windows: BTreeMap<TerminalParentKey, Instant>,
+}
+
+impl Default for EndingWindows {
+    fn default() -> Self {
+        Self {
+            coalesce: ENDING_COALESCE,
+            windows: BTreeMap::new(),
+        }
+    }
 }
 
 impl EndingWindows {
     /// Earliest deadline at which a held ending batch should flush.
     pub(super) fn next_flush(&self) -> Option<Instant> {
         self.windows.values().copied().min()
+    }
+
+    /// Drops all pending deadlines (for example when mutation authority is lost
+    /// or a pass fails, so `run_loop` waits for the next tick instead of
+    /// spinning on an expired deadline).
+    pub(super) fn clear(&mut self) {
+        self.windows.clear();
     }
 
     /// Drops deadlines for parents that no longer have a pending ending in this
@@ -141,7 +157,7 @@ impl EndingWindows {
 
     /// Returns whether `key`'s batch should flush now. When no other active
     /// sibling remains, flushes immediately; otherwise holds until
-    /// [`ENDING_COALESCE`] after the first ending in the batch.
+    /// `self.coalesce` after the first ending in the batch.
     pub(super) fn is_due(
         &mut self,
         key: &TerminalParentKey,
@@ -155,13 +171,18 @@ impl EndingWindows {
         let flush_at = *self
             .windows
             .entry(key.clone())
-            .or_insert_with(|| now + ENDING_COALESCE);
+            .or_insert_with(|| now + self.coalesce);
         if now >= flush_at {
             self.windows.remove(key);
             true
         } else {
             false
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_coalesce(&mut self, window: Duration) {
+        self.coalesce = window;
     }
 
     #[cfg(test)]
@@ -181,10 +202,9 @@ impl EndingWindows {
     }
 }
 
-/// Whether this single-child ending was already opened in the parent's inbox
-/// before a restart. Checking here avoids re-announcing a previously delivered
-/// child inside a newer multi-child batch.
-pub(super) async fn already_delivered_alone(
+/// Whether this ending was already opened in the parent's inbox before a
+/// restart, either on its own or inside a coalesced batch Message.
+pub(super) async fn already_delivered(
     state: &ServiceState,
     inbox: &AgentInbox,
     operation_id: &OperationIdV1,
@@ -195,12 +215,11 @@ pub(super) async fn already_delivered_alone(
         return Ok(false);
     }
     let id = interaction_id(operation_id, recorded_parent, marker);
-    let progress = state
+    state
         .store
-        .orchestration_message_progress(&id)
+        .terminal_child_outcome_delivered(&id)
         .await
-        .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?;
-    Ok(!progress.is_empty())
+        .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))
 }
 
 /// Whether the parent has another unfinished child outside `batch` that could
@@ -232,6 +251,14 @@ pub(super) fn has_other_active_sibling(
             || sibling.finished
             || sibling.held_stop.is_some()
             || sibling.retry_at_ms == i64::MAX
+            || sibling
+                .delivered
+                .as_deref()
+                .is_some_and(|marker| marker.starts_with("exited:"))
+            || (sibling.settled
+                && sibling.delivered.is_none()
+                && sibling.terminal.is_none()
+                && sibling.conversation.is_none())
         {
             return false;
         }
@@ -331,10 +358,15 @@ pub(super) async fn deliver_batch(
             markdown: &entry.markdown,
         })
         .collect();
-    let (title, markdown) =
-        dure_app::child_results_summary(&parts, agent_orchestration::domain::MAX_TITLE_BYTES);
+    let (title, markdown) = dure_app::child_results_summary(
+        &parts,
+        agent_orchestration::domain::MAX_TITLE_BYTES,
+        agent_orchestration::domain::MAX_MARKDOWN_BYTES,
+    );
+    let batch_message_id = format!("message.child-results.{digest}");
+    let durable_inbox = matches!(inbox, AgentInbox::Session(_) | AgentInbox::Resting(_));
     let ids = InboxMessageIds {
-        interaction_id: format!("message.child-results.{digest}"),
+        interaction_id: batch_message_id.clone(),
         input_id: format!("child-results-{digest}"),
     };
     let delivered = inbox
@@ -350,7 +382,30 @@ pub(super) async fn deliver_batch(
             },
         )
         .await;
-    match delivered {
+    let recorded = match delivered {
+        Ok(()) if durable_inbox => {
+            let links: Vec<(String, String)> = ordered
+                .iter()
+                .map(|(operation_id, entry)| {
+                    (
+                        interaction_id(
+                            operation_id,
+                            &entry.recorded_parent,
+                            &entry.observed.marker,
+                        ),
+                        batch_message_id.clone(),
+                    )
+                })
+                .collect();
+            state
+                .store
+                .record_terminal_child_deliveries(&links)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))
+        }
+        other => other,
+    };
+    match recorded {
         Ok(()) => {
             for (operation_id, entry) in ordered {
                 if let Some(child) = children.get_mut(&operation_id) {

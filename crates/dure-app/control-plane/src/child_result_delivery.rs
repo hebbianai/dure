@@ -177,14 +177,16 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
             () = ending_flush => {}
         }
         if !state.is_mutation_authority() {
+            deliveries.ending_windows.clear();
             continue;
         }
         // A failed pass leaves every undelivered outcome to the next tick.
-        if tick(&state, &mut deliveries).await.is_err()
-            && state.run_links.awaiting_first_delivery_pass()
-        {
-            // Failed discovery cannot keep an open request from waking.
-            state.run_links.record_settled(BTreeSet::new());
+        if tick(&state, &mut deliveries).await.is_err() {
+            deliveries.ending_windows.clear();
+            if state.run_links.awaiting_first_delivery_pass() {
+                // Failed discovery cannot keep an open request from waking.
+                state.run_links.record_settled(BTreeSet::new());
+            }
         }
     }
 }
@@ -268,6 +270,12 @@ impl ChildResultDeliveries {
             }
         }
         self.ending_windows.shift_back(duration);
+    }
+
+    /// Overrides the terminal-ending coalesce window for deterministic tests.
+    #[cfg(test)]
+    pub(crate) fn set_ending_coalesce(&mut self, window: Duration) {
+        self.ending_windows.set_coalesce(window);
     }
 
     /// Expires any pending terminal-ending coalesce windows immediately.
@@ -665,7 +673,6 @@ async fn deliver_outcomes(
                     .or_default()
                     .add(operation_id, notice),
                 Ok(Some(ChildDelivery::TerminalEnding(ending))) => {
-                    child.failures = 0;
                     TerminalEndingBatch::add(&mut endings, operation_id.clone(), *ending);
                 }
                 Err(_) => child.back_off(now),
@@ -991,6 +998,7 @@ async fn deliver_outcome(
     if notify == ChildResultNotifyV1::None && unread.is_empty() {
         child.settled = true;
         child.terminal = None;
+        child.conversation = None;
         return Ok(nothing(child));
     }
     let observation = observe_child(state, operation_id, child, notify).await?;
@@ -1028,7 +1036,11 @@ async fn deliver_outcome(
             child.read = true;
             return Ok(nothing(child));
         }
-        Observation::Gone | Observation::Unknown => return Ok(None),
+        Observation::Gone => {
+            child.conversation = None;
+            return Ok(None);
+        }
+        Observation::Unknown => return Ok(None),
     };
     let first_reading = !std::mem::replace(&mut child.read, true);
     // An outcome held back is not recorded as delivered: a policy that
@@ -1208,7 +1220,7 @@ async fn deliver_outcome(
         }
         inbox => {
             if pending.is_none() && endings::is_ending(observed.outcome) {
-                if endings::already_delivered_alone(
+                if endings::already_delivered(
                     state,
                     &inbox,
                     operation_id,

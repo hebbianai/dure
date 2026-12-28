@@ -234,10 +234,11 @@ pub fn child_results_notice(parts: &[&ChildResultNoticeV1]) -> Option<(AgentNoti
 /// For a single child, `title` is `"{name} {phrase}"` (bounded to
 /// `max_title_bytes`) and `markdown` is that child's own section. For several
 /// children, `title` and the first line of `markdown` group children by what
-/// became of them, followed by each child's section up to `SECTIONS_BYTES`.
+/// became of them, followed by each child's section up to `max_markdown_bytes`.
 pub fn child_results_summary(
     entries: &[ChildResultSummaryPart<'_>],
     max_title_bytes: usize,
+    max_markdown_bytes: usize,
 ) -> (String, String) {
     if let [only] = entries {
         let title = truncate_utf8(
@@ -256,7 +257,7 @@ pub fn child_results_summary(
         } else {
             0
         };
-        if text.len() + SECTION_BREAK.len() + entry.markdown.len() + reserve > SECTIONS_BYTES {
+        if text.len() + SECTION_BREAK.len() + entry.markdown.len() + reserve > max_markdown_bytes {
             left_out += 1;
             continue;
         }
@@ -329,7 +330,7 @@ fn notice_text(entries: &[&ChildResultPendingNoticeV1]) -> String {
             markdown: &entry.markdown,
         })
         .collect();
-    child_results_summary(&parts, usize::MAX).1
+    child_results_summary(&parts, usize::MAX, SECTIONS_BYTES).1
 }
 
 #[cfg(test)]
@@ -573,7 +574,7 @@ mod tests {
                 markdown: &body,
             })
             .collect();
-        let (title, markdown) = child_results_summary(&parts, 512);
+        let (title, markdown) = child_results_summary(&parts, 512, SECTIONS_BYTES);
         assert!(title.len() <= 512, "title len {}", title.len());
         assert!(title.starts_with("40 runs need a look: worker-with-a-very-long-name-00"));
         assert!(title.contains(" more"));

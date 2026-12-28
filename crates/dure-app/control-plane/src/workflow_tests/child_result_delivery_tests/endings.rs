@@ -74,6 +74,7 @@ async fn several_children_ending_together_send_one_message_and_one_wake_to_termi
     report_child(&state, &auth_c, "exited", "waiting", ("none", None), "1");
 
     let mut deliveries = ChildResultDeliveries::new(&state);
+    deliveries.set_ending_coalesce(std::time::Duration::from_secs(600));
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
@@ -140,6 +141,7 @@ async fn children_ending_shortly_apart_while_a_sibling_works_coalesce_after_the_
     report_child(&state, &auth_gamma, "ready", "working", ("none", None), "0");
 
     let mut deliveries = ChildResultDeliveries::new(&state);
+    deliveries.set_ending_coalesce(std::time::Duration::from_secs(600));
     let mut pass = HostPass::default();
 
     // Tick 1: alpha stops while beta and gamma still work -> held.
@@ -307,6 +309,7 @@ async fn a_previously_delivered_single_ending_is_not_reannounced_with_a_later_si
     );
 
     let mut deliveries = ChildResultDeliveries::new(&state);
+    deliveries.set_ending_coalesce(std::time::Duration::from_secs(600));
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
@@ -381,6 +384,7 @@ async fn an_open_request_is_not_delayed_or_merged_into_an_ending_batch() {
     );
 
     let mut deliveries = ChildResultDeliveries::new(&state);
+    deliveries.set_ending_coalesce(std::time::Duration::from_secs(600));
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
@@ -444,6 +448,7 @@ async fn a_chat_child_that_resumes_during_the_ending_window_sends_no_stale_endin
     report_child(&state, &auth_b, "ready", "working", ("none", None), "0");
 
     let mut deliveries = ChildResultDeliveries::new(&state);
+    deliveries.set_ending_coalesce(std::time::Duration::from_secs(600));
     // Tick 1: chat-a's SessionEnded is held while chat-b works.
     child_result_delivery::tick(&state, &mut deliveries)
         .await
@@ -467,4 +472,180 @@ async fn a_chat_child_that_resumes_during_the_ending_window_sends_no_stale_endin
     assert_eq!(wakes.requests().len(), 0);
     let (ids, _) = opened_interaction_ids(&state, &context, "read-1", &cursor).await;
     assert!(ids.is_empty(), "{ids:?}");
+}
+
+/// After `{a, b}` flush together in a batch and the control plane restarts,
+/// neither a superset (`c` also ends) nor a subset (`a` resumes, only `b`
+/// remains ended) re-announces the already-delivered children.
+#[tokio::test]
+async fn a_coalesced_batch_is_never_reannounced_in_a_superset_or_subset_after_restart() {
+    // 1. Superset after restart: {a, b} flush while c works -> restart + c ends -> only c sent.
+    {
+        let (_root, state, _, wakes) = fixture_with_delivery(
+            vec![LaunchOutcome::Succeed; 3],
+            vec![DeliveryOutcome::Succeed; 4],
+        )
+        .await;
+        let (context, _) = prepare_exact_session_run(&state).await;
+        let _repository = register_child_project(&state).await;
+        let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
+
+        let (a, auth_a) = spawn_for_session(&state, "sup-a").await;
+        let (_b, auth_b) = spawn_for_session(&state, "sup-b").await;
+        let (c, auth_c) = spawn_for_session(&state, "sup-c").await;
+
+        report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
+        stop(&state, &a.plan.agent_id).await;
+        report_child(&state, &auth_b, "exited", "waiting", ("none", None), "0");
+        report_child(&state, &auth_c, "ready", "working", ("none", None), "0");
+
+        let mut deliveries = ChildResultDeliveries::new(&state);
+        deliveries.set_ending_coalesce(std::time::Duration::from_secs(600));
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(wakes.requests().len(), 0);
+        deliveries.advance_ending_coalesce();
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(wakes.requests().len(), 1);
+        let (ids, cursor) = opened_interaction_ids(&state, &context, "read-1", &cursor).await;
+        assert_eq!(ids.len(), 1);
+
+        // Restart + c also ends -> only c is delivered alone; sup-a/sup-b are not repeated.
+        report_child(&state, &auth_c, "exited", "waiting", ("none", None), "0");
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+        assert_eq!(wakes.requests().len(), 2);
+        let (ids, _) = opened_interaction_ids(&state, &context, "read-2", &cursor).await;
+        let expected_c_id = child_result_delivery::interaction_id(
+            &c.operation_id,
+            &ChildParent::Session(AgentSpawnParentV1 {
+                session_id: PARENT_SESSION.into(),
+                workspace_id: PARENT_WORKSPACE.into(),
+            }),
+            &format!("exited:{}", auth_c.terminal_epoch),
+        );
+        assert_eq!(ids, vec![expected_c_id.clone()]);
+        let msg = parent_message(&state, &context, &expected_c_id).await;
+        assert_eq!(msg["common"]["title"], "sup-c exited");
+        let body = msg["common"]["descriptionMarkdown"].as_str().unwrap();
+        assert!(!body.contains("sup-a") && !body.contains("sup-b"), "{body}");
+    }
+
+    // 2. Subset after restart: {chat-a (SessionEnded), b (Stopped)} flush together ->
+    // chat-a resumes -> restart -> b is not re-sent alone.
+    {
+        let (_root, state, _, wakes) = fixture_with_delivery(
+            vec![LaunchOutcome::Succeed; 2],
+            vec![DeliveryOutcome::Succeed; 3],
+        )
+        .await;
+        let (context, _) = prepare_exact_session_run(&state).await;
+        let _repository = register_child_project(&state).await;
+        let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
+
+        let (chat_a, _) = spawn_for_session(&state, "sub-a").await;
+        let (b, auth_b) = spawn_for_session(&state, "sub-b").await;
+
+        let mut conv_a = ChatConversation {
+            binding: move_child_to_chat(&state, &chat_a.plan.agent_id).await,
+            sequence: 0,
+        };
+        conv_a
+            .commit(
+                &state,
+                vec![
+                    conv_a.lifecycle("start-1", AgentTimelineLifecycleStateV1::TurnStarted),
+                    conv_a.session_ended("exit-1", json!({ "exitCode": 1 })),
+                ],
+            )
+            .await;
+        report_child(&state, &auth_b, "ready", "working", ("none", None), "0");
+        stop(&state, &b.plan.agent_id).await;
+
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+        assert_eq!(wakes.requests().len(), 1);
+        let (ids, cursor) = opened_interaction_ids(&state, &context, "read-1", &cursor).await;
+        assert_eq!(ids.len(), 1);
+
+        // chat-a resumes, so after restart only sub-b is still an ending.
+        conv_a
+            .commit(
+                &state,
+                vec![
+                    conv_a.lifecycle("ready-2", AgentTimelineLifecycleStateV1::SessionReady),
+                    conv_a.lifecycle("start-2", AgentTimelineLifecycleStateV1::TurnStarted),
+                ],
+            )
+            .await;
+        let mut after_restart = ChildResultDeliveries::new(&state);
+        after_restart.set_ending_coalesce(std::time::Duration::from_secs(600));
+        child_result_delivery::tick(&state, &mut after_restart)
+            .await
+            .unwrap();
+        after_restart.advance_ending_coalesce();
+        child_result_delivery::tick(&state, &mut after_restart)
+            .await
+            .unwrap();
+        assert_eq!(wakes.requests().len(), 1);
+        let (ids, _) = opened_interaction_ids(&state, &context, "read-2", &cursor).await;
+        assert!(ids.is_empty(), "{ids:?}");
+    }
+}
+
+/// A terminal lead that reads a coalesced batch Message and then moves into
+/// Chat is not told about those children again in Chat.
+#[tokio::test]
+async fn a_lead_that_read_a_coalesced_batch_in_terminal_is_not_retold_after_moving_to_chat() {
+    let (_root, state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    let coordinator = manage_coordinator(&state).await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let _repository = register_child_project(&state).await;
+    let (_, cursor) = opened_interaction_ids(&state, &context, "read-0", &json!(0)).await;
+
+    let (a, auth_a) = spawn_for_session(&state, "move-a").await;
+    let (b, auth_b) = spawn_for_session(&state, "move-b").await;
+
+    report_child(&state, &auth_a, "ready", "working", ("none", None), "0");
+    report_child(&state, &auth_b, "ready", "working", ("none", None), "0");
+    stop(&state, &a.plan.agent_id).await;
+    stop(&state, &b.plan.agent_id).await;
+
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 1);
+    // Lead reads its terminal inbox, acknowledging the batch Message.
+    let (ids, _) = opened_interaction_ids(&state, &context, "read-1", &cursor).await;
+    assert_eq!(ids.len(), 1);
+
+    // Lead moves into Chat; a fresh control plane must treat both children as
+    // already heard and send no Chat notice.
+    let lead_chat = move_child_to_chat(&state, &coordinator).await;
+    let commands = Arc::new(RecordingCommands::default());
+    state
+        .agent_conversation_runtimes
+        .register(lead_chat.clone(), commands.clone())
+        .unwrap();
+
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert!(commands.inputs().is_empty());
+    let queued = state
+        .store
+        .read_queued_agent_turns(&lead_chat.interaction_session_id, 0)
+        .await
+        .unwrap()
+        .inputs;
+    assert!(queued.is_empty(), "{queued:?}");
 }

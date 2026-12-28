@@ -2534,3 +2534,9 @@ ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN goes_on_from TEXT;
 
 -- step 109 -> 110 (oldest reader 53, oldest writer 53)
 ALTER TABLE agent_runtime_closes ADD COLUMN stopped_by_json TEXT;
+
+-- step 110 -> 111 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS child_result_terminal_deliveries (
+    outcome_id TEXT PRIMARY KEY NOT NULL,
+    message_id TEXT NOT NULL
+);
