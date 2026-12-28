@@ -69,7 +69,9 @@ describe("HeavyTurnLimitSetting", () => {
 		const read = vi.fn().mockResolvedValue({ ...baseStatus, limit: 1, hostBusy: true, loadLevel: "critical" });
 		render(<HeavyTurnLimitSetting read={read} configure={vi.fn()} />);
 
-		expect(await screen.findByText(t("settings.agents.heavyTurns.busyNote"))).toBeTruthy();
+		const priority = await screen.findByText(t("settings.agents.heavyTurns.priorityNote"));
+		const busy = screen.getByText(t("settings.agents.heavyTurns.busyNote"));
+		expect(priority.compareDocumentPosition(busy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it("stays hidden when the backend predates heavy_turn.v1", async () => {
