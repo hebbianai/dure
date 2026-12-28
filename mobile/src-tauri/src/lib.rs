@@ -3046,6 +3046,9 @@ fn describe(
         personal_answers: catalog
             .personal
             .is_some_and(|served| served.readable() && served.answers),
+        personal_search_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.search_v1),
         messages_replace_v1: catalog
             .personal
             .is_some_and(|served| served.readable() && served.messages_replace_v1),
@@ -3205,6 +3208,8 @@ pub struct HubProbe {
     /// (`HubPersonal::answers`): the phone offers the choices only here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub personal_answers: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal_search_v1: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub secret_v1: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -3944,6 +3949,7 @@ mod tests {
             secret_until_v1: false,
             answers: true,
             messages_replace_v1: true,
+            search_v1: true,
         };
         let before: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog_before_answers"].clone()).unwrap();
@@ -3970,6 +3976,11 @@ mod tests {
             assert_eq!(value.get("personal").cloned(), told, "{personal:?}");
             assert_eq!(
                 value.get("personal_answers").cloned(),
+                answers,
+                "{personal:?}"
+            );
+            assert_eq!(
+                value.get("personal_search_v1").cloned(),
                 answers,
                 "{personal:?}"
             );

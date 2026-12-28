@@ -31,6 +31,7 @@ import { agentPlace, personalPlaces } from "./personalPlaces";
 import { createSecretEnds } from "./secretEnds";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { watchCommands } from "./watchCommands";
+import { createWorkMessageSearch } from "./workMessageSearch";
 import { workRowState } from "./workList";
 
 /** The person's first message to an agent whose account or place Dure chose,
@@ -164,11 +165,15 @@ export function createHomeListing(
 		changed: chat.changed,
 	});
 	const faultChoices = chat && createFaultChoices(chat);
+	const messages = createWorkMessageSearch(personalCommands.hubPersonalQuery);
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
 		watch: watchCommands.hubPersonalWatch,
 		storage: localStorage,
-		changed: said,
+		changed: (id) => {
+			messages.listed(inbox.sources());
+			said(id);
+		},
 	});
 	const current = () => {
 		const { reports, serverListings, hubs, servers, hubSessions, hubLayouts, lastConversation } = state();
@@ -234,6 +239,7 @@ export function createHomeListing(
 	};
 	return {
 		current,
+		messages,
 		hideRemoved(mark: WorkListChoices["hidden"]) {
 			const choices = keptWorkChoices(localStorage);
 			const hidden = { ...choices.hidden };
@@ -312,7 +318,9 @@ export function createHomeListing(
 			arrangements.keep(arrangementsOf(now), state().hubs);
 			const { hubs, hubSessions, hubErrors } = state();
 			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
-			inbox.observe(personalPlaces(paired, hubSessions, now.held.boxes), hubSessions, hubErrors);
+			const places = personalPlaces(paired, hubSessions, now.held.boxes);
+			inbox.observe(places, hubSessions, hubErrors);
+			messages.observe(places, hubSessions, hubErrors, now.held.hubs, now.said);
 			chatRequests?.observe(openRequests(homeRows(now).rows, now.chatPending, now.chatFailures));
 		},
 		/** A conversation of this computer is open, or none. */
@@ -321,6 +329,7 @@ export function createHomeListing(
 		dispose: () => {
 			stopMinutes?.();
 			ends?.dispose();
+			messages.stop();
 			inbox.dispose();
 			chatRequests?.dispose();
 		},
