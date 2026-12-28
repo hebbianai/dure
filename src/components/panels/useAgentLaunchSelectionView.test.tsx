@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentLaunchSelectionControls } from "@/test/agentLaunchSelectionControls";
 import { useAgentLaunchSelectionView } from "@/components/panels/useAgentLaunchSelectionView";
+import { t } from "@/lib/i18n";
+import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
 import { useHoldLaunchPicks } from "@/components/panels/useHoldLaunchPicks";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import { useAgentLaunchActions } from "@/lib/agents/agentLaunchActions";
@@ -413,5 +416,102 @@ describe("useAgentLaunchSelectionView", () => {
 		renderHook(() => useView({ backendProfileId: "local", enabled: false }));
 		renderPane();
 		expect(mocks.inspect).not.toHaveBeenCalled();
+	});
+
+	it("says a pick restarts when an account-only switch waits on a Chat that otherwise takes in-place picks (#2718)", async () => {
+		const waitingChat = agentFixture({
+			...structured,
+			provider: "codex",
+			conversationId: "thread-1",
+			atRest: {
+				changeId: "account-wait-1",
+				choice: { account: { id: "acct-2" } },
+			},
+		});
+		useStore.setState({ agents: [waitingChat] });
+		mocks.inspect.mockResolvedValue({
+			...running,
+			interactionProfile: "structured_protocol",
+			interactionSessionId: "interaction-1",
+			binding: {
+				schemaVersion: 1,
+				interactionSessionId: "interaction-1",
+				agentId: waitingChat.id,
+				providerId: "codex",
+				executionProfile: { kind: "provider_default" as const },
+				providerConversationRef: "thread-1",
+				runtime: { runtimeGeneration: "runtime-1", providerEpoch: "provider-1" },
+				timelineEpoch: "timeline-1",
+				bindingRevision: 1,
+				historyComplete: true,
+				createdAtMs: 1,
+				updatedAtMs: 1,
+			},
+		});
+		function Surface({ turnRunning = false }: { turnRunning?: boolean }) {
+			const launch = useView({ backendProfileId: "local" });
+			return (
+				<AgentLaunchSelectionControls
+					runtime="chat"
+					provider="codex"
+					catalog={codexModelCatalog}
+					launch={launch}
+					busy={false}
+					turnRunning={turnRunning}
+					turnSettings={{ model: "gpt-5.6-sol", effort: "high" }}
+				/>
+			);
+		}
+		const view = render(<Surface />);
+		await waitFor(() =>
+			expect(
+				screen.getByRole("combobox", { name: t("agents.chat.modelLabel") })
+					.textContent,
+			).toContain("GPT-5.6 Sol"),
+		);
+		const modelTrigger = screen.getByRole("combobox", {
+			name: t("agents.chat.modelLabel"),
+		});
+		fireEvent.keyDown(modelTrigger, { key: "ArrowDown" });
+		const listbox = screen.getByRole("listbox");
+		expect(
+			[...listbox.querySelectorAll("p")].map((row) => row.textContent),
+		).toEqual([t("agents.runtime.pickRestarts")]);
+		fireEvent.keyDown(listbox, { key: "Escape" });
+
+		// During a turn, the pills lock just as they do for a pending settings switch.
+		view.rerender(<Surface turnRunning />);
+		expect(
+			screen
+				.getByRole("combobox", { name: t("agents.chat.modelLabel") })
+				.hasAttribute("disabled"),
+		).toBe(true);
+
+		// Once the account switch ended with a cause, a new pick replaces it
+		// and takes effect in place again.
+		act(() => {
+			useStore.setState({
+				agents: [
+					{
+						...waitingChat,
+						atRest: {
+							changeId: "account-wait-1",
+							choice: { account: { id: "acct-2" } },
+							cause: "at_rest_deadline_exceeded",
+						},
+					},
+				],
+			});
+		});
+		view.rerender(<Surface />);
+		fireEvent.keyDown(
+			screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }),
+			{ key: "ArrowDown" },
+		);
+		expect(
+			[...screen.getByRole("listbox").querySelectorAll("p")].map(
+				(row) => row.textContent,
+			),
+		).toEqual([t("agents.runtime.pickAppliesNextTurn")]);
 	});
 });
