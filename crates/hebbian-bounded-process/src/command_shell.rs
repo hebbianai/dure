@@ -10,8 +10,7 @@ pub struct Shell {
 }
 
 impl Shell {
-    /// `script` in this shell. Git's bash gets its own tools first on PATH and
-    /// reads no startup file.
+    /// `script` in this shell. Git's bash reads no startup file.
     #[must_use]
     pub fn command(self, script: &str) -> std::process::Command {
         let mut command = std::process::Command::new(&self.program);
@@ -170,7 +169,7 @@ fn choose(
     registry: impl IntoIterator<Item = PathBuf>,
     regular: impl Fn(&Path, &Path) -> bool,
 ) -> Option<Shell> {
-    let mut path: Vec<_> = folders
+    let path: Vec<_> = folders
         .into_iter()
         .filter(|dir| dir.is_absolute() && !dir.starts_with(project))
         .collect();
@@ -188,7 +187,11 @@ fn choose(
         for bin in [&tools, &root.join("bin")] {
             let program = bin.join("bash.exe");
             if allowed(&program, project) && regular(&root, &program) {
-                path.extend([tools.clone(), root.join("mingw64").join("bin")]);
+                // Git's own tools go first, as in Git Bash: Windows has another
+                // `find` and `sort`, and with WSL another `bash`.
+                let path = [root.join("mingw64").join("bin"), tools.clone()]
+                    .into_iter()
+                    .chain(path);
                 return Some(Shell {
                     program,
                     search_path: Some(std::env::join_paths(path).ok()?),
@@ -287,8 +290,27 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    #[cfg(windows)]
     #[test]
-    fn git_layouts_keep_the_persons_path_before_the_matching_tools() {
+    fn a_script_finds_gits_own_tools_and_then_the_persons() {
+        let folder = tempfile::tempdir().unwrap();
+        let shell = resolve(folder.path(), "").expect("Git for Windows");
+        let output = shell
+            .command("type -P bash find sort whoami cmd")
+            .current_dir(folder.path())
+            .output()
+            .unwrap();
+        let found = String::from_utf8(output.stdout).unwrap().to_lowercase();
+        let found: Vec<_> = found.lines().collect();
+        assert_eq!(
+            found[..4],
+            ["bash", "find", "sort", "whoami"].map(|tool| format!("/usr/bin/{tool}"))
+        );
+        assert!(found[4].ends_with("/system32/cmd"), "{found:?}");
+    }
+
+    #[test]
+    fn git_layouts_put_the_matching_tools_before_the_persons_path() {
         let base = std::env::temp_dir();
         let project = base.join("project");
         let root = base.join("Program Files/Git");
@@ -318,7 +340,7 @@ mod tests {
             let path = shell.search_path.unwrap();
             assert_eq!(
                 std::env::split_paths(&path).collect::<Vec<_>>(),
-                [git, second, root.join("usr/bin"), root.join("mingw64/bin")]
+                [root.join("mingw64/bin"), root.join("usr/bin"), git, second]
             );
         }
     }

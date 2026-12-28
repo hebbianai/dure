@@ -134,8 +134,8 @@ impl<'a> WindowsLaunch<'a> {
         std::env::join_paths(std::iter::once(PathBuf::from(directory)).chain(entries)).map(Some)
     }
 
-    /// Reads what follows [`WINDOWS_LAUNCH_COMMAND`]. `None` for anything the
-    /// prefix does not write.
+    /// Reads what follows [`WINDOWS_LAUNCH_COMMAND`]. `None` for anything
+    /// [`Self::to_command`] does not write.
     pub fn parse(arguments: &'a [String]) -> Option<Self> {
         let (channel, rest) = arguments.split_first()?;
         let (command_directory, rest) = match rest {

@@ -191,11 +191,6 @@ pub(crate) async fn preview_agent_spawn_at(
     if resolved.is_none_or(|(_, _, exists)| exists) {
         project_catalog::validate_project_root(&project).map_err(str::to_string)?;
     }
-    if incoming.setup_command.is_some()
-        && hebbian_bounded_process::command_shell::resolve(project.root(), "/bin/sh").is_none()
-    {
-        return Err(SETUP_NEEDS_GIT_FOR_WINDOWS.into());
-    }
     let presentation_project = incoming
         .include_presentation_project
         .then(|| {
@@ -290,6 +285,12 @@ pub(crate) async fn preview_agent_spawn_at(
         .resolve(&request.provider_id, &request.execution_profile)
         .await
         .map_err(|error| error.code().to_string())?;
+    if existing.is_none()
+        && request.setup_command.is_some()
+        && hebbian_bounded_process::command_shell::resolve(project.root(), "/bin/sh").is_none()
+    {
+        return Err(SETUP_NEEDS_GIT_FOR_WINDOWS.into());
+    }
     if cloud && existing.is_none() {
         state
             .structured_runtimes
