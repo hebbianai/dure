@@ -201,6 +201,25 @@ describe("the composer's microphone", () => {
 		expect(ipc.recording).toBeNull();
 	});
 
+	it("can start again before a cancelled model check answers", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		let refuse = () => {};
+		ipc.checked = new Promise((_, reject) => (refuse = () => reject("not_recording")));
+		render(<Composer />);
+		fireEvent.keyDown(draft(), dictate);
+		await settle();
+		fireEvent.keyDown(draft(), { key: "Escape" });
+		ipc.checked = Promise.resolve();
+		fireEvent.click(microphone()!);
+		await settle();
+		expect(ipc.calls).toEqual(["cancel", "start"]);
+		refuse();
+		await settle();
+		fireEvent.keyDown(draft(), dictate);
+		await settle();
+		expect(ipc.calls).toEqual(["cancel", "start", "finish"]);
+	});
+
 	it("follows a changed or cleared binding and leaves the saved draft alone on Escape or a switch", async () => {
 		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
 		const view = render(<Composer />);

@@ -77,8 +77,8 @@ export function useDictation({
 	const turn = useRef(0);
 	/** Leaves the recording that is being read. */
 	const leave = useRef<(() => void) | null>(null);
-	// A second press while the first is still on its way does nothing.
-	const moving = useRef(false);
+	// A cancelled start can finish after the next turn has begun.
+	const moving = useRef<(() => Promise<void>) | null>(null);
 	const gone = useRef(false);
 
 	const failed = useCallback((code: unknown) => {
@@ -92,6 +92,7 @@ export function useDictation({
 		const open = turn.current;
 		if (!open) return;
 		turn.current = 0;
+		moving.current = null;
 		setPhase("idle");
 		void provider.cancel(open).catch(() => undefined);
 	}, [provider]);
@@ -99,9 +100,10 @@ export function useDictation({
 	const run = useCallback(
 		(step: () => Promise<void>) => {
 			if (moving.current) return;
-			moving.current = true;
+			moving.current = step;
 			step()
 				.catch((code) => {
+					if (moving.current !== step) return;
 					turn.current = 0;
 					// Another composer is dictating, or the app ended this recording
 					// itself: neither is a failure to tell.
@@ -109,7 +111,7 @@ export function useDictation({
 					else failed(code);
 				})
 				.finally(() => {
-					moving.current = false;
+					if (moving.current === step) moving.current = null;
 				});
 		},
 		[failed],
