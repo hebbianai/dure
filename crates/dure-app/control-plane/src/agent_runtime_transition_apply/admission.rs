@@ -975,13 +975,13 @@ pub(super) async fn load_or_admit_with_activation(
             {
                 Ok(prepared) => Some(Box::new(prepared)),
                 Err(failure) => {
-                    return Err(occupied_target_refusal(
+                    return Err(Box::pin(occupied_target_refusal(
                         state,
                         &source,
                         target_provider_id,
                         &target_execution_profile,
                         failure,
-                    )
+                    ))
                     .await);
                 }
             }

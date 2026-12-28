@@ -7,7 +7,8 @@
  * say the same thing. A Rust test keeps these words equal to the backend's. */
 const OWN = "the account folder has its own ";
 const WHERE = " where Dure links the shared ones from the provider's home; leave them intact; use another account or add a new one";
-// Kept for backends <= v0.3.84; remove once older backends are no longer supported.
+// Kept for backends <= v0.3.90 (the last release that sends this wording);
+// remove once v0.3.90 is no longer supported.
 const LEGACY_WHERE = " where Dure links the shared ones from the provider's home; move them out of the folder and try again";
 const NAME = "[\\w.-]+";
 const ENTRY_NAME = /^[\w.-]+$/;
@@ -37,7 +38,7 @@ const REFUSALS = new Set([
 ]);
 
 /** Format `{ names, more }` into "a, b and c" or "a, b and 3 more". */
-export function formatAccountFolderEntries({ names, more = 0 }) {
+function formatAccountFolderEntries({ names, more = 0 }) {
   if (!Array.isArray(names) || names.length === 0 || !names.every(isAccountFolderEntryName)) return "";
   if (more > 0) return `${names.join(", ")} and ${more} more`;
   if (names.length === 1) return names[0];

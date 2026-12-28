@@ -26,7 +26,7 @@ test("a start's refusal and a switch's name the same entries", () => {
     expect(accountFolderEntries(`credential_overlay_wrong_type: ${own(listed)}`), listed).toEqual(entries);
     // As a switch's refusal carries it, and as a transport may prefix it.
     expect(accountFolderEntries(`Error: credential_overlay_wrong_target: ${own(listed)}`), listed).toEqual(entries);
-    // Older backends (<= v0.3.84) still parse cleanly.
+    // Older backends (<= v0.3.90) still parse cleanly.
     expect(accountFolderEntries(`credential_overlay_wrong_type: ${legacyOwn(listed)}`), `legacy ${listed}`)
       .toEqual(entries);
   }
