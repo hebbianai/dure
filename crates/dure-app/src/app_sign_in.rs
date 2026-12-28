@@ -69,12 +69,21 @@ impl<S: SignInStore> SignIn<S> {
         }
         match store.save(&id, token.as_ref()) {
             Ok(()) => Ok(Self::saved(id)),
-            Err(StoreError::Unavailable) => Ok(Self {
-                id,
-                temporary: Some(token),
-            }),
+            Err(StoreError::Unavailable) => Self::until_quit(id, token),
             Err(error) => Err(error),
         }
+    }
+
+    /// When even the account index is unavailable, keep the new connection
+    /// entirely in this process.
+    pub fn until_quit(id: ConnectionId, token: S::Token) -> Result<Self, StoreError> {
+        if token.as_ref().is_empty() {
+            return Err(StoreError::Invalid);
+        }
+        Ok(Self {
+            id,
+            temporary: Some(token),
+        })
     }
 
     /// Restore only an ID the desktop recorded as saved.

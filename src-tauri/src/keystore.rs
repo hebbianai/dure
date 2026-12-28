@@ -121,6 +121,8 @@ pub(crate) enum Item<'a> {
     Kept(&'a str),
     /// A connected app's sign-in. Only the system store may hold one.
     Connection(&'a dure_app::app_sign_in::ConnectionId),
+    /// Account labels and grants. Alternate between two add-only slots.
+    MailIndex(bool),
 }
 
 /// What the running build may use: decided when it was compiled, and by its
@@ -300,6 +302,7 @@ impl Keystore {
             Item::Seal { record, generation } => {
                 format!("{}.seal.{record}.{generation}", self.home)
             }
+            Item::MailIndex(slot) => format!("{}.mail-index.{}", self.home, u8::from(slot)),
             Item::Kept(entry) => format!("{}.kept.{entry}", self.home),
             Item::Connection(id) => format!("{}.connection.{}", self.home, id.as_str()),
         }

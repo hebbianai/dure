@@ -9,6 +9,7 @@ mod app_instance;
 mod app_update;
 mod app_run_record;
 pub mod app_sign_in;
+mod mail;
 mod worktree_release;
 mod app_home;
 #[cfg(test)]
@@ -2290,6 +2291,7 @@ pub fn run() {
         .manage(plugin_issue_tracker::DureIssueTrackerState::default())
         .manage(mobile_pairing::PairingProcess::default())
         .manage(durable_writes::DurableWrites::default())
+        .manage(mail::Mail::default())
         .manage(hub::commands::HubState::default())
         .manage(agent_notice::AgentNoticeLimiter::default())
         .manage(remote_ports::RemotePortForwards::default())
@@ -2324,6 +2326,7 @@ pub fn run() {
                 listen_for_reopen(app.handle(), name);
             }
             awake::start(app.handle());
+            mail::start(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
             dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());
@@ -2396,6 +2399,12 @@ pub fn run() {
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
             hub::personal::hub_personal,
+            mail::mail_supported,
+            mail::mail_connections,
+            mail::mail_connect,
+            mail::mail_project,
+            mail::mail_reconnect,
+            mail::mail_disconnect,
             hub::kept_values::kept_values,
             hub::kept_values::kept_value_give,
             hub::team_commands::hub_team_create,
