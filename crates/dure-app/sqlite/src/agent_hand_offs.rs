@@ -48,18 +48,19 @@ impl SqliteDomainStore {
         let mut tx = self.begin_immediate_with_retry("reserve_hand_off").await?;
         // A lost reply does not require the agent to remember a retry key.
         let key: Option<String> = sqlx::query_scalar(
-            "SELECT request_key FROM agent_hand_offs WHERE agent_id=?1 AND fingerprint=?2
-             AND conversation_key=?3 AND (recipient IS NULL OR completed_at_ms>=?4)
-             ORDER BY reserved_at_ms DESC LIMIT 1",
+            "SELECT request_key FROM agent_hand_offs WHERE agent_id=?1 AND conversation_key=?3
+             AND (episode_start_ms=?5 OR (fingerprint=?2 AND (recipient IS NULL OR completed_at_ms>=?4)))
+             ORDER BY episode_start_ms=?5 DESC, reserved_at_ms DESC LIMIT 1",
         )
         .bind(agent.as_str())
         .bind(request.fingerprint)
         .bind(request.conversation)
         .bind(request.now - 30 * 60_000)
+        .bind(request.episode)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| map_sqlx("reserve_hand_off", e))?;
-        let key = key.unwrap_or_else(|| request.key.to_owned());
+        let mut key = key.unwrap_or_else(|| request.key.to_owned());
         let fresh = !request.lookup_only && sqlx::query(
             "INSERT INTO agent_hand_offs(agent_id,request_key,fingerprint,conversation_key,episode_start_ms,reserved_at_ms,reuse_id)
              VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(agent_id,request_key) DO NOTHING",
@@ -67,6 +68,32 @@ impl SqliteDomainStore {
         .bind(agent.as_str()).bind(&key).bind(request.fingerprint).bind(request.conversation)
         .bind(request.episode).bind(request.now).bind(request.reuse.map(AgentIdV1::as_str))
         .execute(&mut *tx).await.map_err(|e| map_sqlx("reserve_hand_off", e))?.rows_affected() == 1;
+        if !fresh && !request.lookup_only && request.reuse.is_none() {
+            // No journal yet: keep the key so two racing previews still
+            // compete for one Run. Only a final failure frees a new key.
+            // A terminal delivery has no such proof and can never be replaced.
+            let status: Option<String> = sqlx::query_scalar(
+                "SELECT state FROM agent_spawn_receipts WHERE idempotency_key=?1",
+            )
+            .bind(&key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| map_sqlx("reserve_hand_off", e))?;
+            if matches!(status.as_deref(), None | Some("failed")) {
+                let renewed: Option<String> = sqlx::query_scalar(
+                    "UPDATE agent_hand_offs SET fingerprint=?3, reserved_at_ms=?4,
+                     request_key=CASE WHEN ?5 THEN 'split-' || lower(hex(randomblob(32))) ELSE request_key END
+                     WHERE agent_id=?1 AND request_key=?2 AND recipient IS NULL AND reuse_id IS NULL
+                     AND (?5 OR fingerprint<>?3) RETURNING request_key",
+                )
+                .bind(agent.as_str()).bind(&key).bind(request.fingerprint).bind(request.now)
+                .bind(status.is_some()).fetch_optional(&mut *tx).await
+                .map_err(|e| map_sqlx("reserve_hand_off", e))?;
+                if let Some(renewed) = renewed {
+                    key = renewed;
+                }
+            }
+        }
         let row = sqlx::query_as(
             "SELECT fingerprint,reuse_id,recipient,reporters_pending FROM agent_hand_offs
              WHERE agent_id=?1 AND request_key=?2",

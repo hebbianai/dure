@@ -552,8 +552,6 @@ async fn hand_off_survives_a_five_hour_restart_without_a_notice_and_shows_only_c
     assert!(read(&state, &body).await.unwrap()["load"]["handOff"].is_null());
     request["retryKey"] = json!("key2");
     assert_eq!(prepare(&state, &request).await.unwrap(), first);
-    request["brief"] = json!("Different");
-    assert_eq!(prepare(&state, &request).await.unwrap()["state"], "pending");
     let brief = "Review the tests\nPrivate details";
     let child = apply_registered_child(
         &state,
@@ -601,4 +599,58 @@ async fn hand_off_survives_a_five_hour_restart_without_a_notice_and_shows_only_c
         prepare(&state, &request).await.unwrap()["state"],
         "unrelated"
     );
+}
+
+#[tokio::test]
+async fn hand_off_can_correct_an_unstarted_or_definitively_failed_run() {
+    let (_root, state, _launcher, _deliverer) = fixture_with_delivery(
+        vec![
+            LaunchOutcome::Succeed,
+            LaunchOutcome::Reject("hmux_managed_create_refused"),
+            LaunchOutcome::Succeed,
+        ],
+        vec![DeliveryOutcome::Succeed],
+    )
+    .await;
+    let busy = BusyCoordinator::start(&state).await;
+    let body = deliver_load_batch(&state, &busy, 0).await;
+    let agent = &busy.coordinator.binding.agent_id;
+    let mut request = json!({"schemaVersion":1,"caller":{"agentId":agent},"retryKey":"initial",
+        "reporters":[],"brief":"First draft"});
+    let prepare = crate::agent_compaction::hand_off::apply;
+    let first = prepare(&state, &request).await.unwrap();
+    request["brief"] = json!("Try this");
+    let corrected = prepare(&state, &request).await.unwrap();
+    assert_eq!(corrected["state"], "start");
+    assert_eq!(corrected["key"], first["key"]);
+    let fields = |plan: &Value, name: &str| {
+        json!({
+            "parentAgent":{"agentId":agent},"agentName":name,
+            "idempotencyKey":plan["key"],"permissionOverride":"require_approvals"
+        })
+    };
+    let failed =
+        apply_registered_child(&state, fields(&corrected, "blocked"), Some("Try this")).await;
+    assert_eq!(failed.state, dure_app::AgentSpawnJournalStateV1::Failed);
+    assert!(facts(&state, &body).await["handOff"].is_null());
+    request["brief"] = json!("Check the release tests");
+    request["retryKey"] = json!("retry");
+    let retry = prepare(&state, &request).await.unwrap();
+    assert_eq!(retry["state"], "start");
+    assert_ne!(retry["key"], first["key"]);
+    assert_eq!(prepare(&state, &request).await.unwrap(), retry);
+    let child = apply_registered_child(
+        &state,
+        fields(&retry, "review"),
+        Some("Check the release tests"),
+    )
+    .await;
+    assert_eq!(child.state, dure_app::AgentSpawnJournalStateV1::Succeeded);
+    request["finish"] = retry["key"].clone();
+    assert_eq!(prepare(&state, &request).await.unwrap()["state"], "handed");
+    request.as_object_mut().unwrap().remove("finish");
+    request["brief"] = json!("A different task");
+    let again = prepare(&state, &request).await.unwrap();
+    assert_eq!(again["state"], "already");
+    assert_eq!(again["agentId"], child.plan.agent_id.as_str());
 }
