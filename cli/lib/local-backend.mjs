@@ -33,6 +33,7 @@ import {
   localEndpointSupported,
   loadBackendProfiles,
   parseBackendProfiles,
+  profileCatalogStaging,
   selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { createPrivateFolder, ensureAppRoot } from "./app-control-location.mjs";
@@ -324,10 +325,7 @@ function catalogSource(profile) {
 
 function writeMissingCatalog(root, profile) {
   const path = join(root, BACKEND_PROFILES_FILE);
-  const temporary = join(
-    root,
-    `.backend-profiles-${randomUUID()}.tmp`,
-  );
+  const temporary = profileCatalogStaging(path).newPath();
   let descriptor;
   try {
     descriptor = openSync(temporary, "wx", 0o600);

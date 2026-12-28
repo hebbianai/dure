@@ -1,6 +1,7 @@
 // Reads a file only this user may change, such as the local backend's descriptor
 // or a backend profile catalog, through one verified open descriptor.
 import { readVerifiedOwnerBytes } from "./fd-verified-read.mjs";
+import { profileCatalogStaging } from "./backend-profiles.mjs";
 import { LocalBackendError } from "./local-backend-error.mjs";
 
 function fail(code, options) {
@@ -15,11 +16,12 @@ function fail(code, options) {
 // again, and a change during every attempt is still refused.
 const OWNER_FILE_READ_ATTEMPTS = 3;
 
-export function readOwnerFile(path, maximum, { platform = process.platform, intent = false } = {}) {
+export function readOwnerFile(path, maximum, { platform = process.platform, intent = false, staging } = {}) {
   const prefix = intent ? "local_backend_replacement_intent_" : "local_backend_descriptor_";
   try {
     return readVerifiedOwnerBytes(path, maximum, {
       platform,
+      staging: platform === "win32" && !intent ? staging ?? profileCatalogStaging(path) : undefined,
       attempts: intent ? 1 : OWNER_FILE_READ_ATTEMPTS,
       refuse: (reason) => fail(prefix + (reason === "too_large" ? "unsafe" : reason)),
     }).toString("utf8");

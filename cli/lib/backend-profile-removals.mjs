@@ -11,7 +11,6 @@
 // down. Its format is the Rust reader's
 // (crates/dure-app/backend-client/src/profile_removals.rs), and both are held
 // to the cases in crates/dure-app/backend-client/testdata/backend-profile-removals.json.
-import { randomUUID } from "node:crypto";
 import {
   closeSync,
   fsyncSync,
@@ -25,7 +24,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
-import { BackendProfileError } from "./backend-profiles.mjs";
+import { BackendProfileError, profileFileStaging } from "./backend-profiles.mjs";
 import { retryWhileHeld, syncDirectory, ownerDirectory } from "./owner-file.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 
@@ -89,7 +88,7 @@ function removalsDirectory(root) {
 
 /** Every removal the directory at `path` holds; refused as unreadable when
  * an entry isn't one. */
-function recordedRemovals(path) {
+function recordedRemovals(path, options) {
   let names;
   try {
     names = readdirSync(path);
@@ -100,7 +99,7 @@ function recordedRemovals(path) {
   for (const name of names) {
     let source;
     try {
-      source = readOwnerFile(join(path, name), MAX_ENTRY_BYTES);
+      source = readOwnerFile(join(path, name), MAX_ENTRY_BYTES, options);
     } catch {
       fail("backend_profiles_removals_unreadable");
     }
@@ -116,12 +115,15 @@ function recordedRemovals(path) {
  * replace. A record that can't be read or is full refuses the removal, which
  * then changes nothing.
  */
-export function recordProfileRemoval(root, profileId, nowMs = Date.now()) {
+export function recordProfileRemoval(root, profileId, nowMs = Date.now(), { platform = process.platform } = {}) {
   const path = removalsDirectory(root);
-  if (recordedRemovals(path).length >= MAX_PROFILE_REMOVALS) fail("backend_profiles_removals_full");
-  const removal = { profileId, removedAtMs: nowMs };
   // Beside the directory, so the backend never reads one half written.
-  const staged = join(root, `.backend-profile-removal-${randomUUID()}.tmp`);
+  const staging = profileFileStaging(root, "backend-profile-removal");
+  if (recordedRemovals(path, { platform, staging }).length >= MAX_PROFILE_REMOVALS) {
+    fail("backend_profiles_removals_full");
+  }
+  const removal = { profileId, removedAtMs: nowMs };
+  const staged = staging.newPath();
   let descriptor;
   try {
     descriptor = openSync(staged, "wx", 0o600);
