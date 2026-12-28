@@ -6,6 +6,7 @@ import { sendTrackedMessage, readMessageTracking, queryTrackedMessage } from "..
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import { formatDelivery } from "../cli/lib/send-command.mjs";
 import { deferredWake, formatLimitMenuWait, inboxReadWakeNotice } from "../cli/lib/deferred-wake.mjs";
+import { sessionLimitResetMs } from "../cli/lib/recovery-waits.mjs";
 import { BACKEND_TRANSPORT_API_VERSION, BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { parseBackendProfiles } from "../cli/lib/backend-profiles.mjs";
 import { runAnswer } from "../cli/lib/run-answer.mjs";
@@ -388,6 +389,15 @@ test("an Antigravity limit-menu wake names the menu and its reset clock, without
       : { deliveries: [{ wake: { state: "triggered", effectRef: "effect" } }] },
   });
   expect(unusedReadWaits).not.toHaveBeenCalled();
+
+  // `sessionLimitResetMs` ignores null sessions, mismatched menu instances, and passing-fault waits.
+  expect(sessionLimitResetMs(null, { limitMenus: [] })).toBeNull();
+  expect(sessionLimitResetMs(agyLive.session, {
+    waits: [{ agentId: "agent-1", attemptId: "att-1", resumeAtMs: futureReset }],
+    limits: [],
+    waitedLimits: [],
+    limitMenus: [{ terminalEpoch: "epoch", sinceUnixMs: 12345, resetsAtMs: futureReset }],
+  })).toBeNull();
 });
 
 test("a Session reading its own inbox learns why its messages have no wake line yet and what ends the wait", () => {

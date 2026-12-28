@@ -90,33 +90,34 @@ export async function readRecoveryWaits(backend, {
 
 /** When the usage limit stopping `session` resets, from `session`'s own
  * attached fields or an `agent_recovery.waits` answer (`limitMenus`, `limits`,
- * `waitedLimits`, or `waits`), or null when unknown. */
+ * or `waitedLimits`), or null when unknown. Never reads `waits` (`resumeAtMs`),
+ * which includes passing-fault retries and recovery jitter. */
 export function sessionLimitResetMs(session, answer = null) {
-  const epoch = session?.runtime?.agentRuntimeState?.terminalEpoch ?? session?.runtime?.generation?.terminalEpoch;
-  const since = session?.runtime?.agentRuntimeState?.limitMenuSinceMs;
+  if (!session) return null;
+  const shown = session.runtime?.agentRuntimeState;
+  const epoch = shown?.terminalEpoch ?? session.runtime?.generation?.terminalEpoch;
+  const since = shown?.limitMenuSinceMs;
   if (epoch && answer?.limitMenus?.length) {
-    const exact = since != null
-      ? answer.limitMenus.find((entry) => entry.terminalEpoch === epoch && entry.sinceUnixMs === since)
-      : null;
-    if (exact) return exact.resetsAtMs;
-    const byEpoch = answer.limitMenus.filter((entry) => entry.terminalEpoch === epoch);
-    if (byEpoch.length === 1) return byEpoch[0].resetsAtMs;
+    if (since != null) {
+      const exact = answer.limitMenus.find((entry) => entry.terminalEpoch === epoch && entry.sinceUnixMs === since);
+      if (exact) return exact.resetsAtMs;
+    } else {
+      const byEpoch = answer.limitMenus.filter((entry) => entry.terminalEpoch === epoch);
+      if (byEpoch.length === 1) return byEpoch[0].resetsAtMs;
+    }
   }
-  const attached = session?.limitStop?.resetsAtMs;
+  const attached = session.limitStop?.resetsAtMs;
   if (Number.isSafeInteger(attached) && attached > 0) return attached;
   const fromLimits = sessionLimitStop(session, answer?.limits)?.resetsAtMs;
   if (Number.isSafeInteger(fromLimits) && fromLimits > 0) return fromLimits;
   const fromWaited = sessionLimitStop(session, answer?.waitedLimits)?.resetsAtMs;
   if (Number.isSafeInteger(fromWaited) && fromWaited > 0) return fromWaited;
-  if (epoch) {
+  if (epoch && !shown?.attentionId) {
     const byEpoch = [...(answer?.limits ?? []), ...(answer?.waitedLimits ?? [])]
       .filter((entry) => entry.terminalEpoch === epoch);
     if (byEpoch.length === 1) return byEpoch[0].resetsAtMs;
   }
-  const wait = session?.recoveryWaits?.[0] ??
-    answer?.waits?.find((entry) =>
-      namingProjection(session ?? {}).agents.some((agent) => agent.id === entry.agentId));
-  return Number.isSafeInteger(wait?.resumeAtMs) && wait.resumeAtMs > 0 ? wait.resumeAtMs : null;
+  return null;
 }
 
 /** The usage limit a listed Session's Agent is stopped at that nothing

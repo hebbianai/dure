@@ -407,11 +407,30 @@ fn validate_body(
                 &frame.request_id,
                 limits,
             )?;
-            let requires_reason = matches!(
-                frame.state,
-                DismissLimitMenuState::Refused | DismissLimitMenuState::Failed
-            );
-            if requires_reason != frame.reason.is_some() {
+            let valid = match (frame.state, frame.reason) {
+                (DismissLimitMenuState::Written, None) => true,
+                (
+                    DismissLimitMenuState::Refused,
+                    Some(
+                        DismissLimitMenuRefusal::NotOpen
+                        | DismissLimitMenuRefusal::PersonActive
+                        | DismissLimitMenuRefusal::Cooldown
+                        | DismissLimitMenuRefusal::PasteOpen
+                        | DismissLimitMenuRefusal::HostExiting
+                        | DismissLimitMenuRefusal::AuthorizationDenied
+                        | DismissLimitMenuRefusal::Unknown,
+                    ),
+                ) => true,
+                (
+                    DismissLimitMenuState::Failed,
+                    Some(
+                        DismissLimitMenuRefusal::PtyWriteFailed
+                        | DismissLimitMenuRefusal::Unknown,
+                    ),
+                ) => true,
+                _ => false,
+            };
+            if !valid {
                 return Err(inconsistent("dismiss_limit_menu_receipt.reason"));
             }
             Ok(())
@@ -1696,31 +1715,42 @@ mod tests {
             .validate(&FrameLimits::default())
             .is_err()
         );
-        for state in [
-            DismissLimitMenuState::Refused,
-            DismissLimitMenuState::Failed,
+        for (state, reason, expected_ok) in [
+            (DismissLimitMenuState::Refused, None, false),
+            (DismissLimitMenuState::Failed, None, false),
+            (
+                DismissLimitMenuState::Refused,
+                Some(DismissLimitMenuRefusal::PersonActive),
+                true,
+            ),
+            (
+                DismissLimitMenuState::Failed,
+                Some(DismissLimitMenuRefusal::PtyWriteFailed),
+                true,
+            ),
+            (
+                DismissLimitMenuState::Failed,
+                Some(DismissLimitMenuRefusal::PersonActive),
+                false,
+            ),
+            (
+                DismissLimitMenuState::Refused,
+                Some(DismissLimitMenuRefusal::PtyWriteFailed),
+                false,
+            ),
         ] {
-            assert!(
+            assert_eq!(
                 frame(FrameBody::DismissLimitMenuReceipt(
                     DismissLimitMenuReceipt {
                         request_id: "dismiss-1".into(),
                         state,
-                        reason: None,
+                        reason,
                     }
                 ))
                 .validate(&FrameLimits::default())
-                .is_err()
-            );
-            assert!(
-                frame(FrameBody::DismissLimitMenuReceipt(
-                    DismissLimitMenuReceipt {
-                        request_id: "dismiss-1".into(),
-                        state,
-                        reason: Some(DismissLimitMenuRefusal::PersonActive),
-                    }
-                ))
-                .validate(&FrameLimits::default())
-                .is_ok()
+                .is_ok(),
+                expected_ok,
+                "state={state:?} reason={reason:?}"
             );
         }
     }

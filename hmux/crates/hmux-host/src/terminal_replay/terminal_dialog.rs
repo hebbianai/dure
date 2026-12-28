@@ -94,20 +94,35 @@ impl TerminalReplay {
     }
 
     /// The rows below the prompt's bottom rule when the running program shows
-    /// a menu there (`menu_row`). Returns `None` when no menu is open.
+    /// a menu there (`menu_row`), ordered top-to-bottom. Returns `None` when
+    /// no menu is open, on the alternate screen, or when no full-width rule
+    /// separates a prompt from the menu rows.
     fn menu_region_lines(&self) -> Option<Vec<String>> {
         let running = self
             .agent_runtime_state
             .as_ref()
             .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running);
         let menu_row = self.menu_row().filter(|_| running)?;
+        if self.terminal.alternate_screen() {
+            return None;
+        }
         let (rows, _) = self.terminal.size();
-        let lines = (0..rows)
-            .rev()
-            .filter_map(|row| self.terminal.row_cells(row).ok())
-            .take_while(|cells| drawn_rule(cells).is_none())
-            .map(|cells| text_of(&cells))
-            .collect::<Vec<_>>();
+        let mut saw_rule = false;
+        let mut lines = Vec::new();
+        for row in (0..rows).rev() {
+            let Ok(cells) = self.terminal.row_cells(row) else {
+                continue;
+            };
+            if drawn_rule(&cells).is_some() {
+                saw_rule = true;
+                break;
+            }
+            lines.push(text_of(&cells));
+        }
+        if !saw_rule {
+            return None;
+        }
+        lines.reverse();
         lines
             .iter()
             .any(|line| line.starts_with(menu_row))
@@ -122,17 +137,23 @@ impl TerminalReplay {
     }
 
     /// Whether the running program shows its usage-limit menu below its
-    /// prompt: `menu_row` and `limit_menu_heading` in the menu region below
-    /// the prompt's bottom rule.
+    /// prompt: `limit_menu_heading` appears above `menu_row` inside the menu
+    /// region below the prompt's bottom rule.
     #[must_use]
     pub fn limit_menu_open(&self) -> bool {
+        let Some(menu_row) = self.menu_row() else {
+            return false;
+        };
         let Some(heading) = self.limit_menu_heading() else {
             return false;
         };
         let Some(lines) = self.menu_region_lines() else {
             return false;
         };
-        lines
+        let Some(menu_row_index) = lines.iter().rposition(|line| line.starts_with(menu_row)) else {
+            return false;
+        };
+        lines[..menu_row_index]
             .iter()
             .any(|line| line.trim_start().starts_with(heading))
     }
@@ -170,10 +191,17 @@ impl TerminalReplay {
     }
 
     /// Notes that a person's key reached the PTY while the usage-limit menu
-    /// was open, starting the quiet window during which the Host will not
-    /// press Escape to close it.
+    /// was open (including mid-synchronized-update while it stays published),
+    /// starting the quiet window during which the Host will not press Escape
+    /// to close it.
     pub(super) fn note_limit_menu_person_key(&mut self, now: Instant) {
-        if self.limit_menu_open() {
+        let open = self.limit_menu_open()
+            || (self.synchronized_update.is_open()
+                && self
+                    .published_agent_runtime_state
+                    .as_ref()
+                    .is_some_and(|state| state.limit_menu_since_unix_ms.is_some()));
+        if open {
             self.last_limit_menu_key_at = Some(now);
         }
     }

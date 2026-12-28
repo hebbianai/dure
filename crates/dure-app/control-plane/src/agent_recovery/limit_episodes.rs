@@ -120,6 +120,10 @@ struct LimitMenuReset {
     terminal_epoch: String,
     since_unix_ms: u64,
     resets_at_ms: i64,
+    /// True only when the reset timestamp came from a usage snapshot captured
+    /// at or after `since_unix_ms`, so a stale pre-open snapshot can display
+    /// the reset time while waiting without later proving a reset by itself.
+    from_post_open_reading: bool,
 }
 
 impl LimitMenuReset {
@@ -365,6 +369,7 @@ impl LimitEpisodes {
         terminal_epoch: &str,
         since_unix_ms: u64,
         resets_at_ms: i64,
+        from_post_open_reading: bool,
     ) {
         self.limit_menu_resets().insert(
             agent_id.clone(),
@@ -372,12 +377,14 @@ impl LimitEpisodes {
                 terminal_epoch: terminal_epoch.to_owned(),
                 since_unix_ms,
                 resets_at_ms,
+                from_post_open_reading,
             },
         );
     }
 
-    /// The reset time already recorded for this exact `(terminal_epoch,
-    /// since_unix_ms)` limit menu, whether still ahead or already passed.
+    /// The reset time already recorded from a post-open reading for this exact
+    /// `(terminal_epoch, since_unix_ms)` limit menu, whether still ahead or
+    /// already passed.
     pub(crate) fn recorded_limit_menu_reset(
         &self,
         agent_id: &AgentIdV1,
@@ -386,7 +393,9 @@ impl LimitEpisodes {
     ) -> Option<i64> {
         self.limit_menu_resets()
             .get(agent_id)
-            .filter(|entry| entry.is(terminal_epoch, since_unix_ms))
+            .filter(|entry| {
+                entry.is(terminal_epoch, since_unix_ms) && entry.from_post_open_reading
+            })
             .map(|entry| entry.resets_at_ms)
     }
 
@@ -403,15 +412,12 @@ impl LimitEpisodes {
         }
     }
 
-    /// A complete pass saw only `open` limit menus open: forget any others.
-    pub(crate) fn retain_limit_menus(&self, open: &BTreeSet<(AgentIdV1, String, u64)>) {
-        self.limit_menu_resets().retain(|agent_id, entry| {
-            open.contains(&(
-                agent_id.clone(),
-                entry.terminal_epoch.clone(),
-                entry.since_unix_ms,
-            ))
-        });
+    /// A complete pass listed only `agents` as open native Agents: forget
+    /// limit-menu reset records for Agents no longer listed, without wiping
+    /// records for Agents skipped during recovery or transiently unreachable.
+    pub(crate) fn retain_limit_menu_agents(&self, agents: &BTreeSet<AgentIdV1>) {
+        self.limit_menu_resets()
+            .retain(|agent_id, _| agents.contains(agent_id));
     }
 
     /// Open usage-limit menus whose recorded reset is still ahead of `now_ms`.

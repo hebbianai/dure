@@ -20,8 +20,8 @@
 //!   newer window contradicts it.
 
 use dure_app::{
-    AgentIdV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _,
-    RuntimeKindIdV1, WorkflowSessionGenerationV1,
+    AccountRecoveryCauseV1, AgentIdV1, AgentRecoveryStore as _, AgentRuntimeSelectionV1,
+    AgentRuntimeTransitionStore as _, RuntimeKindIdV1, WorkflowSessionGenerationV1,
 };
 
 use crate::ServiceState;
@@ -32,6 +32,10 @@ use crate::provider_login_observation::ProviderLoginObservationV1;
 /// (`group_has_room`) counts as a post-reset reading rather than an in-flight
 /// or lagging pre-stop snapshot.
 const POST_OPEN_ROOM_GRACE_MS: i64 = 60_000;
+
+/// Maximum age of a reading whose surviving windows show room (`group_has_room`)
+/// before it is considered too old to prove a reset without a newer check.
+const MAX_FRESH_ROOM_AGE_MS: i64 = 60 * 60_000;
 
 /// What Dure's own usage readings say about an open usage-limit menu.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,33 +61,58 @@ pub(crate) fn evaluate_reading(
     now_ms: i64,
 ) -> LimitMenuResetReading {
     if let Some(reading) = reading {
-        let mut saw_full = false;
-        let mut max_full_reset: Option<i64> = None;
+        let mut max_active_full_reset: Option<i64> = None;
+        let mut saw_post_open_expired_full = false;
         for (_, window) in reading.named_launch_windows(model) {
             if window.used_percent >= 100.0 {
-                saw_full = true;
                 match window.resets_at_ms {
-                    Some(reset) => max_full_reset = max_full_reset.max(Some(reset)),
+                    Some(reset) if reset > now_ms => {
+                        max_active_full_reset = max_active_full_reset.max(Some(reset));
+                    }
+                    Some(reset) => {
+                        if window.captured_at_ms >= menu_opened_at_ms
+                            && reset > menu_opened_at_ms
+                        {
+                            saw_post_open_expired_full = true;
+                        }
+                    }
                     None => return LimitMenuResetReading::Unknown,
                 }
             }
         }
-        if saw_full {
-            if let Some(reset) = max_full_reset {
-                if reset > now_ms {
-                    return LimitMenuResetReading::Waiting {
-                        resets_at_ms: reset,
-                    };
-                }
-                if reset > menu_opened_at_ms {
-                    return LimitMenuResetReading::Reset;
-                }
+        if let Some(reset) = max_active_full_reset {
+            return LimitMenuResetReading::Waiting {
+                resets_at_ms: reset,
+            };
+        }
+        // If any unknown-reset bucket for this model's quota group aged out
+        // without a newer reading, surviving sibling windows cannot prove
+        // room or reset.
+        if reading.group_has_stale_unknown_window(model) {
+            return LimitMenuResetReading::Unknown;
+        }
+        // Antigravity's `antigravity_check` moves expired buckets into
+        // `reset_group_windows` once `resetsAt <= now_ms`. A full window
+        // captured at/after the menu opened whose reset has now passed proves
+        // the limit reset (with no active full window above).
+        for window in reading.reset_group_windows_for(model) {
+            if window.used_percent >= 100.0
+                && window.captured_at_ms >= menu_opened_at_ms
+                && window
+                    .resets_at_ms
+                    .is_some_and(|reset| reset > menu_opened_at_ms && reset <= now_ms)
+            {
+                saw_post_open_expired_full = true;
             }
-        } else if reading.group_has_room(model)
-            && reading
-                .usage
-                .captured_at_ms
-                .is_some_and(|captured| captured >= menu_opened_at_ms.saturating_add(POST_OPEN_ROOM_GRACE_MS))
+        }
+        if saw_post_open_expired_full {
+            return LimitMenuResetReading::Reset;
+        }
+        if reading.group_has_room(model)
+            && reading.usage.captured_at_ms.is_some_and(|captured| {
+                captured >= menu_opened_at_ms.saturating_add(POST_OPEN_ROOM_GRACE_MS)
+                    && now_ms.saturating_sub(captured) <= MAX_FRESH_ROOM_AGE_MS
+            })
         {
             return LimitMenuResetReading::Reset;
         }
@@ -140,11 +169,16 @@ pub(crate) async fn status_for_agent(
         now_ms,
     );
     if let LimitMenuResetReading::Waiting { resets_at_ms } = status {
+        let from_post_open_reading = reading
+            .as_ref()
+            .and_then(|reading| reading.usage.captured_at_ms)
+            .is_some_and(|captured| captured >= menu_opened_at_ms);
         state.native_limits.note_limit_menu_reset(
             agent_id,
             &observed.terminal_epoch,
             opened_u64,
             resets_at_ms,
+            from_post_open_reading,
         );
     }
     status
@@ -224,12 +258,11 @@ async fn recorded_episode_reset(
     attempts.into_iter().rev().find_map(|attempt| match attempt {
         dure_app::AgentRecoveryAttemptV1::Native(record)
             if record.native_failure.terminal_epoch == observed.terminal_epoch
-                && record.native_failure.attention_id == attention_id =>
+                && record.native_failure.attention_id == attention_id
+                && record.native_failure.reason.account_recovery_cause()
+                    == Some(AccountRecoveryCauseV1::Limit) =>
         {
-            record
-                .native_failure
-                .limit_resets_at_ms
-                .or(record.resume_at_ms)
+            record.native_failure.limit_resets_at_ms
         }
         _ => None,
     })
@@ -384,6 +417,74 @@ mod tests {
         assert_eq!(
             evaluate_reading(None, Some("gemini-neon"), opened, Some(opened - 1), opened + 5_000),
             LimitMenuResetReading::Unknown
+        );
+    }
+
+    #[test]
+    fn stale_unknown_reset_sibling_and_old_room_snapshot_never_prove_reset() {
+        let opened = 10_000_000;
+        // 5h had unknown reset and aged out while weekly still shows 30% room.
+        let mut aged_sibling = agy_reading(opened + 120_000, 30.0, Some(opened + 7 * 86_400_000));
+        aged_sibling.usage.stale_unknown_groups = vec!["Gemini Models".into()];
+        assert_eq!(
+            evaluate_reading(
+                Some(&aged_sibling),
+                Some("gemini-neon"),
+                opened,
+                None,
+                opened + 6 * 3_600_000
+            ),
+            LimitMenuResetReading::Unknown
+        );
+
+        // A room snapshot older than MAX_FRESH_ROOM_AGE_MS never proves reset.
+        let old_room = agy_reading(opened + 120_000, 20.0, None);
+        assert_eq!(
+            evaluate_reading(
+                Some(&old_room),
+                Some("gemini-neon"),
+                opened,
+                None,
+                opened + 120_000 + MAX_FRESH_ROOM_AGE_MS + 1
+            ),
+            LimitMenuResetReading::Unknown
+        );
+    }
+
+    #[test]
+    fn reset_group_window_proves_reset_only_when_captured_after_menu_opened() {
+        let opened = 10_000_000;
+        let reset = opened + 30 * 60_000;
+        let make = |captured_at_ms: i64| ProviderLoginObservationV1 {
+            usage: LoginUsageV1 {
+                captured_at_ms: Some(captured_at_ms),
+                quota_groups: vec!["Gemini Models".into()],
+                reset_group_windows: vec![GroupUsageWindowV1 {
+                    group: "Gemini Models".into(),
+                    window: "5h".into(),
+                    usage: UsageWindowV1 {
+                        used_percent: 100.0,
+                        resets_at_ms: Some(reset),
+                        captured_at_ms,
+                    },
+                }],
+                ..LoginUsageV1::default()
+            },
+            ..ProviderLoginObservationV1::default()
+        };
+
+        // Pre-open snapshot with expired 5h window must not prove reset.
+        let pre_open = make(opened - 5 * 60_000);
+        assert_eq!(
+            evaluate_reading(Some(&pre_open), Some("gemini-neon"), opened, None, reset + 1_000),
+            LimitMenuResetReading::Unknown
+        );
+
+        // Post-open snapshot whose full window reset proves reset.
+        let post_open = make(opened + 60_000);
+        assert_eq!(
+            evaluate_reading(Some(&post_open), Some("gemini-neon"), opened, None, reset + 1_000),
+            LimitMenuResetReading::Reset
         );
     }
 }

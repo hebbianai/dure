@@ -188,7 +188,7 @@ export function createTalkDelivery(options: TalkDeliveryOptions) {
 							? [
 									{
 										text:
-											untilMs !== undefined
+											untilMs !== undefined && untilMs > Date.now()
 												? t("talk.delivery.limitMenuWithReset", {
 														time: momentLabelIn(currentLanguage(), untilMs, Date.now()),
 													})

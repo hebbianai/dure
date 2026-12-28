@@ -397,6 +397,35 @@ impl ProviderLoginObservationV1 {
         windows.peek().is_some() && windows.all(|window| window.usage.used_percent < 100.0)
     }
 
+    /// Group windows for `model`'s quota group whose `resets_at_ms` has
+    /// already passed (`resets_at_ms <= observed_at_ms`), preserved from the
+    /// latest snapshot so limit-menu reset checks can verify the reset (#5049).
+    pub(crate) fn reset_group_windows_for(
+        &self,
+        model: Option<&str>,
+    ) -> Vec<dure_provider_profile::login_usage::UsageWindowV1> {
+        let Some(group) = self.quota_group(model) else {
+            return Vec::new();
+        };
+        self.usage
+            .reset_group_windows
+            .iter()
+            .filter(|window| window.group == group)
+            .map(|window| window.usage)
+            .collect()
+    }
+
+    /// Whether `model`'s quota group had an unknown-reset bucket dropped
+    /// without a newer reading, so surviving sibling windows cannot prove room.
+    pub(crate) fn group_has_stale_unknown_window(&self, model: Option<&str>) -> bool {
+        self.quota_group(model).is_some_and(|group| {
+            self.usage
+                .stale_unknown_groups
+                .iter()
+                .any(|stale| stale == group)
+        })
+    }
+
     /// The one group of the latest reading that limits `model`, by
     /// `dure_app::quota_group_for_model` over every group the reading names.
     pub(crate) fn quota_group(&self, model: Option<&str>) -> Option<&str> {

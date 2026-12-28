@@ -2986,6 +2986,9 @@ fn serve_client(
         && selected_capabilities
             .iter()
             .any(|capability| capability == LIMIT_MENU_DISMISS_CAPABILITY);
+    if !limit_menu_dismiss {
+        selected_capabilities.retain(|capability| capability != LIMIT_MENU_DISMISS_CAPABILITY);
+    }
     let agent_state_report = hello.requested_mode == AttachMode::Observer
         && selected_capabilities
             .iter()
@@ -3294,20 +3297,28 @@ fn serve_client(
                         let escape = crate::input_transaction::dismiss_limit_menu_escape_intent();
                         let _publication = lock(&state.structured_publication)?;
                         let mut host = lock(&state.host)?;
-                        let outcome = match state.apply_pty_input_transaction(
-                            &mut host,
-                            crate::input_transaction::PtyInput::Structured(&escape),
-                            ControllerInputEffect::ControlOnly,
-                            crate::input_transaction::InputAdmission::DismissLimitMenu,
-                            Some(hmux_host::local_protocol::InputActor::Automated),
-                        )? {
-                            Ok(transaction) => transaction.outcome,
-                            Err(failure) => failure.outcome(),
-                        };
-                        crate::input_transaction::dismiss_limit_menu_receipt(
-                            request.request_id,
-                            outcome,
-                        )
+                        if state.stopping.load(Ordering::Acquire) {
+                            DismissLimitMenuReceipt {
+                                request_id: request.request_id,
+                                state: DismissLimitMenuState::Refused,
+                                reason: Some(DismissLimitMenuRefusal::HostExiting),
+                            }
+                        } else {
+                            let outcome = match state.apply_pty_input_transaction(
+                                &mut host,
+                                crate::input_transaction::PtyInput::Structured(&escape),
+                                ControllerInputEffect::ControlOnly,
+                                crate::input_transaction::InputAdmission::DismissLimitMenu,
+                                Some(hmux_host::local_protocol::InputActor::Automated),
+                            )? {
+                                Ok(transaction) => transaction.outcome,
+                                Err(failure) => failure.outcome(),
+                            };
+                            crate::input_transaction::dismiss_limit_menu_receipt(
+                                request.request_id,
+                                outcome,
+                            )
+                        }
                     };
                     state.enqueue(
                         client_id,

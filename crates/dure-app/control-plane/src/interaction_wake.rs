@@ -936,21 +936,41 @@ async fn retry_round(
     due: Vec<&QueuedOrchestrationWakeV1>,
 ) {
     let mut exited = BTreeSet::new();
+    let mut limit_menu_held = HashMap::new();
     let mut remaining = WAKE_RETRY_ATTEMPTS_PER_TICK;
     for queued in due {
         if crate::child_result_delivery::awaiting_first_pass(state, queued).await {
             continue;
         }
-        attempted.insert(queued.delivery.receipt_id.to_string(), now);
         let session = SessionWatchKey::of_session(&queued.session);
         if exited.contains(&session) {
             continue;
         }
-        match retry_queued_wake(state, queued).await {
-            Ok(true) => {
-                exited.insert(session);
+        if let Some(authority) = limit_menu_held.get(&session) {
+            if queued
+                .delivery
+                .wake
+                .as_ref()
+                .and_then(|wake| wake.reason_code.as_ref())
+                .is_some_and(|code| code.as_str() == LIMIT_MENU_WAKE_REASON)
+            {
+                let _ = state
+                    .store
+                    .record_held_orchestration_wake(
+                        authority,
+                        queued.delivery.receipt_id.as_str(),
+                        now,
+                    )
+                    .await;
             }
-            Ok(false) => {}
+            continue;
+        }
+        attempted.insert(queued.delivery.receipt_id.to_string(), now);
+        match retry_queued_wake(state, queued).await {
+            Ok(Some(authority)) => {
+                limit_menu_held.insert(session, authority);
+            }
+            Ok(None) => {}
             Err(error)
                 if error.code == "orchestration_generation_conflict"
                     && error
@@ -1011,17 +1031,17 @@ fn checking_at_rest(queued: &QueuedOrchestrationWakeV1, now: i64) -> bool {
 async fn retry_queued_wake(
     state: &ServiceState,
     queued: &QueuedOrchestrationWakeV1,
-) -> Result<bool, BackendDispatchError> {
+) -> Result<Option<agent_orchestration::domain::AuthorityScope>, BackendDispatchError> {
     // At rest the change its Agent keeps goes first (#3902). A prompt held
     // for the session that change ends follows the Agent to its new one.
     if !crate::agent_runtime_at_rest::before_prompt(state, &queued.session).await {
-        return Ok(false);
+        return Ok(None);
     }
     let context = super::exact_orchestration_context(state, &queued.session).await?;
     // A rebound Dispatch addresses a successor endpoint; its own deliveries
     // carry their own wakes.
     if !addressed_to(&queued.delivery, &context) {
-        return Ok(false);
+        return Ok(None);
     }
     let wake_capability = context
         .wake_capability
@@ -1051,7 +1071,7 @@ async fn retry_queued_wake(
                 .as_ref()
                 .is_some_and(|wake| wake.state == DeliveryWakeState::Triggered)
             {
-                return Ok(false);
+                return Ok(None);
             }
         }
         work::Order::Resumed {
@@ -1077,7 +1097,7 @@ async fn retry_queued_wake(
                 .as_ref()
                 .is_some_and(|code| code.as_str() == LIMIT_MENU_WAKE_REASON)
     });
-    Ok(still_at_limit_menu)
+    Ok(still_at_limit_menu.then_some(context.target.authority))
 }
 
 #[cfg(test)]

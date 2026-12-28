@@ -2556,22 +2556,22 @@ async fn continue_native(
     };
     let session =
         WorkflowSessionGenerationV1::from_checkpoint_authority(&authority, &selection.provider_id);
-    if after_reset
+    let after_limit_reset = after_reset
+        && !attempt.repairs_passing_fault()
+        && record.native_failure.reason.account_recovery_cause()
+            == Some(AccountRecoveryCauseV1::Limit);
+    if after_limit_reset
         && let Some(inspection) = inspection
             .as_ref()
             .filter(|inspection| inspection.limit_menu_open())
     {
         let now = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-        let recorded_reset = record
-            .native_failure
-            .limit_resets_at_ms
-            .or(record.resume_at_ms);
         if crate::limit_menu::status_for_agent(
             state,
             &record.agent_id,
             &selection,
             inspection,
-            recorded_reset,
+            record.native_failure.limit_resets_at_ms,
             now,
         )
         .await

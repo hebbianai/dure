@@ -2,8 +2,8 @@ use crate::connection::{ConnectionOptions, LocalAttachRole};
 use crate::error::host_refused;
 use crate::{ClientError, LocalSession, LocalSessionCatalog, SessionClass, SessionSelector};
 use hmux_session_protocol::{
-    AGENT_RUNTIME_STATE_CAPABILITY, DismissLimitMenu, DismissLimitMenuRefusal,
-    DismissLimitMenuState, FrameBody, LIMIT_MENU_DISMISS_CAPABILITY,
+    AGENT_RUNTIME_STATE_CAPABILITY, AgentRuntimeLifecycle, DismissLimitMenu,
+    DismissLimitMenuRefusal, DismissLimitMenuState, FrameBody, LIMIT_MENU_DISMISS_CAPABILITY,
     MANAGED_AUTHORIZATION_GRANT_CAPABILITY, SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
     ScreenSnapshotProfile, SessionFence,
 };
@@ -105,11 +105,11 @@ impl LocalSession {
             }),
             deadline,
         )?;
-        let written = loop {
+        loop {
             match connection.read_body_before(deadline)? {
                 FrameBody::DismissLimitMenuReceipt(receipt) if receipt.request_id == request_id => {
                     match receipt.state {
-                        DismissLimitMenuState::Written => break true,
+                        DismissLimitMenuState::Written => break,
                         DismissLimitMenuState::Refused => {
                             let _ = connection.detach("limit_menu_dismiss_refused");
                             return Ok(LimitMenuDismissOutcome::Refused(
@@ -132,11 +132,14 @@ impl LocalSession {
                         "Hmux Host returned a limit menu dismiss receipt for another request",
                     ));
                 }
-                FrameBody::AgentRuntimeState(state) => {
-                    if state.revision > initial_revision && state.limit_menu_since_unix_ms.is_none()
-                    {
-                        closed_after_initial = true;
+                FrameBody::AgentRuntimeState(state) if state.revision > initial_revision => {
+                    if state.lifecycle != AgentRuntimeLifecycle::Running {
+                        let _ = connection.detach("limit_menu_dismiss_exited");
+                        return Ok(LimitMenuDismissOutcome::Refused(
+                            DismissLimitMenuRefusal::HostExiting,
+                        ));
                     }
+                    closed_after_initial = state.limit_menu_since_unix_ms.is_none();
                 }
                 FrameBody::Exit(_) => {
                     let _ = connection.detach("limit_menu_dismiss_exited");
@@ -150,10 +153,6 @@ impl LocalSession {
                 }
                 _ => {}
             }
-        };
-        if !written {
-            let _ = connection.detach("limit_menu_dismiss_done");
-            return Ok(LimitMenuDismissOutcome::EscapeWritten);
         }
         if closed_after_initial {
             let _ = connection.detach("limit_menu_dismiss_closed");
@@ -163,11 +162,15 @@ impl LocalSession {
             let close_deadline = Instant::now() + close_wait;
             loop {
                 match connection.read_body_before(close_deadline) {
-                    Ok(FrameBody::AgentRuntimeState(state))
-                        if state.limit_menu_since_unix_ms.is_none() =>
-                    {
-                        let _ = connection.detach("limit_menu_dismiss_closed");
-                        return Ok(LimitMenuDismissOutcome::Closed);
+                    Ok(FrameBody::AgentRuntimeState(state)) => {
+                        if state.lifecycle != AgentRuntimeLifecycle::Running {
+                            let _ = connection.detach("limit_menu_dismiss_exited");
+                            return Ok(LimitMenuDismissOutcome::EscapeWritten);
+                        }
+                        if state.limit_menu_since_unix_ms.is_none() {
+                            let _ = connection.detach("limit_menu_dismiss_closed");
+                            return Ok(LimitMenuDismissOutcome::Closed);
+                        }
                     }
                     Ok(FrameBody::Exit(_)) => {
                         let _ = connection.detach("limit_menu_dismiss_exited");

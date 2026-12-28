@@ -333,3 +333,68 @@ fn quoted_limit_menu_above_the_prompt_is_not_a_limit_menu() {
             .is_none()
     );
 }
+
+#[test]
+fn ruleless_viewport_and_alternate_screen_are_not_limit_menus() {
+    let mut replay = stopped();
+    let raw = format!("\x1b[2J\x1b[H{}", LIMIT_MENU.join("\r\n"));
+    replay.ingest_output(raw.as_bytes()).unwrap();
+    assert!(
+        !replay.limit_menu_open(),
+        "without a prompt rule above it, viewport text is not a menu"
+    );
+
+    // Alternate screen (pager/editor) showing a prompt rule and limit menu text.
+    let alt = format!("\x1b[?1049h{}", screen("", LIMIT_MENU));
+    replay.ingest_output(alt.as_bytes()).unwrap();
+    assert!(!replay.limit_menu_open());
+}
+
+#[test]
+fn synchronized_update_and_open_dialog_block_dismiss_while_person_key_still_records() {
+    use crate::local_protocol::DismissLimitMenuRefusal;
+
+    let mut replay = stopped();
+    let t0 = Instant::now();
+    replay
+        .ingest_output(screen("", LIMIT_MENU).as_bytes())
+        .unwrap();
+    assert!(
+        replay
+            .agent_runtime_state()
+            .unwrap()
+            .limit_menu_since_unix_ms
+            .is_some()
+    );
+
+    // Mid-synchronized-update redraw: clear screen without finishing sync update.
+    replay.ingest_output(b"\x1b[?2026h\x1b[2J\x1b[H").unwrap();
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, t0),
+        Err(DismissLimitMenuRefusal::NotOpen)
+    );
+    // Person key during synchronized update still starts the 60s quiet window.
+    replay.record_controller_key_input_at(t0);
+    // End synchronized update with the limit menu redrawn.
+    replay
+        .ingest_output(format!("{}\x1b[?2026l", screen("", LIMIT_MENU)).as_bytes())
+        .unwrap();
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, t0 + Duration::from_secs(10)),
+        Err(DismissLimitMenuRefusal::PersonActive)
+    );
+
+    // Once quiet, a program-reported dialog (`blocked`) still refuses Escape.
+    let after_quiet = t0 + LIMIT_MENU_PERSON_QUIET + Duration::from_secs(1);
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, after_quiet),
+        Ok(())
+    );
+    replay
+        .ingest_output(b"\x1b]7501;state=blocked:kind=question:app=antigravity\x07")
+        .unwrap();
+    assert_eq!(
+        replay.dismiss_limit_menu_admitted_at(ProgramStatusRead::Settled, after_quiet),
+        Err(DismissLimitMenuRefusal::NotOpen)
+    );
+}

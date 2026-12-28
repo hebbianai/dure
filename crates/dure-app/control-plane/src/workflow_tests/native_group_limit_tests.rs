@@ -1190,3 +1190,48 @@ async fn antigravity_recovery_dismisses_limit_menu_only_after_reset_and_respects
          left off."
     );
 }
+
+/// A passing-fault recovery retry (`ProviderError`) whose backoff expired must
+/// never be treated as a usage-limit reset or press Escape on an open limit
+/// menu (#5049).
+#[tokio::test]
+async fn passing_fault_backoff_never_dismisses_antigravity_limit_menu() {
+    let mut agy = agy("gemini-neon").await;
+    let now = now_ms().unwrap();
+    let opened_ms = (now - 10 * 60_000) as u64;
+    let mut menu_error = error_without_a_reason("attention-fault");
+    menu_error["limit_menu_since_unix_ms"] = json!(opened_ms);
+    agy.show(menu_error);
+    agy.recover(false, true).await;
+
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: "g-terminal".into(),
+        attention_id: "attention-fault".into(),
+        reason: AgentTurnFailureReasonV1::ProviderError,
+        observed_at_ms: now - 10 * 60_000,
+        turn_completed_count: Some(1),
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    let Some(AgentRecoveryAttemptV1::Native(waiting)) = agy
+        .state()
+        .store
+        .prepare_agent_recovery(
+            &agy.agent_id,
+            failure.observed_at_ms,
+            Some((&failure).into()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a passing-fault native recovery attempt");
+    };
+    assert!(waiting.resume_at_ms.is_some_and(|at| at <= now));
+    // With no usage reading proving a reset, passing-fault continuation must
+    // never call `dismiss_limit_menu`.
+    let _ = agy.advance().await;
+    assert!(
+        agy.prompts.limit_menu_dismiss_requests().is_empty(),
+        "passing-fault backoff must never trigger limit-menu Escape"
+    );
+}

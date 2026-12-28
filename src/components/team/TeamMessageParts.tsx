@@ -423,7 +423,7 @@ export function NotDeliveredLines({
 						{each.reason === AGENT_STEP ? (
 							<StepWords agent={each.agent} />
 						) : each.reason === DELIVERY_LIMIT_MENU ? (
-							each.untilMs !== undefined
+							each.untilMs !== undefined && each.untilMs > Date.now()
 								? t("team.notDelivered.limitMenuWithReset", { time: momentLabel(each.untilMs, Date.now()) })
 								: t("team.notDelivered.limitMenu")
 						) : (

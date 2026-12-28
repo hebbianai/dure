@@ -889,7 +889,11 @@ pub(crate) async fn waiting<'a>(
         && let Some(runtime) = host.agent_runtime_state.as_ref()
     {
         let reason = terminal_wait_reason(runtime);
-        let until_ms = if reason == "delivery.limit_menu" {
+        let until_ms = if reason == "delivery.limit_menu"
+            && waits[terminal_from..]
+                .iter()
+                .any(|(_, why, _)| *why != UNCONFIRMED)
+        {
             match crate::now_ms() {
                 Ok(now) => {
                     crate::limit_menu::waiting_reset_for_agent(state, &agent, &selection, host, now)
