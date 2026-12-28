@@ -32,15 +32,17 @@ export function chatCompletionServer(provider, reply, onError) {
       request.setEncoding("utf8");
       for await (const chunk of request) bytes += chunk;
       const body = JSON.parse(bytes);
-      const { content, hold } = reply(body);
+      const { content, hold, tool } = reply(body);
       if (hold) turn++;
       const message = { role: "assistant", content };
+      if (tool) message.tool_calls = [{ index: 0, id: "call_quiet", type: "function", function: tool }];
+      const finish_reason = tool ? "tool_calls" : "stop";
       const header = { id: "chatcmpl-" + (numbered ? turn : "fixture"), model: body.model, created: 1 };
       if (!body.stream) {
         await hold?.(response);
         response.writeHead(200, { "Content-Type": "application/json" });
         response.end(JSON.stringify({ ...header, object: "chat.completion", usage,
-          choices: [{ index: 0, message, finish_reason: "stop" }] }));
+          choices: [{ index: 0, message, finish_reason }] }));
         return;
       }
       response.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -52,7 +54,7 @@ export function chatCompletionServer(provider, reply, onError) {
       chunk([{ index: 0, delta: message, finish_reason: null }], numbered ? inline : undefined);
       await hold?.(response);
       if (response.destroyed) return;
-      chunk([{ index: 0, delta: {}, finish_reason: "stop" }], inline);
+      chunk([{ index: 0, delta: {}, finish_reason }], inline);
       if (!inline && body.stream_options?.include_usage) chunk([], usage);
       response.end("data: [DONE]\n\n");
     } catch (error) {
@@ -63,7 +65,7 @@ export function chatCompletionServer(provider, reply, onError) {
   });
 }
 
-export async function checkChatCompletions({ providerId, version, configure, args, waitsForEditor = false }) {
+export async function checkChatCompletions({ providerId, version, configure, args, shell, waitsForEditor = false }) {
   const key = "DURE_QA_" + providerId.toUpperCase();
   const binary = fs.realpathSync(process.env[key + "_BIN"]);
   const cli = fs.realpathSync(process.env.DURE_QA_HMUX_BIN);
@@ -91,6 +93,7 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     throw new Error("Missing observation: " + label);
   };
   let release;
+  let quietStarted;
   let interrupted = false;
   let gateway;
   const server = chatCompletionServer(providerId, ({ messages }) => {
@@ -99,6 +102,11 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     // Goose starts with --text= and both programs can ask for titles.
     if (!prompt || prompt.startsWith("<turn-context>") || /Generate a short title|You name chat sessions/u.test(content(messages[0]))) {
       return { content: "Title" };
+    }
+    if (prompt === "DURE_QUIET" && messages.at(-1).role !== "tool") {
+      assert(!quietStarted, "the quiet command must run only once");
+      quietStarted = performance.now();
+      return { tool: { name: shell, arguments: JSON.stringify({ command: "sleep 35" }) } };
     }
     return { content: "OK", hold(response) {
       if (prompt === "DURE_INTERRUPT") {
@@ -149,6 +157,23 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     const send = (text, wait = "15000") => command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", wait]);
     const screen = async () => (await command(["read", sessionId, "--workspace", session.workspace_id, "--lines", "40"])).lines.join("\n");
     await waitFor(async () => (await screen()).includes(waitsForEditor ? "> Enter to send" : "❯"), "first editor");
+    const state = async () => (await command(["session", "show", sessionId])).agentRuntimeState;
+    const finishTurn = async (name) => {
+      const before = await state();
+      assert.equal(before.activity, "working");
+      assert.equal(before.program_status?.state, "working");
+      await advanceModel();
+      await waitFor(async () => (await state()).program_status?.state === "done", name + " reported done");
+      const start = performance.now();
+      const finished = await waitFor(async () => {
+        const current = await state();
+        return current.activity === "waiting" && current;
+      }, name + " settled");
+      const elapsed = performance.now() - start;
+      assert(elapsed < 2000, name + " waited " + elapsed + " ms after done");
+      assert.equal(Number(finished.turn_completed_count), Number(before.turn_completed_count ?? 0) + 1);
+      evidence[name + "SettleMs"] = elapsed;
+    };
     const first = "DURE_FIRST\n2\n3\n4\n5\n6\n7";
     await send(first);
     await waitFor(() => release, "first message held open");
@@ -162,7 +187,8 @@ export async function checkChatCompletions({ providerId, version, configure, arg
       });
       assert(!(await screen()).includes("DURE_MUST_NOT_REACH_GOOSE"));
     }
-    await advanceModel();
+    await waitFor(async () => (await state())?.program_status?.state === "working", "first report of work");
+    await finishTurn("first");
     // Neither fixture installs activity hooks. Look for the current
     // editor at the bottom, never an earlier prompt in scrollback.
     const idleEditor = async () => {
@@ -208,6 +234,19 @@ export async function checkChatCompletions({ providerId, version, configure, arg
     }
     await delay(500);
     assert.deepEqual(evidence.modelRequests.slice(before), ["DURE_INTERRUPT", ...after]);
+    assert.equal(evidence.serverError, undefined);
+    await send("DURE_QUIET");
+    await waitFor(() => quietStarted, "quiet shell tool call");
+    await waitFor(async () => {
+      const current = await state();
+      assert.equal(current.activity, "working", "quiet shell still running");
+      if (!release) await delay(225);
+      return release;
+    }, "quiet command returned to the model");
+    evidence.quietMs = performance.now() - quietStarted;
+    assert(evidence.quietMs >= 35_000, "the tool must actually wait for sleep");
+    await finishTurn("quiet");
+    await waitFor(idleEditor, "idle after the quiet command");
     assert.equal(evidence.serverError, undefined);
     evidence.passed = true;
   } finally {

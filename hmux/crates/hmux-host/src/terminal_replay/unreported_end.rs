@@ -12,6 +12,11 @@
 //! (`REPORT_DELAY`), and the agent waits. It counts as no completed turn: the
 //! provider reported none. The time a turn may work for is not shortened.
 //!
+//! In a controller turn there is no hook to count the end. A matching
+//! program that reported work after submission can confirm it directly.
+//! Its error may still be a retry, so allow a fresh retry interval even
+//! after a long command. Neither failure nor cancellation counts as done.
+//!
 //! The end of a turn does not say that nothing runs: agy says `idle` after a
 //! cancel though a command an earlier turn left still does. Only `done` says
 //! that all of it finished. So a cancelled turn's rest is no idle time
@@ -23,42 +28,90 @@
 //!
 //! What was submitted into such a turn stays unacknowledged: agy puts a message
 //! it had queued back on its line, where another one would join it.
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use super::provider_prompt::REPORT_DELAY;
 use super::{
-    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeStateProjection,
-    AgentRuntimeStateSource, ProgramStatusState, TerminalReplay, TerminalReplayError,
+    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeObservation,
+    AgentRuntimeStateProjection, AgentRuntimeStateSource, ProgramStatusState, TerminalReplay,
+    TerminalReplayError,
 };
 
 impl TerminalReplay {
+    /// The rest required for a controller turn its own program confirmed.
+    /// Clear, reset, a different app or a day without a fresh working report
+    /// leaves only the original deadline. Exit supersedes it immediately.
+    pub(super) fn controller_rest(&self, now: Instant) -> Option<Duration> {
+        let state = self.running_agent()?;
+        if state.source != AgentRuntimeStateSource::ControllerInput
+            || state.activity != AgentRuntimeActivity::Working
+            || self.working_deadline?.state_revision != state.revision
+        {
+            return None;
+        }
+        self.program_status
+            .controller_rest(self.current_agent_provider()?, now)
+    }
+
+    /// Wake the Host at a short rest's deadline between periodic ticks.
+    pub(crate) fn program_rest_deadline(&self, now: Instant) -> Option<Instant> {
+        self.rest_beside_turn?
+            .deadline(self.controller_rest(now)?)
+            .filter(|due| *due > now)
+    }
+
     /// Ends the running turn (or clears background work once the program says
     /// `done`) once the program has shown it over for as long as the
     /// provider's report of it may take. Looks once per periodic tick.
     pub(super) fn settle_unreported_end(
         &mut self,
         now: Instant,
+        controller_rest: Option<Duration>,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let done = self.program_state() == Some(ProgramStatusState::Done);
-        let works = self.running_agent().is_some_and(|state| {
+        let provider_works = self.running_agent().is_some_and(|state| {
             state.source == AgentRuntimeStateSource::ProviderEvent
                 && state.activity == AgentRuntimeActivity::Working
                 && state.attention == AgentRuntimeAttention::None
                 && (!state.background_work || done)
         });
-        if !works || !self.program_status.ends_turn() {
+        let failed =
+            controller_rest.is_some() && self.program_state() == Some(ProgramStatusState::Error);
+        if (!provider_works && controller_rest.is_none())
+            || (!failed && !self.program_status.ends_turn(controller_rest.is_some()))
+        {
             self.rest_beside_turn = None;
             return Ok(None);
         }
         let rest = self.program_status.shown_since(self.rest_beside_turn, now);
         self.rest_beside_turn = Some(rest);
-        if !rest.outlasts_a_report(now) {
+        if rest
+            .deadline(controller_rest.unwrap_or(REPORT_DELAY))
+            .is_none_or(|due| now < due)
+        {
             return Ok(None);
         }
-        if done {
-            self.turn_left_work = false;
-        }
-        let (activity, background_work) = self.at_rest();
-        let published = self.fold_asking_nothing(activity, background_work, now)?;
+        let published = if controller_rest.is_some() {
+            let mut end = AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent);
+            if failed {
+                end.attention = AgentRuntimeAttention::Error;
+            }
+            let published = self.fold_agent_runtime_observation(end, done, false, now)?;
+            // Controller input is not a foreground hook observation. On
+            // cancellation no completion took the origin of that input.
+            if !done {
+                self.turn_origin.clear_current();
+            }
+            self.working_deadline = None;
+            self.program_reported_end = true;
+            published
+        } else {
+            if done {
+                self.turn_left_work = false;
+            }
+            let (activity, background_work) = self.at_rest();
+            self.fold_asking_nothing(activity, background_work, now)?
+        };
         self.rest_beside_turn = None;
         // The Escape that may have cancelled the turn has done so.
         self.interrupt_requested = false;

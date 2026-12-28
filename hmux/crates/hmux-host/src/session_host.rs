@@ -463,6 +463,15 @@ impl SessionHost {
         }))
     }
 
+    /// The running program's rest may settle before the next regular tick.
+    #[must_use]
+    pub fn program_rest_deadline(&self, now: Instant) -> Option<Instant> {
+        match &self.current {
+            ProviderEpoch::Running { replay, .. } => replay.program_rest_deadline(now),
+            ProviderEpoch::Exited(_) | ProviderEpoch::Transitioning => None,
+        }
+    }
+
     /// Applies a due working deadline for the exact live epoch. An
     /// exited epoch has already published its final typed state, so expiry is
     /// an idempotent no-op rather than a way to mutate the tombstone.

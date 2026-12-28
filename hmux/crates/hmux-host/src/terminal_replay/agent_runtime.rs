@@ -672,6 +672,7 @@ impl TerminalReplay {
             observation.source,
             AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
         );
+        let continuing = controller_submit && self.controller_rest(now).is_some();
         let counts_held_turn = self.exit_counts_held_turn(&observation);
         let projection = self.fold_agent_runtime_observation(
             observation,
@@ -694,6 +695,8 @@ impl TerminalReplay {
         // after the fallible fold so revision exhaustion cannot erase pending
         // input after bytes already crossed the PTY boundary.
         if controller_submit {
+            self.program_status.controller_submitted(continuing);
+            self.rest_beside_turn = None;
             self.pending_controller_input = PendingControllerInput::None;
             // A controller-owned successor is newer than an uncommitted
             // provider completion even when `working` is a projection no-op.
@@ -1708,11 +1711,12 @@ impl TerminalReplay {
     pub(super) fn provider_reports_turns(&self) -> bool {
         self.pending_turn_completion.is_some()
             || self.agent_runtime_state.as_ref().is_some_and(|state| {
-                matches!(
-                    state.source,
-                    AgentRuntimeStateSource::ProviderEvent
-                        | AgentRuntimeStateSource::OrchestrationEvent
-                )
+                !self.program_reported_end
+                    && matches!(
+                        state.source,
+                        AgentRuntimeStateSource::ProviderEvent
+                            | AgentRuntimeStateSource::OrchestrationEvent
+                    )
             })
     }
 

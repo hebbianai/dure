@@ -2591,6 +2591,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            controller_turn: dure_provider_hooks::program_status::controller_turn,
             silenced: false,
             menu_row: dure_provider_hooks::program_status::menu_row,
         },
@@ -5884,8 +5885,13 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
     // The provider tree's CPU share in the latest load reading, and until
     // when that reading is current.
     let mut cpu_reading: Option<(u32, Instant)> = None;
+    let mut rest_deadline: Option<Instant> = None;
     loop {
-        let wait = state.inspection_pace.next_wait(Instant::now());
+        let now = Instant::now();
+        let mut wait = state.inspection_pace.next_wait(now);
+        if let Some(due) = rest_deadline {
+            wait = wait.min(due.saturating_duration_since(now));
+        }
         if !state.inspection_pace.wait(wait) {
             return;
         }
@@ -5934,10 +5940,12 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 // Snapshot-only: nothing is broadcast for a new reading.
                 let _ = host.observe_process_load(&state.fence, observation);
             }
+            let tick = Instant::now();
             let mut runtime_state = host
-                .expire_agent_runtime_state(&state.fence, Instant::now())
+                .expire_agent_runtime_state(&state.fence, tick)
                 .ok()
                 .flatten();
+            rest_deadline = host.program_rest_deadline(tick);
             resubmit_due = host
                 .claim_resubmit(&state.fence, Instant::now())
                 .unwrap_or(false);

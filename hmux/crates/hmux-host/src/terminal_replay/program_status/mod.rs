@@ -3,9 +3,10 @@
 //! A program asks whether its terminal speaks the protocol (`OSC 7501;?`) and,
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
-//! itself, as trustworthy as the screen it draws: they never change the
-//! provider's lifecycle, begin a turn or count one the provider did not
-//! report ending, and are published only beside a running agent. They change
+//! itself, as trustworthy as the screen it draws. They never change the
+//! provider's lifecycle or begin a turn. Only a known program's own
+//! working and done after a controller submit can count a completion.
+//! They are published only beside a running agent. They change
 //! the agent's activity and attention, and when a reported end settles, only
 //! as the last four items below say; nothing else lets them. The one key
 //! they ever lead the Host to write is an Enter for a sender: a brief's the
@@ -51,7 +52,8 @@
 //!   (`dropped_prompt`);
 //! - a turn whose end the provider never reports, such as one the person
 //!   cancelled, is over once a program known to say so shows itself at rest
-//!   (`unreported_end`);
+//!   (`unreported_end`). For a controller turn the same program's work
+//!   holds the lease through silence and only done counts a completion;
 //! - where the provider is reported through ordered events, the question or
 //!   approval it reported is raised once the program shows a dialog and ends
 //!   when that dialog closes. Elsewhere a dialog that closes after key input
@@ -81,7 +83,7 @@ use crate::local_protocol::{
 use open_review::OpenReviews;
 use records::ProgramStatusRecords;
 use report::{ProgramStatusCommand, RecordId};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const PROGRAM_STATUS: usize = 0;
 const PROMPT_MARK: usize = 1;
@@ -105,6 +107,9 @@ const FILTERS: &[OscFilter] = &[
 /// What an adapter that knows a program says of its status.
 type ProgramStatusCheck = fn(&ProgramStatusProjection) -> bool;
 
+/// Which provider reports its controller turns, and how long to let it rest.
+type ControllerTurn = fn(&str, ProgramStatusState) -> Option<(AgentProvider, Duration)>;
+
 /// The same of the menus of a provider's program.
 type MenuRow = fn(&str) -> Option<&'static str>;
 
@@ -118,6 +123,8 @@ pub struct ProgramStatusAdapter {
     /// The status says that the program's turn is over, though the provider
     /// may never report its end (`unreported_end`).
     pub ends_turn: ProgramStatusCheck,
+    /// The program can confirm work and completion without provider hooks.
+    pub controller_turn: ControllerTurn,
     /// The program reports a status, but this terminal keeps it from doing so,
     /// so its silence does not set it apart (`left_message`).
     pub silenced: bool,
@@ -128,6 +135,7 @@ pub struct ProgramStatusAdapter {
 
 pub(super) struct ProgramStatus {
     ends_turn: ProgramStatusCheck,
+    controller_turn: ControllerTurn,
     silenced: bool,
     menu_row: MenuRow,
     scanner: OscScanner,
@@ -167,6 +175,7 @@ impl Default for ProgramStatus {
     fn default() -> Self {
         Self {
             ends_turn: |_| false,
+            controller_turn: |_, _| None,
             silenced: false,
             menu_row: |_| None,
             scanner: OscScanner::new(FILTERS),
@@ -188,6 +197,10 @@ pub(super) struct ShownSince {
 }
 
 impl ShownSince {
+    pub(super) fn deadline(self, duration: Duration) -> Option<Instant> {
+        self.since.checked_add(duration)
+    }
+
     /// Whether that is as long ago as a provider's report may take.
     pub(super) fn outlasts_a_report(self, now: Instant) -> bool {
         now.saturating_duration_since(self.since) >= REPORT_DELAY
@@ -209,6 +222,7 @@ impl ProgramStatus {
     pub(super) fn ingest(&mut self, bytes: &[u8], now: Instant) -> ProgramStatusIngest {
         let Self {
             ends_turn: _,
+            controller_turn: _,
             silenced: _,
             menu_row: _,
             scanner,
@@ -258,7 +272,7 @@ impl ProgramStatus {
                         } else {
                             record
                         };
-                        let report = records.report(id, record);
+                        let report = records.report(id, record, now);
                         changed(records, report);
                     }
                     Some(ProgramStatusCommand::Clear { id }) => {
@@ -297,10 +311,40 @@ impl ProgramStatus {
         self.records.root_state()
     }
 
+    /// A queued message or dialog answer shares the running turn. A new
+    /// turn must see its own work, even when startup or resume said done.
+    pub(super) fn controller_submitted(&mut self, continuing: bool) {
+        if !continuing || self.state().is_none_or(at_rest) {
+            self.records.forget_root_work();
+        }
+    }
+
+    pub(super) fn controller_rest(
+        &self,
+        provider: AgentProvider,
+        now: Instant,
+    ) -> Option<Duration> {
+        let (app, working_at) = self.records.root_work()?;
+        let (expected, rest) = (self.controller_turn)(app, self.state()?)?;
+        let bound = Duration::from_millis(super::AGENT_STATE_REPORT_MAX_WORKING_TTL_MS);
+        (provider == expected && now.saturating_duration_since(working_at) < bound).then_some(rest)
+    }
+
     /// Whether the program says that its turn is over
     /// (`ProgramStatusAdapter::ends_turn`).
-    pub(super) fn ends_turn(&self) -> bool {
-        self.root().is_some_and(|root| (self.ends_turn)(&root))
+    pub(super) fn ends_turn(&self, controller: bool) -> bool {
+        self.root().is_some_and(|root| {
+            if !(self.ends_turn)(&root) {
+                return false;
+            }
+            // A controller-only program cannot end a turn owned by hooks.
+            controller
+                || root
+                    .app
+                    .as_deref()
+                    .and_then(|app| (self.controller_turn)(app, root.state))
+                    .is_none()
+        })
     }
 
     /// Since when the program shows what it shows `now`: since `before`, if it
@@ -453,6 +497,7 @@ impl TerminalReplay {
     pub fn read_program_status_with(&mut self, adapter: ProgramStatusAdapter) {
         self.program_status.open_reviews.is_one = adapter.is_open_review;
         self.program_status.ends_turn = adapter.ends_turn;
+        self.program_status.controller_turn = adapter.controller_turn;
         self.program_status.silenced = adapter.silenced;
         self.program_status.menu_row = adapter.menu_row;
     }
@@ -509,6 +554,18 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
+        }
+        // Date a controller turn's rest at the PTY read, not the next
+        // periodic tick. A change of outcome starts its own grace.
+        if self.controller_rest(now).is_some() {
+            let previous = self
+                .running_agent()
+                .and_then(|state| state.program_status.as_ref());
+            let same = previous.map(|root| root.state) == self.program_state();
+            let before = self.rest_beside_turn.filter(|_| same);
+            self.rest_beside_turn = self
+                .program_rests()
+                .then(|| self.program_status.shown_since(before, now));
         }
         self.program_reported_past_start();
         self.held_brief_start_moved(now);

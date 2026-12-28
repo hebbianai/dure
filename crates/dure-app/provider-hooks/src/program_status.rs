@@ -25,8 +25,9 @@
 //! `done`, or `idle` once it was cancelled, though a command an earlier turn
 //! left may still run (#2393).
 use hmux_session_protocol::{
-    ProgramStatusBlockedKind, ProgramStatusProjection, ProgramStatusState,
+    AgentProvider, ProgramStatusBlockedKind, ProgramStatusProjection, ProgramStatusState,
 };
+use std::time::Duration;
 
 /// What a program reports while something of a finished turn is left to
 /// review, at its own prompt.
@@ -54,9 +55,64 @@ pub fn is_open_review(status: &ProgramStatusProjection) -> bool {
         })
 }
 
-/// The programs that report themselves at rest only once their turn is over,
-/// also where their hooks report no end of it.
-const RESTS_ONCE_ITS_TURN_IS_OVER: &[&str] = &["antigravity"];
+/// A hook-backed program keeps the Host's report delay. A controller
+/// turn requires a working report from the provider's own app first.
+struct TurnStatus {
+    app: &'static str,
+    controller: Option<AgentProvider>,
+}
+
+const RESTS_ONCE_ITS_TURN_IS_OVER: &[TurnStatus] = &[
+    TurnStatus {
+        app: "antigravity",
+        controller: None,
+    },
+    TurnStatus {
+        app: "goose",
+        controller: Some(AgentProvider::Goose),
+    },
+    TurnStatus {
+        app: "hermes",
+        controller: Some(AgentProvider::Hermes),
+    },
+    TurnStatus {
+        app: "kimi-code",
+        controller: Some(AgentProvider::Kimi),
+    },
+    TurnStatus {
+        app: "omp",
+        controller: Some(AgentProvider::OhMyPi),
+    },
+    TurnStatus {
+        app: "copilot",
+        controller: Some(AgentProvider::Copilot),
+    },
+];
+
+fn turn_status(app: &str) -> Option<&'static TurnStatus> {
+    RESTS_ONCE_ITS_TURN_IS_OVER
+        .iter()
+        .find(|entry| entry.app == app)
+}
+
+/// The provider and minimum continuous rest for a controller-submitted turn.
+#[must_use]
+pub fn controller_turn(app: &str, state: ProgramStatusState) -> Option<(AgentProvider, Duration)> {
+    use AgentProvider::{Hermes, OhMyPi};
+    use ProgramStatusState::{Done, Error, Idle};
+    let provider = turn_status(app)?.controller?;
+    let rest = match (provider, state) {
+        // Hermes v1.1.2 can repeat the previous outcome before message.start.
+        // Under load we saw done for 1.381 s and idle for 2.085 s.
+        (Hermes, Done) => Duration::from_millis(1500),
+        (Hermes, Idle) => Duration::from_millis(2500),
+        // These clients can leave error up during model retry backoff.
+        // Give a failure its own bound even if the command ran for hours.
+        (Hermes | OhMyPi, Error) => Duration::from_secs(120),
+        _ => Duration::from_millis(250),
+    };
+    Some((provider, rest))
+}
 
 /// Whether `status` says that the program's turn is over, though the
 /// provider may never report its end.
@@ -65,10 +121,7 @@ pub fn ends_turn(status: &ProgramStatusProjection) -> bool {
     matches!(
         status.state,
         ProgramStatusState::Idle | ProgramStatusState::Done
-    ) && status
-        .app
-        .as_deref()
-        .is_some_and(|app| RESTS_ONCE_ITS_TURN_IS_OVER.contains(&app))
+    ) && status.app.as_deref().and_then(turn_status).is_some()
 }
 
 /// How a row begins that `provider`'s program draws under every menu of its
@@ -202,10 +255,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn measured_turns_end_on_done_or_cancellation_but_not_retry() {
+        use AgentProvider::{Copilot, Goose, Hermes, Kimi, OhMyPi};
+        use ProgramStatusState::{Blocked, Done, Error, Idle, Working};
+        for (app, provider, rest_ms) in [
+            ("goose", Goose, 250),
+            ("hermes", Hermes, 1500),
+            ("kimi-code", Kimi, 250),
+            ("omp", OhMyPi, 250),
+            ("copilot", Copilot, 250),
+        ] {
+            assert_eq!(
+                controller_turn(app, Done),
+                Some((provider, Duration::from_millis(rest_ms)))
+            );
+            for state in [Working, Blocked, Error, Done, Idle] {
+                assert_eq!(
+                    ends_turn(&status(state, None, app, "")),
+                    matches!(state, Done | Idle),
+                    "{app}: {state:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hook_or_an_unknown_program_cannot_confirm_a_controller_turn() {
+        for app in ["antigravity", "claude-code", "codex", "gemini", "other"] {
+            assert_eq!(controller_turn(app, ProgramStatusState::Done), None);
+        }
+    }
+
+    #[test]
+    fn a_starting_turn_and_a_model_retry_outlast_short_rests() {
+        use ProgramStatusState::{Error, Idle};
+        assert!(controller_turn("hermes", Idle).unwrap().1 > Duration::from_millis(2085));
+        for app in ["hermes", "omp"] {
+            assert!(controller_turn(app, Error).unwrap().1 > Duration::from_secs(30));
+        }
+    }
+
     /// What agy says while it works or asks ends nothing, nor does its error,
     /// which its hook reports, nor the rest of a program not known to mean it.
     #[test]
-    fn only_agy_at_rest_ends_its_turn() {
+    fn agy_ends_its_turn_only_at_rest() {
         use ProgramStatusState::{Blocked, Done, Error, Idle, Working};
         for (app, state, ends) in [
             ("antigravity", Idle, true),

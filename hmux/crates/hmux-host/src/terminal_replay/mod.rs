@@ -630,6 +630,9 @@ pub struct TerminalReplay {
     // A compaction keeps the underlying turn and prevents idle stops.
     compaction: Option<agent_runtime::Compaction>,
     working_deadline: Option<WorkingDeadline>,
+    // A provider event from OSC ends this turn, but promises no hook for
+    // the next one. Its submit still needs a controller lease.
+    program_reported_end: bool,
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
     report_causality: Option<crate::local_protocol::AgentStateReportCausality>,
@@ -1085,6 +1088,7 @@ impl TerminalReplay {
             last_output_at: None,
             compaction: None,
             working_deadline: None,
+            program_reported_end: false,
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
             report_causality: None,
@@ -2325,11 +2329,17 @@ impl TerminalReplay {
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
         }
-        if let Some(projection) = self.settle_unreported_end(now)? {
+        let controller_rest = self.controller_rest(now);
+        if let Some(projection) = self.settle_unreported_end(now, controller_rest)? {
             return Ok(Some(projection));
         }
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
+        }
+        // A confirmed turn keeps its lease through silence, retries and
+        // the settling interval, even when rest first arrives after expiry.
+        if controller_rest.is_some() {
+            return Ok(None);
         }
         let Some(deadline) = self.working_deadline.filter(|due| now >= due.expires_at) else {
             return Ok(None);
@@ -2471,6 +2481,7 @@ impl TerminalReplay {
         let previous_interrupt_requested = self.interrupt_requested;
         let previous_compaction = self.compaction;
         let previous_working_deadline = self.working_deadline;
+        let previous_program_reported_end = self.program_reported_end;
         let previous_pending_turn_completion = self.pending_turn_completion.clone();
         let previous_accepted_turn_completions = self.accepted_turn_completions.clone();
         let previous_report_causality = self.report_causality.clone();
@@ -2521,6 +2532,7 @@ impl TerminalReplay {
             self.interrupt_requested = previous_interrupt_requested;
             self.compaction = previous_compaction;
             self.working_deadline = previous_working_deadline;
+            self.program_reported_end = previous_program_reported_end;
             self.pending_turn_completion = previous_pending_turn_completion;
             self.accepted_turn_completions = previous_accepted_turn_completions;
             self.report_causality = previous_report_causality;
@@ -2816,6 +2828,7 @@ impl TerminalReplay {
             input_reason: None,
             fresh_prompt: self.fresh_prompt_projection(observation.lifecycle),
         };
+        self.program_reported_end = false;
         self.follow_provider_attention(&projection, now);
         self.agent_runtime_state = Some(projection);
         self.agent_runtime_changed_at = Some(now);
