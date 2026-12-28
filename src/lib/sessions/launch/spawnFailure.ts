@@ -11,9 +11,8 @@
  * standing in the person's way.
  */
 
-import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
+import { serverStartFailure } from "@/lib/agents/serverStartFailure";
 import type { SpawnReceipt } from "@/lib/ipc/spawn";
-import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 
 export function spawnFailureMessage(receipt: SpawnReceipt): string {
 	const failed = receipt.steps.reduce<
@@ -27,5 +26,5 @@ export function spawnFailureMessage(receipt: SpawnReceipt): string {
 		undefined,
 	);
 	const message = failed?.error?.message ?? receipt.state;
-	return hostToolsSentence(message) ?? serverSignInNeeded(message) ?? message;
+	return serverStartFailure(message) ?? message;
 }

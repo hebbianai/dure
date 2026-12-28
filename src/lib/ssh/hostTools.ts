@@ -69,11 +69,19 @@ export function useHostToolsNote(
  *  Host's row can't tell. Every window hears when they are there. */
 export async function updateHostTools(hosts: readonly SshHostConfig[], host: SshHostConfig) {
 	const target = await prepareTrustedSshTarget(hosts, host.id);
-	await prepareRemoteGitCheckoutHelper(target);
+	let helper: { failed: unknown } | undefined;
+	try {
+		await prepareRemoteGitCheckoutHelper(target);
+	} catch (failed) {
+		// Hmux comes in the same download.
+		if (hostToolsFailure(failed)) throw failed;
+		helper = { failed };
+	}
 	try {
 		await remoteHmuxProvision(target);
 	} catch (error) {
 		// A Host with an Hmux of its owner's keeps it, and needs only the helper.
 		if (!errorMessage(error).startsWith("remote_hmux_provision_install_refused")) throw error;
 	}
+	if (helper) throw helper.failed;
 }

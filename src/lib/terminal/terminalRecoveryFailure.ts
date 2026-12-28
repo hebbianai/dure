@@ -1,11 +1,10 @@
-import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
+import { serverStartFailure } from "@/lib/agents/serverStartFailure";
 import {
 	CONVERSATION_WRITER_CONFLICT_CODE,
 	isConversationHeldElsewhere,
 	isManagedCreateStoreBusy,
 } from "@/lib/hmux/managed/managedCreateResolution";
 import { t } from "@/lib/i18n";
-import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 
 export type TerminalRecoveryOperation = "resume" | "recreate";
 
@@ -39,8 +38,8 @@ export function sessionStartFailureReason(detail: string): string {
 	if (detail.startsWith(CONVERSATION_WRITER_CONFLICT_CODE)) {
 		return t("terminal.recovery.heldElsewhere");
 	}
-	const signIn = serverSignInNeeded(detail);
-	if (signIn) return signIn;
+	const ofServer = serverStartFailure(detail);
+	if (ofServer) return ofServer;
 	switch (detail) {
 		// Not "still runs": a Host process that died, as in a reboot, leaves its
 		// session listed as ready.
@@ -49,7 +48,7 @@ export function sessionStartFailureReason(detail: string): string {
 		case "agent_runtime_source_not_ended":
 			return t("terminal.recovery.sessionEndUnconfirmed");
 		default:
-			return hostToolsSentence(detail) ?? detail;
+			return detail;
 	}
 }
 

@@ -1179,7 +1179,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn only_a_host_that_answered_without_this_build_needs_the_programs_first() {
         let home = remote_home_of("home=/home/dev");
@@ -1195,6 +1194,7 @@ mod tests {
         assert!(!CurrencyProbe::default().lacks("ours"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn fast_path_falls_through_when_current_is_not_newer_or_build_is_not_intact() {
         let home = tempfile::tempdir().unwrap();

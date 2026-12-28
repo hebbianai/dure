@@ -17,6 +17,7 @@ import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDis
 import { noteHostTools, updateHostTools, useHostToolsNote } from "@/lib/ssh/hostTools";
 import type { SpawnReceipt } from "@/lib/ipc/spawn";
 import { spawnFailureMessage } from "@/lib/sessions/launch/spawnFailure";
+import { managedConversationLaunchFailureMessage } from "@/lib/sessions/managed/managedConversationLaunch";
 import { hostToolsFailure, hostToolsWorded } from "@/lib/ssh/hostToolsFailure";
 import { sshRefusalOf } from "@/lib/ssh/sshHostRefusal";
 import { sessionStartFailureReason } from "@/lib/terminal/terminalRecoveryFailure";
@@ -69,6 +70,11 @@ describe("a Host's tools", () => {
 		);
 		await updateHostTools([host], host);
 		expect(provision).toHaveBeenCalledTimes(2);
+		// A helper that fails for its own reason doesn't hold Hmux back.
+		helper.mockRejectedValueOnce(new Error("no space left on the host"));
+		provision.mockResolvedValueOnce({});
+		await expect(updateHostTools([host], host)).rejects.toThrow("no space left on the host");
+		expect(provision).toHaveBeenCalledTimes(3);
 	});
 
 	it("blames the disk only when it is full, and names any other reason", () => {
@@ -98,6 +104,8 @@ describe("a Host's tools", () => {
 		expect(quickDispatchFailureMessage(new Error(UNREACHABLE), null)).toBe(said);
 		expect(sessionStartFailureReason(UNREACHABLE)).toBe(said);
 		expect(accountSwitchFailureSentence(new Error(wrapped))).toBe(said);
+		// A conversation that goes on there.
+		expect(managedConversationLaunchFailureMessage(new Error(UNREACHABLE))).toBe(said);
 		// One stopped or removed, and one started from a phone.
 		expect(hostToolsWorded(wrapped)).toEqual(new Error(said));
 		expect(hostToolsWorded("other")).toBe("other");
