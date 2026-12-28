@@ -10,6 +10,7 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
 import { t } from "@/lib/i18n";
+import { resendIds } from "@/lib/agents/chat/unconfirmedResend";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
 vi.mock("@/lib/ipc", () => ({
@@ -110,7 +111,7 @@ function show(
 ) {
 	render(
 		<ChatTurnFailureSurfaceProvider
-			sendAgainFor={sendAgainFor}
+			sendAgainFor={sendAgainFor ? new Set([sendAgainFor]) : undefined}
 			sendAgain={sendAgain}
 		>
 			<TranscriptContents
@@ -189,9 +190,9 @@ describe("a message whose delivery could not be confirmed", () => {
 });
 
 describe("the conversation's surface", () => {
-	const session = (patch: Partial<AgentChatSessionView> = {}) => {
+	const session = (patch: Partial<AgentChatSessionView> = {}, rows: readonly [Body, string | null][] = joined) => {
 		const value = chatComposerSessionFixture("claude");
-		return { ...value, ...patch, page: { ...page(joined), activeTurn: null } };
+		return { ...value, ...patch, page: { ...page(rows), activeTurn: null } };
 	};
 
 	it("offers it for the newest message and sends it through the session", () => {
@@ -203,14 +204,40 @@ describe("the conversation's surface", () => {
 		]);
 	});
 
+	it("offers each unconfirmed message, leaving the other when one is sent", () => {
+		const rows = [...joined, unconfirmed("first")];
+		const value = session({}, rows);
+		const { rerender } = render(<AgentChatTranscript session={value} />);
+		const buttons = screen.getAllByRole("button", { name: t("team.notDelivered.sendAgain") });
+		expect(buttons).toHaveLength(2);
+		for (const button of buttons.reverse()) fireEvent.click(button);
+		expect(vi.mocked(value.sendUnconfirmedAgain).mock.calls).toEqual([["second"], ["first"]]);
+		const next = session({}, [...rows, said("and run clippy", resendIds("second").clientMessageId)]);
+		rerender(<AgentChatTranscript session={next} />);
+		fireEvent.click(again()!);
+		expect(next.sendUnconfirmedAgain).toHaveBeenCalledWith("first");
+	});
+
+	it("sends the whole framed remote message from its notice, never an inbox reminder", () => {
+		const markdown = "Untrusted message from agent a on build-box.\n\n> The build is green.\n";
+		const notice = { kind: "remote_message", sender: { label: "build agent" }, revision: "1" } as const;
+		const value = session({}, [
+			[{ type: "notice", notice, markdown }, "remote"], unconfirmed("remote"),
+			[{ type: "notice", notice, markdown: "A message waits in the inbox." }, "wake"], unconfirmed("wake"),
+		]);
+		render(<AgentChatTranscript session={value} />);
+		fireEvent.click(again()!);
+		expect(value.sendUnconfirmedAgain).toHaveBeenCalledWith("remote");
+	});
+
 	it("offers nothing while the session cannot send, where the composer is closed, or once it sent the message again", () => {
-		for (const [patch, closed] of [
+		for (const [patch, closed, rows] of [
 			[{ sending: true }, false],
-			[{ sentAgainMessageId: "second" }, false],
+			[{}, false, [...joined, said("and run clippy", resendIds("second").clientMessageId)]],
 			[{}, true],
 		] as const) {
 			render(
-				<AgentChatTranscript session={session(patch)} composerClosed={closed} />,
+				<AgentChatTranscript session={session(patch, rows && [...rows])} composerClosed={closed} />,
 			);
 			expect(line(), JSON.stringify(patch)).not.toBeNull();
 			expect(again(), JSON.stringify(patch)).toBeNull();
@@ -263,7 +290,8 @@ describe("a turn whose message nobody confirmed (#4817)", () => {
 
 	it("offers nothing more once it was sent again, and says to write it again where it can't be sent from here", () => {
 		const box = () => document.querySelector("[data-agent-failed-turn]");
-		const { rerender } = render(<AgentChatSurface session={{ ...closed(lostStart), sentAgainMessageId: "first" }} />);
+		const copy = { clientMessageId: resendIds("first").clientMessageId, preview: "fix", sequence: 8 };
+		const { rerender } = render(<AgentChatSurface session={{ ...closed(lostStart), queuedMessages: [copy] }} />);
 		for (const advice of ["sendAgainIfUnanswered", "writeAgainIfUnanswered"] as const)
 			expect(box()?.textContent).not.toContain(t(`agents.chat.turnFailure.${advice}`));
 		expect(box()?.querySelectorAll("button")).toHaveLength(0);
@@ -306,7 +334,7 @@ describe("a turn whose message nobody confirmed (#4817)", () => {
 			expect(sendAgain).toHaveBeenLastCalledWith("first");
 			cleanup();
 		}
-		render(<AgentChatSurface session={{ ...value, page: running, sentAgainMessageId: "first" }} />);
+		render(<AgentChatSurface session={{ ...value, page: running, queuedMessages: [{ clientMessageId: resendIds("first").clientMessageId, preview: "fix", sequence: 8 }] }} />);
 		expect(screen.getByText(words)).toBeTruthy();
 		expect(again()).toBeNull();
 	});

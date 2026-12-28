@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const scanReclaimableWorktrees = vi.fn();
 const reclaimWorktrees = vi.fn();
+const readWorktreeAutoRemove = vi.fn();
+const setWorktreeAutoRemove = vi.fn();
+const dismissWorktreeAutoRemoveOffer = vi.fn();
 vi.mock("@/lib/ipc", () => ({
 	scanReclaimableWorktrees: (path: string, protectedRoots: string[]) =>
 		scanReclaimableWorktrees(path, protectedRoots),
@@ -11,6 +14,12 @@ vi.mock("@/lib/ipc", () => ({
 		protectedRoots: string[],
 		includeIgnored?: readonly string[],
 	) => reclaimWorktrees(path, instances, protectedRoots, includeIgnored),
+	readWorktreeAutoRemove: (paths: readonly string[]) =>
+		readWorktreeAutoRemove(paths),
+	setWorktreeAutoRemove: (path: string, enabled: boolean) =>
+		setWorktreeAutoRemove(path, enabled),
+	dismissWorktreeAutoRemoveOffer: (path: string) =>
+		dismissWorktreeAutoRemoveOffer(path),
 }));
 vi.mock("@/store", () => ({
 	useStore: {
@@ -30,12 +39,14 @@ const PROTECTED = ["/work/app", "/work/app/.worktrees/run-1/tools"];
 import {
 	dismissLowDiskNotice,
 	getWorktreeReclaimState,
+	loadWorktreeAutoRemove,
 	lowDiskOffer,
 	reclaimIgnoredProjectWorktrees,
 	reclaimProjectWorktrees,
 	resetWorktreeReclaimStoreForTest,
 	scanProjectWorktrees,
 	setLowDiskSpace,
+	setProjectWorktreeAutoRemove,
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
 
 function instance(name: string) {
@@ -173,5 +184,40 @@ describe("low disk offer", () => {
 		setLowDiskSpace(null);
 		setLowDiskSpace({ projectPaths: ["/work/app"], freeBytes: 1024 });
 		expect(lowDiskOffer(getWorktreeReclaimState())).not.toBeNull();
+	});
+
+	it("ignores stale auto-remove reads that resolve after a newer toggle", async () => {
+		let resolveRead!: (
+			value: Record<string, { enabled: boolean; offerDismissed: boolean }>,
+		) => void;
+		readWorktreeAutoRemove.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveRead = resolve;
+				}),
+		);
+		readWorktreeAutoRemove.mockResolvedValue({
+			"/work/app/.worktrees/run-1/tools": {
+				enabled: true,
+				offerDismissed: true,
+			},
+		});
+		setWorktreeAutoRemove.mockResolvedValueOnce({
+			enabled: true,
+			offerDismissed: true,
+		});
+
+		const staleLoad = loadWorktreeAutoRemove(["/work/app"]);
+		await setProjectWorktreeAutoRemove("/work/app", true);
+		resolveRead({
+			"/work/app": { enabled: false, offerDismissed: false },
+		});
+		await staleLoad;
+
+		expect(getWorktreeReclaimState().autoRemove["/work/app"]).toEqual({
+			enabled: true,
+			offerDismissed: true,
+		});
+		expect(getWorktreeReclaimState().autoRemoveLoaded["/work/app"]).toBe(true);
 	});
 });

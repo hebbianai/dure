@@ -20,7 +20,7 @@ use tauri_plugin_global_shortcut::Shortcut;
 // The box's window, whose page is `index.html?quickMessage=1`. Its label
 // lives in the file the quit-confirmation example builds on its own.
 pub(crate) use crate::durable_window_exit::QUICK_MESSAGE_LABEL;
-use crate::full_window::FullWindows;
+use crate::full_window::OpenedWindows;
 
 pub(crate) mod capture;
 #[cfg(any(target_os = "macos", test))]
@@ -1344,7 +1344,7 @@ fn press<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let _turn = lock(&state.turn);
     let quick = state.window(app)?;
     let full_window_open = app
-        .try_state::<FullWindows>()
+        .try_state::<OpenedWindows>()
         .is_some_and(|windows| windows.any_open().is_some());
     match pressed(
         shown(&state, quick.as_ref(), state.focus_just_taken()),
@@ -2208,7 +2208,7 @@ mod tests {
         let quick = quick_box(&app);
         assert_eq!(quick.url().unwrap().query(), Some("quickMessage=1"));
         assert!(crate::full_window::caller(quick.as_ref()).is_none());
-        let windows = app.state::<FullWindows>();
+        let windows = app.state::<OpenedWindows>();
         assert!(!windows.admits(QUICK_MESSAGE_LABEL));
         assert_eq!(windows.any_open().as_deref(), Some(MAIN_WINDOW_LABEL));
 

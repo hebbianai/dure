@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { builtPrograms } from "../lib/cargo-tests.mjs";
 
 export async function run(executable, arguments_, options = {}) {
@@ -49,4 +50,59 @@ export async function controlPlanePrograms() {
     controlPlane: process.env.DURE_QA_CONTROL_PLANE_BIN
       ?? await cargoArtifact(["build", ...backend, "--bin", "dure-control-plane"], "dure-control-plane"),
   };
+}
+
+/** Exercise a sender's paste and Enter against the model, including a queued turn. */
+export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly, duringWork = "DURE_DURING_WORK" }) {
+  const target = ["--target", session.session_id, "--expected-fence-json", JSON.stringify(fence)];
+  const start = modelRequests.length;
+  const expected = [];
+  const send = async (text) => {
+    // Without the guard, command-input waits for the paste receipt before sending Enter.
+    expected.push(text);
+    const { receipt } = await command(["command-input", ...target, "--text", text, "--submit", "--draft-guard-wait-ms", "5000"]);
+    assert.equal(receipt.atomic, true, "text and Enter must share one guarded Host transaction");
+    assert.equal(receipt.draftGuarded, true);
+    assert.equal(receipt.text.state, "written_to_pty");
+    assert.equal(receipt.submit.state, "written_to_pty");
+    assert.equal(receipt.submit.recordId, receipt.text.recordId);
+  };
+  const finish = async () => {
+    await advanceModel();
+    await waitFor(async () => {
+      const { agentRuntimeState } = await command(["session", "show", session.session_id]);
+      return agentRuntimeState?.activity === "waiting" && agentRuntimeState.attention === "none";
+    }, "idle after the model reply");
+  };
+
+  if (largeOnly) {
+    await send(largeOnly.padEnd(3000, "x"));
+    await finish();
+  } else {
+    await send("DURE_SHORT");
+    await finish();
+    await send("DURE_SEVEN\nsecond\nthird\nfourth\nfifth\nsixth\nseventh");
+    await finish();
+    await send("DURE_LONG_".padEnd(600, "x"));
+    await waitFor(() => modelRequests.length === start + expected.length, "long message held at the model");
+    await send(duringWork);
+    await advanceModel();
+    await finish();
+    await command(["send-keys", ...target, "--literal", "\x1b[O"]);
+    await send("DURE_UNFOCUSED");
+    await finish();
+    await command(["send-keys", ...target, "--literal", "\x1b[I"]);
+
+    await send("DURE_LARGE_".padEnd(3000, "x"));
+    await finish();
+    await send("DURE_ELEVEN\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11");
+    await finish();
+    await Promise.all([send("DURE_PAIR_FIRST"), delay(50).then(() => send("DURE_PAIR_SECOND"))]);
+    await advanceModel();
+    await finish();
+  }
+
+  // Count only the newest user input in each request. The rest is replayed history.
+  assert.deepEqual(modelRequests.slice(start).map(prompt), expected,
+    "the model must receive each whole message once in its own turn");
 }

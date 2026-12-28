@@ -166,6 +166,11 @@ export const accountUsageProfilesSync = (
 export const accountUsageCheckBehind = (provider: UsageRefreshProvider) =>
 	invokePageRead<boolean>("account_usage_check_behind", { provider });
 
+/** Asks for a check of Antigravity's accounts after an agent stopped on an
+ * error with no reason. Such checks stay a minute apart. */
+export const antigravityUsageCheckAfterError = () =>
+	invoke<void>("antigravity_usage_check_after_error");
+
 export interface UsageRecentReport {
 	claude: import("@/lib/usage/usageMeter").ProviderUsage;
 	codex: import("@/lib/usage/usageMeter").ProviderUsage;

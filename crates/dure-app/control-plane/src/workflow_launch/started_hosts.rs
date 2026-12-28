@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::{Mutex, PoisonError};
 
-use dure_app::{AgentInteractionBindingV1, WorkflowSessionGenerationV1};
+use dure_app::{AgentIdV1, AgentInteractionBindingV1, WorkflowSessionGenerationV1};
 use hmux_client::{ProcessDescriptor, SessionDescriptor, SessionSelector};
 use serde::{Deserialize, Serialize};
 
@@ -141,6 +141,20 @@ impl StartedHosts {
         let kept = self.kept();
         let (given, host) = kept.agents.get(agent)?;
         (given == generation).then(|| host.clone())
+    }
+
+    /// A candidate only. The runtime must still confirm this generation.
+    pub(crate) fn agent_of(&self, host: &ProcessDescriptor) -> Option<AgentIdV1> {
+        let kept = self.kept();
+        let mut matches = kept
+            .agents
+            .iter()
+            .filter_map(|(agent, (_, root))| (root == host).then_some(agent));
+        let agent = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        AgentIdV1::new(agent.as_str()).ok()
     }
 
     /// The Hosts given to agents, for the backend that replaces this one: at

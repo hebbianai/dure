@@ -437,4 +437,88 @@ describe("quick-dispatch intent journal", () => {
 			).toBe(true);
 		});
 	});
+
+	it("writes the chosen commit before a restart can select a different base and reads today's v1 beside it", async () => {
+		const key = "dure:quick-dispatch-intents:v1";
+		const old = {
+			schemaVersion: 1, intentId: `qd_${"1".repeat(32)}`, createdAtMs: 12, state: "pending",
+			promptText: "older", attachmentPaths: [], projectId: "proj", providerId: "codex",
+			model: null, typedName: null, startedBy: "app", useWorktree: false,
+		};
+		localStorage.setItem(key, JSON.stringify({ schemaVersion: 1, intents: [old] }));
+		const resolvedBaseSha = "a".repeat(40);
+		const request = { ...input, useWorktree: true, resolvedBaseSha };
+		const fresh = await beginQuickDispatchIntent(request);
+		expect(readQuickDispatchIntents()).toEqual([old, { ...fresh, resolvedBaseSha }]);
+		await expect(beginQuickDispatchIntent(request, fresh.intentId)).rejects.toThrow();
+		expect(readQuickDispatchIntents()).toEqual([old, fresh]);
+	});
+
+	it("only the first window can replace the unsent message on the same sign-in failure", async () => {
+		const { intentId } = await beginQuickDispatchIntent(input);
+		await claimQuickDispatchStart(intentId, "app");
+		await pinQuickDispatchIntentResolution(intentId, {
+			resolvedName: "agent",
+			resolvedBaseSha: "a".repeat(40),
+			resolvedSetupCommand: "setup",
+		});
+		const fail = () =>
+			failQuickDispatchIntent(intentId, {
+				code: "account_server_sign_in_needed",
+				message: "Sign in",
+				atMs: 123,
+			});
+		await fail();
+		const [expected] = readQuickDispatchIntents();
+		const edit = (promptText: string) =>
+			reopenQuickDispatchIntent(intentId, undefined, {
+				expected,
+				promptText,
+				attachmentPaths: ["/uploaded"],
+				stillCurrent: () => true,
+			});
+		const first = edit("new words");
+		const second = edit("stale words");
+		const saved = await first;
+		await expect(second).rejects.toThrow();
+		expect(saved).toMatchObject({
+			intentId,
+			state: "pending",
+			startedBy: "app",
+			resolvedName: "agent",
+			resolvedBaseSha: "a".repeat(40),
+			resolvedSetupCommand: "setup",
+			promptText: "new words",
+			attachmentPaths: ["/uploaded"],
+		});
+		expect(readQuickDispatchIntents()).toEqual([saved]);
+		await fail();
+		await expect(edit("stale again")).rejects.toThrow();
+		expect(readQuickDispatchIntents()[0].promptText).toBe("new words");
+	});
+
+	it("never replaces another kind of failure with an edited message", async () => {
+		const { intentId } = await beginQuickDispatchIntent(input);
+		await claimQuickDispatchStart(intentId, "app");
+		await failQuickDispatchIntent(intentId, { code: "other", message: "Other", atMs: 123 });
+		const [expected] = readQuickDispatchIntents();
+		await expect(
+			reopenQuickDispatchIntent(intentId, undefined, {
+				expected,
+				promptText: "changed",
+				attachmentPaths: [],
+				stillCurrent: () => true,
+			}),
+		).rejects.toThrow();
+		expect(readQuickDispatchIntents()).toEqual([expected]);
+	});
+
+	it("refuses to reopen a start whose message might already be there", async () => {
+		const { intentId } = await beginQuickDispatchIntent(input);
+		await failQuickDispatchIntent(intentId, {
+			code: "agent_run_prompt_uncertain", message: "Check delivery.", atMs: 12, doNotReplay: true,
+		});
+		await expect(reopenQuickDispatchIntent(intentId)).rejects.toThrow();
+		expect(readQuickDispatchIntents()[0].state).toBe("failed");
+	});
 });

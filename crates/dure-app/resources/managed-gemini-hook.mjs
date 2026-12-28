@@ -1,25 +1,65 @@
 import { managedFence, managedStateReport, reportManagedHook } from "./managed-hook-report.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
 
-function persistedConversation(input) {
-  if (typeof input.transcript_path !== "string" || !isAbsolute(input.transcript_path)) return;
+// Only a missing file or a record without a header permits a sibling
+// lookup. An explicit identity (including a subagent) is conclusive.
+function mainTranscript(path, id) {
   let file;
   try {
-    file = fs.openSync(input.transcript_path, "r");
-    if (!fs.fstatSync(file).isFile()) return;
+    if (!fs.lstatSync(path).isFile()) return false;
+    file = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    if (!fs.fstatSync(file).isFile()) return false;
     const bytes = Buffer.alloc(4096);
     const length = fs.readSync(file, bytes, 0, bytes.length, 0);
-    const header = JSON.parse(bytes.subarray(0, length).toString("utf8").split("\n")[0]);
-    return header.sessionId === input.session_id && header.kind === "main";
-  } catch {
-    return;
+    if (!length) return;
+    const end = bytes.subarray(0, length).indexOf(10);
+    // Gemini's header is short: a first line that doesn't fit is a message.
+    if (end < 0 && length === bytes.length) return;
+    const header = JSON.parse(bytes.subarray(0, end < 0 ? length : end).toString("utf8"));
+    if (!header || typeof header !== "object" || Array.isArray(header)) return false;
+    if (!("sessionId" in header) && !("kind" in header)) return;
+    return header.sessionId === id && header.kind === "main";
+  } catch (error) {
+    return error.code === "ENOENT" ? undefined : false;
   } finally {
     if (file !== undefined) fs.closeSync(file);
+  }
+}
+
+// On exact resume 0.74.1 can name a temporary session file before switching
+// back to the original. Its first record can be the user's message. Only
+// main recordings use this name, including an optional collision counter.
+// Local subagents write chats/<parent UUID>/<agent UUID>.jsonl.
+const sessionFile = /^session-\d{4}-\d\d-\d\dT\d\d-\d\d(?:-\d+)?-[\da-f]{8}\.jsonl$/iu;
+const maxChatEntries = 1024;
+
+function persistedConversation({ transcript_path: path, session_id: id }) {
+  if (typeof path !== "string" || !isAbsolute(path)) return false;
+  const main = mainTranscript(path, id);
+  if (main !== undefined) return main;
+  const name = basename(path);
+  const suffix = "-" + id.slice(0, 8) + ".jsonl";
+  if (!sessionFile.test(name) || !name.endsWith(suffix)) return false;
+  const folder = dirname(path);
+  let entries;
+  try {
+    entries = fs.opendirSync(folder);
+    for (let i = 0; i < maxChatEntries; i++) {
+      const entry = entries.readSync();
+      if (!entry) break;
+      if (entry.name !== name && entry.name.endsWith(suffix) && entry.isFile()
+        && mainTranscript(join(folder, entry.name), id)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    entries?.closeSync();
   }
 }
 
@@ -52,6 +92,10 @@ function modelEvidence(input, fence, directory) {
     case "SessionStart":
     case "BeforeAgent":
     case "BeforeTool":
+    // A tool's result always needs another model answer. A local agent runs as
+    // a tool and its model calls carry the parent's identity in 0.74.1, so its
+    // STOP must not stand for the parent's.
+    case "AfterTool":
       state = { observedAt, modelStartedAt: null, finished: false };
       break;
     case "AfterModel":

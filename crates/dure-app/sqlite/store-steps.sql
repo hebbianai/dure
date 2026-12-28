@@ -2611,3 +2611,15 @@ CREATE TABLE IF NOT EXISTS pull_request_review_messages (
     due_ms INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS pull_request_questions_pending ON pull_request_review_messages(due_ms, id) WHERE delivery IN ('waiting','retry');
+
+-- step 118 -> 119 (oldest reader 53, oldest writer 53)
+ALTER TABLE work_claims ADD COLUMN proven_agent_id TEXT;
+ALTER TABLE work_claims ADD COLUMN proof_updated_at_ms INTEGER;
+
+-- step 119 -> 120 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS project_readers (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    reader TEXT NOT NULL,
+    name TEXT NOT NULL,
+    backend TEXT
+);

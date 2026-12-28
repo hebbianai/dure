@@ -225,8 +225,10 @@ export const PROVIDERS = {
     logo: "auggie",
 
     resumeCmd: "auggie --continue",
-    resumeId: (id) => `auggie --resume ${id}`,
-    loginCmd: "auggie login",
+    // --session picks the first prefix match. Require a full UUID or ULID.
+    resumeIdPattern: /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9A-HJKMNP-TV-Z]{26})$/i,
+    resumeId: (id) => `auggie --session ${id}`,
+    loginCmd: "auggie auth login",
     modelFlag: "--model",
     headlessFlag: "--print",
     configFile: "~/.augment/settings.json",
