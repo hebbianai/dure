@@ -2530,7 +2530,7 @@ async fn a_notice_names_a_left_process_without_its_arguments() {
     old.end_provider();
     let typed = &deliverer.requests()[0].handoff;
     assert!(
-        typed.contains(&format!("stopped none of them: {} (sleep). ", old.survives)),
+        typed.contains(&format!("stopped none of them: sleep ({}). ", old.survives)),
         "{typed}"
     );
     assert!(!typed.contains("621"), "{typed}");

@@ -74,7 +74,7 @@ function stoppedText(
 /** What "Restart anyway" asks: it names the processes the restart stops. With
  * none to name, a script the agent started may still run; `null` is a list
  * that couldn't be read, which it says too. It also counts the processes that
- * keep running, so that the names don't read as all there are. */
+ * it doesn't stop, so that the names don't read as all there are. */
 export function stopBackgroundConfirmText(
 	read: BackgroundProcessesV1 | null,
 ): string {

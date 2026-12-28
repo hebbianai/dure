@@ -345,7 +345,7 @@ fn names(processes: &[Running]) -> String {
         .take(MOST_NAMED)
         .map(|one| match one.program.as_str() {
             "" => one.pid.to_string(),
-            program => format!("{} ({program})", one.pid),
+            program => format!("{program} ({})", one.pid),
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -482,16 +482,20 @@ impl<F: Clone + PartialEq> TriedStop<F> {
 /// The processes a restart that agrees to it stops: what runs under `provider`
 /// in another process session, and is the person's own and not Dure's. Empty
 /// when there are none, and where they can't be told.
-/// With them, how many others keep running: those past [`MOST_AGREED`], and
-/// those Dure can't or won't stop.
+/// With them, how many others it doesn't stop: those past [`MOST_AGREED`],
+/// and those Dure can't or won't signal.
 pub(super) async fn named(state: &ServiceState, provider: u32) -> (Vec<NamedProcessV1>, usize) {
     let discovery_root = state.hmux_identity.discovery_root.clone();
-    read(move || read_named(provider, hosts_at(discovery_root).as_deref()))
+    read(move || read_named(provider, hosts_at(discovery_root).as_deref(), MOST_AGREED))
         .await
         .unwrap_or_default()
 }
 
-fn read_named(provider: u32, hosts: Option<&[u32]>) -> Option<(Vec<NamedProcessV1>, usize)> {
+fn read_named(
+    provider: u32,
+    hosts: Option<&[u32]>,
+    most: usize,
+) -> Option<(Vec<NamedProcessV1>, usize)> {
     let table = table_with(provider, FRESH).ok()?;
     let mut noted = own_sessions(&table, provider, process_start_time, process_has_ended)?;
     guard(&mut noted, &table, provider, hosts);
@@ -499,7 +503,7 @@ fn read_named(provider: u32, hosts: Option<&[u32]>) -> Option<(Vec<NamedProcessV
     let named: Vec<_> = noted
         .into_iter()
         .filter(|one| !one.guarded && hold(*one).is_some())
-        .take(MOST_AGREED)
+        .take(most)
         .map(|one| NamedProcessV1 {
             process_id: one.pid,
             start_time: one.start_time,
@@ -962,7 +966,7 @@ mod tests {
         let told = looked(still).text();
         assert!(told.starts_with(' '), "{told}");
         assert!(
-            told.contains("Dure stopped none of them: 30 (node). "),
+            told.contains("Dure stopped none of them: node (30). "),
             "{told}"
         );
         assert!(told.contains("`ps -o pid,command -p 30`"), "{told}");
@@ -977,8 +981,8 @@ mod tests {
     #[test]
     fn a_long_list_says_how_many_more_still_run() {
         let told = looked((1..=11).map(|pid| running(pid, "sleep")).collect()).text();
-        assert_eq!(told.matches("(sleep)").count(), 8, "{told}");
-        assert!(told.contains("8 (sleep), and 3 more. "), "{told}");
+        assert_eq!(told.matches("sleep (").count(), 8, "{told}");
+        assert!(told.contains("sleep (8), and 3 more. "), "{told}");
         assert!(told.contains("-p 1,2,3,4,5,6,7,8`"), "{told}");
     }
 
@@ -1190,7 +1194,7 @@ mod tests {
             "{told}"
         );
         assert!(
-            told.contains("for this restart: 30 (node). No other"),
+            told.contains("for this restart: node (30). No other"),
             "{told}"
         );
         assert!(!told.contains("stopped none"), "{told}");
@@ -1200,10 +1204,10 @@ mod tests {
         let still = Some(vec![running(40, "node"), running(50, "sleep")]);
         let told = AfterStop::of(vec![asked(30, true), asked(40, false)], still);
         let text = told.text();
-        assert!(text.contains("for this restart: 30 (node). "), "{text}");
-        assert!(text.contains("but they still run: 40 (node). "), "{text}");
+        assert!(text.contains("for this restart: node (30). "), "{text}");
+        assert!(text.contains("but they still run: node (40). "), "{text}");
         assert!(
-            text.contains("stopped none of them: 50 (sleep). "),
+            text.contains("stopped none of them: sleep (50). "),
             "{text}"
         );
         assert_eq!(told.persists, [running(40, "node")]);
@@ -1216,7 +1220,7 @@ mod tests {
         // Where nobody could look, only what was seen to end is said to have.
         let told = AfterStop::of(vec![asked(30, true), asked(40, false)], None).text();
         assert!(
-            told.contains("for this restart: 30 (node). Other"),
+            told.contains("for this restart: node (30). Other"),
             "{told}"
         );
         assert!(!told.contains("40"), "{told}");
@@ -1235,7 +1239,7 @@ mod tests {
 
         let many = (1..=11).map(|pid| asked(pid, true)).collect();
         let told = AfterStop::of(many, Some(Vec::new())).text();
-        assert!(told.contains("8 (node), and 3 more. "), "{told}");
+        assert!(told.contains("node (8), and 3 more. "), "{told}");
     }
 
     /// The same with real processes, which this test starts and ends by the
@@ -1341,9 +1345,9 @@ mod tests {
             let left = LeftWork::Looked(Still(read_still_running(&found).unwrap()));
             let told = left.text();
             for pid in [server, command] {
-                assert!(told.contains(&format!(" {pid} (sleep)")), "{told}");
+                assert!(told.contains(&format!(" sleep ({pid})")), "{told}");
             }
-            let helper = format!("{helper} (sleep)");
+            let helper = format!("sleep ({helper})");
             assert!(!told.contains(&helper), "the helper is no work: {told}");
 
             // One that ended isn't named any more.
@@ -1406,7 +1410,7 @@ mod tests {
             own_session(server);
             own_session(command);
 
-            let (named, more) = read_named(provider.id(), Some(&[])).unwrap();
+            let (named, more) = read_named(provider.id(), Some(&[]), MOST_AGREED).unwrap();
             assert_eq!(more, 0);
             let mut pids: Vec<_> = named.iter().map(|one| one.process_id).collect();
             pids.sort_unstable();
@@ -1414,8 +1418,12 @@ mod tests {
             both.sort_unstable();
             assert_eq!(pids, both, "the helper is no work");
             assert!(named.iter().all(|one| one.program == "sleep"));
-            // Where the Hosts can't be told, none is offered, and both go on.
-            assert_eq!(read_named(provider.id(), None).unwrap(), (Vec::new(), 2));
+            // Past the limit they are counted, not named.
+            let (named, more) = read_named(provider.id(), Some(&[]), 1).unwrap();
+            assert_eq!((named.len(), more), (1, 1));
+            // Where the Hosts can't be told, none is named.
+            let untold = read_named(provider.id(), None, MOST_AGREED).unwrap();
+            assert_eq!(untold, (Vec::new(), 2));
 
             // The person's list names the server alone.
             let after = stop_with(provider, &[as_named(server)]);
@@ -1424,7 +1432,7 @@ mod tests {
             assert_eq!(after.stopped, [running(server, "sleep")]);
             assert_eq!(after.persists, []);
             let told = after.text();
-            let lives = format!("stopped none of them: {command} (sleep). ");
+            let lives = format!("stopped none of them: sleep ({command}). ");
             assert!(told.contains(&lives), "{told}");
         }
 

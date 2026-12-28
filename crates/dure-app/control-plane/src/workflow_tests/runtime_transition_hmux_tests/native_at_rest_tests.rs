@@ -1002,7 +1002,7 @@ async fn a_restart_stops_the_processes_it_named_and_no_other() {
     );
     assert_eq!(told["stillRunning"], json!([]), "{answer}");
     let notice = told["notice"].as_str().unwrap();
-    let lives = format!("stopped none of them: {} (sleep). ", unnamed.process_id);
+    let lives = format!("stopped none of them: sleep ({}). ", unnamed.process_id);
     assert!(notice.contains(&lives), "{notice}");
 
     // The request's replay stops nothing again and says the same.

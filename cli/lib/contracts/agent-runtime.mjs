@@ -433,7 +433,7 @@ const processId = (value) => Number.isSafeInteger(value) && value > 1 && value <
  * and its program's name, never its arguments. Undefined where the backend
  * names none, as an older one does, and for a list that can't be read whole:
  * nobody can agree to a part they don't see. `moreBackgroundProcesses` counts
- * those that keep running beside them. */
+ * those beside them that it doesn't stop. */
 export function parseBackgroundProcesses({ backgroundProcesses: value, moreBackgroundProcesses: more }) {
   return Array.isArray(value) && value.length > 0 && value.length <= MAX_BACKGROUND_PROCESSES &&
     value.every((one) => record(one) && processId(one.processId) && typeof one.startTime === "string" && START_TIME.test(one.startTime) &&

@@ -1383,7 +1383,7 @@ describe("Ask to finish", () => {
 	});
 
 	it("carries the processes the person agreed to lose once, and tells the restarted session what became of them (#4681)", async () => {
-		const notice = " Dure stopped these: 4242 (node).";
+		const notice = " Dure stopped these: node (4242).";
 		const agreed = {
 			stopped: [{ processId: 4242, program: "node" }],
 			stillRunning: [],

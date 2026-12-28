@@ -281,7 +281,7 @@ pub(super) async fn projected(
 /// `backgroundProcesses` names the processes such a restart stops when it
 /// carries them back as `stopProcesses` (#4681), also where no change waits.
 /// It is left out when there are none, or they can't be told. Beside it,
-/// `moreBackgroundProcesses` counts those that keep running, if any.
+/// `moreBackgroundProcesses` counts those it doesn't stop, if any.
 pub(crate) async fn holding(
     state: &ServiceState,
     body: AgentRuntimeInspectBodyV1,

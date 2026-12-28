@@ -119,7 +119,7 @@ export function formatAccountSwitchWaiting(event, reference) {
     ...(event.withoutWork ? ["To switch without that work, press Ctrl-C and run: " + dureCommandLine(event.withoutWork),
       `The session then loses it and any wakeup it set. ${event.backgroundProcesses
         ? `Dure stops these processes it started: ${processNames(event.backgroundProcesses)}. ${event.moreBackgroundProcesses
-          ? `${event.moreBackgroundProcesses} more ${event.moreBackgroundProcesses === 1 ? "keeps" : "keep"} running. ` : ""}Any other script it started`
+          ? `${event.moreBackgroundProcesses} more ${event.moreBackgroundProcesses === 1 ? "isn't" : "aren't"} stopped. ` : ""}Any other script it started`
         : "A script it started"} may run on by itself.`] : []),
   ].join("\n");
 }

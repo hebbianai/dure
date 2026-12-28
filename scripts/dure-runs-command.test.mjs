@@ -2913,7 +2913,7 @@ describe("Run account switching", () => {
     expect(said[1]).toContain("--without-background-work shell-1 --stop-processes '4242:42420,4243:42430,");
     expect(said[1]).toContain("4250:42500' --backend local");
     expect(said[1]).toContain("Dure stops these processes it started: node (4242), node (4243), ");
-    expect(said[1]).toContain("node (4249), node (4250). 5 more keep running. Any other script it started may run on by itself.");
+    expect(said[1]).toContain("node (4249), node (4250). 5 more aren't stopped. Any other script it started may run on by itself.");
   });
 
   it.each([
