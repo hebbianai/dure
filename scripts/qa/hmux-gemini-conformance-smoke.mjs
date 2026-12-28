@@ -217,6 +217,17 @@ try {
       assert.deepEqual(active.arguments.splice(index, 2), ["--prompt-interactive", plan.prompt]);
     }
     evidence.cases.push(active);
+    if (name === "resume") {
+      // Gemini finds the UUID in the header. Force the old and temporary
+      // names apart even when both launches fall in the same minute.
+      const originalPath = original.transcript_path;
+      const firstMinute = Date.parse(evidence.cases.find((entry) => entry.name === "initial").startedAt);
+      const earlier = new Date(firstMinute - 60_000).toISOString().slice(0, 16).replace(":", "-");
+      active.renamedTranscript = path.join(path.dirname(originalPath),
+        "session-" + earlier + "-" + original.session_id.slice(0, 8) + ".jsonl");
+      assert(!fs.existsSync(active.renamedTranscript));
+      fs.renameSync(originalPath, active.renamedTranscript);
+    }
     const request = Buffer.from(JSON.stringify({
       schema: "hmux-managed-create-v1", schemaVersion: 1,
       idempotencyKey: `native-gemini-${name}`, sessionId: `native-gemini-${name}`,
@@ -437,6 +448,8 @@ try {
       assert.notEqual(original.session_id, decoy.session_id);
       assert.equal(started.session_id, original.session_id, "resume must select the exact original, not the newer decoy");
       assert.equal(started.source, "resume");
+      assert.notEqual(started.transcript_path, active.renamedTranscript, "resume must start in a distinct file");
+      assert.equal(ended.transcript_path, active.renamedTranscript, "the original transcript must receive the answer");
       assert(Date.parse(evidence.cases.find((entry) => entry.name === "decoy").startedAt)
         > Date.parse(evidence.cases.find((entry) => entry.name === "initial").startedAt), "the decoy must actually be newer");
       const history = JSON.stringify(requests[0].body.contents);

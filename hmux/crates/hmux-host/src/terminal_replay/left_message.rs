@@ -89,6 +89,9 @@ const LEFT_MESSAGE_WAITS: Duration = LEFT_MESSAGE_SETTLE.saturating_mul(3);
 pub(super) struct SentMessage {
     /// Only the text to compare, discarded as soon as the Enter is spent.
     gemini_text: Option<Box<str>>,
+    /// A finished frame hid the editor, possibly before even the first
+    /// draw. Its absence is not the unseen-message timeout.
+    gemini_paused: bool,
     /// The prompt it was typed at, if a rule closes it there.
     typed_at: Option<PromptFrame>,
     /// What its prompt showed in the last complete frame drawn since, if that
@@ -201,6 +204,7 @@ impl TerminalReplay {
             .and_then(gemini_expected);
         self.sent_message = Some(SentMessage {
             gemini_text,
+            gemini_paused: false,
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
             line: None,
             stands_since: None,
@@ -248,12 +252,9 @@ impl TerminalReplay {
                     })
             })
         };
-        // A finished frame lost the editor. The queue and a dialog still
-        // guard their own input, but a later draft is no longer this send.
-        if gemini && line.is_none() {
-            self.sent_message = None;
-            return;
-        }
+        // Ink can finish a clear and a transcript frame before restoring
+        // the editor. A missing line interrupts the settle interval and
+        // revokes a claim, but tells us nothing about the submitted text.
         let reading = matches!(line, Some(MessageLine::Empty | MessageLine::Hint))
             && if gemini {
                 self.gemini_queued()
@@ -261,9 +262,12 @@ impl TerminalReplay {
                 !sent.shown && self.pasting_below_prompt()
             };
         if let Some(sent) = &mut self.sent_message {
+            sent.gemini_paused = gemini && line.is_none();
             if gemini && (sent.line != line || reading) {
                 sent.stands_since = None;
-                if line == Some(MessageLine::Empty) && (sent.shown || reading) {
+                if line == Some(MessageLine::Different)
+                    || (line == Some(MessageLine::Empty) && (sent.shown || reading))
+                {
                     sent.spend_enter();
                 } else if matches!(sent.enter, HostEnter::Claimed { .. }) {
                     sent.enter = HostEnter::Unwritten;
@@ -297,13 +301,19 @@ impl TerminalReplay {
     }
 
     /// A report may acknowledge the message even before its first draw.
-    /// Once it stops holding senders, never compare a later draft with it.
+    /// Once drawn, its absence during a redraw or a dialog is no receipt.
+    /// A later empty editor, another draft or a key spends its Enter.
     pub(super) fn forget_taken_gemini_message(&mut self, now: Instant) {
-        if self
-            .sent_message
-            .as_ref()
-            .is_some_and(|sent| sent.gemini_text.is_some())
-            && !self.sent_message_untaken(now)
+        if self.sent_message.as_ref().is_some_and(|sent| {
+            sent.gemini_text.is_some()
+                && !sent.shown
+                && (!sent.gemini_paused
+                    || (sent.awaits_report
+                        && self
+                            .pending_controller_input
+                            .unacknowledged_submit()
+                            .is_none()))
+        }) && !self.sent_message_untaken(now)
         {
             self.sent_message = None;
         }

@@ -36,9 +36,10 @@
 //! a sender's guarded write waits (`input_reserved_for_person`), and a fresh
 //! brief waits as for a dialog (`agent_prompt_admission`): an Enter would
 //! answer for the person. An Enter the person presses there answers it, as for
-//! a dialog, and the program's rest settles it. There is no time bound, and the
-//! draft guard's refusal guidance says why.
-use super::TerminalReplay;
+//! a dialog, and the program's rest settles it. Gemini can disable all
+//! hooks after launch. Its settled editor or a bounded wait for an unknown
+//! layout can also end the hold (see `follow_startup_editor`).
+use super::{AgentProvider, TerminalReplay};
 use crate::local_protocol::{AgentRuntimeLifecycle, AgentRuntimeStateSource, ProgramStatusState};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -97,6 +98,8 @@ impl StartObstacle {
 /// A start the runtime expects its provider to report.
 #[derive(Clone)]
 pub struct ExpectedStart {
+    /// The provider named by this launch before process inspection or a hook.
+    pub provider: Option<AgentProvider>,
     pub ends: StartEnd,
     /// Reads what stands in the way now.
     pub obstacle: Arc<dyn Fn() -> StartObstacle + Send + Sync>,
@@ -108,7 +111,7 @@ enum Phase {
     #[default]
     Over,
     /// Expected, and the agent has not started yet.
-    Expected,
+    Expected(Instant),
     /// Expected, and the agent started at this time.
     Started(Instant),
 }
@@ -124,6 +127,15 @@ pub(super) struct StartHold {
 }
 
 impl StartHold {
+    pub(super) fn provider(&self) -> Option<AgentProvider> {
+        self.expected.as_ref()?.provider
+    }
+
+    pub(super) fn waited_for(&self, grace: Duration, now: Instant) -> bool {
+        matches!(self.phase, Phase::Expected(at) | Phase::Started(at)
+            if now.saturating_duration_since(at) >= grace)
+    }
+
     fn due(&self, now: Instant) -> bool {
         self.silent_for(self.obstacle.grace(), now)
     }
@@ -158,7 +170,7 @@ impl StartHold {
             .is_some_and(|expected| expected.ends == StartEnd::ProgramStatusOrReport)
     }
 
-    fn end(&mut self) {
+    pub(super) fn end(&mut self) {
         *self = Self::default();
     }
 }
@@ -173,7 +185,7 @@ impl TerminalReplay {
         self.start_hold = StartHold {
             obstacle: (expected.obstacle)(),
             expected: Some(expected),
-            phase: Phase::Expected,
+            phase: Phase::Expected(now),
             read_at: Some(now),
         };
         if self.past_start() {
@@ -189,7 +201,7 @@ impl TerminalReplay {
 
     /// The agent started: the grace runs from now.
     pub(super) fn start_hold_agent_started(&mut self, now: Instant) {
-        if self.start_hold.phase == Phase::Expected {
+        if matches!(self.start_hold.phase, Phase::Expected(_)) {
             self.start_hold.phase = Phase::Started(now);
         }
     }
@@ -310,7 +322,7 @@ mod tests {
                 read_at: None,
             };
             assert!(!hold(Phase::Over).due(started + grace));
-            assert!(!hold(Phase::Expected).due(started + grace));
+            assert!(!hold(Phase::Expected(started)).due(started + grace));
             let started_hold = hold(Phase::Started(started));
             assert!(!started_hold.due(started + grace - Duration::from_millis(1)));
             assert!(started_hold.due(started + grace));

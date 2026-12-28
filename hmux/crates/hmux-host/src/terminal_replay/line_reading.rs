@@ -844,29 +844,45 @@ impl super::TerminalReplay {
             || (line.is_none() && self.gemini_question())
     }
 
-    // The startup dialogs can precede the extension. Match their own rows
-    // in the active screen, never a substring in the conversation.
+    // A transcript or tool can quote a bordered row. Require the bottom
+    // border too, and join the panel rows so a narrow terminal cannot hide
+    // a wrapped question. At 30x18 Ink clips the top and part of the title.
     fn gemini_question(&self) -> bool {
-        self.screen_contents()
+        let screen = self.screen_contents();
+        let mut rows = screen
             .lines()
             .rev()
-            .take_while(|row| !row.starts_with('▀'))
-            .any(|row| {
-                let Some(inner) = row
-                    .trim()
-                    .strip_prefix('│')
-                    .and_then(|row| row.strip_suffix('│'))
-                else {
-                    return false;
-                };
-                matches!(
-                    inner.trim().trim_start_matches("● "),
-                    "1. Sign in with Google"
-                        | "Do you trust the files in this folder?"
-                        | "Apply this change?"
-                        | "1. Allow once"
-                )
-            })
+            .map(str::trim)
+            .take_while(|row| !row.starts_with('▀'));
+        if !rows.any(|row| row.starts_with('╰') && row.ends_with('╯')) {
+            return false;
+        }
+        let mut contents = Vec::new();
+        for row in rows {
+            let Some(inner) = row
+                .strip_prefix('│')
+                .and_then(|line| line.strip_suffix('│'))
+            else {
+                break;
+            };
+            if self.provider_start != super::ProviderStart::Ready {
+                return true;
+            }
+            if !inner.trim().is_empty() {
+                contents.push(inner.trim());
+            }
+        }
+        contents.reverse();
+        let text = contents.join(" ");
+        [
+            "1. Sign in with Google",
+            "Do you trust the files in this folder?",
+            "1. Trust folder",
+            "Apply this change?",
+            "1. Allow once",
+        ]
+        .iter()
+        .any(|question| text.contains(question))
     }
 
     pub(super) fn at_available_gemini_editor(&self) -> bool {

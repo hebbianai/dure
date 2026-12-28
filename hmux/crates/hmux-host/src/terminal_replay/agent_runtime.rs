@@ -28,6 +28,10 @@ pub(super) enum ProviderStart {
 /// to appear. A known question, queue or draft has no such time limit.
 const GEMINI_START_GRACE: Duration = Duration::from_secs(2);
 
+/// With hooks disabled we have no report to start the shorter grace.
+/// Allow twice the roughly five seconds to launch 0.74.1 in a Linux PTY.
+const GEMINI_SILENT_START_GRACE: Duration = Duration::from_secs(10);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AgentRuntimeObservation {
     pub lifecycle: AgentRuntimeLifecycle,
@@ -1903,7 +1907,11 @@ impl TerminalReplay {
 
     pub(super) fn is_gemini(&self) -> bool {
         self.provider_conversation_identity.as_ref().map_or_else(
-            || self.current_agent_provider() == Some(AgentProvider::Gemini),
+            || {
+                self.current_agent_provider()
+                    .or_else(|| self.start_hold.provider())
+                    == Some(AgentProvider::Gemini)
+            },
             |identity| identity.provider_id == AgentProvider::Gemini.as_str(),
         )
     }
@@ -1932,14 +1940,21 @@ impl TerminalReplay {
             }
             let empty = self.at_available_gemini_editor();
             let settled = self.line_view.observe_gemini_start(empty, now);
-            if let ProviderStart::AwaitingEditor(reported) = self.provider_start {
-                let unknown = !empty
-                    && now.saturating_duration_since(reported) >= GEMINI_START_GRACE
-                    && !self.gemini_holds_input()
-                    && !self.has_open_provider_prompt();
-                if settled || unknown {
-                    self.finish_provider_start(false);
+            let overdue = match self.provider_start {
+                ProviderStart::Unreported => {
+                    self.start_hold.waited_for(GEMINI_SILENT_START_GRACE, now)
                 }
+                ProviderStart::AwaitingEditor(reported) => {
+                    now.saturating_duration_since(reported) >= GEMINI_START_GRACE
+                }
+                ProviderStart::Ready => false,
+            };
+            if (settled || (!empty && overdue && !self.gemini_holds_input()))
+                && !self.has_open_provider_prompt()
+                && !self.terminal_dialog_open()
+            {
+                self.start_hold.end();
+                self.finish_provider_start(false);
             }
             return;
         }

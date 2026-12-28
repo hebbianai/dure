@@ -1677,12 +1677,24 @@ impl TerminalReplay {
             // Its fenced readiness report can admit fresh input without
             // claiming that a resumable conversation already exists.
             return match (target, self.agent_runtime_state.as_ref()) {
-                (AgentPromptTarget::FreshAgent, Some(runtime)) => runtime_agent_prompt_admission(
-                    target,
-                    runtime,
-                    AgentRuntimeStateSource::ProviderEvent,
-                    self.terminal_prompt_facts(),
-                ),
+                (AgentPromptTarget::FreshAgent, Some(runtime)) => {
+                    // With Gemini hooks disabled, a settled launch and a
+                    // matching running process can admit the one fresh brief.
+                    let source = if self.provider_start == ProviderStart::Ready
+                        && self.current_agent_provider() == Some(AgentProvider::Gemini)
+                        && runtime.source == AgentRuntimeStateSource::ProcessLifecycle
+                    {
+                        AgentRuntimeStateSource::ProcessLifecycle
+                    } else {
+                        AgentRuntimeStateSource::ProviderEvent
+                    };
+                    runtime_agent_prompt_admission(
+                        target,
+                        runtime,
+                        source,
+                        self.terminal_prompt_facts(),
+                    )
+                }
                 _ => target.unresolved_authority(),
             };
         };
