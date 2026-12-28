@@ -5,9 +5,7 @@ use hmux_client::{
     ProcessDescriptor, ProviderConversationIdentity, SessionDescriptor, inspect_local_session,
     prepare_managed_attach_receipt, probe_local_process_generation,
 };
-use hmux_host::local_protocol::{
-    AgentStateReport, AgentStateReportOutcome,
-};
+use hmux_host::local_protocol::{AgentStateReport, AgentStateReportOutcome};
 use hmux_runtime_contract::{
     ClaudeHookObservation, ManagedAgentStateObservation, ManagedAgentStateReportBrokerResponse,
     ManagedAgentStateReportFailure, ManagedAgentStateReportRequest,
@@ -64,11 +62,9 @@ fn deliver(
         .as_ref()
         .map(|identity| identity.conversation_id.clone());
     let catalog = LocalSessionCatalog::from_environment().map_err(client_failure)?;
-    let attach = ManagedAttachRequest::new(
-        &expected_fence.session_id,
-        &expected_fence.workspace_id,
-    )
-        .map_err(|error| request_failure(error.to_string()))?;
+    let attach =
+        ManagedAttachRequest::new(&expected_fence.session_id, &expected_fence.workspace_id)
+            .map_err(|error| request_failure(error.to_string()))?;
     let deadline = Instant::now() + HOST_START_TIMEOUT;
     catalog
         .wait_for_host_start(&expected_fence)
@@ -164,7 +160,8 @@ fn decide_claude_hook(
 ///
 /// - **Announced.** A provider can move its own process to another
 ///   conversation in place, as Claude does for `/clear`, `/resume` and
-///   `/branch`, and write no link a reader could follow. That process
+///   `/branch` and agy for `/new`, `/resume` and `/fork`, and write no link a
+///   reader could follow. That process
 ///   announcing the move is the evidence. Another process that inherited the
 ///   provider's environment and fence, such as a background copy of the
 ///   provider, is not the Host's provider process, and a gone generation's

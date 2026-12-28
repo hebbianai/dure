@@ -1,5 +1,3 @@
-#![cfg(not(windows))]
-
 mod accounts;
 mod resources;
 mod agent_naming;
@@ -55,7 +53,7 @@ mod files;
 #[path = "../../crates/dure-app/control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 mod folder_trust;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod freedesktop_notifications;
 mod full_window;
 mod presented_media;
@@ -81,12 +79,13 @@ mod launch_features;
 #[cfg(all(test, unix))]
 mod disposable_launch_home;
 mod launch_environment;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 mod appimage_launcher;
 mod login_shell;
 mod login_identity;
 #[cfg(target_os = "macos")]
 mod app_bundle_location;
+mod app_resources;
 #[cfg(target_os = "macos")]
 mod macos_dev_bundle;
 #[cfg(target_os = "macos")]
@@ -166,9 +165,7 @@ mod usage_launch;
 mod usage_recent_runtime;
 mod volume_identity;
 mod working_directory;
-#[cfg(test)]
-mod windows_managed_provider_launch;
-#[cfg(test)]
+#[cfg(any(windows, test))]
 mod windows_notifications;
 
 #[cfg(test)]
@@ -697,7 +694,7 @@ fn prepare_local_managed_create_launch(
     terminal_environment
         .validate()
         .map_err(|error| error.to_string())?;
-    let home = std::env::var("HOME").map_err(|error| error.to_string())?;
+    let home = crate::app_home::person_home_text()?;
     let selected_provider_state_environment = accounts::prepare_managed_provider_profile(
         &provider_id,
         &home,
@@ -1430,7 +1427,7 @@ struct AccountDirectory {
 /// 공유한다. Kimi는 기존 whole-directory alias를 유지한다.
 #[tauri::command(async)]
 fn create_account_dir(provider: String, name: String) -> Result<AccountDirectory, String> {
-    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let home = crate::app_home::person_home_text()?;
     let (app_root, _) = app_home::app_root_resolution()?;
     let (dir, created) = accounts::create_account_profile_directory_with_status(
         &provider,
@@ -1774,7 +1771,7 @@ fn copy_claude_session_command(from_cwd: String, to_cwd: String, conv_id: String
 
 #[tauri::command]
 fn home_dir() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/".into())
+    app_home::person_home_text().unwrap_or_else(|_| "/".into())
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -2308,8 +2305,9 @@ pub fn run() {
                 app.state::<account_usage_collector::AccountUsageCollector>()
                     .follow(backend_coordinator.handle()),
             );
+            let resources = app_resources::resource_dir(app)?;
             backend_coordinator
-                .start(app.path().resource_dir()?, app_instance, move || {
+                .start(resources, app_instance, move || {
                     if !notification_click_qa {
                         server::start(app_handle, cli_request_broker, app_instance);
                     }
@@ -2726,7 +2724,9 @@ pub fn run() {
             // The process ends without dropping the backend connections it
             // was still opening.
             dure_backend_transport::remove_held_ssh_folders();
-            // Nor the routes of its connections through jump hosts.
+            // Nor the routes of its connections through jump hosts, which Dure
+            // does not follow on Windows.
+            #[cfg(unix)]
             hmux_ssh_transport::end_routes();
         }
         #[cfg(target_os = "macos")]

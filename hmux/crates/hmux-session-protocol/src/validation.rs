@@ -904,7 +904,6 @@ fn validate_agent_state_report(
             if !safe_opaque_identity(previous)
                 || previous == &identity.conversation_id
                 || identity.expected_fence.is_none()
-                || frame.causality.is_none()
                 || frame.identity_only
             {
                 return Err(inconsistent("agent_state_report.conversation_continuation"));
@@ -2574,7 +2573,7 @@ mod tests {
     }
 
     #[test]
-    fn conversation_continuations_require_causality_and_an_exact_fence() {
+    fn conversation_continuations_require_an_exact_fence() {
         let report = crate::AgentStateReport {
             approval_request: None,
             question_request: None,
@@ -2607,18 +2606,23 @@ mod tests {
         let codec = FrameCodec::new(FrameLimits::default());
         let wire = frame(FrameBody::AgentStateReport(report.clone()));
         assert_eq!(codec.decode(&codec.encode(&wire).unwrap()).unwrap(), wire);
-        for invalid in 0..4 {
+        // agy's hooks carry no order.
+        let mut unordered = report.clone();
+        unordered.causality = None;
+        frame(FrameBody::AgentStateReport(unordered))
+            .validate(&FrameLimits::default())
+            .unwrap();
+        for invalid in 0..3 {
             let mut changed = report.clone();
             match invalid {
-                0 => changed.causality = None,
-                1 => {
+                0 => {
                     changed
                         .conversation_identity
                         .as_mut()
                         .unwrap()
                         .expected_fence = None
                 }
-                2 => {
+                1 => {
                     changed
                         .conversation_identity
                         .as_mut()

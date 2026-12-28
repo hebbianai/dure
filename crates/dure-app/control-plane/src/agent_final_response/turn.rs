@@ -402,14 +402,14 @@ async fn read_row(
             // The runtime can repeat TurnStarted after the kept user input.
             // The first one is where the turn began.
             turn.started_at_ms.get_or_insert(item.created_at_ms);
-            return Ok(());
+            Ok(())
         }
         AgentTimelineItemBodyV1::Message {
             role: AgentTimelineMessageRoleV1::Assistant,
             markdown,
         } => {
             turn.response = Some(markdown.clone());
-            return Ok(());
+            Ok(())
         }
         AgentTimelineItemBodyV1::Message {
             role: AgentTimelineMessageRoleV1::User,
@@ -426,7 +426,7 @@ async fn read_row(
                 taken,
                 by_person,
             });
-            return Ok(());
+            Ok(())
         }
         AgentTimelineItemBodyV1::Notice { .. }
         | AgentTimelineItemBodyV1::GoalContinuation { .. } => {
@@ -439,9 +439,9 @@ async fn read_row(
                 taken: taken(state, binding, item).await?,
                 by_person: false,
             });
-            return Ok(());
+            Ok(())
         }
-        _ => return Ok(()),
+        _ => Ok(()),
     }
 }
 
