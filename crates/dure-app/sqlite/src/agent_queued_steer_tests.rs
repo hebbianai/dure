@@ -575,7 +575,9 @@ async fn schema_one_hundred_and_one_gains_the_sent_inputs() {
 /// there. The same holds for a copy of the message that waited under a
 /// second ID and is refused as a steer: it would wait under one more. The
 /// notice of a cut turn that gives several messages again under that second
-/// ID still does: the others' words stay with it.
+/// ID still does, for the others' words. It goes on without the message
+/// where the rows of its turn are at hand (#5005, `agent_unread_message_tests`),
+/// which they are not here.
 #[tokio::test]
 async fn input_its_provider_refuses_does_not_wait_again_once_its_message_is_deleted() {
     let message = queued_input(1);
@@ -623,7 +625,7 @@ async fn input_its_provider_refuses_does_not_wait_again_once_its_message_is_dele
         held.unwrap().expect("the provider is given the input");
         if deleted {
             store
-                .withdraw_held_agent_input(session, &message.client_message_id)
+                .withdraw_held_agent_input(session, &message.client_message_id, 120)
                 .await
                 .unwrap();
         }
