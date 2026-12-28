@@ -20,6 +20,8 @@ import { resolveDefaultProvider } from "@/lib/agents/defaultProvider";
 import { cannotRunHere } from "@/lib/agents/windowsLimits";
 import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential";
 import { useHostBackend } from "@/components/agents/addAgent/useHostBackend";
+import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
+import { workNewBackendSetup } from "@/lib/work/workNewBackendSetup";
 import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import {
 	appAccountChoices,
@@ -137,8 +139,17 @@ export function useWorkNew(observe = true) {
 	const isRepo =
 		repository.state?.status === "repository" ||
 		(folder?.isRepo === true && repository.state?.status !== "not_repository");
-	const backend = useHostBackend(choices.hostId);
-	const profile = choices.hostId ? backend.profileId : "local";
+	const backend = useHostBackend(observe ? choices.hostId : null);
+	const done = backend.run?.phase === "done" ? backend.run : undefined;
+	useEffect(() => {
+		if (done) backend.retry();
+	}, [done, backend.retry]);
+	// A fresh route can answer before the watch replaces its old "gone" row.
+	const setupFinished = backend.profileId && done;
+	const backendSetup = setupFinished ? undefined : workNewBackendSetup(
+		choices, backend.row, backend.run, hostsCanHaveBackends(),
+	);
+	const profile = choices.hostId ? (backendSetup ? undefined : backend.profileId) : "local";
 	const logins = useBackendLogins(profile, choices.provider, {
 		open: state.open,
 		observe: true,
@@ -167,6 +178,9 @@ export function useWorkNew(observe = true) {
 					}
 				: providerCatalogSource(choices.provider, profile, account),
 	);
+	useEffect(() => {
+		if (setupFinished) void catalog.refresh();
+	}, [setupFinished]);
 	const models = catalogModelMenu(
 		choices.provider,
 		catalog.catalog?.models ?? [],
@@ -228,6 +242,7 @@ export function useWorkNew(observe = true) {
 	);
 
 	const offline =
+		!backendSetup &&
 		choices.hostId !== null &&
 		backend.known &&
 		backend.runs &&
@@ -252,6 +267,9 @@ export function useWorkNew(observe = true) {
 		checkout: chosenCheckout(choices),
 		repository,
 		backend,
+		checkingBackend: choices.hostId !== null && !backend.known,
+		backendSetup,
+		setupFinished,
 		profile,
 		conversations,
 		projects,
