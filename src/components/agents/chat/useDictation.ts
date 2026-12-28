@@ -154,15 +154,18 @@ export function useDictation({
 		run(async () => {
 			if (current.current === "listening") return finish(null);
 			if (current.current !== "idle") return;
-			const read = await provider.status();
-			setStatus(read);
-			if (read.model === "missing") return setPhase("asking");
-			if (read.model === "downloading") return setPhase("downloading");
-			// The composer went away while the model was looked for.
-			if (gone.current || !seen.current) return;
+			// Escape can end the turn while the model check is still on its way.
 			const opening = newTurn();
 			turn.current = opening;
 			setPhase("opening");
+			const read = await provider.status();
+			if (turn.current !== opening) return;
+			setStatus(read);
+			if (read.model !== "ready") {
+				turn.current = 0;
+				return setPhase(read.model === "missing" ? "asking" : "downloading");
+			}
+			if (gone.current || !seen.current) return release();
 			await provider.start(opening);
 			if (turn.current === opening) setPhase("listening");
 			// Released meanwhile, and perhaps before the app had heard of it.

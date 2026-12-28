@@ -132,6 +132,17 @@ export function ChatComposerShell({
 				<form
 					data-slot="chat-composer"
 					className="relative"
+					// A held shortcut can lose its modifier or move focus to
+					// Download. Sending and confirming both need a fresh press.
+					onKeyDownCapture={(event) => {
+						if (!event.repeat || composingKey(event.nativeEvent)) return;
+						const enter = event.key === "Enter";
+						const submit = enter && !event.shiftKey && event.target === draft.field.current;
+						const press = (enter || event.key === " ") && (event.target as Element).closest("button");
+						if (!submit && !press) return;
+						event.preventDefault();
+						event.stopPropagation();
+					}}
 					onSubmit={(event) => {
 						event.preventDefault();
 						draft.submit();

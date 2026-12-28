@@ -10,6 +10,8 @@ import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 
 const ipc = vi.hoisted(() => ({
+	model: "ready",
+	checked: Promise.resolve(),
 	recording: null as number | null,
 	words: null as { settled: string; provisional: string } | null,
 	ended: null as "full" | "gone" | null,
@@ -20,9 +22,9 @@ const ipc = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/ipc/dictation", () => ({
-	dictationStatus: async (turn?: number) => ({
+	dictationStatus: (turn?: number) => ipc.checked.then(() => ({
 		words: turn === ipc.recording ? ipc.words : null,
-		model: "ready",
+		model: ipc.model,
 		modelBytes: 1,
 		onGraphicsChip: true,
 		receivedBytes: 0,
@@ -30,7 +32,7 @@ vi.mock("@/lib/ipc/dictation", () => ({
 		recording: ipc.recording,
 		level: 0.3,
 		ended: ipc.ended,
-	}),
+	})),
 	dictationModelDownload: async () => undefined,
 	dictationStart: async (turn: number) => {
 		ipc.calls.push("start");
@@ -96,6 +98,8 @@ const settle = async () => {
 describe("the composer's microphone", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
+		ipc.model = "ready";
+		ipc.checked = Promise.resolve();
 		ipc.recording = null;
 		ipc.ended = null;
 		ipc.words = null;
@@ -158,6 +162,9 @@ describe("the composer's microphone", () => {
 		render(<Composer sent={sent} />);
 		fireEvent.keyDown(draft(), alternate);
 		await settle();
+		expect(fireEvent.keyDown(draft(), { key: "Enter", repeat: true })).toBe(false);
+		await settle();
+		expect(ipc.calls).toEqual(["start"]);
 		fireEvent.keyDown(draft(), alternate);
 		await settle();
 		expect(fireEvent.keyDown(draft(), { ...alternate, repeat: true })).toBe(false);
@@ -165,6 +172,33 @@ describe("the composer's microphone", () => {
 		await settle();
 		expect(draft().value).toBe("테스트 돌려줘");
 		expect(sent).not.toHaveBeenCalled();
+	});
+
+	it("requires a fresh press after the download question takes focus", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		ipc.model = "missing";
+		useStore.getState().setShortcutOverride("toggle-dictation", { key: "enter", mod: true, shift: false, alt: false });
+		render(<Composer />);
+		fireEvent.keyDown(draft(), { key: "Enter", ctrlKey: true });
+		await settle();
+		const download = screen.getByRole("button", { name: t("agents.chat.dictation.download") });
+		expect(document.activeElement).toBe(download);
+		expect(fireEvent.keyDown(download, { key: "Enter", repeat: true })).toBe(false);
+		expect(fireEvent.keyDown(download, { key: "Enter" })).toBe(true);
+	});
+
+	it("lets Escape cancel a start while the model check is pending", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		let respond = () => {};
+		ipc.checked = new Promise((resolve) => (respond = resolve));
+		render(<Composer />);
+		fireEvent.keyDown(draft(), dictate);
+		await settle();
+		expect(fireEvent.keyDown(draft(), { key: "Escape" })).toBe(false);
+		respond();
+		await settle();
+		expect(ipc.calls).toEqual(["cancel"]);
+		expect(ipc.recording).toBeNull();
 	});
 
 	it("follows a changed or cleared binding and leaves the saved draft alone on Escape or a switch", async () => {
