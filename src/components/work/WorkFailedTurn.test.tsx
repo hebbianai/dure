@@ -1554,7 +1554,8 @@ function closedStart(unconfirmed: boolean) {
 	return {
 		page: {
 			...page,
-			latestFailure: { itemId: "start-2", createdAtMs: 5, reason: "provider_error" as const, userInput: "Review the login" },
+			// Its own time: an earlier test answered the failure of another.
+			latestFailure: { itemId: "start-2", createdAtMs: 15_030, reason: "provider_error" as const, userInput: "Review the login" },
 			rows: [
 				at(0, { type: "message", role: "user", markdown: "Review the login" }),
 				...(unconfirmed ? [at(1, { type: "error", code: "agent_conversation_turn_unconfirmed", message: DELIVERY_UNCONFIRMED_WORDS })] : []),
@@ -1566,8 +1567,6 @@ function closedStart(unconfirmed: boolean) {
 
 it("says that a message's delivery is not confirmed, without a failure's colour, and sends it again", async () => {
 	const names = () => screen.getAllByRole("button").map((button) => button.textContent);
-	// An earlier test's launch may still be switching its model.
-	calls.launch.mockReturnValue(undefined);
 	failed("provider_error", closedStart(false));
 	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.providerError"));
 	expect(names()).toContain(t("agents.chat.recovery.goOn"));
