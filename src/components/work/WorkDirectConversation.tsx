@@ -3,7 +3,7 @@ import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
+import { offerStands, startNote, startNoteReset } from "@/lib/work/startPlaceNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { PanelRight, ScrollText, SquareChevronRight, SquareTerminal, X } from "lucide-react";
@@ -790,8 +790,6 @@ function DirectTimeline({
 		!(messages ?? []).some((message) =>
 			message.seq > started.seq && (!(started.accountNotice || started.placeNotice) || message.author === snapshot.viewer),
 		);
-	const writtenSince = startedIt &&
-		(messages ?? []).some((message) => message.seq > started.seq && message.author === snapshot.viewer);
 	const reset = startedHere ? startNoteReset(started) : undefined;
 	const expired = useClockValue((now) => reset !== undefined && now >= reset, reset !== undefined);
 	const notice = startedHere && startNote(
@@ -858,7 +856,7 @@ function DirectTimeline({
 					notice={notice || undefined}
 				/>
 			)}
-			{startedIt && started.cloudOffer && !writtenSince && <WorkCloudOffer key={started.requestId} started={started} />}
+			{startedIt && offerStands(started, messages, snapshot.viewer) && <WorkCloudOffer key={started.requestId} started={started} />}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while
 			    its backend is away, and says so over the box. */}
