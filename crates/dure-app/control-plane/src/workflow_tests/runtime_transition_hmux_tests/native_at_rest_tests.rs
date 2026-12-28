@@ -5,8 +5,8 @@
 //! the Chat runtime's programs too.
 
 use super::native_account_recovery_tests::{
-    Adopted, NativeRecovery, claude_at_a_limit, host, iso_now, latest_session,
-    native_recovery_adopted,
+    Adopted, NativeRecovery, claude_at_a_limit, continue_after_reset_only, host, iso_now,
+    latest_session, native_recovery_adopted, record_full_window, recovery_rows,
 };
 use super::*;
 use crate::agent_runtime_transition_apply::{Look, Tried, try_at_rest_locked};
@@ -1544,6 +1544,49 @@ async fn a_persons_account_choice_goes_before_recovery() {
     // Recovery finds the Agent moved by its person, and moves it no further.
     assert!(!hold.owns(), "{hold:?}: {shown}");
     stop(&state, &agent_id, "recovery-close").await;
+}
+
+/// Recovery waits for the limit's reset; its person changes the model now.
+/// The wait ends with the terminal it was for, so nothing tells the Agent to
+/// go on a second time at the reset (#4621).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_change_of_model_ends_the_wait_for_the_reset() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        prompts,
+        ..
+    } = native_recovery_adopted("at-rest-reset-wait", Adopted::WithItsLogin).await;
+    continue_after_reset_only(&state, "at-rest-reset-wait").await;
+    record_full_window(&state, (now_ms().unwrap() / 1000 + 60 * 60) * 1000);
+    state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::UsageLimit));
+    let hold = agent_recovery::advance(&state, &agent_id).await.unwrap();
+    assert!(
+        matches!(hold, agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_)),
+        "{hold:?}"
+    );
+    assert_eq!(recovery_rows(&state, &agent_id).await, 1);
+
+    let changed = ask(
+        &state,
+        "reset-wait-model",
+        &change(&agent_id, Some(model(MODEL))),
+        json!({"goesOn": true}),
+    )
+    .await
+    .unwrap();
+    assert!(changed.get("receipt").is_some(), "{changed}");
+    assert_eq!(selection(&state, &agent_id).await.model, model(MODEL).model);
+    assert_eq!(hmux.requests().len(), 2);
+
+    let hold = agent_recovery::advance(&state, &agent_id).await.unwrap();
+    assert!(!hold.owns(), "{hold:?}");
+    assert_eq!(recovery_rows(&state, &agent_id).await, 0);
+    assert!(prompts.requests().is_empty());
+    stop(&state, &agent_id, "reset-wait-close").await;
 }
 
 /// After a resume a runtime's login is known by its account alone, and

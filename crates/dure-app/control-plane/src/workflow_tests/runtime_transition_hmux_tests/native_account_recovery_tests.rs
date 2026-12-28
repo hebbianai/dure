@@ -20,7 +20,7 @@ pub(super) struct NativeRecovery {
     pub(super) agent_id: AgentIdV1,
     pub(super) source: WorkflowSessionGenerationV1,
     pub(super) accounts: Vec<ProviderRecoveryAccountV1>,
-    prompts: FakePromptDeliverer,
+    pub(super) prompts: FakePromptDeliverer,
 }
 
 /// A running terminal Agent on account A of a recovery pool [A, B], whose
@@ -328,7 +328,7 @@ pub(super) async fn current_generation(
 
 /// Turns account switching off and continuing after a reset on, so a limit
 /// has no account to move to.
-async fn continue_after_reset_only(state: &ServiceState, key: &str) {
+pub(super) async fn continue_after_reset_only(state: &ServiceState, key: &str) {
     state
         .store
         .put_provider_recovery_policy(
@@ -411,7 +411,7 @@ async fn signed_out_switches(state: &ServiceState) -> serde_json::Value {
         .clone()
 }
 
-async fn recovery_rows(state: &ServiceState, agent_id: &AgentIdV1) -> usize {
+pub(super) async fn recovery_rows(state: &ServiceState, agent_id: &AgentIdV1) -> usize {
     state
         .store
         .agent_native_recovery_candidates(None, 128)
