@@ -507,7 +507,8 @@ async fn switched_terminal(
     AgentIdV1,
     String,
 ) {
-    switch_with_handover(target, outcomes, false).await
+    // Keep the shared phone and desktop setup off the startup-dialog test's stack.
+    Box::pin(switch_with_handover(target, outcomes, false)).await
 }
 
 async fn switch_with_handover(
