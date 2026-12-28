@@ -170,9 +170,21 @@ pub(super) async fn admit_terminal(
             )),
         );
     }
+    admit_conversation(state, source, target_provider, conversation).await
+}
+
+/// The second half of [`admit_terminal`], which holds for a terminal that has
+/// already stopped too.
+pub(super) async fn admit_conversation(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    target_provider: &ProviderIdV1,
+    conversation: Option<&str>,
+) -> Result<(), crate::BackendDispatchError> {
     let Some(conversation) = conversation else {
         return Ok(());
     };
+    let target = dure_app::provider_display_name(target_provider.as_str());
     if provider_handover::read_terminal(state, source, conversation)
         .await
         .is_some()

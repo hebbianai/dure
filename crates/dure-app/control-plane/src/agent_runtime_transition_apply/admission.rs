@@ -836,6 +836,17 @@ async fn load_or_admit(
                 if body.only_if_ended && !source_already_stopped {
                     return Err(source_not_ended());
                 }
+                if let (Some(target_provider), AgentRuntimeBindingAuthorityV1::NativeCli { .. }) =
+                    (&target_provider, &authority)
+                {
+                    provider_move::admit_conversation(
+                        state,
+                        &source,
+                        target_provider,
+                        authority.provider_conversation_ref(),
+                    )
+                    .await?;
+                }
                 let mut in_place = false;
                 if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority {
                     if !source_already_stopped {

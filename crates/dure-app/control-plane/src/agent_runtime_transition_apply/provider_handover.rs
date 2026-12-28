@@ -127,6 +127,26 @@ fn transcript_bodies(activity: ProviderConversationActivity) -> Vec<AgentTimelin
                 )
         })
         .unwrap_or_default();
+    // Work a background task's end or a scheduled prompt starts has no input of
+    // its own here, so an answer ends the turn only when nothing follows it.
+    let finished = activity
+        .transcript
+        .final_response
+        .as_deref()
+        .is_some_and(|response| {
+            let answer = entries.iter().rposition(|entry| {
+                entry.role == ConversationTurnRole::Agent && entry.text == response
+            });
+            answer.is_none_or(|answer| {
+                entries[answer + 1..]
+                    .iter()
+                    .all(|entry| entry.origin.is_some())
+                    && activity
+                        .tools
+                        .iter()
+                        .all(|call| call.after_entries <= answer)
+            })
+        });
     let mut tools = activity.tools.into_iter().peekable();
     let mut bodies = Vec::new();
     for index in 0..=entries.len() {
@@ -147,8 +167,12 @@ fn transcript_bodies(activity: ProviderConversationActivity) -> Vec<AgentTimelin
         if index == turn {
             bodies.push(lifecycle(AgentTimelineLifecycleStateV1::TurnStarted));
         }
-        // What neither the person nor the agent said, such as Dure's own wake.
-        let Some(entry) = entries.get(index).filter(|entry| entry.origin.is_none()) else {
+        // What neither the person nor the agent said, such as Dure's own wake
+        // or the provider's word that a limit stopped it.
+        let Some(entry) = entries
+            .get(index)
+            .filter(|entry| entry.origin.is_none() && !entry.reports_error)
+        else {
             continue;
         };
         bodies.push(AgentTimelineItemBodyV1::Message {
@@ -159,7 +183,7 @@ fn transcript_bodies(activity: ProviderConversationActivity) -> Vec<AgentTimelin
             markdown: entry.text.clone(),
         });
     }
-    if activity.transcript.final_response.is_some() {
+    if finished {
         bodies.push(lifecycle(AgentTimelineLifecycleStateV1::TurnCompleted));
     }
     bodies
@@ -784,9 +808,33 @@ mod tests {
         assert!(stopped.ends_with("Go on from where the last turn stopped."));
         // `dure transcript` reads the new conversation there.
         assert!(!stopped.contains("dure transcript"));
-        let finished = told(&read(
-            started + &assistant(json!([{ "type": "text", "text": "Fixed." }]), "end_turn"),
+        // The limit's own message is not the agent's last word.
+        let limit = line(json!({
+            "type": "assistant", "isApiErrorMessage": true, "error": "rate_limit",
+            "message": { "role": "assistant", "stop_reason": "stop_sequence", "content": [
+                { "type": "text", "text": "You've hit your session limit · resets 4pm" }] }
+        }));
+        assert_eq!(told(&read(started.clone() + &limit)), stopped);
+        let answered =
+            started + &assistant(json!([{ "type": "text", "text": "Fixed." }]), "end_turn");
+        // A background task's end started more work, which the limit stopped.
+        let went_on = told(&read(
+            answered.clone()
+                + &line(json!({
+                    "type": "user", "origin": { "kind": "task-notification" },
+                    "message": { "role": "user", "content": "The build finished." }
+                }))
+                + &assistant(
+                    json!([{ "type": "tool_use", "id": "call-2", "name": "Bash",
+                        "input": { "command": "git push" } }]),
+                    "tool_use",
+                )
+                + &limit,
         ));
+        assert!(went_on.contains(" and stopped before it finished:"));
+        assert!(went_on.contains("Its last words to the person: \"Fixed.\""));
+        assert!(went_on.ends_with("Go on from where the last turn stopped."));
+        let finished = told(&read(answered));
         assert!(finished.contains("Its last words to the person: \"Fixed.\""));
         assert!(
             finished.ends_with(

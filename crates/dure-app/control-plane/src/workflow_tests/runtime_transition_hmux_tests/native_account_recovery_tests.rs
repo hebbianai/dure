@@ -2864,11 +2864,49 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
 
     fixture.write_records(&[
         asked_for_semicolons(),
-        serde_json::json!({ "type": "assistant", "sessionId": CONVERSATION,
+        json!({ "type": "assistant", "sessionId": CONVERSATION, "timestamp": iso_now(),
+            "message": { "role": "assistant", "stop_reason": "tool_use", "content": [
+                { "type": "tool_use", "id": "wakeup-1", "name": "ScheduleWakeup", "input": {
+                    "delaySeconds": 900, "reason": "Watch it", "prompt": "Check the deploy" } }
+            ] } }),
+        json!({ "type": "user", "sessionId": CONVERSATION, "timestamp": iso_now(),
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "wakeup-1", "content": "ok" }] },
+            "toolUseResult": { "scheduledFor": now_ms().unwrap() + 900_000,
+                "clampedDelaySeconds": 900, "wasClamped": false, "endsTurnWhenAlone": false } }),
+        json!({ "type": "assistant", "sessionId": CONVERSATION,
             "message": { "role": "assistant", "stop_reason": "tool_use", "content": [
                 { "type": "tool_use", "id": "call-1", "name": "Bash",
                   "input": { "command": "cargo test" } }] } }),
+        json!({ "type": "assistant", "sessionId": CONVERSATION, "isApiErrorMessage": true,
+            "error": "rate_limit",
+            "message": { "role": "assistant", "stop_reason": "stop_sequence", "content": [
+                { "type": "text", "text": "You've hit your session limit · resets 4pm" }] } }),
     ]);
+    // Unsent text keeps the terminal. Once it is cleared, as the refusal asks,
+    // the keys that did so no longer do.
+    let controller = hmux_client::LocalSessionCatalog::new(&fixture.hmux.discovery)
+        .open(&hmux_client::SessionSelector::new(
+            &fixture.source.session_id,
+            Some(fixture.source.workspace_id.clone()),
+        ))
+        .unwrap();
+    controller.send_input(b"ab".to_vec()).unwrap();
+    let unsent = agent_runtime_transition_apply::apply(state, "move-unsent", ask())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unsent.details.as_ref().unwrap()["reasonCode"],
+        "controller_input_pending",
+        "{unsent:?}"
+    );
+    assert!(
+        fixture
+            .hmux
+            .session(&fixture.source)
+            .same_generation(&original)
+    );
+    controller.send_input(b"\x7f\x7f".to_vec()).unwrap();
     agent_runtime_transition_apply::apply(state, "move-to-codex", ask())
         .await
         .unwrap();
@@ -2899,10 +2937,13 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
         "Until now it ran on Claude Code; the person moved it to Codex.",
         "Export as CSV with semicolons.",
         "- [no result] Bash: cargo test",
+        "to do this: \"Check the deploy\", ended with the earlier session.",
         "Go on from where the last turn stopped.",
     ] {
         assert!(typed[0].handoff.contains(told), "{}", typed[0].handoff);
     }
+    assert!(!typed[0].handoff.contains("You've hit your session limit"));
+    assert!(inspect(state, &fixture.agent_id).await["receipt"]["scheduleNotice"].is_null());
 
     // The same request again moves nothing and tells nothing twice.
     agent_runtime_transition_apply::apply(state, "move-to-codex", ask())
@@ -2915,7 +2956,9 @@ async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
 
 /// A backend that quits between the source's stop and the target's start
 /// (#2857) finishes the move once one is back: in Codex's terminal, told once,
-/// and the source never starts again.
+/// and the source never starts again. Where the new terminal's Host still
+/// holds what it is told as that backend quits too, the next one says that it
+/// may not have arrived.
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_uses_real_hmux() {
@@ -2927,9 +2970,13 @@ async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_use
         mut state,
         agent_id,
         source,
-        prompts,
         ..
     } = fixture;
+    let prompts = FakePromptDeliverer::new(vec![DeliveryOutcome::Fail(
+        workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
+        true,
+    )]);
+    state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     let original = hmux.session(&source);
     hmux.defer_next_launch("qa_target_launch_deferred");
     let cut = agent_runtime_transition_apply::apply(&state, "cut-move", ask())
@@ -2945,7 +2992,7 @@ async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_use
             .await
             .unwrap(),
     );
-    let state = Arc::new(state);
+    let mut state = Arc::new(state);
     let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(&state)));
     let told = eventually(async || {
         inspect(&state, &agent_id).await["state"] == "stable" && !prompts.requests().is_empty()
@@ -2965,6 +3012,17 @@ async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_use
     assert_eq!(typed.len(), 1);
     assert_eq!(typed[0].session.provider_id.as_str(), "codex");
     assert!(typed[0].handoff.contains("Export as CSV with semicolons."));
+    let notice = async |state: &ServiceState| {
+        inspect(state, &agent_id).await["receipt"]["scheduleNotice"].clone()
+    };
+    assert!(notice(&state).await.is_null(), "it is on its way");
+    Arc::get_mut(&mut state)
+        .expect("recovery let go of the state")
+        .first_prompts = Default::default();
+    assert_eq!(
+        notice(&state).await,
+        json!({ "state": "uncertain", "revision": 1, "handover": true })
+    );
     agent_runtime_close_apply::apply(
         &state,
         "close-cut-move-fixture",

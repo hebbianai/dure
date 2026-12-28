@@ -771,6 +771,23 @@ async fn a_terminal_with_unsent_text_or_asked_into_a_chat_is_left_as_it_was() {
         "{}",
         unsent.message
     );
+    // So it is while its conversation can't be read.
+    super::project_move_tests::write_restart_inspection_for(
+        &mut fixture.state,
+        "claude",
+        serde_json::json!({ "attention": "error", "attention_id": "attention-4",
+            "turn_failure": "usage_limit" }),
+        false,
+        None,
+        "conversation-1",
+    );
+    let unread = agent_runtime_transition_apply::apply(&fixture.state, "unread", ask(terminal))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unread.code,
+        "agent_runtime_provider_conversation_unavailable"
+    );
     let into_chat = agent_runtime_transition_apply::apply(
         &fixture.state,
         "into-chat",

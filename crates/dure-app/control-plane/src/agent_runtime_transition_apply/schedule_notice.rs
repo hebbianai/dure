@@ -58,22 +58,56 @@ async fn record(
     Ok(())
 }
 
-pub(super) async fn missed(
-    state: &ServiceState,
-    attempt: &OperationIdV1,
-    uncertain: bool,
-) -> Result<(), &'static str> {
-    let id = delivery_id(attempt);
+/// Records the delivery, unless it stands already.
+async fn open(state: &ServiceState, id: &OperationIdV1) -> Result<(), &'static str> {
+    let known = state.store.operation_receipt(id).await;
+    if known.map_err(|_| UNCONFIRMED)?.is_some() {
+        return Ok(());
+    }
     record(
         state,
-        &id,
+        id,
         1,
         Event::Started {
             idempotency_key: id.as_str().into(),
             operation_kind: "schedule_notice".into(),
         },
     )
-    .await?;
+    .await
+}
+
+/// Records that a handover is about to be sent, before the commit of the move
+/// that owes it: a backend that ends before it heard what became of the
+/// handover leaves it uncertain for the next one, not forgotten. While this
+/// backend is sending it, nothing is said of it ([`pending`]).
+pub(super) async fn begin(state: &ServiceState, attempt: &OperationIdV1) {
+    let id = delivery_id(attempt);
+    state.first_prompts.sending(&id);
+    // The move goes on either way: its agent has already stopped.
+    let _ = open(state, &id).await;
+}
+
+/// The move `begin` spoke of did not commit here, so nothing is sent.
+pub(super) fn left(state: &ServiceState, attempt: &OperationIdV1) {
+    state.first_prompts.sent(&delivery_id(attempt));
+}
+
+/// The session has what was sent. Only a handover records that.
+pub(super) async fn told(state: &ServiceState, attempt: &OperationIdV1) {
+    let id = delivery_id(attempt);
+    if state.first_prompts.sent(&id) {
+        let _ = record(state, &id, 2, Event::Succeeded { result_code: None }).await;
+    }
+}
+
+pub(super) async fn missed(
+    state: &ServiceState,
+    attempt: &OperationIdV1,
+    uncertain: bool,
+) -> Result<(), &'static str> {
+    let id = delivery_id(attempt);
+    state.first_prompts.sent(&id);
+    open(state, &id).await?;
     if !uncertain {
         record(
             state,
@@ -102,6 +136,9 @@ pub(super) async fn pending(
         return Ok(None);
     }
     let id = delivery_id(native::target_attempt_operation_id(transition));
+    if state.first_prompts.is_sending(&id) {
+        return Ok(None);
+    }
     let Some(receipt) = state
         .store
         .operation_receipt(&id)
@@ -148,8 +185,10 @@ pub(crate) async fn retry(
     let intent = &transition.intent;
     let id = delivery_id(native::target_attempt_operation_id(&transition));
     let handoff = if intent.moves_provider() {
+        // Unread, nothing is sent and the retry stays open.
         successor_prompt::moved_target_handover(state, &transition, &binding)
             .await
+            .ok_or("agent_runtime_provider_conversation_unavailable")?
             .text
     } else {
         let prompts = intent.pending_scheduled_prompts.as_deref().ok_or(CHANGED)?;

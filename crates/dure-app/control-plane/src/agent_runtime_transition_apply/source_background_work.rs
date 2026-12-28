@@ -638,15 +638,40 @@ fn named_prompts(prompts: &[AgentRuntimeScheduledPromptV1]) -> String {
 
 /// What a move to another provider ended: that provider has none of the
 /// source's schedules (#2857).
-pub(super) fn ended_prompts_notice(prompts: &[AgentRuntimeScheduledPromptV1]) -> String {
-    if prompts.is_empty() {
-        return String::new();
+pub(super) fn ended_work_notice(
+    prompts: &[AgentRuntimeScheduledPromptV1],
+    wakeup: Option<&PendingWakeup>,
+    workflows: &[CutOffWorkflow],
+) -> String {
+    let mut ended = String::new();
+    if !prompts.is_empty() {
+        ended += &format!(
+            " These prompts you had scheduled ended with the earlier session: {}.",
+            named_prompts(prompts)
+        );
     }
-    format!(
-        "\n\nThese prompts you had scheduled ended with the earlier session: {}. Tell the person \
-         if the work needs them.",
-        named_prompts(prompts)
-    )
+    if let Some(wakeup) = wakeup {
+        let at = i64::try_from(wakeup.due_unix_ms)
+            .ok()
+            .and_then(utc)
+            .unwrap_or_default();
+        ended += &format!(" The wakeup you had set for {at}");
+        // As JSON, so that no character of it reaches the terminal as a key.
+        let prompt = serde_json::Value::from(wakeup.prompt.as_str()).to_string();
+        if prompt.len() <= MAX_WAKEUP_CALL_BYTES && !prompt.chars().any(char::is_control) {
+            ended += &format!(", to do this: {prompt},");
+        }
+        ended += " ended with the earlier session.";
+    }
+    if !ended.is_empty() {
+        ended += " Tell the person if the work needs them.";
+    }
+    ended += &cut_off_workflows_notice(workflows);
+    if ended.is_empty() {
+        ended
+    } else {
+        format!("\n\n{}", ended.trim_start())
+    }
 }
 
 /// What a gap adds after the jobs: one that carried over still missed a run

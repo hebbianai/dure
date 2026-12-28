@@ -17,7 +17,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dure_app::WorkflowSessionGenerationV1;
+use dure_app::{OperationIdV1, WorkflowSessionGenerationV1};
 use hmux_session_protocol::{FreshPromptLetGoReason, FreshPromptProjection, FreshPromptState};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -101,6 +101,9 @@ const ANSWERS_KEPT: usize = 4096;
 pub(crate) struct FirstPrompts {
     known: Mutex<Known>,
     added: Notify,
+    /// The handovers this backend is sending now, by their delivery: what
+    /// became of them is not known yet, and no other backend's to say.
+    sending: Mutex<HashSet<OperationIdV1>>,
 }
 
 #[derive(Default)]
@@ -130,6 +133,23 @@ impl FirstPrompts {
         known.queue.push_back(HeldPrompt { session, sender });
         drop(known);
         self.added.notify_one();
+    }
+
+    pub(crate) fn sending(&self, delivery: &OperationIdV1) {
+        self.handovers().insert(delivery.clone());
+    }
+
+    /// Whether it was being sent until now.
+    pub(crate) fn sent(&self, delivery: &OperationIdV1) -> bool {
+        self.handovers().remove(delivery)
+    }
+
+    pub(crate) fn is_sending(&self, delivery: &OperationIdV1) -> bool {
+        self.handovers().contains(delivery)
+    }
+
+    fn handovers(&self) -> std::sync::MutexGuard<'_, HashSet<OperationIdV1>> {
+        self.sending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn known(&self) -> std::sync::MutexGuard<'_, Known> {

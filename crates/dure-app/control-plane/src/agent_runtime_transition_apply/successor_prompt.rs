@@ -57,8 +57,8 @@ use super::native::target_attempt_operation_id;
 use super::provider_handover;
 use super::session_settings::{provider_home, unwritten_before};
 use super::source_background_work::{
-    RestartGap, cut_off_workflows, dropped_wakeup, ended_prompts_notice, restored_session_notice,
-    restored_work, scheduled_prompts_notice, session_continuation_addons,
+    RestartGap, cut_off_workflows, dropped_wakeup, ended_work_notice, pending_scheduled_prompts,
+    restored_session_notice, restored_work, scheduled_prompts_notice, session_continuation_addons,
 };
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::{ACCOUNT_MOVE_ENDED, SESSION_RESTART_ENDED};
@@ -509,8 +509,13 @@ pub(crate) async fn tell_moved_target(
     let Some(target) = committed.target_authority.as_ref() else {
         return;
     };
-    let notice = moved_target_handover(state, committed, target).await;
     let operation_id = target_attempt_operation_id(committed);
+    let Some(notice) = moved_target_handover(state, committed, target).await else {
+        // Told without it, the new session would take the work for done.
+        not_told(operation_id, false);
+        let _ = super::schedule_notice::missed(state, operation_id, false).await;
+        return;
+    };
     match target {
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
             tell_conversation(state, binding, notice, operation_id).await;
@@ -537,33 +542,47 @@ pub(crate) async fn tell_moved_target(
     }
 }
 
-/// The whole handover for `target`, with what the source left running.
+/// The whole handover for `target`, with what the source left running and
+/// what ended with it; `None` where a terminal's conversation can't be read,
+/// since its new session has nothing else of the work.
 pub(super) async fn moved_target_handover(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
     target: &AgentRuntimeBindingAuthorityV1,
-) -> SuccessorNotice {
+) -> Option<SuccessorNotice> {
     let intent = &committed.intent;
+    let source = &intent.source;
+    let conversation = intent.provider_conversation_ref.as_option();
     let rows = match target {
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
             provider_handover::read(state, binding).await
         }
-        AgentRuntimeBindingAuthorityV1::NativeCli { .. } => {
-            match intent.provider_conversation_ref.as_option() {
-                Some(conversation) => {
-                    provider_handover::read_terminal(state, &intent.source, conversation).await
-                }
-                None => None,
+        AgentRuntimeBindingAuthorityV1::NativeCli { .. } => match conversation {
+            Some(conversation) => {
+                Some(provider_handover::read_terminal(state, source, conversation).await?)
             }
-        }
+            None => None,
+        },
     };
     let by_itself = recovery_continues(state, intent).await;
     let mut notice = moved_target_notice(intent, by_itself, rows.as_deref());
-    if let Some(prompts) = intent.pending_scheduled_prompts.as_deref() {
-        notice.text += &ended_prompts_notice(prompts);
+    if let Some(conversation) = conversation {
+        // At a limit nothing named the prompts before the stop.
+        let prompts = match &intent.pending_scheduled_prompts {
+            Some(prompts) => prompts.clone(),
+            None => pending_scheduled_prompts(state, source, conversation)
+                .await
+                .unwrap_or_default(),
+        };
+        let as_of = u64::try_from(intent.requested_at_ms).unwrap_or_default();
+        let started_at = u64::try_from(committed.updated_at_ms).unwrap_or(as_of);
+        let wakeup = dropped_wakeup(state, source, None, conversation, as_of).await;
+        let workflows =
+            cut_off_workflows(state, source, None, conversation, as_of, started_at).await;
+        notice.text += &ended_work_notice(&prompts, wakeup.as_ref(), &workflows);
     }
     notice.text += &left_work::look_again(state, committed).await.text();
-    notice
+    Some(notice)
 }
 
 /// The handover `intent` gives the provider it moved the Agent to, which the
@@ -702,7 +721,10 @@ async fn send_successor_prompt(
         start_wait,
     };
     let host = match state.workflow_prompt_deliverer.deliver(delivery).await {
-        Ok(_) => return None,
+        Ok(_) => {
+            super::schedule_notice::told(state, operation_id).await;
+            return None;
+        }
         // Kept for the agent's start: what becomes of it then is followed.
         Err(failure) if failure.code == WORKFLOW_PROMPT_HELD_FOR_START => {
             let held = HeldNotice {
@@ -725,6 +747,7 @@ async fn send_successor_prompt(
             .await
             .is_ok()
     {
+        super::schedule_notice::told(state, operation_id).await;
         return None;
     }
     not_told(operation_id, host.may_have_written);
@@ -758,7 +781,10 @@ impl HeldNotice {
         answer: FirstPrompt,
     ) {
         let uncertain = match answer {
-            FirstPrompt::NotSaid | FirstPrompt::Written => return,
+            FirstPrompt::NotSaid | FirstPrompt::Written => {
+                super::schedule_notice::told(state, &self.operation_id).await;
+                return;
+            }
             FirstPrompt::LetGo(_) => {
                 let message = inbox_message(self.notice, &self.operation_id);
                 if AgentInbox::Session(session.clone())
@@ -766,6 +792,7 @@ impl HeldNotice {
                     .await
                     .is_ok()
                 {
+                    super::schedule_notice::told(state, &self.operation_id).await;
                     return;
                 }
                 false

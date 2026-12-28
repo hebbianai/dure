@@ -119,6 +119,19 @@ pub(super) async fn stop_source(
                 if !inspection.is_exited_exact() {
                     let provider = inspection.live_provider_process();
                     left_work::note(state, operation_id, provider).await;
+                    if transition.intent.moves_provider() {
+                        // Nothing fences this stop to an empty prompt, so the
+                        // last thing before it is another look.
+                        if let SourceObservation::Inspected(now) =
+                            observe_source(state, &transition.intent.source, authority).await?
+                        {
+                            admit_stop(transition, &now)?;
+                            if !now.is_exited_exact() && now.controller_input_pending != Some(false)
+                            {
+                                return Err(kept_busy(AgentBusyReason::StateUnavailable));
+                            }
+                        }
+                    }
                     stop_exact(
                         state,
                         authority,
@@ -221,6 +234,27 @@ pub(super) async fn stop_source(
                     let held_until =
                         *held_until.get_or_insert_with(|| Instant::now() + HELD_INPUT_TIMEOUT);
                     if cause != KeptCause::HostReportsChange || Instant::now() >= held_until {
+                        // At the limit the Host refuses for any key pressed
+                        // since, also one that emptied the prompt again
+                        // (#2857). The look just taken shows an empty prompt,
+                        // which is all a move to another provider waits for.
+                        if cause == KeptCause::HostReportsChange
+                            && transition.intent.moves_provider()
+                            && refreshed.limit_failure().is_some()
+                            && refreshed.controller_input_pending == Some(false)
+                        {
+                            stop_exact(
+                                state,
+                                authority,
+                                Some(conversation.clone()),
+                                &workspace,
+                                stop_identity(operation_id, 0),
+                                None,
+                            )
+                            .await
+                            .map_err(SourceStopFailure::from)?;
+                            break;
+                        }
                         return Err(cause.into());
                     }
                     tokio::time::sleep(HELD_INPUT_PAUSE).await;
@@ -446,7 +480,10 @@ fn admit_stop(
         inspection,
     )
     .map_err(|_| KeptCause::NotAsPlanned)?;
-    if transition.intent.moves_provider() && inspection.holds_unsent_text() {
+    if transition.intent.moves_provider()
+        && !inspection.is_exited_exact()
+        && inspection.holds_unsent_text()
+    {
         return Err(kept_busy(AgentBusyReason::InputPending));
     }
     // A restart that accepted ending background work at admission still checks

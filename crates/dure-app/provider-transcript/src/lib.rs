@@ -113,6 +113,11 @@ pub struct ProviderTranscriptEntry {
     /// answer a phone ([`hub`]), never sent to a view.
     #[serde(skip)]
     pub attached_files: Vec<TranscriptFileReference>,
+    /// Whether the provider wrote it to say that an error stopped the turn,
+    /// such as its limit: a view shows it as the agent's text, but the agent
+    /// did not say it.
+    #[serde(skip)]
+    pub reports_error: bool,
 }
 
 /// What an entry is that neither the person nor the agent said.
@@ -162,6 +167,7 @@ impl ProviderTranscriptEntry {
             attachments,
             origin,
             attached_files: Vec::new(),
+            reports_error: false,
         }
     }
 
@@ -208,6 +214,7 @@ impl ProviderTranscriptEntry {
                 trigger,
                 command: None,
             }),
+            reports_error: false,
         }
     }
 
@@ -1055,6 +1062,7 @@ fn read_window(
                 };
                 let mut made = ProviderTranscriptEntry::new(role, text, attachments);
                 made.attached_files = attached_files;
+                made.reports_error = provider == "claude" && claude_main_thread_error(&value);
                 entry = Some(made);
             }
         } else {
