@@ -18,6 +18,7 @@ import {
   collectScheduleCommand,
   collectScheduleUpdate,
   formatScheduleCommand,
+  MAX_SCHEDULE_OCCURRENCES,
 } from "../cli/lib/schedule-client.mjs";
 
 const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
@@ -434,6 +435,24 @@ describe("dure schedule", () => {
       error: { code: "backend_schedule_request_invalid" },
     });
   });
+
+  it.each([[MAX_SCHEDULE_OCCURRENCES - 1, true], [MAX_SCHEDULE_OCCURRENCES, false]])(
+    "reports whether occurrence history is complete with %i results", async (length, complete) => {
+      const occurrences = Array.from({ length }, (_, index) => ({
+        schemaVersion: 2, scheduleId: "daily", scheduleRevision: 1, trigger: { kind: "manual" },
+        idempotencyKey: `run-${index}`, launchState: "started", operationId: `spawn-${index}`,
+        createdAtMs: 1000 - index, updatedAtMs: 1000 - index,
+      }));
+      const report = await collectScheduleCommand({
+        action: "occurrences", scheduleId: "daily",
+        backend: { profile: { id: "remote", transport: { kind: "ssh" } }, transportOptions: {} },
+        requestBackend: async () => ({ backend: { id: "remote-backend" }, result: { schemaVersion: 1, occurrences } }),
+      });
+      expect(report.occurrences).toHaveLength(length);
+      expect(report.complete).toBe(complete);
+      expect(formatScheduleCommand(report).includes("Read the newest 256 occurrences only")).toBe(!complete);
+    },
+  );
 
   it("rejects occurrence outcomes that violate the control-plane contract", async () => {
     const report = await collectScheduleCommand({
@@ -981,6 +1000,37 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
   const selecting = ["agent_spawn.list", "agent_runtime.projection.inspect"];
   const checkIn = ["--id", "check-in", "--cron", "0 * * * *", "--backend", "remote"];
 
+  it.each([
+    ["create", "--cron", "0 * * * *", "run tests"],
+    ["put", "--cron", "0 * * * *", "run tests"],
+    ["set", "check-in", "--expected-revision", "1", "--disabled"],
+    ["delete", "check-in", "--expected-revision", "1"],
+    ["run-once", "check-in", "--expected-revision", "1"],
+  ])("refuses an empty or missing retry key before schedule %s", (...args) => {
+    const fixture = installRemoteFixture();
+    for (const value of [[], [""], ["--json"]]) {
+      const result = run(fixture, [...args, "--backend", "remote", "--idempotency-key", ...value]);
+      expect(requested(fixture).map(({ operation }) => operation)).toEqual([]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("--idempotency-key needs a nonempty key.");
+    }
+  });
+
+  it.each([
+    ["create", "--space", "api"],
+    ["put", "--setup-command", "echo setup"],
+    ["create", "--branch", "topic"],
+    ["set", "--space", "api"],
+  ])("refuses a foreign flag in schedule %s instead of dropping %s and its value", (action, flag, value) => {
+    const fixture = installRemoteFixture();
+    const args = action === "set" ? ["check-in", "--expected-revision", "1", "--prompt", "run tests"]
+      : ["--cron", "0 * * * *", "run", "tests"];
+    const result = run(fixture, [action, "--backend", "remote", ...args, flag, value]);
+    expect(requested(fixture).map(({ operation }) => operation)).toEqual([]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(`Unknown flag ${flag}.`);
+  });
+
   it("selects the agent as the other backend commands do and saves its whole ID", () => {
     const fixture = installRemoteFixture({ capabilities: [...selecting, AGENT_TARGETS], runs: [worker] });
     const result = run(fixture, ["create", "--agent", "work-3", ...checkIn, "--json", "How", "is", "it", "going?"]);
@@ -992,6 +1042,25 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
     expect(requests[1]).toMatchObject({ expected: { requiredCapabilities: [AGENT_TARGETS, "schedule.put"] },
       body: { scheduleId: "check-in", enabled: true, agentPrompt: sends.agentPrompt } });
     expect(requests[1].body).not.toHaveProperty("runTemplate");
+  });
+
+  it("keeps the generated schedule ID when create is retried with the printed key", () => {
+    const fixture = installRemoteFixture({ capabilities: [...selecting, AGENT_TARGETS], runs: [worker] });
+    const args = ["create", "--agent", "work-3", "--cron", "0 * * * *", "--backend", "remote", "How is it going?"];
+    const first = run(fixture, args);
+    expect(first.status, first.stderr).toBe(0);
+    const key = first.stderr.match(/Retry key: (\S+)/)?.[1];
+    expect(key).toBeTruthy();
+    const retry = run(fixture, [...args, "--idempotency-key", key]);
+    expect(retry.status, retry.stderr).toBe(0);
+    const fresh = run(fixture, args);
+    expect(fresh.status, fresh.stderr).toBe(0);
+
+    const puts = requested(fixture).filter(({ operation }) => operation === "schedule.put");
+    expect(puts).toHaveLength(3);
+    expect(puts[0].body.idempotencyKey).toBe(key);
+    expect(puts[1].body).toEqual(puts[0].body);
+    expect(puts[2].body.scheduleId).not.toBe(puts[0].body.scheduleId);
   });
 
   it("saves nothing for an agent the backend doesn't have, and says so", () => {
