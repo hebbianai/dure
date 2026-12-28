@@ -1,7 +1,6 @@
 //! What the notice path keeps across restarts, each in an owner-only file: an
-//! id is a SHA-256 in hex, with the time it is kept until. Grouped limit
-//! notices (#3057) have one file and alerted answers (#3242) have the other,
-//! so neither crowds the other out.
+//! id is a SHA-256 in hex, with the time it is kept until. Each kind of
+//! notice has its own file so one cannot crowd another out.
 
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
@@ -14,7 +13,7 @@ use crate::private_record;
 
 const LIMITS: &str = "limit-notices.json";
 const ANSWERS: &str = "answer-alerts.json";
-pub(super) const MAX_IDS: usize = 2048;
+pub(crate) const MAX_IDS: usize = 2048;
 
 type Ids = BTreeMap<String, i64>;
 
@@ -34,6 +33,10 @@ impl NoticeRecord {
         Self::at(dure_home.join(LIMITS))
     }
 
+    pub(crate) fn lead_limits(dure_home: &Path) -> Self {
+        Self::at(dure_home.join("lead-limit-notices.json"))
+    }
+
     fn at(path: PathBuf) -> Self {
         Self {
             path,
@@ -42,7 +45,7 @@ impl NoticeRecord {
     }
 
     /// The ids still kept at `now`, for one owner at a time.
-    pub(super) async fn open(&self, now: i64) -> OpenRecord<'_> {
+    pub(crate) async fn open(&self, now: i64) -> OpenRecord<'_> {
         let mut ids = self.ids.lock().await;
         let held = ids.get_or_insert_with(|| load(&self.path));
         let before = held.clone();
@@ -69,14 +72,28 @@ fn began_id() -> String {
     opaque(&"answer-alerts-began")
 }
 
-pub(super) fn opaque(key: &impl serde::Serialize) -> String {
+/// A registration's aliases share a generation. An older selection can
+/// name only its account ID, which is never itself a generation.
+pub(crate) fn limit_login(
+    login: &dure_app::AgentExecutionProfileV1,
+) -> (&'static str, Option<&str>) {
+    match login {
+        dure_app::AgentExecutionProfileV1::CredentialReference {
+            credential_generation: Some(generation),
+            ..
+        } => ("generation", Some(generation.as_str())),
+        login => ("reference", login.reference_id()),
+    }
+}
+
+pub(crate) fn opaque(key: &impl serde::Serialize) -> String {
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(key).expect("notice identity"))
     )
 }
 
-pub(super) struct OpenRecord<'a> {
+pub(crate) struct OpenRecord<'a> {
     path: &'a Path,
     ids: MutexGuard<'a, Option<Ids>>,
     before: Ids,
@@ -108,7 +125,7 @@ impl OpenRecord<'_> {
     }
 
     /// Keep the ids across a restart: whether they are.
-    pub(super) async fn save(mut self) -> bool {
+    pub(crate) async fn save(mut self) -> bool {
         let began = began_id();
         while self.len() > MAX_IDS {
             let oldest = self

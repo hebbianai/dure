@@ -287,6 +287,24 @@ describe("the focus across a render", () => {
 		expect(document.activeElement).toBe(document.body);
 	});
 
+	it("keeps the results position while a narrow window hides the sidebar", () => {
+		const list = (hidden: boolean) => {
+			document.body.innerHTML = `<div class="${hidden ? "workspace--detail" : "workspace"}"><input class="work-search__input"><div class="home__body"><ul data-list="messages"></ul></div></div>`;
+			vi.spyOn(body(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, VIEW));
+			vi.spyOn(body().querySelector("ul")!, "getBoundingClientRect").mockImplementation(
+				() => new DOMRect(0, 23 - body().scrollTop, 300, 1200),
+			);
+		};
+		const body = () => document.querySelector<HTMLElement>(".home__body")!;
+		list(false);
+		body().scrollTop = 280;
+		render(() => list(true));
+		// The hidden drawer still has a scroll range while a conversation is open.
+		expect(body().scrollTop).toBe(280);
+		render(() => list(false));
+		expect(body().scrollTop).toBe(280);
+	});
+
 	it("goes back to the Search scope it was on, not from the list into Search", () => {
 		const scopes = (search: boolean) => {
 			document.body.innerHTML = `<div class="home">${search ? '<input class="work-search__input">' : ""}<div class="home__body"><button class="work-scope">Waiting</button></div></div>`;

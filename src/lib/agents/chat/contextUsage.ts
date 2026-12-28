@@ -1,4 +1,5 @@
 import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
+import { sameObservedTurnModel } from "@/lib/agents/providerModels";
 import {
 	isRecord,
 	nonBlankString,
@@ -106,6 +107,7 @@ export function contextUsage(
 	)
 		return;
 
+	const models = (catalog ?? contextCatalog(session))?.models;
 	let reading = carry(session, previous);
 	let reported: string | undefined;
 	for (let index = rows.length - 1; index >= 0; index--) {
@@ -121,10 +123,18 @@ export function contextUsage(
 		const { kind, value } = body;
 		if (kind === "conversation_summary") return;
 		if (body.namespace !== `provider.${providerId}`) continue;
-		if (kind === "provider_session_initialized" || kind === "turn_settings") {
+		if (
+			kind === "provider_session_initialized" ||
+			kind === "turn_settings" ||
+			kind === "session_turn_settings"
+		) {
 			if (isRecord(value) && nonBlankString(value.model)) {
-				if (reported && reported !== value.model) return;
-				reported = value.model;
+				if (
+					reported &&
+					!sameObservedTurnModel(providerId, reported, value.model, models)
+				)
+					return;
+				reported ??= value.model;
 			}
 			continue;
 		}
@@ -157,7 +167,13 @@ export function contextUsage(
 		};
 		break;
 	}
-	if (!reading || (reported && reported !== reading.model)) return;
+	if (
+		!reading ||
+		(reported &&
+			(!reading.model ||
+				!sameObservedTurnModel(providerId, reported, reading.model, models)))
+	)
+		return;
 	const selected = selection?.model;
 	if (selected && selected !== reading.model) {
 		// An unresolved Claude alias alone says nothing about the running model.
@@ -165,7 +181,12 @@ export function contextUsage(
 			(entry) => entry.value === selected,
 		)?.resolvedModel;
 		const alias = providerId === "claude" && !selected.startsWith("claude-");
-		if (resolved && reading.model && resolved !== reading.model) return;
+		if (
+			resolved &&
+			reading.model &&
+			!sameObservedTurnModel(providerId, resolved, reading.model, models)
+		)
+			return;
 		if (
 			!resolved &&
 			!alias &&

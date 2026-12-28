@@ -20,8 +20,11 @@ import {
 } from "./agentRuntimeSettingActions";
 import type { ObservedTurnSettings } from "./chat/observedRuntimeFacts";
 import {
+	type ObservedProviderModelV1,
 	PROVIDER_CATALOG_FAILURE_REASONS,
 	type ProviderCatalogFailureReason,
+	sameObservedTurnEffort,
+	sameObservedTurnModel,
 } from "./providerModels";
 
 /** One menu entry of a launch pill. With an `unavailableReason` it is shown
@@ -94,14 +97,16 @@ export interface AgentLaunchSelectionPresentationV1 {
 	readonly modelQuotaNote?: string;
 	readonly effortOptions: readonly AgentLaunchSelectionOptionV1[];
 	readonly permissionOptions: readonly AgentLaunchSelectionOptionV1[];
-	/** The running runtime takes a named model and effort from its next turn,
-	 * without a restart (#2718): which pick it has not said it runs, and
-	 * whether that pick waits for the next turn, runs from the turn that runs
-	 * now, or did not take. A window that predates it reads none. */
+	/** The running runtime takes a named model and effort without a restart
+	 * (#2718): which pick it has not said it runs, whether that pick waits for
+	 * the next turn or next step, runs from the turn that runs now, or did not
+	 * take, and whether a pick made now applies from the next step inside the
+	 * running turn (`appliesMidTurn`). A window that predates it reads none. */
 	readonly nextTurn?: {
 		readonly modelWaiting: boolean;
 		readonly effortWaiting: boolean;
 		readonly state: NextTurnPickState;
+		readonly appliesMidTurn?: true;
 	};
 	/** A turn runs on such a runtime: why Auto and a permission mode, which
 	 * restart it, wait for the turn to end. */
@@ -112,7 +117,9 @@ export interface AgentLaunchSelectionPresentationV1 {
 	readonly keepsConversation?: true;
 }
 
-/** Where a pick the runtime has not said it runs stands (#2718). */
+/** Where a pick the runtime has not said it runs stands (#2718). Kept to the
+ * original three values so older windows' `parseNextTurn` still accepts the
+ * whole presentation; `appliesMidTurn` refines `next_turn` to the next step. */
 type NextTurnPickState = "next_turn" | "this_turn" | "not_taken";
 const NEXT_TURN_PICK_STATES: readonly NextTurnPickState[] = [
 	"next_turn",
@@ -120,32 +127,53 @@ const NEXT_TURN_PICK_STATES: readonly NextTurnPickState[] = [
 	"not_taken",
 ];
 
-/** Which pick a runtime that takes a named model and effort from its next
- * turn has not said it runs (#2718), and where it stands: it runs from the
- * turn that runs now when that turn started with it, and did not take when
- * that turn's end says the runtime ran other values; else it waits for the
- * next turn. None for any other runtime. */
+/** Which pick a runtime that takes a named model and effort without a restart
+ * has not said it runs (#2718), and where it stands: it runs from the turn
+ * that runs now when that turn started with it, and did not take when that
+ * turn's end says the runtime ran other values; else it waits (`next_turn`,
+ * with `appliesMidTurn: true` during a running turn on an in-session runtime).
+ * None for any other runtime. */
 export function nextTurnPresentation(
 	launch: Pick<
 		AgentRuntimeLaunchSelectionView,
 		"loaded" | "model" | "effort" | "pending" | "restartWaiting"
 	>,
 	observed: ObservedTurnSettings | null,
+	options?: {
+		readonly provider?: Provider;
+		readonly models?: readonly ObservedProviderModelV1[];
+		readonly turnRunning?: boolean;
+	},
 ): AgentLaunchSelectionPresentationV1["nextTurn"] {
 	if (!observed || launch.pending || launch.restartWaiting) return undefined;
+	const provider = options?.provider ?? "codex";
+	const models = options?.models;
 	const modelWaiting =
-		launch.loaded && launch.model !== null && launch.model !== observed.model;
+		launch.loaded &&
+		launch.model !== null &&
+		!sameObservedTurnModel(provider, launch.model, observed.model, models);
 	const effortWaiting =
-		launch.loaded && launch.effort !== null && launch.effort !== observed.effort;
+		launch.loaded &&
+		launch.effort !== null &&
+		!sameObservedTurnEffort(provider, launch.effort, observed.effort);
 	const started = observed.started;
 	const carried =
 		started !== undefined &&
-		(!modelWaiting || started.model === launch.model) &&
-		(!effortWaiting || started.effort === launch.effort);
+		(!modelWaiting ||
+			sameObservedTurnModel(provider, launch.model, started.model, models)) &&
+		(!effortWaiting ||
+			sameObservedTurnEffort(provider, launch.effort, started.effort));
+	const appliesMidTurn =
+		observed.inSession === true && options?.turnRunning === true;
 	return {
 		modelWaiting,
 		effortWaiting,
-		state: !carried ? "next_turn" : started.ended ? "not_taken" : "this_turn",
+		state: !carried
+			? "next_turn"
+			: started.ended
+				? "not_taken"
+				: "this_turn",
+		...(appliesMidTurn ? { appliesMidTurn: true as const } : {}),
 	};
 }
 
@@ -512,13 +540,15 @@ function parseNextTurn(
 		!isRecord(value) ||
 		typeof value.modelWaiting !== "boolean" ||
 		typeof value.effortWaiting !== "boolean" ||
-		!NEXT_TURN_PICK_STATES.includes(value.state as NextTurnPickState)
+		!NEXT_TURN_PICK_STATES.includes(value.state as NextTurnPickState) ||
+		(value.appliesMidTurn !== undefined && value.appliesMidTurn !== true)
 	)
 		return null;
 	return {
 		modelWaiting: value.modelWaiting,
 		effortWaiting: value.effortWaiting,
 		state: value.state as NextTurnPickState,
+		...(value.appliesMidTurn === true ? { appliesMidTurn: true as const } : {}),
 	};
 }
 

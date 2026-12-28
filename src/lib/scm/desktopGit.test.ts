@@ -403,6 +403,30 @@ describe("the git commands each verb runs", () => {
 			["checkout", "-B", "team/topic", "--track", "origin/team/topic"],
 		]);
 	});
+
+	it("preserves git diff errors when HEAD exists or diff fails with a non-128 exit", async () => {
+		const calls: string[][] = [];
+		ipc.local.mockImplementation(async (_path: string, args: string[]) => {
+			calls.push(args);
+			if (args[0] === "diff") {
+				return { code: 128, stdout: "", stderr: "fatal: corrupt object\n" };
+			}
+			return { code: 0, stdout: "", stderr: "" };
+		});
+		expect(await readFileDiff(project, "a.txt")).toBe("fatal: corrupt object\n");
+		expect(calls).toEqual([
+			["diff", "HEAD", "--", "a.txt"],
+			["rev-parse", "--verify", "--quiet", "HEAD"],
+		]);
+
+		calls.length = 0;
+		ipc.local.mockImplementation(async (_path: string, args: string[]) => {
+			calls.push(args);
+			return { code: 2, stdout: "", stderr: "fatal: diff failed\n" };
+		});
+		expect(await readFileDiff(project, "a.txt")).toBe("fatal: diff failed\n");
+		expect(calls).toEqual([["diff", "HEAD", "--", "a.txt"]]);
+	});
 });
 
 describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
@@ -656,6 +680,27 @@ describe.each(["local", "ssh"] as const)("%s repository", (kind) => {
 		const untracked = await readFileDiff(repo, "sp ace.txt");
 		expect(untracked).toContain("new file mode");
 		expect(untracked).toContain("+new");
+	});
+
+	it("shows new files before the first commit, staged or untracked", async () => {
+		const root = scratch();
+		git(root, "init", "-q", "-b", "main");
+		writeFileSync(join(root, "first.txt"), "first draft\n");
+		git(root, "add", "first.txt");
+		writeFileSync(join(root, "other.txt"), "other draft\n");
+
+		const repo = project(root);
+		expect(await readFileDiff(repo, "first.txt")).toContain("+first draft");
+		expect(await readFileDiff(repo, "other.txt")).toContain("+other draft");
+	});
+
+	it("returns Git's error instead of a --no-index diff outside a repository", async () => {
+		const root = scratch();
+		writeFileSync(join(root, "plain.txt"), "not a repo\n");
+
+		const diff = await readFileDiff(project(root), "plain.txt");
+		expect(diff).toMatch(/not a git repository|could not access 'HEAD'/i);
+		expect(diff).not.toContain("+not a repo");
 	});
 
 	it("reads a commit's message apart from its stat and patch", async () => {

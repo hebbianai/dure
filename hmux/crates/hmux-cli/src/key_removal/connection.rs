@@ -77,27 +77,54 @@ pub(super) fn other_gateway_binary() -> io::Result<bool> {
     let this = HeldLocalProcess::hold(std::process::id())?.executable()?;
     // SAFETY: geteuid takes no arguments.
     let uid = unsafe { libc::geteuid() };
+    let gateway_start = |pid| {
+        platform::process(pid, Some(uid))
+            .filter(gateway_without_login)
+            .map(|process| process.started)
+    };
     for pid in local_process_ids()? {
         let Ok(pid) = u32::try_from(pid) else {
             continue;
         };
-        let Some(process) = platform::process(pid, Some(uid)) else {
-            continue;
-        };
-        if process
-            .args
-            .get(1)
-            .is_some_and(|arg| arg == "mobile-gateway")
-            && !process
-                .args
-                .iter()
-                .any(|arg| arg == "--login" || arg.starts_with("--login="))
-            && HeldLocalProcess::hold(pid)?.executable()? != this
-        {
+        if runs_another_binary(
+            this,
+            || gateway_start(pid),
+            || HeldLocalProcess::hold(pid)?.executable(),
+        )? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn gateway_without_login(process: &Process) -> bool {
+    process
+        .args
+        .get(1)
+        .is_some_and(|arg| arg == "mobile-gateway")
+        && !process
+            .args
+            .iter()
+            .any(|arg| arg == "--login" || arg.starts_with("--login="))
+}
+
+/// Gateways end at any moment, also between two reads of one. Its program
+/// can't be read then, or is that of the next process with its PID. A gateway
+/// that has ended holds no connection, so only one still there counts.
+fn runs_another_binary<T: PartialEq>(
+    this: T,
+    gateway_start: impl Fn() -> Option<u64>,
+    executable: impl FnOnce() -> io::Result<T>,
+) -> io::Result<bool> {
+    let Some(started) = gateway_start() else {
+        return Ok(false);
+    };
+    match executable() {
+        Ok(program) if program == this => Ok(false),
+        _ if gateway_start() != Some(started) => Ok(false),
+        Ok(_) => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 fn ancestor() -> Option<Identity> {
@@ -307,6 +334,33 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gateway_that_ends_while_it_is_read_does_not_count() {
+        let check = |starts: [Option<u64>; 2], executable: io::Result<u8>| {
+            let reads = std::cell::Cell::new(0);
+            runs_another_binary(
+                1,
+                || {
+                    reads.set(reads.get() + 1);
+                    starts[reads.get() - 1]
+                },
+                || executable,
+            )
+        };
+        let gone = || Err(io::Error::from(io::ErrorKind::NotFound));
+        // Still there: its program decides, and one that can't be read is
+        // never taken for this one.
+        assert!(!check([Some(7), Some(7)], Ok(1)).unwrap());
+        assert!(check([Some(7), Some(7)], Ok(2)).unwrap());
+        assert!(check([Some(7), Some(7)], gone()).is_err());
+        // Ended, or its PID went to another gateway, after the first read.
+        for after in [None, Some(8)] {
+            assert!(!check([Some(7), after], gone()).unwrap());
+            assert!(!check([Some(7), after], Ok(2)).unwrap());
+        }
+        assert!(!check([None, None], gone()).unwrap());
+    }
 
     #[test]
     fn only_the_matching_privilege_monitor_dates_a_connection() {
