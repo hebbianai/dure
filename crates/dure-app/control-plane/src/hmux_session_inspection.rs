@@ -30,6 +30,9 @@ pub(crate) enum HmuxSessionInspectionFailure {
     AuthorityStale,
     RuntimeIdentityChanged,
     DescriptorUnavailable,
+    /// Hmux got no answer from the Host in time, as on a busy computer: its
+    /// process was not shown to be gone.
+    DescriptorUnprobed,
     DescriptorTimeout,
     DescriptorMalformed,
     DescriptorMismatch,
@@ -42,7 +45,7 @@ impl HmuxSessionInspectionFailure {
         match self {
             Self::AuthorityStale => "agent_runtime_native_authority_stale",
             Self::RuntimeIdentityChanged => "hmux_runtime_identity_changed",
-            Self::DescriptorUnavailable => "hmux_descriptor_unavailable",
+            Self::DescriptorUnavailable | Self::DescriptorUnprobed => "hmux_descriptor_unavailable",
             Self::DescriptorTimeout => "hmux_descriptor_timeout",
             Self::DescriptorMalformed => "hmux_descriptor_malformed",
             Self::DescriptorMismatch => "hmux_descriptor_mismatch",
@@ -972,7 +975,11 @@ fn parse_exact_hmux_session_with_lifecycle(
     if !exact_lifecycle {
         // A stale transport cannot prove that an in-flight stop retained its
         // provider. Keep observation failure separate from identity mismatch.
-        return Err(HmuxSessionInspectionFailure::DescriptorUnavailable);
+        return Err(if session.health == "unprobed" {
+            HmuxSessionInspectionFailure::DescriptorUnprobed
+        } else {
+            HmuxSessionInspectionFailure::DescriptorUnavailable
+        });
     }
     if session.agent_runtime_state.as_ref().is_some_and(|state| {
         let output_seq = canonical_u64(&session.output_seq);
@@ -1774,6 +1781,13 @@ mod tests {
             assert_eq!(failure, HmuxSessionInspectionFailure::DescriptorUnavailable);
             assert!(!failure.proves_identity_mismatch());
         }
+
+        stale["health"] = json!("unprobed");
+        assert_eq!(
+            parse_exact_hmux_session(&serde_json::to_vec(&stale).unwrap(), &expected())
+                .unwrap_err(),
+            HmuxSessionInspectionFailure::DescriptorUnprobed
+        );
 
         stale["host_instance_id"] = json!("different-host");
         assert_eq!(

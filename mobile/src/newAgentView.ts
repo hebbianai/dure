@@ -1,6 +1,6 @@
 /** New uses the same persistent chat frame as every phone conversation. */
 import "./newAgentView.css";
-import { signedOutText } from "./accountSwitch";
+import { loginExpiryText, signedOutText } from "./accountSwitch";
 import { newActionId } from "./actionId";
 import { renderAgentChatScreen } from "./agentChatView";
 import { createChatFrame } from "./chatFrame";
@@ -788,6 +788,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						account.availability !== "unknown" &&
 						account.availability !== "signed_out"
 							? t(`new.account.${account.availability}`)
+							: undefined,
+						account.availability !== "signed_out"
+							? (loginExpiryText(account.loginExpiresAtMs) ?? undefined)
 							: undefined,
 					]
 						.filter(Boolean)

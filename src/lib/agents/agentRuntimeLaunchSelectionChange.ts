@@ -35,6 +35,7 @@ export function pendingLaunchSelectionChange(
 	return {
 		requestId: change.id,
 		selection: launchSelectionWith(change, current),
+		...(change.goesOnFrom !== undefined && { goesOnFrom: change.goesOnFrom }),
 		error: change.cause,
 	};
 }
@@ -52,6 +53,7 @@ export function requestAgentLaunchSelectionChange(
 		update,
 		expected,
 		expectedRouteAuthority,
+		goesOn,
 		isCurrent = () => true,
 	}: {
 		agentId: string;
@@ -62,6 +64,8 @@ export function requestAgentLaunchSelectionChange(
 		expected?: AgentRuntimeLaunchExpectation;
 		/** The route the surface read the agent's selection over. */
 		expectedRouteAuthority?: DureBackendRouteAuthorityV1;
+		/** A change that waits tells the agent to go on once it applied. */
+		goesOn?: true;
 		isCurrent?(): boolean;
 	},
 	observer?: AgentRuntimeTransitionObserver,
@@ -84,6 +88,7 @@ export function requestAgentLaunchSelectionChange(
 					}
 				},
 				edit: {
+					...(goesOn && { goesOn }),
 					// `base` is what the agent runs with, under what already waits.
 					settings: (base) => {
 						const selection = update(base);

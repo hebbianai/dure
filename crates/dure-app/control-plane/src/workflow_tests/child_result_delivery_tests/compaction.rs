@@ -90,10 +90,9 @@ async fn a_running_manager_hears_the_compaction_and_command_once() {
     let steers = busy.provider.steered();
     assert_eq!(steers.len(), 1);
     assert!(steers[0].contains("This agent spent 1 h 30 min of the last 3 hours compacting its conversation instead of working."));
-    assert!(steers[0].contains(&format!(
-        "dure send {} -- \"/compact Summarize briefly:",
-        id.as_str()
-    )));
+    for action in ["handover", "compact"] {
+        assert!(steers[0].contains(&format!("dure runs {action} {}", id.as_str())));
+    }
 }
 
 #[tokio::test]

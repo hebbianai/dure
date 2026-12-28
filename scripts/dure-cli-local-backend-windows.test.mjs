@@ -233,6 +233,15 @@ describe("Windows local gateway", () => {
     expect(gateway.spawnProcess).toHaveBeenCalledOnce();
   });
 
+  it("says at once that only one side runs as administrator", async () => {
+    const otherRights = JSON.parse(readFileSync(new URL("../cli/lib/backend-gateway-other-rights-status.json", import.meta.url)));
+    const gateway = fakeGateway(`process.exit(${otherRights})`);
+    await expect(perform(gateway)).rejects.toMatchObject({
+      code: "backend_transport_other_rights", message: expect.stringContaining("start both the same way"),
+    });
+    expect(gateway.spawnProcess).toHaveBeenCalledOnce();
+  });
+
   it("does not treat a truncated answer as an unavailable endpoint", async () => {
     const gateway = fakeGateway('process.stdout.write("{", () => process.exit(1));');
     const chunks = [];

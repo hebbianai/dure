@@ -16,7 +16,9 @@ use super::chats::BackendChats;
 use super::lead_wait::wait_for_leads;
 use crate::ServiceState;
 use crate::agent_recovery::{LimitEpisodes, passing_fault};
-use dure_app::{AgentRecoveryStore as _, AgentRecoveryWaitV1, AgentSignedOutSwitchV1};
+use dure_app::{
+    AgentRecoveryHoldV1, AgentRecoveryStore as _, AgentRecoveryWaitV1, AgentSignedOutSwitchV1,
+};
 use dure_app_sqlite::SqliteDomainStore;
 use dure_hub_protocol::catalog::SessionRecoveryFault;
 use dure_phone_hub::host::AgentRecovery;
@@ -24,6 +26,7 @@ use dure_phone_hub::row_state::{FaultOver, LimitReached, SignOutMove};
 use dure_phone_hub::seats::SessionKey;
 use dure_phone_hub::watched_rows::{FaultWait, Recovery, Rest};
 use std::collections::HashMap;
+use std::future::Future;
 use std::time::Duration;
 
 impl AgentRecovery for BackendChats {
@@ -36,7 +39,7 @@ impl AgentRecovery for BackendChats {
             let resting = tokio::time::timeout(within / 2, resting_sessions(&backend.store));
             let leads = wait_for_leads(&backend, within / 2);
             let now_ms = super::alerts::now_ms();
-            let recovery = recovery(&backend, now_ms);
+            let recovery = recovery_within(&backend, now_ms, within / 2);
             let limits =
                 crate::chat_limits::resets(&backend, i64::try_from(now_ms).unwrap_or(i64::MAX));
             let limits = tokio::time::timeout(within / 2, limits);
@@ -54,7 +57,28 @@ impl AgentRecovery for BackendChats {
 
 /// Recovery's records at `now_ms`, by Agent id. A list the store cannot
 /// read now is empty.
+#[cfg(test)]
 pub(crate) async fn recovery(state: &ServiceState, now_ms: u64) -> Recovery {
+    recovery_within(state, now_ms, Duration::from_secs(1)).await
+}
+
+/// Recovery's records at `now_ms`, giving wait hold reasons their own time
+/// limit `reasons_within`: a late reason read leaves `continues_at_ms` and
+/// `sign_out_moves` intact.
+pub(super) async fn recovery_within(
+    state: &ServiceState,
+    now_ms: u64,
+    reasons_within: Duration,
+) -> Recovery {
+    recovery_with_reasons(state, now_ms, reasons_within, held_reasons(&state.store)).await
+}
+
+async fn recovery_with_reasons(
+    state: &ServiceState,
+    now_ms: u64,
+    reasons_within: Duration,
+    reasons: impl Future<Output = HashMap<String, (String, Option<String>)>>,
+) -> Recovery {
     let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
     let sign_out_moves = state
         .store
@@ -79,14 +103,50 @@ pub(crate) async fn recovery(state: &ServiceState, now_ms: u64) -> Recovery {
             continues_at_ms.insert(agent_id, at);
         }
     }
+    let held = if continues_at_ms.is_empty() {
+        HashMap::new()
+    } else {
+        tokio::time::timeout(reasons_within, reasons)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(agent_id, _)| continues_at_ms.contains_key(agent_id))
+            .collect()
+    };
     Recovery {
         sign_out_moves,
         continues_at_ms,
+        held,
         limits_reached: limits_reached(&state.native_limits, now),
         fault_waits,
         faults_over,
         ..Recovery::default()
     }
+}
+
+async fn held_reasons(store: &SqliteDomainStore) -> HashMap<String, (String, Option<String>)> {
+    let Ok(holds) = store.agent_recovery_wait_holds().await else {
+        return HashMap::new();
+    };
+    holds
+        .into_iter()
+        .map(|hold| {
+            let reason_word = match hold.reason {
+                AgentRecoveryHoldV1::Pinned => "pinned",
+                AgentRecoveryHoldV1::Unlisted => "unlisted",
+                AgentRecoveryHoldV1::OutsideGroup => "outside_group",
+                AgentRecoveryHoldV1::OtherOrganization => "other_organization",
+            };
+            let account = hold
+                .account
+                .map(|raw| crate::agent_recovery::shown_name(&raw))
+                .filter(|name| !name.is_empty());
+            (
+                hold.agent_id.as_str().to_owned(),
+                (reason_word.to_owned(), account),
+            )
+        })
+        .collect()
 }
 
 /// The terminal agents `agent_recovery.waits` lists at a usage limit, each
@@ -156,5 +216,173 @@ pub(super) fn sign_out_move(switch: AgentSignedOutSwitchV1) -> SignOutMove {
         terminal_epoch: switch.terminal_epoch,
         moving_attention_id: switch.moving_attention_id,
         stopped_attention_id: switch.stopped_attention_id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_app::{
+        AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentIdV1,
+        AgentInteractionProfileV1, AgentNativeTurnFailureV1, AgentRecordV1,
+        AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _, AgentTurnFailureReasonV1,
+        DomainStore as _, ProjectIdV1, ProjectRecordV1, ProviderCredentialProfileV1, ProviderIdV1,
+        ProviderPermissionModeV1, ProviderRecoveryAccountV1, ProviderRecoveryGroupV1,
+        ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _, RuntimeKindIdV1,
+        SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
+    };
+
+    /// With 50 waiting Agents on one provider, `recovery_within` returns every
+    /// `continues_at_ms` and `held` reason, and a late reason read leaves every
+    /// `continues_at_ms` in place while dropping only `held` (#4643).
+    #[tokio::test]
+    async fn fifty_waiting_agents_keep_continues_at_when_reasons_time_out() {
+        let (_root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+        let store = &state.store;
+        let provider = ProviderIdV1::new("claude").unwrap();
+        let project_id = ProjectIdV1::new("phone-fifty-project-1").unwrap();
+        let workspace_id = WorkspaceIdV1::new("phone-fifty-workspace-1").unwrap();
+        store
+            .upsert_project(&ProjectRecordV1 {
+                project_id: project_id.clone(),
+                root_path: "/workspace/phone-fifty-project".into(),
+                display_name: "Project".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+        store
+            .upsert_workspace(&WorkspaceRecordV1 {
+                workspace_id: workspace_id.clone(),
+                project_id,
+                root_path: "/workspace/phone-fifty-project".into(),
+                base_commit_sha: None,
+                created_at_ms: 2,
+                updated_at_ms: 2,
+            })
+            .await
+            .unwrap();
+        let account_a = ProviderRecoveryAccountV1 {
+            profile: ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: provider.clone(),
+                reference_id: "account-a".into(),
+                credential_generation: "gen-a".into(),
+            },
+            name: "Account A".into(),
+        };
+        store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: provider.clone(),
+                    expected_revision: 0,
+                    idempotency_key: "phone-fifty-waits".into(),
+                    enabled: true,
+                    accounts: vec![account_a.clone()],
+                    continue_after_reset: true,
+                    groups: vec![ProviderRecoveryGroupV1 {
+                        name: "Client X".into(),
+                        accounts: vec!["account-a".into(), "account-b".into()],
+                    }],
+                },
+                100,
+            )
+            .await
+            .unwrap();
+        for index in 0..50usize {
+            let agent_id = AgentIdV1::new(format!("phone-wait-{index:02}")).unwrap();
+            store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: agent_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    provider_id: provider.clone(),
+                    display_name: format!("Waiter {index}"),
+                    created_at_ms: 10 + index as i64,
+                    updated_at_ms: 10 + index as i64,
+                })
+                .await
+                .unwrap();
+            store
+                .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                    schema_version: 1,
+                    agent_id: agent_id.clone(),
+                    provider_id: provider.clone(),
+                    interaction_profile: AgentInteractionProfileV1::NativeCli,
+                    execution_profile: account_a.execution_profile(),
+                    permission_mode: ProviderPermissionModeV1::Default,
+                    model: None,
+                    effort: None,
+                    revision: 1,
+                    selected_by_operation_id: None,
+                    updated_at_ms: 100,
+                })
+                .await
+                .unwrap();
+            let binding = SessionBindingRecordV1 {
+                agent_id: agent_id.clone(),
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                session_id: format!("session-{index}"),
+                provider_conversation_id: Some(format!("conv-{index}")),
+                credential_reference_id: Some("account-a".into()),
+                binding_generation: 1,
+                bound_at_ms: 4,
+            };
+            store.upsert_session_binding(&binding).await.unwrap();
+            store
+                .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
+                    schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+                    binding,
+                    runtime_workspace_id: "phone-fifty-workspace-1".into(),
+                    runner_principal: "runner-principal-1".into(),
+                    runner_instance: "runner-instance-1".into(),
+                    channel_epoch: "1".into(),
+                    host_instance_id: "host-instance-1".into(),
+                    terminal_epoch: format!("epoch-{index}"),
+                    updated_at_ms: 100,
+                })
+                .await
+                .unwrap();
+            let failure = AgentNativeTurnFailureV1 {
+                terminal_epoch: format!("epoch-{index}"),
+                attention_id: format!("limit-{index}"),
+                reason: AgentTurnFailureReasonV1::UsageLimit,
+                observed_at_ms: 200,
+                turn_completed_count: None,
+                limit_resets_at_ms: Some(1_000_000),
+                source_credential_generation: None,
+            };
+            store
+                .prepare_agent_recovery(&agent_id, 200, Some((&failure).into()))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        let complete = recovery_within(&state, 500, Duration::from_secs(2)).await;
+        assert_eq!(complete.continues_at_ms.len(), 50);
+        assert_eq!(complete.held.len(), 50);
+        assert!(complete.held.values().all(|(reason, account)| {
+            reason == "outside_group" && account.as_deref() == Some("Account A")
+        }));
+
+        let started = std::time::Instant::now();
+        let timed_out = recovery_with_reasons(
+            &state,
+            500,
+            Duration::from_millis(20),
+            std::future::pending(),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "late reasons must stop at their own time limit"
+        );
+        assert_eq!(
+            timed_out.continues_at_ms, complete.continues_at_ms,
+            "continues_at_ms must stay intact when reasons time out"
+        );
+        assert!(timed_out.held.is_empty());
     }
 }

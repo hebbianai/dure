@@ -465,6 +465,9 @@ CREATE TABLE IF NOT EXISTS agent_runtime_closes (
 const ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN: &str =
     "ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT";
 
+const ADD_AGENT_RUNTIME_CLOSE_STOPPED_BY: &str =
+    "ALTER TABLE agent_runtime_closes ADD COLUMN stopped_by_json TEXT";
+
 pub(crate) const CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX: &str = r#"
 CREATE UNIQUE INDEX IF NOT EXISTS agent_runtime_closes_active_idx
 ON agent_runtime_closes (
@@ -2126,6 +2129,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_person_inputs::CREATE_PERSON_INPUTS,
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
+    crate::agent_queue::context::CREATE,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
@@ -2134,6 +2138,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_runtime_at_rest::CREATE_AT_REST_CHANGES,
     crate::agent_kept_awake::CREATE_KEPT_AWAKE,
     crate::agent_runtime_at_rest::ADD_AT_REST_INTERACTION_PROFILE,
+    crate::agent_runtime_at_rest::ADD_AT_REST_GOES_ON_FROM,
     crate::agent_sent_inputs::CREATE_SENT_INPUTS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
@@ -2165,6 +2170,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_RUNTIME_CLOSES,
     CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX,
     ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN,
+    ADD_AGENT_RUNTIME_CLOSE_STOPPED_BY,
     CREATE_OPERATION_EVENTS,
     CREATE_OPERATION_RECEIPTS,
     CREATE_REVIEW_TARGETS,
@@ -4218,14 +4224,75 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             108 => {
+                // A waiting change may hold the stop its Agent goes on from
+                // (#4621). Every row keeps NULL: its Agent is told nothing.
+                let statements =
+                    if table_column_exists(pool, "agent_runtime_at_rest_changes", "goes_on_from")
+                        .await?
+                    {
+                        Vec::new()
+                    } else {
+                        vec![crate::agent_runtime_at_rest::ADD_AT_REST_GOES_ON_FROM]
+                    };
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     108,
                     109,
-                    &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
+                    &statements,
                     "migrate_v108_to_v109",
+                )
+                .await?;
+            }
+            109 => {
+                // Who ordered an explicit stop (#4626). Earlier closes keep
+                // NULL, so they notify as before.
+                let statements = if table_column_exists(
+                    pool,
+                    "agent_runtime_closes",
+                    "stopped_by_json",
+                )
+                .await?
+                {
+                    Vec::new()
+                } else {
+                    vec![ADD_AGENT_RUNTIME_CLOSE_STOPPED_BY]
+                };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    109,
+                    110,
+                    &statements,
+                    "migrate_v109_to_v110",
+                )
+                .await?;
+            }
+            110 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    110,
+                    111,
+                    &[crate::agent_queue::context::CREATE],
+                    "migrate_v110_to_v111",
+                )
+                .await?;
+            }
+            111 => {
+                // Durable dismissals ("It's fine as it is") of unfinished-agent
+                // episodes (#4859).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    111,
+                    112,
+                    &[crate::agent_unfinished::CREATE_UNFINISHED_DISMISSALS],
+                    "migrate_v111_to_v112",
                 )
                 .await?;
             }

@@ -11,8 +11,9 @@
 //! healthy reading drops it, as any healthy reading of that generation does.
 //!
 //! In memory only: the fact is Hmux's, so a restarted backend reads each Host
-//! once and archives again. Nothing else reads it: the Agent stays open, and
-//! a person sees and resumes it as before.
+//! once and archives again. The Agent stays open, and a person sees and
+//! resumes it as before. Work's list goes by the archive for one fact: of a
+//! first message such a Host held, nobody will know more.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};

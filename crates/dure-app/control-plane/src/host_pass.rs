@@ -890,14 +890,23 @@ async fn probe<'a>(state: &ServiceState, batch: &'a [Target]) -> Result<Probed<'
 /// gone. A managed rehost's source is archived too: the idle scan still
 /// publishes its successor.
 fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
+    // The Work list says of a first message an archived Host held that
+    // nobody knows more: open lists read again as the archive turns.
+    let mut turns = false;
     for target in &probed.healthy {
+        turns |= state.host_absences.archives(&target.authority);
         state.host_absences.clear(&target.authority);
     }
     for target in &probed.gone {
-        if !state.host_absences.archives(&target.authority) {
+        let newly_gone = !state.host_absences.archives(&target.authority);
+        turns |= newly_gone;
+        if newly_gone {
             state.agent_unfinished.runtime_changed(&target.agent_id);
         }
         state.host_absences.record(&target.authority);
+    }
+    if turns {
+        state.phone_hub.personal_progress.invalidate();
     }
 }
 

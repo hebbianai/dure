@@ -122,7 +122,7 @@ export async function assertSshHostRemovalBackends(
 	plan: SshHostRemovalPlan,
 ): Promise<void> {
 	const { agents, backendProfileIds, projects } = plan.scope;
-	// The Windows app has no backend profiles, and no command that reads them.
+	// Where no Host has a backend, no profile can be one's.
 	if (!backendProfileIds && !hostsCanHaveBackends()) return;
 	const profiles = await removalProfiles();
 	if (!backendProfileIds) return;

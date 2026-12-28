@@ -90,8 +90,6 @@ export const workspace: Record<string, string> = {
 	"workspace.backendSkew.outdated": "Backend desatualizado",
 	"workspace.backendSkew.replaced": "Backend substituído",
 	"workspace.backendSkew.incompatible": "Backend incompatível",
-	"workspace.windowsPreview.label": "Prévia do Windows",
-	"workspace.windowsPreview.detail": "Arquivos locais e ferramentas Git e SSH estão disponíveis. Os terminais de agentes locais exigem o runtime nativo de terminal para Windows e não estão habilitados nesta prévia.",
 	"workspace.health.recovering": "Recuperando",
 	"workspace.popout.detachedPane": "Painel destacado",
 	"workspace.popout.noDetachedDesktop": "Nenhuma área de trabalho destacada",

@@ -146,6 +146,7 @@ export function AutomationsPane() {
 									schedule={schedule}
 									profileId={snapshot.authority.profileId}
 									note={notes.get(schedule.scheduleId)}
+									row
 								/>
 							}
 							disabled={loading || !!error}

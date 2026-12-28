@@ -3,11 +3,16 @@
  * backed by the single shared contract in `cli/lib/contracts/signed-out-detail.mjs`.
  */
 
+import { daysBefore } from "@/lib/ui/clockMoment";
 import {
+	formatLoginExpiryDate,
 	formatSignedOutTime,
 	hasSignedOutContext,
+	isLoginExpiringSoon,
 	mergeSignedOutDetails,
+	parseLoginExpiresAtMs,
 	parseSignedOutDetail,
+	SIGN_IN_EXPIRES_SOON_MS,
 	type SignedOutDetail,
 	type SignedOutObservation,
 	signedOutFromCheckError,
@@ -16,8 +21,11 @@ import {
 
 export {
 	hasSignedOutContext,
+	isLoginExpiringSoon,
 	mergeSignedOutDetails,
+	parseLoginExpiresAtMs,
 	parseSignedOutDetail,
+	SIGN_IN_EXPIRES_SOON_MS,
 	type SignedOutDetail,
 	type SignedOutObservation,
 	signedOutFromCheckError,
@@ -92,4 +100,32 @@ export function formatSignedOutDetail(
 		});
 	}
 	return translate("agents.status.signedOut");
+}
+
+/**
+ * Formats an upcoming sign-in end date once within a week (e.g. "Sign-in ends
+ * today", "Sign-in ends tomorrow", or "Sign-in ends January 3"), or null when
+ * absent, past, or more than a week away.
+ */
+export function formatLoginExpiry(
+	expiresAtMs: number | null | undefined,
+	{
+		locale,
+		nowMs = Date.now(),
+		translate,
+	}: {
+		locale: string;
+		nowMs?: number;
+		translate: SignedOutTranslate;
+	},
+): string | null {
+	if (!isLoginExpiringSoon(expiresAtMs, nowMs) || expiresAtMs == null) {
+		return null;
+	}
+	const days = daysBefore(expiresAtMs, nowMs);
+	if (days === 0) return translate("agents.status.signInEndsToday");
+	if (days === -1) return translate("agents.status.signInEndsTomorrow");
+	return translate("agents.status.signInEnds", {
+		date: formatLoginExpiryDate(expiresAtMs, locale),
+	});
 }

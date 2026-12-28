@@ -293,4 +293,80 @@ describe("CLI canonical Agent cleanup", () => {
 		expect(backend.status).not.toHaveBeenCalled();
 		expect(backend.apply).not.toHaveBeenCalled();
 	});
+
+	it("forwards caller on local routes and callerClient on ssh routes without leaking local caller", async () => {
+		const validClientId = "client-1234567890abcdef";
+		backend.status.mockResolvedValue({
+			receipt: receipt("planned"),
+			routeAuthority: authority,
+		});
+		backend.apply.mockResolvedValue(receipt("workspace_preserved"));
+		const localResult = await handleCliHmuxStop(
+			{
+				name: agent.id,
+				caller: { agentId: "agent-lead" },
+				callerClient: { clientId: validClientId, agentId: "agent-lead" },
+			},
+			"local-caller",
+			runtime(),
+		);
+		expect(localResult?.ok).toBe(true);
+		expect(backend.apply).toHaveBeenCalledWith(
+			receipt("planned"),
+			authority,
+			{ caller: { agentId: "agent-lead" } },
+		);
+
+		backend.apply.mockClear();
+		useStore.setState({ agents: [agent] });
+		const sshAuthority = {
+			...authority,
+			target: {
+				source: "ssh" as const,
+				hostId: "remote-1",
+				remote: {
+					host: "build.example.test",
+					port: 22,
+					user: "dev",
+				},
+			},
+		};
+		backend.status.mockResolvedValue({
+			receipt: receipt("planned"),
+			routeAuthority: sshAuthority,
+		});
+		const sshResult = await handleCliHmuxStop(
+			{
+				name: agent.id,
+				caller: { agentId: "agent-lead" },
+				callerClient: { clientId: validClientId, agentId: "agent-lead" },
+			},
+			"ssh-caller",
+			runtime(),
+		);
+		expect(sshResult?.ok).toBe(true);
+		expect(backend.apply).toHaveBeenCalledWith(
+			receipt("planned"),
+			sshAuthority,
+			{ callerClient: { clientId: validClientId, agentId: "agent-lead" } },
+		);
+
+		// A malformed callerClient (such as a short clientId the backend would
+		// reject) is dropped instead of failing the stop.
+		backend.apply.mockClear();
+		useStore.setState({ agents: [agent] });
+		const badClientResult = await handleCliHmuxStop(
+			{
+				name: agent.id,
+				callerClient: { clientId: "client-1", agentId: "agent-lead" },
+			},
+			"ssh-bad-caller",
+			runtime(),
+		);
+		expect(badClientResult?.ok).toBe(true);
+		expect(backend.apply).toHaveBeenCalledWith(
+			receipt("planned"),
+			sshAuthority,
+		);
+	});
 });

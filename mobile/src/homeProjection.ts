@@ -72,6 +72,8 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** The model the agent can go on with while it stands on its model group's
 	 * limit (#4621), as its computer chose it. */
 	readonly goOnWithModel?: SessionPresentation["goOnWithModel"];
+	/** Its change to such a model waits, and for what (#4621). */
+	readonly modelChangeWaits?: SessionPresentation["modelChangeWaits"];
 	/** Since when the agent rests (#3928), as its computer says: a message
 	 * wakes it. */
 	readonly restingSinceMs?: number;
@@ -401,16 +403,22 @@ export function homeRowDisplayState(
 	return restingMarkState(state, view.row.source.reachable ? view.restingSinceMs : undefined);
 }
 
-/** That the row's agent goes on by itself after a fault that passes (#4529),
- * with why it was cut off, and when. Without a time it goes on once its
- * provider answers: a time that has passed says no more. */
-export function goesOnAfterFault(
-	view: HomeRow,
+/** Why an agent was cut off and when it goes on by itself (#4529). Without a
+ * time it goes on once its provider answers. */
+export type FaultWait = NonNullable<SessionPresentation["recoveryFault"]> & { readonly atMs?: number };
+
+/** The wait its computer lists for an agent, if any: a time that has passed
+ * says no more. */
+export function faultWait(
+	{ recoveryFault, continuesAtMs }: Pick<SessionPresentation, "recoveryFault" | "continuesAtMs">,
 	nowMs: number,
-): (NonNullable<HomeRow["recoveryFault"]> & { readonly atMs?: number }) | undefined {
-	const { recoveryFault, continuesAtMs } = view;
-	if (!recoveryFault || !view.row.source.reachable || homeRowDisplayState(view) !== "waiting") return undefined;
-	return { ...recoveryFault, ...(continuesAtMs !== undefined && continuesAtMs > nowMs ? { atMs: continuesAtMs } : {}) };
+): FaultWait | undefined {
+	return recoveryFault && { ...recoveryFault, ...(continuesAtMs !== undefined && continuesAtMs > nowMs ? { atMs: continuesAtMs } : {}) };
+}
+
+/** That the row's agent goes on by itself after a fault that passes. */
+export function goesOnAfterFault(view: HomeRow, nowMs: number): FaultWait | undefined {
+	return view.row.source.reachable && homeRowDisplayState(view) === "waiting" ? faultWait(view, nowMs) : undefined;
 }
 
 /**

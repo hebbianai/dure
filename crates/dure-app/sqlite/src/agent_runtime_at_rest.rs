@@ -47,13 +47,18 @@ CREATE TABLE IF NOT EXISTS agent_runtime_at_rest_changes (
 pub(crate) const ADD_AT_REST_INTERACTION_PROFILE: &str =
     "ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN interaction_profile TEXT";
 
+/// The stop its Agent is told to go on from once the change applied (#4621).
+/// `NULL` tells it nothing.
+pub(crate) const ADD_AT_REST_GOES_ON_FROM: &str =
+    "ALTER TABLE agent_runtime_at_rest_changes ADD COLUMN goes_on_from TEXT";
+
 /// One row as [`change_from_row`] reads it, followed by `$tail`.
 macro_rules! select_changes {
     ($tail:literal) => {
         concat!(
             "SELECT agent_id, change_id, asked_revision, changes_account, account_id, \
              changes_model, model, changes_effort, effort, interaction_profile, \
-             shares_conversations, asked_at_ms, deadline_ms, cause, tries \
+             shares_conversations, goes_on_from, asked_at_ms, deadline_ms, cause, tries \
              FROM agent_runtime_at_rest_changes ",
             $tail
         )
@@ -106,6 +111,7 @@ fn change_from_row(row: &SqliteRow) -> Result<AgentRuntimeAtRestChangeV1, Domain
                 .transpose()?,
         },
         shares_conversations: row.try_get("shares_conversations").map_err(corrupt)?,
+        goes_on_from: row.try_get("goes_on_from").map_err(corrupt)?,
         asked_at_ms: row.try_get("asked_at_ms").map_err(corrupt)?,
         deadline_ms: row.try_get("deadline_ms").map_err(corrupt)?,
         cause: row.try_get("cause").map_err(corrupt)?,
@@ -206,7 +212,8 @@ pub(crate) async fn settle_committed_on(
             changes_model = CASE WHEN model IS ?4 THEN 0 ELSE changes_model END, \
             model = CASE WHEN model IS ?4 THEN NULL ELSE model END, \
             changes_effort = CASE WHEN effort IS ?5 THEN 0 ELSE changes_effort END, \
-            effort = CASE WHEN effort IS ?5 THEN NULL ELSE effort END \
+            effort = CASE WHEN effort IS ?5 THEN NULL ELSE effort END, \
+            goes_on_from = NULL \
             WHERE agent_id = ?1 AND change_id = ?2 AND cause IS NULL",
         )
         .bind(agent_id)
@@ -347,7 +354,8 @@ impl SqliteDomainStore {
             "INSERT OR REPLACE INTO agent_runtime_at_rest_changes (agent_id, change_id, \
             asked_revision, changes_account, account_id, changes_model, model, changes_effort, \
             effort, interaction_profile, shares_conversations, asked_at_ms, deadline_ms, cause, \
-            tries) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            tries, goes_on_from) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
+            ?14, ?15, ?16)",
         )
         .bind(change.agent_id.as_str())
         .bind(&change.change_id)
@@ -376,6 +384,7 @@ impl SqliteDomainStore {
         .bind(change.deadline_ms)
         .bind(change.cause.as_deref())
         .bind(i64::from(change.tries))
+        .bind(change.goes_on_from.as_deref())
         .execute(&mut *transaction)
         .await
         .map_err(|error| map_sqlx(OPERATION, error))?;
