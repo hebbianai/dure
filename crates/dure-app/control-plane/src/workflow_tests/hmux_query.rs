@@ -119,7 +119,8 @@ pub(crate) mod blocked_worker {
                     r#"#!/bin/sh
 dir=${{0%/*}}
 worker() {{
-    exec /bin/sh -c 'echo $$; read -r line || printf survived' <"$dir/release" >"$dir/status"
+    # Keep stdout open and silent for the real response reader.
+    exec /bin/sh -c 'echo $$ >&3; read -r line || printf survived >&3' <"$dir/release" 3>"$dir/status"
 }}
 {script}
 "#
@@ -142,6 +143,14 @@ worker() {{
                 .expect("fixture worker did not start")
                 .unwrap();
             pid.trim().parse().unwrap()
+        }
+
+        // Bound the operation too. If its timeout breaks, unwinding drops
+        // the release pipe so the worker can still finish.
+        pub(crate) async fn wait<T>(operation: impl Future<Output = T>) -> T {
+            timeout(HANG_DEADLINE, operation)
+                .await
+                .expect("operation hung after its deadline")
         }
 
         pub(crate) async fn assert_stopped(mut self, pid: u32) {
@@ -224,7 +233,7 @@ mod process_group_tests {
         };
         clock_advances(HANG_DEADLINE).await;
         assert!(matches!(
-            query.await,
+            Worker::wait(query).await,
             Err(HmuxSessionInspectionFailure::DescriptorTimeout)
         ));
         worker.assert_stopped(pid).await;

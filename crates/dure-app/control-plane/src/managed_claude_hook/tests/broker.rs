@@ -272,7 +272,7 @@ async fn a_timed_out_broker_report_kills_the_runtime_child() {
     let mut worker = Worker::fixture(&runtime, "cat >/dev/null\nworker");
     let event = serde_json::json!({ "hook_event_name": "Stop", "session_id": "c1" });
     let deadline = Instant::now() + Duration::from_secs(2);
-    let result = report_to_broker(
+    let report = report_to_broker(
         runtime,
         None,
         session_fence(&environment()).unwrap(),
@@ -280,8 +280,8 @@ async fn a_timed_out_broker_report_kills_the_runtime_child() {
         Some(4242),
         serde_json::to_vec(&event).unwrap(),
         deadline,
-    )
-    .await;
+    );
+    let result = Worker::wait(report).await;
     assert!(
         matches!(result, Err(HookFailure::Timeout)),
         "expected HookFailure::Timeout, got {result:?}"
