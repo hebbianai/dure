@@ -608,6 +608,7 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
         ),
         with(
             HubRequest::AgentChatAnswerV1 {
+                expected_interaction_session_id: None,
                 box_id: BOX_ID.into(),
                 agent_id: id("agent"),
                 action_id: id("press-3"),

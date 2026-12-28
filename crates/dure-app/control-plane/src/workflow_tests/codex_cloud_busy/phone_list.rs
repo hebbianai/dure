@@ -203,6 +203,7 @@ async fn a_stopped_cloud_agents_conversation_is_for_reading_only() {
     let (box_id, agent_id) = (THIS_BOX_ID.to_string(), chat.id().to_string());
     let answer: HubAgentChatActionResult = phone
         .ask(HubRequest::AgentChatAnswerV1 {
+            expected_interaction_session_id: None,
             box_id: box_id.clone(),
             agent_id: agent_id.clone(),
             action_id: "press-2".into(),

@@ -699,7 +699,7 @@ fn agent_chat_action_on_stream<S: Read + Write>(
 }
 
 /// Which chat-owned agent, as the catalog's `chat_sessions` entry names it.
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentChatTarget {
     pub(crate) box_id: String,
@@ -710,11 +710,11 @@ pub struct AgentChatTarget {
 #[serde(rename_all = "camelCase")]
 pub struct AgentChatTimelineInput {
     #[serde(flatten)]
-    target: AgentChatTarget,
+    pub(crate) target: AgentChatTarget,
     #[serde(default)]
-    before: Option<u64>,
+    pub(crate) before: Option<u64>,
     #[serde(default)]
-    limit: Option<u32>,
+    pub(crate) limit: Option<u32>,
 }
 
 /// The chat of a chat-owned agent opened, refreshed, or paged back.
@@ -738,7 +738,7 @@ pub async fn hub_agent_chat_timeline(
 
 /// One action on a chat-owned agent. `actionId` names the press, so a retry
 /// after a lost answer finds what the first attempt did.
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -761,6 +761,8 @@ pub enum AgentChatActionInput {
         #[serde(flatten)]
         target: AgentChatTarget,
         action_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_interaction_session_id: Option<String>,
         request_id: String,
         answer: AgentChatAnswer,
     },
@@ -810,6 +812,7 @@ fn agent_chat_action_request(
         AgentChatActionInput::Answer {
             target,
             action_id,
+            expected_interaction_session_id,
             request_id,
             answer,
         } => {
@@ -818,6 +821,7 @@ fn agent_chat_action_request(
                 box_id: target.box_id,
                 agent_id: target.agent_id,
                 action_id,
+                expected_interaction_session_id,
                 request_id,
                 answer,
             }

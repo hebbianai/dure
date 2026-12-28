@@ -22,7 +22,10 @@
 //! an action is pressed.
 
 use crate::{
-    alert_line::{first_line, notice_body, request_line, tool_request, whole_request},
+    alert_line::{
+        allows_once, chat_line, chat_permission, first_line, notice_body, request_line,
+        whole_request,
+    },
     hub_store,
     limit_alert::wall_time,
     push::{alerted_request, AlertActions},
@@ -37,7 +40,8 @@ use dure_hub_protocol::{
     notice::{HubNoticeAnswer, NoticeStatus},
     push::{
         PushAlertContext, PushApproval, PushId, PushKind, PUSH_APPROVAL_CATEGORY,
-        PUSH_REPLY_CATEGORY, PUSH_WHOLE_APPROVAL_CATEGORY,
+        PUSH_CHAT_APPROVAL_CATEGORY, PUSH_REPLY_CATEGORY, PUSH_WHOLE_APPROVAL_CATEGORY,
+        PUSH_WHOLE_CHAT_APPROVAL_CATEGORY,
     },
 };
 use serde::Serialize;
@@ -115,13 +119,31 @@ fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertTe
         });
         return message_alert(&probe, row, &context, generic, said);
     }
+    if let Some(alerted) = &context.chat_approval {
+        let page = row
+            .agent_chat
+            .then(|| chat_page(&entry, row, deadline))
+            .flatten();
+        let permission = page
+            .as_ref()
+            .and_then(|page| chat_permission(page, alerted));
+        let line = permission.and_then(chat_line);
+        let category = match permission {
+            Some(p) if line.is_some() && allows_once(p) => PUSH_WHOLE_CHAT_APPROVAL_CATEGORY,
+            Some(_) => PUSH_CHAT_APPROVAL_CATEGORY,
+            None => NO_ACTIONS,
+        };
+        let mut text = compose(&probe, row, None, generic, line)?;
+        text.category = Some(category);
+        return Some(text);
+    }
     let detail = match kind {
         // An alert of a terminal's request or turn, whose agent moved to a
         // Chat meanwhile, is not about what stands in the Chat now.
         PushKind::Approval | PushKind::Input | PushKind::Done
             if row.agent_chat && context.approval.is_none() && context.reply.is_none() =>
         {
-            chat_detail(&entry, row, kind, deadline)
+            chat_page(&entry, row, deadline).and_then(|page| chat_detail(row, kind, &page))
         }
         PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
         PushKind::Done if row.conversation && Instant::now() < deadline => {
@@ -138,12 +160,11 @@ fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertTe
 
 /// Read only the newest page, with what remains of the alert's time after
 /// the catalog. Keep the deadline on the stream through the last byte.
-fn chat_detail(
+fn chat_page(
     entry: &hub_store::HubEntry,
     row: &HubProbeSession,
-    kind: PushKind,
     deadline: Instant,
-) -> Option<String> {
+) -> Option<AgentChatTimeline> {
     let relay = entry
         .relay_endpoint
         .as_deref()
@@ -163,9 +184,10 @@ fn chat_detail(
         return None;
     }
     let page = answer.timeline?;
-    if page.provider_id != row.session.provider_id {
-        return None;
-    }
+    (page.provider_id == row.session.provider_id).then_some(page)
+}
+
+fn chat_detail(row: &HubProbeSession, kind: PushKind, page: &AgentChatTimeline) -> Option<String> {
     // If the catalog already saw a different state, the timeline may
     // describe a later turn that finished between the two reads.
     let state = row
@@ -173,15 +195,15 @@ fn chat_detail(
         .as_ref()
         .and_then(|p| p.display_state.as_deref());
     match (kind, state) {
-        (PushKind::Done, None | Some("waiting" | "exited")) => chat_answer(&page),
+        (PushKind::Done, None | Some("waiting" | "exited")) => chat_answer(page),
         (PushKind::Approval, None | Some("blocked")) | (PushKind::Input, None | Some("input")) => {
-            chat_request(&page, kind)
+            chat_request(page, kind)
         }
         _ => None,
     }
 }
 
-/// The push names no Chat request. Only one current wait of the right
+/// An older push names no Chat request. Only one current wait of the right
 /// kind can speak for it. A request whole only beside a file list cannot
 /// be shown on one line.
 fn chat_request(page: &AgentChatTimeline, kind: PushKind) -> Option<String> {
@@ -189,23 +211,8 @@ fn chat_request(page: &AgentChatTimeline, kind: PushKind) -> Option<String> {
         return None;
     };
     match &pending.kind {
-        AgentChatPendingKind::Permission {
-            tool_name,
-            display_name,
-            summary,
-            whole,
-            allow_scope,
-            ..
-        } if kind == PushKind::Approval
-            && matches!(allow_scope.as_deref(), None | Some("once" | "turn")) =>
-        {
-            let name = tool_name
-                .iter()
-                .chain(display_name)
-                .map(|name| name.trim())
-                .find(|name| !name.is_empty());
-            let (line, whole) = tool_request(name, summary.as_deref(), *whole)?;
-            whole.then_some(line)
+        permission @ AgentChatPendingKind::Permission { .. } if kind == PushKind::Approval => {
+            chat_line(permission)
         }
         AgentChatPendingKind::Question { questions } if kind == PushKind::Input => {
             first_line(&questions.first()?.question)
@@ -1521,6 +1528,71 @@ mod tests {
         fields["kind"] = "permission".into();
         fields["request_id"] = "ask-1".into();
         timeline(json!({ "pending": [fields] }))
+    }
+
+    #[test]
+    fn chat_approval_actions_follow_only_the_named_permission() {
+        let ask = json!({"request_id":"ask-1","kind":"permission","summary":"ls","whole":true});
+        let other = json!({"request_id":"ask-2","kind":"permission","summary":"pwd","whole":true});
+        let deny = "dure.chat.request";
+        let whole = "dure.chat.request.whole";
+        for (session, pending, category, body) in [
+            ("chat-1", json!([ask]), whole, "ls"),
+            ("chat-1", json!([other, ask]), whole, "ls"),
+            ("chat-2", json!([ask]), "", "generic"),
+            ("chat-1", json!([other]), "", "generic"),
+            ("chat-1", json!([]), "", "generic"),
+            (
+                "chat-1",
+                json!([{"request_id":"ask-1","kind":"permission","whole":false}]),
+                deny,
+                "generic",
+            ),
+            (
+                "chat-1",
+                json!([{"request_id":"ask-1","kind":"permission","summary":"ls","whole":true,"allow_scope":"turn"}]),
+                deny,
+                "ls",
+            ),
+            (
+                "chat-1",
+                json!([{"request_id":"ask-1","kind":"permission","whole_with_files":true}]),
+                "",
+                "generic",
+            ),
+            (
+                "chat-1",
+                json!([{"request_id":"ask-1","kind":"question","questions":[]}]),
+                "",
+                "generic",
+            ),
+            (
+                "chat-1",
+                json!([{"request_id":"ask-1","kind":"reconnect","connector":"test","url":"https://example.org"}]),
+                "",
+                "generic",
+            ),
+        ] {
+            let page = timeline(json!({"interaction_session_id":session,"pending":pending}));
+            let (relay, hub, served) = serve(chat_catalog("blocked"), 2, move |_| {
+                ("timeline".into(), page.clone())
+            });
+            let payload = serde_json::to_vec(&json!({
+                "aps":{"alert":{"body":"generic"},"category":deny},
+                "dure":{"session":"agent-1","kind":"approval","hub":hub,
+                    "chatApproval":{"interactionSessionId":"chat-1","requestId":"ask-1"}}
+            }))
+            .unwrap();
+            let root = tempfile::tempdir().unwrap();
+            paired_with(root.path(), &relay, &hub, true);
+            let text = read(&payload, root.path()).unwrap();
+            assert_eq!(
+                (text.category, text.body.as_str()),
+                (Some(category), body),
+                "{pending}"
+            );
+            assert_eq!(served.join().unwrap(), ["catalog", "timeline"]);
+        }
     }
 
     #[test]

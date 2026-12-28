@@ -143,6 +143,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             turn_id: id(),
         },
         HubRequest::AgentChatAnswerV1 {
+            expected_interaction_session_id: None,
             box_id: id(),
             agent_id: id(),
             action_id: id(),

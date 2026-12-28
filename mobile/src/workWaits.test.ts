@@ -1476,6 +1476,41 @@ describe("answering from home", () => {
 			buttonIn(el, label).click();
 		};
 
+		it.each([false, true])("does not answer when the Chat alert's computer is gone or the box changed (%s)", async (changed) => {
+			native.hubOpen.mockResolvedValue(probe(changed ? [chatSession("absent", "blocked", { box_id: "other" })] : []));
+			native.hubAgentChatTimeline.mockResolvedValue(chatTimeline([]));
+			dispose = startApp(root);
+			await settle();
+			activate?.({ hub: "qa-hub", sessionId: "absent", chatAnswer: {
+				boxId: "this-laptop", agentId: "absent", kind: "answer", requestId: "p", actionId: "alert-1",
+				expectedInteractionSessionId: "chat-1", answer: { kind: "permission", allow: false },
+			} });
+			await settle();
+			expect(native.hubAgentChatAction).not.toHaveBeenCalled();
+			expect(biometric.authenticate).not.toHaveBeenCalled();
+			expect(root.textContent).toContain(t("notifications.push.answer.gone"));
+		});
+		it.each([true, false])("answers the Chat alert only after its owner passes Face ID (%s)", async (passed) => {
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-approve", "blocked")]));
+			native.hubAgentChatTimeline.mockResolvedValue(chatTimeline([
+				{ request_id: "req-1", kind: "permission", summary: "ls", whole: true },
+			]));
+			native.hubAgentChatAction.mockResolvedValue({ state: "done" });
+			if (!passed) biometric.authenticate.mockRejectedValueOnce("userCancel");
+			dispose = startApp(root);
+			await settle();
+			const action = {
+				kind: "answer", requestId: "req-1", actionId: "press-1", expectedInteractionSessionId: "chat-1",
+				answer: { kind: "permission", allow: true, shown: { scope: "once" } },
+			} as const;
+			const target = { boxId: "this-laptop", agentId: "chat-approve" };
+			activate?.({ hub: "qa-hub", sessionId: target.agentId, chatAnswer: { ...target, ...action } });
+			await settle();
+			expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+			expect(native.hubAgentChatAction.mock.calls).toEqual(passed ? [["qa-hub", target, action]] : []);
+			expect(native.hubAgentApprovalAnswer).not.toHaveBeenCalled();
+		});
+
 		it("shows a whole permission request, answers past Face ID, and leaves once it lands", async () => {
 			native.hubOpen.mockResolvedValue(probe([chatSession("chat-approve", "blocked")]));
 			native.hubAgentChatTimeline.mockResolvedValue(

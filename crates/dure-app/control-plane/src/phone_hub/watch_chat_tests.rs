@@ -30,6 +30,7 @@ struct Chat {
 /// What a turn of a conversation did.
 enum Did {
     Asks(&'static str),
+    Edits(&'static str),
     Wonders(&'static str),
     Answered(&'static str),
     Started(&'static str),
@@ -128,13 +129,13 @@ impl Chat {
                 },
             }
         };
-        let asks = |id: &str, kind| AgentTimelineMutationV1::PutPending {
+        let asks = |id: &str, kind, payload| AgentTimelineMutationV1::PutPending {
             request: AgentPendingRequestDraftV1 {
                 request_id: AgentInteractionRequestIdV1::new(id).unwrap(),
                 kind,
                 turn_id: turn(),
                 client_message_id: message(),
-                payload: json!({}),
+                payload,
                 // As every provider but Codex leaves it.
                 created_at_ms: 0,
             },
@@ -142,8 +143,13 @@ impl Chat {
         let mutations = did
             .iter()
             .map(|did| match did {
-                Did::Asks(id) => asks(id, AgentPendingRequestKindV1::Permission),
-                Did::Wonders(id) => asks(id, AgentPendingRequestKindV1::Question),
+                Did::Asks(id) => asks(id, AgentPendingRequestKindV1::Permission, json!({})),
+                Did::Edits(id) => asks(
+                    id,
+                    AgentPendingRequestKindV1::Permission,
+                    json!({"providerRequest":{"method":"item/fileChange/requestApproval"}}),
+                ),
+                Did::Wonders(id) => asks(id, AgentPendingRequestKindV1::Question, json!({})),
                 Did::Answered(id) => AgentTimelineMutationV1::ResolvePending {
                     request_id: AgentInteractionRequestIdV1::new(*id).unwrap(),
                     outcome: json!({ "allowed": true }),
@@ -277,6 +283,32 @@ impl Watched {
         watched.went_through_the_chats().await;
         watched
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_chat_permission_names_an_answer_on_the_alert() {
+    let watched = Watched::with_chats().await;
+    let mut chat = Chat::join(&watched, "c").await;
+    chat.does(&watched, &[Did::Asks("p")]).await;
+    let alert = || async {
+        once("a push", || async { watched.pushes.take_events().pop() })
+            .await
+            .1
+    };
+    let permission = alert().await;
+    assert_eq!(
+        permission["chatApproval"],
+        json!({"interactionSessionId":"c-chat","requestId":"p"})
+    );
+    assert!(permission.get("approval").is_none());
+    chat.does(&watched, &[Did::Answered("p"), Did::Wonders("q")])
+        .await;
+    assert!(alert().await.get("chatApproval").is_none());
+    chat.does(&watched, &[Did::Answered("q"), Did::Edits("edit")])
+        .await;
+    let edit = alert().await;
+    assert_eq!(edit["kind"], "approval");
+    assert!(edit.get("chatApproval").is_none());
 }
 
 /// A permission request, a question and a failed turn each reach the phone
@@ -573,6 +605,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         reason_check: None,
         wait_kind: None,
         cloud_turn_unconfirmed: false,
+        needs_files: false,
         at_limit: false,
     };
     let starting = shows(ActivityLifecycle::Starting, None);

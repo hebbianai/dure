@@ -2411,7 +2411,7 @@ export function startApp(root: HTMLElement): () => void {
     if (giveFirst) chatOnly.giveFirst(talk.key);
   });
 
-  const tapAlert = createAlertTaps({
+  const tapAlert = createAlertTaps(homeGate, {
     listing: homeListing,
     rows: listedRows,
     readHubs: () => readHubs(),

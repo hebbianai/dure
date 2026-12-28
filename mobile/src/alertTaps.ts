@@ -9,6 +9,8 @@
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow } from "@/lib/team/recentConversations";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
+import { sendChatAction } from "./approvalAnswers";
+import type { ApprovalGate } from "./approvalGate";
 import { homeRows, type NeedsYouCard, openRequests } from "./homeProjection";
 import { t } from "./i18n";
 import type { Unsent } from "./personalKept";
@@ -41,7 +43,7 @@ interface AlertTapsApp {
 
 /** @returns what the app does with each tap. It does nothing once the app is
  * gone, which `screen` says by `undefined`. */
-export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation) => Promise<void> {
+export function createAlertTaps(approvalGate: () => ApprovalGate, app: AlertTapsApp): (activation: PushActivation) => Promise<void> {
 	/** Taps so far. */
 	let taps = 0;
 
@@ -109,9 +111,41 @@ export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation)
 		else await app.answer(card, press.choice);
 	}
 
+	async function answerChat(activation: PushActivation, press: NonNullable<PushActivation["chatAnswer"]>) {
+		const { agentId, boxId, ...action } = press;
+		if (app.screen() === undefined || agentId !== activation.sessionId || action.answer.kind !== "permission") return;
+		const tap = taps;
+		const row = await look(() => activatedRow(app.rows(), activation, app.listing()));
+		if (tap !== taps || row === undefined) return;
+		if (
+			row?.source.kind !== "hub" ||
+			!row.source.reachable ||
+			!row.source.session.agent_chat ||
+			row.source.session.box_id !== boxId
+		) {
+			app.say(t("notifications.push.answer.gone"));
+			return;
+		}
+		if (!app.shows(activation)) app.openAgent(row.source);
+		try {
+			const result = await sendChatAction(approvalGate, {
+				hubId: activation.hub,
+				target: { agentId, boxId },
+				terminalEpoch: row.source.session.terminal_epoch,
+			}, action);
+			if (result?.state === "done") void app.readHubs();
+			else if (result) {
+				app.say(t(result.code === "request_not_found" ? "notifications.push.answer.gone" : "notifications.push.answer.failed"));
+			}
+		} catch {
+			app.say(t("notifications.push.answer.failed"));
+		}
+	}
+
 	return async (activation) => {
 		taps += 1;
 		if (activation.openWork && app.screen() !== undefined) app.openWork();
+		else if (activation.chatAnswer) await answerChat(activation, activation.chatAnswer);
 		else if (activation.answer) await answer(activation, activation.answer);
 		else if (activation.talk) await openTalk(activation, activation.talk);
 		else await openAgent(activation);

@@ -596,6 +596,10 @@ pub enum HubRequest {
         box_id: String,
         agent_id: String,
         action_id: String,
+        /// A Chat alert must still name the same interaction when the hub
+        /// reads the request again. Absent on earlier cards.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_interaction_session_id: Option<String>,
         /// The timeline's pending `request_id`.
         request_id: String,
         answer: crate::agent_chat::AgentChatAnswer,
@@ -1667,6 +1671,17 @@ mod tests {
         assert_eq!(back, request);
     }
 
+    #[test]
+    fn a_chat_alert_answer_keeps_the_conversation_it_was_shown_for() {
+        let wire = serde_json::json!({
+            "kind":"agent_chat_answer_v1", "box_id":"b", "agent_id":"a", "action_id":"press",
+            "request_id":"p", "expected_interaction_session_id":"chat-1",
+            "answer":{"kind":"permission","allow":false}
+        });
+        let request: HubRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), wire);
+    }
+
     fn agent_chat_requests() -> Vec<HubRequest> {
         vec![
             HubRequest::AgentChatTimelineV1 {
@@ -1688,6 +1703,7 @@ mod tests {
                 turn_id: "turn-1".to_string(),
             },
             HubRequest::AgentChatAnswerV1 {
+                expected_interaction_session_id: None,
                 box_id: "this-laptop".to_string(),
                 agent_id: "agent-1".to_string(),
                 action_id: "answer-1".to_string(),
@@ -1704,6 +1720,7 @@ mod tests {
                 },
             },
             HubRequest::AgentChatAnswerV1 {
+                expected_interaction_session_id: None,
                 box_id: "this-laptop".to_string(),
                 agent_id: "agent-1".to_string(),
                 action_id: "answer-2".to_string(),

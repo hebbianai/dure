@@ -219,7 +219,7 @@ export type WatchNotice = "changed" | "ended";
 export type AgentChatAction =
   | { kind: "send"; actionId: string; text: string }
   | { kind: "interrupt"; actionId: string; turnId: string }
-  | { kind: "answer"; actionId: string; requestId: string; answer: AgentChatAnswer };
+  | { kind: "answer"; actionId: string; requestId: string; expectedInteractionSessionId?: string; answer: AgentChatAnswer };
 
 /** The session a conversation request names, as the computer's catalog entry does. */
 export interface ConversationSession {

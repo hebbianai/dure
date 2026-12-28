@@ -1,18 +1,26 @@
 use crate::{
-    alert_line::whole_request,
-    hub_conversation::{ApprovalAnswerInput, PromptInput},
+    alert_line::{allows_once, chat_line, chat_permission, whole_request},
+    hub_conversation::{
+        self, AgentChatActionInput, AgentChatTarget, AgentChatTimelineInput, ApprovalAnswerInput,
+        PromptInput,
+    },
     hub_personal::{self, Answered},
     hub_store::HubEntry,
     limit_alert::LimitCopy,
     CommandError, HubProbe, HubProbeSession,
 };
 use dure_hub_protocol::{
+    agent_chat::{
+        AgentChatActionState, AgentChatAnswer, AgentChatTimeline, AgentChatTimelineOutcome,
+    },
+    allow::{AllowShown, ALLOW_ONCE},
     catalog::SessionApprovalRequest,
     conversation::{AgentPromptState, HubAgentPromptResult},
     push::{
-        PushAlertContext, PushApproval, PushId, PushLanguage, PushPreference, PushRefusal,
-        PushReply, PUSH_ALERT_CONTEXT_KEY, PUSH_APPROVAL_CATEGORY, PUSH_REPLY_CATEGORY,
-        PUSH_WHOLE_APPROVAL_CATEGORY,
+        PushAlertContext, PushApproval, PushChatApproval, PushId, PushLanguage, PushPreference,
+        PushRefusal, PushReply, PUSH_ALERT_CONTEXT_KEY, PUSH_APPROVAL_CATEGORY,
+        PUSH_CHAT_APPROVAL_CATEGORY, PUSH_REPLY_CATEGORY, PUSH_WHOLE_APPROVAL_CATEGORY,
+        PUSH_WHOLE_CHAT_APPROVAL_CATEGORY,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +45,10 @@ pub struct PushActivation {
     /// answers it past its approval sheet, as a Needs you card does.
     #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<ActivationAnswer>,
+    /// A Chat permission checked against its timeline. The screen sends
+    /// this same action through the Chat card's owner check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_answer: Option<Box<AgentChatActionInput>>,
     /// The conversation a message's alert is about, which the tap opens.
     #[serde(skip_serializing_if = "Option::is_none")]
     talk: Option<ActivationTalk>,
@@ -93,6 +105,7 @@ impl PushActivation {
             hub: paired(hubs, context.hub.as_deref()?)?.id.clone(),
             open_work: context.opens_work(),
             session_id: context.session?.into(),
+            chat_answer: None,
             answer: None,
             talk,
         })
@@ -162,10 +175,15 @@ const DENY_ACTION: (&str, &str) = ("dure.approval.deny", "deny");
 
 /// What [`push_alert_actions`] registers for approval alerts: Allow once only
 /// where the alert's text is the whole request.
-const APPROVAL_CATEGORIES: [(&str, &[(&str, &str)]); 2] = [
+const APPROVAL_CATEGORIES: [(&str, &[(&str, &str)]); 4] = [
     (PUSH_APPROVAL_CATEGORY, &[DENY_ACTION]),
     (
         PUSH_WHOLE_APPROVAL_CATEGORY,
+        &[ALLOW_ONCE_ACTION, DENY_ACTION],
+    ),
+    (PUSH_CHAT_APPROVAL_CATEGORY, &[DENY_ACTION]),
+    (
+        PUSH_WHOLE_CHAT_APPROVAL_CATEGORY,
         &[ALLOW_ONCE_ACTION, DENY_ACTION],
     ),
 ];
@@ -359,6 +377,13 @@ enum AlertAnswer {
         session: PushId,
         approval: PushApproval,
     },
+    /// Both routes check the same fresh timeline first.
+    Chat {
+        hub: String,
+        session: PushId,
+        approval: PushChatApproval,
+        owner_check: bool,
+    },
     /// Nothing this alert can answer.
     Unanswerable,
 }
@@ -370,17 +395,32 @@ fn alert_answer(
     choice: &'static str,
     shown: &str,
 ) -> AlertAnswer {
+    // An unknown preference counts as Face ID: no answer skips a sheet it may need.
+    let owner_check = actions.is_none_or(|actions| actions.owner_check);
+    if let (Some((hub, session, _)), Some(approval)) =
+        (context.subject(), context.chat_approval.as_ref())
+    {
+        if paired(hubs, hub).is_none() {
+            return AlertAnswer::Unanswerable;
+        }
+        return AlertAnswer::Chat {
+            hub: hub.to_owned(),
+            session: session.clone(),
+            approval: approval.clone(),
+            owner_check,
+        };
+    }
     let Some((hub, session, approval)) = context
         .answerable()
         .filter(|(hub, _, _)| paired(hubs, hub).is_some())
     else {
         return AlertAnswer::Unanswerable;
     };
-    // An unknown preference counts as Face ID: no answer skips a sheet it may need.
-    if actions.is_none_or(|actions| actions.owner_check) {
+    if owner_check {
         return AlertAnswer::Screen(PushActivation {
             hub: hub.to_string(),
             session_id: session.as_str().to_string(),
+            chat_answer: None,
             answer: Some(ActivationAnswer {
                 choice,
                 attention_id: approval.attention_id.as_str().to_string(),
@@ -449,6 +489,7 @@ fn approval_target(
 pub fn answer_from_alert(
     app: &tauri::AppHandle,
     payload: &[u8],
+    category: String,
     shown: String,
     choice: &'static str,
     done: impl FnOnce(Option<FailureNotice>) + Send + 'static,
@@ -469,6 +510,36 @@ pub fn answer_from_alert(
             done(None);
         }
         AlertAnswer::Unanswerable => done(notice(actions.as_ref())),
+        AlertAnswer::Chat {
+            hub,
+            session,
+            approval,
+            owner_check,
+        } => {
+            let failed = notice(actions.as_ref());
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let input =
+                    chat_target(&app, &hub, &session, &approval, choice, &category, &shown).await;
+                let Some(input) = input else {
+                    return done(failed);
+                };
+                if owner_check {
+                    app.state::<PushActivations>().offer(PushActivation {
+                        hub,
+                        session_id: session.into(),
+                        open_work: false,
+                        answer: None,
+                        chat_answer: Some(Box::new(input)),
+                        talk: None,
+                    });
+                    return done(None);
+                }
+                let result = hub_conversation::hub_agent_chat_action(app, hub, input).await;
+                let landed = result.is_ok_and(|answer| answer.state == AgentChatActionState::Done);
+                done(if landed { None } else { failed });
+            });
+        }
         AlertAnswer::Here {
             hub,
             session,
@@ -482,6 +553,91 @@ pub fn answer_from_alert(
             });
         }
     }
+}
+
+/// Resolve the box on the paired computer and read just the current page.
+/// A missing row or an unreadable timeline is never permission to act.
+async fn chat_target(
+    app: &tauri::AppHandle,
+    hub: &str,
+    session: &PushId,
+    approval: &PushChatApproval,
+    choice: &str,
+    category: &str,
+    shown: &str,
+) -> Option<AgentChatActionInput> {
+    let probe = catalog_of(app, hub).await?;
+    let row = probe
+        .sessions
+        .iter()
+        .find(|row| row.agent_chat && row.session.session_id == session.as_str())?;
+    let target = AgentChatTarget {
+        box_id: row.box_id.clone(),
+        agent_id: session.as_str().to_owned(),
+    };
+    let read = AgentChatTimelineInput {
+        target: target.clone(),
+        before: None,
+        limit: Some(1),
+    };
+    let result = hub_conversation::hub_agent_chat_timeline(app.clone(), hub.to_string(), read)
+        .await
+        .ok()?;
+    if result.outcome != AgentChatTimelineOutcome::Timeline {
+        return None;
+    }
+    let page = result
+        .timeline
+        .as_ref()
+        .filter(|page| page.provider_id == row.session.provider_id);
+    chat_action(hub, target, approval, choice, category, shown, page)
+}
+
+fn chat_action(
+    hub: &str,
+    target: AgentChatTarget,
+    approval: &PushChatApproval,
+    choice: &str,
+    category: &str,
+    shown: &str,
+    page: Option<&AgentChatTimeline>,
+) -> Option<AgentChatActionInput> {
+    let permission = chat_permission(page?, approval)?;
+    let allow = match choice {
+        APPROVE => true,
+        "deny" => false,
+        _ => return None,
+    };
+    match category {
+        PUSH_WHOLE_CHAT_APPROVAL_CATEGORY
+            if allows_once(permission) && chat_line(permission).as_deref() == Some(shown) => {}
+        PUSH_CHAT_APPROVAL_CATEGORY if !allow => {}
+        _ => return None,
+    }
+    // All deliveries of one press use the same bounded backend idempotency
+    // key. Hash a tuple rather than joining ids that may contain separators.
+    let identity = serde_json::to_vec(&(hub, &target.agent_id, approval)).ok()?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, &identity);
+    let action_id = format!(
+        "alert-{}",
+        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, digest)
+    );
+    Some(AgentChatActionInput::Answer {
+        target,
+        action_id,
+        expected_interaction_session_id: Some(approval.interaction_session_id.as_str().into()),
+        request_id: approval.request_id.as_str().into(),
+        answer: AgentChatAnswer::Permission {
+            allow,
+            shown: allow.then(|| AllowShown {
+                scope: ALLOW_ONCE.into(),
+                partial: false,
+                rule: None,
+                files: false,
+                diffs: false,
+            }),
+        },
+    })
 }
 
 async fn answer_here(
@@ -1163,6 +1319,97 @@ pub(super) mod tests {
         (context, actions)
     }
 
+    fn chat_alert() -> PushAlertContext {
+        let payload = serde_json::json!({"dure":{"session":"agent-1","kind":"approval","hub":hub(),
+            "chatApproval":{"interactionSessionId":"chat-1","requestId":"ask-1"}}});
+        PushAlertContext::from_payload(&serde_json::to_vec(&payload).unwrap())
+    }
+
+    #[test]
+    fn chat_approval_needs_a_paired_computer_and_respects_the_owner_setting() {
+        let context = chat_alert();
+        for owner in [None, Some(true), Some(false)] {
+            let (_, actions) = approval_alert(owner);
+            let answer = |hubs: &[HubEntry]| {
+                alert_answer(&context, hubs, actions.as_ref(), "deny", "generic")
+            };
+            assert_eq!(answer(&[]), AlertAnswer::Unanswerable);
+            let paired = answer(&paired_with(&hub()));
+            assert_ne!(paired, AlertAnswer::Unanswerable);
+            assert!(
+                matches!(paired, AlertAnswer::Chat {owner_check,..} if owner_check == (owner != Some(false)))
+            );
+        }
+    }
+
+    #[test]
+    fn a_chat_press_answers_once_only_for_the_same_pending_permission() {
+        use serde_json::json;
+        let context = chat_alert();
+        let approval = context.chat_approval.unwrap();
+        let ask = json!({"kind":"permission","request_id":"ask-1","whole":true,"summary":"ls"});
+        let other = json!({"kind":"permission","request_id":"ask-2","whole":true,"summary":"pwd"});
+        let page = |pending| {
+            serde_json::from_value(json!({
+                "provider_id":"codex","interaction_session_id":"chat-1","latest":1,"pending":pending
+            }))
+            .unwrap()
+        };
+        let press = |choice, category, body, page: Option<&AgentChatTimeline>| {
+            chat_action(
+                &hub(),
+                AgentChatTarget {
+                    box_id: "box".into(),
+                    agent_id: "agent-1".into(),
+                },
+                &approval,
+                choice,
+                category,
+                body,
+                page,
+            )
+        };
+        let whole = "dure.chat.request.whole";
+        let deny = "dure.chat.request";
+        let pending = page(json!([other, ask]));
+        let allow = || press("approve", whole, "ls", Some(&pending)).unwrap();
+        let first = allow();
+        assert_eq!(first, allow());
+        let input = serde_json::to_value(&first).unwrap();
+        assert_eq!(input["requestId"], "ask-1");
+        assert_eq!(input["expectedInteractionSessionId"], "chat-1");
+        assert_eq!(
+            input["answer"],
+            json!({"kind":"permission","allow":true,"shown":{"scope":"once"}})
+        );
+        assert!(dure_hub_protocol::agent_chat::valid_action_id(
+            input["actionId"].as_str().unwrap()
+        ));
+        assert!(press("approve", deny, "ls", Some(&pending)).is_none());
+        assert!(press("approve", whole, "pwd", Some(&pending)).is_none());
+        let partial = page(json!([{"kind":"permission","request_id":"ask-1","summary":"ls"}]));
+        assert!(press("approve", whole, "ls", Some(&partial)).is_none());
+        let denied = press("deny", deny, "generic", Some(&partial)).unwrap();
+        assert_eq!(
+            serde_json::to_value(denied).unwrap()["answer"],
+            json!({"kind":"permission","allow":false})
+        );
+        for stale in [
+            None,
+            Some(page(json!([]))),
+            Some(page(json!([other]))),
+            Some(page(
+                json!([{"kind":"permission","request_id":"ask-1","whole_with_files":true}]),
+            )),
+            Some(page(
+                json!([{"kind":"question","request_id":"ask-1","questions":[]}]),
+            )),
+        ] {
+            assert!(press("deny", deny, "generic", stale.as_ref()).is_none());
+            assert!(press("approve", whole, "ls", stale.as_ref()).is_none());
+        }
+    }
+
     #[test]
     fn an_alert_action_is_answered_here_only_when_approvals_need_no_face_id() {
         assert_eq!(action_choice("dure.approval.approve"), Some("approve"));
@@ -1178,10 +1425,12 @@ pub(super) mod tests {
             (category, choices)
         });
         assert_eq!(
-            offered,
+            offered.as_slice(),
             [
                 ("dure.request", vec!["deny"]),
                 ("dure.request.whole", vec!["approve", "deny"]),
+                ("dure.chat.request", vec!["deny"]),
+                ("dure.chat.request.whole", vec!["approve", "deny"]),
             ]
         );
 
@@ -1202,6 +1451,7 @@ pub(super) mod tests {
                 AlertAnswer::Screen(PushActivation {
                     hub: hub(),
                     session_id: "managed_1".into(),
+                    chat_answer: None,
                     answer: Some(ActivationAnswer {
                         choice: "deny",
                         attention_id: "attention-3".into(),
@@ -1304,6 +1554,7 @@ pub(super) mod tests {
             Some(PushActivation {
                 hub: hub(),
                 session_id: "managed_1".into(),
+                chat_answer: None,
                 answer: None,
                 open_work: false,
                 talk: None,

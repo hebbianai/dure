@@ -205,10 +205,26 @@ pub enum ChatAction<'a> {
         turn_id: &'a str,
     },
     Answer {
+        expected_interaction_session_id: Option<&'a str>,
         request_id: &'a str,
         answer: &'a AgentChatAnswer,
         shows_chat_diffs: bool,
     },
+}
+
+/// File changes stay on the card even if a phone cannot fetch the
+/// timeline when its alert arrives. Never put the list in the feed.
+#[must_use]
+pub fn permission_needs_files(payload: &Value) -> bool {
+    super::agent_chat_files::changes_files(payload)
+        || payload
+            .pointer("/presentation/files")
+            .and_then(Value::as_array)
+            .is_some_and(|files| !files.is_empty())
+        || payload.pointer("/presentation/wholeWithFiles") == Some(&Value::Bool(true))
+        || ["moreFilesInside", "moreFilesOutside"]
+            .iter()
+            .any(|key| payload["presentation"][key].as_u64().is_some_and(|n| n > 0))
 }
 
 /// The side that answers the phone's chat requests.
@@ -325,6 +341,7 @@ pub fn answer_request(
             box_id,
             agent_id,
             action_id,
+            expected_interaction_session_id,
             request_id,
             answer,
         } => act(
@@ -332,6 +349,7 @@ pub fn answer_request(
             agent_id,
             action_id,
             ChatAction::Answer {
+                expected_interaction_session_id: expected_interaction_session_id.as_deref(),
                 request_id,
                 answer,
                 shows_chat_diffs,
@@ -864,12 +882,21 @@ impl AgentChatSink for BackendAgentChats {
                     asked.interrupt_turn(&bound, &page, action_id, turn_id)
                 }),
             ChatAction::Answer {
+                expected_interaction_session_id,
                 request_id,
                 answer,
                 shows_chat_diffs,
             } => asked
                 .current(agent_id)
                 .map_or_else(refused, |(bound, page)| {
+                    if expected_interaction_session_id
+                        .is_some_and(|id| id != bound.binding.interaction_session_id.as_str())
+                    {
+                        return HubAgentChatActionResult::refused(
+                            AgentChatRefusal::RequestNotFound,
+                            "The conversation changed",
+                        );
+                    }
                     asked.answer_pending(
                         &bound,
                         &page,
@@ -1252,6 +1279,7 @@ fn project(
             .map(|head| head.text.clone())
     });
     AgentChatTimeline {
+        interaction_session_id: Some(binding.interaction_session_id.as_str().to_owned()),
         provider_id: binding.provider_id.as_str().to_string(),
         items,
         older,

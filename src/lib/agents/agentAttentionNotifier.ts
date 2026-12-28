@@ -13,14 +13,14 @@ import {
 import { agentRecoveryBackendProfileId, refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { waitingRestart } from "@/lib/agents/chat/agentChatRuntimeRecovery";
-import { structuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
+import { structuredAgentActivity, structuredAgentWait } from "@/lib/agents/structuredAgentRuntime";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { pathBasename } from "@/lib/files/paths";
 import { agentOnHost } from "@/lib/hub/agentOnHost";
-import { agentSeatKey } from "@/lib/hub/sidebarLayout";
+import { agentSeatKey, chatOwnedAgent } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
 import type { DureAgentActivityWaitV1 } from "@/lib/ipc/dureAgentActivity";
 import { sshHostIdsByProfile } from "@/lib/ipc/dureBackendProfiles";
@@ -226,6 +226,18 @@ function alertApproval(
     : undefined;
 }
 
+/** The activity feed already identifies the pending permission. An older
+ * feed cannot tell whether it needs the file list on the card. */
+function alertChatApproval(agent: StoreAgent) {
+  const activity = structuredAgentActivity(agent, useStore.getState().structuredAgentRuntimeTiers);
+  if (activity?.attention !== "approval_required" || activity.needsFiles !== false) return;
+  const { attentionId: requestId, interactionSessionId } = activity;
+  const opaque = /^[A-Za-z0-9._:+-]{1,256}$/;
+  if (requestId && interactionSessionId && opaque.test(requestId) && opaque.test(interactionSessionId)) {
+    return { interactionSessionId, requestId };
+  }
+}
+
 /** 에피소드 증가분 추출 — subscribe 콜백의 (prev, next)에서 이번에 bump된
  *  agentId 목록을 얻는다. 순수 함수. */
 export function diffEpisodeBumps(
@@ -255,13 +267,17 @@ function pushToPhone(
   const kind = policy.phone;
   const sessionId = agentSeatKey(agent);
   const runtime = useStore.getState().sessionAgentRuntimeState[agent.sessionId];
-  const approval = kind === "approval" && sessionId ? alertApproval(runtime) : undefined;
+  const asking = kind === "approval" && sessionId;
+  const chat = chatOwnedAgent(agent);
+  const approval = asking && !chat ? alertApproval(runtime) : undefined;
+  const chatApproval = asking && chat ? alertChatApproval(agent) : undefined;
   const { projects, sshHosts } = useStore.getState();
   void pushAgentNotification(
     {
       kind,
       eventId,
       ...(sessionId ? { sessionId } : {}),
+      ...(chatApproval ? { chatApproval } : {}),
       ...(approval ? { approval } : {}),
     },
     agent.provider,

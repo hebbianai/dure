@@ -102,6 +102,7 @@ fn runtime_lifecycle_is_fully_advertised() {
         "agent_conversation.activity.compaction.v1",
         // And the one that says why a turn failed (#4550).
         "agent_conversation.activity.failure.v1",
+        "agent_conversation.activity.files.v1",
         "agent_conversation.inspect_input.wait.v1",
         // And when an open request began (#4149).
         "agent_conversation.activity.since.v1",

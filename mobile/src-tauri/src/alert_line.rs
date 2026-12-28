@@ -5,7 +5,11 @@
 
 use crate::{push::alerted_request, HubProbeSession};
 use dure_hub_protocol::{
-    catalog::SessionApprovalRequest, notice::is_unseen_character, push::PushApproval,
+    agent_chat::{AgentChatPendingKind, AgentChatTimeline},
+    allow::ALLOW_ONCE,
+    catalog::SessionApprovalRequest,
+    notice::is_unseen_character,
+    push::{PushApproval, PushChatApproval},
 };
 
 /// Longer details are cut here. It is the home card's bound for an answer's
@@ -33,6 +37,61 @@ pub(crate) fn request_line(request: &SessionApprovalRequest) -> Option<(String, 
         request.summary.as_deref(),
         request.whole,
     )
+}
+
+/// Only a named permission can take an answer from an alert. Look it up
+/// the same way at display and at press, even with other requests pending.
+pub(crate) fn chat_permission<'a>(
+    page: &'a AgentChatTimeline,
+    alerted: &PushChatApproval,
+) -> Option<&'a AgentChatPendingKind> {
+    if page.interaction_session_id.as_deref()? != alerted.interaction_session_id.as_str() {
+        return None;
+    }
+    let pending = page
+        .pending
+        .iter()
+        .find(|p| p.request_id == alerted.request_id.as_str())?;
+    match &pending.kind {
+        permission @ AgentChatPendingKind::Permission {
+            whole_with_files: false,
+            files,
+            more_files: 0,
+            ..
+        } if files.is_empty() => Some(permission),
+        _ => None,
+    }
+}
+
+/// The Chat card's wording, only when it fits in full. A turn-wide
+/// permission can be described, but never allowed by an Allow once button.
+pub(crate) fn chat_line(permission: &AgentChatPendingKind) -> Option<String> {
+    let AgentChatPendingKind::Permission {
+        tool_name,
+        display_name,
+        summary,
+        whole,
+        allow_scope,
+        ..
+    } = permission
+    else {
+        return None;
+    };
+    if !matches!(allow_scope.as_deref(), None | Some(ALLOW_ONCE | "turn")) {
+        return None;
+    }
+    let name = tool_name
+        .iter()
+        .chain(display_name)
+        .map(|name| name.trim())
+        .find(|name| !name.is_empty());
+    let (line, whole) = tool_request(name, summary.as_deref(), *whole)?;
+    whole.then_some(line)
+}
+
+pub(crate) fn allows_once(permission: &AgentChatPendingKind) -> bool {
+    matches!(permission, AgentChatPendingKind::Permission { allow_scope,.. }
+        if allow_scope.as_deref().unwrap_or(ALLOW_ONCE) == ALLOW_ONCE)
 }
 
 /// A Chat request can carry the command alone, without a tool name.

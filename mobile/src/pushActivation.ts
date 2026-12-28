@@ -15,6 +15,7 @@ import type {
 } from "@/lib/agents/approvalRequest";
 import { agentKey, heldAgentKey, type ListingInput, type UnifiedRow, sourceOpenable } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
+import type { AgentChatAction, AgentChatTarget } from "./ipc";
 import { t } from "./i18n";
 import { type LimitAlertCopy, limitAlertCopy } from "./limitAlert";
 import type { Unsent } from "./personalKept";
@@ -38,6 +39,10 @@ export interface PushActivation {
 		readonly terminalEpoch: string;
 		/** What the alert said (`saidTheWhole`). */
 		readonly shown: string;
+	};
+	/** A Chat press checked against the paired computer before the sheet. */
+	readonly chatAnswer?: AgentChatTarget & Extract<AgentChatAction, { kind: "answer" }> & {
+		readonly expectedInteractionSessionId: string;
 	};
 	/** The conversation a message's alert is about, which the tap opens. */
 	readonly talk?: {
