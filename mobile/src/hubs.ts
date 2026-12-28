@@ -56,6 +56,7 @@ export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire & FolderQue
     ...(probe.personal ? { personal: true as const } : {}),
     ...(probe.secret_v1 && probe.secret_until_v1 ? { secretUntilV1: true as const } : {}),
     ...(probe.secret_v1 ? { secretV1: true as const } : {}),
+    ...(probe.personal && probe.personal_search_v1 ? { personalSearchV1: true as const } : {}),
     ...(probe.personal_answers ? { personalAnswers: true as const } : {}),
     ...(probe.messages_replace_v1 ? { messagesReplaceV1: true as const } : {}),
     ...(hub.account ? { account: hub.account } : {}),

@@ -747,6 +747,14 @@ enum RecoveryRecordState {
     },
 }
 
+/// Provision the private discovery root before the first reservation.
+/// An existing root must already be private.
+pub fn create_discovery_root(path: &Path) -> Result<(), String> {
+    DiscoveryRoot::create(path)
+        .map(drop)
+        .map_err(|error| format!("hmux_recovery_journal_invalid: {error}"))
+}
+
 pub fn reserve(
     discovery_root: &Path,
     identity: RecoveryIdentity,

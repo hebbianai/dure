@@ -76,7 +76,7 @@ async fn ask(project_root: &Path, arguments: &[&str]) -> Result<CommandOutput, W
     git_output(project_root, arguments, None).await
 }
 
-pub(super) async fn git_output<I, S>(
+pub(crate) async fn git_output<I, S>(
     project_root: &Path,
     arguments: I,
     stdin: Option<&[u8]>,
@@ -202,18 +202,13 @@ async fn bound(
 /// Lets a test give `git worktree add`, whose filters it makes hang, less than
 /// [`GIT_TIMEOUT`]. Every other command keeps the product's time.
 #[cfg(test)]
-pub(super) mod checkout_limit {
+pub(crate) mod checkout_limit {
     use std::ffi::OsString;
-    use std::future::Future;
     use std::time::Duration;
 
     tokio::task_local! {
         // Only the task a test runs in: other tests check out as usual.
-        static LIMIT: Duration;
-    }
-
-    pub(crate) async fn with<T>(limit: Duration, work: impl Future<Output = T>) -> T {
-        LIMIT.scope(limit, work).await
+        pub(crate) static LIMIT: Duration;
     }
 
     pub(super) fn of(arguments: &[OsString]) -> Option<Duration> {

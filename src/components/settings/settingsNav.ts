@@ -26,6 +26,11 @@ function titles(prefix: string, names: string) {
   return names.split(" ").map(name => t(`settings.${prefix}.${name}.title`));
 }
 
+// Search the former labels in either language, but focus the current switch.
+function keywords(...keys: (keyof typeof settingsEnglishTranslations)[]) {
+  return keys.flatMap(key => [t(key), settingsEnglishTranslations[key]]);
+}
+
 function page(id: PageId, icon: typeof Bot, label: string, sections: Partial<Record<PageId, SearchEntry[]>>) {
   return { id, icon, label, sections };
 }
@@ -89,12 +94,15 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         shortcuts: [...labels("shortcuts"), t("app.quickMessage.title"), t("settings.shortcuts.group.pinpoint"), "Pinpoint", ...allShortcuts().map(s => t(s.command))],
       }),
       page("notifications", Bell, t("settings.notifications.title"), {
-        notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send")],
+        notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send"),
+          { label: t("agents.nextUp.needsYou"), keywords: keywords("settings.nav.keyword.approvalRequired") },
+          { label: t("settings.notifications.event.messages.title"), keywords: keywords("settings.nav.keyword.agentMessage", "settings.nav.keyword.teamMessages") },
+          { label: t("settings.notifications.event.sessions.title"), keywords: keywords("settings.nav.keyword.sessionExited", "settings.nav.keyword.terminalBell") }],
       }),
     ] },
     { group: t("settings.nav.connections"), items: [
       ...(mac && apps ? [page("apps", LayoutGrid, t("settings.nav.apps"), {
-        apps: [t("settings.mail.title"), t("settings.mail.setup")],
+        apps: [t("settings.mail.title"), t("settings.mail.setup"), t("settings.issues.title")],
       })] : []),
       page("mobile", Smartphone, t("settings.nav.phone"), {
         mobile: [t("settings.mobilePairing.title"), t("settings.mobile.install.pairCta"), t("settings.mobile.devices.title"),
@@ -124,6 +132,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         appearance: [t("settings.appearance.title"), ...titles("appearance","theme scheme resourceMonitor"),
           t("settings.appearance.scheme.lightTitle"), t("settings.appearance.scheme.import.action"), t("settings.appearance.section.statusBar")],
         general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder hiddenControls interfaceMode"),
+          t("settings.general.dictation.section"), t("settings.general.dictation.model.title"), t("settings.nav.keyword.speechToText"), "Whisper",
           ...(!team && personal ? [t("team.personal.channelsTab")] : []), t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro"), t("automations.title"), "Automations"],
       }),
       page("storage", HardDrive, t("settings.nav.storage"), {

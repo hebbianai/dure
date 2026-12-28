@@ -1204,7 +1204,7 @@ impl TerminalReplay {
     /// Whether the keys are the person's, whatever they typed: the provider
     /// reports a question or approval prompt it has not moved past and the
     /// keys still go to it (`has_open_provider_prompt`), a dialog holds them
-    /// (`terminal_dialog_open`), a first-run question the provider shows
+    /// (`dialog_holds_keys`), a first-run question the provider shows
     /// before it says anything may be on screen (`start_held`),
     /// what their last Enter opened may stand where the prompt was
     /// (`person_enter_holds_keys`), or the brief they started the agent with is
@@ -1213,7 +1213,7 @@ impl TerminalReplay {
     /// brief.
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
-            || self.terminal_dialog_open()
+            || self.dialog_holds_keys()
             || self.start_held()
             || self.person_enter_holds_keys()
             || self.fresh_prompt_on_its_way(now)
@@ -1878,17 +1878,23 @@ impl TerminalReplay {
         held_before && !self.held_agent_prompts.holds_any()
     }
 
+    /// A launcher starts before its child can take input. Check the editor
+    /// both while waiting and immediately before writing the first byte.
+    pub(super) fn shows_startup_editor(&self, agent: AgentProvider) -> bool {
+        !self.synchronized_update.is_open()
+            && self.terminal.cursor_visible()
+            && self
+                .cursor_row()
+                .is_ok_and(|row| row.at_launch_prompt(agent))
+    }
+
     /// The hook may run before folder trust is answered or after the editor
     /// appears. Require that editor again when the writer takes the keys.
     pub(super) fn startup_editor_pending(&self) -> bool {
         self.provider_conversation_identity
             .as_ref()
             .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
-            && (self.synchronized_update.is_open()
-                || !self.terminal.cursor_visible()
-                || !self
-                    .cursor_row()
-                    .is_ok_and(|row| row.at_framed_prompt_start()))
+            && !self.shows_startup_editor(AgentProvider::QwenCode)
     }
 
     pub(super) fn follow_startup_editor(&mut self) {

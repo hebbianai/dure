@@ -307,6 +307,10 @@ export interface ReceivedFile {
 export const saveReceivedFile = (file: DroppedFilePayload) =>
 	invoke<ReceivedFile>("save_received_file", { file });
 
+/** Only the received video, in a fresh private folder. The path stays native. */
+export const openReceivedVideo = (file: DroppedFilePayload) =>
+	invoke<void>("open_received_video", { file });
+
 export const saveFilesToDirectory = (
 	directory: string,
 	files: DroppedFilePayload[],

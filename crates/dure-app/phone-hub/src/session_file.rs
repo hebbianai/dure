@@ -23,9 +23,8 @@
 //!   this hub's catalog with that id, the table the phone pasted from (this
 //!   box's own where a server lists it too), at that row's current terminal,
 //!   since V1 cannot name the attached one. Its answer carries no refusal
-//!   code (`SessionFileResult::for_v1`). Where this computer routes no file
-//!   (Windows), a picture for one of its own sessions is saved unrouted, at a
-//!   path a session here reads as it is.
+//!   code (`SessionFileResult::for_v1`). Both versions use the same route,
+//!   which refuses an SSH terminal on Windows.
 //!
 //! # How much a phone pastes
 //!
@@ -54,7 +53,7 @@ use super::notice::{Pace, SenderBudgets};
 use super::permission::PhonePermission;
 use super::roundtrip::ROUND_TRIP_DEADLINE;
 use super::server::ServedHub;
-use super::session_route::{ROUTES_FILES, route};
+use super::session_route::{OFFERS_ROUTED_FILES, route};
 use dure_hub_conversation::paste;
 /// For the hosts that route a paste on a remote box themselves.
 pub use dure_hub_conversation::paste::route_refusal;
@@ -72,7 +71,7 @@ use std::time::{Duration, Instant};
 /// session's program reads it. Any program: the terminal takes the path.
 #[must_use]
 pub fn offers_paste_images(lifecycle: &SessionLifecycle) -> bool {
-    ROUTES_FILES && *lifecycle == SessionLifecycle::Ready
+    OFFERS_ROUTED_FILES && *lifecycle == SessionLifecycle::Ready
 }
 
 /// The session a `StageSessionFileV2` names, at the terminal the phone is
@@ -275,10 +274,6 @@ fn save(
     }
     match destination {
         Destination::Here(pastes) => pastes.paste(target, kind, bytes, &asked),
-        // A session here reads this computer's path as it is.
-        Destination::HereUnrouted => {
-            paste::save_and_route(kind, bytes, |paths| still_pastes(&asked).map(|()| paths))
-        }
         // The box checks and saves it itself (`RemoteBoxes::paste`).
         Destination::Remote(host) => {
             let image = PromptImageHeader {
@@ -295,9 +290,6 @@ fn save(
 enum Destination<'a> {
     /// This box's own session, by the hub, routed to its program.
     Here(&'a dyn SessionPastes),
-    /// This box's own session, where this computer routes no file: an older
-    /// phone's paste, saved as the desktop's own paste is there.
-    HereUnrouted,
     /// A session on a remote box this hub reaches, by that box.
     Remote(Box<RemoteHost>),
 }
@@ -361,12 +353,7 @@ fn admit<'a>(
         ));
     }
     let pasting = hub.pastes.ok_or_else(cannot_receive)?;
-    // A paste named at an exact terminal is routed there, or not taken.
-    let destination = match destination(hub, pasting, box_id)? {
-        Destination::HereUnrouted => return Err(cannot_receive()),
-        destination => destination,
-    };
-    Ok((pasting, destination))
+    Ok((pasting, destination(hub, pasting, box_id)?))
 }
 
 fn cannot_receive() -> SessionFileResult {
@@ -382,8 +369,7 @@ fn destination<'a>(
 ) -> Result<Destination<'a>, SessionFileResult> {
     let unknown = || SessionFileResult::refused("This computer serves no such session");
     Ok(match hub.box_route(box_id) {
-        BoxRoute::Local if ROUTES_FILES => Destination::Here(pasting.pastes.as_ref()),
-        BoxRoute::Local => Destination::HereUnrouted,
+        BoxRoute::Local => Destination::Here(pasting.pastes.as_ref()),
         BoxRoute::Remote => Destination::Remote(Box::new(
             hub.source.remote_host(box_id).ok_or_else(unknown)?,
         )),

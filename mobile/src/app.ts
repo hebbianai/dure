@@ -836,9 +836,9 @@ export function startApp(root: HTMLElement): () => void {
    */
   function writeState(next: Partial<State>): void {
     const prior = state.screen;
-    // An empty change says something the list shows changed outside the state, and an open Search closes with it.
+    const leavingSearch = next.screen && !toList(next.screen) && !(next.screen.kind === "talk" && next.screen.talk.match !== undefined);
     const changed = Object.keys(next);
-    if (workspace.sliding() && (!changed.length || (next.screen && state.workSearch) || changed.some((key) => !OFF_THE_LIST.has(key) && next[key as keyof State] !== state[key as keyof State])))
+    if (workspace.sliding() && (!changed.length || (leavingSearch && state.workSearch) || changed.some((key) => !OFF_THE_LIST.has(key) && next[key as keyof State] !== state[key as keyof State])))
       listingRedraw.defer("list");
     if (next.screen && next.screen !== prior && pendingHubAttach === sessionOpenGeneration) void leaveTerminal();
     const nextStage = prior.kind === "pair" && next.screen?.kind === "pair" && next.screen.stage.kind !== prior.stage.kind;
@@ -853,8 +853,9 @@ export function startApp(root: HTMLElement): () => void {
     if (listed) { home.landed(); chatOnly.listed(); seenResults.readMarks(); }
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
     if (!("screen" in next)) return;
-    // Search and a failed start's sheet close with the list, and the conversation now open is the one the app opens on next time.
-    if (!toList(state.screen)) state = { ...state, workSearch: undefined, ...(toList(prior) ? { failedStartKey: undefined } : {}) };
+    // A message keeps its search beside it and on the way back to Work.
+    if (!toList(state.screen)) state = { ...state, workSearch: leavingSearch ? undefined : state.workSearch, ...(toList(prior) ? { failedStartKey: undefined } : {}) };
+    if (!state.workSearch) home.messages.stop();
     const open = conversationOf(state.screen);
     if (open && !sameConversation(open, state.lastConversation)) {
       state = { ...state, lastConversation: open };
@@ -1983,7 +1984,7 @@ export function startApp(root: HTMLElement): () => void {
     );
   }
 
-  const behind = () => conversationBehind(state.lastConversation, homeListing().said, listedRows(), { openTalk, openSession: actionsOpenSession });
+  const behind = () => conversationBehind(state.lastConversation, homeListing().said, listedRows(), { openTalk, openSession: actionsOpenSession, selected: home.messages.selected });
 
   /** A back to Work counts what waits elsewhere. An open tray owns the gesture. */
   const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
@@ -2323,13 +2324,11 @@ export function startApp(root: HTMLElement): () => void {
         // The conversation beside the list in a wide window, or under it.
         current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
           (state.screen.kind === "home" || state.screen.kind === "sessions" ? state.lastConversation : undefined),
-        search: state.workSearch,
+        search: state.workSearch, messages: home.messages,
         // The computers sheet's rows, and how many of them answer.
         computers: footComputers(computers),
         unread,
-        // Not having asked and having asked and found nothing are different
-        // facts, and so is "no server answered". `census.ts` owns that
-        // distinction; this passes its answer through.
+        // The census distinguishes an empty list from an unanswered request.
         emptyMessage:
           reports === undefined
             ? t("아직 세션 목록을 받지 않았습니다")
@@ -2339,7 +2338,7 @@ export function startApp(root: HTMLElement): () => void {
       },
       {
         open: actionsOpenSession,
-        openTalk,
+        openTalk: (talk) => { if (home.messages.select(talk)) void openTalk(talk); },
         openTerminal: (source) => actionsOpenSession(source, "terminal"),
         pair: () => leaveForHomeAction(() => void startScan()),
         settings: () => leaveForHomeAction(() => setState({ screen: { kind: "settings" } })),
@@ -2354,6 +2353,7 @@ export function startApp(root: HTMLElement): () => void {
         typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(), finishAt: sessionCensus.finishAt,
         pressing: listingRedraw.pressing,
+        redrawResults: listingRedraw.results,
         currentItem: (item) => listingRedraw.pending() ? currentItems().find((row) => row.key === item.key) : item,
         hold: (row, anchor) => setState({ rowMenu: { rowKey: row.key, anchor } }),
         openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),

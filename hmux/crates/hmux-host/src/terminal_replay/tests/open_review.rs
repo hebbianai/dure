@@ -53,6 +53,7 @@ fn launching() -> TerminalReplay {
         is_open_review: |status| status.message.as_deref() == Some("Approve plan"),
         ends_turn: |_| false,
         silenced: false,
+        menu_row: |_| None,
     });
     replay
         .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(

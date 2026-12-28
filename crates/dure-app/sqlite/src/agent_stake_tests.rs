@@ -84,3 +84,32 @@ async fn a_session_claim_belongs_to_the_agent_it_was_handed_to() {
         assert_eq!(agent_of(claim).await, None, "{claim}");
     }
 }
+
+#[tokio::test]
+async fn a_scheduled_terminal_checks_its_inbox_by_session_and_authority() {
+    use sqlx::Row;
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {TERMINAL_INBOX}"
+    )))
+    .fetch_all(&store.pool)
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| row.get::<String, _>("detail"))
+    .collect::<Vec<_>>();
+    assert!(
+        plan[0].starts_with(
+            "SEARCH launch USING INDEX workflow_dispatch_launches_active_session_idx (session_id=?"
+        ),
+        "{plan:?}"
+    );
+    for table in ["inbox", "delivery", "event"] {
+        assert!(
+            plan.iter()
+                .any(|step| step.starts_with(&format!("SEARCH {table} USING PRIMARY KEY"))),
+            "{plan:?}"
+        );
+    }
+}

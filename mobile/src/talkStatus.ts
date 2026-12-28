@@ -3,6 +3,7 @@
  */
 
 import { programReport } from "@/lib/agents/programStatus";
+import type { TeamMessage } from "@/lib/team/teamModel";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { sameHeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { element, loader } from "./dom";
@@ -25,7 +26,8 @@ export interface TalkStatusOptions {
 }
 
 export interface TalkStatusState {
-	readonly hasPages: boolean;
+	readonly messages: readonly TeamMessage[] | undefined;
+	readonly match: number | undefined;
 	readonly stale: boolean;
 	readonly works: boolean | LiveTurn;
 	readonly readAtMs: number | undefined;
@@ -52,8 +54,8 @@ export function createTalkStatus(options: TalkStatusOptions) {
 
 	return {
 		hasTurn: () => drawnTurn !== undefined,
-		paint({ hasPages, stale, works, readAtMs, visible, disposed }: TalkStatusState): void {
-			const turn = hasPages && !stale && typeof works === "object" ? works : undefined;
+		paint({ messages, match, stale, works, readAtMs, visible, disposed }: TalkStatusState): void {
+			const turn = messages && match === undefined && !stale && typeof works === "object" ? works : undefined;
 			if (turn) {
 				// The status is a live region. Leave its loader and unchanged words
 				// mounted when a different row or just the program's report changed.
@@ -76,10 +78,12 @@ export function createTalkStatus(options: TalkStatusOptions) {
 				if (!drawnTurn || drawnTurn.programReport !== report || heavyChanged) showReport(report);
 			} else {
 				const parts: Node[] = [];
-				if (!hasPages) {
+				if (!messages) {
 					if (!stale) parts.push(loader(12));
 					const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
 					parts.push(element("span", undefined, said));
+				} else if (match !== undefined) {
+					if (!messages.some(({ seq }) => seq === match)) parts.push(element("span", undefined, t("talk.match.missing")));
 				} else if (works === true && !stale) {
 					parts.push(loader(12), element("span", undefined, t("chat.status.working")));
 				}

@@ -4,7 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { controlPlanePrograms, providerProgram, run } from "./managed-provider-fixture.mjs";
 
-const VERSION = "1.18.29";
+const VERSION = "1.19.6";
 
 assert(process.env.DURE_QA_HMUX_RUNTIME, "DURE_QA_HMUX_RUNTIME must name a built Hmux runtime");
 const hmuxRuntime = fs.realpathSync(process.env.DURE_QA_HMUX_RUNTIME);

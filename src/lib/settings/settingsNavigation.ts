@@ -2,7 +2,7 @@ import type { Provider } from "@/types";
 
 export type AgentPart = "installed" | "install" | "next" | "actions" | "add" | "rule" | "reset"
   | "details" | "permissions" | "pane" | "heavyTurns" | "trusted";
-export type SearchEntry = string | { label: string; part?: AgentPart; provider?: Provider };
+export type SearchEntry = string | { label: string; keywords?: string[]; part?: AgentPart; provider?: Provider };
 
 interface SettingsNavigationItem<Id extends string, Icon> {
   id: Id;
@@ -47,7 +47,7 @@ export function filterSettingsNavigation<Id extends string, Icon>(
         for (const word of words) {
           const result = typeof word === "string" ? { label: word } : word;
           const { label } = result;
-          if (matches(label) && label !== item.label)
+          if (label !== item.label && (matches(label) || result.keywords?.some(matches)))
             hits.set(label, { ...item, target, ...result });
         }
       }
