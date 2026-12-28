@@ -196,7 +196,7 @@ try {
   await execute(gemini, ["extensions", "install", source, "--consent"], { env: environment, cwd: home, timeout: 30_000 });
   let original;
   let decoy;
-  for (const name of ["trust", "initial", "default", "auto_edit", "yolo", "decoy", "resume", "repeat",
+  for (const name of ["trust", "initial", "default", "auto_edit", "yolo", "repeat", "decoy", "resume",
     ...(qualify ? ["tool_error", "model_error", "cancel", "cancel_partial"] : [])]) {
     for (const file of ["stop-provider", "provider-child.json", "provider-exit.json", "provider-output.bin"]) {
       fs.rmSync(path.join(workspace, file), { force: true });
@@ -481,7 +481,24 @@ try {
       };
       const multiline = "First line\nSecond line\nThird line";
       const wrapped = `${"Wrap this message. ".repeat(6)}end`;
-      for (const text of ["DURE_REPEAT_SECOND_TURN", multiline, wrapped]) {
+      const lines = "One\nTwo\nThree\nFour\nFive\nSix";
+      const chars = "q".repeat(501);
+      const focusOut = async () => {
+        // A background pane receives CSI O. Check the resulting complete
+        // frame, then leave focus out through the queued turns as well.
+        const output = path.join(workspace, "provider-output.bin");
+        const offset = fs.statSync(output).size;
+        const focus = await command(["send-keys", "--target", session.session_id,
+          "--expected-fence-json", JSON.stringify(fence), "--literal", "\x1b[O"]);
+        assert.equal(focus.receipt.state, "written_to_pty");
+        active.focusOut = await waitFor(() => {
+          const frames = fs.readFileSync(output).subarray(offset).toString().split("\x1b[?2026l");
+          return frames.slice(0, -1).find((frame) => frame.includes("  Type your message or @path/to/file")
+            && frame.includes("workspace (/directory)") && !frame.includes("\x1b[4A\x1b[4G"));
+        }, "Gemini left the cursor below the footer after focus-out");
+      };
+      for (const text of ["DURE_REPEAT_SECOND_TURN", multiline, wrapped, lines, chars]) {
+        if (text === lines) await focusOut();
         await write(text);
         await received(text);
         await advanceModel();
@@ -499,7 +516,7 @@ try {
       await write("DURE_BEGIN_WORK");
       await received("DURE_BEGIN_WORK");
       const queue = "Queued (press ↑ to edit):";
-      for (const text of ["DURE_BUSY_ONE", `Busy\n${multiline}`, `Busy ${wrapped}`]) {
+      for (const text of ["DURE_BUSY_ONE", `Busy\n${multiline}`, `Busy ${wrapped}`, `Busy\n${lines}`, `Busy ${chars}`]) {
         assert.equal((await current()).agentRuntimeState.activity, "working");
         await write(text);
         await waitFor(async () => (await screen()).includes(queue), `queued ${text}`);

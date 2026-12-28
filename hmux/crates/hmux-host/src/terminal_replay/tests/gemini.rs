@@ -14,9 +14,9 @@ const QUEUED: &str =
     "  \x1b[2mQueued (press ↑ to edit):\x1b[22m\r\n    \x1b[2mSend one message\x1b[22m\r\n\r\n";
 const WORKING: &str = " \x1b[38;2;175;175;175m(esc to cancel, 1s)\x1b[39m\r\n";
 const QUESTIONS: [&str; 3] = [
-    "\x1b[38;2;215;255;215m1.\x1b[39m \x1b[38;2;215;255;215mSign in with Google\x1b[39m\x1b[49m",
-    " \x1b[38;2;255;255;175m│\x1b[39m \x1b[1m\x1b[38;2;255;255;255mDo you trust the files in this folder?\x1b[22m\x1b[39m",
-    "\x1b[38;2;135;135;135m│\x1b[39m \x1b[38;2;255;255;255mApply this change?\x1b[39m",
+    "\x1b[38;2;215;255;215m│\x1b[39m   \x1b[38;2;215;255;215m\x1b[48;2;0;95;0m●\x1b[39m \x1b[38;2;215;255;215m1.\x1b[39m \x1b[38;2;215;255;215mSign in with Google\x1b[39m\x1b[49m                                                                       \x1b[38;2;215;255;215m│\x1b[39m",
+    " \x1b[38;2;255;255;175m│\x1b[39m \x1b[1m\x1b[38;2;255;255;255mDo you trust the files in this folder?\x1b[22m\x1b[39m                                                         \x1b[38;2;255;255;175m│\x1b[39m",
+    "\x1b[38;2;135;135;135m│\x1b[39m \x1b[38;2;255;255;255mApply this change?\x1b[39m                                                                               \x1b[38;2;135;135;135m│\x1b[39m",
 ];
 
 fn redraw() -> String {
@@ -210,13 +210,13 @@ fn a_busy_turn_takes_only_one_message_into_its_queue() {
 }
 
 #[test]
-fn a_different_or_hidden_message_stays_held() {
+fn a_different_message_or_paste_label_stays_held() {
     for (text, screen) in [
         ("Send two message", left("")),
         ("Send one  message", left("")),
         ("Send one message more", left("")),
         (
-            "One\nTwo\nThree\nFour\nFive\nSix",
+            "One\nTwo\nThree\nFour\nFive\nSix\nSeven",
             editor(
                 "",
                 &[("[Pasted Text: 6 lines]\x1b[39m", 75), (CURSOR, 96)],
@@ -323,6 +323,318 @@ fn only_time_showing_the_complete_matching_text_counts() {
     assert!(replay.claim_resubmit(later + Duration::from_millis(150)));
 }
 
+const SIX: &str = "One\nTwo\nThree\nFour\nFive\nSix";
+const SIX_LABEL: &str = "[Pasted Text: 6 lines]\x1b[39m";
+const CHARS_LABEL: &str = "[Pasted Text: 501 chars]\x1b[39m";
+const AWAY_HINT: &str = "\x1b[38;2;175;175;175m  Type your message or @path/to/file\x1b[39m";
+
+// After CSI O, Ink no longer moves the cursor up four rows from the
+// footer. Omit the variable working directory from its second row.
+fn away(lines: &[(&str, usize)]) -> Vec<u8> {
+    let mut bytes = editor("", lines, 4);
+    bytes.truncate(bytes.len() - b"\r\n\r\n\x1b[4A\x1b[4G\x1b[?2026l".len());
+    bytes.extend_from_slice(format!(
+        " \x1b[38;2;175;175;175mworkspace (/directory)\x1b[39m{}\x1b[38;2;175;175;175msandbox\x1b[39m{}\x1b[38;2;175;175;175m/model\x1b[39m\r\n\
+        {}\x1b[38;2;255;135;175mno sandbox\x1b[39m{}\x1b[38;2;255;255;255mgemini-3.8-flash\x1b[39m\r\n\x1b[?2026l",
+        " ".repeat(31), " ".repeat(32), " ".repeat(54), " ".repeat(19),
+    ).as_bytes());
+    bytes
+}
+
+#[test]
+fn a_focus_report_leaves_the_editor_above_the_footer() {
+    for (text, row, padding) in [
+        (ONE, "\x1b[38;2;255;255;255mSend one message\x1b[39m", 81),
+        (SIX, SIX_LABEL, 75),
+        (&"q".repeat(501), CHARS_LABEL, 73),
+    ] {
+        let mut replay = ready("gemini");
+        let hint = away(&[(AWAY_HINT, 61)]);
+        replay
+            .ingest_output_at(&hint, Instant::now() - LATER)
+            .unwrap();
+        assert!(!replay.input_reserved_for_person());
+        submit(&mut replay, SubmitWrite::Admitted, text);
+        draws(&mut replay, &away(&[(row, padding), ("", 97)]));
+        assert!(
+            replay.claim_resubmit(Instant::now() + Duration::from_millis(150)),
+            "{text}"
+        );
+        assert!(replay.resubmit_admitted());
+        draws(&mut replay, &hint);
+        assert!(!replay.resubmit_admitted());
+        assert!(!replay.sent_message_untaken(Instant::now()));
+    }
+}
+
+#[test]
+fn only_the_label_for_a_single_paste_into_an_empty_editor_can_submit() {
+    let six = editor("", &[(SIX_LABEL, 75), (CURSOR, 96)], 4);
+    let chars = editor("", &[(CHARS_LABEL, 73), (CURSOR, 96)], 4);
+    for (text, frame) in [
+        (SIX.to_owned(), &six),
+        (SIX.replace('\n', "\r\n"), &six),
+        (format!("{}{}", "q".repeat(5_000), SIX), &six),
+        ("q".repeat(501), &chars),
+        (format!("{}😀", "q".repeat(499)), &chars),
+    ] {
+        let mut replay = sent(&text);
+        draws(&mut replay, frame);
+        assert!(replay.claim_resubmit(Instant::now() + LATER));
+        replay.record_controller_key_input();
+        assert!(!replay.resubmit_admitted());
+    }
+    let twice = editor(
+        "",
+        &[(
+            "[Pasted Text: 6 lines][Pasted Text: 6 lines #2]\x1b[7m\x1b[39m \x1b[27m",
+            49,
+        )],
+        51,
+    );
+    for (text, frame) in [
+        (SIX.to_owned(), &twice),
+        (SIX.to_owned(), &chars),
+        ("q".repeat(500), &chars),
+        ("q".repeat(502), &chars),
+        (format!("/{SIX}"), &six),
+        (format!("/{}", "q".repeat(500)), &chars),
+    ] {
+        let mut replay = sent(&text);
+        draws(&mut replay, frame);
+        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+        assert!(replay.input_reserved_for_person());
+    }
+    let mut replay = ready("gemini");
+    draws(&mut replay, &six);
+    submit(&mut replay, SubmitWrite::Admitted, SIX);
+    draws(&mut replay, &six);
+    assert!(!replay.claim_resubmit(Instant::now() + LATER));
+}
+
+#[test]
+fn a_taken_or_abandoned_paste_cannot_submit_a_later_identical_label() {
+    let label = editor("", &[(SIX_LABEL, 75), (CURSOR, 96)], 4);
+    for taken in [true, false] {
+        let mut replay = sent(SIX);
+        if taken {
+            draws(&mut replay, &label);
+            draws(&mut replay, &empty());
+        } else {
+            replay.settle_sent_message(Instant::now() + LATER);
+        }
+        draws(&mut replay, &label);
+        assert!(!replay.claim_resubmit(Instant::now() + LATER));
+        assert!(replay.input_reserved_for_person());
+    }
+}
+
+#[test]
+fn an_unknown_editor_holds_nobody_and_cannot_earn_an_enter() {
+    let vim = editor(
+        "",
+        &[(
+            "\x1b[7m\x1b[39m \x1b[27m\x1b[38;2;175;175;175m Press 'Esc' for NORMAL mode.\x1b[39m",
+            67,
+        )],
+        4,
+    );
+    let voice = format!(
+        "{}\x1b[38;2;95;95;95m{}\x1b[39m\r\n\
+        \x1b[48;2;95;95;95m \x1b[38;2;215;175;255m🎤\x1b[39m\x1b[38;2;215;175;255m > \
+        \x1b[7m\x1b[39m \x1b[27m\x1b[38;2;175;175;175m Type your message or hold space to talk (Esc to exit)\x1b[39m{}\x1b[49m\r\n\
+        \x1b[38;2;95;95;95m{}\x1b[39m\r\n\r\n\r\n\x1b[4A\x1b[7G\x1b[?2026l",
+        redraw(),
+        "▄".repeat(100),
+        " ".repeat(39),
+        "▀".repeat(100)
+    );
+    let plain = format!(
+        "{}{}\r\n > \x1b[7m \x1b[27m Type your message or @path/to/file\r\n{}\r\n\r\n\r\n\x1b[4A\x1b[4G\x1b[?2026l",
+        redraw(),
+        "─".repeat(100),
+        "─".repeat(100)
+    );
+    let no_background = format!(
+        "{}\x1b[38;2;215;255;215m{}\x1b[39m\r\n \x1b[38;2;215;175;255m> {HINT}\r\n\x1b[38;2;215;255;215m{}\x1b[39m\r\n\r\n\r\n\x1b[4A\x1b[4G\x1b[?2026l",
+        redraw(),
+        "─".repeat(100),
+        "─".repeat(100)
+    );
+    let reader = format!(
+        "{}Shift+Tab to accept edits\x1b[39m\r\n>  \x1b[7m \x1b[27m\x1b[38;2;175;175;175m Type your message or @path/to/file\x1b[39m\x1b[?2026l",
+        redraw()
+    );
+    for (name, frame) in [
+        ("vim", vim),
+        ("voice", voice.into_bytes()),
+        ("plain", plain.into_bytes()),
+        ("no background", no_background.into_bytes()),
+        ("screen reader", reader.into_bytes()),
+        ("unknown", format!("{}\x1b[?2026l", redraw()).into_bytes()),
+    ] {
+        let mut replay = ready("gemini");
+        draws(&mut replay, &frame);
+        assert!(!replay.input_reserved_for_person(), "{name}");
+        assert_eq!(
+            replay.agent_prompt_admission(&AgentPromptTarget::ExistingConversation {
+                expected_provider_id: "gemini".into(),
+                expected_conversation_id: "conversation-1".into(),
+                accepts_input_while_working: false,
+                limit_hold_until_unix_ms: None,
+            }),
+            AgentPromptAdmission::Eligible,
+            "{name}"
+        );
+        replay.follow_startup_editor(Instant::now() + LATER);
+        assert_eq!(
+            replay.agent_prompt_admission(&fresh_agent_prompt_target()),
+            AgentPromptAdmission::Eligible,
+            "{name}"
+        );
+        submit(&mut replay, SubmitWrite::Admitted, ONE);
+        assert!(!replay.sent_message_untaken(Instant::now()), "{name}");
+        draws(&mut replay, &left(""));
+        assert!(!replay.claim_resubmit(Instant::now() + LATER), "{name}");
+    }
+}
+
+#[test]
+fn a_completed_frame_without_the_editor_ends_the_old_messages_hold() {
+    let mut replay = sent(SIX);
+    let label = editor("", &[(SIX_LABEL, 75), (CURSOR, 96)], 4);
+    draws(&mut replay, &label);
+    draws(&mut replay, redraw().as_bytes());
+    assert!(!replay.claim_resubmit(Instant::now() + LATER));
+    draws(&mut replay, b"\x1b[?2026l");
+    assert!(!replay.input_reserved_for_person());
+    draws(&mut replay, &label);
+    assert!(!replay.claim_resubmit(Instant::now() + LATER));
+}
+
+#[test]
+fn a_question_quoted_outside_a_dialog_is_no_hold() {
+    let mut replay = ready("gemini");
+    let quoted = QUESTIONS[2].split('│').nth(1).unwrap();
+    draws(
+        &mut replay,
+        format!("{}{quoted}\r\n\x1b[?2026l", redraw()).as_bytes(),
+    );
+    assert!(!replay.input_reserved_for_person());
+}
+
+#[test]
+fn a_screen_reader_queue_still_holds_the_next_sender() {
+    // Screen reader mode drops the queue's indentation and dim styling.
+    let mut replay = ready("gemini");
+    let queue = format!(
+        "{}gemini-3.8-flash\r\nQueued (press ↑ to edit):\r\nSend one message\r\n\
+        responding Executing Hook: fixture-observer (esc to cancel, 1s) ? for shortcuts\r\n\
+        \x1b[38;2;175;175;175mShift+Tab to accept edits\x1b[39m\r\n\
+        >    Type your message or @path/to/file\x1b[?2026l",
+        redraw()
+    );
+    draws(&mut replay, queue.as_bytes());
+    assert!(replay.input_reserved_for_person());
+    assert!(!replay.at_available_gemini_editor());
+}
+
+#[test]
+fn a_known_draft_holds_even_without_an_outstanding_send() {
+    let mut replay = ready("gemini");
+    draws(&mut replay, &single_row());
+    assert!(replay.input_reserved_for_person());
+    draws(&mut replay, &empty());
+    replay.follow_startup_editor(Instant::now() + LATER);
+    assert!(!replay.input_reserved_for_person());
+}
+
+#[test]
+fn a_wrapped_hint_in_a_narrow_terminal_holds_nobody() {
+    let mut replay = TerminalReplay::new(fence(), 40, 32, TerminalReplayLimits::default()).unwrap();
+    replay
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+            AgentProvider::Gemini,
+        )))
+        .unwrap();
+    let narrow = format!(
+        "{}\x1b[38;2;95;95;95m{}\x1b[39m\r\n\
+        \x1b[48;2;95;95;95m \x1b[38;2;215;175;255m> \x1b[7m\x1b[39m \x1b[27m\x1b[38;2;175;175;175m Type your message or\x1b[39m       \x1b[49m\r\n\
+        \x1b[48;2;95;95;95m   \x1b[38;2;175;175;175m@path/to/file\x1b[39m                \x1b[49m\r\n\
+        \x1b[38;2;95;95;95m{}\x1b[39m\r\n\r\n\r\n\x1b[5A\x1b[4G\x1b[?2026l",
+        redraw(),
+        "▄".repeat(32),
+        "▀".repeat(32)
+    );
+    draws(&mut replay, narrow.as_bytes());
+    assert!(!replay.input_reserved_for_person());
+    assert!(!replay.at_available_gemini_editor());
+}
+
+#[test]
+fn session_start_bounds_the_wait_for_an_unknown_editor_only() {
+    let mut replay = ready("gemini");
+    let target = fresh_agent_prompt_target();
+    let start = Instant::now();
+    replay.follow_startup_editor(start + Duration::from_secs(1));
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Pending
+    );
+    replay.follow_startup_editor(start + Duration::from_secs(2));
+    assert_eq!(
+        replay.agent_prompt_admission(&target),
+        AgentPromptAdmission::Eligible
+    );
+    for question in QUESTIONS {
+        let mut replay = ready("gemini");
+        draws(
+            &mut replay,
+            format!("{}{question}\r\n\x1b[?2026l", redraw()).as_bytes(),
+        );
+        replay.follow_startup_editor(start + LATER);
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Pending
+        );
+        assert!(replay.input_reserved_for_person());
+        draws(&mut replay, redraw().as_bytes());
+        draws(&mut replay, b"\x1b[?2026l");
+        replay.follow_startup_editor(start + LATER);
+        assert_eq!(
+            replay.agent_prompt_admission(&target),
+            AgentPromptAdmission::Eligible
+        );
+    }
+}
+
+#[test]
+fn a_turn_report_before_the_first_draw_spends_the_paste() {
+    let mut replay = sent(SIX);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert!(!replay.sent_message_untaken(Instant::now()));
+    draws(
+        &mut replay,
+        &editor("", &[(SIX_LABEL, 75), (CURSOR, 96)], 4),
+    );
+    assert!(!replay.claim_resubmit(Instant::now() + LATER));
+}
+
+#[test]
+fn the_queue_heading_alone_holds_no_message() {
+    let mut replay = ready("gemini");
+    let (heading, _) = QUEUED.split_once("\r\n").unwrap();
+    draws(
+        &mut replay,
+        &editor(&format!("{heading}\r\n\r\n{WORKING}"), &[(HINT, 61)], 4),
+    );
+    assert!(!replay.input_reserved_for_person());
+}
+
 #[test]
 fn a_queue_drawn_before_the_sender_arrived_also_holds_the_sender() {
     let mut replay = ready("gemini");
@@ -400,6 +712,15 @@ fn the_picture_alone_never_authorizes_an_enter() {
 fn the_editor_that_flashes_before_folder_trust_is_not_a_start() {
     let mut replay =
         TerminalReplay::new(fence(), 40, 100, TerminalReplayLimits::default()).unwrap();
+    // The managed extension owes a start report even before the process
+    // is identified. A flash of the editor cannot release that hold.
+    replay.expect_start(
+        Instant::now(),
+        super::start_hold::start_behind(
+            super::super::start_hold::StartObstacle::Unnamed,
+            super::super::start_hold::StartEnd::ProgramStatusOrReport,
+        ),
+    );
     replay
         .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
             AgentProvider::Gemini,

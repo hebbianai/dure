@@ -39,18 +39,12 @@ pub(crate) fn expected(launch: &Launch<'_>, status_relayed: bool) -> Option<Expe
         launch.first_run_prompts,
         launch.provider_state,
     );
-    // The managed Gemini extension reports SessionStart during startup.
-    // Until then even a process inspection may have no agent to identify.
-    let gemini_hook = launch.provider_id
-        == hmux_host::local_protocol::AgentProvider::Gemini.as_str()
-        && provider_environment(launch.provider_state, "DURE_GEMINI_HOOK_PATH")
-            .is_some_and(|path| !path.is_empty());
     if !asks
-        && !gemini_hook
         && !dure_provider_hooks::start::reports_start(
             launch.provider_id,
             launch.program,
             launch.arguments,
+            &|name| provider_environment(launch.provider_state, name),
         )
     {
         return None;

@@ -1546,7 +1546,7 @@ impl TerminalReplay {
             program_working: self.program_state() == Some(ProgramStatusState::Working),
             dialog_open: self.terminal_dialog_open()
                 || self.start_held()
-                || self.gemini_editor_pending(),
+                || self.gemini_holds_input(),
             attention_input_since_raised: self.keys_since_raised.any(),
             now_unix_ms: unix_ms_now(),
         }
@@ -1647,6 +1647,9 @@ impl TerminalReplay {
     /// The admission of a prompt that no input of the person's holds back:
     /// it goes to the conversation and the provider state the Host knows.
     fn admission_past_the_person(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
+        if target.started_by_report() && self.startup_editor_pending() {
+            return AgentPromptAdmission::Pending;
+        }
         if self.provider_conversation_identity.is_none() {
             if let AgentPromptTarget::ProcessObservedFreshAgent {
                 expected_provider_id,
@@ -1703,9 +1706,6 @@ impl TerminalReplay {
         let Some(runtime) = self.agent_runtime_state.as_ref() else {
             return target.unresolved_authority();
         };
-        if target.started_by_report() && self.startup_editor_pending() {
-            return AgentPromptAdmission::Pending;
-        }
         runtime_agent_prompt_admission(
             target,
             runtime,

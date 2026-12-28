@@ -491,7 +491,8 @@ impl SteadyLooks {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct LineView {
     /// SessionStart and a complete empty editor can precede folder trust
-    /// by about 100 ms. Require a settled editor before the first input.
+    /// by about 100 ms. Require a settled editor for the first brief
+    /// while waiting for the launch layout to become clear.
     gemini_start: SteadyLooks,
     prompt: KnownPrompt,
     anchor: Option<LineAnchor>,
@@ -827,12 +828,70 @@ impl LineView {
 }
 
 // Gemini CLI 0.74.1 draws sent messages between the very same two rules.
-// Only read the box containing the hidden terminal cursor, on its last row.
-// A question replaces that box. A visible cursor belongs to another UI.
+// With focus, only the box containing the hidden cursor is the editor.
+// After CSI O, Ink leaves the cursor below the footer. Only the box
+// immediately above that footer can then be the editor.
 impl super::TerminalReplay {
-    /// A person's queued message can already be there before any sender.
+    /// A different UI disables the Host's Enter. It says nothing about a
+    /// person's input. Only a draft, a queued message or a question holds it.
+    pub(super) fn gemini_holds_input(&self) -> bool {
+        if !self.is_gemini() {
+            return false;
+        }
+        let line = self.gemini_line(None);
+        line == Some(MessageLine::Different)
+            || self.gemini_queued()
+            || (line.is_none() && self.gemini_question())
+    }
+
+    // The startup dialogs can precede the extension. Match their own rows
+    // in the active screen, never a substring in the conversation.
+    fn gemini_question(&self) -> bool {
+        self.screen_contents()
+            .lines()
+            .rev()
+            .take_while(|row| !row.starts_with('▀'))
+            .any(|row| {
+                let Some(inner) = row
+                    .trim()
+                    .strip_prefix('│')
+                    .and_then(|row| row.strip_suffix('│'))
+                else {
+                    return false;
+                };
+                matches!(
+                    inner.trim().trim_start_matches("● "),
+                    "1. Sign in with Google"
+                        | "Do you trust the files in this folder?"
+                        | "Apply this change?"
+                        | "1. Allow once"
+                )
+            })
+    }
+
     pub(super) fn at_available_gemini_editor(&self) -> bool {
         self.gemini_line(None) == Some(MessageLine::Empty) && !self.gemini_queued()
+    }
+
+    fn gemini_footer(&self) -> Option<u16> {
+        let (rows, _) = self.terminal.size();
+        for row in (1..rows).rev() {
+            if self
+                .terminal
+                .row_cells(row)
+                .ok()?
+                .iter()
+                .all(RowCell::is_blank)
+            {
+                continue;
+            }
+            let labels = super::approval_dialog::text_of(&self.terminal.row_cells(row - 1).ok()?);
+            return (labels.trim_start().starts_with("workspace (/directory)")
+                && labels.contains(" sandbox ")
+                && labels.trim_end().ends_with("/model"))
+            .then_some(row - 1);
+        }
+        None
     }
 
     pub(super) fn gemini_line(&self, expected: Option<&str>) -> Option<MessageLine> {
@@ -842,15 +901,20 @@ impl super::TerminalReplay {
         if self.terminal.cursor_visible() || self.synchronized_update.is_open() {
             return None;
         }
-        let screen = self.cursor_row().ok()?;
+        let (cursor, column) = self.terminal.cursor_position();
+        let away = column == 0;
+        let last = if away {
+            self.gemini_footer()?.checked_sub(2)?
+        } else {
+            cursor
+        };
         let rule = |cells: &[RowCell], glyph: &str| matches!(drawn_rule(cells), Some(Text { text, .. }) if text == glyph);
-        if !rule(screen.below.as_deref()?, "▀") {
+        if !rule(&self.terminal.row_cells(last + 1).ok()?, "▀") {
             return None;
         }
-        let width = screen.cells.len().checked_sub(6)?;
-        let column = usize::from(screen.column);
-        let mut row = screen.row;
-        let mut cells = screen.cells;
+        let mut row = last;
+        let mut cells = self.terminal.row_cells(row).ok()?;
+        let width = cells.len().checked_sub(6)?;
         let mut lines = Vec::new();
         loop {
             let first = matches!(cells.get(..3)?, [Blank, Text { text, faint: false }, Blank]
@@ -859,20 +923,30 @@ impl super::TerminalReplay {
                 return None;
             }
             let mut body = cells.split_off(3);
-            if row == screen.row
-                && first
-                && column == 3
-                && text_of(&body).trim_end_matches(' ') == "  Type your message or @path/to/file"
-            {
-                return rule(screen.above.as_deref()?, "▄").then_some(MessageLine::Empty);
+            if first && row == last && (away || column == 3) {
+                let hint = text_of(&body);
+                if hint.trim_end_matches(' ') == "  Type your message or @path/to/file" {
+                    let above = self.terminal.row_cells(row.checked_sub(1)?).ok()?;
+                    return rule(&above, "▄").then_some(MessageLine::Empty);
+                }
+                // Another placeholder (e.g. Vim INSERT) is not a draft.
+                if !away || hint.starts_with("  ") {
+                    return None;
+                }
             }
             if body.iter().any(RowCell::is_faint_text) {
-                return Some(MessageLine::Different);
+                return None;
             }
-            if row == screen.row {
-                let end = column.checked_sub(3)?;
+            if row == last {
+                let end = if away {
+                    body.iter()
+                        .rposition(|cell| *cell != Blank)
+                        .map_or(0, |i| i + 1)
+                } else {
+                    usize::from(column).checked_sub(3)?
+                };
                 if body.get(end..)?.iter().any(|cell| *cell != Blank) {
-                    return Some(MessageLine::Different);
+                    return None;
                 }
                 // The Enter arriving with the paste can add one blank line.
                 if first || end != 0 {
@@ -903,9 +977,17 @@ impl super::TerminalReplay {
     }
 
     /// Gemini merges everything in this queue into one model request. The
-    /// heading and its contents are faint, above the spinner and editor.
+    /// heading and message are faint above the spinner. Screen reader
+    /// mode draws them flush left and names the spinner on the next row.
     pub(super) fn gemini_queued(&self) -> bool {
-        let (row, _) = self.terminal.cursor_position();
+        use super::approval_dialog::text_of;
+        const QUEUED: &str = "Queued (press ↑ to edit):";
+        let (cursor, column) = self.terminal.cursor_position();
+        let row = if column == 0 {
+            self.gemini_footer().unwrap_or(cursor)
+        } else {
+            cursor
+        };
         for above in (0..row.saturating_sub(1)).rev() {
             let Ok(cells) = self.terminal.row_cells(above) else {
                 break;
@@ -913,12 +995,24 @@ impl super::TerminalReplay {
             if matches!(drawn_rule(&cells), Some(RowCell::Text { text, .. }) if text == "▀") {
                 break;
             }
-            if cells.iter().any(RowCell::is_faint_text)
-                && super::approval_dialog::text_of(&cells).trim_end()
-                    == "  Queued (press ↑ to edit):"
-            {
-                return true;
+            let heading = text_of(&cells);
+            if heading.trim() != QUEUED {
+                continue;
             }
+            let Ok(message) = self.terminal.row_cells(above + 1) else {
+                return false;
+            };
+            if heading.starts_with("  ") {
+                return cells.iter().any(RowCell::is_faint_text)
+                    && text_of(&message).starts_with("    ")
+                    && message.iter().any(RowCell::is_faint_text);
+            }
+            return heading.starts_with(QUEUED)
+                && message.iter().any(|cell| !cell.is_blank())
+                && self
+                    .terminal
+                    .row_cells(above + 2)
+                    .is_ok_and(|status| text_of(&status).starts_with("responding "));
         }
         false
     }

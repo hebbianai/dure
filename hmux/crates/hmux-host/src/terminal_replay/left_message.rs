@@ -20,9 +20,10 @@
 //! whose prompt no rule closes, which the Host cannot tell from other text.
 //!
 //! Gemini CLI 0.74.1 has no such status. Its identity and its exact editor
-//! showing the entire submitted text together take its place (#5026).
-//! A pasted-text placeholder proves nothing. An empty editor with a queued
-//! message still holds senders: Gemini would combine two into one request.
+//! showing the submitted text or its single-paste label together take its
+//! place (#5026). Both require a known empty editor before the write.
+//! An empty editor with a queued message still holds senders: Gemini
+//! would combine two into one request.
 //!
 //! The line is read as the program draws, and only once a frame is complete
 //! (`synchronized_update`): half of one would show neither the message nor an
@@ -86,7 +87,7 @@ const LEFT_MESSAGE_WAITS: Duration = LEFT_MESSAGE_SETTLE.saturating_mul(3);
 
 /// The last message a sender submitted, until the program has taken it.
 pub(super) struct SentMessage {
-    /// Kept only for a complete write into Gemini's empty editor.
+    /// Only the text to compare, discarded as soon as the Enter is spent.
     gemini_text: Option<Box<str>>,
     /// The prompt it was typed at, if a rule closes it there.
     typed_at: Option<PromptFrame>,
@@ -127,6 +128,36 @@ enum HostEnter {
     Spent,
 }
 
+// Gemini 0.74.1 normalizes line endings, counts lines (including a
+// trailing empty one) before UTF-16 units, and numbers duplicate labels
+// starting at " #2". An empty editor can only receive the first label.
+fn gemini_expected(text: &str) -> Option<Box<str>> {
+    if text.trim_start().starts_with('/') {
+        return None;
+    }
+    // Count the normalized paste in place. Only short text needs a copy.
+    let pairs = text.matches("\r\n").count();
+    let lines = text.split(['\r', '\n']).count() - pairs;
+    let expected = if lines > 5 {
+        format!("[Pasted Text: {lines} lines]")
+    } else {
+        let chars = text.encode_utf16().count() - pairs;
+        if chars > 500 {
+            format!("[Pasted Text: {chars} chars]")
+        } else {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        }
+    };
+    Some(expected.into_boxed_str())
+}
+
+impl SentMessage {
+    fn spend_enter(&mut self) {
+        self.enter = HostEnter::Spent;
+        self.gemini_text = None;
+    }
+}
+
 impl TerminalReplay {
     /// Follows the message a sender's `write` submitted at `typed_at`. The
     /// Host's own Enter goes on with the message it was for; an Enter of the
@@ -155,19 +186,19 @@ impl TerminalReplay {
                 return;
             }
         };
-        // Above five lines or 500 UTF-16 units 0.74.1 can collapse a paste.
-        // Never retain an unbounded write or match a draft preview.
+        // An unknown Gemini layout has no line to follow. Leave the write
+        // alone, including the next sender's ordinary admission.
+        let gemini = self.is_gemini();
+        if gemini && write != SubmitWrite::Resubmit && !self.at_available_gemini_editor() {
+            return;
+        }
         let gemini_text = text
             .filter(|_| {
-                matches!(write, SubmitWrite::Admitted | SubmitWrite::Brief)
-                    && self.is_gemini()
+                gemini
+                    && matches!(write, SubmitWrite::Admitted | SubmitWrite::Brief)
                     && !self.has_unsubmitted_controller_draft()
-                    && self.at_available_gemini_editor()
             })
-            .filter(|text| text.len() <= 2000)
-            .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
-            .filter(|text| text.encode_utf16().count() <= 500 && text.split('\n').count() <= 5)
-            .map(String::into_boxed_str);
+            .and_then(gemini_expected);
         self.sent_message = Some(SentMessage {
             gemini_text,
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
@@ -193,7 +224,7 @@ impl TerminalReplay {
         self.sent_message
             .take_if(|sent| matches!(sent.line, Some(MessageLine::Empty | MessageLine::Hint)));
         if let Some(sent) = &mut self.sent_message {
-            sent.enter = HostEnter::Spent;
+            sent.spend_enter();
         }
     }
 
@@ -217,6 +248,12 @@ impl TerminalReplay {
                     })
             })
         };
+        // A finished frame lost the editor. The queue and a dialog still
+        // guard their own input, but a later draft is no longer this send.
+        if gemini && line.is_none() {
+            self.sent_message = None;
+            return;
+        }
         let reading = matches!(line, Some(MessageLine::Empty | MessageLine::Hint))
             && if gemini {
                 self.gemini_queued()
@@ -224,11 +261,10 @@ impl TerminalReplay {
                 !sent.shown && self.pasting_below_prompt()
             };
         if let Some(sent) = &mut self.sent_message {
-            if gemini && sent.line != line {
+            if gemini && (sent.line != line || reading) {
                 sent.stands_since = None;
-                if line == Some(MessageLine::Empty) && sent.shown {
-                    sent.enter = HostEnter::Spent;
-                    sent.gemini_text = None;
+                if line == Some(MessageLine::Empty) && (sent.shown || reading) {
+                    sent.spend_enter();
                 } else if matches!(sent.enter, HostEnter::Claimed { .. }) {
                     sent.enter = HostEnter::Unwritten;
                 }
@@ -260,10 +296,31 @@ impl TerminalReplay {
         })
     }
 
+    /// A report may acknowledge the message even before its first draw.
+    /// Once it stops holding senders, never compare a later draft with it.
+    pub(super) fn forget_taken_gemini_message(&mut self, now: Instant) {
+        if self
+            .sent_message
+            .as_ref()
+            .is_some_and(|sent| sent.gemini_text.is_some())
+            && !self.sent_message_untaken(now)
+        {
+            self.sent_message = None;
+        }
+    }
+
     /// Stops following a message whose prompt has shown empty long enough,
     /// looking once per periodic tick.
     pub(super) fn settle_sent_message(&mut self, now: Instant) {
+        self.forget_taken_gemini_message(now);
         if let Some(sent) = &mut self.sent_message {
+            if sent.gemini_text.is_some()
+                && sent
+                    .stands_since
+                    .is_some_and(|since| now.saturating_duration_since(since) >= LEFT_MESSAGE_WAITS)
+            {
+                sent.spend_enter();
+            }
             let empty = sent.line == Some(MessageLine::Empty) && !sent.reading;
             if sent.empty_looks.seen_for(empty, MESSAGE_TAKEN, now) {
                 self.sent_message = None;
