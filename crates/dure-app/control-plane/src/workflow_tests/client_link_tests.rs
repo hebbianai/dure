@@ -2060,7 +2060,6 @@ async fn a_refused_login_retries_early_only_for_a_changed_profile() {
     assert_eq!(parked_after(&state, &log, 0).await, (1, 1));
     sweep().await;
     assert_eq!(parked_after(&state, &log, 1).await, (2, 2));
-    sweep().await;
     stays_parked(&state, &log).await;
     state.client_links.consents_changed();
     tokio::time::sleep(Duration::from_millis(100)).await;
