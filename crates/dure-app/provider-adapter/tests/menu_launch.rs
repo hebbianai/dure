@@ -47,7 +47,13 @@ fn installed_menu_providers_deliver_the_first_turn_at_launch() {
                 goose_prompt.as_str()
             } else if matches!(
                 id,
-                "droid" | "cline" | "continue" | "codebuff" | "openclaude" | "command-code"
+                "droid"
+                    | "auggie"
+                    | "cline"
+                    | "continue"
+                    | "codebuff"
+                    | "openclaude"
+                    | "command-code"
             ) {
                 framed.as_str()
             } else {
@@ -59,6 +65,103 @@ fn installed_menu_providers_deliver_the_first_turn_at_launch() {
             NativeProviderLaunch::Direct.prompt_target(&provider, None),
             Some(AgentProviderPromptTargetV1::LaunchArgument),
             "{id}"
+        );
+    }
+}
+
+#[test]
+fn auggie_delivers_one_literal_message_even_for_commands_and_file_references() {
+    let provider = ProviderIdV1::new("auggie").unwrap();
+    for prompt in [
+        "--help",
+        "-p",
+        "/review changes",
+        "@notes.md",
+        "first\n한글 'quoted'",
+    ] {
+        let plan = native_provider_launch_plan_with_initial_prompt(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            NativeProviderConversationReference::Fresh,
+            Some(prompt),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.executable, "auggie");
+        assert_eq!(plan.arguments, ["--", &format!("\n{prompt}")]);
+    }
+}
+
+#[test]
+fn auggie_resumes_by_session_id_and_keeps_the_model_before_the_prompt() {
+    let provider = ProviderIdV1::new("auggie").unwrap();
+    let model = dure_app::AgentSpawnModelSelectionV1::parse("fixture-model").unwrap();
+    let placeholder = "__DURE_CONVERSATION__";
+    for id in [
+        "2559c882-de3f-499c-af76-5caac7aa1f07",
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    ] {
+        let plan = dure_provider_adapter::native_provider_session_launch_plan(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            Some(&model),
+            None,
+            NativeProviderConversationReference::Exact(id),
+            placeholder,
+        )
+        .unwrap()
+        .unwrap();
+        let args = ["--model", "fixture-model", "--session", id];
+        assert_eq!(plan.launch.arguments, args);
+        assert_eq!(
+            plan.resume_arguments.unwrap(),
+            ["--model", "fixture-model", "--session", placeholder]
+        );
+        let command = dure_provider_adapter::native_provider_command_with_initial_prompt(
+            &provider,
+            Some(id),
+            std::iter::once(plan.launch.executable)
+                .chain(plan.launch.arguments)
+                .collect(),
+            "/review",
+        )
+        .unwrap();
+        assert_eq!(
+            command,
+            [
+                "auggie",
+                "--model",
+                "fixture-model",
+                "--session",
+                id,
+                "--",
+                "\n/review"
+            ]
+        );
+    }
+}
+
+#[test]
+fn auggie_rejects_session_prefixes_and_paths_for_exact_resume() {
+    for id in [
+        "2559c882",
+        "2559c882-de3f-499c-af76-5caac7aa1f0",
+        "01ARZ3NDEKTSV4RRFFQ69G5FA",
+        "session.jsonl",
+    ] {
+        assert_eq!(
+            dure_provider_adapter::native_provider_launch_plan(
+                &ProviderIdV1::new("auggie").unwrap(),
+                &ProviderPermissionModeV1::Default,
+                None,
+                None,
+                NativeProviderConversationReference::Exact(id),
+            )
+            .unwrap_err()
+            .as_str(),
+            "conversation_resume_identity_invalid"
         );
     }
 }
@@ -298,6 +401,39 @@ fn launch_input_accepts_the_composer_byte_limit_and_rejects_invalid_input() {
             "initial_prompt_invalid"
         );
     }
+}
+
+#[test]
+fn cline_only_takes_the_brief_on_the_command_line_when_fresh() {
+    let provider = ProviderIdV1::new("cline").unwrap();
+    for launch in [NativeProviderLaunch::Managed, NativeProviderLaunch::Direct] {
+        assert_eq!(
+            launch.prompt_target(&provider, None),
+            Some(AgentProviderPromptTargetV1::LaunchArgument)
+        );
+        assert_eq!(
+            launch.prompt_target(&provider, Some("conversation-1")),
+            Some(AgentProviderPromptTargetV1::ProviderEvent)
+        );
+    }
+    let resume = |prompt| {
+        native_provider_launch_plan_with_initial_prompt(
+            &provider,
+            &ProviderPermissionModeV1::Default,
+            None,
+            None,
+            NativeProviderConversationReference::Exact("conversation-1"),
+            prompt,
+        )
+    };
+    assert_eq!(
+        resume(None).unwrap().unwrap().arguments,
+        ["--tui", "--id", "conversation-1"]
+    );
+    assert_eq!(
+        resume(Some("follow up")).unwrap_err().as_str(),
+        "initial_prompt_launch_unsupported"
+    );
 }
 
 #[test]

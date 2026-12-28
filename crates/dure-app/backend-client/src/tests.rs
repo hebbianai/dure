@@ -861,7 +861,75 @@ async fn a_complete_reply_survives_ssh_exiting_before_the_read() {
         connection.read_frame().await.unwrap_err().code,
         "backend_transport_ssh_failed"
     );
+    // The next request cannot have reached this child.
+    let unsent = connection.exchange(b"{}\n", deadline).await.unwrap_err();
+    assert_eq!(unsent.code, "backend_transport_ssh_failed");
+    assert!(
+        unsent
+            .unconfirmed_ssh_answer(&selected, "agent_runtime.native.answer_questions")
+            .is_none()
+    );
     connection.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_ssh_write_before_the_newline_leaves_the_answer_unsent() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_ssh_reference_fixture(root.path());
+    write_catalog(root.path(), remote_profile("remote-a", true));
+    let config = RuntimeConfig {
+        ssh_command: root.path().join("ssh-fixture"),
+        ..RuntimeConfig::default()
+    };
+    let selected = selected_profile(root.path(), &config, Some("remote-a")).unwrap();
+    // Stay alive with a closed input pipe so the write itself fails.
+    write_owner_file(
+        &config.ssh_command,
+        b"#!/bin/sh\nexec 0<&-\necho ready\nexec sleep 5\n",
+        true,
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut connection = PersistentConnection::connect(&selected, &config, deadline)
+        .await
+        .unwrap();
+    connection.read_frame().await.unwrap();
+    let error = connection.exchange(b"{}\n", deadline).await.unwrap_err();
+    connection.close().await;
+    assert_eq!(error.code, "backend_transport_ssh_failed");
+    assert!(
+        error
+            .unconfirmed_ssh_answer(&selected, "agent_runtime.native.answer_question")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn losing_an_ssh_receipt_after_the_request_line_leaves_each_native_answer_unconfirmed() {
+    let endpoint = ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    };
+    let selected = ssh_selected(endpoint.clone());
+    let error = ended_ssh_script(endpoint, "IFS= read -r line || exit 1\nexit 255").await;
+    for operation in [
+        "agent_runtime.native.answer_questions",
+        "agent_runtime.native.answer_question",
+        "agent_runtime.native.answer",
+    ] {
+        assert_eq!(
+            error
+                .unconfirmed_ssh_answer(&selected, operation)
+                .unwrap()
+                .code,
+            "agent_runtime_native_answer_unconfirmed"
+        );
+    }
+    assert!(
+        error
+            .unconfirmed_ssh_answer(&selected, "client_view.authority.read")
+            .is_none()
+    );
 }
 
 /// The server here answers only once it was told that this side is there, and

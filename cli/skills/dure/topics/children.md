@@ -65,7 +65,7 @@ account first with `dure runs switch-account`.
 
 Links in a child's answer are what the child says. What GitHub says comes from
 the backend, through its host's `gh` sign-in: `dure runs list` shows the state
-of the pull request on a child's own branch, or on one an agent in a terminal
+of the pull request on a child's own branch, or on one the agent
 claimed with `dure claim`, and, while it is open, its checks;
 `dure runs show` gives the link, the times and the failed checks. A merge on a
 claimed branch never removes an agent.
@@ -73,12 +73,17 @@ claimed branch never removes an agent.
 once for each failing commit, and about reviews that ask for changes or leave
 comments. That message gives it no leave to push, publish, answer or merge.
 
+`dure projects reader PROJECT AGENT` asks that agent automatically once checks pass
+or two observations at least five minutes apart show no checks, for files owned
+in the base branch's CODEOWNERS (all files if absent, and `*` only without narrower
+patterns). Omit AGENT to see the reader, queue and paths, or use `--off` to stop new requests.
+
 Run `dure runs review AGENT NUMBER --reader READER` before merging, and change
 `--reader` if the first reader hasn't answered. The reader answers in its own
 local Chat or terminal with `dure runs answer ID yes` or
 `dure runs answer ID not-yet "REASON"`, and can change the answer. Review exits 0
 only for the full commit it prints as approved, or for a clean merge of the same
-base branch that Git can verify. An agent with your GitHub login can bypass Dure.
+base branch that Git can verify. An agent using your GitHub login can merge outside Dure.
 
 ## Under another agent, under another name
 

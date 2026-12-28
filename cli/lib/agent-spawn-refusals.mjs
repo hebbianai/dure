@@ -1,5 +1,6 @@
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
 import { accountRefusal } from "./spawn-credential-refusal.mjs";
+import { GIT_FOR_WINDOWS_MISSING } from "./backend-transport-error.mjs";
 import { cloudStep, taskLimit } from "./cloud-steps.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
 
@@ -44,6 +45,9 @@ export function spawnFailureDetail(detail, request) {
       "--path selects a containing registered project; it does not register one.";
   }
   Object.assign(detail, projectRootRefusal(detail.remoteCode), accountRefusal(detail.remoteCode, detail.message));
+  if (detail.remoteCode === "agent_spawn_setup_git_for_windows_missing") {
+    detail.message = `${GIT_FOR_WINDOWS_MISSING} Nothing was started.`;
+  }
   if (detail.remoteCode === "agent_spawn_worktree_branch_exists") {
     detail.disposition = "terminal";
     detail.message =

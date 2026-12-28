@@ -134,9 +134,14 @@ async fn provider_preflight_preview_failure_names_the_refused_check_on_the_wire(
     );
     assert_eq!(bare["code"], "agent_spawn_runtime_unavailable");
     assert!(bare["details"].get("reasonCode").is_none());
-    let missing =
-        agent_spawn_preview_failure(&state, &body, "agent_spawn_project_not_found".into()).await;
-    assert_eq!(missing.disposition, BackendFailureDispositionV1::Terminal);
+    for code in [
+        "agent_spawn_project_not_found",
+        "agent_spawn_setup_git_for_windows_missing",
+    ] {
+        let missing = agent_spawn_preview_failure(&state, &body, code.into()).await;
+        assert_eq!(missing.disposition, BackendFailureDispositionV1::Terminal);
+        assert_eq!(missing.code, code);
+    }
 }
 
 #[tokio::test]
