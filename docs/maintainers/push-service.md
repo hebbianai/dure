@@ -102,7 +102,7 @@ Until a request is proven to come from the bound key, every refusal is a bare
 | `429 rate_limited` (with `Retry-After`), `429 busy` | A limit below, or 16 deliveries in flight. |
 | `502 unavailable`, `503 unavailable`, `503 capacity` | APNs failed, the binding could not be written, or the store is full. |
 
-`GET /health` answers `{"status":"ready","api":[1,2],"kinds":["approval","done","input","message","failure"],"features":["message.notice_without_agent"],"messagesPerPhonePerDay":100}`,
+`GET /health` answers `{"status":"ready","api":[1,2],"kinds":["approval","done","input","message","failure"],"features":["message.notice_without_agent","approval.chatApproval"],"messagesPerPhonePerDay":100}`,
 with `api` `[2]` once the allowlist is unset. Fly's check reads only the status
 code.
 
@@ -116,6 +116,7 @@ agent, but for a `message`'s `notice`:
 | Kind | Text (en) | Also carries | Category that identifier adds |
 | --- | --- | --- | --- |
 | `approval` | An agent is waiting for your approval. | `approval` (`attentionId`, `terminalEpoch`) | `dure.request` |
+| `approval` | An agent is waiting for your approval. | `chatApproval` (`interactionSessionId`, `requestId`) | `dure.chat.request` |
 | `done` | An agent finished its turn. | `reply` (`terminalEpoch`) | `dure.reply` |
 | `failure` | An agent's turn failed. | none | none |
 | `input` | An agent is waiting for your answer. | none | none |
@@ -134,21 +135,22 @@ object.
 A phone set to approvals only gets
 `200 filtered` for every kind but `approval`.
 
-An alert offers Allow once only when it shows the whole request. The service
-never sees the request, so on the phone `dure.request` has one action, Deny.
-The phone's notification service reads the request from the computer and, when
-the alert's text is all of it, moves the alert to the category
-`dure.request.whole`, which also has Allow once. When it read that the computer
-takes no answer to the request now, it takes the category away, and Deny with
-it. Without an answer from the computer, or with **Agent details in
-notifications** off, the alert keeps Deny. While the
-phone shows no previews, nobody can read the request on the alert, so an
-alert the phone rewrote has no buttons at all and a tap opens the app. The app
-checks the text against the request again when Allow once is pressed. The service never sends
-`dure.request.whole`. Nor does it send `dure.approval`, under which older
-phones registered other actions. They show an alert with a category they don't
-know without actions, and a tap still opens the agent. Deploy the service with
-`dure.request` before any computer sends alerts.
+An approval carries at most one of the two identifiers. The service sees
+only opaque IDs. It sends `dure.request` for terminal agents and
+`dure.chat.request` for Chat permissions. Both offer Deny only. Older phones
+that know only the terminal categories show a Chat alert without buttons.
+A tap still opens the agent. Questions and Reconnect have no buttons.
+
+The phone's notification extension reads the request from the computer.
+Only when the alert shows the entire request and the permission is for one
+use can the extension add Allow once, using `dure.request.whole` or
+`dure.chat.request.whole`. The service never sends either whole category or
+the retired `dure.approval`. A Chat permission needing a file list keeps
+Deny, as does an alert with **Agent details in notifications** off or one
+whose request the extension could not read. If it reads the page and the
+permission is gone, it removes both actions, as it does while the
+phone shows no previews, since nobody can read the request then. The app checks the pending
+request again at the press and checks the text again for Allow once.
 
 ## Limits
 
@@ -246,8 +248,14 @@ adds a kind is deployed first, and the desktop change that sends it merges only
 once `/health` lists the kind. For `message`, the service (#721 N2) is deployed
 before the desktop's phone delivery of `dure notify` (#721 N3) merges.
 
-The same holds for a new shape of a kind the service already sends, which
-`/health` lists in `features`. `message.notice_without_agent` says a
+For a new shape of an existing kind, check `/health` under `features`.
+Deploy the service with `approval.chatApproval` first so the Chat buttons
+appear. No alert depends on that rollout. An older service ignores the
+extra field and sends the usual approval alert without buttons. An older
+local backend rejects the field before sending, so the desktop sends the
+same event once more without it.
+
+`message.notice_without_agent` says a
 `message` may carry a `notice` without an agent (#1297). A service from
 before it answers such an alert a bare `403`, so the desktop change that sends
 one merges only once the official service lists the feature.

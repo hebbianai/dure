@@ -1,6 +1,7 @@
 use hmux_client::{interactive_terminal_environment_policy, TerminalEnvironment};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
 #[cfg(unix)]
@@ -14,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::login_shell::resolve_login_shell;
-use dure_provider_adapter::program_files::{folders_in, programs_in};
+use dure_provider_adapter::program_files::{folders_in, programs_in, starting};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const ENVIRONMENT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -864,8 +865,11 @@ fn run_version(
     environment: &BTreeMap<String, String>,
     timeout: Duration,
 ) -> Result<String, CommandFailure> {
-    let mut command = Command::new(executable);
+    let (program, script) = starting(executable, environment.get("PATH").map(OsStr::new))
+        .map_err(|error| CommandFailure::Failed(error.to_string()))?;
+    let mut command = Command::new(program);
     command
+        .args(script)
         .arg("--version")
         .current_dir(cwd)
         .env_clear()
