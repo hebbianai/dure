@@ -69,6 +69,7 @@ pub mod pairing;
 pub mod pairing_codes;
 pub mod permission;
 pub mod personal;
+pub mod phone_activity;
 mod places;
 mod prompt_images;
 pub mod push;

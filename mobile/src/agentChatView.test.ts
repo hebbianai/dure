@@ -2131,8 +2131,8 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
       row.classList.contains("chat__tools") ? runLine(row) : (row.textContent ?? ""),
     );
   const times = (container: HTMLElement, words: string) => (container.textContent ?? "").split(words).length - 1;
-  const openOn = async (value: AgentChatTimeline) => {
-    const { container, options } = open({ fetch: vi.fn(async () => answer(value)) });
+  const openOn = async (value: AgentChatTimeline, more: Parameters<typeof open>[0] = {}) => {
+    const { container, options } = open({ fetch: vi.fn(async () => answer(value)), ...more });
     await vi.waitFor(() => expect(read(container)).not.toEqual([]));
     return { container, options };
   };
@@ -2242,6 +2242,36 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     }));
     expect(container.querySelector(".chat__row--user")).toBeNull();
     expect(container.querySelector(".agent-chat__status-row")?.textContent).toBe(line());
+  });
+
+  it("says once that a turn's message is not confirmed, not that the turn failed (#4817)", async () => {
+    const closed = (items: AgentChatTimeline["items"]) => timeline({
+      items: [
+        { ...steered, sequence: 4 },
+        ...items,
+        { kind: "status", sequence: 6, state: "turn_failed", reason: "provider_error", client_message_id: "steered" },
+      ],
+      latest: 6,
+      latest_failure: { sequence: 6, user_input: "Also run lint" },
+    });
+    const onRemove = vi.fn();
+    const { container } = await openOn(closed([{ ...unconfirmed, sequence: 5 }]), { onRemove });
+    // The newest turn says what to do; the agent may be at work, so no Remove.
+    expect(read(container)).toEqual(["Also run lint", line()]);
+    const row = container.querySelector(".agent-chat__failure");
+    expect(row?.classList.contains("agent-chat__failure--unconfirmed")).toBe(true);
+    expect(row?.querySelector("button")).toBeNull();
+    controller?.dispose();
+    const past = closed([{ ...unconfirmed, sequence: 5 }]);
+    const went = await openOn({ ...past, latest_failure: undefined, latest: 7, items: [...past.items, { kind: "message", sequence: 7, role: "agent", text: "Done." }] });
+    const quiet = went.container.querySelector(".agent-chat__failure");
+    expect(quiet?.textContent).toBe(t("work.conversations.deliveryUnconfirmed"));
+    expect(quiet?.classList.contains("agent-chat__failure--quiet")).toBe(true);
+    controller?.dispose();
+    const refused = (await openOn(closed([]), { onRemove })).container.querySelector(".agent-chat__failure");
+    expect(refused?.querySelector(".agent-chat__failure-sentence")?.textContent).toBe(t("agents.chat.turnFailure.providerError"));
+    expect(refused?.querySelector("button")?.textContent).toBe(t("agentRemove.action"));
+    expect(refused?.classList.contains("agent-chat__failure--quiet")).toBe(false);
   });
 
   it("offers to send no such message again, and still offers it for another", async () => {

@@ -5560,6 +5560,62 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.filter((entry) => entry.command === "attach_hub_session")).toHaveLength(1);
   });
 
+  it.each([false, true])("checks a Chat alert after leaving an attached terminal (moved on: %s)", async (movedOn) => {
+    const { ipc } = await import("./ipc");
+    const { pending, resume } = holdAnswer();
+    const checked = vi.spyOn(ipc, "prepareChatAlert").mockImplementation(async () => {
+      await pending;
+      return {
+        boxId: "this-laptop", agentId: "chat-1", kind: "answer", actionId: "press-1",
+        expectedInteractionSessionId: "interaction-1", requestId: "req-1", answer: { kind: "permission", allow: false },
+      };
+    });
+    const send = vi.spyOn(ipc, "hubAgentChatAction").mockResolvedValue({ state: "unknown" });
+    const authenticate = vi.fn().mockResolvedValue(undefined);
+    biometricAuth = authenticate;
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: true });
+    hubRows = [hubRow()];
+    const chat = {
+      ...remoteSession(), session_class: "chat_owned", provider_id: "claude",
+      workspace_id: "", box_id: "this-laptop", box_label: "Laptop", agent_chat: true,
+    };
+    hubCatalogSessions = [...hubProbe().sessions,
+      { ...chat, session_id: "chat-1", session_name: "First agent" },
+      { ...chat, session_id: "chat-2", session_name: "Other agent" },
+    ];
+    try {
+      const root = await launch();
+      pushActivationChannel?.onmessage?.({ hub: HUB_ID, sessionId: "hub-live" });
+      await settle();
+      expect(root.querySelector(".terminal")).not.toBeNull();
+      pushActivationChannel?.onmessage?.({
+        hub: HUB_ID, sessionId: "chat-1", chatAnswer: {
+          approval: { interactionSessionId: "interaction-1", requestId: "req-1" },
+          choice: "deny", category: "dure.chat.request", shown: "generic",
+        },
+      });
+      await settle();
+      expect(checked).toHaveBeenCalledOnce();
+      expect(pick(root, ".agent-chat-screen .session__title").textContent).toContain("First agent");
+      expect(authenticate).not.toHaveBeenCalled();
+      if (movedOn) {
+        [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
+          .find((row) => row.textContent?.includes("Other agent"))!.click();
+        await settle();
+        expect(pick(root, ".agent-chat-screen .session__title").textContent).toContain("Other agent");
+      }
+      resume();
+      await settle();
+      expect(authenticate).toHaveBeenCalledTimes(movedOn ? 0 : 1);
+      expect(send).toHaveBeenCalledTimes(movedOn ? 0 : 1);
+      if (!movedOn) expect(root.textContent).toContain(t("agentChat.uncertain"));
+    } finally {
+      resume();
+      checked.mockRestore();
+      send.mockRestore();
+    }
+  });
+
   it("shows the pending pairing preview after a paste field edit", async () => {
     const { ipc } = await import("./ipc");
     const root = await openPairing();

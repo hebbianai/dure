@@ -97,6 +97,16 @@ describe("ui:capture fixtures", () => {
     }
   });
 
+  it("shows the messages behind a handover, at 380 px in every language", () => {
+    const { viewport, scenes } = UI_CAPTURE_FIXTURES["agent-kept-messages-narrow"];
+    expect(viewport.width).toBe(380);
+    for (const lang of ["en", "es", "fr", "ja", "ko", "pt", "zh"]) {
+      expect(scenes).toContain(`uncertain-${lang}`);
+      expect(scenes).toContain(`other-${lang}`);
+    }
+    expect(UI_CAPTURE_FIXTURES["agent-kept-messages"].scenes).toContain("long");
+  });
+
   it("shows the Markdown diagram and source at both panel widths in both themes", () => {
     for (const width of [380, 960]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 380 ? "markdown-svg-narrow" : "markdown-svg"];

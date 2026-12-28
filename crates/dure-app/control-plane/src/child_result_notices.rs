@@ -641,7 +641,7 @@ impl<'a> Notice<'a> {
         }
         self.state
             .store
-            .orchestration_message_read(&outcome.terminal_message_id)
+            .terminal_child_outcome_read(&outcome.terminal_message_id)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))
     }

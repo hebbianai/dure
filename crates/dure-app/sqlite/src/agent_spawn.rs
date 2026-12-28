@@ -404,6 +404,31 @@ pub(crate) async fn receipt_by_agent_id(
     finish_transaction(&mut connection, "read_agent_spawn_receipt", result).await
 }
 
+/// Whether the agent was started in a cloud of its provider. Only a candidate
+/// needs its journal replayed.
+pub(crate) async fn runs_in_cloud_on(
+    connection: &mut SqliteConnection,
+    agent: &AgentIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    let candidate: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM agent_spawn_events
+             WHERE agent_id = ?1 AND json_extract(body_json, '$.plan.request.worktree.kind') = 'cloud')"#,
+    )
+    .bind(agent.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("agent_runs_in_cloud", error))?;
+    Ok(candidate
+        && receipt_by_agent_id_on(connection, agent)
+            .await?
+            .is_some_and(|receipt| {
+                matches!(
+                    receipt.plan.request.worktree,
+                    dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
+                )
+            }))
+}
+
 pub(crate) async fn receipt_by_agent_id_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
@@ -1126,19 +1151,21 @@ impl SqliteDomainStore {
     pub async fn current_run_children(&self) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
         use crate::agent_runtime_close::EFFECTIVE_CLOSE;
         let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT json_extract(receipt_json, '$.plan.agentId') FROM agent_spawn_receipts
-               WHERE (json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
+            r#"SELECT planned_agent_id FROM agent_spawn_receipts
+               WHERE CASE WHEN json_valid(receipt_json) THEN
+                 (json_extract(receipt_json, '$.plan.request.parentAgent') IS NOT NULL
                    OR json_extract(receipt_json, '$.plan.request.parentClient') IS NOT NULL
                    OR json_extract(receipt_json, '$.plan.request.parent') IS NOT NULL)
                  AND (EXISTS (
                     SELECT 1 FROM agent_runtime_selections AS selections
-                    WHERE selections.agent_id = json_extract(receipt_json, '$.plan.agentId')
+                    WHERE selections.agent_id = planned_agent_id
                       AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}))
                    OR (state = 'retry_required' AND json_extract(receipt_json, '$.recovery.stage')
                        IN ('worktree', 'runtime_launch', 'structured_launch')
                        AND (updated_at_ms > unixepoch('now', '-1 day', 'subsec') * 1000
                          OR EXISTS (SELECT 1 FROM held_agent_starts AS held
-                                    WHERE held.operation_id = agent_spawn_receipts.operation_id))))"#
+                                    WHERE held.operation_id = agent_spawn_receipts.operation_id))))
+                 END"#
         )))
         .fetch_all(&self.pool)
         .await
@@ -1151,21 +1178,16 @@ impl SqliteDomainStore {
             .collect()
     }
 
-    /// Only a cloud candidate needs journal replay on a timeline page read.
+    /// [`runs_in_cloud_on`], for a caller without a connection of its own.
     pub async fn agent_runs_in_cloud(&self, agent: &AgentIdV1) -> Result<bool, DomainStoreErrorV1> {
-        let candidate: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(SELECT 1 FROM agent_spawn_events
-                 WHERE agent_id = ?1 AND json_extract(body_json, '$.plan.request.worktree.kind') = 'cloud')"#,
-        ).bind(agent.as_str()).fetch_one(&self.pool).await.map_err(|error| map_sqlx("agent_runs_in_cloud", error))?;
-        Ok(candidate
-            && receipt_by_agent_id(&self.pool, agent)
-                .await?
-                .is_some_and(|receipt| {
-                    matches!(
-                        receipt.plan.request.worktree,
-                        dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
-                    )
-                }))
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("agent_runs_in_cloud", error))?;
+        begin_read(&mut connection, "agent_runs_in_cloud").await?;
+        let result = runs_in_cloud_on(&mut connection, agent).await;
+        finish_transaction(&mut connection, "agent_runs_in_cloud", result).await
     }
 
     /// Why the cloud took nothing of this start; see `refused_cloud_start_v1`.

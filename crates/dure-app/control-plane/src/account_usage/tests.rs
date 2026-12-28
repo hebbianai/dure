@@ -141,6 +141,7 @@ fn a_linux_build_checks_every_providers_accounts_and_another_build_none() {
     assert_eq!(checks::<ClaudeUsage>(), cfg!(target_os = "linux"));
     assert_eq!(checks::<CodexUsage>(), cfg!(target_os = "linux"));
     assert_eq!(checks::<AntigravityUsage>(), cfg!(target_os = "linux"));
+    assert_eq!(checks::<GrokUsage>(), cfg!(target_os = "linux"));
 }
 
 /// The catalog is the registered accounts, a folder once under its first
@@ -193,6 +194,119 @@ fn the_catalog_is_the_registry_with_each_folder_once_and_the_persons_own_login()
     // Antigravity's own login is in the person's keychain: registered
     // accounts only.
     assert!(catalog_of::<AntigravityUsage>(Vec::new(), Some(Path::new("/home/person"))).is_empty());
+    let person = Path::new("/home/person");
+    let grok = catalog_of::<GrokUsage>(
+        vec![("grok-registered".into(), Some(PathBuf::from("/acc/grok")))],
+        Some(person),
+    );
+    assert_eq!(grok.len(), 1);
+    assert_eq!(grok[&credential_key(None)].credential_id, None);
+    assert_eq!(
+        grok[&credential_key(None)].directory,
+        Some(person.join(".grok"))
+    );
+    // Without a person's home no folder is available, even for the default login.
+    let homeless = catalog_of::<GrokUsage>(Vec::new(), None);
+    assert_eq!(homeless[&credential_key(None)].directory, None);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_active_backend_checks_grok_without_registration_or_a_login_file() {
+    let (root, mut state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let provider = ProviderIdV1::new("grok").unwrap();
+    let registered = state
+        .credential_profiles
+        .registered_folders(&provider)
+        .await
+        .unwrap();
+    assert!(registered.is_empty());
+    // Only Grok runs. Its reader checks for the file before finding either program.
+    state.account_usage = AccountUsage {
+        claude: None,
+        codex: None,
+        antigravity: None,
+        ..AccountUsage::new(root.path(), Some(root.path().to_owned()))
+    };
+    let state = Arc::new(state);
+    let grok = state.account_usage.grok.as_ref().unwrap();
+    assert!(!grok.checks_here());
+    let (close, closing) = watch::channel(false);
+    tokio::join!(check_when_active(Arc::clone(&state), closing), async {
+        until("Grok's first check", || !grok.snapshots().is_empty()).await;
+        close.send_replace(true);
+    });
+    assert!(!grok.checks_here());
+    let snapshots = grok.snapshots();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].credential_id, None);
+    assert_eq!(
+        snapshots[0].error.as_deref(),
+        Some("grok_usage_not_signed_in")
+    );
+    let login = state
+        .credential_profiles
+        .observe_profile_login(
+            &provider,
+            &dure_app::AgentExecutionProfileV1::ProviderDefault,
+            crate::now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login.signed_in, Some(false));
+    assert_eq!(login.usage.captured_at_ms, None);
+}
+
+#[tokio::test]
+async fn observing_grok_reads_the_default_plan_from_the_backend_snapshot() {
+    use dure_provider_profile::usage_check::GrokUsageReading;
+    use dure_provider_profile::usage_check::collector::now_secs;
+
+    let (root, state) = crate::workflow_tests::goal_runtime_fixture().await;
+    let state = Arc::new(state);
+    let home = root.path();
+    let provider = ProviderIdV1::new("grok").unwrap();
+    let catalog = read_catalog::<GrokUsage>(Arc::clone(&state), Some(home))
+        .await
+        .unwrap();
+    assert_eq!(catalog, catalog_of::<GrokUsage>(Vec::new(), Some(home)));
+    let login = catalog[&credential_key(None)].clone();
+    let grok = ProviderAccounts::<GrokUsage>::new(Arc::new(BackendHome {
+        root: home.to_owned(),
+        person: Some(home.to_owned()),
+    }));
+    grok.sync(catalog).1.unwrap();
+    let now = now_secs();
+    grok.record_result(
+        &login,
+        now - 60,
+        Ok(GrokUsageReading {
+            email: Some("person@example.com".into()),
+            period: Some("weekly".into()),
+            used_percent: Some(27.5),
+            resets_at: Some(now + 3600),
+            ..GrokUsageReading::default()
+        }),
+    );
+    let observed = state
+        .credential_profiles
+        .observe_profile_login(
+            &provider,
+            &dure_app::AgentExecutionProfileV1::ProviderDefault,
+            crate::now_ms().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(observed.signed_in, None);
+    assert_eq!(observed.signed_out, None);
+    assert_eq!(
+        json!(observed.usage.weekly),
+        json!({
+            "usedPercent": 27.5,
+            "capturedAtMs": (now - 60) * 1000,
+            "resetsAtMs": (now + 3600) * 1000,
+        })
+    );
 }
 
 /// It checks only while it is the authority, once as it starts, and stops
@@ -453,7 +567,7 @@ async fn a_refresh_past_its_deadline_is_unreachable_and_its_round_goes_on() {
 /// asks for no accounts; a body it can't read is refused.
 #[test]
 fn a_refresh_names_the_provider_its_body_asks_for() {
-    for provider in ["claude", "codex"] {
+    for provider in ["claude", "codex", "antigravity", "grok"] {
         let body = json!({ "schemaVersion": 1, "provider": provider });
         assert_eq!(requested(&body), Ok(provider.to_owned()));
     }
@@ -473,8 +587,7 @@ fn a_refresh_names_the_provider_its_body_asks_for() {
 
 /// A refresh checks the accounts of the provider it names, and is refused
 /// for a provider this build does not check. No program runs: Claude has no
-/// account to read, and Codex's and Antigravity's accounts have no person's
-/// home to read in.
+/// account to read, and the others have no person's home to read in.
 #[tokio::test]
 async fn a_refresh_checks_the_provider_it_names_and_no_other() {
     let root = tempfile::tempdir().unwrap();
@@ -484,18 +597,22 @@ async fn a_refresh_checks_the_provider_it_names_and_no_other() {
     });
     let claude = Arc::new(ProviderAccounts::<ClaudeUsage>::new(home.clone()));
     let codex = Arc::new(ProviderAccounts::<CodexUsage>::new(home.clone()));
-    let antigravity = Arc::new(ProviderAccounts::<AntigravityUsage>::new(home));
+    let antigravity = Arc::new(ProviderAccounts::<AntigravityUsage>::new(home.clone()));
+    let grok = Arc::new(ProviderAccounts::<GrokUsage>::new(home));
     let (key, work) = account(root.path(), "acc-work");
     codex
         .sync(BTreeMap::from([(key.clone(), work.clone())]))
         .1
         .unwrap();
     antigravity.sync(BTreeMap::from([(key, work)])).1.unwrap();
+    let default_login = catalog_of::<GrokUsage>(Vec::new(), None);
+    grok.sync(default_login).1.unwrap();
     let all = AccountUsage {
         calls: Arc::default(),
         claude: Some(claude),
         codex: Some(Arc::clone(&codex)),
         antigravity: Some(Arc::clone(&antigravity)),
+        grok: Some(Arc::clone(&grok)),
         person_home: None,
     };
     assert_eq!(
@@ -518,18 +635,28 @@ async fn a_refresh_checks_the_provider_it_names_and_no_other() {
         antigravity.snapshots()[0].error.as_deref(),
         Some("antigravity_usage_home_unavailable")
     );
+    assert!(grok.snapshots().is_empty());
+    assert_eq!(
+        all.refresh("grok", REFRESH_DEADLINE).await,
+        Ok(Round::Failed)
+    );
+    assert_eq!(
+        grok.snapshots()[0].error.as_deref(),
+        Some("grok_usage_home_unavailable")
+    );
     assert_eq!(
         all.refresh("gemini", REFRESH_DEADLINE).await,
         Err("account_usage_not_checked_here")
     );
     // Each schedule wakes every other one.
-    assert_eq!(all.signals().len(), 3);
+    assert_eq!(all.signals().len(), 4);
     let claude_only = AccountUsage {
         codex: None,
         antigravity: None,
+        grok: None,
         ..all
     };
-    for provider in ["codex", "antigravity"] {
+    for provider in ["codex", "antigravity", "grok"] {
         assert_eq!(
             claude_only.refresh(provider, REFRESH_DEADLINE).await,
             Err("account_usage_not_checked_here"),

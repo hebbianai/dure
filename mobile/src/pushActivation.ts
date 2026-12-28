@@ -39,6 +39,13 @@ export interface PushActivation {
 		/** What the alert said (`saidTheWhole`). */
 		readonly shown: string;
 	};
+	/** A press to check on the paired computer after opening the Chat. */
+	readonly chatAnswer?: {
+		readonly approval: { readonly interactionSessionId: string; readonly requestId: string };
+		readonly choice: "approve" | "deny";
+		readonly category: string;
+		readonly shown: string;
+	};
 	/** The conversation a message's alert is about, which the tap opens. */
 	readonly talk?: {
 		readonly conversation: string;
@@ -59,6 +66,8 @@ export interface AlertActions {
 	readonly more: string;
 	/** What the phone says when an answer from an alert did not land. */
 	readonly failed: string;
+	readonly gone: string;
+	readonly unconfirmed: string;
 	/** A turn failed, as distinct from an answer that could not be sent. */
 	readonly turnFailed: string;
 	/** A finished turn's reply action, its send button and placeholder. */
@@ -105,6 +114,8 @@ function alertActions(settings: AlertSettings): AlertActions {
 		deny: t("home.needsYou.deny"),
 		more: t("notifications.push.approvalMore"),
 		failed: t("notifications.push.answer.failed"),
+		gone: t("notifications.push.answer.gone"),
+		unconfirmed: t("agentChat.uncertain"),
 		turnFailed: t("notifications.push.turnFailed"),
 		reply: t("home.needsYou.reply"),
 		send: t("chat.composer.send"),
@@ -121,8 +132,8 @@ function alertActions(settings: AlertSettings): AlertActions {
 }
 
 /**
- * The row a tap opens, or none while no paired computer lists that agent
- * where the phone can reach it. `listing` is what those rows were made of.
+ * The row a tap opens. A Chat press opens the listed agent even offline,
+ * so a failed check can say why the answer could not be sent there.
  */
 export function activatedRow(
 	rows: readonly UnifiedRow[],
@@ -130,7 +141,8 @@ export function activatedRow(
 	listing: ListingInput,
 ): UnifiedRow | undefined {
 	const agent = alertedAgent(activation, listing);
-	return rows.find((row) => agent(row) && sourceOpenable(row.source));
+	return rows.find((row) => agent(row) && (sourceOpenable(row.source) ||
+		(activation.chatAnswer && row.source.kind === "hub" && row.source.session.agent_chat)));
 }
 
 /**

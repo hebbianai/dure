@@ -1222,6 +1222,25 @@ describe("a row whose agent stopped (#4550)", () => {
     expect(spoken("limited")).toBeUndefined();
   });
 
+  it("says of a turn whose message nobody confirmed that, and not that it failed (#4817)", () => {
+    const rows = [failed("mine"), failed("other")];
+    const words = t("work.conversations.deliveryUnconfirmed");
+    const unsure = { sequence: 4, copy: "work.conversations.deliveryUnconfirmed", detail: null, unconfirmed: true as const, recoveries: [] };
+    const newest = { seq: 4, atMs: NOW - 4 * MINUTE, author: "prn-reader", text: "Run lint.", files: 0 };
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop(rows),
+        said: inbox([said("mine", "Run lint.", 4, { newest, messagesUnconfirmed: true }), said("other", "Halfway there.", 4)]),
+        chatFailures: Object.fromEntries(rows.map((row) => [row.session_id, unsure])),
+      }),
+      noActions,
+    );
+    for (const id of ["mine", "other"]) {
+      expect(rowOf(screen, id)?.textContent).toContain(words);
+      expect(rowOf(screen, id)?.textContent).not.toContain(t("agents.chat.lifecycle.turn_failed"));
+    }
+  });
+
   it("says that an agent cut off by a passing fault goes on, or waits for its provider, and on nobody (#4529)", () => {
     const cut = (id: string, more: Partial<HubProbeSession["presentation"]>) =>
       failed(id, { displayState: "waiting", recoveryFault: { cause: "connection_lost" }, ...more });
@@ -1453,6 +1472,45 @@ describe("a row whose agent isn't running (#3407)", () => {
     );
     // Also at rest it says only that, as the desktop's row does.
     for (const id of ["stopped", "rests"]) expect(words(screen, id)).toBe(t("work.row.stopped"));
+  });
+
+  it("keeps one row for a terminal agent and its conversation when the computer goes offline", () => {
+    const session = agent("build", "working", 1);
+    const messages = inbox([said("build", "Ready to ship?", 1, { unread: 1, lastReadSeq: 3 })]);
+    const openTalk = vi.fn();
+    const draw = (reachable: boolean) => renderHomeScreen(
+      model({ ...onLaptop([session], reachable), said: messages.map((source) => ({ ...source, reachable })) }),
+      { ...noActions, openTalk },
+    );
+    expect(names(draw(true))).toEqual(["build"]);
+    const offline = draw(false);
+    expect(names(offline)).toEqual(["build"]);
+    expect(rowOf(offline, "build")?.querySelector(".work-row__words")?.textContent).toBe("Ready to ship?");
+    opens(offline)[0].click();
+    expect(openTalk).toHaveBeenCalledWith(expect.objectContaining({ row: messages[0].rows[0] }));
+  });
+
+  it("keeps an offline resting agent out of Finished and keeps silent ended sessions hidden", () => {
+    const atMs = NOW - 5 * MINUTE;
+    const resting = agent("rests", "exited", 9, { ready: false, lifecycle: "exited", presentation: { restingSinceMs: atMs } });
+    const unconfirmed = agent("unsent", "exited", 9, { ready: false, lifecycle: "exited", presentation: { restingSinceMs: atMs } });
+    const silentEnded = agent("gone", "exited", 9, { ready: false, lifecycle: "exited" });
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([resting, unconfirmed, silentEnded], false),
+        said: inbox([
+          said("rests", "Done.", 5),
+          { ...mine("unsent", "Ship it?", 4), messagesUnconfirmed: true },
+        ]).map((source) => ({ ...source, reachable: false })),
+      }),
+      noActions,
+      NOW,
+    );
+    expect(names(screen)).toEqual(["unsent", "rests"]);
+    expect(screen.querySelector('[data-group="finished"]')).toBeNull();
+    expect(wordsNamed(screen, "rests")).toBe(t("work.row.unreachable"));
+    expect(rowOf(screen, "rests")?.querySelector(".session-row__badge")).toBeNull();
+    expect(rowOf(screen, "unsent")?.querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(t("work.waiting"));
   });
 
   it("says it can't reach its computer, unless the agent's words wait for the person", () => {

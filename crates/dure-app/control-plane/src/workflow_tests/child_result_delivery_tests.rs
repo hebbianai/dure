@@ -1,4 +1,5 @@
 mod compaction;
+mod endings;
 mod late_inputs;
 mod login_wait;
 mod stops;
@@ -185,7 +186,7 @@ fn report_child_at(
 
 /// The Host pass reads the child's Host through the fixture's probe batch:
 /// what the Host reports now, or nothing when its Host does not answer.
-async fn host_pass_reads_child(
+pub(super) async fn host_pass_reads_child(
     state: &ServiceState,
     pass: &mut HostPass,
     authority: &AgentCheckpointBindingAuthorityV1,
@@ -1367,6 +1368,7 @@ async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting()
 /// take one (`steer_unsupported`).
 #[derive(Default)]
 pub(super) struct RecordingCommands {
+    pub(super) answers: StdMutex<Option<Vec<serde_json::Value>>>,
     inputs: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
     /// The client message IDs of the steers it took, in order.
@@ -1438,10 +1440,16 @@ impl AgentProviderCommands for RecordingCommands {
     fn answer_pending<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
-        _: &'a dure_app::AgentPendingAnswerIntentV1,
+        intent: &'a dure_app::AgentPendingAnswerIntentV1,
         _: &'a dure_app::AgentPendingRequestV1,
     ) -> AgentProviderCommandFuture<'a> {
-        Box::pin(async { unreachable!("the coordinator answers no request here") })
+        self.answers
+            .lock()
+            .unwrap()
+            .as_mut()
+            .expect("the coordinator answers no request here")
+            .push(intent.answer.clone());
+        Box::pin(async { Ok(json!({})) })
     }
 
     fn interrupt_turn<'a>(

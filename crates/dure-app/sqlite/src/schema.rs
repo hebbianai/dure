@@ -2251,6 +2251,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_DELIVERIES,
     crate::pull_request_events::CREATE_DELIVERY_INDEX,
     crate::pull_request_events::CREATE_QUEUED_INDEX,
+    crate::pull_request_events::CREATE_REVIEW_STARTS,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -2279,6 +2280,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_CHILD_RUNS,
     crate::child_result_notices::CREATE_ALL[0],
     crate::child_result_notices::CREATE_ALL[1],
+    crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES,
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
     crate::remote_message_notices::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[0],
@@ -4278,6 +4280,32 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     111,
                     &[crate::agent_queue::context::CREATE],
                     "migrate_v110_to_v111",
+                )
+                .await?;
+            }
+            111 => {
+                // Durable per-outcome link for coalesced terminal child-ending
+                // Messages (#4626).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    111,
+                    112,
+                    &[crate::orchestration::message_progress::CREATE_TERMINAL_CHILD_DELIVERIES],
+                    "migrate_v111_to_v112",
+                )
+                .await?;
+            }
+            112 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    112,
+                    113,
+                    &[crate::pull_request_events::CREATE_REVIEW_STARTS],
+                    "migrate_v112_to_v113",
                 )
                 .await?;
             }

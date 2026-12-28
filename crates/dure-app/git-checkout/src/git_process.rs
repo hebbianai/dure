@@ -1,3 +1,4 @@
+use super::ignored_files::{GitCheckoutIgnoredFiles, is_regenerable_ignored_entry};
 use super::{GitCheckoutInstanceError, MAX_GIT_OUTPUT_BYTES};
 use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction, run};
 use std::ffi::{OsStr, OsString};
@@ -144,6 +145,99 @@ pub(super) fn git_output_with_timeout(
     Ok(output.stdout)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum CheckoutCleanliness {
+    /// No tracked changes, no untracked files, and no non-regenerable ignored files.
+    Clean,
+    /// Uncommitted tracked changes or untracked files.
+    Dirty,
+    /// Clean to Git, except for ignored files that cannot simply be made again.
+    IgnoredFiles(GitCheckoutIgnoredFiles),
+}
+
+pub(super) fn checkout_cleanliness(
+    path: &Path,
+    instance_token: &str,
+) -> Result<CheckoutCleanliness, GitCheckoutInstanceError> {
+    checkout_cleanliness_with_timeout(path, instance_token, GIT_TIMEOUT)
+}
+
+fn run_status(
+    path: &Path,
+    args: &[&str],
+    timeout: Duration,
+    output_limit: usize,
+) -> Result<hebbian_bounded_process::CommandOutput, CommandFailure> {
+    let mut command = git_command(path);
+    // Only a question: refreshing the index would take index.lock and could
+    // fail a session's own Git command in that checkout.
+    command.arg("--no-optional-locks").args(args);
+    run(&command, timeout, output_limit)
+}
+
+pub(super) fn checkout_cleanliness_with_timeout(
+    path: &Path,
+    instance_token: &str,
+    timeout: Duration,
+) -> Result<CheckoutCleanliness, GitCheckoutInstanceError> {
+    let args = [
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "-z",
+    ];
+    match run_status(path, &args, timeout, MAX_GIT_OUTPUT_BYTES) {
+        Err(CommandFailure::OutputLimit) => {
+            let dirty_args = ["status", "--porcelain=v1", "--untracked-files=all", "-z"];
+            match run_status(path, &dirty_args, timeout, 0) {
+                Err(CommandFailure::OutputLimit) => Ok(CheckoutCleanliness::Dirty),
+                Err(cause) => Err(command_failure(&dirty_args, cause)),
+                Ok(output) if output.status.success() => {
+                    Err(command_failure(&args, CommandFailure::OutputLimit))
+                }
+                Ok(_) => Err(GitCheckoutInstanceError::new(
+                    "worktree_git_failed",
+                    "git status failed during clean-checkout preflight",
+                )),
+            }
+        }
+        Err(cause) => Err(command_failure(&args, cause)),
+        Ok(output) if output.status.success() => {
+            Ok(classify_status_output(path, instance_token, &output.stdout))
+        }
+        Ok(_) => Err(GitCheckoutInstanceError::new(
+            "worktree_git_failed",
+            "git status failed during clean-checkout preflight",
+        )),
+    }
+}
+
+fn classify_status_output(
+    checkout: &Path,
+    instance_token: &str,
+    stdout: &[u8],
+) -> CheckoutCleanliness {
+    let mut kept = Vec::new();
+    for record in stdout.split(|byte| *byte == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let Some(raw_path) = record.strip_prefix(b"!! ") else {
+            return CheckoutCleanliness::Dirty;
+        };
+        let regenerable = std::str::from_utf8(raw_path)
+            .is_ok_and(|path| is_regenerable_ignored_entry(checkout, path));
+        if !regenerable {
+            kept.push(raw_path.to_vec());
+        }
+    }
+    match GitCheckoutIgnoredFiles::from_raw_entries(instance_token, kept) {
+        Some(ignored) => CheckoutCleanliness::IgnoredFiles(ignored),
+        None => CheckoutCleanliness::Clean,
+    }
+}
+
 pub(super) fn checkout_is_clean_for_plain_remove(
     path: &Path,
 ) -> Result<bool, GitCheckoutInstanceError> {
@@ -154,20 +248,8 @@ pub(super) fn checkout_is_clean_with_timeout(
     path: &Path,
     timeout: Duration,
 ) -> Result<bool, GitCheckoutInstanceError> {
-    let args = ["status", "--porcelain=v1", "--untracked-files=all", "-z"];
-    let mut command = git_command(path);
-    // Only a question: refreshing the index would take index.lock and could
-    // fail a session's own Git command in that checkout.
-    command.arg("--no-optional-locks").args(args);
-    // No status payload is needed: the first byte proves the checkout is dirty.
-    // The shared runner retains at most limit + 1 bytes and owns all child cleanup.
-    match run(&command, timeout, 0) {
-        Err(CommandFailure::OutputLimit) => Ok(false),
-        Err(cause) => Err(command_failure(&args, cause)),
-        Ok(output) if output.status.success() => Ok(true),
-        Ok(_) => Err(GitCheckoutInstanceError::new(
-            "worktree_git_failed",
-            "git status failed during clean-checkout preflight",
-        )),
-    }
+    Ok(matches!(
+        checkout_cleanliness_with_timeout(path, "", timeout)?,
+        CheckoutCleanliness::Clean
+    ))
 }

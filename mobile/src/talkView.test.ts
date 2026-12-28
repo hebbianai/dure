@@ -1225,6 +1225,29 @@ describe("talkView", () => {
 		expect(sent("post").map((each) => "body" in each && each.body)).toEqual(["B, please.", "And a test."]);
 	});
 
+	it("checks the latest page before resending even when a delivery poll is queued", async () => {
+		vi.useFakeTimers();
+		const rest = Array.from({ length: 49 }, (_, i) => message(i + 2, `Update ${i}`));
+		const first = [mine(1, "Earlier", { notDelivered: [{ agent: AGENT, limit: "delivery.unconfirmed" }] }), ...rest];
+		query.mockResolvedValueOnce(page(first));
+		open();
+		await settle();
+
+		// The post arrived, but its confirmation and the first read after it fail.
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		let finish!: (outcome: PersonalOutcome) => void;
+		query.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+		await write("Run lint.");
+		await vi.advanceTimersByTimeAsync(6_000);
+		const latest = [...rest, mine(51, "Run lint.", { clientId: "answer-1" })];
+		query.mockImplementation(async (ask) => page(ask.read === "timeline" && ask.range === "latest" ? latest : first, true));
+		await write("Run lint.\nAnd the tests.");
+		finish({ failed: "unavailable" });
+		await view!.sent();
+		expect(sent("post").map((each) => "body" in each && each.body)).toEqual(["Run lint.", "And the tests."]);
+		expect(sent("post")[1]).toMatchObject({ clientId: "answer-2" });
+	});
+
 	it("sends what was in the field at the press, and not what is typed while it checks", async () => {
 		open();
 		await settle();

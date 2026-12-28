@@ -700,6 +700,10 @@ fn lenient_context<'de, D: serde::Deserializer<'de>>(
 /// What the timeline shows now.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatTimeline {
+    /// The scope of pending request ids. Older hubs omit this, so their
+    /// timelines cannot authorize answers from a Chat alert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_session_id: Option<String>,
     pub provider_id: String,
     /// Only on a fresh tail. Absent from older computers.
     #[serde(
@@ -1154,6 +1158,7 @@ mod tests {
 
     fn timeline(items: Vec<AgentChatItem>) -> AgentChatTimeline {
         AgentChatTimeline {
+            interaction_session_id: None,
             provider_id: "claude".to_string(),
             context_usage: None,
             items,
