@@ -24,6 +24,7 @@ import {
   withoutMountDevices,
 } from "./local-backend-executable-identity.mjs";
 import { GENERATION_RUNNING_STATUS, serviceStartLimitMs } from "./local-backend-service-wait.mjs";
+import { runBoundedCommand } from "./bounded-command.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { installedRelease } from "./runtime-diagnostics.mjs";
@@ -457,17 +458,42 @@ function writeIntent(root, intent, { executable, environment }) {
   return persisted;
 }
 
+function generationProbeArguments(root, generation) {
+  return ["await-generation-stopped", "--home", root, "--generation", generation, "--timeout-ms", "0"];
+}
+
+function classifyGenerationStatus(status) {
+  return { 0: "stopped", [GENERATION_RUNNING_STATUS]: "running" }[status] ?? null;
+}
+
 /** What the lock of `generation` proves to `executable`, a control plane of
  * this CLI's own bundle: "stopped" when no process serves it, "running" when
  * one does, or null when it could not tell. */
 export function generationState({ executable, root, generation, environment }) {
   const result = spawnSync(
     executable,
-    ["await-generation-stopped", "--home", root, "--generation", generation, "--timeout-ms", "0"],
+    generationProbeArguments(root, generation),
     { encoding: "utf8", env: environment, maxBuffer: MAX_INTENT_BYTES, timeout: 5_000, windowsHide: true },
   );
   if (result.error) return null;
-  return { 0: "stopped", [GENERATION_RUNNING_STATUS]: "running" }[result.status] ?? null;
+  return classifyGenerationStatus(result.status);
+}
+
+/** Async equivalent of `generationState` in an owned process group so a
+ * terminated CLI does not leave `await-generation-stopped` running. Returns
+ * `"unavailable"` when `executable` itself could not start, `"stopped"`,
+ * `"running"`, or `null` when the probe timed out or exited unexpectedly. */
+export async function probeGenerationState({ executable, root, generation, environment }) {
+  const result = await runBoundedCommand(
+    [executable, ...generationProbeArguments(root, generation)],
+    { env: environment, maxCaptureBytes: MAX_INTENT_BYTES, timeoutMs: 5_000 },
+  );
+  if (result.kind === "success") return "stopped";
+  if (result.kind === "nonzero" && result.signal === undefined) {
+    return classifyGenerationStatus(result.code);
+  }
+  if (result.kind === "unavailable") return "unavailable";
+  return null;
 }
 
 /** Whether `target` is a newer Dure than `other`, by control-plane build, then

@@ -1,4 +1,5 @@
 import { spawn } from "./program-launch.mjs";
+import { killOwnedChild, trackOwnedChild } from "./process-interrupt.mjs";
 import { isReadable } from "node:stream";
 
 export { exchangeCommandStdio as exchangeSshStdio };
@@ -18,7 +19,9 @@ export function exchangeCommandStdio(
       resolve({ kind: "aborted", stdout: Buffer.alloc(0) });
       return;
     }
+    const grouped = spawnProcess === spawn && process.platform !== "win32";
     let child;
+    let releaseChild;
     let failure;
     let stdoutSize = 0;
     let stderrSize = 0;
@@ -29,9 +32,7 @@ export function exchangeCommandStdio(
       failure = kind;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      if (child && child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGKILL");
-      }
+      killOwnedChild(child, grouped);
     };
     const onAbort = () => stop("aborted");
     const timer = setTimeout(() => stop("timeout"), deadlineMs);
@@ -39,6 +40,7 @@ export function exchangeCommandStdio(
     const finish = (code, closeSignal) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+      releaseChild?.();
       if (sensitive && (failure || code !== 0)) sensitive.fill(0);
       resolve({
         kind: failure ?? (code === 0 ? "success" : "nonzero"),
@@ -50,8 +52,10 @@ export function exchangeCommandStdio(
       child = spawnProcess(argv[0], argv.slice(1), {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        ...(grouped && { detached: true }),
         ...(environment && { env: environment }),
       });
+      releaseChild = trackOwnedChild(child, grouped);
       child.stdout.on("data", (chunk) => {
         try {
           if (failure) return;

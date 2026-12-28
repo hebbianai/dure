@@ -18,7 +18,7 @@ import {
 import { homedir } from "node:os";
 import { basename, join, dirname, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn, spawnSync } from "./lib/program-launch.mjs";
+import { spawn } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
@@ -240,15 +240,6 @@ async function resolveReadTarget(reg, query, opts) {
     { requestBackend: requestWithin({ deadlineMs: Number(opts.deadlineMs ?? 5_000) }) }) ?? query;
 }
 
-function run(argv, { capture = false, timeoutMs } = {}) {
-  const r = spawnSync(argv[0], argv.slice(1), {
-    encoding: "utf8",
-    stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
-    timeout: capture ? timeoutMs ?? 8000 : undefined,
-  });
-  return r;
-}
-
 async function runSystemSsh(argv) {
   const child = spawn("/usr/bin/ssh", argv, { stdio: "inherit" });
   const status = await new Promise((resolve, reject) => {
@@ -321,7 +312,7 @@ let hmuxCompatibilityInspection;
 let hmuxManagedInputInspection;
 
 function commandSucceeded(result) {
-  return result?.status === 0 || result?.kind === "success";
+  return result?.kind === "success";
 }
 
 function commandDetail(result) {
@@ -330,10 +321,9 @@ function commandDetail(result) {
   if (result?.kind === "output_limit") return "capability probe output limit exceeded";
   return (
     result?.message ||
-    result?.error?.message ||
     result?.stderr?.trim() ||
     result?.stdout?.trim() ||
-    `capability probe exited ${result?.status ?? result?.code ?? "unknown"}`
+    `capability probe exited ${result?.code ?? result?.signal ?? "unknown"}`
   );
 }
 
@@ -562,26 +552,16 @@ async function cmdBackend(opts) {
   }
 }
 
-function inspectHmuxCompatibility() {
+async function inspectHmuxCompatibility() {
   if (hmuxCompatibilityInspection) return hmuxCompatibilityInspection;
-  const command = hmuxCommand();
-  const capabilityResult = run([command, "capabilities", "--json"], {
-    capture: true,
-  });
-  const versionResult = run([command, "--version"], { capture: true });
-  hmuxCompatibilityInspection = createHmuxCompatibilityInspection(
-    command,
-    capabilityResult,
-    versionResult,
-  );
+  hmuxCompatibilityInspection = await inspectHmuxCompatibilityBounded(undefined, 8_000);
   return hmuxCompatibilityInspection;
 }
 
-function inspectManagedInputCompatibility() {
+async function inspectManagedInputCompatibility() {
   if (hmuxManagedInputInspection) return hmuxManagedInputInspection;
   const command = hmuxCommand();
-  const result = run([command, "capabilities", "--json"], {
-    capture: true,
+  const result = await runBoundedCommand([command, "capabilities", "--json"], {
     timeoutMs: MANAGED_INPUT_CAPABILITY_TIMEOUT_MS,
   });
   let payload;
@@ -608,16 +588,19 @@ function managedInputDirectCompatible(compatibility, draftGuard) {
     (!draftGuard || compatibility[draftGuard.overDraft ? "overDraftCompatible" : "draftGuardCompatible"]);
 }
 
-async function inspectHmuxCompatibilityBounded(signal) {
+async function inspectHmuxCompatibilityBounded(
+  signal,
+  timeoutMs = COMPATIBILITY_DIAGNOSTIC_TIMEOUT_MS,
+) {
   const command = hmuxCommand();
   const [capabilityResult, versionResult] = await Promise.all([
     runBoundedCommand([command, "capabilities", "--json"], {
       signal,
-      timeoutMs: COMPATIBILITY_DIAGNOSTIC_TIMEOUT_MS,
+      timeoutMs,
     }),
     runBoundedCommand([command, "--version"], {
       signal,
-      timeoutMs: COMPATIBILITY_DIAGNOSTIC_TIMEOUT_MS,
+      timeoutMs,
     }),
   ]);
   return createHmuxCompatibilityInspection(
@@ -668,7 +651,7 @@ async function cmdDiagnostics(opts) {
   }
   const identity = inspectCliIdentity(cliInvocation);
   const app = await inspectApp({ controlDirectory: APP_CONTROL_DIR });
-  const hmuxInspection = inspectHmuxCompatibility();
+  const hmuxInspection = await inspectHmuxCompatibility();
   const { hub, refusals } = await inspectLocalHub(opts.rest, fail);
   const runtimeIdentity = inspectRuntimeIdentity({
     home: homedir(),
@@ -716,7 +699,7 @@ function localHmuxBinding(agent) {
     : null;
 }
 
-function sendManagedInputDirect(binding, text, enter, draftGuard) {
+async function sendManagedInputDirect(binding, text, enter, draftGuard) {
   const expectedFenceJson = managedInputFenceJson(binding);
   if (!expectedFenceJson) {
     return {
@@ -726,7 +709,7 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
       ),
     };
   }
-  const result = run(
+  const result = await runBoundedCommand(
     [
       hmuxCommand(),
       "--json",
@@ -742,9 +725,9 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
       ...(enter === false ? [] : ["--submit"]),
       ...(draftGuard ? ["--draft-guard-wait-ms", String(draftGuard.waitMs), ...(draftGuard.overDraft ? ["--over-draft"] : [])] : []),
     ],
-    { capture: true, timeoutMs: MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0) },
+    { timeoutMs: MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0) },
   );
-  if (result.status !== 0) {
+  if (result.kind !== "success") {
     let answer;
     try {
       answer = JSON.parse(result.stdout || "");
@@ -757,7 +740,7 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
           (typeof answer.error.deliveryState === "string" ? ` (deliveryState=${answer.error.deliveryState})` : "") +
           draftGuardGuidance(code, draftGuard, text),
         { deliveryState: peerDeliveryState(answer.error.deliveryState) })
-      : result.error?.code === "ETIMEDOUT"
+      : result.kind === "timeout"
         ? new SendFailure("hmux_command_input_process_timeout",
           `hmux_command_input_process_timeout: stage=process_watchdog deadlineMs=${MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0)} deliveryState=outcome_unknown. ` +
             "Hmux did not return a final receipt; the message may already have reached the terminal. " +
@@ -765,8 +748,8 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
           { deliveryState: OUTCOME_UNKNOWN })
         : new SendFailure("hmux_command_input_failed",
           result.stderr?.trim() ||
-            result.error?.message ||
-            `Managed Hmux input command exited with status ${result.status ?? "unknown"}`,
+            result.message ||
+            `Managed Hmux input command exited with status ${result.code ?? result.signal ?? "unknown"}`,
           { deliveryState: OUTCOME_UNKNOWN });
     // Only Hmux's own verdict, before anything was written, that the Session is
     // unavailable lets a caller follow the Agent elsewhere; see failDirectInput.
@@ -904,13 +887,13 @@ async function sendExactSession(sessionId, text, opts) {
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });
   } catch (error) { throw sendTargetUnavailable(error.message); }
-  const compatibility = inspectManagedInputCompatibility();
+  const compatibility = await inspectManagedInputCompatibility();
   if (!compatibility.managedInputCompatible) {
     throw sendTargetUnavailable(`Exact Session input requires the ${MANAGED_INPUT_HMUX_CAPABILITY} capability. Update the selected Hmux runtime.`);
   }
   // An hmux from before the guard still delivers, as input did before it.
   const guarded = managedInputDirectCompatible(compatibility, opts.draftGuard);
-  const direct = sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
+  const direct = await sendManagedInputDirect(binding, text, opts.enter, guarded ? opts.draftGuard : null);
   if (direct.kind !== "success") throw direct.failure;
   return { ...direct.input, ...(guarded ? {} : { unguardedReason: "hmux" }), backgroundWork: binding.backgroundWork };
 }
@@ -949,12 +932,12 @@ async function sendText(
       managedInputFenceJson(binding) &&
       requestedIdempotencyKey === undefined
     ) {
-      const compatibility = inspectManagedInputCompatibility();
+      const compatibility = await inspectManagedInputCompatibility();
       // --ignore-draft through an hmux without writes over the draft goes
       // as ordinary input, as it did before them, not through the app.
       const guarded = managedInputDirectCompatible(compatibility, draftGuard);
       if (guarded || (draftGuard?.overDraft && compatibility.managedInputCompatible)) {
-        const direct = sendManagedInputDirect(binding, text, enter, guarded ? draftGuard : null);
+        const direct = await sendManagedInputDirect(binding, text, enter, guarded ? draftGuard : null);
         if (direct.kind === "success") return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
         failDirectInput(direct);
       }
@@ -970,7 +953,7 @@ async function sendText(
         throw sendTargetUnavailable("Remote Hmux input requires a Dure app server to verify the exact fence.");
       }
       if (binding.runtime === "hmux_managed_v1") {
-        const compatibility = inspectManagedInputCompatibility();
+        const compatibility = await inspectManagedInputCompatibility();
         if (!compatibility.managedInputCompatible) {
           throw sendTargetUnavailable(
             `Managed input without the app requires the ${MANAGED_INPUT_HMUX_CAPABILITY} capability. ` +
@@ -984,9 +967,9 @@ async function sendText(
         draftGuard &&
         binding.runtime === "hmux_managed_v1" &&
         managedInputFenceJson(binding) &&
-        inspectManagedInputCompatibility().managedInputCompatible
+        (await inspectManagedInputCompatibility()).managedInputCompatible
       ) {
-        const direct = sendManagedInputDirect(binding, text, enter, null);
+        const direct = await sendManagedInputDirect(binding, text, enter, null);
         if (direct.kind !== "success") failDirectInput(direct);
         return { ...direct.input, unguardedReason: "hmux" };
       }

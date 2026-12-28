@@ -1,9 +1,16 @@
 import { EventEmitter } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { exchangeSshBackendRequest } from "../cli/lib/backend-transport.mjs";
 
-afterEach(() => vi.useRealTimers());
+const cleanups = [];
+afterEach(() => {
+  vi.useRealTimers();
+  for (const clean of cleanups.splice(0).reverse()) clean();
+});
 
 it.each(["aborted", "output_limit", "unavailable", "timeout"])(
   "waits for the SSH child to close after %s before releasing its owner",
@@ -58,3 +65,50 @@ it("tells each piece of the answer as it comes, and the whole of it at the end",
   expect((await pending).stdout.toString()).toBe("one\ntwo\n");
   expect(heard).toEqual(["one\n", "two\n"]);
 });
+
+it.skipIf(process.platform === "win32")(
+  "kills both real child and grandchild process group on timeout",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "dure-ssh-stdio-"));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const gcPidFile = join(root, "gc.pid");
+    const script = join(root, "parent.mjs");
+    writeFileSync(
+      script,
+      `
+        import { spawn } from "node:child_process";
+        import { writeFileSync } from "node:fs";
+        const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+        writeFileSync(${JSON.stringify(gcPidFile)}, String(gc.pid));
+        setInterval(() => {}, 1000);
+      `,
+    );
+    const pending = exchangeSshBackendRequest([process.execPath, script], Buffer.from("{}\n"), {
+      deadlineMs: 400,
+    });
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(gcPidFile) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const gcPid = Number(readFileSync(gcPidFile, "utf8"));
+    cleanups.push(() => {
+      try {
+        process.kill(gcPid, "SIGKILL");
+      } catch {}
+    });
+    const result = await pending;
+    expect(result.kind).toBe("timeout");
+    const exitDeadline = Date.now() + 2_000;
+    let alive = true;
+    while (alive && Date.now() < exitDeadline) {
+      try {
+        process.kill(gcPid, 0);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      } catch {
+        alive = false;
+      }
+    }
+    expect(alive).toBe(false);
+  },
+  10_000,
+);
