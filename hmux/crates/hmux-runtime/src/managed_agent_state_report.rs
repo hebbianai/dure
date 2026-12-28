@@ -189,7 +189,11 @@ fn continue_conversation(
         }
         #[cfg(unix)]
         if descriptor.provider_id == identity.provider_id
-            && qwen_restart_child(&identity.provider_id, &descriptor.provider_process, process_id)
+            && qwen_restart_child(
+                &identity.provider_id,
+                &descriptor.provider_process,
+                process_id,
+            )
         {
             return true;
         }
@@ -235,7 +239,8 @@ fn qwen_restart_child(provider: &str, supervisor: &ProcessDescriptor, reporter: 
         return false;
     };
     provider_generation_is_live(&child)
-        && exact_local_process_parent(&child).is_ok_and(|parent| parent.as_ref() == Some(supervisor))
+        && exact_local_process_parent(&child)
+            .is_ok_and(|parent| parent.as_ref() == Some(supervisor))
         && provider_generation_is_live(supervisor)
 }
 
@@ -319,7 +324,8 @@ mod tests {
 
     #[test]
     fn only_a_direct_child_of_the_same_live_qwen_supervisor_can_report_a_restart() {
-        let supervisor = exact_local_process_generation(std::os::unix::process::parent_id()).unwrap();
+        let supervisor =
+            exact_local_process_generation(std::os::unix::process::parent_id()).unwrap();
         let reporter = std::process::id();
         assert!(qwen_restart_child("qwen-code", &supervisor, reporter));
         assert!(!qwen_restart_child("claude", &supervisor, reporter));
