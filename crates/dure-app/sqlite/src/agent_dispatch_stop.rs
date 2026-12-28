@@ -129,8 +129,9 @@ impl crate::SqliteDomainStore {
         &self,
         request: &AgentDispatchStopAuthorizeRequestV1,
         stopped_by: Option<&crate::StopRequester>,
+        cleanup: Option<&dure_app::AgentTimelineCursorV1>,
     ) -> Result<(AgentDispatchStopRecordV1, AgentRuntimeCloseRecordV1), DomainStoreErrorV1> {
-        authorize(&self.pool, request, stopped_by).await
+        authorize(&self.pool, request, stopped_by, cleanup).await
     }
 }
 
@@ -138,6 +139,7 @@ pub(crate) async fn authorize(
     pool: &SqlitePool,
     request: &AgentDispatchStopAuthorizeRequestV1,
     stopped_by: Option<&crate::StopRequester>,
+    cleanup: Option<&dure_app::AgentTimelineCursorV1>,
 ) -> Result<(AgentDispatchStopRecordV1, AgentRuntimeCloseRecordV1), DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -155,6 +157,24 @@ pub(crate) async fn authorize(
             return Err(DomainStoreErrorV1::InvalidEventStream {
                 reason: "a superseded Agent stop cannot authorize effects".into(),
             });
+        }
+        // Chat can commit input independently of the runtime lock. Check the
+        // observed position inside the transaction that admits the close.
+        if let Some(cursor) = cleanup {
+            let plan = current.record.plan();
+            let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
+                plan.runtime_authority()
+            else {
+                return Err(runtime_conflict(plan, "missing scheduled conversation"));
+            };
+            let operation = &plan.spawn().operation_id;
+            let now = crate::agent_timeline::timeline_cursor_on(&mut connection, binding).await?;
+            if now != *cursor
+                || crate::agent_stake::schedule_input_on(&mut connection, binding, operation)
+                    .await?
+            {
+                return Err(runtime_conflict(plan, "scheduled conversation changed"));
+            }
         }
         converge_current_runtime_on(&mut connection, current.record.plan()).await?;
         let child = agent_runtime_close::admit_on(

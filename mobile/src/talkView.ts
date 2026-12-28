@@ -178,6 +178,14 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			return outcome;
 		},
 	});
+	/** Records a message sent outside the composer and returns to the newest page. */
+	function recordSent(clientId: string, said: Said): void {
+		if (disposed) return;
+		timeline.leaveMatch();
+		posted = [...posted, named(clientId, said)];
+		frame.pin();
+		paint();
+	}
 	const delivery = createTalkDelivery({
 		parties: row.with,
 		agentName,
@@ -187,10 +195,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		uploads,
 		mayWrite: ({ id, author }) => !closed && !others.has(author) && !threaded.has(id),
 		told,
-		went: (clientId, said) => {
-			posted = [...posted, named(clientId, said)];
-			if (!disposed) paint();
-		},
+		went: recordSent,
 		refresh: () => void refresh(),
 		refusedKey: (reason) => REFUSED_TEXT.get(reason) ?? "talk.refused.other",
 		words: refusedWords,
@@ -820,11 +825,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		},
 		async post(body, clientId) {
 			const outcome = await told({ do: "post", conversation: row.conversation, body, clientId });
-			if (outcome === "done" && !disposed) {
-				posted = [...posted, named(clientId, { text: body, items: [] })];
-				frame.pin();
-				paint();
-			}
+			if (outcome === "done") recordSent(clientId, { text: body, items: [] });
 			if (!disposed) void refresh();
 			if (outcome === "done") return undefined;
 			return {

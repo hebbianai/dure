@@ -457,6 +457,17 @@ impl HmuxSessionInspection {
                 && self.settled_error_state().is_some())
     }
 
+    /// The Host also raises `input_required` for unsent input that holds the
+    /// agent's messages. Nothing asks for an answer there.
+    fn holds_messages(&self) -> bool {
+        self.host_input_reason() == Some(hmux_session_protocol::AgentInputReason::HeldPrompts)
+    }
+
+    /// Whether the terminal holds text its person typed and did not send.
+    pub(crate) fn holds_unsent_text(&self) -> bool {
+        self.holds_messages() || self.controller_input_pending == Some(true)
+    }
+
     /// Names the Host evidence that keeps this observation from being an idle
     /// boundary, so an idle-only refusal can say what to wait for.
     pub(crate) fn busy_reason(&self) -> AgentBusyReason {
@@ -468,11 +479,8 @@ impl HmuxSessionInspection {
             AgentRuntimeLifecycle::Exited => return AgentBusyReason::StateUnavailable,
             AgentRuntimeLifecycle::Running => {}
         }
-        // The Host also raises `input_required` for unsent input that holds
-        // the agent's messages. Nothing asks for an answer there.
-        let holds_messages =
-            self.host_input_reason() == Some(hmux_session_protocol::AgentInputReason::HeldPrompts);
-        let input_pending = holds_messages || self.controller_input_pending == Some(true);
+        let holds_messages = self.holds_messages();
+        let input_pending = self.holds_unsent_text();
         // Scheduled prompts alone do not hold a requested restart, so unsent
         // text beside them is what does.
         if input_pending && state.is_settled_with_scheduled_work() {
@@ -678,6 +686,8 @@ pub(crate) struct AgentRuntimeState {
     observed_through_output_seq: String,
     #[serde(default = "zero_u64_string")]
     turn_completed_count: String,
+    #[serde(default)]
+    pub(crate) last_turn_by_person: bool,
     /// Who the Host learned this state from, as its token: `provider_event`
     /// is the provider's own report from this process. Kept as a token like
     /// `turn_failure`, so a source this backend does not know reads as none.
