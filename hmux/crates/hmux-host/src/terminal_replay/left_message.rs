@@ -410,7 +410,7 @@ impl TerminalReplay {
         let mut label = None;
         let line = if let Some(provider) = provider {
             provider.read(self).map(|editor| {
-                let line = editor.line(sent.expected.as_ref());
+                let line = editor.line(provider, sent.expected.as_ref());
                 if matches!(line, MessageLine::Text { .. })
                     && matches!(sent.expected, Some(ExpectedPaste::OpenClaudeLabel { .. }))
                 {
@@ -636,7 +636,7 @@ impl TerminalReplay {
             && if let Some(provider) = self.paste_editor() {
                 provider
                     .read(self)
-                    .map(|editor| editor.line(sent.expected.as_ref()))
+                    .map(|editor| editor.line(provider, sent.expected.as_ref()))
                     == message
             } else {
                 sent.expected.is_none() && self.program_speaks_status()

@@ -384,7 +384,7 @@ fn row_termination(rows: &[ProjectedRow], index: usize) -> RowTermination {
     }
 }
 
-fn cell_style(style: &ProjectedStyle, hyperlink_index: u32) -> CellStyle {
+pub(super) fn cell_style(style: &ProjectedStyle, hyperlink_index: u32) -> CellStyle {
     CellStyle {
         foreground: terminal_color(&style.foreground),
         background: terminal_color(&style.background),

@@ -66,7 +66,16 @@ pub(super) trait TerminalCore: Send {
     fn cursor_position(&self) -> (u16, u16);
     /// The cells of one row of the screen, one per column, as the person
     /// sees them, so the Host can read the person's line (`line_reading`).
-    fn row_cells(&self, row: u16) -> Result<Vec<RowCell>, TerminalReplayError>;
+    fn row_cells(&self, row: u16) -> Result<Vec<RowCell>, TerminalReplayError> {
+        self.read_row(row, None)
+    }
+    /// Some editors paint a cursor on a space or use a muted foreground
+    /// instead of SGR 2. Read those styles from the same row as its text.
+    fn read_row(
+        &self,
+        row: u16,
+        styles: Option<&mut Vec<terminal_state_protocol::CellStyle>>,
+    ) -> Result<Vec<RowCell>, TerminalReplayError>;
     fn repaint(
         &self,
         profile: ScreenSnapshotProfile,
