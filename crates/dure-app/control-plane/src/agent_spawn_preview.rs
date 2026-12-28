@@ -11,6 +11,9 @@ use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentField
 use crate::agent_spawn_worktree::{AgentSpawnPreviewWorktree, normalize_agent_spawn_worktree};
 use dure_app::AgentSpawnJournalStore;
 
+/// A setup command on Windows runs in the bash of Git for Windows.
+pub(crate) const SETUP_NEEDS_GIT_FOR_WINDOWS: &str = "agent_spawn_setup_git_for_windows_missing";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AgentSpawnPreviewBody {
@@ -283,6 +286,12 @@ pub(crate) async fn preview_agent_spawn_at(
         .resolve(&request.provider_id, &request.execution_profile)
         .await
         .map_err(|error| error.code().to_string())?;
+    if existing.is_none()
+        && request.setup_command.is_some()
+        && hebbian_bounded_process::command_shell::resolve(project.root(), "/bin/sh").is_none()
+    {
+        return Err(SETUP_NEEDS_GIT_FOR_WINDOWS.into());
+    }
     if cloud && existing.is_none() {
         state
             .structured_runtimes

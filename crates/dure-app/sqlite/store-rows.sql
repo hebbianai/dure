@@ -486,6 +486,9 @@ UPDATE work_claims SET proven_agent_id = 'agents.agent_id', proof_updated_at_ms 
 WHERE repository = 'work_claims.repository' AND holder = 'work_claims.holder';
 
 -- step 119 -> 120
+INSERT INTO project_readers (project_id, reader, name, backend) VALUES ('example', 'agent-2', 'Finch', 'work');
+
+-- step 120 -> 121
 INSERT INTO agent_start_queue (queue_id, idempotency_key, position, created_at_ms, updated_at_ms, request_json, wait_reason_json)
 VALUES ('queue-1', 'run-queue-1', 1, 1699999980000, 1699999980000, '{"schemaVersion":1,"startBody":{"schemaVersion":1,"idempotencyKey":"run-queue-1","note":"Review auth","place":{"kind":"no_project"},"providerId":"claude","permissionOverride":"require_approvals"},"source":"desktop_or_cli","title":"Review auth"}', '{"kind":"computer_busy","workingAgents":4,"maxWorking":4}');
 INSERT INTO agent_start_queue_settings (singleton, max_working, updated_at_ms)

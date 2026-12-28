@@ -28,6 +28,7 @@ async fn decide(
             checkout,
             version,
             backend: Some("work".into()),
+            project: None,
         },
         answer,
     )
@@ -986,3 +987,6 @@ async fn pr_review_a_resting_terminal_must_be_wakeable_by_a_message() {
         assert!(launcher.requests().is_empty());
     }
 }
+
+#[cfg(unix)]
+mod automatic;

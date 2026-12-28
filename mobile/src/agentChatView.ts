@@ -365,6 +365,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
     } else if (typeof turn === "object" && turn.compactingSinceMs !== undefined) {
       parts.push(loader(12), workingWords(turn));
+    } else if (typeof turn === "object" && turn.heavyTurnWait !== undefined) {
+      parts.push(workingWords(turn));
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
       if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));

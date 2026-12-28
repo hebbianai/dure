@@ -6343,6 +6343,7 @@ async fn agent_usage_follows_a_committed_login_change_and_keeps_unknown_calls_se
         list["result"]["agents"]["work"],
         json!([{"agentId":agent.as_str(),"name":"Account recovery"}])
     );
+    assert_eq!(list["result"]["cloudAgentIds"], json!([]));
 }
 
 #[tokio::test]
