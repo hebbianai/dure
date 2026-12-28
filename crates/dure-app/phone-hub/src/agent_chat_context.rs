@@ -7,6 +7,55 @@ use dure_app::{
 };
 use dure_hub_protocol::agent_chat::AgentChatContextUsage;
 use serde_json::Value;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// A remote tail can exceed the transport byte limit on every poll. Keep
+/// only recent failures, scoped to this hub and this conversation.
+#[derive(Default)]
+pub struct ContextBackoff(Mutex<VecDeque<FailedTail>>);
+
+struct FailedTail {
+    profile: String,
+    session: dure_app::AgentInteractionSessionIdV1,
+    epoch: dure_app::AgentTimelineEpochV1,
+    at: Instant,
+}
+
+impl ContextBackoff {
+    pub(super) fn allows(
+        &self,
+        profile: &str,
+        binding: &AgentInteractionBindingV1,
+        now: Instant,
+    ) -> bool {
+        !self
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .any(|tail| {
+                tail.profile == profile
+                    && tail.session == binding.interaction_session_id
+                    && tail.epoch == binding.timeline_epoch
+                    && now.saturating_duration_since(tail.at) < Duration::from_secs(180)
+            })
+    }
+
+    pub(super) fn failed(&self, profile: &str, binding: &AgentInteractionBindingV1, now: Instant) {
+        let mut recent = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if recent.len() == 64 {
+            recent.pop_front();
+        }
+        recent.push_back(FailedTail {
+            profile: profile.to_owned(),
+            session: binding.interaction_session_id.clone(),
+            epoch: binding.timeline_epoch.clone(),
+            at: now,
+        });
+    }
+}
 
 #[derive(serde::Deserialize)]
 pub(super) struct Selection {

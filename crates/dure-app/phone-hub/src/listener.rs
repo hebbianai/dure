@@ -105,6 +105,7 @@ pub struct AuthenticatedHello<'a> {
     pub device: &'a DeviceToken,
     pub request: HubRequest,
     pub shows_chat_diffs: bool,
+    pub shows_chat_context: bool,
 }
 
 /// Read the greeting, before anything is known about who sent it. What its
@@ -132,6 +133,7 @@ pub fn authenticate(
         device,
         request: hello.request,
         shows_chat_diffs: hello.shows_chat_diffs,
+        shows_chat_context: hello.shows_chat_context,
     })
 }
 

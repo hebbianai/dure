@@ -180,7 +180,7 @@ mod tests {
             _: &str,
             _: Value,
             _: Duration,
-            _: Option<dure_app::AgentInputOriginV1>,
+            _: Option<dure_phone_hub::agent_chat::ChatHint>,
             _: dure_phone_hub::permission::Asks<'_>,
         ) -> Result<Value, BackendFailure> {
             unreachable!("no chat is asked")

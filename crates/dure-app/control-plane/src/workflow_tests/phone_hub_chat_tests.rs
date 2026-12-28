@@ -760,7 +760,7 @@ impl dure_phone_hub::agent_chat::ChatBackend for Interleaved {
         operation: &str,
         body: Value,
         _: Duration,
-        origin: Option<dure_app::AgentInputOriginV1>,
+        hint: Option<dure_phone_hub::agent_chat::ChatHint>,
         _: dure_phone_hub::permission::Asks<'_>,
     ) -> Result<Value, dure_phone_hub::agent_chat::BackendFailure> {
         let first = {
@@ -773,6 +773,7 @@ impl dure_phone_hub::agent_chat::ChatBackend for Interleaved {
         }
         let conversations = &self.state.agent_conversations;
         let form = crate::agent_conversation_api::ReadForm::V7;
+        let origin = hint.and_then(dure_phone_hub::agent_chat::ChatHint::input_origin);
         self.runtime
             .block_on(conversations.dispatch_as(operation, &body, form, origin))
             .expect("a conversation operation")
@@ -817,6 +818,7 @@ async fn the_same_press_sent_again_before_the_first_reaches_the_backend_is_heard
         backend: backend.clone(),
         now_ms: || 1_000,
         deadline: Duration::from_secs(30),
+        context_backoff: Default::default(),
     });
     let press = {
         let chats = Arc::clone(&chats);

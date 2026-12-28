@@ -22,6 +22,7 @@
 //!   page again with `AgentChatTimelineV1`. No text rides the watch, so the
 //!   projection above stays the only thing that crosses.
 
+pub use super::agent_chat_context::ContextBackoff;
 use super::agent_chat_context::{Selection, context_usage};
 use super::agent_chat_delivery::{InputIds, Outcome, PressIds, delivered, recorded, settle};
 use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes_phone_allow};
@@ -99,6 +100,36 @@ const NOT_SENT: [&str; 2] = [
     "backend_transport_capability_missing",
 ];
 
+/// Optional information for a single backend request, outside its versioned body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatHint {
+    Input(AgentInputOriginV1),
+    Selection,
+}
+
+pub const SELECTION_CAPABILITY: &str = "agent_conversation.read.selection.v1";
+
+impl ChatHint {
+    pub fn input_origin(self) -> Option<AgentInputOriginV1> {
+        match self {
+            Self::Input(origin) => Some(origin),
+            Self::Selection => None,
+        }
+    }
+
+    /// An older remote backend still serves the ordinary read.
+    pub fn selection_capability(
+        self,
+        operation: &str,
+        declared: &[String],
+    ) -> Option<&'static str> {
+        (self == Self::Selection
+            && operation == "agent_conversation.read"
+            && declared.iter().any(|name| name == SELECTION_CAPABILITY))
+        .then_some(SELECTION_CAPABILITY)
+    }
+}
+
 /// The side that carries one request to a backend profile and returns the
 /// operation's result. The desktop's backend transport in the app; the
 /// conversation service itself in the backend; a script in the tests.
@@ -107,7 +138,7 @@ const NOT_SENT: [&str; 2] = [
 /// The hub answers a phone on a thread of its own, so a provider that never
 /// answers must not hold it. A write that was started may still be done.
 pub trait ChatBackend: Send + Sync {
-    /// `origin` marks turn input as the person's own message (#2239): the
+    /// `ChatHint::Input` marks turn input as the person's own message (#2239): the
     /// writes of a phone's send carry it, and nothing else the hub asks. What `asks`
     /// writes is asked again right before the backend gets it.
     fn request(
@@ -116,7 +147,7 @@ pub trait ChatBackend: Send + Sync {
         operation: &str,
         body: Value,
         within: Duration,
-        origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         asks: Asks<'_>,
     ) -> Result<Value, BackendFailure>;
     /// Subscribe to one conversation (`agent_conversation.subscribe`), the
@@ -220,6 +251,7 @@ pub trait AgentChatSink: Send + Sync {
         before: Option<u64>,
         limit: Option<u32>,
         shows_chat_diffs: bool,
+        shows_chat_context: bool,
     ) -> HubAgentChatTimelineResult;
     fn act(
         &self,
@@ -266,6 +298,7 @@ pub fn answer_request(
     request: &HubRequest,
     permission: &PhonePermission,
     shows_chat_diffs: bool,
+    shows_chat_context: bool,
 ) -> Option<Result<Vec<u8>, FrameError>> {
     let admit = |box_id: &str| admitted(sink, route(box_id));
     let act = |box_id: &str, agent_id: &str, action_id: &str, action: ChatAction<'_>| {
@@ -287,7 +320,13 @@ pub fn answer_request(
             limit,
         } => {
             let result = match admit(box_id) {
-                Ok(sink) => sink.timeline(agent_id, *before, *limit, shows_chat_diffs),
+                Ok(sink) => sink.timeline(
+                    agent_id,
+                    *before,
+                    *limit,
+                    shows_chat_diffs,
+                    shows_chat_context,
+                ),
                 Err((code, detail)) => HubAgentChatTimelineResult::refused(code, detail),
             };
             encode_timeline(&result)
@@ -384,6 +423,7 @@ pub struct BackendAgentChats {
     /// How long one phone request may take, with everything it asks
     /// (`roundtrip::ROUND_TRIP_DEADLINE`).
     pub deadline: Duration,
+    pub context_backoff: ContextBackoff,
 }
 
 impl BackendAgentChats {
@@ -417,7 +457,9 @@ struct Bound {
 /// The only operations a chat can ask for without write permission.
 enum ChatRead {
     Inspect,
-    Timeline,
+    Timeline {
+        selection: bool,
+    },
     /// Only for a backend without `deliver_input`. It goes in 0.4.0.
     InspectInput,
 }
@@ -446,22 +488,29 @@ impl Asked<'_> {
         };
         let permission = self.permission.filter(|permission| permission.holds());
         let asks = Asks::Writes(permission.ok_or_else(ended)?);
-        self.chats
-            .backend
-            .request(profile_id, operation, body, self.within()?, origin, asks)
+        self.chats.backend.request(
+            profile_id,
+            operation,
+            body,
+            self.within()?,
+            origin.map(ChatHint::Input),
+            asks,
+        )
     }
 
     /// A read.
     fn call(&self, profile_id: &str, read: ChatRead, body: Value) -> Result<Value, BackendFailure> {
         let operation = match read {
             ChatRead::Inspect => "agent_conversation.inspect",
-            ChatRead::Timeline => "agent_conversation.read",
+            ChatRead::Timeline { .. } => "agent_conversation.read",
             ChatRead::InspectInput => "agent_conversation.inspect_input",
         };
+        let hint =
+            matches!(read, ChatRead::Timeline { selection: true }).then_some(ChatHint::Selection);
         let within = self.within()?;
         self.chats
             .backend
-            .request(profile_id, operation, body, within, None, Asks::Reads)
+            .request(profile_id, operation, body, within, hint, Asks::Reads)
     }
 
     fn bound(&self, agent_id: &str) -> Result<Bound, Refusal> {
@@ -514,7 +563,7 @@ impl Asked<'_> {
         before: Option<u64>,
         limit: usize,
     ) -> Result<AgentTimelinePageV1, Refusal> {
-        self.page_with_hints(bound, before, limit)
+        self.page_with_hints(bound, before, limit, false)
             .map(|(page, ..)| page)
     }
 
@@ -524,6 +573,7 @@ impl Asked<'_> {
         bound: &Bound,
         before: Option<u64>,
         limit: usize,
+        selection: bool,
     ) -> Result<(AgentTimelinePageV1, bool, Option<Selection>), Refusal> {
         let (direction, cursor) = match before {
             None => ("tail", Value::Null),
@@ -535,7 +585,7 @@ impl Asked<'_> {
         let result = self
             .call(
                 &bound.profile_id,
-                ChatRead::Timeline,
+                ChatRead::Timeline { selection },
                 json!({
                     "schemaVersion": 1,
                     "interactionSessionId": bound.binding.interaction_session_id,
@@ -548,7 +598,12 @@ impl Asked<'_> {
         match field::<AgentTimelineReadV1>(&result, "read").ok_or_else(unreadable)? {
             AgentTimelineReadV1::Page { page } => {
                 let cannot_stop = field(&result, "stops") == Some(false);
-                Ok((*page, cannot_stop, field(&result, "selection")))
+                let hint = if selection {
+                    field(&result, "selection")
+                } else {
+                    None
+                };
+                Ok((*page, cannot_stop, hint))
             }
             AgentTimelineReadV1::Reset { .. } => Err((
                 AgentChatRefusal::Unavailable,
@@ -809,6 +864,7 @@ impl AgentChatSink for BackendAgentChats {
         before: Option<u64>,
         limit: Option<u32>,
         shows_chat_diffs: bool,
+        shows_chat_context: bool,
     ) -> HubAgentChatTimelineResult {
         let limit = limit
             .and_then(|limit| usize::try_from(limit).ok())
@@ -819,23 +875,42 @@ impl AgentChatSink for BackendAgentChats {
         let read = asked.bound(agent_id).and_then(|bound| {
             // Only Chat's newest page (AGENT_CHAT_PAGE) needs the longer
             // tail. Home cards and alerts ask for just one or eight rows.
-            let context = before.is_none()
+            let context = shows_chat_context
+                && before.is_none()
                 && limit >= 60
                 && bound.binding.agent_id.as_str() == agent_id
                 && matches!(bound.binding.provider_id.as_str(), "claude" | "codex");
-            let rows = if context { MAX_AGENT_CHAT_ITEMS } else { limit };
-            let (page, cannot_stop, selection) = match asked.page_with_hints(&bound, before, rows) {
-                // A remote response has a byte limit. Don't lose the requested
-                // page or its approvals just to look for an older reading.
-                Err(_) if rows > limit => {
-                    let (page, stop, _) = asked.page_with_hints(&bound, before, limit)?;
-                    (page, stop, None)
-                }
-                result => result?,
+            let (page, cannot_stop, selection) = if context
+                && limit < MAX_AGENT_CHAT_ITEMS
+                && self
+                    .context_backoff
+                    .allows(&bound.profile_id, &bound.binding, Instant::now())
+            {
+                // Keep half of the remaining time for the requested messages and approvals.
+                let now = Instant::now();
+                let probe = Asked {
+                    until: now + asked.until.saturating_duration_since(now) / 2,
+                    ..asked
+                };
+                probe
+                    .page_with_hints(&bound, before, MAX_AGENT_CHAT_ITEMS, true)
+                    .or_else(|_| {
+                        self.context_backoff.failed(
+                            &bound.profile_id,
+                            &bound.binding,
+                            Instant::now(),
+                        );
+                        asked.page_with_hints(&bound, before, limit, false)
+                    })?
+            } else {
+                asked.page_with_hints(
+                    &bound,
+                    before,
+                    limit,
+                    context && limit == MAX_AGENT_CHAT_ITEMS,
+                )?
             };
-            let usage = selection
-                .filter(|_| context)
-                .and_then(|hint| context_usage(&bound.binding, &page, hint));
+            let usage = selection.and_then(|hint| context_usage(&bound.binding, &page, hint));
             Ok((bound, page, cannot_stop, usage))
         });
         match read {

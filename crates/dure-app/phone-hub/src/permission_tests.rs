@@ -260,6 +260,7 @@ impl AgentChatSink for Sides {
         _: Option<u64>,
         _: Option<u32>,
         _: bool,
+        _: bool,
     ) -> HubAgentChatTimelineResult {
         unreachable!("no example reads")
     }

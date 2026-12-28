@@ -7,17 +7,21 @@ import { element } from "./dom";
 export function contextCaption() {
   const caption = element("span", "agent-chat-screen__context");
   const separator = element("span", undefined, " · ");
+  let place: Element | undefined | null;
   return {
     mount(body: HTMLElement) {
-      const place = body.closest(".agent-chat-screen")?.querySelector(".agent-chat-screen__machine");
-      if (place && !place.contains(caption)) {
-        place.replaceChildren(element("span", "agent-chat-screen__name", place.textContent ?? ""), caption);
-      }
+      place = body.closest(".agent-chat-screen")?.querySelector(".agent-chat-screen__machine");
+      if (caption.hasChildNodes()) place?.append(caption);
     },
     show(page?: AgentChatTimeline) {
       const usage = contextUsage(page);
-      if (usage?.warning) caption.replaceChildren(separator, usage.title);
-      else caption.replaceChildren();
+      if (usage?.warning) {
+        caption.replaceChildren(separator, usage.title);
+        if (caption.parentElement !== place) place?.append(caption);
+      } else {
+        caption.remove();
+        caption.replaceChildren();
+      }
     },
   };
 }

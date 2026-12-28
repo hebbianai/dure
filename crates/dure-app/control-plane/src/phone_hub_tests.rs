@@ -1030,7 +1030,7 @@ impl ChatBackend for Reaching {
         _: &str,
         _: Value,
         _: Duration,
-        _: Option<dure_app::AgentInputOriginV1>,
+        _: Option<dure_phone_hub::agent_chat::ChatHint>,
         _: dure_phone_hub::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.0.lock().unwrap().push(profile_id.to_string());

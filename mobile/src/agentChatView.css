@@ -410,23 +410,11 @@
   word-break: keep-all;
 }
 
-/* Size for three digits even before a reading arrives, so wrapping
-   never moves the transcript. Centre the name alone until then. */
-.agent-chat-screen__machine:has(.agent-chat-screen__context:empty) {
-  justify-content: flex-start;
-}
-
-.agent-chat-screen__name:has(+ :empty) {
-  position: relative;
-  left: 50%;
-  transform: translateX(-50%);
-}
-
 .agent-chat-screen__context {
   position: relative;
-  flex: 1 0 9.1em;
-  min-height: 1lh;
-  white-space: nowrap;
+  flex: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   color: var(--status-warn);
 }
 

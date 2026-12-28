@@ -69,7 +69,7 @@ impl ChatBackend for Scripted {
         operation: &str,
         body: Value,
         _within: Duration,
-        origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         _: crate::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.calls.lock().unwrap().push((
@@ -80,7 +80,12 @@ impl ChatBackend for Scripted {
         self.origins
             .lock()
             .unwrap()
-            .push((operation.to_string(), origin));
+            .push((operation.to_string(), hint.and_then(ChatHint::input_origin)));
+        if hint == Some(ChatHint::Selection) {
+            assert_eq!(operation, "agent_conversation.read");
+            assert_eq!(body["direction"], "tail");
+            assert_eq!(body["limit"], 128);
+        }
         (self.handler)(operation, &body)
     }
 
@@ -377,6 +382,7 @@ fn chats(backend: &Arc<Scripted>) -> BackendAgentChats {
         backend: Arc::clone(backend) as Arc<dyn ChatBackend>,
         now_ms: || 1_700_000_000_000,
         deadline: Duration::from_secs(10),
+        context_backoff: Default::default(),
     }
 }
 
@@ -399,7 +405,7 @@ thread_local! {
 /// serves it: `this-laptop` is this desktop's box.
 fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest) -> Vec<u8> {
     let permission = PAIRED.with_borrow(Clone::clone);
-    answer_request(sink, |_| route, &request, &permission, false)
+    answer_request(sink, |_| route, &request, &permission, false, true)
         .expect("a chat request")
         .expect("encodes")
 }
@@ -507,7 +513,8 @@ fn other_requests_are_not_chat_requests() {
             |_| BoxRoute::Local,
             &HubRequest::Catalog,
             &crate::permission::PhonePermission::always(),
-            false
+            false,
+            false,
         )
         .is_none()
     );
@@ -1107,6 +1114,49 @@ fn context_usage_looks_past_the_phone_page_in_one_read_of_a_long_turn() {
 }
 
 #[test]
+fn context_usage_is_absent_for_a_released_phone_asking_for_sixty_rows() {
+    let backend = context_backend(vec![report(11)], || Some(selection(&binding(), None)));
+    let request = HubRequest::AgentChatTimelineV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        before: None,
+        limit: Some(60),
+    };
+    let frame = answer_request(
+        Some(&chats(&backend)),
+        |_| BoxRoute::Local,
+        &request,
+        &crate::permission::PhonePermission::always(),
+        true,
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    let timeline = shown(read_timeline(&mut frame.as_slice()).unwrap());
+    assert_eq!(backend.body_of("agent_conversation.read")["limit"], 60);
+    assert!(json!(timeline).get("context_usage").is_none());
+}
+
+#[test]
+fn context_usage_backoff_is_bounded_per_conversation_and_expires() {
+    let backoff = ContextBackoff::default();
+    let binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let now = Instant::now();
+    backoff.failed("remote", &binding, now);
+    assert!(!backoff.allows("remote", &binding, now + Duration::from_secs(120)));
+    assert!(backoff.allows("remote", &binding, now + Duration::from_secs(180)));
+    assert!(backoff.allows("local", &binding, now));
+    for i in 0..64 {
+        let mut other = binding.clone();
+        other.interaction_session_id =
+            dure_app::AgentInteractionSessionIdV1::new(format!("other-{i}")).unwrap();
+        assert!(backoff.allows("remote", &other, now));
+        backoff.failed("remote", &other, now);
+    }
+    assert!(backoff.allows("remote", &binding, now));
+}
+
+#[test]
 fn context_usage_never_expands_card_or_alert_reads() {
     for limit in [1, 8] {
         let backend = context_backend(vec![report(11)], || Some(selection(&binding(), None)));
@@ -1133,13 +1183,40 @@ fn context_usage_yields_to_the_requested_page_when_the_longer_read_fails() {
         }
         other => unreachable!("{other}"),
     });
-    let page = shown(read(&chats(&backend), "agent-1", None, Some(60)));
+    let chats = chats(&backend);
+    let page = shown(read(&chats, "agent-1", None, Some(60)));
     assert!(page.turn.unwrap().cannot_stop);
     assert_eq!(page.context_usage, None);
     let reads = backend.bodies_of("agent_conversation.read");
     assert_eq!(reads.len(), 2);
     assert_eq!(reads[0]["limit"], 128);
     assert_eq!(reads[1]["limit"], 60);
+    let next = shown(read(&chats, "agent-1", None, Some(60)));
+    assert!(next.turn.unwrap().cannot_stop);
+    assert_eq!(next.context_usage, None);
+    let reads = backend.bodies_of("agent_conversation.read");
+    assert_eq!(reads.len(), 3);
+    assert_eq!(reads[2]["limit"], 60);
+}
+
+#[test]
+fn context_usage_leaves_time_for_messages_and_approvals_after_a_timeout() {
+    let backend = backend(true, |operation, _| panic!("unexpected {operation}"));
+    let slow = Arc::new(Slow {
+        each: Duration::ZERO,
+        given: Mutex::default(),
+        backend: backend.clone(),
+    });
+    let chats = BackendAgentChats {
+        backend: slow,
+        deadline: Duration::from_millis(500),
+        ..chats(&backend)
+    };
+    let page = shown(read(&chats, "agent-1", None, Some(60)));
+    assert!(!page.items.is_empty());
+    assert!(!page.pending.is_empty());
+    assert_eq!(page.context_usage, None);
+    assert_eq!(backend.body_of("agent_conversation.read")["limit"], 60);
 }
 
 fn context_on(rows: Vec<Value>, before: Option<u64>) -> Value {
@@ -2938,17 +3015,21 @@ impl ChatBackend for Slow {
         operation: &str,
         body: Value,
         within: Duration,
-        origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         _: crate::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.given.lock().unwrap().push(within);
+        if body["limit"] == 128 {
+            std::thread::sleep(within);
+            return Err(BackendFailure::deadline_exceeded());
+        }
         std::thread::sleep(self.each);
         self.backend.request(
             profile_id,
             operation,
             body,
             within,
-            origin,
+            hint,
             crate::permission::Asks::Reads,
         )
     }
@@ -3433,6 +3514,7 @@ fn file_approval(diff: &'static str, visible: bool, proof: bool) {
             &request,
             &crate::permission::PhonePermission::always(),
             true,
+            false,
         )
         .unwrap()
         .unwrap()

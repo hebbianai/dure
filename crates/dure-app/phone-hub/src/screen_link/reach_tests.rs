@@ -2,7 +2,7 @@
 //! remote box, and the chats of another backend.
 
 use super::*;
-use crate::agent_chat::{BackendFailure, ChangeTeller, ChatBackend, ChatChanges};
+use crate::agent_chat::{BackendFailure, ChangeTeller, ChatBackend, ChatChanges, ChatHint};
 use crate::host::remote_box_tests::{
     REMOTE_BOX, SILENT_BOX, ask_outcome, assert_ended, attach, failed, frame as framed,
     read_exactly, remote_account, rows_of, sessions_reaching,
@@ -686,8 +686,8 @@ fn a_box_the_screen_cannot_open_or_without_a_screen_is_refused_with_the_reason()
 #[derive(Default)]
 struct Backend {
     asked: Mutex<Vec<String>>,
-    /// The origin each request came with.
-    origins: Mutex<Vec<Option<AgentInputOriginV1>>>,
+    /// The hint each request came with.
+    hints: Mutex<Vec<Option<ChatHint>>>,
     /// The watches it serves. Each is dropped with its subscription.
     watches: Mutex<Vec<ChangeTeller>>,
     subscribed: Arc<()>,
@@ -700,7 +700,7 @@ impl ChatBackend for Backend {
         operation: &str,
         body: Value,
         within: Duration,
-        origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         assert!(within <= PATIENCE);
@@ -716,7 +716,7 @@ impl ChatBackend for Backend {
             self.asked.lock().unwrap().push("given up".into());
             return Err(BackendFailure::deadline_exceeded());
         }
-        self.origins.lock().unwrap().push(origin);
+        self.hints.lock().unwrap().push(hint);
         let mut asked = self.asked.lock().unwrap();
         asked.push(format!("{profile_id} {operation}"));
         if operation == "refused" {
@@ -898,14 +898,14 @@ fn a_phones_mark_crosses_the_screen_only_with_its_chat_request() {
     let (own, chats, _) = chats(&hub);
     let (desktop, reached) = desktop();
     let (_screen, _) = hub.attach(desktop);
-    let person = Some(AgentInputOriginV1::Person);
+    let person = Some(ChatHint::Input(AgentInputOriginV1::Person));
     for origin in [person, None] {
         chats
             .request("remote", "send", json!({}), PATIENCE, origin, Asks::Reads)
             .unwrap();
     }
     let _watch = chats.subscribe("remote", json!({}), PATIENCE).unwrap();
-    assert_eq!(*reached.chats.origins.lock().unwrap(), [person, None]);
+    assert_eq!(*reached.chats.hints.lock().unwrap(), [person, None]);
     assert_eq!(reached.chats.asked(), ["remote send", "remote send"]);
     assert_eq!(reached.chats.watched(), 1);
 
@@ -919,7 +919,40 @@ fn a_phones_mark_crosses_the_screen_only_with_its_chat_request() {
             Asks::Reads,
         )
         .unwrap();
-    assert_eq!(*own.origins.lock().unwrap(), [person]);
+    assert_eq!(*own.hints.lock().unwrap(), [person]);
+}
+
+#[test]
+fn a_phone_can_request_selection_over_the_screen_even_with_an_older_backend() {
+    let hub = Hub::hosting();
+    let (_, chats, _) = chats(&hub);
+    let (desktop, reached) = desktop();
+    let (_screen, _) = hub.attach(desktop);
+    let read = "agent_conversation.read";
+    let body = json!({"limit": 128});
+    let answer = chats.request(
+        "remote",
+        read,
+        body.clone(),
+        PATIENCE,
+        Some(ChatHint::Selection),
+        Asks::Reads,
+    );
+    assert_eq!(answer, Ok(body));
+    let hint = reached.chats.hints.lock().unwrap()[0].unwrap();
+    let capability = "agent_conversation.read.selection.v1";
+    assert_eq!(
+        hint.selection_capability(read, &["agent_conversation.read.v10".into()]),
+        None
+    );
+    assert_eq!(
+        hint.selection_capability(read, &[capability.into()]),
+        Some(capability)
+    );
+    assert_eq!(
+        hint.selection_capability("agent_conversation.subscribe", &[capability.into()]),
+        None
+    );
 }
 
 /// The screen took the request and left: it may have acted on it, so the phone

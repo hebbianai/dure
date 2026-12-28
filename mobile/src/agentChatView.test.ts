@@ -203,6 +203,7 @@ describe("the chat of a chat-owned agent", () => {
     await flush();
     const place = container.querySelector(".agent-chat-screen__machine")!;
     expect(place.textContent).toBe(used && used >= 80 ? `MacBook Pro · Context: ${used}% used` : "MacBook Pro");
+    expect(place.childElementCount).toBe(used && used >= 80 ? 1 : 0);
     expect(place.querySelector("button, a")).toBeNull();
     expect(container.querySelector(".agent-chat__context, .toast")).toBeNull();
     container.querySelector<HTMLButtonElement>(".session__icons button")!.click();

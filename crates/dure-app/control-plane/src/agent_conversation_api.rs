@@ -85,12 +85,14 @@ pub fn takes_input_origin(operation: &str, required_capabilities: &[String]) -> 
 pub struct ReadForm {
     version: u16,
     input_wait: bool,
+    pub(crate) selection: bool,
 }
 
 impl ReadForm {
     pub const V7: Self = Self {
         version: 7,
         input_wait: false,
+        selection: false,
     };
     pub const V8: Self = Self {
         version: 8,
@@ -121,6 +123,9 @@ impl ReadForm {
             Self::V7
         };
         Self {
+            selection: required_capabilities
+                .iter()
+                .any(|name| name == dure_phone_hub::agent_chat::SELECTION_CAPABILITY),
             input_wait: required_capabilities
                 .iter()
                 .any(|name| name == INPUT_WAIT_CAPABILITY),
@@ -1506,6 +1511,7 @@ async fn stream_subscription(
 pub(crate) async fn project_hints(
     state: &ServiceState,
     result: &mut Value,
+    selection: bool,
 ) -> Result<(), AgentConversationApiErrorV1> {
     let Some(binding) = result
         .pointer("/read/page/binding")
@@ -1546,6 +1552,9 @@ pub(crate) async fn project_hints(
                 tracing::warn!(%error, "Could not read the login a failed turn ran on");
             }
         }
+    }
+    if !selection {
+        return Ok(());
     }
     // A turn or a pick can hold the operation lock for minutes. Read the
     // committed selection directly, including the next launch while at rest.
@@ -1591,7 +1600,7 @@ pub(super) async fn handle_subscription(
                 .map_err(agent_conversation_api_error)?;
             subscription.initial = form.shape(subscription.initial);
             let mut result = json!({ "schemaVersion": 1, "read": subscription.initial });
-            project_hints(&state, &mut result)
+            project_hints(&state, &mut result, false)
                 .await
                 .map_err(agent_conversation_api_error)?;
             Ok((result, subscription))

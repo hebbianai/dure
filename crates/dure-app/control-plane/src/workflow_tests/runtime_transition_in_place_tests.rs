@@ -189,6 +189,41 @@ fn turn_running() -> Option<AgentActivityEvidence> {
 }
 
 #[tokio::test]
+async fn agent_conversation_only_sends_selection_on_an_opted_in_read() {
+    let (_root, mut state, _, binding, _runtime) = codex_chat(None, true, None).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let body = json!({
+        "schemaVersion": 1, "interactionSessionId": binding.interaction_session_id,
+        "direction": "tail", "limit": 60,
+    });
+    let opening = child_result_delivery_tests::subscribe_over_test_connection(
+        state.clone(),
+        "agent_conversation.subscribe.v10",
+        body.clone(),
+    )
+    .await;
+    assert!(opening["result"]["read"]["page"].is_object(), "{opening}");
+    assert!(opening["result"].get("selection").is_none());
+    let mut capabilities = vec!["agent_conversation.read.v10"];
+    for opted_in in [false, true] {
+        if opted_in {
+            capabilities.push("agent_conversation.read.selection.v1");
+        }
+        let request = test_request(
+            &state,
+            "agent_conversation.read",
+            &capabilities,
+            body.clone(),
+        );
+        let response = exchange_over_test_connection(state.clone(), &request).await;
+        let answer: Value = serde_json::from_slice(&response).unwrap();
+        assert!(answer["result"]["read"]["page"].is_object(), "{answer}");
+        assert_eq!(answer["result"].get("selection").is_some(), opted_in);
+    }
+}
+
+#[tokio::test]
 async fn phone_hub_reads_the_selection_between_turns_and_at_rest_without_a_screen() {
     use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
     use dure_phone_hub::agent_chat::ChatBackend as _;
@@ -196,7 +231,7 @@ async fn phone_hub_reads_the_selection_between_turns_and_at_rest_without_a_scree
     let (_root, mut state, agent, binding, _runtime) = codex_chat(None, true, None).await;
     make_fixture_mutation_authority(&mut state);
     let state = Arc::new(state);
-    let read = || {
+    let read = |hint| {
         let chats = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
         let body = json!({
             "schemaVersion": 1, "interactionSessionId": binding.interaction_session_id,
@@ -209,12 +244,15 @@ async fn phone_hub_reads_the_selection_between_turns_and_at_rest_without_a_scree
                     "agent_conversation.read",
                     body,
                     std::time::Duration::from_secs(5),
-                    None,
+                    hint,
                     dure_phone_hub::permission::Asks::Reads,
                 )
                 .unwrap()
         })
     };
+    let ordinary = read(None).await.unwrap();
+    assert!(ordinary.get("selection").is_none());
+    let read = || read(Some(dure_phone_hub::agent_chat::ChatHint::Selection));
     let original = read().await.unwrap();
     agent_runtime_transition_apply::apply(
         &state,
@@ -236,6 +274,7 @@ async fn phone_hub_reads_the_selection_between_turns_and_at_rest_without_a_scree
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: None,
         },

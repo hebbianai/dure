@@ -13,11 +13,10 @@ use super::hub::{HubLink, RequestStream, Unanswered};
 use super::link_stream::LinkStream;
 use super::screen::read_question;
 use super::wire::{self, ChatAnswer, ChatChanged, ChatRequest, ChatWatchRequest};
-use crate::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
+use crate::agent_chat::{BackendFailure, ChatBackend, ChatChanges, ChatHint};
 use crate::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
 use crate::permission::Asks;
-use dure_app::AgentInputOriginV1;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::watch::{Change, Changes as _, WatchPace};
 use serde_json::Value;
@@ -84,11 +83,11 @@ impl<L: ChatBackend> ChatBackend for ChatsByProfile<L> {
         operation: &str,
         body: Value,
         within: Duration,
-        origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.backend(profile_id)
-            .request(profile_id, operation, body, within, origin, asks)
+            .request(profile_id, operation, body, within, hint, asks)
     }
 
     fn subscribe(
@@ -127,7 +126,7 @@ impl ChatBackend for ScreenChats {
         operation: &str,
         body: Value,
         within: Duration,
-        origin: Option<AgentInputOriginV1>,
+        hint: Option<ChatHint>,
         asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         let question = |within_ms| {
@@ -136,7 +135,8 @@ impl ChatBackend for ScreenChats {
                 operation: operation.to_string(),
                 body,
                 within_ms,
-                input_origin: origin,
+                input_origin: hint.and_then(ChatHint::input_origin),
+                selection: hint == Some(ChatHint::Selection),
             };
             frame::encode(&request, wire::MAX_REQUEST_BYTES)
         };
@@ -214,7 +214,10 @@ pub fn answer_request(stream: LinkStream, backend: &dyn ChatBackend) {
         &request.operation,
         request.body,
         Duration::from_millis(request.within_ms),
-        request.input_origin,
+        request
+            .input_origin
+            .map(ChatHint::Input)
+            .or(request.selection.then_some(ChatHint::Selection)),
         Asks::Writes(&permission),
     );
     let _ = tell(&mut stream, answered);

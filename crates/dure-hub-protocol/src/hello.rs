@@ -92,6 +92,9 @@ pub struct HubHello {
     /// the answer so both choose the same presentation independently.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_chat_diffs: bool,
+    /// Only a phone that displays conversation usage asks for the longer tail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_chat_context: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -954,6 +957,7 @@ impl std::fmt::Debug for HubHello {
             .field("removal_notice", &self.removal_notice)
             .field("tells_held_hosts", &self.tells_held_hosts)
             .field("shows_chat_diffs", &self.shows_chat_diffs)
+            .field("shows_chat_context", &self.shows_chat_context)
             .finish()
     }
 }
@@ -1029,6 +1033,8 @@ fn encode_greeting(
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
+            shows_chat_context: from_the_phone_app
+                && matches!(request, HubRequest::AgentChatTimelineV1 { .. }),
             shows_chat_diffs: from_the_phone_app
                 && matches!(
                     request,
@@ -1120,12 +1126,13 @@ mod tests {
     }
 
     #[test]
-    fn chat_diffs_are_opted_in_by_the_phone_greeting_only() {
+    fn chat_diffs_and_context_are_opted_in_by_the_phone_greeting_only() {
         for request in agent_chat_requests() {
             let expected = matches!(
                 request,
                 HubRequest::AgentChatTimelineV1 { .. } | HubRequest::AgentChatAnswerV1 { .. }
             );
+            let timeline = matches!(request, HubRequest::AgentChatTimelineV1 { .. });
             let phone = encode_phone_hello_for("token", request.clone()).unwrap();
             let old = encode_hello_for("token", request).unwrap();
             for (frame, enabled) in [(old, false), (phone, expected)] {
@@ -1136,6 +1143,11 @@ mod tests {
                     wire.get("shows_chat_diffs")
                         .and_then(serde_json::Value::as_bool),
                     enabled.then_some(true)
+                );
+                assert_eq!(
+                    wire.get("shows_chat_context")
+                        .and_then(serde_json::Value::as_bool),
+                    (enabled && timeline).then_some(true)
                 );
             }
         }
@@ -2082,6 +2094,7 @@ mod tests {
                 removal_notice: false,
                 tells_held_hosts: false,
                 shows_chat_diffs: false,
+                shows_chat_context: false,
             },
             MAX_HELLO_BYTES,
         )
@@ -2127,6 +2140,7 @@ mod tests {
             removal_notice: true,
             tells_held_hosts: true,
             shows_chat_diffs: false,
+            shows_chat_context: false,
         };
         let rendered = format!("{hello:?}");
         assert!(!rendered.contains("s3cret-token"), "{rendered}");
