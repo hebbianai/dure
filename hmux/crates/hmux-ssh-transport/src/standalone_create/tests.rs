@@ -2,14 +2,11 @@ use super::*;
 use crate::{RemoteCatalogSession, RemoteCommandIntercept};
 use std::collections::BTreeSet;
 
-fn private_root() -> tempfile::TempDir {
-    let root = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    root
+fn private_root() -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("discovery");
+    hmux_client::recovery_journal::create_discovery_root(&root).unwrap();
+    (temp, root)
 }
 
 fn request() -> RemoteStandaloneCreateRequest {
@@ -54,10 +51,10 @@ fn receipt(request: &RemoteStandaloneCreateRequest) -> RemoteStandaloneCreateRec
 
 #[test]
 fn response_loss_reopens_the_same_private_request_and_completed_receipt() {
-    let root = private_root();
+    let (_temp, root) = private_root();
     let initial = request();
     let mut targets = BTreeSet::new();
-    let lost = execute(root.path(), "owner-and-host", initial.clone(), |prepared| {
+    let lost = execute(&root, "owner-and-host", initial.clone(), |prepared| {
         targets.insert((
             prepared.target_session_id.clone(),
             prepared.launch_owner_proof.clone(),
@@ -70,7 +67,7 @@ fn response_loss_reopens_the_same_private_request_and_completed_receipt() {
     let mut retry = initial.clone();
     retry.launch_owner_proof = "second-private-proposal".into();
     retry.initial_rows = 50;
-    let restored = execute(root.path(), "owner-and-host", retry.clone(), |prepared| {
+    let restored = execute(&root, "owner-and-host", retry.clone(), |prepared| {
         assert_eq!(prepared, initial);
         targets.insert((
             prepared.target_session_id.clone(),
@@ -81,7 +78,7 @@ fn response_loss_reopens_the_same_private_request_and_completed_receipt() {
     .unwrap();
     assert_eq!(targets.len(), 1);
     assert_eq!(restored.launch_owner_proof, initial.launch_owner_proof);
-    let reopened = execute(root.path(), "owner-and-host", retry, |_| {
+    let reopened = execute(&root, "owner-and-host", retry, |_| {
         panic!("completed replay must not create")
     })
     .unwrap();
@@ -92,13 +89,13 @@ fn response_loss_reopens_the_same_private_request_and_completed_receipt() {
 
 #[test]
 fn changed_owner_destination_or_launch_input_cannot_retarget_a_pending_operation() {
-    let root = private_root();
+    let (_temp, root) = private_root();
     let initial = request();
-    execute(root.path(), "owner-and-host", initial.clone(), |_| {
+    execute(&root, "owner-and-host", initial.clone(), |_| {
         Err(CatalogError::Response("lost".into()))
     })
     .unwrap_err();
-    let changed_scope = execute(root.path(), "other-owner-or-host", initial.clone(), |_| {
+    let changed_scope = execute(&root, "other-owner-or-host", initial.clone(), |_| {
         panic!("changed scope must not create")
     });
     assert!(
@@ -116,7 +113,7 @@ fn changed_owner_destination_or_launch_input_cannot_retarget_a_pending_operation
             "intercepts" => changed.command_intercepts[0].command = "other".into(),
             _ => unreachable!(),
         }
-        let result = execute(root.path(), "owner-and-host", changed, |_| {
+        let result = execute(&root, "owner-and-host", changed, |_| {
             panic!("changed launch must not create")
         });
         assert!(
@@ -130,10 +127,10 @@ fn changed_owner_destination_or_launch_input_cannot_retarget_a_pending_operation
 
 #[test]
 fn an_in_flight_operation_cannot_be_executed_by_a_second_caller() {
-    let root = private_root();
+    let (_temp, root) = private_root();
     let initial = request();
-    let result = execute(root.path(), "owner", initial.clone(), |prepared| {
-        let raced = execute(root.path(), "owner", initial, |_| {
+    let result = execute(&root, "owner", initial.clone(), |prepared| {
+        let raced = execute(&root, "owner", initial, |_| {
             panic!("second caller must not execute")
         });
         assert!(raced.unwrap_err().to_string().contains("busy"));
@@ -145,14 +142,14 @@ fn an_in_flight_operation_cannot_be_executed_by_a_second_caller() {
 
 #[test]
 fn an_invalid_request_publishes_nothing_and_never_calls_transport() {
-    let root = private_root();
+    let (_temp, root) = private_root();
     let mut invalid = request();
     invalid.initial_rows = 0;
     assert!(
-        execute(root.path(), "owner", invalid, |_| panic!(
+        execute(&root, "owner", invalid, |_| panic!(
             "invalid request must not execute"
         ))
         .is_err()
     );
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
 }
