@@ -891,7 +891,7 @@ export function startApp(root: HTMLElement): () => void {
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) { home.landed(); chatOnly.listed(); seenResults.readMarks(); }
     if (state.rowInfo && (listed || ("rowInfo" in next && !state.rowInfo.request))) {
-      state.rowInfo = readInfoContext(state.rowInfo, listedRows(), ipc.hubAgentChatTimeline, (rowInfo) => {
+      state.rowInfo = readInfoContext(state.rowInfo, listedRows(), ipc.hubAgentChatContext, (rowInfo) => {
         if (state.rowInfo && state.rowInfo.request === rowInfo.request) setState({ rowInfo: { ...rowInfo, copied: state.rowInfo.copied } });
       });
     }

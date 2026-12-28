@@ -15,7 +15,7 @@ import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
 import type { AgentChatAnswer } from "./agentChatPendingWire";
-import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import type { AgentChatContext, AgentChatTimeline } from "./agentChatTimelineWire";
 
 export type SessionResolution =
   | { state: "resolved"; session: RemoteSession }
@@ -181,6 +181,8 @@ type AgentChatRefusal =
   | "rejected"
   | "unavailable"
   | "unknown";
+
+export type AgentChatContextAnswer = AgentChatContext | { code: AgentChatRefusal };
 
 /** Rust `HubAgentChatTimelineResult`. A refusal is an answer, not an error. */
 export interface AgentChatTimelineAnswer {
@@ -822,6 +824,10 @@ export const ipc = {
       id: hubId,
       input: { ...session, conversationId, record: image.record, index: image.index, attached: image.attached === true },
     }),
+
+  /** Details asks for counts without marking the conversation read. */
+  hubAgentChatContext: (hubId: string, target: AgentChatTarget) =>
+    invoke<AgentChatContextAnswer>("hub_agent_chat_context", { id: hubId, input: target }),
 
   /**
    * A chat-owned agent's timeline (`AgentChatTimelineV1`): the newest rows,

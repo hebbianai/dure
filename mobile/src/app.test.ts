@@ -668,6 +668,8 @@ vi.mock("@tauri-apps/api/core", () => ({
         ]);
       case "hub_mark_agent_read":
         return Promise.resolve({ applied: true, readThrough: (args.input as { readThrough: number }).readThrough, code: null });
+      case "hub_agent_chat_context":
+        return Promise.reject({ code: "conversation_no_answer", message: "No answer" });
       case "hub_agent_chat_timeline":
         return Promise.resolve({
           outcome: "timeline",
@@ -8059,13 +8061,11 @@ describe("세션 화면의 데스크탑 묶음", () => {
     const { ipc } = await import("./ipc");
     let release!: () => void;
     const pause = new Promise<void>((resolve) => { release = resolve; });
-    const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async (_, { agentId }) => {
+    const read = vi.spyOn(ipc, "hubAgentChatContext").mockImplementation(async (_, { agentId }) => {
       if (agentId === "First") await pause;
       return {
-        outcome: "timeline", timeline: {
-          provider_id: "codex", items: [], history_complete: true, latest: 1, pending: [], queued: [],
-          ...(agentId === "Older" ? {} : { context_usage: { used_tokens: agentId === "First" ? 124000 : 24000, capacity_tokens: 200000 } }),
-        },
+        provider_id: "codex",
+        ...(agentId === "Older" ? {} : { context_usage: { used_tokens: agentId === "First" ? 124000 : 24000, capacity_tokens: 200000 } }),
       };
     });
     onTestFinished(() => { read.mockRestore(); });
@@ -8081,7 +8081,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
       [...root.querySelectorAll<HTMLButtonElement>(".row-menu__item")].find((node) => node.textContent === t("sessionInfo.action"))?.click();
       await settle();
       if (agentId === "Unrelated") expect(read).toHaveBeenCalledTimes(3);
-      else expect(read).toHaveBeenLastCalledWith(HUB_ID, { boxId: "this-laptop", agentId }, undefined, 60);
+      else expect(read).toHaveBeenLastCalledWith(HUB_ID, { boxId: "this-laptop", agentId });
       if (agentId === "First") {
         pick(root, ".session-info__copy").click();
         await settle();
@@ -8103,10 +8103,8 @@ describe("세션 화면의 데스크탑 묶음", () => {
       presentation: { kind: "agent", activityAt, displayState: "working" },
     });
     const reading = (used?: number) => ({
-      outcome: "timeline" as const, timeline: {
-        provider_id: "codex", items: [], history_complete: true, latest: 1, pending: [], queued: [],
-        ...(used === undefined ? {} : { context_usage: { used_tokens: used, capacity_tokens: 100 } }),
-      },
+      provider_id: "codex",
+      ...(used === undefined ? {} : { context_usage: { used_tokens: used, capacity_tokens: 100 } }),
     });
     const line = (root: HTMLElement) => root.querySelector('[data-fact="context"] dd')?.textContent;
     const hold = async (root: HTMLElement, name: string) => {
@@ -8126,11 +8124,32 @@ describe("세션 화면의 데스크탑 묶음", () => {
       return root;
     };
 
+    it("asks an older hub only for context at the idle pace, even as activity changes", async () => {
+      const now = Date.now();
+      const requests = () => invocations.filter(({ command }) =>
+        command === "hub_agent_chat_context" || command === "hub_agent_chat_timeline");
+      const root = await open();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      onTestFinished(() => { clock.mockRestore(); });
+      const request = { command: "hub_agent_chat_context", args: {
+        id: HUB_ID, input: { boxId: "this-laptop", agentId: "same" },
+      } };
+      expect(requests()).toEqual([request]);
+      hubCatalogSessions = [chat("Ada", 200)];
+      await pullDown(root);
+      expect(requests()).toEqual([request]);
+      expect(line(root)).toBeUndefined();
+      expect(root.querySelector(".toast")).toBeNull();
+      clock.mockReturnValue(now + 15_000);
+      await pullDown(root);
+      expect(requests()).toEqual([request, request]);
+    });
+
     it("accepts a slow answer while activity keeps changing on the same route", async () => {
       const { ipc } = await import("./ipc");
       let finish!: () => void;
       const paused = new Promise<void>((resolve) => { finish = resolve; });
-      const read = vi.spyOn(ipc, "hubAgentChatTimeline")
+      const read = vi.spyOn(ipc, "hubAgentChatContext")
         .mockImplementationOnce(async () => { await paused; return reading(62); })
         .mockResolvedValue(reading(85));
       onTestFinished(() => { read.mockRestore(); });
@@ -8153,7 +8172,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
       const clipboard = await import("@tauri-apps/plugin-clipboard-manager");
       let finish!: () => void;
       const copy = vi.spyOn(clipboard, "writeText").mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
-      const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading(85));
+      const read = vi.spyOn(ipc, "hubAgentChatContext").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading(85));
       onTestFinished(() => { read.mockRestore(); copy.mockRestore(); });
       const root = await open();
       pick(root, ".session-info__copy").click();
@@ -8168,7 +8187,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
 
     it("checks context on a later listing even when a model pick left activity unchanged", async () => {
       const { ipc } = await import("./ipc");
-      const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading());
+      const read = vi.spyOn(ipc, "hubAgentChatContext").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading());
       onTestFinished(() => { read.mockRestore(); });
       const root = await open();
       expect(line(root)).toBe("62% used · 62 of 100 tokens");
@@ -8182,7 +8201,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
       const { ipc } = await import("./ipc");
       let release!: () => void;
       const paused = new Promise<void>((resolve) => { release = resolve; });
-      const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValueOnce(reading(62))
+      const read = vi.spyOn(ipc, "hubAgentChatContext").mockResolvedValueOnce(reading(62))
         .mockImplementation(async () => { await paused; return reading(); });
       onTestFinished(() => { read.mockRestore(); });
       const root = await open();
@@ -8204,7 +8223,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
       const { ipc } = await import("./ipc");
       let release!: () => void;
       const paused = new Promise<void>((resolve) => { release = resolve; });
-      const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockRejectedValueOnce(new Error("offline"))
+      const read = vi.spyOn(ipc, "hubAgentChatContext").mockRejectedValueOnce(new Error("offline"))
         .mockImplementationOnce(async () => { await paused; return reading(85); })
         .mockResolvedValue(reading(12));
       onTestFinished(() => { read.mockRestore(); });
@@ -8235,7 +8254,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
         sessions: id === HUB_ID ? [{ ...chat("Ada"), runs_on: "build" }]
           : id === other.id ? [chat("Grace")] : listed ? [chat("Ada")] : [],
       }));
-      const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async (id) => reading(id === other.id ? 12 : 62));
+      const read = vi.spyOn(ipc, "hubAgentChatContext").mockImplementation(async (id) => reading(id === other.id ? 12 : 62));
       onTestFinished(() => { probe.mockRestore(); read.mockRestore(); });
       const root = await openAllSessions();
       await hold(root, "Ada");
@@ -8244,13 +8263,13 @@ describe("세션 화면의 데스크탑 묶음", () => {
       await pullDown(root);
       if (where === "menu") await info(root);
       expect(line(root)).toBe("62% used · 62 of 100 tokens");
-      expect(read).toHaveBeenLastCalledWith(host.id, { boxId: "this-laptop", agentId: "same" }, undefined, 60);
+      expect(read).toHaveBeenLastCalledWith(host.id, { boxId: "this-laptop", agentId: "same" });
       pick(root, ".session-info").click();
       await settle();
       await hold(root, "Grace");
       await info(root);
       expect(line(root)).toBe("12% used · 12 of 100 tokens");
-      expect(read).toHaveBeenLastCalledWith(other.id, { boxId: "this-laptop", agentId: "same" }, undefined, 60);
+      expect(read).toHaveBeenLastCalledWith(other.id, { boxId: "this-laptop", agentId: "same" });
     });
   });
 

@@ -1,4 +1,4 @@
-import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import type { AgentChatContext } from "./agentChatTimelineWire";
 import { t } from "./i18n";
 
 // Keep the desktop's precision and unit rollover (context-usage-v1.json).
@@ -18,7 +18,7 @@ export function reportsContext(provider: string): boolean {
 
 // The hub checks the unfiltered rows. Never fill in a missing reading from
 // older messages: a skipped row could be a compaction or a model change.
-export function contextUsage(page?: Pick<AgentChatTimeline, "provider_id" | "context_usage">) {
+export function contextUsage(page?: AgentChatContext) {
   if (!page || !reportsContext(page.provider_id)) return;
   const value = page.context_usage;
   if (!value || typeof value !== "object" || Array.isArray(value)) return;

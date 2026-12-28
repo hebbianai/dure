@@ -4,9 +4,9 @@
 //!
 //! A chat-owned (structured) agent has no terminal: the desktop's backend owns
 //! its provider process and keeps its conversation as a timeline
-//! (`agent_conversation.*`). This document carries the phone's four questions
-//! about one such agent — read the timeline, send a message, interrupt the
-//! running turn, answer a pending request — and the desktop's answers. The
+//! (`agent_conversation.*`). The phone can ask for context counts, read the
+//! timeline, send a message, interrupt the running turn or answer a pending
+//! request. Only reading the timeline counts as viewing Chat. The
 //! desktop hub asks its backend exactly what the desktop's own chat asks, so
 //! neither the timeline nor the turn rules gain a second owner.
 //!
@@ -697,6 +697,32 @@ fn lenient_context<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
+/// A successful Details reply carries only the provider and its counts.
+/// A refusal never includes backend text.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum AgentChatContext {
+    Reading {
+        provider_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "lenient_context"
+        )]
+        context_usage: Option<AgentChatContextUsage>,
+    },
+    Refused {
+        code: AgentChatRefusal,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HubAgentChatContextResult {
+    pub hub_agent_chat_version: u16,
+    #[serde(flatten)]
+    pub context: AgentChatContext,
+}
+
 /// What the timeline shows now.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentChatTimeline {
@@ -1070,6 +1096,24 @@ fn bounded_detail(mut detail: String) -> String {
     detail
 }
 
+const MAX_CONTEXT_BYTES: usize = 4096;
+
+/// Encode the small reply to Details.
+///
+/// # Errors
+/// When the answer cannot fit in one frame.
+pub fn encode_context(result: &HubAgentChatContextResult) -> Result<Vec<u8>, FrameError> {
+    frame::encode(result, MAX_CONTEXT_BYTES)
+}
+
+/// Read the answer to Details without accepting a different Chat version.
+///
+/// # Errors
+/// When the frame is broken, the version differs or the document is unreadable.
+pub fn read_context<R: Read>(reader: &mut R) -> Result<HubAgentChatContextResult, DocumentError> {
+    DOCUMENT.read(reader, MAX_CONTEXT_BYTES)
+}
+
 /// Hub side: one timeline answer as a frame.
 ///
 /// # Errors
@@ -1138,6 +1182,23 @@ mod tests {
             held: false,
             client_message_id: None,
             notice: None,
+        }
+    }
+
+    #[test]
+    fn details_round_trips_only_the_provider_and_optional_counts_or_a_refusal() {
+        for payload in [
+            serde_json::json!({"hub_agent_chat_version":1,"provider_id":"codex"}),
+            serde_json::json!({"hub_agent_chat_version":1,"provider_id":"claude",
+                "context_usage":{"used_tokens":12,"capacity_tokens":20}}),
+            serde_json::json!({"hub_agent_chat_version":1,"code":"agent_not_found"}),
+        ] {
+            let result = serde_json::from_value(payload.clone()).unwrap();
+            let frame = encode_context(&result).unwrap();
+            assert_eq!(
+                serde_json::json!(read_context(&mut frame.as_slice()).unwrap()),
+                payload
+            );
         }
     }
 

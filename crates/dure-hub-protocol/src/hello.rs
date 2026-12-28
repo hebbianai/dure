@@ -573,6 +573,12 @@ pub enum HubRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    /// Details asks for counts without opening or marking the Chat read.
+    /// Older hubs acknowledge an unsupported request and close.
+    AgentChatContextV1 {
+        box_id: String,
+        agent_id: String,
+    },
     /// Send one message, the way the desktop's composer does: it starts a
     /// turn when none is running, steers the running turn, or waits behind
     /// it when the provider cannot be steered.
@@ -1716,6 +1722,30 @@ mod tests {
     }
 
     #[test]
+    fn agent_chat_context_is_not_a_timeline_even_for_an_earlier_hub() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum EarlierRequest {
+            AgentChatTimelineV1,
+            #[serde(other)]
+            Unsupported,
+        }
+        let wire = serde_json::json!({
+            "kind": "agent_chat_context_v1", "box_id": "box", "agent_id": "ada"
+        });
+        let request: HubRequest = serde_json::from_value(wire.clone()).unwrap();
+        let frame = encode_phone_hello_for("token", request.clone()).unwrap();
+        let hello = read_hello(&mut frame.as_slice()).unwrap();
+        assert_eq!(hello.request, request);
+        let sent = serde_json::to_value(hello.request).unwrap();
+        assert_eq!(sent, wire);
+        assert_eq!(
+            serde_json::from_value::<EarlierRequest>(sent).unwrap(),
+            EarlierRequest::Unsupported
+        );
+    }
+
+    #[test]
     fn a_separate_request_for_alert_answers() {
         #[derive(Debug, Deserialize, PartialEq)]
         #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1816,6 +1846,10 @@ mod tests {
                     shown: None,
                 },
             },
+            HubRequest::AgentChatContextV1 {
+                box_id: "this-laptop".to_string(),
+                agent_id: "agent-1".to_string(),
+            },
             HubRequest::AgentChatWatchV1 {
                 box_id: "this-laptop".to_string(),
                 agent_id: "agent-1".to_string(),
@@ -1850,6 +1884,7 @@ mod tests {
                 "agent_chat_answer_v1",
                 "agent_chat_answer_v1",
                 "agent_chat_alert_answer_v1",
+                "agent_chat_context_v1",
                 "agent_chat_watch_v1",
             ]
         );

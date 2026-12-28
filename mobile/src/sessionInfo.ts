@@ -11,7 +11,7 @@
  * # Only what the phone was told
  *
  * Every line comes from the listing, the laptop's placement, this phone's own
- * attach attempts or the current Chat page. Omit fields nobody reported.
+ * attach attempts or the provider’s context reading. Omit fields nobody reported.
  * A dash would make "unknown" and "none" read the same, which is the rule
  * `HubPlacement.branch` already states.
  */
@@ -19,8 +19,9 @@
 import { accountSummaryText } from "./accountSwitch";
 import { recoveryText } from "./agentRowText";
 import { agentKey, type HubSessions, type UnifiedRow } from "./allSessions";
-import { AGENT_CHAT_IDLE_POLL_MS, AGENT_CHAT_PAGE } from "./agentChat";
-import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import { AGENT_CHAT_IDLE_POLL_MS } from "./agentChat";
+import type { AgentChatContext } from "./agentChatTimelineWire";
+import { errorCode } from "./commandError";
 import { contextUsage, reportsContext } from "./contextUsage";
 import { t } from "./i18n";
 import type { HubPlacement, HubProbeSession, ipc } from "./ipc";
@@ -78,7 +79,7 @@ export interface SessionInfoFact {
 
 export interface SessionInfoInput {
   readonly row: UnifiedRow;
-  readonly context?: Pick<AgentChatTimeline, "provider_id" | "context_usage">;
+  readonly context?: AgentChatContext;
   /** Every paired computer's listing: the row may have come by SSH while a laptop also lists it. */
   readonly hubs: readonly HubSessions[];
   /** Where the laptop's sidebar placed the session, if it published one. */
@@ -98,7 +99,7 @@ export interface RowInfo {
   readonly copied?: true;
   readonly request?: { readonly route: string; readonly observed: string; readonly started: number };
   readonly loading?: true;
-  readonly retry?: true;
+  readonly retry?: "next" | "idle";
   readonly context?: SessionInfoInput["context"];
 }
 
@@ -107,7 +108,7 @@ export interface RowInfo {
 export function readInfoContext(
   open: RowInfo,
   rows: readonly UnifiedRow[],
-  read: typeof ipc.hubAgentChatTimeline,
+  read: typeof ipc.hubAgentChatContext,
   show: (info: RowInfo) => void,
 ): RowInfo {
   const source = rows.find((row) => infoKey(row) === open.key)?.source;
@@ -122,19 +123,22 @@ export function readInfoContext(
   if (same && open.loading) return open;
   // A model pick can leave activity unchanged. Recheck on a later listing
   // at Chat's idle pace, without giving the sheet its own timer.
-  if (same && !open.retry && open.request?.observed === observed &&
-      started - open.request.started < AGENT_CHAT_IDLE_POLL_MS) return open;
+  if (same && open.request && started - open.request.started < AGENT_CHAT_IDLE_POLL_MS &&
+      (open.retry === "idle" || (!open.retry && open.request.observed === observed))) return open;
   const pending = {
     key: open.key, copied: open.copied, request: { route, observed, started },
     context: same ? open.context : undefined,
   };
-  const failed = () => show({ ...pending, retry: true });
-  void read(source.hubId, { boxId, agentId }, undefined, AGENT_CHAT_PAGE).then(({ outcome, timeline }) => {
-    if (outcome !== "timeline" || !timeline) return failed();
-    const context = timeline.provider_id === provider_id && timeline.context_usage
-      ? { provider_id, context_usage: timeline.context_usage } : undefined;
+  void read(source.hubId, { boxId, agentId }).then((answer) => {
+    const context = "provider_id" in answer && answer.provider_id === provider_id && answer.context_usage
+      ? answer : undefined;
     show({ ...pending, context });
-  }, failed);
+  }, (error) => {
+    // Older hubs acknowledge an unknown kind and close. Never substitute
+    // a timeline read: that would silence this phone’s answer alert.
+    if (errorCode(error) === "conversation_no_answer") show({ ...pending, context: undefined, retry: "idle" });
+    else show({ ...pending, retry: "next" });
+  });
   return { ...pending, loading: true };
 }
 
