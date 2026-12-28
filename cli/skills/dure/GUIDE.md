@@ -346,11 +346,12 @@ also across a backend restart. Only a parent whose managed Session is still
 running and enrolled in the inbox receives Messages; a parent that restarted
 into a new Session is not covered yet.
 
-Stopping a child at rest after a turn the parent already heard sends no
-second notice. The stop still appears in `dure runs show` and counts as a
-new outcome for `dure wait --children next`. A stop during work, with an
-open question or approval, or without a confirmed report of that turn
-still reaches the parent under the Run's notification policy.
+Stopping a child at rest after a turn the parent already heard, or when the
+parent itself ordered the stop, sends no second notice. The stop still appears
+in `dure runs show` and counts as a new outcome for `dure wait --children next`.
+A stop during work, with an open question or approval, or by someone else
+before the parent heard that turn still reaches the parent under the Run's
+notification policy.
 
 Links in an answer are what the child says. What GitHub says comes from the
 backend. With its host's `gh` sign-in, it watches a Run's own branch for up to

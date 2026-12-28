@@ -7,7 +7,7 @@ use crate::structured_provider_runtime::StructuredStop;
 use dure_app::{
     AgentRuntimeSelectionV1, AgentSpawnJournalStore, AgentTimelineCursorV1, ClientOutboxStateV1,
 };
-use dure_app_sqlite::RestingTurn;
+use dure_app_sqlite::{RestingTurn, StopRequester};
 use hmux_client::ManagedStopQuiescenceFence;
 
 /// An explicit close can still go ahead without an observation. Only a
@@ -140,11 +140,13 @@ async fn heard_at_stop(
 }
 
 /// Why a stop at rest is no news to the parent: it heard the turn the child
-/// rested after, or its policy reports no turns, so it chose not to hear of a
-/// child that rests (#4626). None when the parent is to be told.
+/// rested after, it ordered the stop itself, or its policy reports no turns,
+/// so it chose not to hear of a child that rests (#4626). None when the parent
+/// is to be told.
 pub(super) async fn quiet_stop(
     state: &ServiceState,
     run: &OperationIdV1,
+    child: &AgentIdV1,
     parent: &LinkedParent,
     close: &OperationIdV1,
     interface: AgentInterface,
@@ -159,6 +161,9 @@ pub(super) async fn quiet_stop(
     let quiet = match resting {
         Some(resting) if heard_rest(interface, Some(&resting)) => {
             resting.heard_turn.map(Observation::QuietStop)
+        }
+        Some(resting) if stopped_by_parent(state, child, parent, close).await? => {
+            Some(Observation::QuietStop(resting.turn))
         }
         Some(_) if !turns_reported => Some(Observation::HeldStop),
         Some(_) | None => None,
@@ -175,6 +180,54 @@ pub(super) async fn quiet_stop(
             .map_err(unavailable)?;
     }
     Ok(quiet)
+}
+
+async fn stopped_by_parent(
+    state: &ServiceState,
+    child: &AgentIdV1,
+    parent: &LinkedParent,
+    close: &OperationIdV1,
+) -> Result<bool, BackendDispatchError> {
+    let unavailable = |_| BackendDispatchError::from("child_result_message_unavailable");
+    let Some(requester) = state
+        .store
+        .stopped_by_at_close(close)
+        .await
+        .map_err(unavailable)?
+    else {
+        return Ok(false);
+    };
+    match (parent, requester) {
+        (
+            LinkedParent::Here(ChildParent::Agent { agent_id, .. }),
+            StopRequester::Agent { agent_id: by },
+        ) => Ok(*agent_id == by),
+        (
+            LinkedParent::Here(
+                ChildParent::Agent {
+                    session: Some(session),
+                    ..
+                }
+                | ChildParent::Session(session),
+            ),
+            StopRequester::Session {
+                session_id,
+                workspace_id,
+            },
+        ) => Ok(session.session_id == session_id && session.workspace_id == workspace_id),
+        (
+            LinkedParent::Here(ChildParent::Session(session)),
+            StopRequester::Agent { agent_id: by },
+        ) => Ok(session_lead(&state.store, session, child).await?.as_ref() == Some(&by)),
+        (
+            LinkedParent::Client(parent),
+            StopRequester::Client {
+                client_id,
+                agent_id,
+            },
+        ) => Ok(parent.client_id == client_id && parent.agent_id == agent_id),
+        _ => Ok(false),
+    }
 }
 
 /// A terminal's turn count increases only within its own epoch. Chat row
