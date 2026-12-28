@@ -13,6 +13,7 @@ use tauri::{
     WebviewWindowBuilder, Wry,
 };
 
+mod qa_window;
 mod scrollback_evidence;
 mod storage_probe;
 mod terminal_resize_render;
@@ -1947,8 +1948,11 @@ fn report_window(
 pub fn plugin() -> TauriPlugin<Wry> {
     PluginBuilder::new(QA_PLUGIN_NAME)
         .invoke_handler(tauri::generate_handler![
-            window_context, report_window,
-            storage_probe::storage_snapshot, storage_probe::storage_native_peer
+            window_context,
+            report_window,
+            storage_probe::storage_snapshot,
+            storage_probe::storage_peer,
+            qa_window::open_qa_window,
         ])
         .on_page_load(|webview, payload| {
             if webview.label() == "main" {

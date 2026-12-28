@@ -1,7 +1,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::{Captured, Reading, Speech, Stop, Transcriber, Transcript};
+use crate::{Captured, PhraseEnd, Reading, Speech, Stop, Transcriber, Transcript};
 
 /// Replace the provisional suffix on every update. Only the settled prefix
 /// can be announced or committed to a draft.
@@ -50,7 +50,6 @@ impl Read {
     }
 }
 
-const FIRST: Duration = Duration::from_millis(480);
 const INTERVAL: Duration = Duration::from_secs(1);
 
 impl Live {
@@ -79,10 +78,13 @@ impl Live {
             self.append(input);
         }
         let sound = self.sound.as_mut()?;
-        let through = self.pause.boundary(sound);
+        let boundary = self.pause.boundary(sound);
+        let through = boundary.map(|(end, _)| end);
         let rate = usize::from(sound.channels) * sound.sample_rate as usize;
         if through.is_none() {
-            let delay = self.cadence.unwrap_or(FIRST);
+            // Wait for a word's worth of new sound, including after a
+            // failed phrase. Later guesses also account for reading time.
+            let delay = self.cadence.unwrap_or(crate::audio::SHORTEST_SPEECH);
             // If there is no gap for a whole model window, keep listening
             // and wait for a pause instead of re-reading ever longer guesses.
             if self.pause.quiet()
@@ -111,11 +113,7 @@ impl Live {
         });
         Some(Read {
             speech,
-            reading: if through.is_some() {
-                self.phrase()
-            } else {
-                Reading::Preview
-            },
+            reading: boundary.map_or(Reading::Preview, |(_, end)| self.phrase(end)),
             stop,
             send,
         })
@@ -186,9 +184,10 @@ impl Live {
         }
     }
 
-    pub fn phrase(&self) -> Reading {
+    pub fn phrase(&self, end: PhraseEnd) -> Reading {
         Reading::Phrase {
             previous_language: self.language.clone(),
+            end,
         }
     }
 
@@ -243,6 +242,15 @@ mod tests {
     }
 
     #[test]
+    fn the_first_preview_begins_on_the_first_meter_tick_with_enough_speech() {
+        let mut live = Live::default();
+        assert!(live.poll(|| Some(audio(240, 0))).is_none());
+        let read = live.poll(|| Some(audio(120, 0))).unwrap();
+        assert_eq!(read.reading, Reading::Preview);
+        assert_eq!(read.speech.samples().len(), 360 * 16);
+    }
+
+    #[test]
     fn even_repeated_guesses_can_change_until_a_careful_reading() {
         let mut live = Live::default();
         let first = live.poll(|| Some(audio(720, 0))).unwrap();
@@ -261,7 +269,8 @@ mod tests {
         assert_eq!(
             phrase.reading,
             Reading::Phrase {
-                previous_language: None
+                previous_language: None,
+                end: PhraseEnd::Pause,
             }
         );
         answer(phrase, "  자주  ", 500);
@@ -279,7 +288,8 @@ mod tests {
         assert_eq!(
             more.reading,
             Reading::Phrase {
-                previous_language: Some("ko".into())
+                previous_language: Some("ko".into()),
+                end: PhraseEnd::Pause,
             }
         );
         answer(more, "만나요", 500);
@@ -372,12 +382,93 @@ mod tests {
     }
 
     #[test]
+    fn a_brief_gap_in_long_speech_leaves_the_resumed_word_for_the_next_phrase() {
+        let mut live = Live::default();
+        let preview = live.poll(|| Some(audio(20_000, 40))).unwrap();
+        assert_eq!(preview.reading, Reading::Preview);
+        answer(preview, "one", 200);
+        let phrase = live.poll(|| Some(audio(400, 0))).unwrap();
+        assert_eq!(
+            phrase.reading,
+            Reading::Phrase {
+                previous_language: None,
+                end: PhraseEnd::Cut,
+            }
+        );
+        assert_eq!(phrase.speech.samples().len(), 20_040 * 16);
+        answer(phrase, "one", 500);
+        let rest = live.end(audio(200, 0), &Stop::default());
+        assert_eq!(rest.samples(), &audio(600, 0).samples);
+        assert_eq!(live.finish(Some(words("two"))), words("one two"));
+    }
+
+    #[test]
+    fn padding_quiet_and_a_louder_word_never_erase_the_word_after_a_gap() {
+        for (quiet, louder, volume) in
+            [(0, 0, 0.0), (100, 0, 0.0), (400, 300, 0.05), (400, 20, 0.2)]
+        {
+            let mut live = Live::default();
+            let mut input = audio(20_000, 40);
+            input.samples.extend([0.00225; 40 * 16]);
+            let phrase = live.poll(|| Some(input)).unwrap();
+            assert!(matches!(phrase.reading, Reading::Phrase { .. }));
+            answer(phrase, "one", 500);
+            let mut tail = audio(160, quiet);
+            tail.samples[..160 * 16].fill(0.00225);
+            tail.samples
+                .extend(std::iter::repeat_n(volume, louder * 16));
+            let rest = live.end(tail, &Stop::default());
+            assert!(rest.has_voice());
+            assert_eq!(rest.samples().len(), (200 + quiet + louder).max(300) * 16);
+            assert_eq!(rest.samples()[..200 * 16], [0.00225; 200 * 16]);
+        }
+    }
+
+    #[test]
+    fn a_brief_gap_needs_a_word_that_survives_the_mix_to_mono() {
+        let mut live = Live::default();
+        let mut input = audio(20_000, 40);
+        input.channels = 2;
+        input.samples = input.samples.into_iter().flat_map(|v| [v, v]).collect();
+        for _ in 0..200 * 16 {
+            input.samples.extend([0.0032, 0.0]);
+        }
+        let read = live.poll(|| Some(input)).unwrap();
+        assert_eq!(read.reading, Reading::Preview);
+        let rest = live.end(audio(0, 0), &Stop::default());
+        assert_eq!(rest.samples().len(), 20_240 * 16);
+    }
+
+    #[test]
+    fn an_incomplete_frame_after_quiet_is_not_speech() {
+        let mut input = audio(0, 320);
+        input.samples.push(0.00225);
+        assert!(!Speech::from_captured(&input).has_voice());
+    }
+
+    #[test]
+    fn a_brief_peak_does_not_raise_the_room_noise_above_a_quiet_word() {
+        let mut input = audio(300, 300);
+        input.samples[..300 * 16].fill(0.003);
+        input.samples.extend([0.05; 280 * 16]);
+        input.samples.extend([0.2; 20 * 16]);
+        let speech = Live::default().end(input, &Stop::default());
+        assert_eq!(speech.samples().len(), 900 * 16);
+    }
+
+    #[test]
     fn long_continuous_voice_is_never_cut_between_samples() {
         let mut live = Live::default();
         assert!(live.poll(|| Some(audio(30_000, 0))).is_none());
         assert!(live.poll(|| Some(audio(0, 79))).is_none());
         let read = live.poll(|| Some(audio(0, 1))).unwrap();
-        assert!(matches!(read.reading, Reading::Phrase { .. }));
+        assert_eq!(
+            read.reading,
+            Reading::Phrase {
+                previous_language: None,
+                end: PhraseEnd::Cut,
+            }
+        );
         assert_eq!(read.speech.samples().len(), 30080 * 16);
     }
 }

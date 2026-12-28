@@ -408,33 +408,9 @@ async fn a_childs_result_wakes_its_resting_lead_after_the_limit_resets() {
 /// asks the backend to post it. That wakes the Agent and reaches it.
 #[tokio::test]
 async fn a_message_written_in_work_wakes_a_resting_agent() {
-    use super::super::super::team_personal_tests::{add, client, command, notes, switch};
     use crate::phone_hub::personal_route::{Route, pass};
-
-    let rested = rested("codex").await;
+    let (rested, _) = resting_with_message().await;
     let state = &rested.state;
-    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
-    switch(state, true).await;
-    let notes = notes(state).await;
-    let principal = add(state, rested.agent.as_str(), &notes).await;
-    let post = dure_team::host::Command::Post {
-        conversation: notes,
-        thread: None,
-        body: "are you there?".to_owned(),
-        mentions: vec![principal],
-        attachments: Vec::new(),
-        client_id: client("work-1"),
-        ask: None,
-        answers: None,
-        replaces: None,
-        signed: None,
-    };
-    command(state, None, &post).await.unwrap();
-    assert_eq!(
-        Runtimes.read(state, &rested.agent).await,
-        AgentTurns::Asleep
-    );
-
     let opened = crate::phone_hub::personal_ops::opened_at_home(state).await;
     let mut route = Route::default();
     for _ in 0..2 {
@@ -702,4 +678,71 @@ async fn pull_request_wakes_a_resting_terminal_with_or_without_an_inbox() {
         assert_eq!(status().await, "told");
         assert_eq!(before, "waiting_agent");
     }
+}
+
+async fn resting_with_message() -> (Rested, dure_team::id::ResourceId) {
+    use super::super::super::team_personal_tests::{add, client, command, notes, switch};
+
+    let rested = rested("codex").await;
+    let state = &rested.state;
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+    switch(state, true).await;
+    let notes = notes(state).await;
+    let principal = add(state, rested.agent.as_str(), &notes).await;
+    let post = dure_team::host::Command::Post {
+        conversation: notes.clone(),
+        thread: None,
+        body: "are you there?".to_owned(),
+        mentions: vec![principal],
+        attachments: Vec::new(),
+        client_id: client("work-1"),
+        ask: None,
+        answers: None,
+        replaces: None,
+        signed: None,
+    };
+    command(state, None, &post).await.unwrap();
+    assert_eq!(
+        Runtimes.read(state, &rested.agent).await,
+        AgentTurns::Asleep
+    );
+
+    (rested, notes)
+}
+
+#[tokio::test]
+async fn team_corrections_wake_a_resting_agent() {
+    use super::super::super::team_personal_tests::command;
+    use crate::phone_hub::personal_route::{Route, pass};
+    let (rested, notes) = resting_with_message().await;
+    let state = &rested.state;
+    let opened = crate::phone_hub::personal_ops::opened_at_home(state).await;
+    let home = crate::phone_hub::personal_ops::home_of(state).unwrap();
+    let pending = opened
+        .pending(&home, None, 1, Default::default())
+        .await
+        .unwrap();
+    opened
+        .keep(
+            &home,
+            crate::team::Planned::of(
+                Vec::new(),
+                vec![(pending[0].0.clone(), dure_team::host::Settlement::Taken)],
+            ),
+        )
+        .await
+        .unwrap();
+    let change = dure_team::host::Command::Edit {
+        conversation: notes,
+        seq: 1,
+        body: "latest request".into(),
+        signed: None,
+    };
+    command(state, None, &change).await.unwrap();
+    let mut route = Route::default();
+    for _ in 0..2 {
+        pass(state, &opened, &mut route, &Runtimes).await.unwrap();
+    }
+    assert_eq!(rested.launcher.requests().len(), 1);
+    assert_eq!(rested.holds("latest request").await, 1);
 }

@@ -56,7 +56,7 @@ beforeEach(async () => {
 	useStore.setState({ agents: [agent], layouts: {} });
 	useHiddenPanes.setState({ hidden: {} });
 	useAgentAttention.setState({ episodes: {} });
-	visibilityStore.getState().restoreAll();
+	visibilityStore.setState({ hidden: [] });
 	await unopenedAgentVisibilityStorage.flush();
 });
 

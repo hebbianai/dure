@@ -1306,6 +1306,7 @@ fn a_refusal_and_an_answer_say_what_they_are() {
     let timeline = MessagePage {
         messages: Vec::new(),
         receipts: Vec::new(),
+        agent_deliveries: Vec::new(),
         progress: None,
         more: false,
         following: None,
@@ -1317,6 +1318,7 @@ fn a_refusal_and_an_answer_say_what_they_are() {
     let with_progress = MessagePage {
         messages: Vec::new(),
         receipts: Vec::new(),
+        agent_deliveries: Vec::new(),
         progress: Some(dure_team::host::ConversationProgress {
             summary: Some("Found the root cause in retry loop.".into()),
             updated_at_ms: Some(1_700_000_120_000),
