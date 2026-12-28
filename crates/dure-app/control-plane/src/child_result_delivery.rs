@@ -1293,7 +1293,10 @@ async fn maybe_deliver_unfinished(
         input_id: format!("child-unfinished-{digest}"),
     };
     let title = format!("{} ended without a result", child.name);
-    let mut markdown = format!("Your child Run **{}** ended without a result.\n", child.name);
+    let mut markdown = format!(
+        "Your child Run **{}** ended without a result.\n",
+        child.name
+    );
     if let Some(summary) = unfinished.worktree.as_ref().and_then(|w| w.summary()) {
         markdown.push_str(&format!("\nUnfinished work in its worktree: {summary}.\n"));
     }

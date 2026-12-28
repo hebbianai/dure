@@ -14,10 +14,8 @@ pub const MAX_UNFINISHED_EPISODE_BYTES_V1: usize = 256;
 pub const MAX_UNFINISHED_LAST_SENTENCE_BYTES_V1: usize = 200;
 pub const MAX_UNFINISHED_BRANCH_BYTES_V1: usize = 256;
 
-/// How the Agent arrived at this unfinished state.
-///
-/// Explicit stops are kept distinct so Work says "Stopped without a result"
-/// rather than "Ended without a result".
+/// How the Agent arrived at this unfinished state. Explicit stops stay distinct
+/// so Work says "Stopped without a result" rather than "Ended without a result".
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentUnfinishedTriggerV1 {
@@ -56,31 +54,34 @@ impl AgentUnfinishedWorktreeV1 {
     #[must_use]
     pub fn summary(&self) -> Option<String> {
         let mut parts = Vec::new();
-        if self.uncommitted_files == 1 {
-            parts.push("1 changed file not committed".to_owned());
-        } else if self.uncommitted_files > 1 {
+        if self.uncommitted_files > 0 {
+            let unit = if self.uncommitted_files == 1 {
+                "file"
+            } else {
+                "files"
+            };
             parts.push(format!(
-                "{} changed files not committed",
+                "{} changed {unit} not committed",
                 self.uncommitted_files
             ));
         }
         if self.unpushed_commits > 0 {
-            let commits = if self.unpushed_commits == 1 {
-                "1 commit not pushed".to_owned()
+            let unit = if self.unpushed_commits == 1 {
+                "commit"
             } else {
-                format!("{} commits not pushed", self.unpushed_commits)
+                "commits"
             };
-            match self.branch.as_deref().filter(|branch| !branch.is_empty()) {
-                Some(branch) => parts.push(format!("{commits} on {branch}")),
-                None => parts.push(commits),
+            let mut clause = format!("{} {unit} not pushed", self.unpushed_commits);
+            if let Some(branch) = self.branch.as_deref().filter(|b| !b.is_empty()) {
+                clause.push_str(&format!(" on {branch}"));
             }
+            parts.push(clause);
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }
 
-/// One undismissed reading of an Agent that ended, stopped, or rested without
-/// a result.
+/// One undismissed reading of an Agent that ended, stopped, or rested without a result.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentUnfinishedV1 {
@@ -96,8 +97,7 @@ pub struct AgentUnfinishedV1 {
     pub observed_at_ms: i64,
 }
 
-/// The person's durable dismissal ("It's fine as it is") of one unfinished
-/// episode of an Agent.
+/// The person's durable dismissal ("It's fine as it is") of one unfinished episode.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentUnfinishedDismissalV1 {
@@ -176,7 +176,12 @@ mod tests {
         };
         assert!(ok.validate().is_ok());
 
-        for bad in ["", "\n", "a\0b", &"x".repeat(MAX_UNFINISHED_EPISODE_BYTES_V1 + 1)] {
+        for bad in [
+            "",
+            "\n",
+            "a\0b",
+            &"x".repeat(MAX_UNFINISHED_EPISODE_BYTES_V1 + 1),
+        ] {
             let dismissal = AgentUnfinishedDismissalV1 {
                 episode: bad.into(),
                 ..ok.clone()

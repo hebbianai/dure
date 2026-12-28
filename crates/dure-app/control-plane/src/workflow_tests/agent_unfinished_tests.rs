@@ -99,7 +99,8 @@ async fn stop_agent(state: &ServiceState, agent_id: &AgentIdV1, op_suffix: &str)
 async fn chat_failure_dismissal_subscription_and_validation_work_end_to_end() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (mut failed, _) = chat_agent(&state, "agent-fail", "Fail", "conv-fail", "int-fail").await;
-    let (mut clean, _) = chat_agent(&state, "agent-clean", "Clean", "conv-clean", "int-clean").await;
+    let (mut clean, _) =
+        chat_agent(&state, "agent-clean", "Clean", "conv-clean", "int-clean").await;
 
     clean
         .commit(
@@ -367,7 +368,10 @@ async fn chat_rest_requires_one_hour_and_excludes_left_ended_and_pending_request
     .unwrap()
     .unwrap();
     assert_eq!(zero_rested.trigger, AgentUnfinishedTriggerV1::Rested);
-    assert_eq!(zero_rested.cause, Some(AgentUnfinishedCauseV1::NoCompletedTurn));
+    assert_eq!(
+        zero_rested.cause,
+        Some(AgentUnfinishedCauseV1::NoCompletedTurn)
+    );
 
     // Pending approval excludes it immediately.
     zero_turn
@@ -418,7 +422,8 @@ async fn chat_rest_requires_one_hour_and_excludes_left_ended_and_pending_request
 }
 
 #[tokio::test]
-async fn explicit_stop_reports_only_with_dirty_worktree_excludes_pr_merged_and_enriches_parent_notice() {
+async fn explicit_stop_reports_only_with_dirty_worktree_excludes_pr_merged_and_enriches_parent_notice()
+ {
     let (_root, state, _, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
     let lead = BusyLead::start(&state, &[]).await;
@@ -497,6 +502,7 @@ async fn explicit_stop_reports_only_with_dirty_worktree_excludes_pr_merged_and_e
     let body = notice
         .pending
         .as_ref()
+        .or(notice.heard_part.as_ref())
         .map(|p| p.markdown.as_str())
         .unwrap_or("");
     assert!(

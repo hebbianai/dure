@@ -1,7 +1,4 @@
 //! Hardened, bounded git inspection for an Agent's dedicated worktree (#4859).
-//!
-//! Uses `dure_source_control::GitReader` so repository hooks, external diff
-//! programs, pagers and `GIT_*` env vars can never execute on a read.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,18 +6,15 @@ use std::time::Duration;
 use dure_app::{AgentUnfinishedWorktreeV1, MAX_UNFINISHED_BRANCH_BYTES_V1};
 use dure_source_control::{Budget, GitReader, is_argv_safe_sha};
 
+use crate::agent_final_response::cut;
+
 const GIT_TIMEOUT: Duration = Duration::from_secs(2);
 const GIT_OUTPUT_LIMIT: usize = 64 * 1024;
-/// A worktree whose directory was emptied leaves dozens/thousands of tracked
-/// worktree deletions (`1 .D`); ignore that instead of mistaking cleanup for
-/// uncommitted work.
 const MASS_DELETION_THRESHOLD: u32 = 20;
-/// Cap `git cherry` checks to reasonable branch lengths so long histories
-/// never burn the read budget.
 const MAX_CHERRY_COMMITS: u32 = 30;
 
 /// Inspects a dedicated worktree for tracked uncommitted edits and commits
-/// made since `base_commit_sha` that have not reached any remote.
+/// since `base_commit_sha` that have not reached any remote.
 pub(crate) async fn inspect_worktree(
     root: PathBuf,
     base_commit_sha: Option<String>,
@@ -36,11 +30,10 @@ fn inspect_sync(root: &Path, base_commit_sha: Option<&str>) -> Option<AgentUnfin
         return None;
     }
     let reader = GitReader::new(root, Budget::new(GIT_TIMEOUT, GIT_OUTPUT_LIMIT));
-    let status = reader.read(&["status", "--porcelain=v2", "--branch"]).ok()?;
-    let ParsedStatus {
-        uncommitted_files,
-        branch,
-    } = parse_porcelain_v2(&status);
+    let status = reader
+        .read(&["status", "--porcelain=v2", "--branch"])
+        .ok()?;
+    let (uncommitted_files, branch) = parse_porcelain_v2(&status);
     let unpushed_commits = count_unpushed(&reader, base_commit_sha);
     let result = AgentUnfinishedWorktreeV1 {
         uncommitted_files,
@@ -50,115 +43,74 @@ fn inspect_sync(root: &Path, base_commit_sha: Option<&str>) -> Option<AgentUnfin
     result.has_work().then_some(result)
 }
 
-struct ParsedStatus {
-    uncommitted_files: u32,
-    branch: Option<String>,
-}
-
-fn parse_porcelain_v2(output: &str) -> ParsedStatus {
-    let mut tracked: u32 = 0;
-    let mut worktree_deletions: u32 = 0;
-    let mut branch: Option<String> = None;
+fn parse_porcelain_v2(output: &str) -> (u32, Option<String>) {
+    let (mut tracked, mut deletions, mut branch) = (0u32, 0u32, None);
     for line in output.lines() {
-        if let Some(head) = line.strip_prefix("# branch.head ") {
-            let trimmed = head.trim();
-            if !trimmed.is_empty()
-                && trimmed != "(detached)"
-                && trimmed != "main"
-                && trimmed != "master"
-            {
-                branch = Some(bound_branch(trimmed));
+        if let Some(head) = line.strip_prefix("# branch.head ").map(str::trim) {
+            if !matches!(head, "" | "(detached)" | "main" | "master") {
+                let clean: String = head.chars().filter(|c| !c.is_control()).collect();
+                branch = Some(cut(&clean, MAX_UNFINISHED_BRANCH_BYTES_V1).0.to_owned());
             }
-            continue;
-        }
-        if line.starts_with("# ") || line.starts_with("? ") || line.starts_with("! ") {
-            continue;
-        }
-        if line.starts_with("1 ") || line.starts_with("2 ") || line.starts_with("u ") {
+        } else if line.starts_with("1 ") || line.starts_with("2 ") || line.starts_with("u ") {
             tracked = tracked.saturating_add(1);
             if line
                 .strip_prefix("1 ")
                 .and_then(|rest| rest.split_whitespace().next())
                 .is_some_and(|xy| xy == ".D" || xy == "DD")
             {
-                worktree_deletions = worktree_deletions.saturating_add(1);
+                deletions = deletions.saturating_add(1);
             }
         }
     }
-    let uncommitted_files = if tracked >= MASS_DELETION_THRESHOLD && tracked == worktree_deletions {
+    // Emptied worktrees show mass `.D` deletions; ignore cleanup noise.
+    let files = if tracked >= MASS_DELETION_THRESHOLD && tracked == deletions {
         0
     } else {
         tracked
     };
-    ParsedStatus {
-        uncommitted_files,
-        branch,
-    }
-}
-
-fn bound_branch(name: &str) -> String {
-    let mut out = String::new();
-    for ch in name.chars() {
-        if ch.is_control() {
-            continue;
-        }
-        if out.len() + ch.len_utf8() > MAX_UNFINISHED_BRANCH_BYTES_V1 {
-            break;
-        }
-        out.push(ch);
-    }
-    out
+    (files, branch)
 }
 
 fn count_unpushed(reader: &GitReader, base_commit_sha: Option<&str>) -> u32 {
     let Some(base) = base_commit_sha.filter(|sha| is_argv_safe_sha(sha)) else {
         return 0;
     };
-    // A repository with no remotes cannot have unpushed branches.
-    let Ok(remotes) = reader.read(&["remote"]) else {
-        return 0;
-    };
-    if remotes.trim().is_empty() {
+    if reader
+        .read(&["remote"])
+        .ok()
+        .is_none_or(|r| r.trim().is_empty())
+    {
         return 0;
     }
     let range = format!("{base}..HEAD");
-    let Ok(count_text) = reader.read(&["rev-list", "--count", &range, "--not", "--remotes"]) else {
-        return 0;
-    };
-    let count: u32 = count_text.trim().parse().unwrap_or(0);
+    let count: u32 = reader
+        .read(&["rev-list", "--count", &range, "--not", "--remotes"])
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
     if count == 0 {
         return 0;
     }
-    // Check whether local commits are already cherry-picked / patch-equivalent
-    // on the remote default branch.
     if count <= MAX_CHERRY_COMMITS
         && let Some(default_ref) = remote_default_ref(reader)
         && let Ok(cherry) = reader.read(&["cherry", &default_ref, "HEAD"])
+        && !cherry.lines().any(|line| line.starts_with("+ "))
     {
-        let unique = cherry
-            .lines()
-            .filter(|line| line.starts_with("+ "))
-            .count();
-        if unique == 0 {
-            return 0;
-        }
+        return 0;
     }
     count
 }
 
 fn remote_default_ref(reader: &GitReader) -> Option<String> {
-    if let Ok(sym) = reader.read(&["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]) {
-        let trimmed = sym.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
-        }
+    if let Ok(sym) = reader.read(&["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
+        && !sym.trim().is_empty()
+    {
+        return Some(sym.trim().to_owned());
     }
-    for candidate in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
-        if reader.read(&["rev-parse", "--verify", "-q", candidate]).is_ok() {
-            return Some(candidate.to_owned());
-        }
-    }
-    None
+    ["refs/remotes/origin/main", "refs/remotes/origin/master"]
+        .into_iter()
+        .find(|cand| reader.read(&["rev-parse", "--verify", "-q", cand]).is_ok())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -192,7 +144,10 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         run_git(&origin, &["init", "--bare"]);
         run_git(&work, &["init", "-b", "main"]);
-        run_git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        run_git(
+            &work,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
         std::fs::write(work.join("a.txt"), "one\n").unwrap();
         run_git(&work, &["add", "a.txt"]);
         run_git(&work, &["commit", "-m", "initial"]);
@@ -210,36 +165,32 @@ mod tests {
 ? output/capture.png
 ! target/
 ";
-        let parsed = parse_porcelain_v2(status);
-        assert_eq!(parsed.uncommitted_files, 1);
-        assert_eq!(parsed.branch.as_deref(), Some("agent/work"));
+        let (files, branch) = parse_porcelain_v2(status);
+        assert_eq!(files, 1);
+        assert_eq!(branch.as_deref(), Some("agent/work"));
 
         let mut emptied = String::from("# branch.head agent/done\n");
         for i in 0..25 {
             emptied.push_str(&format!("1 .D N... 100644 100644 000000 aaa 000 f{i}.rs\n"));
         }
-        assert_eq!(parse_porcelain_v2(&emptied).uncommitted_files, 0);
+        assert_eq!(parse_porcelain_v2(&emptied).0, 0);
     }
 
     #[test]
     fn reports_uncommitted_tracked_and_unpushed_commits_and_skips_pushed_or_cherry_picked() {
         let (_tmp, _origin, work, base) = init_repo_with_origin();
-        // Clean branch at base: nothing reported.
         run_git(&work, &["checkout", "-b", "agent/feature"]);
         assert_eq!(inspect_sync(&work, Some(&base)), None);
 
-        // Untracked file alone is ignored.
         std::fs::write(work.join("scratch.tmp"), "ignore\n").unwrap();
         assert_eq!(inspect_sync(&work, Some(&base)), None);
 
-        // Tracked modification is reported.
         std::fs::write(work.join("a.txt"), "two\n").unwrap();
         let dirty = inspect_sync(&work, Some(&base)).unwrap();
         assert_eq!(dirty.uncommitted_files, 1);
         assert_eq!(dirty.unpushed_commits, 0);
         assert_eq!(dirty.branch, None);
 
-        // Committing without pushing reports 1 unpushed commit and branch name.
         run_git(&work, &["add", "a.txt"]);
         run_git(&work, &["commit", "-m", "work"]);
         let unpushed = inspect_sync(&work, Some(&base)).unwrap();
@@ -247,11 +198,9 @@ mod tests {
         assert_eq!(unpushed.unpushed_commits, 1);
         assert_eq!(unpushed.branch.as_deref(), Some("agent/feature"));
 
-        // Pushing clears unpushed work.
         run_git(&work, &["push", "-u", "origin", "agent/feature"]);
         assert_eq!(inspect_sync(&work, Some(&base)), None);
 
-        // Cherry-picked commit on origin/main is not reported as unpushed.
         run_git(&work, &["checkout", "-b", "agent/cherry", &base]);
         std::fs::write(work.join("a.txt"), "three\n").unwrap();
         run_git(&work, &["add", "a.txt"]);
@@ -267,7 +216,6 @@ mod tests {
     #[test]
     fn unpushed_base_commit_with_zero_agent_commits_is_not_reported() {
         let (_tmp, _origin, work, _base) = init_repo_with_origin();
-        // Create a local unpushed commit before spawning the agent.
         std::fs::write(work.join("a.txt"), "local-base\n").unwrap();
         run_git(&work, &["add", "a.txt"]);
         run_git(&work, &["commit", "-m", "local base"]);

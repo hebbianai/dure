@@ -1,6 +1,4 @@
-//! Durable dismissals ("It's fine as it is") of unfinished-agent notices
-//! (#4859). One row per Agent whose current unfinished episode the person
-//! accepted; deleted automatically when the Agent's removal finishes.
+//! Durable dismissals ("It's fine as it is") of unfinished-agent notices (#4859).
 
 use dure_app::{AgentIdV1, AgentUnfinishedDismissalV1, DomainStoreErrorV1};
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
@@ -18,7 +16,6 @@ CREATE TABLE IF NOT EXISTS agent_unfinished_dismissals (
 "#;
 
 impl SqliteDomainStore {
-    /// The newest dismissal recorded for `agent_id`, if any.
     pub async fn agent_unfinished_dismissal(
         &self,
         agent_id: &AgentIdV1,
@@ -29,7 +26,6 @@ impl SqliteDomainStore {
             .pop())
     }
 
-    /// Every recorded dismissal among `agent_ids`, ordered by Agent.
     pub async fn agent_unfinished_dismissals_of(
         &self,
         agent_ids: &[AgentIdV1],
@@ -59,58 +55,49 @@ impl SqliteDomainStore {
     }
 
     /// Records the person's dismissal of `dismissal.episode`. Returns whether
-    /// the stored episode changed. Refuses an unknown or removed Agent as not
-    /// found.
+    /// the stored episode changed. Refuses an unknown or removed Agent.
     pub async fn dismiss_agent_unfinished(
         &self,
         dismissal: &AgentUnfinishedDismissalV1,
     ) -> Result<bool, DomainStoreErrorV1> {
-        const OPERATION: &str = "dismiss_agent_unfinished";
+        const OP: &str = "dismiss_agent_unfinished";
         dismissal.validate()?;
-        let mut transaction = self.begin_immediate_with_retry(OPERATION).await?;
+        let mut tx = self.begin_immediate_with_retry(OP).await?;
         let present: bool = sqlx::query_scalar(PRESENT_AGENT)
             .bind(dismissal.agent_id.as_str())
-            .fetch_one(&mut *transaction)
+            .fetch_one(&mut *tx)
             .await
-            .map_err(|error| map_sqlx(OPERATION, error))?;
+            .map_err(|error| map_sqlx(OP, error))?;
         if !present {
             return Err(DomainStoreErrorV1::NotFound {
                 entity: "agent",
                 id: dismissal.agent_id.as_str().to_owned(),
             });
         }
-        let previous: Option<String> = sqlx::query_scalar(
-            "SELECT episode FROM agent_unfinished_dismissals WHERE agent_id = ?1",
+        let changed = sqlx::query(
+            "INSERT INTO agent_unfinished_dismissals (agent_id, episode, dismissed_at_ms) \
+             VALUES (?1, ?2, ?3) \
+             ON CONFLICT(agent_id) DO UPDATE SET \
+                 episode = excluded.episode, \
+                 dismissed_at_ms = excluded.dismissed_at_ms \
+             WHERE agent_unfinished_dismissals.episode <> excluded.episode",
         )
         .bind(dismissal.agent_id.as_str())
-        .fetch_optional(&mut *transaction)
+        .bind(&dismissal.episode)
+        .bind(dismissal.dismissed_at_ms)
+        .execute(&mut *tx)
         .await
-        .map_err(|error| map_sqlx(OPERATION, error))?;
-        let changed = previous.as_deref() != Some(dismissal.episode.as_str());
-        if changed {
-            sqlx::query(
-                "INSERT INTO agent_unfinished_dismissals (agent_id, episode, dismissed_at_ms) \
-                 VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(agent_id) DO UPDATE SET \
-                     episode = excluded.episode, \
-                     dismissed_at_ms = excluded.dismissed_at_ms",
-            )
-            .bind(dismissal.agent_id.as_str())
-            .bind(&dismissal.episode)
-            .bind(dismissal.dismissed_at_ms)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| map_sqlx(OPERATION, error))?;
-        }
-        transaction
-            .commit()
-            .await
-            .map_err(|error| map_sqlx(OPERATION, error))?;
+        .map_err(|error| map_sqlx(OP, error))?
+        .rows_affected()
+            > 0;
+        tx.commit().await.map_err(|error| map_sqlx(OP, error))?;
         Ok(changed)
     }
 }
 
-fn parse_row(row: &sqlx::sqlite::SqliteRow) -> Result<AgentUnfinishedDismissalV1, DomainStoreErrorV1> {
+fn parse_row(
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<AgentUnfinishedDismissalV1, DomainStoreErrorV1> {
     let record = AgentUnfinishedDismissalV1 {
         agent_id: AgentIdV1::new(row.get::<String, _>("agent_id"))
             .map_err(|error| corrupt_identifier("unfinished dismissal agent", error))?,
@@ -121,8 +108,6 @@ fn parse_row(row: &sqlx::sqlite::SqliteRow) -> Result<AgentUnfinishedDismissalV1
     Ok(record)
 }
 
-/// Deletes the dismissal row of the Agent whose runtime close `operation_id`
-/// is, in the caller's transaction: its removal just finished.
 pub(crate) async fn forget_removed_on(
     connection: &mut SqliteConnection,
     operation_id: &str,
@@ -198,7 +183,10 @@ mod tests {
     #[tokio::test]
     async fn dismissal_persists_deduplicates_same_episode_and_advances_on_new_episode() {
         let (_dir, store, agent) = seeded_store().await;
-        assert_eq!(store.agent_unfinished_dismissal(&agent).await.unwrap(), None);
+        assert_eq!(
+            store.agent_unfinished_dismissal(&agent).await.unwrap(),
+            None
+        );
 
         let first = AgentUnfinishedDismissalV1 {
             agent_id: agent.clone(),
@@ -210,7 +198,6 @@ mod tests {
             store.agent_unfinished_dismissal(&agent).await.unwrap(),
             Some(first.clone())
         );
-        // Same episode is idempotent and reports unchanged.
         assert!(!store.dismiss_agent_unfinished(&first).await.unwrap());
 
         let next = AgentUnfinishedDismissalV1 {
