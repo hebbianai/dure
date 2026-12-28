@@ -40,6 +40,7 @@ const LAUNCH_PROMPT_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(30);
 const MANAGED_CREATE_PENDING_CODE: &str = "hmux_managed_create_pending";
 
 mod checkout;
+mod limit_menu;
 pub(crate) mod started_hosts;
 pub(crate) use checkout::launch_independent;
 mod managed_create;
@@ -1812,6 +1813,14 @@ fn first_prompt_target(
         .unwrap_or_default()
 }
 
+fn connect_agent_prompt(
+    catalog: &LocalSessionCatalog,
+    fence: &SessionFence,
+) -> Result<TerminalSurfaceAttachment, WorkflowPromptDeliveryFailureV1> {
+    TerminalSurfaceAttachment::connect_local_agent_prompt(catalog, fence)
+        .map_err(|error| prompt_failure(error.code(), false))
+}
+
 fn deliver_agent_prompt(
     discovery_root: &std::path::Path,
     agent_providers: &AgentProviderRegistry,
@@ -1819,8 +1828,13 @@ fn deliver_agent_prompt(
 ) -> Result<WorkflowPromptDeliveryEvidenceV1, WorkflowPromptDeliveryFailureV1> {
     let fence = workflow_session_fence(&request.session)?;
     let catalog = LocalSessionCatalog::new(discovery_root);
-    let mut surface = TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence)
-        .map_err(|error| prompt_failure(error.code(), false))?;
+    let mut surface = connect_agent_prompt(&catalog, &fence)?;
+    if let WorkflowPromptDeliveryIntentV1::ExistingConversation {
+        provider_conversation_id,
+    } = &request.intent
+    {
+        surface = limit_menu::past(surface, &catalog, &fence, provider_conversation_id)?;
+    }
     let brief_target = || first_prompt_target(agent_providers, &request.session.provider_id);
     let delivery = match &request.intent {
         // A brief whose agent is not ready within the wait stays with the

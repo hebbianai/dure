@@ -75,6 +75,18 @@ impl Draft<'_> {
     ) -> Result<Reply, Refusal> {
         let found = self.conversation_for(actor, action::CONVERSATION_READ, conversation)?;
         let seq = seq.min(found.last_seq);
+        if !self.is_person(&actor.principal) {
+            for mut delivery in self
+                .host
+                .facts
+                .unread_updates(&actor.principal, conversation, seq)
+            {
+                if let Some(update) = &mut delivery.update {
+                    update.read = true;
+                    self.changes.push(Change::ReviseDelivery(delivery));
+                }
+            }
+        }
         if seq > self.host.facts.last_read(&actor.principal, conversation) {
             self.changes.push(Change::MarkRead {
                 principal: actor.principal.clone(),

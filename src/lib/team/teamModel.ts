@@ -454,6 +454,8 @@ export interface TeamMessage {
 	body: string;
 	mentions: readonly PrincipalId[];
 	clientId: string;
+	/** An actual agent recipient for these words. Older hosts omit this. */
+	agentDelivery?: { previouslyTaken: boolean; retractionTaken?: boolean };
 	/** A personal page's projection of the backend's existing receipts. */
 	/** Work alone adds the last two for an agent that never started: the
 	 * message waits for another try, or nothing is left to say of it. */

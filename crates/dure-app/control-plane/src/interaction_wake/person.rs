@@ -57,12 +57,7 @@ pub(super) async fn include(
         let work = queued_input && dure_app_sqlite::owner_work_message(&message.interaction);
         // A post can advance the reply position past a message still held
         // by a draft. Only the provider record decides whether to replay it.
-        let people = if work {
-            opened
-                .authored_message(conversation, origin.seq)
-                .await
-                .map(|person| person.into_iter().collect())
-        } else if message
+        let people = if message
             .interaction
             .common()
             .id
@@ -79,7 +74,7 @@ pub(super) async fn include(
             .await
         } else {
             opened
-                .person_message(conversation, origin.seq)
+                .wake_message(conversation, origin.seq, origin.delivery.clone(), work)
                 .await
                 .map(|person| person.into_iter().collect())
         };

@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
 import { requireClosedHome } from "./app-control-location.mjs";
+import { BACKEND_PROFILES_FILE, profileCatalogStaging } from "./profile-file-staging.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { isSshHostWord } from "./ssh-config-address.mjs";
 import { isDureBackendProfileIdV1, isDureSshHostIdV1 } from "./contracts/protocol-identity.mjs";
@@ -15,7 +16,8 @@ import { formatAppSshHostLabel, printableHostText } from "./ssh-host-selection.m
 
 export const BACKEND_PROFILES_SCHEMA_VERSION = 1;
 export const BACKEND_PROFILES_KIND = "dure.backend_profiles";
-export const BACKEND_PROFILES_FILE = "backend-profiles.json";
+export { BACKEND_PROFILES_FILE };
+
 // Profiles store their backend's capability list, so readers accept a catalog
 // sized for MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 while writers stay within the
 // size every reader still in use accepts (backend-capabilities.mjs). Every
@@ -143,6 +145,9 @@ const NEXT_STEPS = Object.freeze({
     "Run it with DURE_ORCHESTRATION_HOME unset or set to the app's folder, or start the app " +
     "with DURE_HOME set to this CLI's folder",
   backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
+  backend_profiles_add_profile_exists:
+    "Add it under another ID, or first take the old profile out with `dure profiles remove` and that ID, " +
+    "which also drops the consents given for it",
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
   backend_profiles_repin_gone:
     "Nothing was written. Set it up again with `dure backend install` with the same ID and --host, " +
@@ -603,6 +608,7 @@ function readOwnerOnlyFile(filePath, platform) {
   try {
     const buffer = readVerifiedOwnerBytes(filePath, MAX_BACKEND_PROFILES_READ_BYTES, {
       platform,
+      staging: platform === "win32" ? profileCatalogStaging(filePath) : undefined,
       noFollow: () => requireBackendProfileNoFollowFlag(undefined, platform),
       refuse: (reason) => fail("backend_profiles_config_" + reason),
     });

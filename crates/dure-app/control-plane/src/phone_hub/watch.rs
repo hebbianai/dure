@@ -38,7 +38,7 @@ mod answer_alerts;
 #[path = "limit_notices.rs"]
 mod limit_notices;
 
-pub(crate) use limit_notices::{LimitMoves, LimitNotice, owns_limit};
+pub(crate) use limit_notices::{LimitMoves, LimitNotice, owns_limit, owns_limit_for_session};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -184,8 +184,9 @@ impl Shown {
             key: host.authority.binding.session_id.clone(),
             agent_id: host.agent_id.clone(),
             on: On::Terminal,
-            failure: (reading.attention == AgentRuntimeAttention::Error)
-                .then(|| host.runtime.clone()),
+            failure: (reading.attention == AgentRuntimeAttention::Error
+                || host.runtime.terminal_dialog().is_some())
+            .then(|| host.runtime.clone()),
             reading,
             answer: answer.map(Approval::Terminal),
         })
@@ -621,6 +622,7 @@ impl Watch {
     /// kept only once the owner dealt with it, so what did not reach the
     /// phones is raised again on the next pass. Whether it was dealt with.
     async fn look(&mut self, shown: &Shown) -> bool {
+        use limit_notices::LimitObserved as L;
         let limit = if let Some(state) = self.backend.upgrade() {
             self.answers.observe(&state, shown, &self.now_ms);
             let Some(limit) = self
@@ -633,7 +635,7 @@ impl Watch {
             };
             limit
         } else {
-            false
+            L::None
         };
         self.with_leads.remove(&shown.key);
         let Some(alerting) = self.alerting.clone() else {
@@ -651,10 +653,21 @@ impl Watch {
         let known = owner.heard(runtime, &shown.key);
         let first = owner.first_look(runtime, &shown.agent_id);
         let (mut due, mut heard) = compare(&shown.reading, known.as_ref(), first);
-        let call = match due.as_ref().map(|episode| episode.kind) {
-            Some(EpisodeKind::SignIn) if self.recovery_takes(shown).await => FaultCallV1::NotYet,
-            Some(EpisodeKind::Failure) => self.fault_calls(shown).await,
-            _ => FaultCallV1::Now,
+        // With "Messages from agents" off, keep old alerts once not moving (#4724).
+        let phone_notice = owner.rules().agent_messages;
+        let suppress = limit == L::Moving || (limit == L::Stopped && phone_notice);
+        let call = match limit {
+            L::Moving | L::Stopped if phone_notice => FaultCallV1::Never,
+            L::Moving => FaultCallV1::NotYet,
+            L::Stopped => FaultCallV1::Now,
+            L::None => match due.as_ref().map(|episode| episode.kind) {
+                Some(EpisodeKind::SignIn) if self.recovery_takes(shown).await => {
+                    FaultCallV1::NotYet
+                }
+                Some(EpisodeKind::Failure) => self.episode_calls(shown, false).await,
+                Some(EpisodeKind::Question) => self.episode_calls(shown, true).await,
+                _ => FaultCallV1::Now,
+            },
         };
         if call == FaultCallV1::Never {
             due = None;
@@ -677,7 +690,7 @@ impl Watch {
         // something for the person writes to them, and that alerts. It is
         // heard all the same, so it is never told later.
         let mut due = due
-            .filter(|_| !limit)
+            .filter(|_| !suppress)
             .and_then(|episode| Some((occasion(&episode, shown)?, episode)));
         if let (Some((_, episode)), On::Chat(conversation)) = (&due, &shown.on) {
             let now = (self.now_ms)();
@@ -767,32 +780,37 @@ impl Watch {
         dealt_with
     }
 
-    /// Whether this failed turn calls the person: not while recovery goes on
-    /// after a passing fault by itself (#4529). When recovery cannot be read,
-    /// it does.
-    async fn fault_calls(&self, shown: &Shown) -> FaultCallV1 {
-        let failed = shown.failure.as_ref().is_some_and(|runtime| {
-            runtime.settled_reason().map(|(reason, _)| reason)
-                == Some(dure_app::AgentTurnFailureReasonV1::ProviderError)
-        });
-        let (true, Some(alerting), Some(state), Some(attention_id)) = (
-            failed,
-            &self.alerting,
-            self.backend.upgrade(),
-            shown.reading.attention_id.as_deref(),
-        ) else {
+    async fn episode_calls(&self, shown: &Shown, dialog: bool) -> FaultCallV1 {
+        let attention_id = if dialog {
+            shown.failure.as_ref().and_then(|r| r.terminal_dialog())
+        } else {
+            shown.reading.attention_id.as_deref().filter(|_| {
+                shown.failure.as_ref().is_some_and(|r| {
+                    r.settled_reason().map(|(r, _)| r)
+                        == Some(dure_app::AgentTurnFailureReasonV1::ProviderError)
+                })
+            })
+        };
+        let (Some(att), Some(alerting), Some(state)) =
+            (attention_id, &self.alerting, self.backend.upgrade())
+        else {
             return FaultCallV1::Now;
         };
+        if dialog && !state.phone_hub.notices.on() {
+            return FaultCallV1::Now;
+        }
         let rows = &alerting.rows;
-        passing_fault::calls_person(
-            &state,
-            &shown.agent_id,
+        let now_ms = rows.now_ms();
+        let (ep, age, now) = (
             &shown.reading.terminal_epoch,
-            attention_id,
-            rows.wait_age(&shown.key, &shown.reading, rows.now_ms()),
-            i64::try_from(rows.now_ms()).unwrap_or(i64::MAX),
-        )
-        .await
+            rows.wait_age(&shown.key, &shown.reading, now_ms),
+            i64::try_from(now_ms).unwrap_or(i64::MAX),
+        );
+        if dialog {
+            passing_fault::dialog_calls_person(&state, &shown.agent_id, ep, att, age, now).await
+        } else {
+            passing_fault::calls_person(&state, &shown.agent_id, ep, att, age, now).await
+        }
         .unwrap_or(FaultCallV1::Now)
     }
 

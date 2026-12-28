@@ -223,6 +223,36 @@ async fn the_home_s_records_are_kept_as_the_in_memory_home_keeps_them() {
     );
 }
 
+#[tokio::test]
+async fn revising_an_ordinary_delivery_keeps_its_absent_update_readable() {
+    let (mut both, mina) = Both::personal().await;
+    let (_, deliver) = named(&mut both, &mina).await;
+    let original = deliver.delivery;
+    let delivery = original.clone();
+    assert!(delivery.update.is_none());
+    both.store
+        .serve_home(move |_, _, _| {
+            (
+                Served {
+                    answer: Ok(()),
+                    changes: vec![dure_team::host::Change::ReviseDelivery(delivery)],
+                    effects: Vec::new(),
+                },
+                Vec::new(),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let id = original.id.clone();
+    assert_eq!(
+        look(&both.store, move |facts| facts.delivery(&id))
+            .await
+            .unwrap(),
+        Some(original)
+    );
+}
+
 /// The home holds a delivery and the host hears it is held in one
 /// transaction: when the home's write fails, the host's settle is not kept
 /// either, and the delivery is sent again.

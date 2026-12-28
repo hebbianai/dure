@@ -520,13 +520,13 @@ const privateAcl = ({ user, protected: isProtected, rules }) =>
   isProtected && rules.every((rule) => rule.sid === user || rule.sid === "S-1-5-18");
 
 /**
- * This account's SID, the owner's of `folder`, whether its ACL is protected,
+ * This account's SID, the path owner's, whether its ACL is protected,
  * and its entries: read with PowerShell, or undefined when they cannot be
  * read. The read uses .NET alone, no cmdlet: Windows PowerShell started from
  * PowerShell 7 inherits a module path it cannot load. The path reaches
  * PowerShell in an environment variable, never in the command.
  */
-function readWindowsSecurity(folder, { run, systemRoot }) {
+function readWindowsSecurity(path, { run, systemRoot, file = false }) {
   const powershell = win32.join(
     systemRoot || "C:\\Windows",
     "System32",
@@ -537,7 +537,9 @@ function readWindowsSecurity(folder, { run, systemRoot }) {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "$sid = [System.Security.Principal.SecurityIdentifier]",
-    "$security = [System.IO.Directory]::GetAccessControl($env:DURE_OWNER_PATH)",
+    file
+      ? "$security = [System.IO.File]::GetAccessControl($env:DURE_OWNER_PATH)"
+      : "$security = [System.IO.Directory]::GetAccessControl($env:DURE_OWNER_PATH)",
     "$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
     "[Console]::Out.Write($user + ' ' + $security.GetOwner($sid).Value + ' ' + $security.AreAccessRulesProtected)",
     "foreach ($rule in $security.GetAccessRules($true, $true, $sid)) { [Console]::Out.Write([Environment]::NewLine + $rule.IdentityReference.Value + ' ' + $rule.AccessControlType + ' ' + [int]$rule.FileSystemRights) }",
@@ -546,7 +548,7 @@ function readWindowsSecurity(folder, { run, systemRoot }) {
     encoding: "utf8",
     windowsHide: true,
     timeout: 30_000,
-    env: { ...process.env, DURE_OWNER_PATH: folder },
+    env: { ...process.env, DURE_OWNER_PATH: path },
   });
   if (read.status !== 0) return undefined;
   const [head = "", ...lines] = String(read.stdout ?? "").trim().split(/\r?\n/);
@@ -637,9 +639,11 @@ export function createPrivateFolder(folder) {
 }
 
 /** Deletion requires the actual owner's identity, even inside the user's profile. */
-export function ownsFolder(folder, stat) {
-  if (process.platform !== "win32") return stat.uid === process.geteuid();
-  const read = readWindowsSecurity(folder, { run: spawnSync, systemRoot: process.env.SystemRoot });
+export function ownsEntry(path, stat, {
+  platform = process.platform, run = spawnSync, systemRoot = process.env.SystemRoot,
+} = {}) {
+  if (platform !== "win32") return BigInt(stat.uid) === BigInt(process.geteuid());
+  const read = readWindowsSecurity(path, { run, systemRoot, file: stat.isFile() });
   return Boolean(read && read.owner === read.user);
 }
 
