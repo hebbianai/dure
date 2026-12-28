@@ -6,12 +6,17 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { accountHub } from "./accountSwitch";
+import { removableAgentOf } from "./agentRemove";
+import { agentSettingActions } from "./agentSettings";
 import {
   allSessionRows,
   buildUnifiedListing,
   heldAgentKey,
   hubKnowing,
   hubsForRow,
+  type ListingInput,
+  type UnifiedRow,
   type HubSessions,
   pasteRoutes,
 } from "./allSessions";
@@ -78,7 +83,32 @@ const held: HeldAccounts = {
 };
 const noLayout: HubLayout = { placements: {}, desktop_order: [] };
 
+function offers(agentId: string) {
+  return { agentId, removable: true, agentSettings: ["notifications_muted"], account: { label: agentId } } as const;
+}
+
+function expectMenu(input: ListingInput, row: UnifiedRow, hubId: string, agentId: string) {
+  const hubs = hubsForRow(input, row);
+  expect(removableAgentOf(hubs, row.sessionId, row.title)).toMatchObject({ hubId, agentId, title: row.title });
+  expect(agentSettingActions(hubs, row.sessionId)).toMatchObject([{ hubId, agentId }]);
+  expect(accountHub(row.sessionId, hubs)).toMatchObject({ hubId, session: { presentation: { agentId } } });
+}
+
 describe("a full Host's own hub's rows", () => {
+  it("keeps each Host's menu actions with its own agent in either listing order", () => {
+    const computer = (id: string): HubSessions => ({
+      ...host(true, [session("s-1", { session_name: id, presentation: offers(`agent-${id}`) })]),
+      hubId: id, hubLabel: id, account: { user: id, host_key_fingerprints: [`SHA256:${id}`] },
+    });
+    const a = computer("alpha"), b = computer("beta");
+    for (const hubs of [[a, b], [b, a]]) {
+      const input = { census: [], hubs, layout: noLayout };
+      const rows = buildUnifiedListing(input).groups.flatMap((group) => group.rows);
+      expect(rows.map((row) => row.title).sort()).toEqual(["alpha", "beta"]);
+      for (const row of rows) expectMenu(input, row, row.title, `agent-${row.title}`);
+    }
+  });
+
   /** A Host's hub that names a session id a computer lists is no computer:
    *  the two are two rows, and the Host's word touches only its own. */
   it("never merge with another machine's rows of the same session id", () => {
@@ -568,6 +598,18 @@ describe("a computer's rows on a full Host's account", () => {
   it("are the row this phone's own server lists", () => {
     const rows = listed([laptop([onBox("s-1")])], [server("s-1")]);
     expect(rows.map((row) => row.from)).toEqual(["server-dev"]);
+  });
+
+  it("keeps menu actions on an SSH row when only the older computer offers them", () => {
+    const computer = laptop([onBox("s-1")]);
+    const older = { ...laptop([onBox("s-1", { presentation: offers("agent") })]), hubId: "SHA256:older" };
+    for (const hubs of [[computer, older], [older, computer]]) {
+      const input = { census: [server("s-1")], hubs, held, layout };
+      const rows = buildUnifiedListing(input).groups.flatMap((group) => group.rows);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].source.kind).toBe("ssh");
+      expectMenu(input, rows[0], older.hubId, "agent");
+    }
   });
 
   /** A rename on a computer never reaches the Host, which knows the name the
