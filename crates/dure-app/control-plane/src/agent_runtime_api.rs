@@ -53,6 +53,9 @@ pub(super) async fn dispatch(
         agent_compaction::handover::OPERATION => {
             boxed_operation(|| agent_compaction::handover::ask(state, &request.body)).await
         }
+        agent_compaction::hand_off::OPERATION => {
+            boxed_operation(|| agent_compaction::hand_off::apply(state, &request.body)).await
+        }
         agent_compaction::OPERATION => {
             boxed_operation(|| agent_compaction::read(state, &request.body)).await
         }

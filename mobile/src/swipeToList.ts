@@ -81,6 +81,8 @@ export function swipeOpensList<E extends HTMLElement>(
 	surface.addEventListener("touchstart", (event) => {
 		const touch = event.touches[0];
 		if (event.touches.length !== 1 || !touch) return finish();
+		// A row redrawn under the finger never says that its touch ended.
+		if (start) finish();
 		if (motion && !motion.enabled()) return;
 		if (ownsSideways(event.target, surface, closing)) return;
 		start = { x: touch.clientX, y: touch.clientY, at: event.timeStamp, id: touch.identifier };

@@ -58,10 +58,7 @@ async fn agy(model: &str) -> Agy {
     );
     let accounts = home.join("accounts");
     let folder = accounts.join("antigravity-account-a");
-    fs::create_dir_all(&folder).unwrap();
-    for directory in [&accounts, &folder] {
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&folder).unwrap();
     let login = hosts
         .state
         .credential_profiles
@@ -163,6 +160,7 @@ impl Agy {
                         .collect(),
                     continue_after_reset,
                     groups: Vec::new(),
+                    go_on_with: None,
                 },
                 100,
             )
@@ -640,6 +638,12 @@ async fn with_recovery_on_a_groups_limit_waits_on_its_own_account() {
     let waits = agy.waits().await;
     assert_eq!(waits["waits"][0]["resumeAtMs"], json!(resume_at_ms));
     assert_eq!(waits["limitsReached"], json!([]));
+    // And at which stop, so a newer error is never taken for it (#4621).
+    assert_eq!(
+        waits["waitedLimits"],
+        json!([{"agentId": "g", "terminalEpoch": "g-terminal",
+            "attentionId": "attention-3", "resetsAtMs": resets_at_ms}])
+    );
     assert_eq!(
         agy.advance().await,
         Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms))

@@ -28,7 +28,6 @@ import type { AgentChatAnswer, AgentChatPending } from "./agentChatPendingWire";
 import type { ApprovalAnswer } from "./chat";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow, RecentSource } from "@/lib/team/recentConversations";
-import type { MenuAnchor } from "./sessionRowMenuPlacement";
 import type { NeedsYouCard } from "./homeProjection";
 import { loadWorkFolds, saveWorkFold } from "./workFolds";
 import type { createWorkMessageSearch, WorkMatches } from "./workMessageSearch";
@@ -41,6 +40,7 @@ import {
   renderWorkFoot,
   renderWorkList,
   type WorkFootModel,
+  type WorkRowGestures,
   type WorkRowsModel,
 } from "./workListView";
 import { placeWaits, renderComputerAsks, waitShown } from "./workWaits";
@@ -106,7 +106,7 @@ export interface CensusModel {
   readonly computers?: WorkFootModel["computers"];
 }
 
-export interface CensusActions extends PhoneUpdateActions {
+export interface CensusActions extends PhoneUpdateActions, WorkRowGestures {
   readonly openFailedStart?: (key: string) => void;
   readonly finishAt?: (deadline: number | undefined) => void;
   /** Opens the conversation with an agent that said something. */
@@ -129,15 +129,6 @@ export interface CensusActions extends PhoneUpdateActions {
    */
   readonly refresh: () => void;
   /**
-   * A row was held. Figma 3356:85254 — the menu that answers it is drawn by the
-   * screen, not by this list, because it stands over everything.
-   *
-   * The rectangle is measured at the moment the finger settles and handed over,
-   * never re-measured: a render replaces this whole tree (`app.ts` render()),
-   * so by the time the menu is drawn the row this came from is gone.
-   */
-  readonly hold: (row: UnifiedRow, anchor: MenuAnchor) => void;
-  /**
    * Show a row's session details without attaching: where the row of an agent
    * that exited leads, which cannot be opened.
    */
@@ -156,6 +147,7 @@ export interface CensusActions extends PhoneUpdateActions {
   readonly search?: (search: WorkSearch | undefined) => void;
   /** The words in Search changed: kept without a redraw. */
   readonly typed?: (search: WorkSearch) => void;
+  readonly redrawResults?: (draw: () => void) => void;
 }
 
 /**
@@ -225,7 +217,11 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
   const drawResults = (query: string): void => {
     if (!search) return;
     const next = { ...search, query };
-    const show = (found?: WorkMatches) => results.replaceChildren(...renderSearchResults(next, rowsModel, actions, found));
+    const show = (found?: WorkMatches) => {
+      const draw = () => results.replaceChildren(...renderSearchResults(next, rowsModel, actions, found));
+      if (results.isConnected && actions.redrawResults) actions.redrawResults(draw);
+      else draw();
+    };
     if (model.messages) model.messages.look(next, show);
     else show();
   };

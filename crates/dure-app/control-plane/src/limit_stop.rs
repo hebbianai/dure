@@ -200,7 +200,15 @@ pub(crate) async fn chat_reading(
         {
             LimitRecovery::AwaitsReading
         }
-        None => unattempted(state, &binding.provider_id, failure.created_at_ms).await?,
+        None => {
+            unattempted(
+                state,
+                &binding.provider_id,
+                failure.created_at_ms,
+                |policy, at| policy.active_at(at) || policy.goes_on_at(at),
+            )
+            .await?
+        }
     };
     // The failed turn stays the last one when the conversation moves to
     // another account, and that account's limit is not known from it.
@@ -298,7 +306,15 @@ pub(crate) async fn terminal_reading(
             attempt.continuation != AgentNativeRecoveryContinuationV1::NotStarted,
             attempt.resume_at_ms,
         ),
-        None => unattempted(state, &selection.provider_id, now_ms).await?,
+        None => {
+            unattempted(
+                state,
+                &selection.provider_id,
+                now_ms,
+                dure_app::ProviderRecoveryPolicyV1::active_at,
+            )
+            .await?
+        }
     };
     // The reset recovery waits for may be that of a window that is not used
     // up, so without that wait only a used-up one is named.
@@ -333,15 +349,16 @@ fn attempted(stopped: bool, begun: bool, resume_at_ms: Option<i64>) -> LimitReco
 }
 
 /// What becomes of a stop recovery recorded no attempt for: it may still
-/// take up one its provider's policy covered when it happened.
+/// take up one its provider's policy `covers` since it happened.
 async fn unattempted(
     state: &ServiceState,
     provider_id: &ProviderIdV1,
     stopped_at_ms: i64,
+    covers: impl FnOnce(&dure_app::ProviderRecoveryPolicyV1, i64) -> bool,
 ) -> Result<LimitRecovery, DomainStoreErrorV1> {
     let policy = state.store.provider_recovery_policy(provider_id).await?;
     Ok(
-        if policy.is_some_and(|policy| policy.active_at(stopped_at_ms)) {
+        if policy.is_some_and(|policy| covers(&policy, stopped_at_ms)) {
             LimitRecovery::Undecided
         } else {
             LimitRecovery::LeavesStopped

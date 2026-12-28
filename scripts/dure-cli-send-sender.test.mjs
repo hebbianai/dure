@@ -7,7 +7,7 @@ import { sendTrackedMessage } from "../cli/lib/tracked-message.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { BACKEND_TRANSPORT_API_VERSION, BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { parseBackendProfiles } from "../cli/lib/backend-profiles.mjs";
-import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
+import { refusal, runOf, sendBackend } from "./fixtures/send-backend.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -48,6 +48,16 @@ const worker = { id: "agent-2", name: "worker-3", displayName: "Review worker", 
 const insideWorker = { environment: { HMUX_SESSION_ID: "session-2", HMUX_WORKSPACE_ID: "workspace-1" }, agents: [agent, worker] };
 
 describe("dure send header", () => {
+  it("names a listed terminal before the backend has adopted its new Session", async () => {
+    quiet();
+    const c = collaborators(agent, insideWorker);
+    const f = sendBackend({ capabilities: ["client_link.v1"], answers: {
+      "client_link.client": refusal("client_link_agent_unknown"),
+    } });
+    await runSendCommand(["lead", "hello"], { ...c, callerBackend: async () => f.backend, requestBackend: f.requestBackend });
+    expect(c.send.mock.calls[0][2]).toBe("[dure send · from Review worker] hello");
+  });
+
   it("marks input sent from outside a managed Session as unregistered", async () => {
     quiet();
     const c = collaborators();
@@ -377,8 +387,9 @@ describe("dure send header from an Agent the app's list does not name", () => {
     expect(c.f.requests.filter((request) => request.body.selector === "agent-chat")).toEqual([]);
   });
 
-  it("asks the local backend through its own transport, each read bounded to 2.5 s", async () => {
+  it("gives the first read 2.5 s when local backend discovery takes no time", async () => {
     quiet();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const profile = parseBackendProfiles(JSON.stringify({ schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
       id: "local", default: true, transport: { kind: "local", endpoint: { kind: "unix_socket", path: "/fixture/backend.sock" } },
       auth: { kind: "peer" }, trust: { kind: "local_peer" },

@@ -16,8 +16,8 @@
 //! without a list, as every automatic one is, signals nothing. Windows can't
 //! hold on to another process yet, so nothing is named or stopped there.
 //!
-//! A note holds process IDs and start times, in memory only. A command line
-//! can hold a secret, and every text ends up stored: a Chat's input and an
+//! A switch keeps restart outcomes, never the list authorizing a stop.
+//! A command line can hold a secret, and every text ends up stored: a Chat's input and an
 //! inbox Message at once, and what the Host types into a terminal when that
 //! conversation is opened as a Chat. So a text gives the process IDs and the
 //! programs' names, and says how to read the rest.
@@ -37,6 +37,7 @@ use dure_app::{
     AgentInteractionBindingV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore as _,
     OperationIdV1,
 };
+use dure_app_sqlite::{RestartOutcomes, RestartProcess};
 use hebbian_process_sampler::{
     ProcessRecord, SharedProcessSampler, process_has_ended, process_start_time,
 };
@@ -517,7 +518,7 @@ fn read_named(
 /// Stops what the person who asked for the restart `operation` makes agreed
 /// to lose, once its old session has ended. It takes [`TERMINATE_WAIT`] and
 /// [`KILL_WAIT`] at most, and a process that runs on holds nothing back.
-pub(super) async fn stop_agreed(state: &ServiceState, operation: &OperationIdV1) {
+pub(crate) async fn stop_agreed(state: &ServiceState, operation: &OperationIdV1) {
     let Some(stop) = state.left_work.stop(operation) else {
         return;
     };
@@ -698,6 +699,128 @@ fn program_in(table: &[ProcessRecord], process: u32) -> String {
         .find(|one| one.pid == process)
         .map(|one| program_of(&one.command))
         .unwrap_or_default()
+}
+
+/// Only a discard while an account change waits starts a report. The
+/// switch itself can extend it, even if its target later fails to start.
+pub(super) async fn keep_restart(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+) -> Result<(), String> {
+    let intent = &transition.intent;
+    let switching = if transition.deferred_target.is_some()
+        && intent.source_stop_policy == dure_app::AgentRuntimeSourceStopPolicyV1::Discard
+    {
+        None
+    } else if intent.moves_account()
+        && let Some(change) = transition
+            .ends_at_rest
+            .as_ref()
+            .and_then(|end| end.change_id.as_deref())
+    {
+        Some(change)
+    } else {
+        return Ok(());
+    };
+    let processes = state.left_work.stop(&intent.operation_id).and_then(|stop| {
+        Some(
+            stop.noted
+                .flatten()?
+                .into_iter()
+                .map(|one| RestartProcess {
+                    pid: one.pid,
+                    start_time: one.start_time,
+                    stopped: stop
+                        .asked
+                        .iter()
+                        .find(|asked| asked.pid == one.pid && asked.ended)
+                        .map(|asked| asked.program.clone()),
+                })
+                .collect(),
+        )
+    });
+    state
+        .store
+        .record_restart_outcome(
+            &intent.source.agent_id,
+            &intent.operation_id,
+            intent.requested_at_ms,
+            switching,
+            processes,
+        )
+        .await
+        .map_err(super::store_error)
+}
+
+/// Read the switch's own stop in the usual way. Its saved observations
+/// stand in for that note when the backend restarted before delivery.
+pub(super) async fn switch_text(
+    state: &ServiceState,
+    mut outcomes: RestartOutcomes,
+    committed: Option<&AgentRuntimeTransitionRecordV1>,
+) -> String {
+    let mut running = Vec::new();
+    let mut unknown = false;
+    if let Some(committed) = committed {
+        let operation = &committed.intent.operation_id;
+        match look_again(state, committed).await.left {
+            LeftWork::Looked(Still(still)) => {
+                outcomes.remove(operation);
+                running = still;
+            }
+            LeftWork::Unknown => unknown = !outcomes.contains_key(operation),
+        }
+    }
+    let mut stopped = Vec::new();
+    let mut noted = Vec::new();
+    let mut seen = HashSet::new();
+    for outcome in outcomes.into_values() {
+        let Some(processes) = outcome else {
+            unknown = true;
+            continue;
+        };
+        for one in processes {
+            if let Some(program) = one.stopped {
+                stopped.push(Running {
+                    pid: one.pid,
+                    program,
+                });
+            } else if seen.insert((one.pid, one.start_time)) {
+                noted.push(Noted {
+                    pid: one.pid,
+                    start_time: one.start_time,
+                    guarded: true,
+                });
+            }
+        }
+    }
+    if !noted.is_empty() {
+        match read(move || read_still_running(&noted)).await {
+            Some(still) => running.extend(still),
+            None => unknown = true,
+        }
+    }
+    running.sort_by_key(|one| one.pid);
+    running.dedup_by_key(|one| one.pid);
+    let mut text = String::new();
+    for group in stopped.chunks(MOST_NAMED) {
+        text += &format!(
+            " Dure stopped these background processes as agreed during the restart: {}.",
+            names(group)
+        );
+    }
+    for group in running.chunks(MOST_NAMED) {
+        text += &format!(
+            " These background processes still run: {}. Check them before starting the same work again.",
+            names(group)
+        );
+    }
+    if unknown {
+        text += OTHERS_NOT_KNOWN;
+    } else if running.is_empty() {
+        text += " None of the other background processes Dure noted still run.";
+    }
+    text
 }
 
 /// What still runs of what the source of `committed` had left. A Resume goes
@@ -1244,6 +1367,7 @@ mod tests {
 
     /// The same with real processes, which this test starts and ends by the
     /// process IDs it recorded.
+    #[cfg(unix)]
     mod real {
         use std::process::{Child, Command, Stdio};
 

@@ -760,8 +760,8 @@ mod tests {
         AgentTimelineCursorV1, AgentTimelineEpochV1, MAX_AGENT_TIMELINE_TEXT_BYTES_V1,
         ProviderPermissionModeV1,
     };
+    use dure_backend_client::local_stream::LocalListener;
     use futures_util::{SinkExt, StreamExt};
-    use tokio::net::UnixListener;
     use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     use super::*;
@@ -800,9 +800,9 @@ mod tests {
         tokio::task::JoinHandle<()>,
     ) {
         let mut lists = lists.into_iter();
-        let listener = UnixListener::bind(socket_path).unwrap();
+        let listener = LocalListener::bind(socket_path).unwrap();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             while let Some(Ok(message)) = socket.next().await {
                 let Message::Text(source) = message else {
@@ -856,8 +856,12 @@ mod tests {
     async fn a_reattach_goes_on_after_the_oldest_receipts_are_gone() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let first = outlive_the_first_receipt(&temporary, &service, &binding).await;
-        let (bridge, _incoming, _server) =
-            refusing_codex(&temporary.path().join("codex.sock"), &service, &binding).await;
+        let (bridge, _incoming, _server) = refusing_codex(
+            &crate::fixture_stream::endpoint(temporary.path(), "codex.sock"),
+            &service,
+            &binding,
+        )
+        .await;
 
         let replayed = service.commit_provider_event(&first).await.unwrap();
         bridge.record_session_ready(None).await.unwrap();
@@ -882,8 +886,12 @@ mod tests {
     #[tokio::test]
     async fn a_relaunch_reads_waiting_once_codex_is_up_after_the_turn_it_closed() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let (first, _first_incoming, _first_server) =
-            refusing_codex(&temporary.path().join("first.sock"), &service, &binding).await;
+        let (first, _first_incoming, _first_server) = refusing_codex(
+            &crate::fixture_stream::endpoint(temporary.path(), "first.sock"),
+            &service,
+            &binding,
+        )
+        .await;
         first.record_session_ready(None).await.unwrap();
         let replacement =
             replace_runtime_during_a_turn(&service, &binding, "codex-relaunched").await;
@@ -891,7 +899,7 @@ mod tests {
         assert!(told_failure(&page).is_some(), "until Codex is back up");
 
         let (relaunched, _incoming, _server) = refusing_codex(
-            &temporary.path().join("relaunched.sock"),
+            &crate::fixture_stream::endpoint(temporary.path(), "relaunched.sock"),
             &service,
             &replacement,
         )
@@ -906,7 +914,7 @@ mod tests {
         assert_eq!(turn_ends(&page), ["TurnFailed runtime_replaced"]);
         assert_eq!(session_starts(&page), 2);
         let (reattached, _reattached_incoming, _reattached_server) = refusing_codex(
-            &temporary.path().join("reattached.sock"),
+            &crate::fixture_stream::endpoint(temporary.path(), "reattached.sock"),
             &service,
             &replacement,
         )
@@ -970,7 +978,7 @@ mod tests {
         .enumerate()
         {
             let (bridge, _incoming, _server) = codex_listing_hooks(
-                &temporary.path().join(format!("{start}.sock")),
+                &crate::fixture_stream::endpoint(temporary.path(), format!("{start}.sock")),
                 &service,
                 &binding,
                 listed.into_iter().collect(),
@@ -1000,7 +1008,7 @@ mod tests {
             { "eventName": "stop", "source": "project", "trustStatus": "untrusted" },
         ]}]});
         let (bridge, _incoming, _server) = codex_listing_hooks(
-            &temporary.path().join("left.sock"),
+            &crate::fixture_stream::endpoint(temporary.path(), "left.sock"),
             &service,
             &binding,
             vec![skipping],
@@ -1014,10 +1022,10 @@ mod tests {
     #[tokio::test]
     async fn large_history_and_runtime_catalog_commit_through_the_bounded_event_contract() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).unwrap();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             let mut model_list_requests = 0;
             while let Some(Ok(message)) = socket.next().await {
@@ -1198,10 +1206,10 @@ mod tests {
         tokio::task::JoinHandle<()>,
         tokio::sync::mpsc::UnboundedReceiver<Value>,
     ) {
-        let listener = UnixListener::bind(socket_path).unwrap();
+        let listener = LocalListener::bind(socket_path).unwrap();
         let (sent, received) = tokio::sync::mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             while let Some(Ok(Message::Text(source))) = socket.next().await {
                 let request: Value = serde_json::from_str(&source).unwrap();
@@ -1292,10 +1300,10 @@ mod tests {
     #[tokio::test]
     async fn activity_is_busy_only_while_a_turn_runs() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).unwrap();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let _socket = accept_async(stream).await.unwrap();
         });
         let (bridge, _incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
@@ -1325,7 +1333,7 @@ mod tests {
     #[tokio::test]
     async fn a_long_paged_thread_seeds_its_newest_turns_behind_a_history_boundary() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, mut requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
 
@@ -1417,7 +1425,7 @@ mod tests {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let home = temporary.path().join("codex-home");
         let starts = rollout_home(&home, 1..=5);
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) =
             paged_bridge(&socket_path, &binding, &service, Some(home.clone())).await;
@@ -1476,7 +1484,7 @@ mod tests {
         let home = temporary.path().join("codex-home");
         // The rollout starts after the window's oldest turn.
         rollout_home(&home, 3..=5);
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, Some(home)).await;
 
@@ -1508,10 +1516,10 @@ mod tests {
         tokio::task::JoinHandle<()>,
         tokio::sync::mpsc::UnboundedReceiver<Value>,
     ) {
-        let listener = UnixListener::bind(socket_path).unwrap();
+        let listener = LocalListener::bind(socket_path).unwrap();
         let (sent, received) = tokio::sync::mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             while let Some(Ok(Message::Text(source))) = socket.next().await {
                 let request: Value = serde_json::from_str(&source).unwrap();
@@ -1586,7 +1594,7 @@ mod tests {
         ),
     ) -> (Vec<Value>, Vec<(String, Value)>) {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, mut requests) = server(&socket_path);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
         bridge.reconcile_history(paged_resume(), 0).await.unwrap();
@@ -1691,7 +1699,7 @@ mod tests {
     #[tokio::test]
     async fn a_paged_thread_read_to_its_start_seeds_its_whole_history() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, mut requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
 
@@ -1712,7 +1720,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_paged_thread_seeds_nothing() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, mut requests) = paged_thread_server(&socket_path, &[(None, &[], None)]);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
 
@@ -1741,7 +1749,7 @@ mod tests {
     #[tokio::test]
     async fn paging_back_stops_at_turns_the_timeline_already_holds() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, mut requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
         // An earlier attach seeded the thread's first three turns from a
@@ -1801,7 +1809,7 @@ mod tests {
     async fn a_thread_read_to_its_start_completes_the_moved_history() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         assert!(!binding.history_complete);
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
 
@@ -1818,7 +1826,7 @@ mod tests {
     #[tokio::test]
     async fn a_window_after_held_history_leaves_the_history_incomplete() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
         bridge
@@ -1903,7 +1911,7 @@ mod tests {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let home = temporary.path().join("codex-home");
         let starts = rollout_home(&home, 1..=5);
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) =
             paged_bridge(&socket_path, &binding, &service, Some(home.clone())).await;
@@ -1953,7 +1961,7 @@ mod tests {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let home = temporary.path().join("codex-home");
         let starts = rollout_home(&home, 1..=5);
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) =
             paged_bridge(&socket_path, &binding, &service, Some(home.clone())).await;
@@ -2037,7 +2045,7 @@ mod tests {
     #[tokio::test]
     async fn a_limited_turn_keeps_the_reset_of_the_window_reported_full() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
         let notify = |method: &'static str, params: Value| JsonRpcSocketIncomingV1 {
@@ -2134,7 +2142,7 @@ mod tests {
     #[tokio::test]
     async fn a_compaction_is_a_summary_row_in_its_turn() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
         *bridge.active_turn.lock().await = Some(ActiveTurn {
@@ -2557,7 +2565,7 @@ mod tests {
     #[tokio::test]
     async fn a_diverged_answer_finishes_as_codex_recorded_it() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
         store_diverged_answer(&bridge).await;
@@ -2596,11 +2604,11 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .extend_from_slice(items);
-        let socket_path = folder.join(name);
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        let socket_path = crate::fixture_stream::endpoint(folder, name);
+        let listener = LocalListener::bind(&socket_path).unwrap();
         let page = json!({ "data": [&running], "nextCursor": null });
         tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             while let Some(Ok(Message::Text(source))) = socket.next().await {
                 let request: Value = serde_json::from_str(&source).unwrap();
@@ -2977,7 +2985,7 @@ mod tests {
             }})
         };
         for name in ["earlier.sock", "later.sock"] {
-            let socket_path = temporary.path().join(name);
+            let socket_path = crate::fixture_stream::endpoint(temporary.path(), name);
             let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
             let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
             bridge
@@ -3028,7 +3036,7 @@ mod tests {
     async fn a_reattach_keeps_a_diverged_answer_until_its_turn_ended() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let attach = |name: &str| {
-            let socket_path = temporary.path().join(name);
+            let socket_path = crate::fixture_stream::endpoint(temporary.path(), name);
             let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
             (socket_path, server)
         };
@@ -3085,7 +3093,7 @@ mod tests {
     async fn a_reattach_resumes_the_chat_turn_codex_reports_without_its_client_id() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let attach = |name: &str| {
-            let socket_path = temporary.path().join(name);
+            let socket_path = crate::fixture_stream::endpoint(temporary.path(), name);
             let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
             (socket_path, server)
         };
@@ -3171,7 +3179,7 @@ mod tests {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let home = temporary.path().join("codex-home");
         rollout_home(&home, 1..=5);
-        let socket_path = temporary.path().join("app.sock");
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, Some(home)).await;
         bridge
@@ -3230,11 +3238,11 @@ mod tests {
     #[tokio::test]
     async fn steering_targets_the_active_provider_turn_without_replacing_its_identity() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).unwrap();
         let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             while let Some(Ok(Message::Text(source))) = socket.next().await {
                 let request: Value = serde_json::from_str(&source).unwrap();
@@ -3358,10 +3366,10 @@ mod tests {
     #[tokio::test]
     async fn a_steer_codex_never_answered_says_so() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).unwrap();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             while let Some(Ok(Message::Text(source))) = socket.next().await {
                 let request: Value = serde_json::from_str(&source).unwrap();
@@ -3441,11 +3449,11 @@ mod tests {
         use std::io::Write as _;
 
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).unwrap();
         let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             let mut turns = 0;
             while let Some(Ok(Message::Text(source))) = socket.next().await {
@@ -3612,11 +3620,11 @@ mod tests {
 
     async fn connector_answers(late: bool) {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
-        let socket_path = temporary.path().join("app.sock");
-        let listener = UnixListener::bind(&socket_path).unwrap();
+        let socket_path = crate::fixture_stream::endpoint(temporary.path(), "app.sock");
+        let listener = LocalListener::bind(&socket_path).unwrap();
         let (answered, mut answers) = tokio::sync::mpsc::unbounded_channel();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = crate::fixture_stream::accepted(&listener).await;
             let mut socket = accept_async(stream).await.unwrap();
             let ask = |id: u64| {
                 json!({ "id": id, "method": "mcpServer/elicitation/request", "params": {

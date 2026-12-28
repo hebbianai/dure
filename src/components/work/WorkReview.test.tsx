@@ -8,6 +8,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useWorkReview } from "@/components/work/WorkReview";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { conversationKey, type TeamListedConversation } from "@/lib/team/teamModel";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
@@ -38,7 +40,7 @@ const patch = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -9 +9 @@\n-o
 const place = (profile: string) => draftPlace(conversationKey(profile, "dm"));
 const draft = (profile: string) => draftAt(useComposerDrafts.getState(), place(profile)).body;
 
-function Fixture({ server = false, write = true }: { server?: boolean; write?: boolean }) {
+function Fixture({ server = false, write = true, silent = false }: { server?: boolean; write?: boolean; silent?: boolean }) {
 	const profile = server ? "server" : "local";
 	const app: Agent = {
 		id: "a", name: "developer", projectId: server ? "r" : "p", provider: "codex",
@@ -64,13 +66,13 @@ function Fixture({ server = false, write = true }: { server?: boolean; write?: b
 		lastReadSeq: 1, unread: 0, mentions: 0, granted: write ? ["message.post"] : [],
 	};
 	const open = useWorkSideStore((state) => state.byRow.get(row.key)?.open === true);
-	const review = useWorkReview(row, listed, open);
+	const review = useWorkReview(silent ? { ...row, direct: undefined } : row, silent ? undefined : listed, open);
 	return <TooltipProvider>{open ? review.panel : review.action}</TooltipProvider>;
 }
 
 describe("reviewing work from a direct conversation", () => {
 	beforeEach(() => {
-		useStore.setState({ projects: [local, remote], agents: [] });
+		useStore.setState({ projects: [local, remote], agents: [], sessionAgentRuntimeState: {} });
 		useWorkSideStore.setState({ byRow: new Map() });
 		useComposerDrafts.setState({ drafts: new Map() });
 		mocks.stat.mockReset().mockResolvedValue(stats);
@@ -79,7 +81,80 @@ describe("reviewing work from a direct conversation", () => {
 			review: { ...stats, diff: patch, worktreePath: "/repo" },
 		});
 	});
-	afterEach(cleanup);
+	afterEach(() => {
+		cleanup();
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+		useBackendCompatibilityStore.setState({ backends: [] });
+	});
+
+	it.each([false, true])("reads only the agent's checkout on demand without a conversation (server %s)", async (server) => {
+		render(<Fixture server={server} silent />);
+		expect(mocks.read).not.toHaveBeenCalled();
+		const label = server ? t("work.review.open") : t("work.review.files", { n: 1, base: "main" });
+		const action = await screen.findByText(label);
+		if (server) expect(mocks.stat).not.toHaveBeenCalled();
+		else expect(mocks.stat).toHaveBeenCalledExactlyOnceWith("/repo");
+		fireEvent.click(action);
+		fireEvent.click(await screen.findByLabelText("a.ts", {}, { timeout: 5000 }));
+		expect(mocks.read).toHaveBeenCalledExactlyOnceWith(server ? "build" : null,
+			expect.objectContaining({ path: "/repo", sourceSessionId: "s" }));
+		fireEvent.click(screen.getByText("Choose added line"));
+		expect(screen.queryByText(t("work.review.quote", { n: 9 }))).toBeNull();
+		expect(useComposerDrafts.getState().drafts.size).toBe(0);
+		act(() => useWorkSideStore.getState().close(`${server ? "server" : "local"}\na`));
+		expect(screen.getByText(label)).toBeTruthy();
+	});
+
+	it("refreshes a silent agent's clean checkout after its turn finishes, without polling", async () => {
+		vi.useFakeTimers();
+		const runtime = {
+			terminalEpoch: "epoch", revision: "1", observedThroughOutputSeq: "1", source: "provider_event",
+			lifecycle: "running", activity: "waiting", attention: "none", turnCompletedCount: "1",
+		} as const;
+		useStore.setState({ sessionAgentRuntimeState: { s: runtime } });
+		mocks.stat.mockResolvedValueOnce({ ...stats, files: [] });
+		render(<Fixture silent />);
+		const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+		await pass(299);
+		expect(mocks.stat).not.toHaveBeenCalled();
+		expect(screen.queryByRole("button")).toBeNull();
+		await pass(1);
+		expect(mocks.stat).toHaveBeenCalledExactlyOnceWith("/repo");
+		expect(screen.queryByRole("button")).toBeNull();
+		act(() => useStore.setState({ sessionAgentRuntimeState: {
+			s: { ...runtime, revision: "2", activity: "working" }, other: { ...runtime, turnCompletedCount: "2" },
+		} }));
+		await pass(10_000);
+		expect(mocks.stat).toHaveBeenCalledOnce();
+		act(() => useStore.setState({ sessionAgentRuntimeState: {
+			s: { ...runtime, revision: "3", turnCompletedCount: "2" },
+		} }));
+		await pass(300);
+		expect(mocks.stat).toHaveBeenCalledTimes(2);
+		expect(screen.getByText(t("work.review.files", { n: 1, base: "main" }))).toBeTruthy();
+	});
+
+	it("drops the on-demand review while the agent's server is unreachable", () => {
+		const view = render(<Fixture server silent />);
+		const action = () => screen.queryByText(t("work.review.open"));
+		expect(action()).toBeTruthy();
+		act(() => useBackendCompatibilityStore.setState({
+			backends: [{ profileId: "server", remote: null, kind: "unreachable" }],
+		}));
+		expect(action()).toBeNull();
+		act(() => useBackendCompatibilityStore.setState({ backends: [] }));
+		expect(action()).toBeTruthy();
+		const list = directConversations();
+		const state = list.getState();
+		vi.spyOn(list, "getState").mockReturnValue({
+			...state, sources: [{ profile: "server", state: "unreachable", notSent: [] }],
+		});
+		view.rerender(<Fixture server silent />);
+		expect(action()).toBeNull();
+		expect(mocks.stat).not.toHaveBeenCalled();
+		expect(mocks.read).not.toHaveBeenCalled();
+	});
 
 	it("opens once and adds a selected line to the existing draft without posting", async () => {
 		useComposerDrafts.getState().change(place("local"), () => ({ body: "Please review" }));
@@ -114,14 +189,14 @@ describe("reviewing work from a direct conversation", () => {
 		expect(draft("server")).toBe("");
 	});
 
-	it("hides a clean local comparison and keeps an unknown comparison reachable", async () => {
+	it.each([false, true])("hides a clean local comparison and keeps an unknown comparison reachable (silent %s)", async (silent) => {
 		mocks.stat.mockResolvedValueOnce({ ...stats, files: [] });
-		const first = render(<Fixture />);
+		const first = render(<Fixture silent={silent} />);
 		await waitFor(() => expect(mocks.stat).toHaveBeenCalledOnce());
 		expect(screen.queryByRole("button")).toBeNull();
 		first.unmount();
 		mocks.stat.mockRejectedValueOnce(new Error("offline"));
-		render(<Fixture />);
+		render(<Fixture silent={silent} />);
 		await waitFor(() => expect(mocks.stat).toHaveBeenCalledTimes(2));
 		expect(screen.getByText(t("work.review.open"))).toBeTruthy();
 	});

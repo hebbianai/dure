@@ -146,6 +146,8 @@ export function createHomeListing(
 ) {
 	let first: StartedTalk | undefined;
 	let stopMinutes: (() => void) | undefined;
+	/** The list a pull was bound to: one that stands through a render is bound once. */
+	let pulled: HTMLElement | undefined;
 	const ends = chat && createSecretEnds(chat.visible);
 	const arrangements = createHostArrangements();
 	const chatRequests = chat
@@ -168,7 +170,10 @@ export function createHomeListing(
 		query: personalCommands.hubPersonalQuery,
 		watch: watchCommands.hubPersonalWatch,
 		storage: localStorage,
-		changed: said,
+		changed: (id) => {
+			messages.listed(inbox.sources());
+			said(id);
+		},
 	});
 	const current = () => {
 		const { reports, serverListings, hubs, servers, hubSessions, hubLayouts, lastConversation } = state();
@@ -298,7 +303,9 @@ export function createHomeListing(
 			stopMinutes?.();
 			stopMinutes = body && !body.querySelector(".work-results") ? followWorkingMinutes(body) : undefined;
 			ends?.mount(strip);
-			if (body && strip) attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
+			if (!body || !strip || body === pulled) return;
+			pulled = body;
+			attachPullToRefresh(body, strip, refresh, () => body.scrollTop);
 		},
 		/** What home lists changed, whichever screen shows: remember it, so home
 		 * only reads it. */

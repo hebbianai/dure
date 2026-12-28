@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.3.93",
+  "version": "0.3.94",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -141,6 +141,7 @@
     "test:hmux-claude-hook-identity": "python3 scripts/qa/managed-claude-hook-identity-test.py",
     "test:codex-permission-settings": "node scripts/qa/codex-permission-settings.mjs",
     "test:codex-turn-settings": "node scripts/qa/codex-turn-settings.mjs",
+    "test:claude-turn-settings": "node scripts/qa/claude-turn-settings.mjs",
     "test:hmux-claude-approval-dialogs": "python3 scripts/qa/claude-approval-dialogs.py",
     "test:hmux-claude-account-move": "node scripts/run-hmux-tests.mjs -- node scripts/qa/claude-account-move-smoke.mjs",
     "test:hmux-claude-unattended-start": "node scripts/run-hmux-tests.mjs -- node scripts/qa/claude-unattended-start-smoke.mjs",
@@ -378,7 +379,8 @@
   "pnpm": {
     "patchedDependencies": {
       "dockview-core@7.0.4": "patches/dockview-core@7.0.4.patch",
-      "@radix-ui/react-scroll-area@1.4.3": "patches/@radix-ui__react-scroll-area@1.4.3.patch"
+      "@radix-ui/react-scroll-area@1.4.3": "patches/@radix-ui__react-scroll-area@1.4.3.patch",
+      "mdast-util-gfm-autolink-literal@2.0.1": "patches/mdast-util-gfm-autolink-literal@2.0.1.patch"
     }
   }
 }

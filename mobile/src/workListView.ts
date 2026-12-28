@@ -26,7 +26,7 @@ import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from 
 import { stateWords, workingWords } from "./workingTurn";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
-import { bindPressHold } from "./pressHold";
+import { bindPressHold, type PressHoldHooks } from "./pressHold";
 import { providerGlyph } from "./providerGlyph";
 import { isServer } from "./personalPlaces";
 import { compactTime } from "./relativeTime";
@@ -84,13 +84,18 @@ export interface WorkRowsModel {
 /** The conversation open under the list (`lastConversation.ts`). */
 export type CurrentConversation = LastConversation;
 
-export interface WorkRowsActions extends WaitActions {
+export interface WorkRowGestures extends Pick<PressHoldHooks, "pressing"> {
+	/** A listing that landed during a press may have removed or changed the target. */
+	readonly currentItem?: (item: WorkItem) => WorkItem | undefined;
+	/** Measure the row before opening its menu replaces the list. */
+	readonly hold: (row: UnifiedRow, anchor: MenuAnchor) => void;
+}
+
+export interface WorkRowsActions extends WaitActions, Partial<WorkRowGestures> {
 	readonly openFailedStart?: (key: string) => void;
 	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]> & { match?: number }) => void;
 	/** The person folded a group, or opened it again. */
 	readonly fold?: (key: string, folded: boolean) => void;
-	/** A row was held: its menu stands over everything (`app.ts`). */
-	readonly hold?: (row: UnifiedRow, anchor: MenuAnchor) => void;
 }
 
 
@@ -384,10 +389,14 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		!!status || state.namesState || away !== undefined || (what !== undefined && "namesState" in what && what.namesState === true);
 	button.append(lead(item, opening, namesState), body);
 	const go = press(item, actions);
-	if (go) button.addEventListener("click", go);
+	if (go) button.addEventListener("click", () => {
+		const current = actions.currentItem ? actions.currentItem(item) : item;
+		if (current) press(current, actions)?.();
+	});
 	else button.disabled = true;
 	const hold = actions.hold;
-	if (view?.row.source.reachable && hold) bindPressHold(button, { hold: (rect) => hold(view.row, rect) });
+	if (view?.row.source.reachable && hold) bindPressHold(button, { pressing: actions.pressing, hold: (rect) => hold(view.row, rect) });
+	else if (actions.pressing) bindPressHold(button, { pressing: actions.pressing });
 	item$.append(button);
 	return item$;
 }
@@ -572,11 +581,16 @@ function messageRows(
 		when.dateTime = new Date(message.createdAtMs).toISOString();
 		head.append(element("span", "work-row__name", name), when);
 		const excerpt = element("span", "work-match__excerpt");
+		const [before = "", after = ""] =
+			message.shownAs === "local" ? t("work.conversations.yours", { text: "\n" }).split("\n") : [];
+		excerpt.append(before);
 		for (const part of messageExcerpt(message.body, search.query))
 			excerpt.append(part.match ? element("mark", undefined, part.text) : part.text);
+		excerpt.append(after);
 		const detail = alike.size > 1 ? `${where} · ${short(id)}` : where;
 		body.append(head, excerpt, element("span", "work-row__facts", detail));
 		button.append(body);
+		if (actions.pressing) bindPressHold(button, { pressing: actions.pressing });
 		button.addEventListener("click", () => actions.openTalk?.({ ...talk, match: message.seq }));
 		const row = element("li", "work-row");
 		row.append(button);
@@ -609,7 +623,7 @@ export function renderSearchResults(
 	const rows = found.length ? [heading, renderWorkRows("found", found, model, actions)] : [];
 	const matches = messages?.hits.length ? messageRows(messages.hits, search, model, actions) : [];
 	rows.push(...matches);
-	if (!rows.length && !messages?.pending && !messages?.missed.length)
+	if (!rows.length && !messages?.pending)
 		rows.push(heading, element("p", "work-search__none", t("work.search.none")));
 	const status = (words: string) => {
 		const line = element("p", "work-search__none", words);

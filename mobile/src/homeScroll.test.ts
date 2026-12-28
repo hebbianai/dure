@@ -290,7 +290,6 @@ describe("the focus across a render", () => {
 	it("keeps the results position while a narrow window hides the sidebar", () => {
 		const list = (hidden: boolean) => {
 			document.body.innerHTML = `<div class="${hidden ? "workspace--detail" : "workspace"}"><input class="work-search__input"><div class="home__body"><ul data-list="messages"></ul></div></div>`;
-			if (hidden) return;
 			vi.spyOn(body(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, VIEW));
 			vi.spyOn(body().querySelector("ul")!, "getBoundingClientRect").mockImplementation(
 				() => new DOMRect(0, 23 - body().scrollTop, 300, 1200),
@@ -300,8 +299,8 @@ describe("the focus across a render", () => {
 		list(false);
 		body().scrollTop = 280;
 		render(() => list(true));
-		// A display:none scroll owner reports zero.
-		body().scrollTop = 0;
+		// The hidden drawer still has a scroll range while a conversation is open.
+		expect(body().scrollTop).toBe(280);
 		render(() => list(false));
 		expect(body().scrollTop).toBe(280);
 	});

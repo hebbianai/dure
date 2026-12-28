@@ -37,6 +37,7 @@ base64 = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, optional = true }
 dirs = { workspace = true, optional = true }
 fs2.workspace = true
+hebbian-bounded-process = { path = "../../../crates/hebbian-bounded-process", optional = true }
 hmux-host = { path = "../hmux-host", default-features = false }
 hmux-local-platform = { path = "../hmux-local-platform" }
 hmux-session-protocol = { path = "../hmux-session-protocol" }
@@ -53,7 +54,6 @@ tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 hebbian-process-sampler = { path = "../../../crates/hebbian-process-sampler", optional = true }
-hebbian-bounded-process = { path = "../../../crates/hebbian-bounded-process", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

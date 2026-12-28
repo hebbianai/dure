@@ -3,8 +3,10 @@ use crate::agent_start;
 use std::sync::Weak;
 
 #[path = "cloud_place_tests.rs"]
+#[cfg(unix)]
 mod cloud_place_tests;
 #[path = "cloud_resume_tests.rs"]
+#[cfg(unix)]
 mod cloud_resume;
 #[path = "folder_question_tests.rs"]
 mod folder_questions;
@@ -57,10 +59,12 @@ pub(super) async fn backend_launching(
     (root, state, launcher, deliverer)
 }
 
+#[cfg(unix)]
 type Conversations =
     crate::agent_conversation::AgentConversationService<dure_app_sqlite::SqliteDomainStore>;
 
 /// Serves Codex Chats with the real runtime manager, whose Codex is `script`.
+#[cfg(unix)]
 fn install_codex_chat(
     root: &TempDir,
     state: &mut ServiceState,
@@ -70,6 +74,7 @@ fn install_codex_chat(
     serve_codex_chat(&dir, None, &dir, state, script)
 }
 
+#[cfg(unix)]
 fn serve_codex_chat(
     dir: &Path,
     hmux_runtime: Option<&Path>,
@@ -143,6 +148,11 @@ pub(super) async fn start(
     let mut wire = orchestration_backend_request(state, "start", "", Value::Null);
     wire.operation = agent_start::OPERATION.into();
     wire.expected.required_capabilities = vec![agent_start::CAPABILITY.into()];
+    if body.get("startedByAgent").is_some() {
+        wire.expected
+            .required_capabilities
+            .push("agent_spawn.started_by_agent.v1".into());
+    }
     wire.body = body;
     dispatch(state, &wire).await
 }
@@ -521,14 +531,17 @@ async fn assert_manager_snapshot(state: ServiceState, child_id: Value) {
     wire.connection = Some(BackendConnection {
         mode: PERSISTENT_CONNECTION_MODE.into(),
     });
-    let (client, server) = tokio::net::UnixStream::pair().unwrap();
+    let (client, server) = crate::fixture_stream::pair().await;
     let task = tokio::spawn(crate::agent_manager::handle_subscription(
         Arc::new(state),
         BufReader::new(server),
         wire,
     ));
     let mut lines = BufReader::new(client).lines();
-    let frame = async |lines: &mut tokio::io::Lines<BufReader<tokio::net::UnixStream>>| -> Value {
+    let frame = async |lines: &mut tokio::io::Lines<
+        BufReader<dure_backend_client::local_stream::LocalStream>,
+    >|
+           -> Value {
         let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
             .await
             .unwrap()
@@ -649,6 +662,7 @@ async fn preparation_and_provider_refusal_leave_no_folder_registration_or_note()
 
 /// A login Codex says is signed out refuses a Chat while nothing is recorded,
 /// so trying again leaves no second Run or conversation (#3532).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_signed_out_chat_login_leaves_no_run_folder_or_conversation() {
     use dure_app::AgentSpawnJournalStore;
@@ -846,6 +860,70 @@ fn client_note(key: &str, place: Value) -> Value {
         "clientId":super::client_outbox_tests::COMPUTER,"agentId":"agent-on-the-computer"
     });
     request
+}
+
+#[tokio::test]
+async fn an_agent_origin_requires_its_capability_and_only_accepts_true() {
+    assert!(control_plane_capabilities().contains(&"agent_spawn.started_by_agent.v1".to_string()));
+    let (root, state, launcher, _) = backend().await;
+    let mut body = cli_note("origin", &root);
+    body["startedByAgent"] = json!(true);
+    assert!(!agent_start::supported(
+        &body,
+        &[agent_start::CAPABILITY.into()]
+    ));
+    for invalid in [json!(false), Value::Null, json!("agent")] {
+        body["startedByAgent"] = invalid;
+        assert_eq!(
+            start(&state, body.clone()).await.unwrap_err().code,
+            "agent_spawn_request_invalid"
+        );
+    }
+    assert!(launcher.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_retry_keeps_the_remote_caller_when_its_lookup_fails_but_rejects_another() {
+    let (root, state, launcher, _) = backend().await;
+    let personal = cli_note("retry", &root);
+    let remote = client_note("retry", personal["place"].clone());
+    let mut prepare = remote.clone();
+    prepare["prepareOnly"] = json!(true);
+    start(&state, prepare).await.unwrap();
+    let original = recorded(&state, "retry").await.plan;
+    for (field, value) in [
+        ("agentId", "another-agent"),
+        ("clientId", "computer-fedcba9876543210"),
+    ] {
+        let mut changed = remote.clone();
+        changed["parentClient"][field] = json!(value);
+        assert_eq!(
+            start(&state, changed).await.unwrap_err().code,
+            "agent_spawn_idempotency_conflict"
+        );
+    }
+    assert!(launcher.requests().is_empty());
+    let sent = start(&state, personal).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded");
+    assert_eq!(sent["conversation"], Value::Null);
+    assert_eq!(recorded(&state, "retry").await.plan, original);
+    start(&state, remote).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_retry_cannot_add_a_remote_caller_when_its_lookup_recovers() {
+    let (root, state, launcher, _) = backend().await;
+    let mut first = cli_note("retry", &root);
+    first["startedByAgent"] = json!(true);
+    let remote = client_note("retry", first["place"].clone());
+    start(&state, first).await.unwrap();
+    let original = recorded(&state, "retry").await.plan;
+    assert!(original.request.parent_client.is_none());
+    let replay = start(&state, remote).await.unwrap();
+    assert_eq!(replay["conversation"], Value::Null);
+    assert_eq!(recorded(&state, "retry").await.plan, original);
+    assert_eq!(launcher.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -1155,6 +1233,7 @@ async fn new_and_run_cannot_launch_remote_cloud_with_only_the_shipped_writers() 
     assert!(!repository.path().join(".worktrees").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn new_cloud_reaches_work_without_a_local_agent_or_worktree() {
     let (root, mut state, launcher, deliverer) = backend().await;
@@ -1203,27 +1282,32 @@ echo '{"type":"turn.completed"}'
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn codex_cloud_reports_a_lost_client_once_and_resumes_only_on_send_after_restart() {
     lost_codex_cloud_client(NextTurn::Explicit).await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn codex_cloud_tells_the_lead_even_when_queued_input_started_the_next_turn() {
     lost_codex_cloud_client(NextTurn::Running).await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn codex_cloud_tells_the_lead_even_when_the_queued_turn_already_finished() {
     lost_codex_cloud_client(NextTurn::Finished).await;
 }
 
+#[cfg(unix)]
 enum NextTurn {
     Explicit,
     Running,
     Finished,
 }
 
+#[cfg(unix)]
 async fn lost_codex_cloud_client(next: NextTurn) {
     use super::child_result_delivery_tests::*;
     use crate::agent_conversation_outcome::observe_agent;
@@ -1512,6 +1596,7 @@ fi
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn codex_cloud_recovers_one_lost_turn_on_restart() {
     recover_codex_cloud_turn(true).await;
@@ -1519,11 +1604,13 @@ async fn codex_cloud_recovers_one_lost_turn_on_restart() {
 
 /// The launch is refused without the folder, but its lost turn must not
 /// read as working until someone resumes the agent.
+#[cfg(unix)]
 #[tokio::test]
 async fn codex_cloud_ends_a_lost_turn_even_when_its_folder_is_gone() {
     recover_codex_cloud_turn(false).await;
 }
 
+#[cfg(unix)]
 async fn recover_codex_cloud_turn(folder: bool) {
     use super::child_result_delivery_tests::*;
     use crate::timeline_bridge_test_support::newest_page;
@@ -1927,7 +2014,6 @@ async fn phone_failed_starts_wake_the_personal_watch_on_failure_and_discard() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_failed_starts_follow_the_run_with_and_without_a_screen() {
-    use crate::phone_hub::test_support::attach_as;
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
     use dure_hub_protocol::hello::HubRequest;
 
@@ -1961,15 +2047,19 @@ async fn phone_failed_starts_follow_the_run_with_and_without_a_screen() {
     let expected = json!({"startFailedAtMs":run.updated_at_ms,
         "stage":"runtime_launch","reason":"agent_runtime_workspace_unavailable"});
     assert_eq!(listed().await[0]["failedStart"], expected);
-    let screen = attach_as(
-        &state.phone_hub,
-        "stable",
-        Arc::new(super::notice_tests::QuietScreen),
-    )
-    .await
-    .unwrap();
-    assert_eq!(listed().await[0]["failedStart"], expected);
-    drop(screen);
+    #[cfg(unix)]
+    {
+        use crate::phone_hub::test_support::attach_as;
+        let screen = attach_as(
+            &state.phone_hub,
+            "stable",
+            Arc::new(super::notice_tests::QuietScreen),
+        )
+        .await
+        .unwrap();
+        assert_eq!(listed().await[0]["failedStart"], expected);
+        drop(screen);
+    }
     for _ in 0..2 {
         assert!(remove(&run).await.removed);
     }
@@ -1999,6 +2089,7 @@ async fn phone_failed_starts_follow_the_run_with_and_without_a_screen() {
     state.phone_hub.shutdown().await;
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_failed_starts_include_chat_before_its_runtime_is_recorded() {
     let (root, mut state, _, _) = fixture(vec![]).await;
@@ -2397,6 +2488,7 @@ async fn a_start_whose_run_was_discarded_after_its_plan_keeps_no_note() {
 
 /// Only the provider's Chat runtime can say that a failed Chat left nothing
 /// running.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_chat_is_discarded_once_its_runtime_says_nothing_runs() {
     use dure_app::AgentTimelineStore as _;
@@ -2568,6 +2660,7 @@ async fn a_run_whose_provider_started_unrecorded_is_not_discarded() {
 
 /// A launch that Hmux really began leaves its record unfinished, and a retry
 /// leaves another for its successor. Both are settled by a discard (#3532).
+#[cfg(unix)]
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; run pnpm test:hmux-failed-start"]
 async fn a_start_whose_host_failed_twice_is_discarded_with_real_hmux() {

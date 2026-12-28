@@ -8,6 +8,7 @@ import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import { profileHostLink } from "./backend-profiles.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
 import { folderTrustGuidance, openInApp, startupGateGuidance, stoppedAtStartupGate, watchedStartupGate } from "./run-startup-gate.mjs";
+import { startWaitLines } from "./start-wait.mjs";
 import { cloudStepGuidance } from "./cloud-steps.mjs";
 import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
@@ -348,8 +349,11 @@ function runReceiptError(report, token, presentation) {
   const detail = recovery?.error_code === code && typeof recovery.error_detail === "string"
     ? recovery.error_detail
     : null;
+  // Text receipts already print the observed wait. Include its commands in the JSON summary too.
+  const guidance = runReceiptGuidance(report, presentation);
+  const wait = startWaitLines(report.startWait, report.source?.profileId);
   return { stage: token(recovery?.stage ?? recovery?.inputs?.stage), code, detail,
-    message: runReceiptGuidance(report, presentation) };
+    message: wait.length ? [...wait, guidance].filter(Boolean).join("\n") : guidance };
 }
 
 /** App capability: presentation requests may carry the Run's `parent`, the
@@ -798,7 +802,8 @@ export function formatRunPresentation(presentation) {
     return `pane\tfailed (${presentation.error.code}); the Run continues headlessly. ${presentation.error.message}`;
   }
   if (presentation.state === "background" && presentation.reason) {
-    return `pane\tbackground (${presentation.reason}); the Run continues without a pane.`;
+    return `pane\tbackground (${presentation.reason}); the Run continues without a pane. ` +
+      `dure runs open ${presentation.agent?.agentId ?? "AGENT"} --space ID gives it one.`;
   }
   return "pane\theadless";
 }

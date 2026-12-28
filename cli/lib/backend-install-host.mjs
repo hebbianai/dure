@@ -10,6 +10,8 @@ import {
   LOGOUT_FACTS_SCRIPT,
   stopsAtLogout,
 } from "./host-lingering.mjs";
+import { integrationCommand } from "./integration-commands-help.mjs";
+import { INSTALLABLE_PROVIDERS } from "./orchestration-integration-target.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 
 // What `dure backend install` runs on the host and how it reads the answers.
@@ -708,6 +710,29 @@ const NO_CLEANUP = Object.freeze({
   incomplete: null,
 });
 
+// Keep the doctor's per-provider finding, without copying paths or commands
+// from its details. The host may run an older doctor with no details.
+function readinessAdvice(dependency) {
+  if (dependency.id === "orchestration-integration") {
+    const details = records(dependency.details);
+    const findings = INSTALLABLE_PROVIDERS.flatMap((id) => {
+      const status = details.find(({ provider }) => provider === id)?.status;
+      if (!["missing", "outdated", "invalid"].includes(status)) return [];
+      const action = status === "missing" ? "install" : "status";
+      return [{ id, status, command: integrationCommand(action, id) }];
+    });
+    if (findings.some(({ status }) => status === "missing")) {
+      return {
+        fixCommand: findings.length === 1 ? findings[0].command : null,
+        guidance: "To reach a running terminal agent, dure send --backend needs its inbox. " +
+          "Before starting one, a person can approve a missing integration globally for the provider in use. " +
+          findings.map(({ id, status, command }) => `${id} (${status}): ${command}`).join(". "),
+      };
+    }
+  }
+  return { fixCommand: hostText(dependency.fixCommand), guidance: hostText(dependency.guidance) };
+}
+
 /** Every dependency the host still misses, from `dure doctor` with the fresher
  * entry `dure backend prepare` reported in place of doctor's, and the start at
  * boot. A chat runtime that the first Claude chat can download isn't missing. */
@@ -726,7 +751,6 @@ export function hostReadiness(steps) {
       id: hostText(dependency.id),
       label: hostText(dependency.label) ?? hostText(dependency.id),
       state: hostText(dependency.state),
-      fixCommand: hostText(dependency.fixCommand),
-      guidance: hostText(dependency.guidance),
+      ...readinessAdvice(dependency),
     }));
 }

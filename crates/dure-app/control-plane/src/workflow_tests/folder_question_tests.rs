@@ -1,8 +1,10 @@
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::folder_questions::{DECLINED, FolderHold, LIST, SETTLE, WAITING};
+#[cfg(unix)]
 use crate::owner_write_access::tests::Accounts;
 use crate::provider_credential_profile::{
     NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
@@ -783,6 +785,7 @@ async fn a_worktree_its_repository_does_not_cover_is_asked_about_itself() {
 
 /// A repository others could change is never named: the person's own private
 /// group is not others.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_worktree_start_names_a_repository_only_its_owner_can_write() {
     let mut on = untrusting().await;
@@ -1060,6 +1063,7 @@ async fn a_scheduled_run_ends_when_the_person_does_not_trust_its_folder() {
 #[cfg(unix)]
 #[tokio::test]
 async fn ending_a_run_whose_account_is_gone_leaves_its_schedule_on() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
 
     let on = untrusting().await;
@@ -1263,8 +1267,11 @@ fn commit_repository(folder: &Path) {
         "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
         "commit", "--quiet", "--allow-empty", "-m", "Initial",
     ]);
-    let mode = fs::metadata(folder).unwrap().permissions().mode() & !0o022;
-    fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    #[cfg(unix)]
+    {
+        let mode = fs::metadata(folder).unwrap().permissions().mode() & !0o022;
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    }
 }
 
 fn terminal(key: &str) -> Value {
@@ -1327,6 +1334,7 @@ async fn a_codex_start_waits_on_its_own_settings() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_agents_own_new_folder_is_trusted_before_it_launches() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let mut on = untrusting_chat(None).await;
@@ -1389,6 +1397,7 @@ async fn a_new_folder_below_a_linked_agents_folder_waits() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_new_folder_is_trusted_once_only_the_user_can_replace_it() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let mut on = untrusting().await;
@@ -1483,10 +1492,7 @@ async fn removing_an_agent_takes_back_the_trust_for_its_folder() {
     )
     .await;
     let folder = on._root.path().canonicalize().unwrap().join("made");
-    let mut private = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-    private.create(&folder).unwrap();
+    dure_private_files::create_private_directory(&folder).unwrap();
     state
         .credential_profiles
         .trust_made_folder(

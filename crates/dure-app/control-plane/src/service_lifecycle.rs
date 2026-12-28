@@ -22,16 +22,17 @@ use crate::managed_structured_runtime;
 
 use super::{
     BACKEND_ID, ControlPlaneError, MAX_ACTIVE_CONNECTIONS, MAX_ACTIVE_REQUESTS,
-    MAX_ACTIVE_SUBSCRIPTIONS, SERVICE_DESCRIPTOR_SCHEMA_VERSION, ServeOptions, ServiceDescriptor,
-    ServiceState, agent_conversation, agent_conversation_api, agent_operation_lock,
-    agent_runtime_recovery, assert_owner_directory, assert_owner_regular_file,
-    candidate_descriptor_path, control_plane_build_id, descriptor_hmux_identity,
-    descriptor_socket_path_is_valid, ensure_backend_root, handle_connection, now_ms, owner_file,
-    owner_store_file, provider_credential_profile, provider_extension, random_generation,
-    read_descriptor, read_replacement_intent, resolve_control_plane_executable_identity,
-    resolve_hmux_toolchain_identity, runtime_extension, schedule_runtime,
-    structured_provider_composition, structured_provider_runtime, valid_generation,
-    valid_replacement_direction, workflow_launch, workspace_git, write_descriptor,
+    MAX_ACTIVE_SUBSCRIPTIONS, MAX_ACTIVE_TURNS, SERVICE_DESCRIPTOR_SCHEMA_VERSION, ServeOptions,
+    ServiceDescriptor, ServiceState, agent_conversation, agent_conversation_api,
+    agent_operation_lock, agent_runtime_recovery, assert_owner_directory,
+    assert_owner_regular_file, candidate_descriptor_path, control_plane_build_id,
+    descriptor_hmux_identity, descriptor_socket_path_is_valid, ensure_backend_root,
+    handle_connection, now_ms, owner_file, owner_store_file, provider_credential_profile,
+    provider_extension, random_generation, read_descriptor, read_replacement_intent,
+    resolve_control_plane_executable_identity, resolve_hmux_toolchain_identity, runtime_extension,
+    schedule_runtime, structured_provider_composition, structured_provider_runtime,
+    valid_generation, valid_replacement_direction, workflow_launch, workspace_git,
+    write_descriptor,
 };
 
 mod bound_socket;
@@ -908,6 +909,7 @@ async fn prepare_control_plane(
             &descriptor.generation,
             &options.home,
         ),
+        mail: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             &options.home,
             hmux_identity.clone(),
@@ -1005,7 +1007,9 @@ async fn prepare_control_plane(
         // the last still has someone to hear the answer.
         stop_slots: Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS)),
         subscription_slots: Arc::new(Semaphore::new(MAX_ACTIVE_SUBSCRIPTIONS)),
+        turn_slots: Arc::new(Semaphore::new(MAX_ACTIVE_TURNS)),
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
+        heavy_turns: Arc::new(crate::heavy_turn::HeavyTurns::load(&root)),
         storage_inspection: Default::default(),
         replacement: replacement::Replacement::of(replaced),
         stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
@@ -1026,6 +1030,7 @@ async fn prepare_control_plane(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
@@ -1082,12 +1087,11 @@ mod tests {
         target: &ServiceDescriptor,
     ) {
         let directory = root.join("replacement-intents");
-        fs::create_dir_all(&directory).unwrap();
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_folders(&directory).unwrap();
         let path = directory.join(format!("{}.json", source.generation));
-        fs::write(
+        crate::private_record::write(
             &path,
-            serde_json::to_vec(&serde_json::json!({
+            &serde_json::json!({
                 "schemaVersion": 1,
                 "kind": "dure.local_backend_replacement_intent",
                 "source": {
@@ -1102,11 +1106,9 @@ mod tests {
                     "hmuxIdentity": descriptor_hmux_identity(target).unwrap()
                 },
                 "createdAtMs": 1
-            }))
-            .unwrap(),
+            }),
         )
         .unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     #[test]
@@ -1224,7 +1226,7 @@ mod tests {
     // One that still works on what it took on refuses, and can be slow to.
     #[tokio::test]
     async fn a_refused_stop_is_no_end_and_a_broken_intent_is_mended_for_it() {
-        use std::io::{BufRead, BufReader, Write};
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
         let home = tempfile::tempdir().unwrap();
         let backend_root = ensure_backend_root(home.path()).unwrap();
@@ -1238,21 +1240,28 @@ mod tests {
         let intent = root.join(format!("replacement-intents/{source}.json"));
         fs::write(&intent, b"{").unwrap();
         let _a_runs = generation_lock::acquire(&root, source).unwrap();
-        let listener = std::os::unix::net::UnixListener::bind(&a.socket_path).unwrap();
-        let old = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+        let listener =
+            dure_backend_client::local_stream::LocalListener::bind(&a.socket_path).unwrap();
+        let old = tokio::spawn(async move {
+            let mut stream = crate::fixture_stream::accepted(&listener).await;
             let mut request = String::new();
-            BufReader::new(&stream).read_line(&mut request).unwrap();
-            std::thread::sleep(Duration::from_millis(3_500));
+            BufReader::new(&mut stream)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(3_500)).await;
             let refusal = serde_json::json!({ "error": { "code": "backend_busy" } });
-            stream.write_all(refusal.to_string().as_bytes()).unwrap();
+            stream
+                .write_all(refusal.to_string().as_bytes())
+                .await
+                .unwrap();
             serde_json::from_str::<serde_json::Value>(&request).unwrap()
         });
 
         let (refusal, carried) = replacement::ask_to_stop(&b, &root, source, None).await;
         assert_eq!(refusal.as_deref(), Some("backend_busy"));
         assert!(carried.is_empty());
-        let asked = old.join().unwrap();
+        let asked = old.await.unwrap();
         assert_eq!(asked["operation"], "backend.shutdown");
         assert_eq!(asked["body"]["target"]["generation"], own);
         let mended = crate::read_replacement_intent(&root, source).ok().unwrap();
@@ -1415,6 +1424,7 @@ mod tests {
 
     // The app's helper made the file with the umask's mode on a host whose
     // backend came later (#4085).
+    #[cfg(unix)]
     #[test]
     fn a_store_file_of_this_account_becomes_owner_only_and_others_are_refused() {
         let home = tempfile::tempdir().unwrap();
