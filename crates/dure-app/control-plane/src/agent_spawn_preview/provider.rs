@@ -266,7 +266,6 @@ async fn check(
             Ok(Err(error)) => {
                 state
                     .credential_profiles
-                    .lookup
                     .runtime_error(provider, profile, &error);
                 return Err(if error.code == "codex_app_server_credential_unavailable" {
                     signed_out()

@@ -432,7 +432,7 @@ async fn refuse_unusable_account(
         )
         .await
         .inspect_err(|error| {
-            state.credential_profiles.lookup.runtime_error(
+            state.credential_profiles.runtime_error(
                 &request.provider_id,
                 &request.execution_profile,
                 error,

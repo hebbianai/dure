@@ -1,17 +1,14 @@
 //! A suggestion can use evidence already on this host. Preparation still
 //! verifies its selected login on the ordinary launch path.
-mod memory;
 use crate::codex_structured_connection::SWITCH_LOGIN_PROBE;
 use crate::provider_login_observation::supersedes_report;
-pub(crate) use memory::Memory;
-use memory::{Identity, Login};
+use dure_provider_profile::login_evidence::{Identity, Login};
 
 use super::*;
 use crate::SqliteDomainStore;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
 use crate::structured_provider_runtime::StructuredProviderRuntimeRegistry;
 use std::sync::Arc;
-use tokio::sync::watch;
 
 fn unknown() -> Value {
     json!({"reason":"unconfirmed"})
@@ -156,7 +153,7 @@ impl Source {
                 .identity(&seen, now)
                 .await
                 .is_ok_and(|identity| identity == login.identity)
-            && !login.lock().invalidated
+            && !login.invalidated()
     }
 
     async fn bind(&self, seen: &ProviderLoginObservationV1, now: i64) -> Result<Arc<Login>, Value> {
@@ -202,24 +199,12 @@ impl Source {
         room: &mut ProviderLaunchRoomV1,
     ) -> Result<Option<Value>, Value> {
         let login = self.bind(seen, now).await?;
-        if !login.confirmed(now) {
-            let mut answer = self.ask(&login, now);
-            let result = answer
-                .wait_for(Option::is_some)
-                .await
-                .map_err(|_| unknown())?
-                .clone()
-                .ok_or_else(unknown)?;
-            if !result? {
-                return Err(unknown());
-            }
+        if !login.confirmed(now) && !self.ask(&login, now).await? {
+            return Err(unknown());
         }
-        {
-            let facts = login.lock();
-            if facts.invalidated {
-                return Err(unknown());
-            }
-            room.login_expires_at_ms = facts.expires_at_ms;
+        room.login_expires_at_ms = login.expires_at_ms();
+        if login.invalidated() {
+            return Err(unknown());
         }
         if !needs_models {
             return Ok(None);
@@ -227,43 +212,37 @@ impl Source {
         Ok(self.models(&login, now))
     }
 
-    fn ask(&self, login: &Arc<Login>, now: i64) -> memory::Answer {
-        let mut facts = login.lock();
-        if let Some(answer) = &facts.asking {
-            return answer.clone();
-        }
-        let (send, recv) = watch::channel(None);
-        facts.asking = Some(recv.clone());
-        let login = Arc::clone(login);
+    async fn ask(&self, login: &Arc<Login>, now: i64) -> Result<bool, Value> {
         let source = self.clone();
-        tokio::spawn(async move {
-            // The caller still stops at CHECK_TIME. Use the bounded account
-            // switch probe budget for this one shared, read-only check so
-            // Codex can finish even after the last waiter has gone.
-            let mut result =
-                tokio::time::timeout(SWITCH_LOGIN_PROBE, source.probe(now, SWITCH_LOGIN_PROBE))
-                    .await
-                    .unwrap_or_else(|_| Err(unknown()));
-            if !source.current(&login).await {
-                result = Err(unknown());
-            } else if let Ok((true, expires)) = &result {
-                login.lock().expires_at_ms = *expires;
-                // Never date a previous answer with a later failed attempt.
-                if let Ok(finished) = crate::now_ms() {
-                    login.confirm(finished, finished);
+        let initial = Arc::clone(login);
+        login
+            .check(async move {
+                // The caller still stops at CHECK_TIME. Use the bounded account
+                // switch probe budget for this one shared, read-only check so
+                // Codex can finish even after the last waiter has gone.
+                let result =
+                    tokio::time::timeout(SWITCH_LOGIN_PROBE, source.probe(now, SWITCH_LOGIN_PROBE))
+                        .await
+                        .unwrap_or_else(|_| Err(unknown()));
+                if !source.current(&initial).await {
+                    return Err(unknown());
                 }
-            } else if result.as_ref().is_err_and(|e| e["reason"] == "signed_out") {
-                source.credentials.lookup.revoke(
-                    &source.provider,
-                    &source.profile,
-                    crate::now_ms().unwrap_or(now),
-                );
-            }
-            let mut facts = login.lock();
-            facts.asking = None;
-            send.send_replace(Some(result.map(|(confirmed, _)| confirmed)));
-        });
-        recv
+                if let Ok((true, _)) = &result {
+                    // Never date a previous answer with a later failed attempt.
+                    if let Ok(finished) = crate::now_ms() {
+                        initial.confirm(finished, finished);
+                    }
+                } else if result.as_ref().is_err_and(|e| e["reason"] == "signed_out") {
+                    source.credentials.lookup.revoke(
+                        &source.provider,
+                        &source.profile,
+                        crate::now_ms().unwrap_or(now),
+                    );
+                }
+                result
+            })
+            .await
+            .ok_or_else(unknown)?
     }
 
     /// Never wait for model discovery on the suggestion's deadline.

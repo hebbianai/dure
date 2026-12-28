@@ -414,7 +414,6 @@ pub(crate) async fn candidate(
                 .inspect_err(|error| {
                     state
                         .credential_profiles
-                        .lookup
                         .runtime_error(provider, &target, error)
                 })
                 .unwrap_or(false),

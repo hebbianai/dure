@@ -444,7 +444,7 @@ async fn provider_suggestion_keeps_a_known_last_hour_on_a_recently_confirmed_log
         .observe_profile_login(&provider, &profile, now)
         .await
         .unwrap();
-    state.credential_profiles.lookup.listed_expiry(
+    state.credential_profiles.listed_expiry(
         &provider,
         &profile,
         &seen,

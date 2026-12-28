@@ -8,12 +8,12 @@ use tokio::sync::watch;
 
 const TEN_MINUTES: i64 = 10 * 60 * 1000;
 
-pub(super) fn recent(at: i64, now: i64) -> bool {
+fn recent(at: i64, now: i64) -> bool {
     (0..TEN_MINUTES).contains(&now.saturating_sub(at))
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Identity {
+pub struct Identity {
     pub provider: ProviderIdV1,
     pub profile: AgentExecutionProfileV1,
     pub account: Option<String>,
@@ -39,33 +39,33 @@ impl Identity {
             }
     }
 
-    pub(super) fn identified(&self) -> bool {
+    fn identified(&self) -> bool {
         self.account.is_some() || self.profile.reference_id().is_some()
     }
 }
 
 type ResultOfCheck = Result<bool, Value>;
-pub(super) type Answer = watch::Receiver<Option<ResultOfCheck>>;
+type Answer = watch::Receiver<Option<ResultOfCheck>>;
 
 #[derive(Default)]
-pub(super) struct Facts {
-    pub confirmed: Option<i64>,
-    pub expires_at_ms: Option<i64>,
-    pub models: Option<(i64, Value)>,
-    pub listing: bool,
-    pub asking: Option<Answer>,
-    pub invalidated: bool,
-    pub touched: i64,
+struct Facts {
+    confirmed: Option<i64>,
+    expires_at_ms: Option<i64>,
+    models: Option<(i64, Value)>,
+    listing: bool,
+    asking: Option<Answer>,
+    invalidated: bool,
+    touched: i64,
 }
 
-pub(super) struct Login {
+pub struct Login {
     pub identity: Identity,
-    pub after: Option<i64>,
+    after: Option<i64>,
     facts: Mutex<Facts>,
 }
 
 impl Login {
-    pub fn lock(&self) -> MutexGuard<'_, Facts> {
+    fn lock(&self) -> MutexGuard<'_, Facts> {
         self.facts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -91,6 +91,60 @@ impl Login {
             if !facts.invalidated {
                 facts.confirmed = facts.confirmed.max(Some(at));
             }
+        }
+    }
+
+    pub fn invalidated(&self) -> bool {
+        self.lock().invalidated
+    }
+
+    pub fn expires_at_ms(&self) -> Option<i64> {
+        self.lock().expires_at_ms
+    }
+
+    pub fn set_expiry(&self, expiry: i64) {
+        let mut facts = self.lock();
+        if !facts.invalidated {
+            facts.expires_at_ms = Some(expiry);
+        }
+    }
+
+    /// Share one bounded check even if the original caller stops waiting.
+    /// Its answer belongs only to this generation of this login.
+    pub async fn check(
+        self: &Arc<Self>,
+        read: impl Future<Output = Result<(bool, Option<i64>), Value>> + Send + 'static,
+    ) -> Option<Result<bool, Value>> {
+        let mut answer = {
+            let mut facts = self.lock();
+            if facts.invalidated {
+                return None;
+            }
+            facts
+                .asking
+                .get_or_insert_with(|| {
+                    let (send, recv) = watch::channel(None);
+                    let login = Arc::clone(self);
+                    tokio::spawn(async move {
+                        let result = read.await;
+                        let mut facts = login.lock();
+                        if !facts.invalidated
+                            && let Ok((true, expiry)) = &result
+                        {
+                            facts.expires_at_ms = *expiry;
+                        }
+                        facts.asking = None;
+                        send.send_replace(Some(result.map(|(confirmed, _)| confirmed)));
+                    });
+                    recv
+                })
+                .clone()
+        };
+        let result = answer.wait_for(Option::is_some).await.ok()?.clone()?;
+        if result.is_ok() && self.invalidated() {
+            None
+        } else {
+            Some(result)
         }
     }
 
@@ -135,10 +189,10 @@ impl Login {
 }
 
 #[derive(Default)]
-pub(crate) struct Memory(Mutex<Vec<Arc<Login>>>);
+pub struct Memory(Mutex<Vec<Arc<Login>>>);
 
 impl Memory {
-    pub(super) fn bind(&self, identity: Identity, now: i64) -> Arc<Login> {
+    pub fn bind(&self, identity: Identity, now: i64) -> Arc<Login> {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         entries.retain(|entry| {
             let facts = entry.lock();
@@ -178,52 +232,7 @@ impl Memory {
         entry
     }
 
-    /// Keep an expiry the account list already knows, without using the
-    /// listing itself as evidence for an automatic choice.
-    pub(crate) fn listed_expiry(
-        &self,
-        provider: &ProviderIdV1,
-        profile: &AgentExecutionProfileV1,
-        seen: &crate::provider_login_observation::ProviderLoginObservationV1,
-        sign_in: &crate::listed_sign_ins::ListedSignIn,
-        now: i64,
-    ) {
-        if sign_in.confirmed && sign_in.login_expires_at_ms.is_some() {
-            let login = self.bind(
-                Identity {
-                    provider: provider.clone(),
-                    profile: profile.clone(),
-                    account: seen.account.clone(),
-                    paid: seen.pay_by_use,
-                    written: sign_in.written_at_ms,
-                },
-                now,
-            );
-            login.lock().expires_at_ms = sign_in.login_expires_at_ms;
-        }
-    }
-
-    pub(crate) fn runtime_error(
-        &self,
-        provider: &ProviderIdV1,
-        profile: &AgentExecutionProfileV1,
-        error: &crate::structured_provider_runtime::StructuredProviderRuntimeErrorV1,
-    ) {
-        if matches!(
-            error.code.as_str(),
-            "codex_app_server_credential_unavailable" | "codex_app_server_credential_stale"
-        ) && let Ok(now) = crate::now_ms()
-        {
-            self.revoke(provider, profile, now);
-        }
-    }
-
-    pub(crate) fn revoke(
-        &self,
-        provider: &ProviderIdV1,
-        profile: &AgentExecutionProfileV1,
-        now: i64,
-    ) {
+    pub fn revoke(&self, provider: &ProviderIdV1, profile: &AgentExecutionProfileV1, now: i64) {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut found = false;
         for entry in entries
@@ -274,7 +283,7 @@ impl Memory {
 mod tests {
     use super::*;
     use serde_json::json;
-    use tokio::time::{Duration, sleep};
+    use tokio::sync::oneshot;
 
     fn identity(generation: &str) -> Identity {
         Identity {
@@ -310,15 +319,16 @@ mod tests {
         assert!(!login.confirmed(35));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn provider_suggestion_coalesces_background_models_and_drops_a_late_list_after_sign_out()
     {
         let memory = Memory::default();
         let id = identity("first");
         let login = memory.bind(id.clone(), 10);
         let listing = json!({"models":[{"value":"gemini-4-neon"}]});
-        let slow = async {
-            sleep(Duration::from_secs(3)).await;
+        let (finish, wait) = oneshot::channel();
+        let slow = async move {
+            wait.await.unwrap();
             Some(json!({"models":[]}))
         };
         assert!(login.models(10, slow).is_none());
@@ -332,12 +342,34 @@ mod tests {
         let next = memory.bind(id, 12);
         let expected = listing.clone();
         assert!(next.models(12, async move { Some(expected) }).is_none());
-        sleep(Duration::from_secs(4)).await;
+        finish.send(()).unwrap();
+        tokio::task::yield_now().await;
         assert!(login.lock().models.is_none());
         assert_eq!(
             next.models(4000, async { panic!("warm lookup") }),
             Some(listing)
         );
         assert!(!next.confirmed(4000));
+    }
+
+    #[tokio::test]
+    async fn a_shared_check_cannot_restore_an_expiry_after_sign_out() {
+        let memory = Memory::default();
+        let id = identity("first");
+        let login = memory.bind(id.clone(), 10);
+        let (finish, wait) = oneshot::channel();
+        let check = login.check(async move {
+            wait.await.unwrap();
+            Ok((true, Some(5000)))
+        });
+        let duplicate = login.check(async { panic!("duplicate check") });
+        let sign_out = async {
+            memory.revoke(&id.provider, &id.profile, 11);
+            finish.send(()).unwrap();
+        };
+        let (first, second, ()) = tokio::join!(biased; check, duplicate, sign_out);
+        assert!(first.is_none() && second.is_none());
+        assert_eq!(login.expires_at_ms(), None);
+        assert!(!memory.bind(id, 12).confirmed(12));
     }
 }

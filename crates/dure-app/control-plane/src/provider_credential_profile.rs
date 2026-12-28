@@ -1143,7 +1143,7 @@ pub struct ProviderCredentialProfileRegistry<S> {
     store: Arc<S>,
     launch_preparer: Arc<dyn ProviderCredentialProfileLaunchPreparer>,
     listed_sign_ins: ListedSignIns,
-    pub(crate) lookup: crate::agent_spawn_preview::lookup::Memory,
+    pub(crate) lookup: dure_provider_profile::login_evidence::Memory,
     sign_ins: ProviderSignIns,
 }
 
@@ -1189,6 +1189,48 @@ where
             launch_preparer,
             listed_sign_ins: ListedSignIns::default(),
             lookup: Default::default(),
+        }
+    }
+
+    /// Keep an expiry the account list already knows, without using the
+    /// listing itself as evidence for an automatic choice.
+    pub(crate) fn listed_expiry(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        seen: &crate::provider_login_observation::ProviderLoginObservationV1,
+        sign_in: &crate::listed_sign_ins::ListedSignIn,
+        now: i64,
+    ) {
+        if sign_in.confirmed
+            && let Some(expiry) = sign_in.login_expires_at_ms
+        {
+            let login = self.lookup.bind(
+                dure_provider_profile::login_evidence::Identity {
+                    provider: provider.clone(),
+                    profile: profile.clone(),
+                    account: seen.account.clone(),
+                    paid: seen.pay_by_use,
+                    written: sign_in.written_at_ms,
+                },
+                now,
+            );
+            login.set_expiry(expiry);
+        }
+    }
+
+    pub(crate) fn runtime_error(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        error: &crate::structured_provider_runtime::StructuredProviderRuntimeErrorV1,
+    ) {
+        if matches!(
+            error.code.as_str(),
+            "codex_app_server_credential_unavailable" | "codex_app_server_credential_stale"
+        ) && let Ok(now) = crate::now_ms()
+        {
+            self.lookup.revoke(provider, profile, now);
         }
     }
 
@@ -2741,7 +2783,7 @@ where
             self.lookup
                 .revoke(provider_id, &execution_profile, observed_at_ms);
         } else {
-            self.lookup.listed_expiry(
+            self.listed_expiry(
                 provider_id,
                 &execution_profile,
                 &login,
