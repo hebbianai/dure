@@ -899,7 +899,10 @@ describe("AccountsPage sign-in state", () => {
 			const text = t("agents.signIn.codexAuto", { store: t("agents.signIn.systemKeyring") });
 			expect(await screen.findByText(text)).toBeTruthy();
 			expect(screen.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
-			fireEvent.pointerDown(screen.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+			const codexSection = within(
+				screen.getByText(PROVIDERS.codex.label).closest("section") as HTMLElement,
+			);
+			fireEvent.pointerDown(codexSection.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
 			fireEvent.click(await screen.findByRole("menuitem", { name: "다시 로그인" }));
 			const question = within(await screen.findByRole("alertdialog"));
 			const name = t("agents.account.defaultCli");
@@ -1135,6 +1138,141 @@ describe("AccountsPage sign-in state", () => {
 		}
 	});
 
+	it("shows when a Claude sign-in ends once within a week and offers Sign in again for working Claude logins", async () => {
+		setLang("en");
+		try {
+			const soonMs = Date.now() + 3 * 24 * 60 * 60 * 1000;
+			const farMs = Date.now() + 10 * 24 * 60 * 60 * 1000;
+			const soonDate = new Intl.DateTimeFormat("en", {
+				month: "long",
+				day: "numeric",
+			}).format(new Date(soonMs));
+			const soon: AccountProfile = {
+				id: "acc-soon",
+				provider: "claude",
+				name: "Soon",
+				dir: "/tmp/claude-soon",
+			};
+			const fresh: AccountProfile = {
+				id: "acc-fresh",
+				provider: "claude",
+				name: "Fresh",
+				dir: "/tmp/claude-fresh",
+			};
+			useStore.setState({ accounts: [soon, fresh], activeAccounts: {} });
+			accountLoginIdentityMock.mockResolvedValue({
+				status: "authenticated",
+				email: "me@example.com",
+				plan: "Max",
+			});
+			useBackendLoginRegistriesMock.mockReturnValue(
+				new Map([
+					[
+						"claude",
+						{
+							policy: null,
+							profiles: [
+								{
+									schemaVersion: 1,
+									providerId: "claude",
+									referenceId: soon.id,
+									credentialGeneration: "generation-acc-soon",
+								},
+								{
+									schemaVersion: 1,
+									providerId: "claude",
+									referenceId: fresh.id,
+									credentialGeneration: "generation-acc-fresh",
+								},
+							],
+							logins: new Map([
+								[
+									"generation-acc-soon",
+									{ signedIn: true, loginExpiresAtMs: soonMs, usage: null },
+								],
+								[
+									"generation-acc-fresh",
+									{ signedIn: true, loginExpiresAtMs: farMs, usage: null },
+								],
+							]),
+						},
+					],
+				]),
+			);
+			render(<AccountsPage />);
+			const soonRow = within(screen.getByRole("radio", { name: "Soon" }));
+			expect(await soonRow.findByText(`Sign-in ends ${soonDate}`)).toBeTruthy();
+			const freshRow = within(screen.getByRole("radio", { name: "Fresh" }));
+			expect(freshRow.queryByText(/Sign-in ends/)).toBeNull();
+			// Expiring Claude account shows an inline "Sign in again" button directly on the row.
+			const inlineButton = soonRow.getByRole("button", {
+				name: signInTitle("claude", "Soon"),
+			});
+			expect(inlineButton.textContent).toBe("Sign in again");
+			fireEvent.pointerDown(soonRow.getByTitle(t("settings.accounts.actionsMenu")), {
+				button: 0,
+				ctrlKey: false,
+			});
+			await screen.findByRole("menu");
+			expect(screen.queryByRole("menuitem", { name: "Sign in again" })).toBeNull();
+			fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+			fireEvent.click(inlineButton);
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+			await waitFor(() =>
+				expect(openStartSignIn).toHaveBeenCalledWith({
+					kind: "command",
+					command: providerLoginCmd("claude", soon),
+				}),
+			);
+			// Non-expiring working Claude account keeps "Sign in again" in the actions menu.
+			openStartSignIn.mockClear();
+			cleanup();
+			render(<AccountsPage />);
+			const freshRowAgain = within(screen.getByRole("radio", { name: "Fresh" }));
+			expect(
+				freshRowAgain.queryByRole("button", {
+					name: signInTitle("claude", "Fresh"),
+				}),
+			).toBeNull();
+			fireEvent.pointerDown(
+				freshRowAgain.getByTitle(t("settings.accounts.actionsMenu")),
+				{ button: 0, ctrlKey: false },
+			);
+			fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in again" }));
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+			await waitFor(() =>
+				expect(openStartSignIn).toHaveBeenCalledWith({
+					kind: "command",
+					command: providerLoginCmd("claude", fresh),
+				}),
+			);
+			// Default Claude login also offers "Sign in again" in its menu while working.
+			openStartSignIn.mockClear();
+			cleanup();
+			render(<AccountsPage />);
+			const claudeSection = within(
+				screen.getByText(PROVIDERS.claude.label).closest("section") as HTMLElement,
+			);
+			const defaultRow = within(
+				claudeSection.getByRole("radio", { name: t("agents.account.defaultCli") }),
+			);
+			fireEvent.pointerDown(
+				await defaultRow.findByTitle(t("settings.accounts.actionsMenu")),
+				{ button: 0, ctrlKey: false },
+			);
+			fireEvent.click(await screen.findByRole("menuitem", { name: "Sign in again" }));
+			expect(screen.queryByRole("alertdialog")).toBeNull();
+			await waitFor(() =>
+				expect(openStartSignIn).toHaveBeenCalledWith({
+					kind: "command",
+					command: providerLoginCmd("claude"),
+				}),
+			);
+		} finally {
+			setLang("ko");
+		}
+	});
+
 	it("warns that new agents use the active login when it is signed out", async () => {
 		signOut("codex|");
 		render(<AccountsPage />);
@@ -1167,7 +1305,8 @@ describe("AccountsPage account rows", () => {
 		render(<AccountsPage />);
 		expect(await screen.findByText("row@example.com · Max")).toBeTruthy();
 		expect(screen.queryByText(dir)).toBeNull();
-		fireEvent.pointerDown(screen.getByTitle(t("settings.accounts.actionsMenu")), {
+		const identityRow = within(screen.getByRole("radio", { name: "identity" }));
+		fireEvent.pointerDown(identityRow.getByTitle(t("settings.accounts.actionsMenu")), {
 			button: 0,
 			ctrlKey: false,
 		});
@@ -1185,7 +1324,9 @@ describe("AccountsPage account rows", () => {
 		});
 		renameAccountMock.mockResolvedValueOnce("taken");
 		render(<AccountsPage />);
-		const [workMenu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		const workMenu = within(screen.getByRole("radio", { name: "Work" })).getByTitle(
+			t("settings.accounts.actionsMenu"),
+		);
 		fireEvent.pointerDown(workMenu, { button: 0, ctrlKey: false });
 		fireEvent.click(
 			await screen.findByRole("menuitem", { name: t("settings.accounts.rename") }),
@@ -1229,7 +1370,9 @@ describe("AccountsPage account rows", () => {
 		return registry;
 	};
 	const confirmRemoval = async () => {
-		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		const menu = within(screen.getByRole("radio", { name: "Office" })).getByTitle(
+			t("settings.accounts.actionsMenu"),
+		);
 		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
 		fireEvent.click(
 			await screen.findByRole("menuitem", { name: t("settings.accounts.removeFromApp") }),
@@ -1282,7 +1425,9 @@ describe("AccountsPage account rows", () => {
 			{ providerId: "claude", agentRan: null, profiles: [] },
 		]);
 		render(<AccountsPage />);
-		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		const menu = within(screen.getByRole("radio", { name: "Office" })).getByTitle(
+			t("settings.accounts.actionsMenu"),
+		);
 		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
 		fireEvent.click(
 			await screen.findByRole("menuitem", { name: t("settings.accounts.removeFromApp") }),
@@ -1343,8 +1488,12 @@ describe("AccountsPage account rows", () => {
 		render(<AccountsPage />);
 		expect(useBackendLoginRegistriesMock).toHaveBeenCalled();
 		expect(useRegisteredAccountSyncMock).toHaveBeenCalled();
-		const menus = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
-		expect(menus).toHaveLength(2);
+		const appMenu = within(screen.getByRole("radio", { name: "app" })).getByTitle(
+			t("settings.accounts.actionsMenu"),
+		);
+		const cliMenu = within(screen.getByRole("radio", { name: "cli" })).getByTitle(
+			t("settings.accounts.actionsMenu"),
+		);
 		const removable = async (menu: HTMLElement) => {
 			fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
 			await screen.findByRole("menuitem", { name: t("settings.storage.revealInFolder") });
@@ -1353,16 +1502,18 @@ describe("AccountsPage account rows", () => {
 			await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 			return found !== null;
 		};
-		expect(await removable(menus[0])).toBe(true);
+		expect(await removable(appMenu)).toBe(true);
 		// The registry still lists it, so a removal would come back.
-		expect(await removable(menus[1])).toBe(false);
+		expect(await removable(cliMenu)).toBe(false);
 		cleanup();
 		// Once the registry no longer lists it, the app can remove it.
 		seedRegistry([
 			{ providerId: "claude", agentRan: null, profiles: [] },
 		]);
 		render(<AccountsPage />);
-		const [, cli] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		const cli = within(screen.getByRole("radio", { name: "cli" })).getByTitle(
+			t("settings.accounts.actionsMenu"),
+		);
 		expect(await removable(cli)).toBe(true);
 	});
 });

@@ -28,7 +28,10 @@ import {
 	providerAccountMeter,
 	registeredLoginMeter,
 } from "@/lib/usage/accountUsageMeter";
-import { accountSignedOutText } from "@/lib/usage/usageLabels";
+import {
+	accountSignInExpiryText,
+	accountSignedOutText,
+} from "@/lib/usage/usageLabels";
 import { PROVIDERS, type Provider } from "@/types";
 
 /** A row, the provider's default login (`id` null) among them. */
@@ -213,6 +216,11 @@ export function CredentialAccountMenu({
 									limit={rowLimit}
 									detail={loginStatus(account, provider, rowLimit, checking, localUsage)}
 									detailTone={account.reading?.signedIn === false ? "warn" : undefined}
+									expiry={
+										account.id !== null && account.reading?.signedIn !== false
+											? (accountSignInExpiryText(account.reading?.loginExpiresAtMs) ?? undefined)
+											: undefined
+									}
 								/>
 								{followsGlobal && currentAccountId === account.id && (
 									<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
