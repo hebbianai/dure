@@ -304,7 +304,8 @@ impl Listed {
         let person = crate::team::Who::Person {
             present: Default::default(),
         };
-        opened.run(&home, person, delete).await.unwrap();
+        let done = opened.run(&home, person, delete).await.unwrap();
+        assert!(matches!(done, crate::team::Decided::Done(_)));
         pass(state, &self.opened, &mut Route::default(), &Runtimes)
             .await
             .unwrap();
@@ -478,6 +479,78 @@ async fn the_work_list_reads_on_behind_a_message_the_person_deleted() {
     let drained = chat.state.agent_conversations.start_queued_turn(binding);
     drained.await.unwrap().unwrap();
     assert_eq!(listed.says().await, [true, false, false]);
+}
+
+/// A deleted message starts no later turn under another ID either. What
+/// waits of it again after a turn that ended without reading it, and what
+/// the person sent again as an edit, leave the queue with it, and nothing
+/// else of theirs does (#3633).
+#[tokio::test]
+async fn a_deleted_message_leaves_the_queue_under_every_id() {
+    use dure_app::AgentQueuedTurnStore as _;
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let binding = &chat.conversation.binding;
+    listed.write("taken").await;
+    let (gone, queue) = (listed.newest().await, chat.queue().await);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+
+    let (store, session) = (&chat.state.store, &binding.interaction_session_id);
+    let first = AgentClientMessageIdV1::new(&queue[0]).unwrap();
+    let taken = store.agent_input_effect(session, &first).await;
+    let taken = taken.unwrap().unwrap().intent;
+    let edit = format!("{}1", dure_app::edited_input_prefix(first.as_str()));
+    for again in [dure_app::refused_steer_queue_id(first.as_str()), edit] {
+        let again = AgentStartTurnIntentV1 {
+            client_message_id: AgentClientMessageIdV1::new(&again).unwrap(),
+            turn_id: AgentTurnIdV1::new(&again).unwrap(),
+            ..taken.clone()
+        };
+        store.enqueue_agent_turn(&again, None).await.unwrap();
+    }
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    listed.write("another").await;
+    assert_eq!(chat.queue().await.len(), 3);
+
+    listed.delete(gone).await;
+    let left = chat.queue().await;
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(!left[0].starts_with(first.as_str()), "{left:?}");
+}
+
+/// Nor does one that is deleted while the route hands it on: the route
+/// reads the message once more when its agent's queue has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_deleted_while_it_is_handed_on_leaves_the_queue() {
+    let listed = Listed::working().await;
+    let chat = &listed.chat;
+    let post = personal::post(&listed.dm, TEXT, "on-its-way");
+    personal::command(&chat.state, None, &post).await.unwrap();
+    let delete = dure_team::host::Command::Delete {
+        conversation: listed.dm.clone(),
+        seq: listed.newest().await,
+        signed: None,
+    };
+    let state = Arc::clone(&chat.state);
+    *chat.provider.before_steer.lock().unwrap() = Some(Box::new(move || {
+        let deleted = personal::command(&state, None, &delete);
+        let done =
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(deleted));
+        assert_eq!(done.unwrap()["reply"]["reply"], "done");
+    }));
+    pass(
+        &chat.state,
+        &listed.opened,
+        &mut Route::default(),
+        &Runtimes,
+    )
+    .await
+    .unwrap();
+    assert!(chat.provider.before_steer.lock().unwrap().is_none());
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(listed.says().await, [false, false, true]);
 }
 
 /// The row says it too of a message its provider took and ended without
