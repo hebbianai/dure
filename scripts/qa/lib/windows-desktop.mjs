@@ -171,7 +171,8 @@ export async function uninstall(own = []) {
   // What the person made and what the app remembers.
   const kept = [dureHome, path.join(LOCALAPPDATA, "io.hebbian.ade")];
   for (const folder of kept) expect(filesIn(folder).length > 0, `The app kept nothing in ${folder}`);
-  expect(succeeds("reg.exe", ["query", NOTIFIES_KEY]), "Dure isn't registered for its notifications");
+  const notifies = powershell(`(Get-ItemProperty 'Registry::${NOTIFIES_KEY.replace("HKCU", "HKEY_CURRENT_USER")}').IconUri`);
+  expect(fs.existsSync(notifies), `Dure's notifications have no picture: ${notifies || "nothing registered"}`);
   run(path.join(installFolder, "uninstall.exe"), ["/S"]);
   // The uninstaller goes on from a copy of itself after this returns.
   await eventually("Windows no longer lists Dure", () => !listedAsInstalled(), 60);

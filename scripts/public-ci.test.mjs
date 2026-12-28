@@ -1451,10 +1451,12 @@ describe("public CI workflow wiring", () => {
     for (const binary of windowsBundle.externalBin) {
       expect(standIn).toContain(`"src-tauri/${posix.dirname(binary)}/$program-x86_64-pc-windows-msvc.exe"`);
     }
-    // Its resource folders need none: the build script makes them.
+    // Its resources need none: the build script makes the folders, and a single
+    // file is in the repository.
     const buildScript = readFileSync(resolve(repositoryRoot, "src-tauri/build.rs"), "utf8");
-    for (const folder of Object.keys(windowsBundle.resources)) {
-      expect(buildScript).toContain(`create_dir_all("${folder.replace(/\/$/, "")}")`);
+    for (const source of Object.keys(windowsBundle.resources)) {
+      if (source.endsWith("/")) expect(buildScript).toContain(`create_dir_all("${source.slice(0, -1)}")`);
+      else expect(existsSync(resolve(repositoryRoot, "src-tauri", source)), source).toBe(true);
     }
   });
 

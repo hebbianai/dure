@@ -187,11 +187,13 @@ Var DureProcesses
 
 ; Windows tells a running program of a click on its notification in the
 ; notification centre only when the program is registered here. The name on the
-; Start menu entry alone gets it only clicks on the banner (#4885).
+; Start menu entry alone gets it only clicks on the banner (#4885). With this
+; entry it takes the name and the picture from here, both or none.
 !define DURE_NOTIFIES "Software\Classes\AppUserModelId\${BUNDLEID}"
 
 !macro NSIS_HOOK_POSTINSTALL
   WriteRegStr SHCTX "${DURE_NOTIFIES}" "DisplayName" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "${DURE_NOTIFIES}" "IconUri" "$INSTDIR\resources\icon.png"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
@@ -251,6 +253,7 @@ Var DureProcesses
   RMDir /r "$INSTDIR\resources\hmux-remote"
   RMDir /r "$INSTDIR\resources\mobile-simulator"
   RMDir /r "$INSTDIR\resources\remote-git-checkout-helper"
+  Delete "$INSTDIR\resources\icon.png"
   Delete "$INSTDIR\resources\install-hmux.sh"
   RMDir "$INSTDIR\plugins"
   RMDir "$INSTDIR\resources"
