@@ -2158,6 +2158,28 @@ fn a_read_counts_its_text_in_utf8_bytes() {
     assert_eq!("한국어".len(), 9);
 }
 
+/// An appended record no page can show isn't left out without a word: the
+/// reader learns that it has to read the conversation whole.
+#[test]
+fn a_read_after_the_newer_cursor_says_that_it_left_out_an_oversized_record() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    write!(file, "{}", record("prompt")).unwrap();
+    let earlier = activity_from_file(file.path(), "claude", "test").unwrap();
+    let after = earlier.newer_cursor.unwrap();
+    let large = "x".repeat(MAX_TRANSCRIPT_OUTPUT_BYTES + 1);
+    write!(file, "{}", record(&large)).unwrap();
+
+    let newer = activity_page_from_file(
+        file.path(),
+        "claude",
+        "test",
+        ActivityPage::After(after.clone()),
+    )
+    .unwrap();
+    assert!(newer.transcript.entries.is_empty() && !newer.transcript.history_complete);
+    assert_eq!(newer.older_cursor, Some(after.offset));
+}
+
 /// The records after an earlier read's newer cursor, and how the calls that
 /// read holds ended; nothing the earlier read holds is read again.
 #[test]

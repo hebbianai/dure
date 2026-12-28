@@ -247,8 +247,9 @@ pub fn mtime(path: &Path) -> u64 {
     modified_at(path).as_secs()
 }
 
-// Listings use seconds, but copies of one conversation can change within a second.
-fn modified_at(path: &Path) -> Duration {
+/// Listings use seconds, but copies of one conversation can change within a
+/// second, so the newest of them is chosen by this.
+pub fn modified_at(path: &Path) -> Duration {
     fs::metadata(path)
         .ok()
         .and_then(|metadata| metadata.modified().ok())
@@ -1135,7 +1136,9 @@ fn read_window(
         };
     }
     // Skipping an oversized record at the floor leaves nothing to page into.
-    let older_cursor = (more || (trimmed && cut > after)).then(|| {
+    // A read of what was appended says so instead: only a whole read helps.
+    let appended = before.is_none() && after > 0;
+    let older_cursor = (more || (trimmed && (cut > after || appended))).then(|| {
         // A record longer than the read window leaves no whole record in it;
         // the older page then starts inside that record.
         if cut >= end {
@@ -1162,7 +1165,7 @@ fn read_window(
     }
     // A read from a floor to the end continues the read that ended there,
     // which holds the calls these results end.
-    let results = if before.is_none() && after > 0 {
+    let results = if appended {
         window.take_earlier()
     } else {
         Vec::new()
