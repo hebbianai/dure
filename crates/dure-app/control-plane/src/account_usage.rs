@@ -193,30 +193,34 @@ fn catalog_of<R: AccountUsageReader>(
     registered: Vec<(String, Option<PathBuf>)>,
     home: Option<&Path>,
 ) -> Catalog {
-    let mut by_folder: BTreeMap<PathBuf, UsageAccount> = BTreeMap::new();
-    let mut gone = Vec::new();
-    for (credential_id, directory) in registered {
-        let account = UsageAccount {
-            credential_id: Some(credential_id),
-            directory: directory.clone(),
-        };
-        match directory {
-            Some(folder) => {
-                let kept = by_folder.entry(folder).or_insert_with(|| account.clone());
-                if account.credential_id < kept.credential_id {
-                    *kept = account;
+    let mut catalog: Catalog = if R::READS_REGISTERED_LOGINS {
+        let mut by_folder: BTreeMap<PathBuf, UsageAccount> = BTreeMap::new();
+        let mut gone = Vec::new();
+        for (credential_id, directory) in registered {
+            let account = UsageAccount {
+                credential_id: Some(credential_id),
+                directory: directory.clone(),
+            };
+            match directory {
+                Some(folder) => {
+                    let kept = by_folder.entry(folder).or_insert_with(|| account.clone());
+                    if account.credential_id < kept.credential_id {
+                        *kept = account;
+                    }
                 }
+                None => gone.push(account),
             }
-            None => gone.push(account),
         }
-    }
-    let room = MAX_PROFILES - usize::from(R::READS_DEFAULT_LOGIN);
-    let mut catalog: Catalog = by_folder
-        .into_values()
-        .chain(gone)
-        .take(room)
-        .map(|account| (credential_key(account.credential_id.as_deref()), account))
-        .collect();
+        let room = MAX_PROFILES - usize::from(R::READS_DEFAULT_LOGIN);
+        by_folder
+            .into_values()
+            .chain(gone)
+            .take(room)
+            .map(|account| (credential_key(account.credential_id.as_deref()), account))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     if R::READS_DEFAULT_LOGIN {
         catalog.insert(
             credential_key(None),
@@ -236,12 +240,16 @@ async fn read_catalog<R: AccountUsageReader>(
     state: Arc<ServiceState>,
     person_home: Option<&Path>,
 ) -> Option<Catalog> {
-    let provider = ProviderIdV1::new(R::PROVIDER).ok()?;
-    let registered = state
-        .credential_profiles
-        .registered_folders(&provider)
-        .await
-        .ok()?;
+    let registered = if R::READS_REGISTERED_LOGINS {
+        let provider = ProviderIdV1::new(R::PROVIDER).ok()?;
+        state
+            .credential_profiles
+            .registered_folders(&provider)
+            .await
+            .ok()?
+    } else {
+        Vec::new()
+    };
     Some(catalog_of::<R>(registered, person_home))
 }
 

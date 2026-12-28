@@ -840,6 +840,26 @@ mod tests {
             validate_accounts::<AntigravityUsage>(home, &own.iter().collect::<Vec<_>>()),
             Err("account_usage_default_login_unread".to_string())
         );
+        let grok_own = [AccountUsageProfileInput {
+            provider_id: "grok".into(),
+            credential_id: None,
+            directory: None,
+        }];
+        let grok_accounts =
+            validate_accounts::<GrokUsage>(home, &grok_own.iter().collect::<Vec<_>>()).unwrap();
+        assert_eq!(
+            grok_accounts["default"].directory.as_deref(),
+            Some(Path::new(home).join(".grok").as_path())
+        );
+        let grok_registered = [AccountUsageProfileInput {
+            provider_id: "grok".into(),
+            credential_id: Some("acc-grok".into()),
+            directory: account.to_str().map(str::to_owned),
+        }];
+        assert_eq!(
+            validate_accounts::<GrokUsage>(home, &grok_registered.iter().collect::<Vec<_>>()),
+            Err("account_usage_invalid_credential_reference".to_string())
+        );
     }
 
     /// The backend here, when it must not be asked.

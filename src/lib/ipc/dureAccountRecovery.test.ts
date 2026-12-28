@@ -194,21 +194,6 @@ it("asks a backend to observe every login only when told, and reads what it obse
 	);
 });
 
-it("reads the remote Grok plan separately from registered logins", async () => {
-	const weekly = { usedPercent: 27.5, capturedAtMs: 1000, resetsAtMs: 2000 };
-	const result = { policy: null, profiles: [], logins: [] };
-	const invoke = vi
-		.fn()
-		.mockResolvedValueOnce(envelope({ ...result, defaultLoginUsage: { weekly } }))
-		.mockResolvedValueOnce(envelope(result));
-	const client = createAccountRecoveryClient("team", invoke);
-	const read = () => client.get("grok", authority, { observeLogins: true });
-	const observed = await read();
-	expect(observed.defaultLoginUsage?.weekly).toEqual(weekly);
-	expect(observed.logins).toEqual(new Map());
-	expect((await read()).defaultLoginUsage).toBeUndefined();
-});
-
 it("reads without observing logins from a backend that predates it", async () => {
 	const invoke = vi
 		.fn()

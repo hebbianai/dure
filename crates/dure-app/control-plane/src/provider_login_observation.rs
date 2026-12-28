@@ -636,12 +636,25 @@ pub(crate) fn observe(
         }
         // The shared reader returns Grok usage only for the default login.
         // A plan reading alone does not confirm a launch login.
-        "grok" => ProviderLoginObservationV1 {
-            signed_in: signed_out,
-            signed_out: reading.usage.signed_out,
-            usage: reading.usage,
-            ..ProviderLoginObservationV1::default()
-        },
+        "grok" => {
+            let auth = dure_provider_profile::usage_check::grok_reader::default_login_file(
+                location.platform_home,
+            );
+            let signed_in = signed_out.filter(|_| {
+                reading
+                    .usage
+                    .last_check
+                    .as_ref()
+                    .is_some_and(|check| !grok_login_stored_since(check, &auth))
+            });
+            let signed_out_detail = signed_in.and(reading.usage.signed_out);
+            ProviderLoginObservationV1 {
+                signed_in,
+                signed_out: signed_out_detail,
+                usage: reading.usage,
+                ..ProviderLoginObservationV1::default()
+            }
+        }
         // Only Dure accounts are checked: the person's own agy login is in
         // their keychain, which the app never has agy use.
         "antigravity" => location
@@ -863,6 +876,11 @@ fn codex_login_stored_since(check: &UsageCheckV1, auth: &Path) -> bool {
     fs::metadata(auth).is_ok_and(|auth| auth.is_file())
         && (check.error.as_deref() == Some(CODEX_NOT_SIGNED_IN)
             || file_written_at_ms(auth).is_some_and(|written| written > check.checked_at_ms))
+}
+
+fn grok_login_stored_since(check: &UsageCheckV1, auth: &Path) -> bool {
+    fs::metadata(auth).is_ok_and(|auth| auth.is_file())
+        && file_written_at_ms(auth).is_some_and(|written| written > check.checked_at_ms)
 }
 #[cfg(test)]
 #[path = "provider_login_observation_tests.rs"]

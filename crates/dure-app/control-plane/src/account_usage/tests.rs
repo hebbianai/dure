@@ -195,7 +195,10 @@ fn the_catalog_is_the_registry_with_each_folder_once_and_the_persons_own_login()
     // accounts only.
     assert!(catalog_of::<AntigravityUsage>(Vec::new(), Some(Path::new("/home/person"))).is_empty());
     let person = Path::new("/home/person");
-    let grok = catalog_of::<GrokUsage>(Vec::new(), Some(person));
+    let grok = catalog_of::<GrokUsage>(
+        vec![("grok-registered".into(), Some(PathBuf::from("/acc/grok")))],
+        Some(person),
+    );
     assert_eq!(grok.len(), 1);
     assert_eq!(grok[&credential_key(None)].credential_id, None);
     assert_eq!(
@@ -255,13 +258,14 @@ async fn an_active_backend_checks_grok_without_registration_or_a_login_file() {
 }
 
 #[tokio::test]
-async fn observing_grok_serves_the_default_plan_without_a_registered_login() {
+async fn observing_grok_reads_the_default_plan_from_the_backend_snapshot() {
     use dure_provider_profile::usage_check::GrokUsageReading;
     use dure_provider_profile::usage_check::collector::now_secs;
 
     let (root, state) = crate::workflow_tests::goal_runtime_fixture().await;
     let state = Arc::new(state);
     let home = root.path();
+    let provider = ProviderIdV1::new("grok").unwrap();
     let catalog = read_catalog::<GrokUsage>(Arc::clone(&state), Some(home))
         .await
         .unwrap();
@@ -284,20 +288,19 @@ async fn observing_grok_serves_the_default_plan_without_a_registered_login() {
             ..GrokUsageReading::default()
         }),
     );
-    let mut request = json!({"schemaVersion": 1, "providerId": "grok"});
-    let get = "provider_recovery.get";
-    let plain = crate::provider_recovery_api::invoke(&state, get, &request)
+    let observed = state
+        .credential_profiles
+        .observe_profile_login(
+            &provider,
+            &dure_app::AgentExecutionProfileV1::ProviderDefault,
+            crate::now_ms().unwrap(),
+        )
         .await
         .unwrap();
-    assert!(plain.get("defaultLoginUsage").is_none());
-    request["observeLogins"] = json!(true);
-    let observed = crate::provider_recovery_api::invoke(&state, get, &request)
-        .await
-        .unwrap();
-    assert_eq!(observed["logins"], json!([]));
-    assert!(!observed.to_string().contains("person@example.com"));
+    assert_eq!(observed.signed_in, None);
+    assert_eq!(observed.signed_out, None);
     assert_eq!(
-        observed["defaultLoginUsage"]["weekly"],
+        json!(observed.usage.weekly),
         json!({
             "usedPercent": 27.5,
             "capturedAtMs": (now - 60) * 1000,
