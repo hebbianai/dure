@@ -97,8 +97,8 @@ export async function readScheduleNotes(
 		const id = schedule.scheduleId;
 		const wait = notes.get(id);
 		const pause = automaticPause(schedule);
-		// A decline after an automatic pause can arrive before the folder question clears.
-		if (kind && (pause || !wait)) notes.set(id, { kind });
+		// A question that is open now goes before an earlier decline.
+		if (kind) notes.set(id, wait ?? { kind });
 		else if (pause) notes.set(id, wait?.kind === "waits" ? { ...pause, folder: wait.folder } : pause);
 	}
 	return notes;

@@ -343,9 +343,9 @@ const BLOCKED: ReadonlyMap<string, { run: string; last: string }> = new Map([
 	["start_failed", { run: "automations.startFailed", last: "automations.autoPause.startFailed" }],
 ]);
 
-export function automaticPauseText(reason: string, time: string): string {
+export function automaticPauseText(reason: string): string {
 	const block = BLOCKED.get(reason);
-	return t("automations.autoPause", { time, last: block ? t(block.last) : "" }).trimEnd();
+	return t("automations.autoPause", { last: block ? t(block.last) : "" }).trimEnd();
 }
 
 export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
@@ -363,9 +363,9 @@ export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 	const status = scheduleRuntimeStatus(occurrence.runtime);
 	if (launchState === "pending" && status === "folderWaits") return t("automations.folderWaits");
 	if (blockedReason) {
-		// A recorded blocker can outlive the question or sign-in that caused it.
-		// A live observation takes precedence when it says what is happening now.
-		if (launchState === "started" && status) {
+		// The blocker says why a turn failed or an agent stopped. Only what the
+		// person can act on, or work that goes on, says more.
+		if (launchState === "started") {
 			switch (status) {
 				case "signedOut":
 					return t("agents.status.signedOut");
@@ -374,14 +374,16 @@ export function occurrenceStatus(occurrence: ScheduleOccurrence): string {
 				case "inputRequired":
 					if (blockedReason !== "usage_limit") return t("agents.update.state.attention");
 					break;
-				case "folderWaits":
-				case "runtimeUnavailable":
-				case "chatIdle":
-				case "providerWaiting":
-				case "providerStarting":
+				case "providerWorking":
+					return t("automations.providerWorking");
+				case "asleep":
+				case "stopped":
+				case "exitedWithoutReport":
+				case "turnFailed":
+				case "providerError":
+					// The run went on after its folder hold and ended for another reason.
+					if (blockedReason === "folder_trust") return t(`automations.${status}`);
 					break;
-				default:
-					return t(`automations.${status}`);
 			}
 		}
 		const reason = t(BLOCKED.get(blockedReason)?.run ?? "automations.blocked.unknown");

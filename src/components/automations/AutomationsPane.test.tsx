@@ -251,7 +251,7 @@ it("names the last blocker and the age of each automatic pause in its row", asyn
 		expect(row.textContent).toContain("three");
 		if (reason === "sign_in") expect(row.textContent).toContain("The last one needed a sign-in.");
 		expect(row.textContent).toContain(words);
-		expect(row.textContent).toContain("Dure paused this schedule 5m ago after three runs");
+		expect(row.textContent).toContain("Paused: 5m ago");
 		expect(row.textContent).not.toContain("later_reason");
 	}
 });

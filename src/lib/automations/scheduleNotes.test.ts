@@ -49,11 +49,13 @@ describe("what a schedule's row says beside whether it is on", () => {
 		const notes = await readScheduleNotes({ occurrences }, snapshot([paused]));
 		expect(notes.get("a")).toEqual({ kind: "automatic", ...autoPause, folder: "/work/one" });
 		expect(occurrences).toHaveBeenCalledOnce();
-		// The folder question can still be in flight when its answer reaches the run.
+		// A run by hand after a decline asks about the folder again.
 		const declined = { ...schedule("a", false), autoPause: { ...autoPause, atMs: 90 } };
 		expect((await readScheduleNotes({ occurrences }, snapshot([declined]))).get("a"))
-			.toEqual({ kind: "not_trusted" });
+			.toEqual({ kind: "waits", folder: "/work/one" });
 		questions.mockResolvedValue([]);
+		expect((await readScheduleNotes({ occurrences }, snapshot([declined]))).get("a"))
+			.toEqual({ kind: "not_trusted" });
 		const on = { ...paused, enabled: true };
 		expect((await readScheduleNotes({ occurrences }, snapshot([on]))).size).toBe(0);
 		const manual = schedule("a", false, 120);

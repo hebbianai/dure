@@ -85,9 +85,13 @@ export function AutomationEditor({
 		saved.agentPrompt?.agentId,
 		authority.profileId,
 	);
-	// The note is of the schedule as the list read it.
+	// The note is of the schedule as the list read it. An edit while it is
+	// paused leaves the pause as it was.
+	const asRead =
+		saved.revision === schedule.revision ||
+		(saved.autoPause !== undefined && saved.autoPause.atMs === schedule.autoPause?.atMs);
 	const standing =
-		note && saved.revision === schedule.revision && (!saved.enabled || note.kind === "waits")
+		note && asRead && (!saved.enabled || note.kind === "waits")
 			? note
 			: automaticPause(saved);
 	// How its agent stands while the schedule is off for that agent's end.

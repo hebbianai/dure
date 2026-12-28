@@ -115,6 +115,14 @@ describe("schedule contracts", () => {
 		expect(occurrenceStatus(run)).toBe(t("automations.asleep"));
 	});
 
+	it("keeps the blocker when the turn failed on it or the agent stopped", () => {
+		const read = (blockedReason: string, runtime: object) =>
+			occurrenceStatus(parseOccurrence({ ...occurrence, blockedReason, runtime: { state: "unavailable", observedAtMs: 2, ...runtime } }));
+		const failed = { errorCode: "schedule_runtime_not_native", conversation: { activity: "waiting", attention: "error", reasonCode: "usage_limit" } };
+		expect(read("usage_limit", failed)).toBe(t("work.conversations.failed.usageLimit"));
+		expect(read("sign_in", { errorCode: "schedule_runtime_sleeping" })).toBe(t("automations.blocked.signIn"));
+	});
+
 	it("uses a live sign-in request and stops saying signed out when work resumes", () => {
 		const runtime = {
 			state: "unavailable", observedAtMs: 2, errorCode: "schedule_runtime_not_native",

@@ -598,6 +598,27 @@ describe("AutomationEditor", () => {
 		}
 	});
 
+	it("still names the folder decline after an edit of the paused schedule", async () => {
+		const { client } = fixture();
+		const onSaved = vi.fn();
+		render(
+			<AutomationEditor
+				client={client}
+				authority={authority}
+				schedule={{ ...existing, enabled: false, autoPause: { reason: "folder_trust", atMs: 1 } }}
+				note={{ kind: "not_trusted" }}
+				pro
+				onSaved={onSaved}
+				onClose={vi.fn()}
+			/>,
+		);
+		fireEvent.change(screen.getByLabelText(t("automations.name")), { target: { value: "Morning review" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+		expect(screen.getByText(t("automations.pausedNotTrusted"))).toBeTruthy();
+		expect(screen.queryByText(/Dure paused/)).toBeNull();
+	});
+
 	it("clears the automatic pause on resume and keeps a later manual pause plain", async () => {
 		const { client } = fixture();
 		const autoPause = { reason: "usage_limit", atMs: 1 };
