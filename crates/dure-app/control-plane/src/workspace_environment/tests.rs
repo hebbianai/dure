@@ -1,8 +1,10 @@
 use super::*;
 use std::fs;
+#[cfg(unix)]
 use std::time::Duration;
 use tempfile::TempDir;
 
+#[cfg(unix)]
 #[tokio::test]
 async fn independent_backend_scopes_do_not_share_provider_resource_names() {
     let first = Fixture::new(&success_script(), "true");
@@ -18,6 +20,7 @@ async fn independent_backend_scopes_do_not_share_provider_resource_names() {
         .await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn provider_child_inherits_the_operation_directory_capability() {
     let fixture = Fixture::new("true", "true");
@@ -53,6 +56,7 @@ if [ "$status" != 0 ]; then exit "$status"; fi
     assert_eq!(record["status"], "running", "{record}");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn captured_cleanup_survives_source_project_removal() {
     let fixture = Fixture::new("true", "true");
@@ -84,6 +88,7 @@ async fn captured_cleanup_survives_source_project_removal() {
 }
 
 struct Fixture {
+    #[cfg(unix)]
     root: TempDir,
     project: TempDir,
 }
@@ -91,6 +96,7 @@ struct Fixture {
 impl Fixture {
     fn new(create: &str, destroy: &str) -> Self {
         let fixture = Self {
+            #[cfg(unix)]
             root: tempfile::tempdir().unwrap(),
             project: tempfile::tempdir().unwrap(),
         };
@@ -118,6 +124,7 @@ impl Fixture {
         fixture
     }
 
+    #[cfg(unix)]
     fn call(&self, mut body: Value) -> Result<Value, &'static str> {
         body["schemaVersion"] = json!(1);
         dispatch(
@@ -129,6 +136,7 @@ impl Fixture {
         .map_err(|error| error.code)
     }
 
+    #[cfg(unix)]
     fn create_request(&self, key: &str) -> Value {
         let recipes = self
             .call(json!({"action":"recipes","projectPath":self.project.path()}))
@@ -137,6 +145,7 @@ impl Fixture {
             "recipeDigest":recipes["recipes"][0]["digest"],"name":"Workspace","idempotencyKey":key})
     }
 
+    #[cfg(unix)]
     async fn settled(&self, id: &str) -> Value {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -160,6 +169,7 @@ impl Fixture {
         .unwrap()
     }
 
+    #[cfg(unix)]
     async fn call_when_available(&self, body: Value) -> Value {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -174,6 +184,7 @@ impl Fixture {
         .unwrap()
     }
 
+    #[cfg(unix)]
     fn transition(
         &self,
         record: &Value,
@@ -197,6 +208,7 @@ fn success_script() -> String {
     format!("printf '%s\\n' '{}'", result())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn lifecycle_is_durable_idempotent_and_keeps_the_captured_cleanup() {
     let create = format!(
@@ -241,6 +253,7 @@ async fn lifecycle_is_durable_idempotent_and_keeps_the_captured_cleanup() {
     assert!(fixture.transition(&resumed, "destroy", "delete").is_ok());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn malformed_create_compensates_using_preallocated_id() {
     let fixture = Fixture::new(
@@ -255,6 +268,7 @@ async fn malformed_create_compensates_using_preallocated_id() {
     assert!(!fixture.project.path().join(id).exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn failed_cleanup_is_retained_and_can_be_retried() {
     let fixture = Fixture::new(
@@ -271,6 +285,7 @@ async fn failed_cleanup_is_retained_and_can_be_retried() {
     assert!(!fixture.project.path().join("resource").exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn changed_recipe_or_conflicting_request_never_provisions() {
     let fixture = Fixture::new(&success_script(), "true");
@@ -291,6 +306,7 @@ async fn changed_recipe_or_conflicting_request_never_provisions() {
         .await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn lock_prevents_recovery_of_live_operations_and_released_lock_recovers() {
     let fixture = Fixture::new(&success_script(), "true");
@@ -331,18 +347,22 @@ fn invalid_connections_and_escaping_scripts_are_rejected() {
         value["connection"][field] = invalid;
         assert!(process::parse_result(value.to_string().as_bytes()).is_err());
     }
-    let fixture = Fixture::new("true", "true");
-    let external = tempfile::NamedTempFile::new().unwrap();
-    fs::remove_file(fixture.project.path().join("create.sh")).unwrap();
-    std::os::unix::fs::symlink(external.path(), fixture.project.path().join("create.sh")).unwrap();
-    assert_eq!(
-        recipe::catalog(fixture.project.path()).unwrap_err(),
-        recipe::RecipeError::recipe_field(
-            "environment_script_outside_project",
-            Some("test".into()),
-            "environments.test.create",
-        )
-    );
+    #[cfg(unix)]
+    {
+        let fixture = Fixture::new("true", "true");
+        let external = tempfile::NamedTempFile::new().unwrap();
+        fs::remove_file(fixture.project.path().join("create.sh")).unwrap();
+        std::os::unix::fs::symlink(external.path(), fixture.project.path().join("create.sh"))
+            .unwrap();
+        assert_eq!(
+            recipe::catalog(fixture.project.path()).unwrap_err(),
+            recipe::RecipeError::recipe_field(
+                "environment_script_outside_project",
+                Some("test".into()),
+                "environments.test.create",
+            )
+        );
+    }
 }
 
 #[test]
@@ -429,6 +449,7 @@ fn recipe_validation_names_the_refused_recipe_and_field_without_leaking_values()
     assert!(!format!("{dispatched:?}").contains("secret-token-value"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn invalid_store_cannot_run_a_script() {
     let fixture = Fixture::new("touch unintended", "true");
@@ -441,6 +462,7 @@ async fn invalid_store_cannot_run_a_script() {
     assert!(!fixture.project.path().join("unintended").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn released_lock_is_not_extended_by_a_child_forked_before_exec() {
     let root = tempfile::tempdir().unwrap();
@@ -448,9 +470,11 @@ fn released_lock_is_not_extended_by_a_child_forked_before_exec() {
     let lock = store.lock("catalog").unwrap();
     // Any backend thread can fork while the lock is held. Until it execs, the
     // child shares the lock's open file description.
+    // SAFETY: The child uses only async-signal-safe operations until _exit.
     let child = unsafe { libc::fork() };
     assert!(child >= 0);
     if child == 0 {
+        // SAFETY: Both calls are async-signal-safe and the child never returns.
         unsafe {
             libc::sleep(30);
             libc::_exit(0);
@@ -458,6 +482,7 @@ fn released_lock_is_not_extended_by_a_child_forked_before_exec() {
     }
     drop(lock);
     let relocked = store.lock("catalog").map(drop);
+    // SAFETY: This positive PID is our unreaped child and waitpid accepts a null status.
     unsafe {
         libc::kill(child, libc::SIGKILL);
         libc::waitpid(child, std::ptr::null_mut(), 0);

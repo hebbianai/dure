@@ -70,6 +70,8 @@ export interface AlertActions {
 	readonly unconfirmed: string;
 	/** A turn failed, as distinct from an answer that could not be sent. */
 	readonly turnFailed: string;
+	/** A Chat turn ended without confirmation that the agent received its message. */
+	readonly deliveryUnconfirmed: string;
 	/** A finished turn's reply action, its send button and placeholder. */
 	readonly reply: string;
 	readonly send: string;
@@ -117,6 +119,7 @@ function alertActions(settings: AlertSettings): AlertActions {
 		gone: t("notifications.push.answer.gone"),
 		unconfirmed: t("agentChat.uncertain"),
 		turnFailed: t("notifications.push.turnFailed"),
+		deliveryUnconfirmed: t("work.conversations.deliveryUnconfirmed"),
 		reply: t("home.needsYou.reply"),
 		send: t("chat.composer.send"),
 		placeholder: t("chat.composer.placeholder"),

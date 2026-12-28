@@ -1,10 +1,3 @@
-export const POPOUT_WINDOW_GEOMETRY = {
-  width: 1200,
-  height: 820,
-  minWidth: 480,
-  minHeight: 320,
-} as const;
-
 type PopoutResizeDirection =
   | "North"
   | "NorthEast"

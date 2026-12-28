@@ -1231,6 +1231,7 @@ describe("answering from home", () => {
 			gone: t("notifications.push.answer.gone"),
 			unconfirmed: t("agentChat.uncertain"),
 			turnFailed: t("notifications.push.turnFailed"),
+			deliveryUnconfirmed: t("work.conversations.deliveryUnconfirmed"),
 			reply: t("home.needsYou.reply"),
 			send: t("chat.composer.send"),
 			placeholder: t("chat.composer.placeholder"),
