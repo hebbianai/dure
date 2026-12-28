@@ -1572,6 +1572,7 @@ dependencies = [
  "hmux-session-protocol",
  "hmux-ssh-transport",
  "keyring",
+ "keyring-core",
  "libc",
  "mac-notification-sys",
  "memchr",
