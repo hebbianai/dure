@@ -36,7 +36,7 @@ export interface CloudAnswers {
 
 /** The person's message that asks the agent to push, and the ID it goes under.
  * The computer takes an ID with other words for another message. */
-export interface CloudPress {
+interface CloudPress {
 	readonly id: string;
 	readonly text: string;
 }
