@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { GIT_FOR_WINDOWS_MISSING } from "./backend-transport-error.mjs";
 import { backendTransportErrorReport } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
 import { shortId } from "./short-id.mjs";
@@ -24,6 +25,7 @@ const CONTRACT = "https://docs.dureai.dev/en/vm-environments#recipe-contract";
 const LIFECYCLE = "(create|destroy|suspend|resume)";
 /** What a backend code means for the person who wrote the recipe. */
 const HINTS = [
+  [/^environment_git_for_windows_missing$/u, () => GIT_FOR_WINDOWS_MISSING],
   [/^environment_project_(unavailable|invalid)$/u, () => "the project path is not an existing absolute directory"],
   [/^environment_recipe_unavailable$/u, () => "dure.environments.json can't be read"],
   [/^environment_recipe_invalid$/u, () =>

@@ -1,23 +1,23 @@
 use std::fs::File;
 use std::path::Path;
-#[cfg(unix)]
 use std::time::Duration;
 
+use hebbian_bounded_process::command_shell::Shell;
 use hebbian_bounded_process::{CommandOutput, CommandSpec, OutputLimitAction};
 use serde_json::json;
 
 use super::recipe::label;
 use super::store::{RecipeResult, Record, Status, Store};
 
-pub(super) async fn execute(store: Store, record: Record, mode: String, lock: File) {
-    run(store, record, mode, &lock).await;
+pub(super) async fn execute(store: Store, record: Record, mode: String, lock: File, shell: Shell) {
+    run(store, record, mode, &lock, &shell).await;
     // The provider child has exited. Release explicitly: closing alone leaves
     // the lock with any child another thread forked in the meantime.
     super::store::release(&lock);
 }
 
-async fn run(store: Store, mut record: Record, mode: String, lock: &File) {
-    let outcome = command(&store, &record, &mode, lock)
+async fn run(store: Store, mut record: Record, mode: String, lock: &File, shell: &Shell) {
+    let outcome = command(&store, &record, &mode, lock, shell)
         .await
         .and_then(|stdout| {
             if mode == "destroy" || mode == "suspend" {
@@ -67,7 +67,7 @@ async fn run(store: Store, mut record: Record, mode: String, lock: &File) {
                 if store.write(&record).is_err() {
                     return;
                 }
-                record.status = match command(&store, &record, "destroy", lock).await {
+                record.status = match command(&store, &record, "destroy", lock, shell).await {
                     Ok(_) => Status::Destroyed,
                     Err(cleanup) => {
                         record.error = Some(format!(
@@ -101,6 +101,7 @@ async fn command(
     record: &Record,
     mode: &str,
     lock: &File,
+    shell: &Shell,
 ) -> Result<Vec<u8>, String> {
     let source = match mode {
         "create" => Some(record.recipe.create.as_str()),
@@ -110,10 +111,17 @@ async fn command(
         _ => None,
     }
     .ok_or("environment_action_unsupported")?;
-    let mut command = CommandSpec::new("/bin/bash");
+    let mut command = CommandSpec::new(&shell.program);
     command.clear_env();
     for (key, value) in std::env::vars_os() {
         let name = key.to_string_lossy();
+        if shell.search_path.is_some()
+            && ["BASH_ENV", "ENV", "PATH"]
+                .iter()
+                .any(|k| name.eq_ignore_ascii_case(k))
+        {
+            continue;
+        }
         if !["DURE_", "HMUX_", "GIT_"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
@@ -121,7 +129,10 @@ async fn command(
             command.env(key, value);
         }
     }
-    command.args(["-c", source])
+    if let Some(path) = &shell.search_path {
+        command.env("PATH", path);
+    }
+    command.args(shell.args(source))
         .capture_stderr(true).on_output_limit(OutputLimitAction::TerminateProcessTree)
         .env("DURE_ENVIRONMENT_ID", &record.id)
         .env("DURE_ENVIRONMENT_NAME", &record.name)
@@ -133,7 +144,7 @@ async fn command(
             "name": record.name, "projectPath": record.project_path, "recipeResult": record.result,
         })).map_err(|_| "environment_request_invalid")?);
     let directory = store.workdir(&record.id)?;
-    let output = run_in(&directory, &command, lock)
+    let output = run_in(&directory, &mut command, lock)
         .await
         .map_err(|stage| format!("environment_{mode}_{stage}"))?;
     if !output.status.success() {
@@ -157,7 +168,7 @@ async fn command(
 #[cfg(unix)]
 async fn run_in(
     directory: &Path,
-    command: &CommandSpec,
+    command: &mut CommandSpec,
     lock: &File,
 ) -> Result<CommandOutput, &'static str> {
     use std::os::fd::AsFd as _;
@@ -177,14 +188,23 @@ async fn run_in(
     .map_err(|cause| cause.stage())
 }
 
-/// A project's scripts are for a Unix shell.
+/// The caller holds the operation lock across the await. Dropping the
+/// bounded runner also closes the Job before the operation releases its lock.
 #[cfg(windows)]
 async fn run_in(
-    _directory: &Path,
-    _command: &CommandSpec,
+    directory: &Path,
+    command: &mut CommandSpec,
     _lock: &File,
 ) -> Result<CommandOutput, &'static str> {
-    Err("unsupported_on_windows")
+    command.current_dir(directory);
+    hebbian_bounded_process::run_async(
+        command,
+        Duration::from_secs(1800),
+        64 * 1024,
+        tokio::time::sleep,
+    )
+    .await
+    .map_err(|cause| cause.stage())
 }
 
 pub(super) fn parse_result(stdout: &[u8]) -> Result<RecipeResult, String> {
