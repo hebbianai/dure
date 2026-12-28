@@ -333,8 +333,6 @@ export const work: Record<string, string> = {
 	"work.recoveryRisk.plannedMany": "{server} · {provider}（{login}）— エージェント{count}件が{time}から作業を再開します。",
 	"work.recoveryRisk.stoppedOne": "{server} · {provider}（{login}）— エージェント{count}件（{names}）が上限に達して停止しました。手動で再試行してください。",
 	"work.recoveryRisk.stoppedMany": "{server} · {provider}（{login}）— エージェント{count}件（{names}）が上限に達して停止しました。手動で再試行してください。",
-	"work.recoveryRisk.noSpare": "{server} · {provider}（{login}）· {window} · {pct}% — 切り替え先に使える別のアカウントがありません。",
-	"work.recoveryRisk.retrySetting": "上限のリセット後に一度だけ再試行する設定です。",
 	"work.list.view.label": "リストを整理",
 	"work.list.view.organizeBy": "サイドバーの整理",
 	"work.list.view.byProject": "プロジェクト別",

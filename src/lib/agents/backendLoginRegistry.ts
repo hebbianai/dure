@@ -89,10 +89,7 @@ function patch(key: string, next: Partial<Entry>) {
 /** Publish a successful edit only to the registry it was made against. */
 export function publishRecoverySettings(provider: Provider, snapshot: RecoverySettingsSnapshot, next: RecoverySettingsSnapshot) {
 	const key = entryKey({ profileId: snapshot.routeAuthority.profileId, provider });
-	if (useEntries.getState()[key]?.registry !== snapshot) return;
-	// A usage observation started before the save may still carry the old policy.
-	latest.delete(key);
-	patch(key, { registry: next, loading: false, observing: false, failed: false });
+	if (useEntries.getState()[key]?.registry === snapshot) patch(key, { registry: next });
 }
 
 /** Reads one backend's logins into its entry; a read already out for the
@@ -272,7 +269,6 @@ export function useBackendLoginSnapshotsForProviders(
 	readonly profileId: string;
 	readonly provider: Provider;
 	readonly snapshot: RecoverySettingsSnapshot;
-	readonly failed: boolean;
 }> {
 	const entries = useEntries();
 	const providerKey = providers.join("\u0001");
@@ -282,7 +278,6 @@ export function useBackendLoginSnapshotsForProviders(
 			readonly profileId: string;
 			readonly provider: Provider;
 			readonly snapshot: RecoverySettingsSnapshot;
-			readonly failed: boolean;
 		}> = [];
 		for (const [key, entry] of Object.entries(entries)) {
 			if (!entry.registry) continue;
@@ -294,7 +289,6 @@ export function useBackendLoginSnapshotsForProviders(
 				profileId,
 				provider: provider as Provider,
 				snapshot: entry.registry,
-				failed: entry.failed,
 			});
 		}
 		return results;

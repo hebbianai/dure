@@ -96,54 +96,54 @@ function ProactiveBanner() {
 	if (!state.risks.length) return null;
 	const warnings = state.risks.filter((risk) => risk.reason !== "no_healthy_target");
 	return (
-		<Banner>
-			{warnings.length > 0 && <ConfigurationWarning {...state} risks={warnings} />}
+		<>
+			{warnings.length > 0 && <Banner><ConfigurationWarning {...state} risks={warnings} /></Banner>}
 			{state.risks.map((risk) => risk.reason === "no_healthy_target" && (
-				<LoginRecovery key={risk.id} risk={risk} />
+				<LoginRecovery
+					key={JSON.stringify([risk.id, risk.agents.map((agent) => agent.id).sort(), risk.planned])}
+					risk={risk}
+				/>
 			))}
-		</Banner>
+		</>
 	);
 }
 
 function LoginRecovery({ risk }: { risk: AccountRecoveryRisk }) {
+	const [closed, setClosed] = useState(false);
+	if (closed) return null;
 	const { agents, planned } = risk;
 	const login = {
 		server: risk.backendName,
 		provider: PROVIDERS[risk.provider].label,
 		login: risk.loginName,
 	};
-	if (!planned && !agents.length) {
-		return (
-			<p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
-				{t("work.recoveryRisk.noSpare", {
-					...login,
-					window: t(risk.window === "weekly" ? "usage.window.weekly" : "usage.window.fiveHour"),
-					pct: Math.round(risk.usedPercent),
-				})}
-				{risk.continueAfterReset && risk.resetsAtMs !== null && <> {t("work.recoveryRisk.retrySetting")}</>}
-			</p>
-		);
-	}
 	return (
-		<>
-			{agents.length > 0 && (
-				<div className="flex min-w-0 items-center gap-2">
-					<TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-warn" />
-					<span className="min-w-0 text-foreground [overflow-wrap:anywhere]">
-						{t(agents.length === 1 ? "work.recoveryRisk.stoppedOne" : "work.recoveryRisk.stoppedMany", {
-							...login, count: agents.length, names: formatAgents(agents),
-						})}
-					</span>
+		<Banner>
+			<div className="flex min-w-0 items-center gap-2">
+				<div className="flex min-w-0 flex-1 flex-col gap-1">
+					{agents.length > 0 && (
+						<div className="flex min-w-0 items-center gap-2">
+							<TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-warn" />
+							<span className="min-w-0 text-foreground [overflow-wrap:anywhere]">
+								{t(agents.length === 1 ? "work.recoveryRisk.stoppedOne" : "work.recoveryRisk.stoppedMany", {
+									...login, count: agents.length, names: formatAgents(agents),
+								})}
+							</span>
+						</div>
+					)}
+					{planned.length > 0 && (
+						<p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+							{t(planned.length === 1 ? "work.recoveryRisk.plannedOne" : "work.recoveryRisk.plannedMany", {
+								...login, count: planned.length, time: clockTimeLabel(planned[0].atMs, currentLang()),
+							})}
+						</p>
+					)}
 				</div>
-			)}
-			{planned && (
-				<p className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
-					{t(planned.count === 1 ? "work.recoveryRisk.plannedOne" : "work.recoveryRisk.plannedMany", {
-						...login, count: planned.count, time: clockTimeLabel(planned.firstAtMs, currentLang()),
-					})}
-				</p>
-			)}
-		</>
+				<IconButton title={t("common.close")} showTooltip={false} onClick={() => setClosed(true)}>
+					<X />
+				</IconButton>
+			</div>
+		</Banner>
 	);
 }
 

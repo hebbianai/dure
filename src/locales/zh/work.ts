@@ -333,8 +333,6 @@ export const work: Record<string, string> = {
 	"work.recoveryRisk.plannedMany": "{server} · {provider}（{login}）— {count} 个智能体将从 {time} 起继续工作。",
 	"work.recoveryRisk.stoppedOne": "{server} · {provider}（{login}）— {count} 个智能体（{names}）已达到用量上限而停止。请手动重试。",
 	"work.recoveryRisk.stoppedMany": "{server} · {provider}（{login}）— {count} 个智能体（{names}）已达到用量上限而停止。请手动重试。",
-	"work.recoveryRisk.noSpare": "{server} · {provider}（{login}）· {window} · {pct}% — 没有可切换的其他账号。",
-	"work.recoveryRisk.retrySetting": "已设置为在额度重置后重试一次。",
 	"work.list.view.label": "整理列表",
 	"work.list.view.organizeBy": "整理侧边栏",
 	"work.list.view.byProject": "按项目",

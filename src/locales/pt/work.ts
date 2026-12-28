@@ -333,8 +333,6 @@ export const work: Record<string, string> = {
 	"work.recoveryRisk.plannedMany": "{server} · {provider} ({login}) — {count} agentes retomarão o trabalho a partir de {time}.",
 	"work.recoveryRisk.stoppedOne": "{server} · {provider} ({login}) — {count} agente parou ao atingir o limite ({names}). Tente novamente manualmente.",
 	"work.recoveryRisk.stoppedMany": "{server} · {provider} ({login}) — {count} agentes pararam ao atingir o limite ({names}). Tente novamente manualmente.",
-	"work.recoveryRisk.noSpare": "{server} · {provider} ({login}) · {window} · {pct}% — Não há outra conta disponível para a troca.",
-	"work.recoveryRisk.retrySetting": "O Dure está configurado para tentar de novo uma vez após a redefinição do limite.",
 	"work.list.view.label": "Organizar lista",
 	"work.list.view.organizeBy": "Organizar barra lateral",
 	"work.list.view.byProject": "Por projeto",

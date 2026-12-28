@@ -333,8 +333,6 @@ export const work: Record<string, string> = {
 	"work.recoveryRisk.plannedMany": "{server} · {provider}({login}) — 에이전트 {count}개가 {time}부터 작업을 이어 가요.",
 	"work.recoveryRisk.stoppedOne": "{server} · {provider}({login}) — 에이전트 {count}개({names})가 한도에 도달해 멈췄어요. 직접 다시 시도해 주세요.",
 	"work.recoveryRisk.stoppedMany": "{server} · {provider}({login}) — 에이전트 {count}개({names})가 한도에 도달해 멈췄어요. 직접 다시 시도해 주세요.",
-	"work.recoveryRisk.noSpare": "{server} · {provider}({login}) · {window} · {pct}% — 전환할 수 있는 다른 계정이 없어요.",
-	"work.recoveryRisk.retrySetting": "한도가 초기화되면 한 번 다시 시도하도록 설정되어 있어요.",
 	"work.list.view.label": "목록 구성",
 	"work.list.view.organizeBy": "사이드바 구성",
 	"work.list.view.byProject": "프로젝트별",

@@ -240,7 +240,8 @@ export interface AccountRecoveryRisk {
 	readonly isDefaultLogin: boolean;
 	/** Agents needing a person. Scheduled agents are counted separately. */
 	readonly agents: readonly Agent[];
-	readonly planned?: { count: number; firstAtMs: number };
+	/** Every planned continuation, earliest first. A later time can change independently. */
+	readonly planned: readonly { agentId: string; atMs: number }[];
 	readonly usedPercent: number;
 	readonly window: "5h" | "weekly";
 	readonly resetsAtMs: number | null;
@@ -373,30 +374,19 @@ export function findAccountRecoveryRisks({
 				: "no_healthy_target";
 
 		let affected = runningAgents;
-		let planned: AccountRecoveryRisk["planned"];
+		const planned: { agentId: string; atMs: number }[] = [];
 		if (reason === "no_healthy_target") {
 			const stopped: Agent[] = [];
-			let reported = false;
 			for (const agent of runningAgents) {
 				const recovery = limitRecovery?.[agent.id]?.[backendProfileId];
-				if (recovery === undefined) continue;
-				reported = true;
 				if (typeof recovery === "number") {
-					planned = {
-						count: (planned?.count ?? 0) + 1,
-						firstAtMs: Math.min(planned?.firstAtMs ?? recovery, recovery),
-					};
-				} else if (
-					recovery === "stopped" ||
-					// Display state is keyed only by id. A duplicate needs a
-					// limit reported by this server, even when the other is down.
-					(displayStates[agent.id] === "limit" &&
-						!agents.some((other) => other !== agent && other.id === agent.id))
-				) {
+					planned.push({ agentId: agent.id, atMs: recovery });
+				} else if (recovery === "stopped") {
 					stopped.push(agent);
 				}
 			}
-			if (!reported) return undefined;
+			if (!planned.length && !stopped.length) return undefined;
+			planned.sort((a, b) => a.atMs - b.atMs || a.agentId.localeCompare(b.agentId));
 			affected = stopped;
 		}
 

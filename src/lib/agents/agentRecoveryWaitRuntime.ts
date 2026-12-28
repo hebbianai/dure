@@ -62,6 +62,8 @@ export interface BackendRecoveryReport {
 	readonly lists?: BackendAgentLists;
 	/** Agent id → login when the read began. A wait cannot follow a move. */
 	readonly covers: ReadonlyMap<string, string | undefined>;
+	/** Displayed stops already present when this read began, still current. */
+	readonly limitsAtStart?: Set<string>;
 	/** Reads that failed in a row since. */
 	readonly failures: number;
 	/** A refresh between polls failed. It does not spend a retained read. */
@@ -72,7 +74,10 @@ function coversAgent(report: BackendRecoveryReport, agent: Agent): boolean {
 	return report.covers.has(agent.id) && report.covers.get(agent.id) === agentCredentialReferenceId(agent);
 }
 
-type RecoveryWaitState = Pick<AppState, "agents" | "projects"> & { workProfiles?: string[] };
+type RecoveryWaitState = Pick<AppState, "agents" | "projects"> & {
+	workProfiles?: string[];
+	displayStates?: Readonly<Record<string, AgentDisplayState>>;
+};
 
 type RefreshListener = (backendProfileId?: string) => void;
 const refreshListeners = new Set<RefreshListener>();
@@ -104,7 +109,7 @@ export interface AgentRecoveryWaitRuntimeDependencies {
 	awaited: (backendProfileId: string) => boolean;
 	publish: (facts: AgentRecoveryFacts) => void;
 	/** Called with a backend to read again now (`refreshAgentRecovery`). */
-	subscribeRefresh: (listener: RefreshListener) => () => void;
+	subscribeRefresh: (listener: RefreshListener, onLimits: (began: string[], ended: string[]) => void) => () => void;
 	setInterval: (
 		listener: () => void,
 		intervalMs: number,
@@ -116,7 +121,7 @@ const defaultDependencies: AgentRecoveryWaitRuntimeDependencies = {
 	readState: () => {
 		const { agents, projects } = useStore.getState();
 		const profiles = noticeProfiles({ agents }, directConversations().getState().sources);
-		return { agents, projects, workProfiles: [...profiles] };
+		return { agents, projects, workProfiles: [...profiles], displayStates: useAgentAttention.getState().displayStates };
 	},
 	subscribe: (listener) =>
 		useStore.subscribe((state, previous) => {
@@ -138,10 +143,16 @@ const defaultDependencies: AgentRecoveryWaitRuntimeDependencies = {
 	},
 	awaited: isLocalBackendAwaited,
 	publish: (facts) => useAgentAttention.getState().setRecoveryFacts(facts),
-	subscribeRefresh: (listener) => {
+	subscribeRefresh: (listener, onLimits) => {
 		refreshListeners.add(listener);
 		const stopEnds = useAgentAttention.subscribe((state, previous) => {
-			if (endedOnError(previous.displayStates, state.displayStates)) listener();
+			const before = previous.displayStates;
+			const after = state.displayStates;
+			if (before === after) return;
+			const began = Object.keys(after).filter((id) => after[id] === "limit" && before[id] !== "limit");
+			const ended = Object.keys(before).filter((id) => before[id] === "limit" && after[id] !== "limit");
+			if (began.length || ended.length) onLimits(began, ended);
+			if (endedOnError(before, after)) listener();
 		});
 		const stopUps = onLocalBackendUp(() => listener(LOCAL_BACKEND_PROFILE));
 		return () => {
@@ -222,9 +233,13 @@ export function mergeRecoveryWaits(
 		// Work compares logins across servers. A retained answer or a wait
 		// after a passing fault says nothing about retrying a usage limit.
 		if (report.failures === 0 && !report.stale && !fault) {
+			// A display state alone has no backend identity. Only a read
+			// begun during this stop can rule out an upcoming continuation.
+			const confirmed = report.limitsAtStart?.has(agentId) &&
+				!state.agents.some((other) => other !== agent && other.id === agentId);
 			limitRecovery[agentId] = {
 				...limitRecovery[agentId],
-				[profileId]: wait?.resumeAtMs ?? (limit || chat ? "stopped" : null),
+				[profileId]: wait?.resumeAtMs ?? (limit || chat || confirmed ? "stopped" : null),
 			};
 		}
 		if (rowOwners.get(agentId) !== profileId) continue;
@@ -286,7 +301,7 @@ export function installAgentRecoveryWaitRuntime(
 ): () => void {
 	let disposed = false;
 	const reported = new Map<string, BackendRecoveryReport>();
-	const inflight = new Set<string>();
+	const inflight = new Map<string, Set<string>>();
 	// Backends asked for again while a read was under way: that read may
 	// have begun before the change, so another follows it.
 	const again = new Set<string>();
@@ -313,18 +328,20 @@ export function installAgentRecoveryWaitRuntime(
 	// row a backend's lists outlive.
 	const read = (profileId: string, asked = false) => {
 		if (inflight.has(profileId)) return;
-		inflight.add(profileId);
+		const state = deps.readState();
 		const covers = new Map(
-			agentProfiles(deps.readState())
+			agentProfiles(state)
 				.filter(([, owner]) => owner === profileId)
 				.map(([agent]) => [agent.id, agentCredentialReferenceId(agent)] as const),
 		);
+		const limitsAtStart = new Set([...covers.keys()].filter((id) => state.displayStates?.[id] === "limit"));
+		inflight.set(profileId, limitsAtStart);
 		// A read that throws before its promise counts as a failed read.
 		void Promise.resolve()
 			.then(() => deps.readWaits(profileId))
 			.then(
 				(lists) => {
-					reported.set(profileId, { lists, covers, failures: 0 });
+					reported.set(profileId, { lists, covers, limitsAtStart, failures: 0 });
 				},
 				// A backend that cannot be reached, or that predates the list,
 				// keeps what it last said for a while, then says nothing.
@@ -364,12 +381,27 @@ export function installAgentRecoveryWaitRuntime(
 	// Agent records change often: the lists in hand are merged again, and
 	// only an Agent no answer covers yet needs a read now.
 	const unsubscribe = deps.subscribe(readUnknown);
-	const unsubscribeRefresh = deps.subscribeRefresh((profileId) => {
+	const request: RefreshListener = (profileId) => {
 		if (profileId === undefined) return refresh();
 		if (disposed || !recoveryWaitProfiles(deps.readState()).includes(profileId))
 			return;
 		if (inflight.has(profileId)) again.add(profileId);
 		else read(profileId, true);
+	};
+	const unsubscribeRefresh = deps.subscribeRefresh(request, (began, ended) => {
+		// An agent can return to the limit before the next poll, even
+		// while a read from its previous stop is still in flight.
+		for (const id of ended) {
+			for (const report of reported.values()) report.limitsAtStart?.delete(id);
+			for (const limits of inflight.values()) limits.delete(id);
+		}
+		if (ended.length) publish();
+		if (!began.length) return;
+		const owners = new Set<string>();
+		for (const [agent, profile] of agentProfiles(deps.readState())) {
+			if (began.includes(agent.id)) owners.add(profile);
+		}
+		for (const profile of owners) request(profile);
 	});
 	const timer = deps.setInterval(refresh, RECOVERY_WAIT_REFRESH_MS);
 	refresh();

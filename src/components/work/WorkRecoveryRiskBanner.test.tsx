@@ -10,7 +10,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAccountRecoverySettings } from "@/components/settings/useAccountRecoverySettings";
-import { type BackendRecoveryReport, mergeRecoveryWaits } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { useBackendRecoverySummary } from "@/components/settings/useBackendRecoverySummary";
+import { type BackendRecoveryReport, installAgentRecoveryWaitRuntime, mergeRecoveryWaits, refreshAgentRecovery } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { publishRecoverySettings, refreshBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { setLang } from "@/lib/i18n";
@@ -23,6 +24,7 @@ import type { RegisteredLoginUsage } from "@/lib/usage/registeredLoginUsage";
 
 const mocks = vi.hoisted(() => ({
 	get: vi.fn(),
+	waits: vi.fn(),
 	move: vi.fn(),
 	put: vi.fn(),
 	profiles: vi.fn(),
@@ -32,12 +34,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
 	createAccountRecoveryClient: (backendId: string) => ({
 		move: mocks.move,
+		waits: () => mocks.waits(backendId),
 		get: (providerId: string, authority?: unknown, options?: unknown) =>
 			mocks.get(backendId, providerId, authority, options),
 		put: (body: unknown, authority: unknown) =>
 			mocks.put(backendId, body, authority),
 	}),
 }));
+vi.mock("@/lib/ipc/dureAgentResting", () => ({ readRestingAgents: async () => undefined }));
 vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 	listDureBackendProfiles: mocks.profiles,
 }));
@@ -84,6 +88,10 @@ const p2 = {
 	credentialGeneration: "gen-two",
 };
 
+// The Settings registry outlives each mounted form.
+let serverId: string;
+let nextServer = 0;
+
 function seedRemoteAgents() {
 	useStore.setState({
 		agentActivity: {
@@ -114,7 +122,7 @@ function seedRemoteAgents() {
 				interactionProfile: {
 					schemaVersion: 1,
 					kind: "structured_protocol",
-					backendProfileId: "work-server",
+					backendProfileId: serverId,
 					interactionSessionId: `int-${index + 1}`,
 				},
 			}),
@@ -137,7 +145,7 @@ function oneLogin(enabled = true, pct = 100, reset: number | null = Date.now() +
 		logins: new Map([["gen-one", {
 			signedIn: true, usage: { ...usage(20), fiveHour: { usedPercent: pct, resetsAtMs: reset } },
 		}]]),
-		routeAuthority: testDureBackendRouteAuthority("work-server", "gen-1", "work-server"),
+		routeAuthority: testDureBackendRouteAuthority(serverId, "gen-1", serverId),
 	};
 }
 
@@ -154,8 +162,19 @@ function report(...times: number[]): BackendRecoveryReport {
 	};
 }
 
+function stopped(id: string, ...times: number[]): BackendRecoveryReport {
+	const fresh = report(...times);
+	return {
+		...fresh,
+		lists: {
+			...fresh.lists!,
+			chatLimitsReached: [{ agentId: id, terminalEpoch: "epoch", attentionId: "turn", resetsAtMs: Date.now() + 3600000 }],
+		},
+	};
+}
+
 function publish(server: BackendRecoveryReport, other?: BackendRecoveryReport) {
-	const reports = new Map([["work-server", server]]);
+	const reports = new Map([[serverId, server]]);
 	if (other) reports.set("other", other);
 	useAgentAttention.getState().setRecoveryFacts(mergeRecoveryWaits(useStore.getState(), reports));
 }
@@ -163,15 +182,16 @@ function publish(server: BackendRecoveryReport, other?: BackendRecoveryReport) {
 beforeEach(() => {
 	setLang("en");
 	vi.clearAllMocks();
+	serverId = `work-server-${++nextServer}`;
 	useStore.setState(initial, true);
 	mocks.profiles.mockResolvedValue([
 		{
-			id: "work-server",
+			id: serverId,
 			kind: "ssh",
 			default: false,
 			target: {
 				source: "ssh",
-				hostId: "work-server",
+				hostId: serverId,
 				appHostId: "host-work",
 				remote: { host: "work.example.test", port: 22, user: "dev" },
 			},
@@ -183,6 +203,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	vi.useRealTimers();
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useStore.setState(initial, true);
 });
@@ -198,9 +219,9 @@ describe("WorkRecoveryRiskBanner", () => {
 	it("shows one grouped risk banner and enables recovery in one click when one backup exists", async () => {
 		seedRemoteAgents();
 		const authority = testDureBackendRouteAuthority(
-			"work-server",
+			serverId,
 			"gen-1",
-			"work-server",
+			serverId,
 		);
 		const snap: RecoverySettingsSnapshot = {
 			providerId: "codex",
@@ -236,7 +257,7 @@ describe("WorkRecoveryRiskBanner", () => {
 		// Clicking Configure jumps directly to Accounts with that server + provider.
 		fireEvent.click(screen.getByRole("button", { name: "Configure…" }));
 		expect(mocks.openSettingsPage).toHaveBeenCalledExactlyOnceWith("accounts", {
-			server: "work-server",
+			server: serverId,
 			provider: "codex",
 		});
 
@@ -262,7 +283,7 @@ describe("WorkRecoveryRiskBanner", () => {
 			screen.getByRole("button", { name: "Allow Backup & turn on" }),
 		);
 		await waitFor(() => expect(mocks.put).toHaveBeenCalledOnce());
-		expect(mocks.put.mock.calls[0][0]).toBe("work-server");
+		expect(mocks.put.mock.calls[0][0]).toBe(serverId);
 		expect(mocks.put.mock.calls[0][1]).toMatchObject({
 			providerId: "codex",
 			expectedRevision: 0,
@@ -273,6 +294,7 @@ describe("WorkRecoveryRiskBanner", () => {
 			],
 		});
 		expect(mocks.put.mock.calls[0][2]).toEqual(authority);
+		await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
 		await waitFor(() =>
 			expect(
 				document.querySelector('[data-slot="work-recovery-risk-banner"]'),
@@ -289,7 +311,8 @@ describe("WorkRecoveryRiskBanner", () => {
 		const line = await screen.findByText(/1 agent will continue/);
 		expect(line.textContent).toContain(clockTimeLabel(at, "en"));
 		expect(line.textContent).not.toContain("Lead");
-		expect(document.querySelector("svg, button")).toBeNull();
+		expect(document.querySelector(".text-status-warn")).toBeNull();
+		expect(screen.getAllByRole("button")).toEqual([screen.getByRole("button", { name: "Close" })]);
 		expect(screen.queryByText(/without automatic recovery/)).toBeNull();
 		act(() => publish(report()));
 		expect(screen.queryByText(/will continue/)).toBeNull();
@@ -299,7 +322,7 @@ describe("WorkRecoveryRiskBanner", () => {
 	it("separates stopped agents from plans at different times even without a reset reading", async () => {
 		seedRemoteAgents();
 		const first = Date.now() + 4200000;
-		publish(report(first + 600000, first));
+		publish(stopped("agent-3", first + 600000, first));
 		useAgentAttention.setState({ displayStates: { "agent-3": "limit" } });
 		mocks.get.mockResolvedValue(oneLogin(true, 100, null));
 		render(<WorkRecoveryRiskBanner />);
@@ -330,7 +353,7 @@ describe("WorkRecoveryRiskBanner", () => {
 		mocks.get.mockResolvedValue(oneLogin(false));
 		mocks.put.mockResolvedValue({ ...oneLogin().policy, revision: 2 });
 		render(<WorkRecoveryRiskBanner />);
-		const settings = renderHook(() => useAccountRecoverySettings({ backendId: "work-server" }));
+		const settings = renderHook(() => useAccountRecoverySettings({ backendId: serverId }));
 		await waitFor(() => expect(settings.result.current.ready).toBe(true));
 		expect(await screen.findByText(/without automatic recovery/)).toBeTruthy();
 		act(() => settings.result.current.setEnabled(true));
@@ -346,7 +369,10 @@ describe("WorkRecoveryRiskBanner", () => {
 		mocks.get.mockResolvedValue(before);
 		await act(async () => { render(<WorkRecoveryRiskBanner />); });
 		fireEvent.click(screen.getByRole("button", { name: "Close" }));
-		act(() => publishRecoverySettings("codex", before, { ...before, policy: oneLogin().policy }));
+		await act(() => refreshBackendLogins(serverId, "codex"));
+		const saved = { ...before, policy: { ...oneLogin().policy!, revision: 2 } };
+		mocks.get.mockResolvedValue(saved);
+		await act(async () => publishRecoverySettings("codex", before, saved));
 		expect(screen.getByText(/1 agent will continue/)).toBeTruthy();
 	});
 
@@ -354,10 +380,10 @@ describe("WorkRecoveryRiskBanner", () => {
 		vi.useFakeTimers();
 		try {
 			seedRemoteAgents();
-			publish(report());
-			mocks.get.mockResolvedValue(oneLogin(true, 88, Date.now() + 5000));
+			publish(report(Date.now() + 65000));
+			mocks.get.mockResolvedValue(oneLogin(true, 100, Date.now() + 5000));
 			await act(async () => { render(<WorkRecoveryRiskBanner />); });
-			expect(screen.getByText(/No other account/)).toBeTruthy();
+			expect(screen.getByText(/1 agent will continue/)).toBeTruthy();
 			await act(async () => { await vi.advanceTimersByTimeAsync(31000); });
 			expect(screen.queryByRole("status")).toBeNull();
 			expect(mocks.get).toHaveBeenCalledOnce();
@@ -373,10 +399,11 @@ describe("WorkRecoveryRiskBanner", () => {
 		const before = oneLogin(false);
 		mocks.get.mockResolvedValue(before);
 		await act(async () => { render(<WorkRecoveryRiskBanner />); });
+		await act(() => refreshBackendLogins(serverId, "codex"));
 		let finish!: (snapshot: RecoverySettingsSnapshot) => void;
 		mocks.get.mockReturnValueOnce(new Promise<RecoverySettingsSnapshot>((resolve) => { finish = resolve; }));
 		let refresh!: Promise<void>;
-		act(() => { refresh = refreshBackendLogins("work-server", "codex"); });
+		act(() => { refresh = refreshBackendLogins(serverId, "codex"); });
 		act(() => publishRecoverySettings("codex", before, { ...before, policy: { ...before.policy!, enabled: true, revision: 2 } }));
 		await act(async () => {
 			finish(before);
@@ -386,29 +413,190 @@ describe("WorkRecoveryRiskBanner", () => {
 		expect(screen.queryByText(/Configure/)).toBeNull();
 	});
 
-	it("reports the lack of a spare and describes the setting before any stop", async () => {
+	it.each([true, false])("stays silent above 80% with no stops and reset known: %s", async (known) => {
 		seedRemoteAgents();
 		publish(report());
-		mocks.get.mockResolvedValue(oneLogin(true, 84));
-		render(<WorkRecoveryRiskBanner />);
-		expect(await screen.findByText(/No other account/)).toBeTruthy();
-		expect(screen.getByText(/set to retry once after the limit resets/)).toBeTruthy();
-		expect(screen.queryByText(/will continue|Configure|Lead/)).toBeNull();
+		mocks.get.mockResolvedValue(oneLogin(true, 84, known ? Date.now() + 3600000 : null));
+		await act(async () => { render(<WorkRecoveryRiskBanner />); });
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(screen.queryByText(/retry|continue|Configure|Lead/)).toBeNull();
 	});
 
-	it("does not promise a retry when the provider gave no reset time", async () => {
+	it("leaves unsaved choices in the open Settings form alone during Work polling", async () => {
+		vi.useFakeTimers();
 		seedRemoteAgents();
-		publish(report());
-		const snapshot = oneLogin(true, 83, null);
-		mocks.get.mockResolvedValue(snapshot);
+		mocks.get.mockImplementation(async () => oneLogin(false));
+		await act(async () => { render(<WorkRecoveryRiskBanner />); });
+		const settings = renderHook(() => useAccountRecoverySettings({ backendId: serverId }));
+		await act(async () => {});
+		expect(settings.result.current.ready).toBe(true);
+		act(() => {
+			settings.result.current.setEnabled(true);
+			settings.result.current.setContinueAfterReset(false);
+			settings.result.current.setSelected([]);
+		});
+		await act(() => vi.advanceTimersByTimeAsync(300000));
+		expect(mocks.get).toHaveBeenCalledTimes(3);
+		expect(settings.result.current).toMatchObject({
+			ready: true, enabled: true, continueAfterReset: false, selected: [],
+		});
+	});
+
+	it("keeps Work usage when Settings opens the Servers summary without observing logins", async () => {
+		seedRemoteAgents();
+		publish(report(Date.now() + 3900000));
+		mocks.get.mockResolvedValue(oneLogin());
 		render(<WorkRecoveryRiskBanner />);
-		expect(await screen.findByText(/No other account/)).toBeTruthy();
-		expect(screen.queryByText(/retry|continue|Configure/)).toBeNull();
+		expect(await screen.findByText(/1 agent will continue/)).toBeTruthy();
+		mocks.get.mockResolvedValue({ ...oneLogin(), logins: null });
+		await act(async () => { renderHook(() => useBackendRecoverySummary(serverId, true)); });
+		expect(mocks.get).toHaveBeenCalledWith(serverId, "codex", undefined, { observeLogins: false });
+		expect(screen.getByText(/1 agent will continue/)).toBeTruthy();
+	});
+
+	it.each(["before", "after"])("keeps a save when Work's poll finishes %s the write", async (order) => {
+		vi.useFakeTimers();
+		seedRemoteAgents();
+		publish(report(Date.now() + 3900000));
+		mocks.get.mockImplementation(async () => oneLogin(false));
+		await act(async () => { render(<WorkRecoveryRiskBanner />); });
+		const settings = renderHook(() => useAccountRecoverySettings({ backendId: serverId }));
+		await act(async () => {});
+		act(() => settings.result.current.setEnabled(true));
+		const saved = { ...oneLogin().policy!, revision: 2 };
+		let save!: () => void;
+		mocks.put.mockReturnValueOnce(new Promise((resolve) => { save = () => resolve(saved); }));
+		let saving!: Promise<void>;
+		act(() => { saving = settings.result.current.save(); });
+		let finish!: () => void;
+		mocks.get.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve(oneLogin(false)); }));
+		await act(() => vi.advanceTimersByTimeAsync(300000));
+		if (order === "before") await act(async () => finish());
+		mocks.get.mockResolvedValue({ ...oneLogin(), policy: saved });
+		await act(async () => { save(); await saving; });
+		if (order === "after") await act(async () => finish());
+		expect(screen.getByText(/1 agent will continue/)).toBeTruthy();
+		expect(screen.queryByText(/Configure/)).toBeNull();
+		expect(mocks.get).toHaveBeenCalledTimes(4);
+	});
+
+	it("keeps a failed Work reading hidden while the next poll is pending", async () => {
+		vi.useFakeTimers();
+		seedRemoteAgents();
+		mocks.get.mockResolvedValue(oneLogin(false));
+		await act(async () => { render(<WorkRecoveryRiskBanner />); });
+		expect(screen.getByText(/Configure/)).toBeTruthy();
+		mocks.get.mockRejectedValueOnce(new Error("offline"));
+		await act(() => vi.advanceTimersByTimeAsync(300000));
+		expect(screen.queryByRole("status")).toBeNull();
+		let finish!: () => void;
+		mocks.get.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve(oneLogin(false)); }));
+		await act(() => vi.advanceTimersByTimeAsync(300000));
+		expect(screen.queryByRole("status")).toBeNull();
+		await act(async () => finish());
+		expect(screen.getByText(/Configure/)).toBeTruthy();
+	});
+
+	it("only trusts a read started after the stop and refreshes once per server", async () => {
+		seedRemoteAgents();
+		mocks.get.mockResolvedValue(oneLogin());
+		mocks.waits.mockResolvedValue(report().lists);
+		await act(async () => { render(<WorkRecoveryRiskBanner />); });
+		const stop = installAgentRecoveryWaitRuntime();
+		try {
+			await act(async () => {});
+			expect(useAgentAttention.getState().limitRecovery["agent-1"][serverId]).toBeNull();
+			mocks.waits.mockClear();
+			let earlier!: () => void;
+			let fresh!: () => void;
+			mocks.waits.mockReturnValueOnce(new Promise((resolve) => { earlier = () => resolve(report().lists); }))
+				.mockReturnValueOnce(new Promise((resolve) => { fresh = () => resolve(report().lists); }));
+			await act(async () => refreshAgentRecovery(serverId));
+			act(() => useAgentAttention.setState({ displayStates: { "agent-1": "limit", "agent-2": "limit" } }));
+			expect(screen.queryByRole("status")).toBeNull();
+			await act(async () => earlier());
+			expect(screen.queryByRole("status")).toBeNull();
+			expect(mocks.waits.mock.calls).toEqual([[serverId], [serverId]]);
+			await act(async () => fresh());
+			expect(screen.getByText(/2 agents stopped at the limit/)).toBeTruthy();
+			act(() => useAgentAttention.setState({ displayStates: {} }));
+			expect(screen.queryByRole("status")).toBeNull();
+			await act(async () => {
+				mocks.waits.mockResolvedValueOnce(report(Date.now() + 400000).lists);
+				useAgentAttention.setState({ displayStates: { "agent-1": "limit" } });
+				expect(screen.queryByRole("status")).toBeNull();
+			});
+			expect(screen.getByText(/1 agent will continue/)).toBeTruthy();
+			expect(screen.queryByText(/Retry manually/)).toBeNull();
+		} finally {
+			act(() => stop());
+		}
+	});
+
+	it("keeps a login closed when another server joins Work", async () => {
+		seedRemoteAgents();
+		publish(report(Date.now() + 3900000));
+		mocks.get.mockImplementation(async (server) => server === serverId ? oneLogin() : oneLogin(true, 10));
+		render(<WorkRecoveryRiskBanner />);
+		fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+		let finish!: () => void;
+		mocks.get.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve(oneLogin()); }));
+		const [agent] = useStore.getState().agents;
+		await act(async () => useStore.setState(({ agents, agentActivity }) => ({
+			agentActivity: { ...agentActivity, extra: "working" as const },
+			agents: [...agents, {
+				...agent, id: "extra", interactionProfile: { ...agent.interactionProfile!, backendProfileId: "other" },
+			}],
+		})));
+		expect(mocks.get).toHaveBeenCalledWith("other", "codex", undefined, { observeLogins: true });
+		await act(async () => finish());
+		expect(screen.queryByRole("status")).toBeNull();
+	});
+
+	it("reopens when a later continuation changes even when the first time stays the same", async () => {
+		seedRemoteAgents();
+		const at = Date.now() + 3900000;
+		publish(report(at, at + 60000));
+		mocks.get.mockResolvedValue(oneLogin());
+		render(<WorkRecoveryRiskBanner />);
+		fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+		act(() => publish(report(at, at + 120000)));
+		expect(screen.getByText(/2 agents will continue/)).toBeTruthy();
+	});
+
+	it("closes both lines for one login until its agents or their plans change", async () => {
+		seedRemoteAgents();
+		const at = Date.now() + 3900000;
+		publish(report(at));
+		mocks.get.mockResolvedValue(oneLogin());
+		render(<WorkRecoveryRiskBanner />);
+		await screen.findByText(/1 agent will continue/);
+		const close = () => {
+			fireEvent.click(screen.getByRole("button", { name: "Close" }));
+			expect(screen.queryByRole("status")).toBeNull();
+		};
+		close();
+		act(() => publish(report(at)));
+		expect(screen.queryByRole("status")).toBeNull();
+		act(() => publish(report(at + 60000)));
+		expect(screen.getByText(/1 agent will continue/)).toBeTruthy();
+		close();
+		act(() => publish(report(at + 60000, at + 120000)));
+		expect(screen.getByText(/2 agents will continue/)).toBeTruthy();
+		close();
+		act(() => publish(stopped("agent-3", at + 60000, at + 120000)));
+		expect(screen.getByText(/2 agents will continue/)).toBeTruthy();
+		expect(screen.getByText(/1 agent stopped at the limit/)).toBeTruthy();
+		close();
+		act(() => publish(stopped("agent-3", at + 60000, at + 120000)));
+		expect(screen.queryByRole("status")).toBeNull();
+		act(() => publish(report(at + 60000, at + 120000)));
+		expect(screen.getByText(/2 agents will continue/)).toBeTruthy();
 	});
 
 	it("follows a manual account move without counting agents still working", async () => {
 		seedRemoteAgents();
-		publish(report());
+		publish(stopped("agent-1"));
 		useAgentAttention.setState({ displayStates: { "agent-1": "limit" } });
 		const snapshot = oneLogin();
 		snapshot.policy = { ...snapshot.policy!, continueAfterReset: false };
@@ -431,7 +619,7 @@ describe("WorkRecoveryRiskBanner", () => {
 		}] });
 		const at = Date.now() + 3900000;
 		publish(report(at), report(at + 600000));
-		mocks.get.mockImplementation(async (server) => server === "work-server" ? oneLogin() : oneLogin(true, 10));
+		mocks.get.mockImplementation(async (server) => server === serverId ? oneLogin() : oneLogin(true, 10));
 		render(<WorkRecoveryRiskBanner />);
 		expect((await screen.findByText(/1 agent will continue/)).textContent).toContain(clockTimeLabel(at, "en"));
 		act(() => publish(report(), report(at)));
@@ -452,9 +640,9 @@ describe("WorkRecoveryRiskBanner", () => {
 	it("allows dismissing the banner quietly", async () => {
 		seedRemoteAgents();
 		const authority = testDureBackendRouteAuthority(
-			"work-server",
+			serverId,
 			"gen-1",
-			"work-server",
+			serverId,
 		);
 		mocks.get.mockResolvedValue({
 			providerId: "codex",
