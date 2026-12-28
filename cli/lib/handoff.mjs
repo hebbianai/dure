@@ -56,8 +56,9 @@ export async function missingTargetHint(scope) {
   }
 }
 
-// A named claim can outlive its holder. Prefer a recorded Session or Agent ID.
-// Never pick the first of two namesakes.
+// A claim under another agent's name is that agent's work, whoever recorded it.
+// A named claim can outlive its holder, so otherwise go by the recorded Agent
+// ID or Session. Never pick the first of two namesakes.
 export async function issueOwners(scope, claims, issue) {
   const matching = claims.filter(({ claim }) => claim.issue === issue);
   if (!matching.length) return [];
@@ -65,13 +66,11 @@ export async function issueOwners(scope, claims, issue) {
   if (!result) return [];
   const owners = new Map();
   for (const { claim, agentId } of matching) {
-    const matches = result.agents.filter((a) => {
-      if (agentId != null) return a.id === agentId;
-      if (claim.sessionId) {
-        return a.sessionId === claim.sessionId && (!claim.workspaceId || a.workspaceId === claim.workspaceId);
-      }
-      return a.id === claim.holder || (result.complete && a.name === claim.holder);
-    });
+    const named = claim.sessionId ? [] : result.agents.filter((a) =>
+      a.id === claim.holder || (result.complete && a.name === claim.holder));
+    const matches = named.length ? named : result.agents.filter((a) => agentId != null
+      ? a.id === agentId
+      : claim.sessionId && a.sessionId === claim.sessionId && (!claim.workspaceId || a.workspaceId === claim.workspaceId));
     if (matches.length !== 1 || isCaller(matches[0], scope.environment)) continue;
     const [{ id, name, idle }] = matches;
     owners.set(id, { agentId: id, name: label(name) || id, idle });

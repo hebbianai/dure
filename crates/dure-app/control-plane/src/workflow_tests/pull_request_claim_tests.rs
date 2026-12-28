@@ -406,7 +406,7 @@ async fn terminal_then_chat_then_another_terminal_replace_one_agents_claim() {
     };
     f.put(terminal("before"), T0).await;
     let mut body = json!({"schemaVersion":1, "dryRun":true, "claim":{
-        "repository":f.dir,"holder":"writer","branch":"topic","issue":"1290"
+        "repository":f.dir,"holder":"chat","branch":"topic","issue":"1290"
     }});
     let preview = f.wire_put(body.clone()).await;
     assert_eq!(preview["overlaps"], json!([]));
@@ -417,7 +417,7 @@ async fn terminal_then_chat_then_another_terminal_replace_one_agents_claim() {
     assert_eq!(recorded["overlaps"], preview["overlaps"]);
     let rows = f.state.store.work_claims(None).await.unwrap().0;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].claim.holder, "writer");
+    assert_eq!(rows[0].claim.holder, "chat");
     f.put(terminal("after"), crate::now_ms().unwrap()).await;
     let rows = f.state.store.work_claims(None).await.unwrap().0;
     assert_eq!(rows.len(), 1);

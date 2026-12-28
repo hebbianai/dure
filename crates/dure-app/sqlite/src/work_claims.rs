@@ -63,9 +63,10 @@ fn claim_agent() -> String {
         HAVING count(*) = 1))")
 }
 
-/// A release has only a holder. If that session has not written a row yet,
-/// it must identify one agent across all workspaces. An existing row with
-/// missing IDs, like a named claim, never falls back to its holder's name.
+/// The agent's other default claims: rows held under its agent ID or their
+/// own session. A claim under a given name stands alone, so one agent can
+/// claim for several others. A release has only a holder. If that session has
+/// not written a row yet, it must identify one agent across all workspaces.
 async fn other_agent_claims_on(
     connection: &mut SqliteConnection,
     repository: &str,
@@ -74,6 +75,12 @@ async fn other_agent_claims_on(
     dry_run: bool,
 ) -> Result<Vec<WorkClaimRecordV1>, DomainStoreErrorV1> {
     let (agent, session, workspace) = match record.map(|row| (&row.agent_id, &row.claim)) {
+        Some((id, claim))
+            if claim.session_id.as_deref() != Some(holder)
+                && id.as_ref().is_none_or(|id| id.as_str() != holder) =>
+        {
+            return Ok(Vec::new());
+        }
         Some((Some(id), _)) => (Some(id.as_str()), None, None),
         Some((None, claim)) => {
             let (Some(session), Some(workspace)) =
@@ -85,17 +92,20 @@ async fn other_agent_claims_on(
         }
         None => (None, Some(holder), None),
     };
+    let caller = "WITH caller(agent) AS (SELECT coalesce(?5, (
+            SELECT min(agent_id) FROM agent_runtime_session_history
+            WHERE session_id=?3 AND (?4 IS NULL OR runtime_workspace_id=?4)
+            HAVING count(DISTINCT agent_id)=1)))";
     let matching = format!(
         "FROM work_claims WHERE repository=?1 AND holder<>?2
-        AND {} = coalesce(?5, (SELECT min(agent_id) FROM agent_runtime_session_history
-            WHERE session_id=?3 AND (?4 IS NULL OR runtime_workspace_id=?4)
-            HAVING count(DISTINCT agent_id)=1))",
+        AND {} = (SELECT agent FROM caller)
+        AND holder IN ((SELECT agent FROM caller), json_extract(record_json,'$.claim.sessionId'))",
         claim_agent()
     );
     let query = if dry_run {
-        format!("SELECT record_json, {PROVEN_AGENT} {matching}")
+        format!("{caller} SELECT record_json, {PROVEN_AGENT} {matching}")
     } else {
-        format!("DELETE {matching} RETURNING record_json, {PROVEN_AGENT}")
+        format!("{caller} DELETE {matching} RETURNING record_json, {PROVEN_AGENT}")
     };
     sqlx::query_as::<_, ClaimRow>(sqlx::AssertSqlSafe(query))
         .bind(repository)
@@ -185,8 +195,9 @@ impl SqliteDomainStore {
             .collect())
     }
 
-    /// Replace claims of this holder or agent in the repository. Report other
-    /// claims it overlaps, read in the same transaction as the write.
+    /// Replace this holder's claim in the repository and, for a default claim,
+    /// the agent's other default ones. Report the claims it overlaps, read in
+    /// the same transaction as the write.
     pub async fn put_work_claim(
         &self,
         request: &WorkClaimPutRequestV1,
@@ -294,7 +305,8 @@ impl SqliteDomainStore {
         Ok((claims, complete))
     }
 
-    /// Release the named claim and any earlier claims by the same agent.
+    /// Release the holder's claim. A default claim takes the agent's other
+    /// default ones with it.
     pub async fn release_work_claim(
         &self,
         repository: &str,
@@ -523,15 +535,55 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&released, current);
-        assert!(
-            !store
-                .work_claims(Some(repo))
+        // "writer" is a given name, so B's own claim stays.
+        let left = store.work_claims(Some(repo)).await.unwrap().0;
+        assert!(left.iter().any(|row| row.claim.holder == "other"));
+    }
+
+    #[tokio::test]
+    async fn claims_under_given_names_stand_alone_beside_the_agents_default_one() {
+        let (_root, store) = rebound_claims().await;
+        let repo = "/work/repo/.git";
+        let agent = || Some(AgentIdV1::new("a").unwrap());
+        // One lead claims for two workers, then for itself in Chat and terminal.
+        for holder in ["worker-a", "worker-b", "a", "worker-a"] {
+            store
+                .put_work_claim(&request(holder, "7", &[]), 2, agent())
                 .await
-                .unwrap()
-                .0
-                .iter()
-                .any(|row| row.claim.holder == "other")
+                .unwrap();
+        }
+        let holders = async || {
+            let rows = store.work_claims(Some(repo)).await.unwrap().0;
+            rows.into_iter()
+                .map(|row| row.claim.holder)
+                .collect::<Vec<_>>()
+        };
+        // Its default claim replaced its two sessions' rows, not the workers'.
+        assert_eq!(
+            holders().await,
+            ["a", "other", "shared", "unknown", "worker-a", "worker-b"]
         );
+        store
+            .put_work_claim(&session("new"), 3, agent())
+            .await
+            .unwrap();
+        assert_eq!(
+            holders().await,
+            ["new", "other", "shared", "unknown", "worker-a", "worker-b"]
+        );
+        // The second worker's overlap with the first is reported, not deleted.
+        let mut again = request("worker-b", "7", &[]);
+        again.dry_run = true;
+        let checked = store.put_work_claim(&again, 4, agent()).await.unwrap();
+        assert_eq!(checked.overlaps.len(), 1);
+        assert_eq!(checked.overlaps[0].held.claim.holder, "worker-a");
+        store.release_work_claim(repo, "worker-a").await.unwrap();
+        assert_eq!(
+            holders().await,
+            ["new", "other", "shared", "unknown", "worker-b"]
+        );
+        store.release_work_claim(repo, "new").await.unwrap();
+        assert_eq!(holders().await, ["other", "shared", "unknown", "worker-b"]);
     }
 
     #[tokio::test]
@@ -549,7 +601,7 @@ mod tests {
         .execute(&store.pool)
         .await
         .unwrap();
-        for (holder, agent) in [("chat", Some("a")), ("outside", None)] {
+        for (holder, agent) in [("a", Some("a")), ("outside", None)] {
             sqlx::query(
                 "INSERT INTO work_claims (repository, holder, record_json, proven_agent_id, proof_updated_at_ms)
                  SELECT repository, ?1, json_set(record_json,
@@ -569,9 +621,9 @@ mod tests {
                 .iter()
                 .map(|(run, _)| (run.agent_id.as_str(), run.branch.as_str()))
                 .collect::<Vec<_>>(),
-            [("a", "chat"), ("b", "outside")]
+            [("a", "a"), ("b", "outside")]
         );
-        store.release_work_claim(repo, "chat").await.unwrap();
+        store.release_work_claim(repo, "a").await.unwrap();
         assert_eq!(
             store
                 .work_claims(Some(repo))
@@ -593,7 +645,7 @@ mod tests {
                 .iter()
                 .map(|row| row.claim.holder.as_str())
                 .collect::<Vec<_>>(),
-            ["shared", "unknown"]
+            ["other", "shared", "unknown"]
         );
     }
 
