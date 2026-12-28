@@ -323,11 +323,6 @@ pub(crate) fn only_the_user_writes(folder: &Path, accounts: &impl AccountDirecto
     owner_directory_snapshot_in(folder, accounts).is_ok()
 }
 
-pub(crate) fn shared_project_advice(code: &str, windows: bool) -> Option<&'static str> {
-    (windows && code == SHARED_ROOT)
-        .then_some("To use a folder other accounts can change, choose it in Dure’s main window.")
-}
-
 // Agent-owned folders and the strict provider checks never receive a home.
 fn windows_home(home: &Path) -> Option<&Path> {
     cfg!(windows).then_some(home)
@@ -1093,19 +1088,6 @@ mod tests {
         assert!(granted.status.success());
         assert!(only_the_user_writes(&path, &Others(false)));
         assert!(!only_the_user_writes(&path, &Others(true)));
-    }
-
-    #[test]
-    fn shared_project_advice_only_replaces_the_windows_refusal() {
-        assert_eq!(
-            shared_project_advice(SHARED_ROOT, true),
-            Some("To use a folder other accounts can change, choose it in Dure’s main window.")
-        );
-        assert_eq!(shared_project_advice(SHARED_ROOT, false), None);
-        assert_eq!(
-            shared_project_advice("backend_project_root_unsafe", true),
-            None
-        );
     }
 
     #[test]
