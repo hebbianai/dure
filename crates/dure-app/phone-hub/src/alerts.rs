@@ -6,7 +6,7 @@
 //! this computer, where a paired phone reads it.
 
 use crate::push::PushEvent;
-use dure_hub_protocol::push::{PushApproval, PushId, PushKind, PushReply};
+use dure_hub_protocol::push::{PushApproval, PushChatApproval, PushId, PushKind, PushReply};
 use serde::{Deserialize, Serialize};
 
 /// The longest event id an alert may have, as the push service takes it.
@@ -31,13 +31,20 @@ pub struct Subject {
     pub provider: Option<String>,
 }
 
+/// Exactly one kind of request can be answered from an alert.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Approval {
+    Terminal(PushApproval),
+    Chat(PushChatApproval),
+}
+
 /// Why the person is told.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Occasion {
     /// The agent waits for an approval. `answer` is the
     /// request Allow once and Deny on the alert answer, when the phone can.
     Approval {
-        answer: Option<PushApproval>,
+        answer: Option<Approval>,
     },
     Failure,
     /// A question, a dialog or held prompts.
@@ -150,7 +157,11 @@ impl Alert {
     pub fn from_screen(event: &PushEvent, provider: Option<String>) -> Option<Self> {
         let occasion = match event.kind() {
             PushKind::Approval => Occasion::Approval {
-                answer: event.approval().cloned(),
+                answer: match (event.approval(), event.chat_approval()) {
+                    (Some(host), None) => Some(Approval::Terminal(host.clone())),
+                    (None, Some(chat)) => Some(Approval::Chat(chat.clone())),
+                    _ => None,
+                },
             },
             PushKind::Failure => Occasion::Failure,
             PushKind::Input => Occasion::Question,

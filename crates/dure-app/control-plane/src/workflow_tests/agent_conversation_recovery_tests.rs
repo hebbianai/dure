@@ -3547,8 +3547,7 @@ async fn hibernated_on_forgotten_account() -> (
     make_fixture_mutation_authority(&mut state);
     let home = state.descriptor.database_path.parent().unwrap().to_owned();
     for folder in [home.join("accounts"), home.join("accounts/codex-own")] {
-        fs::create_dir_all(&folder).unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_folders(&folder).unwrap();
     }
     write_provider_login(&home, "codex", Some("codex-own"), "personal-own", "plus");
     let profile = state
@@ -3924,10 +3923,7 @@ async fn claude_chat_with_a_pending_wakeup() -> (
 ) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let accounts = root.path().join("accounts");
-    fs::create_dir_all(accounts.join("claude-test")).unwrap();
-    for directory in [accounts.clone(), accounts.join("claude-test")] {
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&accounts.join("claude-test")).unwrap();
     let registered = state
         .credential_profiles
         .register(
