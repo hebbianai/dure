@@ -2996,7 +2996,7 @@ function cmdSkills(opts) {
       if (!explicitName) {
         try {
           for (const name of unbundledSkills(targets.get(provider), names)) {
-            process.stdout.write(`  ${provider}: kept '${name}'. This bundle no longer ships it. Its receipt cannot prove Dure installed it.\n`);
+            process.stdout.write(`  ${provider}: kept '${name}', which this Dure no longer ships. To remove it: dure skills remove ${name}\n`);
           }
         } catch (error) {
           process.stderr.write(`  ${provider}: could not check for older skills. ${skillErrorMessage(error)}\n`);

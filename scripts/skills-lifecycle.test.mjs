@@ -137,7 +137,7 @@ describe("dure skills install --global", () => {
 		const result = runCli(["skills", "install", "--global"], home);
 		expect(result.status).toBe(0);
 		for (const name of ["adopted", "changed", "old"]) {
-			expect(result.stdout).toContain(`kept '${name}'. This bundle no longer ships it. Its receipt cannot prove Dure installed it.`);
+			expect(result.stdout).toContain(`kept '${name}', which this Dure no longer ships. To remove it: dure skills remove ${name}`);
 			expect(readFileSync(installedFileFor(home, "claude", name), "utf8"))
 				.toBe(name === "changed" ? "my changes" : "old bundle");
 			expect(existsSync(receiptFileFor(home, "claude", name))).toBe(true);

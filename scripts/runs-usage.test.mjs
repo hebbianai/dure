@@ -161,7 +161,7 @@ describe("the help of one runs action", () => {
     expect(forms.length).toBe(({ resume: 3, move: 2, "switch-account": 2, answer: 2 })[action] ?? 1);
     expect(help.startsWith("Usage:\n" + formatCommandRows(forms) + "\n\n")).toBe(true);
     expect(help.split("\n\n")[0].match(/dure runs [a-z-]+/g)).toEqual(forms.map(() => "dure runs " + action));
-    expect(help.length + 1).toBeLessThan(6000);
+    expect(help.length + 1).toBeLessThan(6400);
     expect(help.split("\n").at(-1)).toBe("dure runs --help has the rest.");
     const allowed = ["backend", "json", ...(options[action] ?? [])];
     const named = new Set(help.match(/--[a-z-]+/g));

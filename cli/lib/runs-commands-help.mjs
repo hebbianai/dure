@@ -51,35 +51,37 @@ export const RUNS_COMMANDS = Object.freeze({
     { about: [...byAgent, "notify"], text: `<agent> takes a name, project/name, Agent ID, Session ID or Run operation ID.
 If names repeat across projects, use project/name. Dure checks the app's Agent
 list first, then earlier Runs if none match. On a tie it refuses and gives a
-command per match. Failed or retry_required launches without runtimes never tie.
-The backend resolves Session IDs even after the app loses panes.
+command per match. A launch that got no runtime (failed, retry_required)
+doesn't count. The backend resolves Session IDs even after the app loses panes.
 dure ls --alive lists live Session IDs.` },
     { about: byAgent, text: `App launches, resumes and imports lack Run records. All actions but notify
 can select these agents with backend confirmation.` },
     { about: ["list"], text: `Lists durable Run records, including headless Runs and earlier app/Host generations.
 List names any repository the backend cannot ask. It returns up to 64 records.
 Pass nextCursor to --cursor on the same backend until nextCursor is null.` },
-    { about: ["list"], text: `List shows recovery (on/off) and current liveness (alive/resting/exited); either is
-unknown when its backend cannot report it. These are recovery and liveness in --json.
-An agent that rests was stopped while idle and keeps its conversation; LIVE says for
-how long (restingSinceMs in --json), and a message starts it again where it can.
-launchState describes the original launch, not current process liveness.` },
-    { about: ["list", "show"], text: `List and show include pull requests on the Run's branch or one the agent claimed
-(opened, closed, reopened or merged). They show checks while the pull request
-is open.
-In --json, pullRequests[].source says "run" or "claim" when the backend reports it.
-The pullRequests field in --json keeps the last known checks even after a close or merge.
-List and show report what became of a held first prompt (firstPrompt in JSON).
-They print the name a person or agent gave (givenName in --json).` },
+    { about: ["list"], text: `List shows recovery (on/off) and current liveness (alive/resting/exited);
+either is unknown when its backend cannot report it. These are recovery and
+liveness in --json. An agent that rests was stopped while idle and keeps its
+conversation; LIVE says for how long (restingSinceMs in --json), and a message
+starts it again where it can. launchState describes the original launch, not
+current process liveness.` },
+    { about: ["list", "show"], text: `List and show include pull requests on the Run's branch or one the agent
+claimed (opened, closed, reopened or merged). They show checks while the pull
+request is open. In --json, pullRequests[].source says "run" or "claim" when
+the backend reports it. The pullRequests field in --json keeps the last known
+checks even after a close or merge. List and show report what became of a held
+first prompt (firstPrompt in JSON). They print the name a person or agent gave
+(givenName in --json).` },
     { about: ["show"], text: `Show reads the current runtime selection. If the backend keeps manager links,
 it shows the manager a person chose or, by default, the parent the Run recorded
-(managerLink and manager in --json).
-It says when the agent was last started and what started it, where its backend records
-that (runtime.projectionContext.lastStart in --json).
-For Claude and Codex it names the model and effort the agent's latest turn ran on, as
-the provider recorded them, and warns when that is not the model the agent is set to
-(turnModel in --json: latestTurn, selected, and differs for the warning).
-It counts messages that wait behind a handover or may not have arrived (waitingMessages in --json).` },
+(managerLink and manager in --json). It says when the agent was last started
+and what started it, where its backend records that
+(runtime.projectionContext.lastStart in --json). For Claude and Codex it names
+the model and effort the agent's latest turn ran on, as the provider recorded
+them, and warns when that is not the model the agent is set to (turnModel in
+--json: latestTurn, selected, and differs for the warning). It counts messages
+that wait behind a handover or may not have arrived (waitingMessages in
+--json).` },
     { about: ["show"], text: `For a Run that did not launch, show gives the launch state, stage and error.
 It says when folder trust awaits a person (launch in --json). It prints open,
 switch-account and resume commands only for agents with a recorded runtime.
@@ -88,12 +90,13 @@ All three require one.` },
 report launch progress.` },
     { about: ["show"], text: `For live Session observations use dure ls. Use the Session/workspace from show
 with dure read <session-id> --workspace ID or dure send <session-id> --workspace ID.` },
-    { about: ["rename"], text: `Rename gives the Agent a name in plain words, such as "Phone messages": any language,
-one line cut at ${MAX_AGENT_NAME_CHARS} characters. The backend keeps it (givenName in --json).
-Its worktree, branch, ID and the handle its Run started with
-(name) stay as they were and still select it. Only a person changes a name a person
-gave; from an agent's own shell, here or for a server's agent, the rename is that
-agent's. The app shows the same name, and one given there is the backend's too.` },
+    { about: ["rename"], text: `Rename gives the Agent a name in plain words, such as "Phone messages": any
+language, one line cut at ${MAX_AGENT_NAME_CHARS} characters. The backend keeps
+it (givenName in --json). Its worktree, branch, ID and the handle its Run
+started with (name) stay as they were and still select it. Only a person
+changes a name a person gave; from an agent's own shell, here or for a server's
+agent, the rename is that agent's. The app shows the same name, and one given
+there is the backend's too.` },
     { about: ["open"], text: `Open attaches the existing runtime. It never launches a provider. Without a Run
 record it needs a Terminal Agent and an app that supports it. It can reattach
 a live Session after the app loses its panes. Use open after recovery to place
@@ -103,62 +106,63 @@ the pane. --space takes a Space ID or name. dure spaces list prints both.` },
 backend.` },
     { about: ["move"], text: `Move previews first and returns an exact Apply command requiring
 --confirm-restart. Live sources require the exact observed idle revision and
-output position. New activity invalidates the preview. Claude Terminal moves require
-CLI 2.1.223 or later and unambiguous exact history. Original checkout claims are retained.
-Chat and Terminal moves preserve their mode. Unobservable sources remain unsupported.
-No project files are copied or deleted. The selected backend owns both projects.` },
+output position. New activity invalidates the preview. Claude Terminal moves
+require CLI 2.1.223 or later and unambiguous exact history. Original checkout
+claims are retained. Chat and Terminal moves preserve their mode. Unobservable
+sources remain unsupported. No project files are copied or deleted. The
+selected backend owns both projects.` },
     { about: ["resume"], text: `Resume previews exact local recovery. --confirm-restart executes and publishes.
 An agent keeps its folder and project, refusing --project, --path and --cwd.
 A Run record cannot replace conversation or native recovery data lost on reboot.` },
     { about: ["resume"], text: `Recovery keeps the conversation without an open app. Claude and Codex terminals
-keep the last recorded turn's model and effort.
-Confirmed stopped sources awaiting a deferred target (hibernated terminal or
-Chat) use backend wake. Running terminals restart between turns. Busy ones
-refuse without queuing. Restart now stops the step. Older backends restart
-immediately. Ended native sources use native rehost. Closed, stopped agents
-use the app's backend transition.
-Chat's backend recover safely repeats, relaunching only ended providers.
-If a change such as an account switch failed to start one (repair_required),
-the app's repair restores the prior state. Over SSH, wake, restart, repair and
-Chat recover run here. Native rehost runs on the backend host.` },
-    { about: ["resume"], text: `As in the app, a person chooses --permission-override. Running or stopped agents
-restart in that mode, keeping conversation, account, model and effort. Busy
-agents refuse without stopping. Cloud agents and those running in that mode
-stay as they are.` },
+keep the last recorded turn's model and effort. Confirmed stopped sources
+awaiting a deferred target (hibernated terminal or Chat) use backend wake.
+Running terminals restart between turns. A busy one is refused and nothing
+waits. The app's Restart now stops its step. Older backends restart
+immediately. Ended native sources use native rehost. Closed, stopped agents use
+the app's backend transition. Chat's backend recover safely repeats,
+relaunching only ended providers. If a change such as an account switch failed
+to start one (repair_required), the app's repair restores the prior state. Over
+SSH, wake, restart, repair and Chat recover run here. Native rehost runs on the
+backend host.` },
+    { about: ["resume"], text: `As in the app, a person chooses --permission-override. Running or stopped
+agents restart in that mode, keeping conversation, account, model and effort. A
+busy agent is refused and nothing stops. Cloud agents and those running in that
+mode stay as they are.` },
     { about: ["resume"], text: `After an uncertain response use only the exact status/retry commands returned.
 Never repeat a name-based resume. Wake retains operation ID, journal revision
-and request key and publishes through the backend. Publish separately only
-when native rehost returns that command.
-Native rehost waits up to a minute for Hmux. Only rehost and publication of its
-binding together give ok true and exit 0. While Hmux applies it, expect ok false,
-state running and exit 75 with finish/status/publish commands. Leave the agent
-alone. Repeat finish until exit 0. It waits on that operation and publishes once,
-never starting another. If Hmux holds a restart for this source, resume previews
-and continues it.` },
+and request key and publishes through the backend. Publish separately only when
+native rehost returns that command. Native rehost waits up to a minute for
+Hmux. Only rehost and publication of its binding together give ok true and exit
+0. While Hmux applies it, expect ok false, state running and exit 75 with
+finish/status/publish commands. Until then leave the agent alone. Repeat finish
+until exit 0. It waits on that operation and publishes once, never starting
+another. If Hmux holds a restart for this source, resume previews and continues
+it.` },
     { about: ["resume"], text: `After starting Claude, resume watches startup for a few seconds, at most 45.
 If Claude waits for a person, resume succeeded. Do not repeat it. Text explains
 the wait and how to show it to them. startWait.on in --json is login, code_mode,
 approval or terminal (something else).` },
     { about: ["resume", "switch-account"], text: `While the backend finishes a restart or switch (e.g. stopping the old session),
 state waiting and exit 75 mean use the returned status command. Do not resend.` },
-    { about: ["resume"], text: `Resume --conversation ID names a conversation. --provider names its owner.
-It reuses the agent the backend recorded or whose session here runs or last
-ran that conversation. Running
-sessions refuse and keep running. Use switch-account without stopping first.
-Ended sessions restart on the same agent, keeping manager, children, inbox,
-goal, name and account unless --account selects another login.
-Multiple matches block restart. Choose with --agent from the commands listed.
-Preview names the agent. Apply refuses if the match changed (--agent ID or
---agent none for no match). Retry that Apply after an uncertain response.` },
+    { about: ["resume"], text: `Resume --conversation ID names a conversation. --provider names its owner. It
+reuses the agent the backend recorded or whose session here runs or last ran
+that conversation. A session that still runs is refused and left running. To
+change its account use switch-account, and don't stop the agent first. Ended
+sessions restart on the same agent, keeping manager, children, inbox, goal,
+name and account unless --account selects another login. Multiple matches block
+restart. Choose with --agent from the commands listed. Preview names the agent.
+Apply refuses if the match changed (--agent ID or --agent none for no match).
+Retry that Apply after an uncertain response.` },
     { about: ["resume"], text: `No match or --new-agent starts a new agent. After dure remove, an in-place
 restart is impossible. dure runs resume AGENT_ID gives the conversation and
-original folder. If a possible match ended there without a recorded conversation
-(e.g. on reboot), Dure names it and requires --agent to confirm or --new-agent.
-A backend unable to check starts a new agent and warns in preview and stderr.
-With a holder, --name or a different --project, --path or --worktree needs
---new-agent. The receipt gives dure stop AGENT --keep for the earlier agent
-(continuation.stopEarlier in --json). Like rename, --name takes plain words
-in any language.` },
+original folder. If a possible match ended there without a recorded
+conversation (e.g. on reboot), Dure names it and requires --agent to confirm or
+--new-agent. A backend unable to check starts a new agent and warns in preview
+and stderr. While an agent has the conversation, --name or a different
+--project, --path or --worktree needs --new-agent. The receipt gives dure stop
+AGENT --keep for the earlier agent (continuation.stopEarlier in --json). Like
+rename, --name takes plain words in any language.` },
     { about: ["resume"], text: `New terminal agents start in the registered project root (--project, --path
 or current directory) or its existing Git worktree at --worktree PATH, which
 selects the project unless --project is given. Use the original folder and
@@ -180,11 +184,11 @@ lists both with usage. --account default uses provider defaults. Register on
 that backend first in Settings → Agents. Busy work is retained, never
 interrupted or silently resent.` },
     { about: ["switch-account"], text: `A full window counts until it resets. The command names the limit and its reset
-before switching. Add --anyway to proceed.
-Claude's general limits alone never block a switch because extra usage may cover them.
-The check skips --when-idle waits from outside the session.
-A stopped agent switches immediately and is checked even with --when-idle.
-A switch scheduled from inside the agent's own session is checked too.` },
+before switching. Add --anyway to proceed. Claude's general limits alone never
+block a switch because extra usage may cover them. The check skips --when-idle
+waits from outside the session. A stopped agent switches immediately and is
+checked even with --when-idle. A switch scheduled from inside the agent's own
+session is checked too.` },
     { about: ["switch-account"], text: `Preview shows pending switches and whether the source runs or is stopped.
 Closed, stopped agents restart on the chosen account. Running providers
 restart, losing background work (shells, subagents, workflows). Scripts may
@@ -206,16 +210,16 @@ you enable recovery for that agent with recovery on.` },
 unsent input. For Claude it lists background work still running. Retry when
 idle. If the backend cannot stop a session safely, agent_runtime_source_retained
 gives the reason when known. Neither refusal changes anything.` },
-    { about: ["switch-account"], text: `With --when-idle the command waits. The backend queues the switch until idle
-or --timeout SECONDS (default 86400). Only reported work counts as usual.
-The app shows waiting. Nothing else changes. If the terminal exits, the agent
-restarts on the new account unless stopped or removed in Dure.
+    { about: ["switch-account"], text: `With --when-idle the command waits. The backend queues the switch until idle or
+--timeout SECONDS (default 86400). Only work the session reports holds it, as
+for any switch. The app shows waiting. Nothing else changes. If the terminal
+exits, the agent restarts on the new account unless stopped or removed in Dure.
 Stderr says what blocks the switch (JSON lines with --json) and reports any
-change ten minutes later. For background work still blocking, it lists the work and a command
-with --without-background-work and its IDs. That restarts once on the old
-account before switching, losing that work and any wakeup it set. Other work
-in provider records prevents restart. Turns, open questions and unsent input
-still hold the switch.` },
+change ten minutes later. For background work still blocking, it lists the work
+and a command with --without-background-work and its IDs. That restarts once on
+the old account before switching, losing that work and any wakeup it set. It
+restarts nothing while the provider's records name other work. Turns, open
+questions and unsent input still hold the switch.` },
     { about: ["switch-account"], text: `The notice names session processes by ID and program. --stop-processes pairs
 IDs with start times. After session exit Dure stops only those, skipping
 reused IDs. Unlisted scripts may continue, as may all scripts without a list.` },
@@ -232,40 +236,46 @@ switch is asked once without waiting. If that ends the pending switch the
 command waits after all. Otherwise it explains cancellation.
 After response loss retry only the exact runtime switch command returned.
 Automatic account recovery is separate and opt-in. See dure recovery --help.` },
-    { about: ["notify"], text: `Notify shows, or with a mode sets, which outcomes of a child Run reach the agent that
-started it: all (the default: each finished turn, request for input or approval, error,
-exit and stop), attention (all of those but finished turns and the stop of a child that
-rests with nothing open) or none. A change applies from the child's next reading; an
-outcome held back reaches the parent if a later policy covers it while it is still the
-child's current one. Only a Run with a parent has a policy.` },
-    { about: ["recovery"], text: `Recovery shows, or with on or off sets, whether automatic account recovery may move
-the Agent to another account. off keeps it on its account, as dure run --no-recovery
-does at launch: at its usage limit it stays there, waiting for the limit to reset when
-the provider's recovery policy continues after a reset, and dure recovery status says it
-is held there. An Agent on a registered account the recovery list leaves out is
-held the same way until on lets recovery move it. It applies from the Agent's next
-limit, and off also to a recovery that has not moved the Agent yet. A recovery
-group is a boundary first: an account named in any group shares agents only
-with accounts it stands in a group with; accounts in no group move only within
-their own organization or between two personal plans; see dure recovery --help.` },
-    { about: ["keep-awake"], text: `Keep-awake shows, or with on or off sets, whether the Agent stays awake however long it
-is idle, for example because a program it started has to keep running. Without it the
-backend's idle rule may stop the Agent; its conversation is kept and a message wakes it
-(dure runtime --help). It starts nothing: an Agent that rests already goes on resting.
-An ephemeral Agent is not removed after its pull requests merge while this is on.` },
-    { about: ["response"], text: `Response prints an Agent's newest finished answer in full: a terminal Agent's from its
-provider's history, a chat Agent's from its conversation, also after it stopped. The
-Message a parent gets quotes only the answer's first paragraph and names this command.` },
-    { about: ["lifecycle"], text: `Lifecycle shows, or with ephemeral or persistent sets, whether the backend removes the
-Agent automatically once all of its observed PRs merge and it is idle past the grace
-period (default 30m). Workspaces, worktrees and conversation history are kept.` },
+    { about: ["notify"], text: `Notify shows, or with a mode sets, which outcomes of a child Run reach the
+agent that started it: all (the default: each finished turn, request for input
+or approval, error, exit and stop), attention (all of those but finished turns
+and the stop of a child that rests with nothing open) or none. A change applies
+from the child's next reading; an outcome held back reaches the parent if a
+later policy covers it while it is still the child's current one. Only a Run
+with a parent has a policy.` },
+    { about: ["recovery"], text: `Recovery shows, or with on or off sets, whether automatic account recovery may
+move the Agent to another account. off keeps it on its account, as dure run
+--no-recovery does at launch: at its usage limit it stays there, waiting for
+the limit to reset when the provider's recovery policy continues after a reset,
+and dure recovery status says it is held there. An Agent on a registered
+account the recovery list leaves out is held the same way until on lets
+recovery move it. It applies from the Agent's next limit, and off also to a
+recovery that has not moved the Agent yet. A recovery group is a boundary
+first: an account named in any group shares agents only with accounts it stands
+in a group with; accounts in no group move only within their own organization
+or between two personal plans; see dure recovery --help.` },
+    { about: ["keep-awake"], text: `Keep-awake shows, or with on or off sets, whether the Agent stays awake however
+long it is idle, for example because a program it started has to keep running.
+Without it the backend's idle rule may stop the Agent; its conversation is kept
+and a message wakes it (dure runtime --help). It starts nothing: an Agent that
+rests already goes on resting. An ephemeral Agent is not removed after its pull
+requests merge while this is on.` },
+    { about: ["response"], text: `Response prints an Agent's newest finished answer in full: a terminal Agent's
+from its provider's history, a chat Agent's from its conversation, also after
+it stopped. The Message a parent gets quotes only the answer's first paragraph
+and names this command.` },
+    { about: ["lifecycle"], text: `Lifecycle shows, or with ephemeral or persistent sets, whether the backend
+removes the Agent automatically once all of its observed PRs merge and it is
+idle past the grace period (default 30m). Workspaces, worktrees and
+conversation history are kept.` },
     { about: [...follow, "show"], text: FOLLOW_PR_HELP },
     { about: follow, text: `Follow-checks is another name for follow-pr.` },
-    { about: ["review", "answer"], text: `Review succeeds only for the approved commit and base branch.
-Only the named reader can answer or change its answer from its own local Chat or terminal.
-An agent using your GitHub login can merge outside Dure.` },
+    { about: ["review", "answer"], text: `Review succeeds only for the approved commit and base branch. Only the named
+reader can answer or change its answer from its own local Chat or terminal. An
+agent using your GitHub login can merge outside Dure.` },
     { about: ["review"], text: `While waiting, use --reader to change readers.` },
-    { about: ["answer"], text: `For a reason starting with "-", use -- as in dure runs answer ID not-yet -- "-missing file".` },
+    { about: ["answer"], text: `For a reason starting with "-", use -- as in dure runs answer ID not-yet --
+"-missing file".` },
     { about: ["handover"], text: `Handover starts fresh from the agent's written handover.` },
     { about: ["compact"], text: `Compact uses a short summary.` },
     { about: ["handover", "compact"], text: `Give a local Claude agent name or ID. The command waits for its current turn to end.` },
