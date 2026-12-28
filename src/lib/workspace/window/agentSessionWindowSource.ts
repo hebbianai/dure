@@ -290,15 +290,24 @@ const storeFollowedSessionWindow = inDurableTurn(FOLLOWED_WINDOWS_KEY, (
 	);
 });
 
+let followedSessionWrite: Promise<void> = Promise.resolve();
+
 async function writeFollowedSessionWindow(
 	windowLabel: string,
 	agentId: string | undefined,
 ): Promise<void> {
-	try {
-		await storeFollowedSessionWindow(windowLabel, agentId);
-	} catch {
-		// Opening the Agent again then opens a window of its own.
-	}
+	const write = storeFollowedSessionWindow(windowLabel, agentId).then(
+		() => undefined,
+		() => undefined,
+	);
+	followedSessionWrite = write;
+	await write;
+}
+
+/** Waits for any in-flight followed-window update in this window before
+ *  reading `followedSessionWindowLabel` or `followedSessionWindowAgent`. */
+export async function settleFollowedSessionWindows(): Promise<void> {
+	await followedSessionWrite;
 }
 
 /** Records that a large window shows `agentId` now. Returns what forgets it. */

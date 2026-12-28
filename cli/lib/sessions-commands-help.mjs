@@ -106,7 +106,7 @@ input_required when the provider did not ask: terminal_dialog, first_run_prompt,
 held_prompts or start_held. start_held is an agent that has reported nothing for 30
 seconds after its start: something in its terminal keeps it from starting, and it reads
 nothing until a person sees to it. Where the account is not signed in, ACTIVITY shows
-signed_out instead.
+signed_out instead, and runtime.agentRuntimeState.startupGate says login.
 PROGRESS and runtime.agentRuntimeState.progress are the provider's last activity and
 its phase (a tool, thinking), with progress_unconfirmed after five quiet minutes of
 thinking: a reason to look, not an exit or a failure. PROGRESS shows unknown where none

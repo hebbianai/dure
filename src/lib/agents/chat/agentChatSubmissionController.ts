@@ -7,6 +7,7 @@ import {
 } from "../../../../cli/lib/contracts/agent-input-delivery.mjs";
 import {
 	type AgentChatInput,
+	type ResendIds,
 	parseAgentChatInput,
 	type createAgentChatActionRequests,
 } from "./agentChatActionRequests";
@@ -23,6 +24,7 @@ import {
 	agentChatSubmissionKey,
 	submissionBelongsToRoute,
 } from "./agentChatSubmission";
+import { isResendId } from "./unconfirmedResend";
 import { editedInputIdScope } from "./workMessageDraft";
 import {
 	sameAgentStartTurnIntent,
@@ -41,6 +43,7 @@ import {
 	DureBackendRequestError,
 	dureBackendCapabilityMissing,
 	dureBackendRefused,
+	dureBackendRefusedForGood,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
@@ -193,17 +196,17 @@ export class AgentChatSubmissionController {
 	 * neither delivered nor retained goes back through `restore` with the
 	 * error, which is also thrown. So does input the backend refused, as for a
 	 * Chat its person stopped; where `restore` answers false, as for a
-	 * composer that is gone, it stays retained. An edited Work message goes
-	 * out as an edit of the input it was, `editOf`.
+	 * composer that is gone, it stays retained. A Work edit names the
+	 * original input. A resend supplies the same IDs on both devices.
 	 */
 	async send(
 		input: string,
 		restore?: RestoreUnsentInput,
-		editOf?: string,
+		identity?: string | ResendIds,
 	): Promise<void> {
 		await this.sendFromSession(
 			input,
-			(text) => this.newTurn("start", text, TYPED_INPUT_ORIGIN, editOf),
+			(text) => this.newTurn("start", text, TYPED_INPUT_ORIGIN, identity),
 			restore,
 		);
 	}
@@ -250,8 +253,12 @@ export class AgentChatSubmissionController {
 			// retained; anything else goes back to the composer. Refused, nothing
 			// was sent: the composer takes its text back too, and only then does
 			// the record of it go.
+			const rejected = turn && isResendId(turn.request.clientMessageId) && (
+				dureBackendCapabilityMissing(error, DELIVER_INPUT_CAPABILITY) ||
+				(dureBackendRefused(error, "agent_conversation_provider_failed") && dureBackendRefusedForGood(error))
+			);
 			if (!turn) restore?.(input, error);
-			else if ((refused || cloud) && restore && restore(input, error) !== false) {
+			else if ((refused || cloud || rejected) && restore && restore(input, error) !== false) {
 				this.returnedRefused = agentChatSubmissionKey(turn);
 				await this.release(turn);
 			} else if (this.pendingInputs.has(agentChatSubmissionKey(turn))) {
@@ -292,7 +299,7 @@ export class AgentChatSubmissionController {
 		kind: AgentChatDeliverySubmission["kind"],
 		input: AgentChatInput,
 		inputOrigin?: DureBackendInputOriginV1,
-		editOf?: string,
+		identity?: string | ResendIds,
 	): AgentChatDeliverySubmission {
 		const { binding, routeAuthority } = this.requireConversationAuthority();
 		return {
@@ -302,7 +309,7 @@ export class AgentChatSubmissionController {
 			request: this.actionRequests.startTurn(
 				binding.runtime,
 				input,
-				editOf && editedInputIdScope(editOf),
+				typeof identity === "string" ? editedInputIdScope(identity) : identity,
 			),
 			...(inputOrigin ? { inputOrigin } : {}),
 		};
@@ -342,6 +349,9 @@ export class AgentChatSubmissionController {
 				this.reconnectAfterActionFailure(error);
 				throw error;
 			}
+			// The legacy steer and queue path assigns fresh IDs. It cannot
+			// safely deliver a press shared with another device.
+			if (isResendId(turn.request.clientMessageId)) throw error;
 			// Nothing was sent: the backend predates the operation.
 			return this.deliverToOlderBackend(turn, retention, !!again);
 		}

@@ -1108,6 +1108,7 @@ async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
                 agent_id: "far-agent".into(),
                 before: None,
                 limit: None,
+                person_views: None,
             })
             .await
     };
