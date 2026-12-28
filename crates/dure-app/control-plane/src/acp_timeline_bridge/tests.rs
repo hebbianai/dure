@@ -348,13 +348,30 @@ async fn send(
     attached: &AttachedProviderConnection,
     number: usize,
 ) {
+    send_text(
+        service,
+        binding,
+        attached,
+        number,
+        &format!("Prompt {number}"),
+    )
+    .await;
+}
+
+async fn send_text(
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+    attached: &AttachedProviderConnection,
+    number: usize,
+    text: &str,
+) {
     let intent = AgentStartTurnIntentV1 {
         schema_version: 1,
         interaction_session_id: binding.interaction_session_id.clone(),
         runtime: binding.runtime.clone(),
         turn_id: AgentTurnIdV1::new(format!("turn-{number}")).unwrap(),
         client_message_id: AgentClientMessageIdV1::new(format!("client-{number}")).unwrap(),
-        input: format!("Prompt {number}"),
+        input: text.into(),
         requested_at_ms: now_ms().unwrap(),
     };
     service
@@ -705,6 +722,15 @@ fn opencodes_older_rows_hold_their_turns() {
     assert_eq!(added(&replay, &[row.clone()]), new);
     row.item.provider_message_id = Some(AgentProviderMessageIdV1::new("opencode-msg_6").unwrap());
     assert_eq!(added(&replay, &[row.clone()]), Vec::<String>::new());
+    // The same prompt again in a terminal, after that turn ended.
+    row.item.provider_message_id = Some(AgentProviderMessageIdV1::new("opencode-msg_1").unwrap());
+    let again = [
+        part("msg_1", "One"),
+        reply("msg_2", "Done"),
+        part("msg_3", "One"),
+        reply("msg_4", "Done again"),
+    ];
+    assert_eq!(added(&again, &[row.clone()]), ["One", "Done again"]);
     // Rows before Dure 0.2.72 name only the prompt, one Dure sent or not.
     row.item.provider_message_id = None;
     row.item.client_message_id = Some(AgentClientMessageIdV1::new("opencode-user-msg_1").unwrap());
@@ -748,7 +774,7 @@ fn a_prompt_repeated_after_a_compaction_is_no_turn_of_its_own() {
             .iter()
             .map(|shown| update(shown)["params"].clone())
             .collect();
-        history::newest_turn(SESSION, replay.iter())
+        history::newest_turn(SESSION, replay.iter(), &HydratedTimeline::default())
     };
     assert_eq!(start(&replay), Some(0));
     replay.push(reply("d", "Gone"));
@@ -1348,7 +1374,9 @@ async fn a_conversation_a_terminal_left_planning_builds_in_chat() {
 /// An OpenCode of Dure 0.3.93 went on with a turn after the update that left
 /// it running, so its replacement closed the turn. The rest of the turn is on
 /// the timeline once, after the rows the older Dure stored, and an answered
-/// turn ends as completed, so the agent isn't told that it was cut.
+/// turn ends as completed, so the agent isn't told that it was cut. The same
+/// prompt sent again in Chat is a turn of its own, also where a restart finds
+/// it running.
 #[tokio::test]
 async fn a_turn_an_older_dure_left_to_opencode_shows_its_rest() {
     let part = |key: &str, body| AgentTimelineItemDraftV1 {
@@ -1480,6 +1508,64 @@ async fn a_turn_an_older_dure_left_to_opencode_shows_its_rest() {
             assert_eq!(said(&page), [&held[..], &rest[..]].concat(), "{through}");
             assert_eq!(turn_ends(&page), ends, "{through}");
             assert!(page.active_turn.is_none());
+        }
+
+        let (acp, attached) = attach_again(
+            &temporary,
+            &service,
+            &binding,
+            "d.sock",
+            agent(&replay[..through]),
+            mode(),
+        )
+        .await;
+        let attached = attached.unwrap();
+        send_text(&service, &binding, &attached, 2, "Prompt 1").await;
+        until_agent(&acp, |agent| agent.prompt.is_some()).await;
+        acp.update(tool("t5", "Again", "pending"));
+        acp.update(tool_done("t5"));
+        until(&service, &binding, |page| {
+            said(page).last().unwrap() == "Tool Again Completed"
+        })
+        .await;
+        drop(acp);
+        drop(attached);
+        let mut again = prompted("Prompt 1");
+        again["messageId"] = json!("msg_6");
+        let sent_again = [
+            again,
+            tool("t5", "Again", "completed"),
+            reply("msg_7", "Done again"),
+        ];
+        let replay = [&replay[..through], &sent_again].concat();
+        let answered =
+            json!({"status": "answered", "answer": {"result": {"stopReason": "end_turn"}}});
+        for socket in ["e.sock", "f.sock"] {
+            let binding = current().await;
+            let agent = Agent {
+                receipts: BTreeMap::from([("client-2".into(), answered.clone())]),
+                ..agent(&replay)
+            };
+            let (_acp, attached) =
+                attach_again(&temporary, &service, &binding, socket, agent, mode()).await;
+            let _attached = attached.unwrap();
+            let page = until(&service, &binding, |page| page.active_turn.is_none()).await;
+            let own = [
+                "User: Prompt 1",
+                "Tool Again Running",
+                "Tool Again Completed",
+                "Assistant: Done again",
+            ];
+            assert_eq!(
+                said(&page),
+                [&held[..], &rest[..], &own].concat(),
+                "{through}"
+            );
+            assert_eq!(
+                turn_ends(&page),
+                [&ends[..], &["TurnCompleted"]].concat(),
+                "{through}"
+            );
         }
     }
 }

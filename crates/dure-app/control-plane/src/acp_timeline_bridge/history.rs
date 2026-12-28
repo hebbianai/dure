@@ -24,7 +24,7 @@ pub(super) fn is_replayed(turn: &AgentTurnIdV1) -> bool {
 }
 
 /// One prompt of the replay, and the updates of the turn it began.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Turn<'a> {
     /// Its place among the replay's updates.
     start: usize,
@@ -43,18 +43,30 @@ impl Turn<'_> {
     fn repeats(&self, earlier: &Self) -> bool {
         self.id.is_some() && self.prompt == earlier.prompt && !earlier.updates.is_empty()
     }
+
+    /// Where the timeline last names this turn in a row of an older Dure.
+    fn older_place(&self, older: &BTreeMap<String, i64>) -> Option<i64> {
+        let messages = self.messages.iter();
+        messages.filter_map(|id| older.get(*id).copied()).max()
+    }
 }
 
 /// Where the newest turn of `replay` starts. Two turns with the same prompt
 /// count as one: the rows of the first keep their IDs, but for a plan, which
-/// then shows again.
+/// then shows again. One that an older Dure stored has none of those IDs, and
+/// a turn over ACP is never a part of it.
 pub(super) fn newest_turn<'a>(
     session: &str,
     replay: impl Iterator<Item = &'a Value>,
+    timeline: &HydratedTimeline,
 ) -> Option<usize> {
     let turns = turns(session, replay);
+    let older = older_places(timeline);
     let mut newest = turns.len().checked_sub(1)?;
-    while newest > 0 && turns[newest].repeats(&turns[newest - 1]) {
+    while newest > 0
+        && turns[newest].repeats(&turns[newest - 1])
+        && turns[newest - 1].older_place(&older).is_none()
+    {
         newest -= 1;
     }
     Some(turns[newest].start)
@@ -84,17 +96,21 @@ fn older_opencode_messages(item: &AgentTimelineItemDraftV1) -> impl Iterator<Ite
     message.map(str::to_owned).into_iter().chain(prompt)
 }
 
-/// The rest of a turn that Dure 0.3.93 or older left running, where `turn` is
-/// all of it: that OpenCode went on until its replacement closed the turn, and
-/// nobody saw what it did. Its older rows name OpenCode's parts, which ACP
-/// doesn't tell, so they are known by what they say. It goes in 0.5.0.
-fn rest_of_older_turn(
-    session: &str,
-    epoch: &AgentTimelineEpochV1,
-    turn: Turn,
-    timeline: &HydratedTimeline,
-    at: i64,
-) -> Result<Vec<AgentTimelineItemDraftV1>, Error> {
+/// Those messages, each with the place of its newest row.
+fn older_places(timeline: &HydratedTimeline) -> BTreeMap<String, i64> {
+    let mut places = BTreeMap::new();
+    for row in &timeline.rows {
+        for id in older_opencode_messages(&row.item) {
+            let place = places.entry(id).or_insert(row.cursor.sequence);
+            *place = row.cursor.sequence.max(*place);
+        }
+    }
+    places
+}
+
+/// The turn that Dure 0.3.93 or older left running, where it is `turn`: that
+/// OpenCode went on until its replacement closed the turn.
+fn replaced_older_turn(turn: &Turn, timeline: &HydratedTimeline) -> Option<TurnContext> {
     let replaced = AgentTurnFailureReasonV1::RuntimeReplaced.as_token();
     let closed = timeline.rows.iter().map(|row| &row.item).find(|item| {
         matches!(&item.body, AgentTimelineItemBodyV1::Lifecycle {
@@ -102,14 +118,26 @@ fn rest_of_older_turn(
             detail: Some(detail),
         } if detail == replaced)
             && older_opencode_messages(item).any(|id| turn.messages.contains(&id.as_str()))
-    });
-    let context = closed.and_then(|item| {
-        Some(TurnContext {
-            turn_id: item.turn_id.clone()?,
-            client_message_id: item.client_message_id.clone()?,
-        })
-    });
-    let (Some(context), Some(name)) = (context, turn.id) else {
+    })?;
+    Some(TurnContext {
+        turn_id: closed.turn_id.clone()?,
+        client_message_id: closed.client_message_id.clone()?,
+    })
+}
+
+/// The rest of that turn, where `turn` is all of it and `context` its own:
+/// nobody saw what it did after the update. Its older rows name OpenCode's
+/// parts, which ACP doesn't tell, so they are known by what they say. It goes
+/// in 0.5.0.
+fn rest_of_older_turn(
+    session: &str,
+    epoch: &AgentTimelineEpochV1,
+    turn: Turn,
+    context: TurnContext,
+    timeline: &HydratedTimeline,
+    at: i64,
+) -> Result<Vec<AgentTimelineItemDraftV1>, Error> {
+    let Some(name) = turn.id else {
         return Ok(Vec::new());
     };
     let mut texts = Vec::new();
@@ -208,23 +236,30 @@ pub(super) fn missing_rows<'a>(
         .iter()
         .map(|row| (&row.item.item_id, row.cursor.sequence))
         .collect();
-    let mut older = BTreeMap::new();
-    for row in &timeline.rows {
-        for id in older_opencode_messages(&row.item) {
-            let place = older.entry(id).or_insert(row.cursor.sequence);
-            *place = row.cursor.sequence.max(*place);
-        }
-    }
-    let older_place = |turn: &Turn| {
-        let messages = turn.messages.iter();
-        messages.filter_map(|id| older.get(*id).copied()).max()
+    let older = older_places(timeline);
+    let imported = |number: usize, turn: Turn| {
+        // Its place says nothing once a terminal has undone turns.
+        let name = turn.id.map_or_else(|| number.to_string(), str::to_owned);
+        OpenTurn::new(session, epoch, name)?.rows(turn, at)
     };
     let mut turns = turns(session, replay);
-    // The newest turn an older Dure stored, and the prompts that repeat it.
+    let newest = turns
+        .iter()
+        .rposition(|turn| turn.older_place(&older).is_some());
+    let replaced = newest.and_then(|newest| {
+        let context = replaced_older_turn(&turns[newest], timeline)?;
+        Some((newest, context))
+    });
     let mut rest = Vec::new();
-    if let Some(newest) = turns.iter().rposition(|turn| older_place(turn).is_some()) {
+    if let Some((newest, context)) = replaced {
+        // The prompts that OpenCode repeated in that turn, but not one that
+        // the person sent again in Chat.
         let mut end = newest + 1;
         while end < turns.len() && turns[end].repeats(&turns[end - 1]) {
+            let turn = imported(end, turns[end].clone())?;
+            if turn.place_in(&places).is_some() || !turn.is_answered() {
+                break;
+            }
             end += 1;
         }
         let mut whole = Turn::default();
@@ -234,15 +269,13 @@ pub(super) fn missing_rows<'a>(
             whole.messages.extend(&turn.messages);
             whole.updates.extend(&turn.updates);
         }
-        rest = rest_of_older_turn(session, epoch, whole, timeline, at)?;
+        rest = rest_of_older_turn(session, epoch, whole, context, timeline, at)?;
     }
     let mut missing = Vec::new();
     let mut held_through = 0;
     for (number, turn) in turns.into_iter().enumerate().rev() {
-        let older = older_place(&turn);
-        // Its place says nothing once a terminal has undone turns.
-        let name = turn.id.map_or_else(|| number.to_string(), str::to_owned);
-        let turn = OpenTurn::new(session, epoch, name)?.rows(turn, at)?;
+        let older = turn.older_place(&older);
+        let turn = imported(number, turn)?;
         if let Some(place) = turn.place_in(&places).or(older) {
             held_through = place;
             break;

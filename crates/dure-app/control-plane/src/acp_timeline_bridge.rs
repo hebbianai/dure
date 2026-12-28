@@ -277,7 +277,7 @@ where
         // Only a turn that reached the agent ran while nobody listened.
         let newest = match receipt {
             Some(Receipt::Pending | Receipt::Answered(_)) => {
-                history::newest_turn(&session, replay.iter().copied())
+                history::newest_turn(&session, replay.iter().copied(), &existing)
             }
             Some(Receipt::Missing) | None => None,
         };
