@@ -163,17 +163,22 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     expect(fs.existsSync(recentCache)).toBe(true);
     expect(fs.existsSync(recordedStore)).toBe(false);
     expect(fs.existsSync(recordedCache)).toBe(false);
-    // 4. Old unrecorded store + cache that receives a write before post-claim recheck -> rolled back.
+    // 4. Old unrecorded store with only a recent .DS_Store still counts as written recently.
+    const dsId = "12345678-abcd-1234-5678-000000000003";
+    const dsStore = ageTree(origin(join(stores, dsId), "http://localhost"));
+    fs.writeFileSync(join(dsStore, ".DS_Store"), "finder");
+    expect(clean()).toContain(`kept  WebKit/dure/WebsiteDataStore/${dsId} (written recently)`);
+    ageTree(dsStore);
+    // 5. Old unrecorded store + cache that receives a late write during the final open-file probe -> rolled back.
     ageTree(recentCache);
-    const claim = (request) => {
-      const claimed = directoryGenerationAuthority.claim(request);
-      if (request.path === recentCache) fs.writeFileSync(join(claimed.quarantine, "blob"), "updated");
-      return claimed;
-    };
     const report = cleanupStores({ library, registry }, {
       apply: true,
-      isClosed: () => true,
-      authority: { ...directoryGenerationAuthority, claim },
+      isClosed: (path) => {
+        if (path.includes(".dure-reclaim") && fs.existsSync(join(path, "blob"))) {
+          fs.writeFileSync(join(path, "blob"), "updated");
+        }
+        return true;
+      },
     });
     expect(report).toContainEqual(expect.objectContaining({
       action: "failed",
@@ -182,6 +187,7 @@ describe.skipIf(process.platform === "win32")("native QA WebKit stores", () => {
     }));
     expect(fs.existsSync(oldStore)).toBe(true);
     expect(fs.existsSync(recentCache)).toBe(true);
+    expect(fs.existsSync(dsStore)).toBe(false);
   });
 
   test("uses the macOS account home even with a disposable HOME", () => {

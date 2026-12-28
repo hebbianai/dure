@@ -124,7 +124,6 @@ function applyBatch(batch, { library, rootGeneration, authority, isClosed, clock
         });
         group.newClaims.push(target.claim);
       }
-      checkTrees(group, clock());
       claimed.push(group);
     } catch (error) {
       rollback(group, authority, error?.reason ?? "directory changed or claim failed");
@@ -140,6 +139,12 @@ function applyBatch(batch, { library, rootGeneration, authority, isClosed, clock
       }
     } catch {
       rollback(group, authority, "final open-file probe failed");
+      continue;
+    }
+    try {
+      checkTrees(group, clock());
+    } catch (error) {
+      rollback(group, authority, error?.reason ?? "directory changed after isolation");
       continue;
     }
     try {

@@ -74,13 +74,13 @@ export function inspectWebKitTree(root, legacy) {
       if (stat.dev !== device || (!stat.isDirectory() && !stat.isFile())) {
         throw new Error("unsafe WebKit entry");
       }
-      if (name === ".DS_Store" && stat.isFile()) continue;
       if (stat.isFile() && stat.mtimeMs > newestFileMs) newestFileMs = stat.mtimeMs;
       if (stat.isDirectory() && stat.mtimeMs > newestDirMs) newestDirMs = stat.mtimeMs;
       if (!legacy) {
         if (stat.isDirectory()) visit(path);
         continue;
       }
+      if (name === ".DS_Store" && stat.isFile()) continue;
       if (name === "origin") {
         if (!stat.isFile() || !loopbackFile(path)) throw new Error("unproven origin");
         origins++;
