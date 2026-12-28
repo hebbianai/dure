@@ -64,6 +64,10 @@ fn recorded(provider: &str, width: u16, empty: bool) -> Vec<u8> {
                 "\x1b[7mA\x1b[27;38;2;138;148;168msk your question...\x1b[0m",
             ),
         };
+    } else if provider == "continue" {
+        rows = rows.replace("#1] ", "#1]\x1b[7m \x1b[27m");
+    } else if provider == "command-code" {
+        rows = rows.replace("+1L]", "+1L]\x1b[7m \x1b[27m");
     }
     frame(provider, &rows, cursor)
 }
@@ -139,15 +143,17 @@ fn three_lines(provider: &str) -> Vec<u8> {
             frame(
                 provider,
                 &format!(
-                    "╭{border}╮\n│ ● {:34} │\n│   {:34} │\n│   {:34} │\n╰{border}╯\n   ◉ Continue CLI",
-                    "one", "two", "three"
+                    "╭{border}╮\n│ ● {:34} │\n│   {:34} │\n│   three{CARET}{} │\n╰{border}╯\n   ◉ Continue CLI",
+                    "one",
+                    "two",
+                    " ".repeat(28)
                 ),
                 (7, 1),
             )
         }
         _ => frame(
             provider,
-            &format!("{rule}\n❯ one\ntwo\nthree\n{rule}"),
+            &format!("{rule}\n❯ one\ntwo\nthree{CARET}\n{rule}"),
             (10, 1),
         ),
     }
@@ -318,7 +324,14 @@ fn continue_wraps_an_unbroken_word_against_the_right_border() {
     for (i, line) in text.as_bytes().chunks(95).enumerate() {
         let lead = if i == 0 { "●" } else { " " };
         let line = std::str::from_utf8(line).unwrap();
-        rows.push_str(&format!("│ {lead} {line:95}│\n"));
+        if line.len() < 95 {
+            rows.push_str(&format!(
+                "│ {lead} {line}{CARET}{}│\n",
+                " ".repeat(94 - line.len())
+            ));
+        } else {
+            rows.push_str(&format!("│ {lead} {line}│\n"));
+        }
     }
     rows.push_str(&format!("╰{rule}╯\n  ◉ Continue CLI"));
     draws(&mut replay, &frame("continue", &rows, (11, 1)));
@@ -444,7 +457,7 @@ fn ordinary_text_spelling_a_familiar_placeholder_is_a_draft() {
 }
 
 #[test]
-fn blank_line_ends_and_tabs_match_only_at_the_drawn_columns() {
+fn whitespace_changes_preserve_the_message_but_an_extra_glyph_does_not() {
     for provider in PROVIDERS {
         let bar = "─".repeat(40);
         let screen = match provider {
@@ -473,7 +486,7 @@ fn blank_line_ends_and_tabs_match_only_at_the_drawn_columns() {
         };
         for (text, matching) in [
             ("X\tY  \nab\tcd \nabcd\te", true),
-            ("X Y  \nab\tcd \nabcd\te", false),
+            ("X Y  \nab\tcd \nabcd\te", true),
             ("X\tY  \nab\tcd \nabcd\te!", false),
         ] {
             let mut replay = ready(provider, 40, false);
@@ -592,4 +605,240 @@ fn a_continue_border_spill_cannot_hide_extra_text() {
         replay.deferred_enter(id, Instant::now() + SETTLE),
         Some(true)
     );
+}
+
+const CARET: &str = "\x1b[7m \x1b[27m";
+
+fn command_code_frame(body: &str, footer: &str) -> Vec<u8> {
+    let bar = "─".repeat(40);
+    let rows = format!("{bar}\n❯ {body}\n{bar}\n{footer}");
+    frame("command-code", &rows, (rows.lines().count() + 4, 1))
+}
+
+#[test]
+fn command_code_keeps_the_editor_with_modes_statusline_and_a_pull_request() {
+    for mode in [
+        "",
+        "  plan mode [shift+tab]",
+        "  » accept edits on [shift+tab]",
+        "  » permission bypass on [shift+tab]",
+        "  » don't-ask on [shift+tab]",
+    ] {
+        let footer =
+            format!("  fixture/model-a · v1.100.3 · branch:…\n{mode}\n  ? for shortcuts · PR #123");
+        let mut replay = ready("command-code", 40, false);
+        let empty = command_code_frame("\x1b[7mA\x1b[27;2msk your question...\x1b[0m", &footer);
+        draws(&mut replay, &empty);
+        assert!(replay.at_empty_paste_editor(None), "{mode}");
+        let id = reserve(&mut replay, "Second turn");
+        draws(
+            &mut replay,
+            &command_code_frame(&format!("Second turn{CARET}"), &footer),
+        );
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn command_code_indents_a_wrapped_sentence_without_changing_the_message() {
+    let mut replay = ready("command-code", 40, false);
+    draws(&mut replay, &interrupted("command-code"));
+    let lines = [
+        "Please explain how this project maps",
+        "an incoming message to a running",
+        "editor and how the editor handles a",
+        "terminal with a narrow width for",
+        "developers.",
+    ];
+    let text = lines.join(" ");
+    assert_eq!(text.len(), 150);
+    let id = reserve(&mut replay, &text);
+    let body = format!("{}{CARET}", lines.join("\n  "));
+    draws(&mut replay, &command_code_frame(&body, ""));
+    assert_eq!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(true)
+    );
+}
+
+#[test]
+fn a_long_path_can_break_in_the_current_row_or_inside_the_next_word() {
+    let bar = "─".repeat(40);
+    let edge = "─".repeat(38);
+    let a = |n| "a".repeat(n);
+    let text = format!("See src/{}", a(96));
+    for provider in PROVIDERS {
+        let mut replay = ready(provider, 40, false);
+        draws(&mut replay, &interrupted(provider));
+        let id = reserve(&mut replay, &text);
+        let draft = match provider {
+            "cline" => frame(
+                provider,
+                &format!(
+                    "{bar}\n❯ See src/\n  {}\n  {}\n  {}\n{bar}\n project (feature/measure-this-very-...)",
+                    a(38),
+                    a(38),
+                    a(20)
+                ),
+                (5, 23),
+            ),
+            "continue" => frame(
+                provider,
+                &format!(
+                    "╭{edge}╮\n│ ● See src/{}│\n│   {}│\n│   {}{CARET}│\n│{}│\n╰{edge}╯\n  ◉ Continue CLI",
+                    a(27),
+                    a(35),
+                    a(34),
+                    " ".repeat(38)
+                ),
+                (8, 1),
+            ),
+            _ => command_code_frame(
+                &format!("See\n  src/{}\n{}\n{}{CARET}", a(34), a(40), a(22)),
+                "",
+            ),
+        };
+        draws(&mut replay, &draft);
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true),
+            "{provider}"
+        );
+    }
+}
+
+#[test]
+fn continue_after_a_turn_can_wrap_the_status_below_the_box() {
+    let mut replay = ready("continue", 40, false);
+    let edge = "─".repeat(38);
+    let draw = |body: &str| {
+        frame(
+            "continue",
+            &format!(
+                "╭{edge}╮\n│ ● {body}│\n╰{edge}╯\n  …ure/projec  •Context:   ◉ Continue\n                5%         CLI"
+            ),
+            (6, 1),
+        )
+    };
+    draws(
+        &mut replay,
+        &draw(&format!("\x1b[2m▋{:34}\x1b[0m", "Next question")),
+    );
+    assert!(replay.at_empty_paste_editor(None));
+    let id = reserve(&mut replay, "Second turn");
+    draws(
+        &mut replay,
+        &draw(&format!("Second turn{CARET}{}", " ".repeat(23))),
+    );
+    assert_eq!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(true)
+    );
+}
+
+#[test]
+fn a_picker_must_close_before_enter_even_if_the_words_match() {
+    let bar = "─".repeat(40);
+    let edge = "─".repeat(38);
+    for (provider, text) in [
+        ("cline", "Tell me what happens after /clear"),
+        ("cline", "Tell me what happens after /quit"),
+        ("cline", "review @src/app"),
+        ("continue", "ask @bob"),
+    ] {
+        let mut replay = ready(provider, 40, false);
+        draws(&mut replay, &interrupted(provider));
+        let id = reserve(&mut replay, text);
+        let draw = |picker: bool| {
+            let extra = usize::from(!picker);
+            let gap = " ".repeat(extra);
+            if provider == "cline" {
+                let menu = if picker {
+                    "│ ❯ /clear    Start a new session │"
+                } else {
+                    ""
+                };
+                frame(
+                    provider,
+                    &format!("{menu}\n{bar}\n❯ {text}{gap}\n{bar}\n ○ Plan ● Act"),
+                    (3, text.len() + 3 + extra),
+                )
+            } else {
+                let menu = if picker {
+                    "    @bob.md\n  ↑/↓ to navigate, Enter to select\n"
+                } else {
+                    ""
+                };
+                let pad = " ".repeat(34 - text.len() - extra);
+                frame(
+                    provider,
+                    &format!(
+                        "╭{edge}╮\n│ ● {text}{gap}{CARET}{pad}│\n╰{edge}╯\n{menu} ◉ Continue CLI"
+                    ),
+                    (5 + menu.lines().count(), 1),
+                )
+            }
+        };
+        draws(&mut replay, &draw(true));
+        assert_ne!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true),
+            "{text}"
+        );
+        draws(&mut replay, &draw(false));
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn whitespace_inside_a_paste_label_is_significant() {
+    let mut replay = ready("command-code", 40, false);
+    draws(&mut replay, &interrupted("command-code"));
+    let id = reserve(&mut replay, &"x".repeat(301));
+    for (gap, matches) in [("  ", false), (" ", true)] {
+        draws(
+            &mut replay,
+            &command_code_frame(&format!("[xxxxxxxxxx…{gap}+1L]{CARET}"), ""),
+        );
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + SETTLE) == Some(true),
+            matches
+        );
+    }
+}
+
+#[test]
+fn an_old_box_without_a_live_cursor_cannot_take_enter() {
+    let edge = "─".repeat(38);
+    for provider in ["continue", "command-code"] {
+        let mut replay = ready(provider, 40, false);
+        draws(&mut replay, &interrupted(provider));
+        let id = reserve(&mut replay, "Second turn");
+        let old = if provider == "continue" {
+            frame(
+                provider,
+                &format!(
+                    "╭{edge}╮\n│ ● {:35}│\n╰{edge}╯\n ◉ Continue CLI",
+                    "Second turn"
+                ),
+                (5, 1),
+            )
+        } else {
+            command_code_frame("Second turn", "")
+        };
+        draws(&mut replay, &old);
+        assert_ne!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true),
+            "{provider}"
+        );
+    }
 }

@@ -146,11 +146,27 @@ export async function checkEditor({ provider, binary, version, args = [], config
         && (provider === "continue" || rows.includes("REPLY_" + count));
     };
     assert.equal(requests.length, 0);
+    fs.mkdirSync(file("src"));
+    fs.writeFileSync(file("src/app.py"), "# autocomplete candidate");
+    fs.writeFileSync(file("bob.md"), "autocomplete candidate");
     await checkSubmittedMessages({ command, session, fence, waitFor, modelRequests: requests, prompt,
       advanceModel, editorIdle, reportsFocus: false, multilineLong });
+    const target = ["--target", sessionId, "--expected-fence-json", JSON.stringify(fence)];
+    const examples = provider === "continue" ? ["ask @bob"] :
+      ["Tell me what happens after /clear", "Tell me what happens after /quit", "review @src/app"];
+    for (const text of [
+      "Please explain how this project maps an incoming message to a running editor and how the editor handles a terminal with a narrow width for developers.",
+      "See src/" + "a".repeat(96), ...examples,
+    ]) {
+      const count = requests.length + 1;
+      await submitGuardedText(command, target, text);
+      await advanceModel();
+      await waitFor(() => editorIdle(count), "completed literal message");
+      assert.equal(requests.length, count);
+      assert.equal(prompt(requests.at(-1)), text);
+    }
     // Interrupt a real stream. Its cancellation proves Escape reached
     // the agent before the follow-up, even without a turn hook.
-    const target = ["--target", sessionId, "--expected-fence-json", JSON.stringify(fence)];
     const turn = requests.length + 1;
     const interrupted = "DURE_INTERRUPT";
     const followUp = "DURE_AFTER  \nX\tY\nend";

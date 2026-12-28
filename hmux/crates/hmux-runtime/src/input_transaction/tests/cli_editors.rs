@@ -76,7 +76,14 @@ fn continue_plain_text_preserves_inner_returns_and_defers_only_the_last_byte() {
             } else {
                 ""
             };
-            body.push_str(&format!("│ {marker} {color}{line:74}\x1b[0m │\r\n"));
+            if color.is_empty() && i + 1 == rows.len() {
+                body.push_str(&format!(
+                    "│ {marker} {line}\x1b[7m \x1b[0m{}│\r\n",
+                    " ".repeat(74 - line.len())
+                ));
+            } else {
+                body.push_str(&format!("│ {marker} {color}{line:74}\x1b[0m │\r\n"));
+            }
         }
         host.ingest_output(
             &fence(),
@@ -197,5 +204,91 @@ fn a_managed_editor_must_be_identified_before_the_first_byte() {
                 ..
             })
         ));
+    }
+}
+
+#[test]
+fn autocomplete_guard_is_inside_the_body_or_refuses_before_the_first_byte() {
+    for (provider, text, body) in [
+        (
+            "cline",
+            "Tell me what happens after /clear",
+            Some("\x1b[200~Tell me what happens after /clear \x1b[201~"),
+        ),
+        (
+            "cline",
+            "Tell me what happens after /quit",
+            Some("\x1b[200~Tell me what happens after /quit \x1b[201~"),
+        ),
+        (
+            "cline",
+            "review @src/app",
+            Some("\x1b[200~review @src/app \x1b[201~"),
+        ),
+        ("continue", "ask @bob", Some("ask @bob ")),
+        ("continue", "ask @bob ", Some("ask @bob ")),
+        ("continue", "/clear", None),
+        ("continue", "  /clear", None),
+        ("cline", "/quit", None),
+        ("command-code", "/clear", None),
+        (
+            "command-code",
+            "review @src/app",
+            Some("\x1b[200~review @src/app\x1b[201~"),
+        ),
+    ] {
+        let mut host = session(provider);
+        let bar = "─".repeat(80);
+        let edge = "─".repeat(78);
+        let screen = match provider {
+            "continue" => format!(
+                "\x1b[?25l╭{edge}╮\r\n│ ● \x1b[90m▋{:74}\x1b[0m│\r\n╰{edge}╯\r\n  ◉ Continue CLI\r\n",
+                "Ask"
+            ),
+            "cline" => {
+                format!("\x1b[?25h{bar}\r\n❯ \x1b[2mAsk\x1b[0m\r\n{bar}\r\n ○ Plan ● Act\x1b[2;3H")
+            }
+            _ => format!("\x1b[?25l{bar}\r\n❯ \x1b[7mA\x1b[27;2msk\x1b[0m\r\n{bar}\x1b[8;1H"),
+        };
+        host.ingest_output(&fence(), screen.as_bytes()).unwrap();
+        let input = draft_guarded(text.as_bytes(), true);
+        let mut writer = PreparedInput::new(
+            &mut host,
+            &fence(),
+            PtyInput::Structured(&input),
+            ControllerInputEffect::DraftCapable,
+            guarded_admission(&input),
+        )
+        .unwrap();
+        let mut scanner = SubmitScanner::default();
+        let mut bytes = Vec::new();
+        let result = writer
+            .advance(
+                &mut host,
+                &fence(),
+                &mut scanner,
+                ProgramStatusRead::Settled,
+                |chunk| {
+                    bytes.extend_from_slice(chunk);
+                    PtyWriteOutcome::from_progress(chunk.len(), chunk.len(), Ok(()))
+                },
+            )
+            .unwrap();
+        if let Some(expected) = body {
+            assert!(matches!(result, InputStep::Pending(_)), "{provider} {text}");
+            assert!(writer.awaiting_editor());
+            assert_eq!(bytes, expected.as_bytes(), "{provider} {text}");
+        } else {
+            assert!(bytes.is_empty(), "{provider} {text}");
+            assert!(matches!(
+                result,
+                InputStep::Complete(InputTransaction {
+                    outcome: InputTransactionOutcome::NotWritten(
+                        OperationReceiptReason::UnsubmittedDraft
+                    ),
+                    ..
+                })
+            ));
+        }
     }
 }
