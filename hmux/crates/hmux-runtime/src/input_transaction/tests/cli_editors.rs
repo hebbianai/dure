@@ -208,11 +208,13 @@ fn a_managed_editor_must_be_identified_before_the_first_byte() {
 }
 
 #[test]
-fn autocomplete_guard_is_inside_the_body_once_even_when_a_write_would_block() {
+fn autocomplete_padding_is_written_once_even_when_a_write_would_block() {
     let path = format!("See src/{}", "a".repeat(96));
     let wrapped = format!("\x1b[200~{path}\x1b[201~");
     let limit = "word ".repeat(59) + "limit";
     let unpadded = format!("\x1b[200~{limit}\x1b[201~");
+    let at_limit = format!("{} @", "x".repeat(298));
+    let after = format!("\x1b[200~{at_limit}\x1b[201~ ");
     let slash = format!("{:<50}", "/clear");
     let indented = format!("{:<50}", "  /clear");
     let file = "/Users/x/log.txt shows an error";
@@ -220,6 +222,7 @@ fn autocomplete_guard_is_inside_the_body_once_even_when_a_write_would_block() {
     for (provider, text, body) in [
         ("command-code", path.as_str(), Some(wrapped.as_str())),
         ("command-code", limit.as_str(), Some(unpadded.as_str())),
+        ("command-code", at_limit.as_str(), Some(after.as_str())),
         (
             "cline",
             "Tell me what happens after /clear",

@@ -198,7 +198,7 @@ export async function checkEditor({ provider, binary, version, args = [], config
     const mention = "@src/app.py\n고쳐줘";
     if (provider === "cline") examples.push(mention);
     if (provider === "command-code") {
-      examples.push("review @", ...[78, 153, 225, 297, 299, 300].map((n) => "x".repeat(n)));
+      examples.push("review @", "x".repeat(298) + " @", ...[78, 153, 225, 297, 299, 300].map((n) => "x".repeat(n)));
     }
     for (const text of [
       "/Users/x/log.txt shows an error",

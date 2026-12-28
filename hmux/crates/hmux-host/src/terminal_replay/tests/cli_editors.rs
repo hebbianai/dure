@@ -887,6 +887,37 @@ fn continue_still_requires_a_live_cursor_and_a_closed_menu() {
 }
 
 #[test]
+fn command_code_never_submits_a_choice_below_a_matching_draft() {
+    for (text, picker) in [
+        (
+            "review @",
+            " Files: project\n src/\n ↑↓ navigate · Enter to select",
+        ),
+        (
+            "/cle",
+            " /clear (new)   Start a new session\n /goal          Set an objective",
+        ),
+    ] {
+        let mut replay = ready("command-code", 40, false);
+        draws(&mut replay, &interrupted("command-code"));
+        let id = reserve(&mut replay, text);
+        draws(
+            &mut replay,
+            &command_code_frame(&format!("{text} {CARET}"), picker),
+        );
+        assert_ne!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true)
+        );
+        draws(&mut replay, &command_code_frame(text, ""));
+        assert_eq!(
+            replay.deferred_enter(id, Instant::now() + SETTLE),
+            Some(true)
+        );
+    }
+}
+
+#[test]
 fn cline_mention_survives_a_line_break_until_a_literal_space() {
     let bar = "─".repeat(40);
     let rows = format!("{bar}\n❯ @src/app.py\n  고쳐줘\n{bar}\n ○ Plan ● Act");
