@@ -3,8 +3,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use super::{ProviderEpoch, SessionHost, SessionHostError};
 use crate::local_protocol::{AgentRuntimeStateProjection, FreshPromptLetGoReason, SessionFence};
 use crate::terminal_replay::{
-    AttentionResponse, ControllerDraftEdit, DraftGuardScope, HeldAgentPrompt, ProgramStatusRead,
-    SubmitWrite,
+    AttentionResponse, ControllerDraftEdit, DeferredPaste, DraftGuardScope, HeldAgentPrompt,
+    ProgramStatusRead, SubmitWrite,
 };
 
 impl SessionHost {
@@ -247,6 +247,49 @@ impl SessionHost {
             .map_err(|_| SessionHostError::FenceMismatch)?;
         replay.record_controller_key_input();
         Ok(())
+    }
+
+    /// The encoded sender paste whose Enter must wait for its redraw.
+    pub fn deferred_paste(&self, text: &str) -> Option<DeferredPaste> {
+        match &self.current {
+            ProviderEpoch::Running { replay, .. } => replay.deferred_paste(text),
+            _ => None,
+        }
+    }
+
+    /// Check the frame under the same lock as the first PTY byte.
+    pub fn deferred_paste_ready(&self) -> bool {
+        matches!(&self.current, ProviderEpoch::Running { replay, .. }
+            if replay.at_empty_qwen_editor() && !replay.has_unsubmitted_controller_draft())
+    }
+
+    /// Reserve the line at the first written byte of a deferred submit.
+    pub fn record_deferred_paste(
+        &mut self,
+        expected_fence: &SessionFence,
+        paste: DeferredPaste,
+    ) -> Result<Option<Instant>, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.record_deferred_paste(paste))
+    }
+
+    /// Recheck the same writer's reservation under the serialized PTY lock.
+    pub fn deferred_enter(
+        &mut self,
+        expected_fence: &SessionFence,
+        id: Instant,
+        now: Instant,
+    ) -> Option<bool> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return None;
+        };
+        expected_fence.ensure_matches(replay.fence()).ok()?;
+        replay.deferred_enter(id, now)
     }
 
     /// Claims the Host's own Enter for a sender whose Enter the program never
@@ -530,6 +573,18 @@ impl SessionHost {
         read: ProgramStatusRead,
         person_override: Option<bool>,
     ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
+        self.record_written_submit(expected_fence, write, read, person_override, None)
+    }
+
+    /// The exact text, if known, accompanies the accepted write only.
+    pub fn record_written_submit(
+        &mut self,
+        expected_fence: &SessionFence,
+        write: SubmitWrite,
+        read: ProgramStatusRead,
+        person_override: Option<bool>,
+        text: Option<&str>,
+    ) -> Result<Option<AgentRuntimeStateProjection>, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
         };
@@ -537,7 +592,7 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         replay
-            .record_controller_submit_with_origin(write, read, person_override)
+            .record_written_submit(write, read, person_override, text)
             .map_err(SessionHostError::from)
     }
 }
