@@ -9,12 +9,23 @@ use std::collections::BTreeSet;
 pub const REGISTER: &str = "apps.relay";
 pub const CAPABILITY: &str = "apps.relay.v1";
 
+/// The backend's durable home and the registered folder and repository.
+/// Profile names, process generations and slugs alone may all be reused.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Project {
+    pub id: ProjectIdV1,
+    pub scope_id: String,
+    pub root_id: String,
+    pub repository_id: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Grant {
     pub connection_id: ConnectionId,
     pub account: String,
-    pub projects: BTreeSet<ProjectIdV1>,
+    pub projects: BTreeSet<Project>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -28,7 +39,7 @@ pub struct Snapshot {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Query {
     pub connection_id: ConnectionId,
-    pub project_id: ProjectIdV1,
+    pub project: Project,
     pub action: Action,
 }
 

@@ -2,20 +2,21 @@
 //! snapshot. A change drops that stream, including any answer still in flight.
 
 use crate::dure_backend_transport::{alone::backend_program, app_root};
-pub(super) use dure_app::app_sign_in::relay::Grant;
 use dure_app::app_sign_in::relay::{Action, Answer, Query, Snapshot, CAPABILITY, REGISTER};
+pub(super) use dure_app::app_sign_in::relay::{Grant, Project};
 use dure_backend_client::{
-    local_stream::LocalStream, parse_response, read_bounded_line, request_id, selected_profile,
-    serialize_request_alone, verify_local_backend_peer, RuntimeConfig, SelectedProfile, WipedBytes,
-    MAX_RESPONSE_BYTES,
+    exchange_alone, local_stream::LocalStream, parse_response, read_bounded_line, request_id,
+    selected_profile, serialize_request_alone_in_scope, verify_local_backend_peer, RuntimeConfig,
+    SelectedProfile, WipedBytes, MAX_RESPONSE_BYTES,
 };
+use serde_json::{json, Value};
 use std::time::Duration;
 use tauri::AppHandle;
 use tokio::{
     io::{AsyncWriteExt, BufReader},
     sync::Notify,
     task::spawn_blocking,
-    time::{sleep, timeout},
+    time::{sleep, timeout, Instant},
 };
 
 static CHANGED: Notify = Notify::const_new();
@@ -50,25 +51,18 @@ pub(super) fn start(app: AppHandle) {
 }
 
 async fn run(app: &AppHandle) {
-    let owner = app.clone();
-    let grants = spawn_blocking(move || super::snapshot(&owner))
-        .await
-        .unwrap_or_default();
-    if grants.is_empty() {
-        // No socket and no periodic wake while no agent has access.
-        return std::future::pending().await;
-    }
-    let Ok(body) = serde_json::to_value(Snapshot {
-        schema_version: 1,
-        grants,
-    }) else {
-        return std::future::pending().await;
-    };
     let mut retry = Duration::from_secs(1);
     loop {
-        if let Ok(Some((profile, stream))) = timeout(IO, register(&body)).await {
-            retry = Duration::from_secs(1);
-            let _ = serve(app, profile, stream).await;
+        let owner = app.clone();
+        if let Ok(Ok(grants)) = spawn_blocking(move || super::snapshot(&owner)).await {
+            if grants.is_empty() {
+                // No socket and no periodic wake while no agent has access.
+                return std::future::pending().await;
+            }
+            if let Ok(Some((profile, stream, snapshot))) = timeout(IO, register(grants)).await {
+                retry = Duration::from_secs(1);
+                let _ = serve(app, profile, stream, snapshot).await;
+            }
         }
         sleep(retry).await;
         retry = (retry * 2).min(Duration::from_secs(60));
@@ -79,7 +73,87 @@ fn local() -> Option<SelectedProfile> {
     selected_profile(&app_root().ok()?, &RuntimeConfig::default(), Some("local")).ok()
 }
 
-async fn register(body: &serde_json::Value) -> Option<(SelectedProfile, BufReader<LocalStream>)> {
+async fn read(
+    selected: &SelectedProfile,
+    operation: &str,
+    capability: &str,
+    scope_id: Option<&str>,
+    body: Value,
+) -> Option<Value> {
+    let id = request_id().ok()?;
+    let request =
+        serialize_request_alone_in_scope(selected, &id, operation, &body, &[capability], scope_id)
+            .ok()?;
+    let answer = exchange_alone(
+        &backend_program()?,
+        selected,
+        &request.0,
+        Instant::now() + IO,
+    )
+    .await
+    .ok()?;
+    let reply = parse_response(&answer, &id, selected, &[capability]).ok()?;
+    (reply.result["schemaVersion"] == 1).then_some(reply.result)
+}
+
+async fn catalog(selected: &SelectedProfile) -> Option<Vec<(Project, String)>> {
+    let scope = read(
+        selected,
+        "backend.scope",
+        "backend.scope.v1",
+        None,
+        json!({"schemaVersion":1}),
+    )
+    .await?;
+    let scope_id = scope["scopeId"].as_str()?;
+    let rows = read(
+        selected,
+        "projects.list",
+        "projects.list",
+        Some(scope_id),
+        json!({"schemaVersion":1,"maxItems":128}),
+    )
+    .await?;
+    if rows["complete"] != true || !selected.same_connection_identity(&local()?) {
+        return None;
+    }
+    rows["projects"]
+        .as_array()?
+        .iter()
+        .map(|row| {
+            let project = Project {
+                id: dure_app::ProjectIdV1::new(row["id"].as_str()?).ok()?,
+                scope_id: scope_id.to_owned(),
+                root_id: row["rootId"].as_str()?.to_owned(),
+                repository_id: row["repositoryId"].as_str()?.to_owned(),
+            };
+            Some((project, row["displayName"].as_str()?.to_owned()))
+        })
+        .collect()
+}
+
+pub(super) async fn projects() -> Option<Vec<(Project, String)>> {
+    catalog(&local()?).await
+}
+
+/// Never disclose even account labels to a local profile that replaced
+/// the one the person chose. The backend repeats this check on receipt.
+fn for_catalog(mut grants: Vec<Grant>, rows: &[(Project, String)]) -> Option<Snapshot> {
+    for grant in &mut grants {
+        grant
+            .projects
+            .retain(|project| rows.iter().any(|(current, _)| current == project));
+    }
+    grants.retain(|grant| !grant.projects.is_empty());
+    (!grants.is_empty()).then_some(Snapshot {
+        schema_version: 1,
+        grants,
+    })
+}
+
+async fn register(
+    grants: Vec<Grant>,
+) -> Option<(SelectedProfile, BufReader<LocalStream>, Snapshot)> {
     let selected = local()?;
     let path = selected.profile.transport.local_address()?;
     if !selected
@@ -91,9 +165,21 @@ async fn register(body: &serde_json::Value) -> Option<(SelectedProfile, BufReade
     {
         return None;
     }
+    let rows = catalog(&selected).await?;
+    let snapshot = for_catalog(grants, &rows)?;
+    let scope_id = &rows.first()?.0.scope_id;
     let program = backend_program()?;
     let id = request_id().ok()?;
-    let request = serialize_request_alone(&selected, &id, REGISTER, body, &[CAPABILITY]).ok()?;
+    let body = serde_json::to_value(&snapshot).ok()?;
+    let request = serialize_request_alone_in_scope(
+        &selected,
+        &id,
+        REGISTER,
+        &body,
+        &[CAPABILITY],
+        Some(scope_id),
+    )
+    .ok()?;
     let mut stream = LocalStream::connect(path).await.ok()?;
     verify_local_backend_peer(&stream).ok()?;
     let peer = program.prove(&stream, path)?;
@@ -104,13 +190,14 @@ async fn register(body: &serde_json::Value) -> Option<(SelectedProfile, BufReade
     if hello.result["schemaVersion"] != 1 || program.prove(reader.get_ref(), path)? != peer {
         return None;
     }
-    Some((selected, reader))
+    Some((selected, reader, snapshot))
 }
 
 async fn serve(
     app: &AppHandle,
     profile: SelectedProfile,
     mut stream: BufReader<LocalStream>,
+    snapshot: Snapshot,
 ) -> Option<()> {
     let path = profile.profile.transport.local_address()?;
     let program = backend_program()?;
@@ -123,7 +210,12 @@ async fn serve(
         {
             return None;
         }
-        let query = serde_json::from_slice(&line.0).ok()?;
+        let query: Query = serde_json::from_slice(&line.0).ok()?;
+        if !snapshot.grants.iter().any(|grant| {
+            grant.connection_id == query.connection_id && grant.projects.contains(&query.project)
+        }) {
+            return None;
+        }
         let owner = app.clone();
         let reply = spawn_blocking(move || answer(&owner, query)).await.ok()?;
         if !profile.same_connection_identity(&local()?)
@@ -142,10 +234,45 @@ async fn serve(
 
 fn answer(app: &AppHandle, query: Query) -> Answer {
     let id = &query.connection_id;
-    let project = &query.project_id;
+    let project = &query.project;
     match query.action {
         Action::Read(thread) => super::get_thread(app, id, project, &thread).map(Answer::Text),
         Action::Search(text) => super::search_threads(app, id, project, &text).map(Answer::Threads),
     }
     .unwrap_or(Answer::Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_app::app_sign_in::ConnectionId;
+
+    #[test]
+    fn switching_the_local_profile_does_not_republish_a_grant_for_the_same_slug() {
+        let chosen = Project {
+            id: dure_app::ProjectIdV1::new("studio").unwrap(),
+            scope_id: "first".into(),
+            root_id: "folder".into(),
+            repository_id: "repository".into(),
+        };
+        let grants = || {
+            vec![Grant {
+                account: "Private".into(),
+                connection_id: ConnectionId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+                projects: [chosen.clone()].into(),
+            }]
+        };
+        let catalog = |project| [(project, "Studio".to_owned())];
+        let other = Project {
+            scope_id: "second".into(),
+            ..chosen.clone()
+        };
+        assert!(for_catalog(grants(), &catalog(other)).is_none());
+        let moved = Project {
+            root_id: "new".into(),
+            ..chosen.clone()
+        };
+        assert!(for_catalog(grants(), &catalog(moved)).is_none());
+        assert!(for_catalog(grants(), &catalog(chosen.clone())).is_some());
+    }
 }

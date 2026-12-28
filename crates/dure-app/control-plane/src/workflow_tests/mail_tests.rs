@@ -48,6 +48,29 @@ fn body() -> Value {
 async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
     let (root, state) = hosting().await;
     seed_native_owner(&state, "reader", "worker", "work").await;
+    let directory = root.path().join("registered");
+    fs::create_dir(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let folder = dunce::canonicalize(directory)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let mut record = state
+        .store
+        .project(&ProjectIdV1::new("lookup-project").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    record.root_path = folder.clone();
+    state.store.upsert_project(&record).await.unwrap();
+    crate::project_catalog::register_project(
+        &state.projects_catalog_path,
+        "lookup-project".into(),
+        "Lookup".into(),
+        folder,
+    )
+    .unwrap();
     let own = exact_local_process_generation(std::process::id()).unwrap();
     state
         .phone_hub
@@ -65,7 +88,7 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
     tokio::spawn(async move {
         while let Some((query, reply)) = requests.recv().await {
             count.fetch_add(1, Ordering::SeqCst);
-            assert_eq!(query.project_id.as_str(), "lookup-project");
+            assert_eq!(query.project.id.as_str(), "lookup-project");
             assert_eq!(query.connection_id.as_str(), ID);
             let answer = restored
                 .read(&store, |token| {
@@ -98,12 +121,17 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
 }
 
 fn allow(state: &ServiceState) {
+    let catalog =
+        crate::project_catalog::load_project_catalog(&state.projects_catalog_path).unwrap();
+    let project = apps::registered(
+        &catalog,
+        &state.scope_id,
+        &ProjectIdV1::new("lookup-project").unwrap(),
+    )
+    .unwrap();
     let mut mail = state.mail.write().unwrap();
     let connection = mail.values_mut().next().unwrap();
-    Arc::get_mut(connection)
-        .unwrap()
-        .projects
-        .insert(ProjectIdV1::new("lookup-project").unwrap());
+    Arc::get_mut(connection).unwrap().projects.insert(project);
 }
 
 async fn direct(state: &ServiceState) {
@@ -166,6 +194,19 @@ async fn only_a_private_session_in_a_chosen_project_can_read_the_named_account()
     add(&state, "reader", &shared).await;
     assert_eq!(read(&state, body()).await.unwrap()["text"], MAIL);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_existing_connection_cannot_follow_a_replacement_at_the_registered_path() {
+    let (root, state, calls) = connected().await;
+    allow(&state);
+    assert!(read(&state, body()).await.is_ok());
+    let path = root.path().join("registered");
+    fs::rename(&path, root.path().join("original")).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(read(&state, body()).await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]

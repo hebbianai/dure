@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 
 use dure_app::app_sign_in::{
     ConnectionId,
-    relay::{Action, Answer, Query},
+    relay::{Action, Answer, Project, Query},
 };
 use dure_app::{AgentIdV1, AgentSpawnParentV1, DomainStore as _, ProjectIdV1};
 use dure_team::host::{FEATURES, feature::AGENTS};
@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::phone_hub::personal_secret;
+use crate::project_catalog::{ProjectAuthority, ProjectCatalog};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
 mod relay;
@@ -37,7 +38,7 @@ pub(super) type Job = (Query, oneshot::Sender<Answer>);
 
 pub(super) struct Connection {
     pub account: String,
-    pub projects: BTreeSet<ProjectIdV1>,
+    pub projects: BTreeSet<Project>,
     pub desktop: mpsc::Sender<Job>,
 }
 
@@ -63,7 +64,7 @@ fn thread_id(id: &str) -> bool {
 struct Caller {
     agent: AgentIdV1,
     root: ProcessDescriptor,
-    project: ProjectIdV1,
+    project: Project,
 }
 
 /// Team hosts refuse registration and seating at the feature gate. Personal
@@ -71,6 +72,21 @@ struct Caller {
 /// until we can check membership across all hosts for this exact agent.
 pub(super) fn private_by_construction(team_features: &[&str]) -> bool {
     !team_features.contains(&AGENTS)
+}
+
+pub(super) fn registered(
+    catalog: &ProjectCatalog,
+    scope: &str,
+    id: &ProjectIdV1,
+) -> Option<Project> {
+    let authority = catalog.project(id.as_str())?;
+    let pin = authority.projection();
+    Some(Project {
+        id: id.clone(),
+        scope_id: scope.into(),
+        root_id: pin.root_id.clone(),
+        repository_id: pin.repository_id.clone(),
+    })
 }
 
 async fn caller(
@@ -98,10 +114,31 @@ async fn caller(
         .workspace(sender.workspace_id.as_ref()?)
         .await
         .ok()??;
+    let id = workspace.project_id;
+    let record = state.store.project(&id).await.ok()??;
+    let catalog = crate::projects_catalog_before_effects(state).await.ok()?;
+    let project = registered(&catalog, &state.scope_id, &id)?;
+    let authority = catalog.project(id.as_str())?;
+    // A slug can also name an unregistered folder. Check the agent's recorded
+    // root and reobserve its pins, even when the catalog file hasn't changed.
+    if authority.root() != std::path::Path::new(&record.root_path) {
+        return None;
+    }
+    let observed = tokio::task::spawn_blocking(move || {
+        ProjectAuthority::for_folder(id.as_str().into(), record.display_name, record.root_path)
+    })
+    .await
+    .ok()?
+    .ok()?;
+    if observed.projection().root_id != project.root_id
+        || observed.projection().repository_id != project.repository_id
+    {
+        return None;
+    }
     Some(Caller {
         agent,
         root,
-        project: workspace.project_id,
+        project,
     })
 }
 
@@ -170,7 +207,7 @@ pub(super) async fn read(
     }
     let job = Query {
         connection_id: id.clone(),
-        project_id: before.project.clone(),
+        project: before.project.clone(),
         action,
     };
     let (reply, receive) = oneshot::channel();

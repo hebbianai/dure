@@ -2,7 +2,8 @@
 //! stream. One query and one answer at a time. Closing, replacing a grant,
 //! cancellation or an ambiguous response tears down this whole registration.
 
-use super::{Connection, Connections, Job};
+use super::{Connection, Connections, Job, registered};
+use crate::project_catalog::ProjectCatalog;
 use crate::{BackendRequest, ServiceState, backend_request_response};
 use dure_app::app_sign_in::relay::{Answer, CAPABILITY, Snapshot};
 use dure_backend_client::{WipedBytes, local_stream::LocalStream, peer, read_bounded_line};
@@ -24,11 +25,13 @@ impl Drop for Registered<'_> {
     }
 }
 
-fn install(
-    mail: &Connections,
+fn install<'a>(
+    mail: &'a Connections,
     snapshot: Snapshot,
     desktop: mpsc::Sender<Job>,
-) -> Option<Registered<'_>> {
+    scope_id: &str,
+    catalog: &ProjectCatalog,
+) -> Option<Registered<'a>> {
     if snapshot.schema_version != 1 || !(1..=64).contains(&snapshot.grants.len()) {
         return None;
     }
@@ -38,6 +41,10 @@ fn install(
             || grant.account.len() > 512
             || grant.account.contains(char::is_control)
             || grant.projects.is_empty()
+            || grant
+                .projects
+                .iter()
+                .any(|project| registered(catalog, scope_id, &project.id).as_ref() != Some(project))
         {
             return None;
         }
@@ -68,6 +75,7 @@ pub(crate) async fn register(
         .required_capabilities
         .iter()
         .any(|cap| cap == CAPABILITY)
+        || request.expected.scope_id.as_ref() != Some(&state.scope_id)
         || !state.is_mutation_authority()
     {
         return None;
@@ -75,7 +83,8 @@ pub(crate) async fn register(
     let signed = peer::desktop(desktop.get_ref())?;
     let snapshot = serde_json::from_value(request.body).ok()?;
     let (send, mut jobs) = mpsc::channel(1);
-    let _registered = install(&state.mail, snapshot, send)?;
+    let catalog = crate::projects_catalog_before_effects(state).await.ok()?;
+    let _registered = install(&state.mail, snapshot, send, &state.scope_id, &catalog)?;
     let hello = backend_request_response(
         &state.descriptor,
         &request.request_id,
@@ -129,26 +138,45 @@ mod tests {
     use dure_app::ProjectIdV1;
     use dure_app::app_sign_in::{
         ConnectionId,
-        relay::{Action, Grant, Query},
+        relay::{Action, Grant, Project, Query},
     };
 
     fn id() -> ConnectionId {
         ConnectionId::parse("0123456789abcdef0123456789abcdef").unwrap()
     }
 
-    fn grant() -> Grant {
+    fn grant(project: Project) -> Grant {
         Grant {
             connection_id: id(),
             account: "Work".into(),
-            projects: [ProjectIdV1::new("studio").unwrap()].into(),
+            projects: [project].into(),
         }
     }
 
     #[test]
-    fn snapshots_are_exclusive_atomic_and_removed_with_the_stream() {
+    fn snapshots_follow_the_registered_folder_and_durable_scope_not_the_profile_or_slug() {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let scope = crate::backend_scope::load_or_create(home.path()).unwrap();
+        let switched = crate::backend_scope::load_or_create(other.path()).unwrap();
+        let register_root = |root: &std::path::Path| {
+            std::fs::set_permissions(root, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
+            let path = root.join("backend-projects.json");
+            crate::project_catalog::register_project(
+                &path,
+                "studio".into(),
+                "Studio".into(),
+                dunce::canonicalize(root).unwrap().to_str().unwrap().into(),
+            )
+            .unwrap();
+            crate::project_catalog::load_project_catalog(&path).unwrap()
+        };
+        let catalog = register_root(home.path());
+        let project = registered(&catalog, &scope, &ProjectIdV1::new("studio").unwrap()).unwrap();
         let mail = Connections::default();
         let (tx, _rx) = mpsc::channel(1);
-        let register = |grants| {
+        let register = |scope_id: &str, catalog: &ProjectCatalog, grants| {
             install(
                 &mail,
                 Snapshot {
@@ -156,15 +184,32 @@ mod tests {
                     grants,
                 },
                 tx.clone(),
+                scope_id,
+                catalog,
             )
         };
-        assert!(register(vec![grant(), grant()]).is_none());
+        let grants = || vec![grant(project.clone())];
+        // A new local home may even point the same slug at the same directory.
+        assert!(register(&switched, &catalog, grants()).is_none());
+        let mut other_repository = project.clone();
+        other_repository.repository_id = "another".into();
+        assert!(register(&scope, &catalog, vec![grant(other_repository)]).is_none());
+        assert!(
+            register(
+                &scope,
+                &catalog,
+                vec![grant(project.clone()), grant(project.clone())]
+            )
+            .is_none()
+        );
         assert!(mail.read().unwrap().is_empty());
-        let registered = register(vec![grant()]).unwrap();
-        assert!(register(vec![grant()]).is_none());
+        let installed = register(&scope, &catalog, grants()).unwrap();
+        assert!(register(&scope, &catalog, grants()).is_none());
         assert!(mail.read().unwrap().contains_key(&id()));
-        drop(registered);
+        drop(installed);
         assert!(mail.read().unwrap().is_empty());
+        let replacement = register_root(other.path());
+        assert!(register(&scope, &replacement, grants()).is_none());
     }
 
     #[tokio::test]
@@ -174,7 +219,12 @@ mod tests {
         let mut reader = BufReader::new(backend);
         let query = Query {
             connection_id: id(),
-            project_id: ProjectIdV1::new("studio").unwrap(),
+            project: Project {
+                id: ProjectIdV1::new("studio").unwrap(),
+                scope_id: "first".into(),
+                root_id: "folder".into(),
+                repository_id: "repository".into(),
+            },
             action: Action::Read("123".into()),
         };
         let fixture = tokio::spawn(async move {
@@ -187,7 +237,7 @@ mod tests {
                 assert_eq!(
                     serde_json::from_slice::<serde_json::Value>(&line).unwrap(),
                     json!({
-                        "connectionId":id(), "projectId":"studio", "action":{"read":"123"}
+                        "connectionId":id(), "project":{"id":"studio","scopeId":"first","rootId":"folder","repositoryId":"repository"}, "action":{"read":"123"}
                     })
                 );
                 caller.get_mut().write_all(reply).await.unwrap();
