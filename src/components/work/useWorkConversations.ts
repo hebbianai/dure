@@ -182,6 +182,11 @@ export function useWorkAgentProject(agent: Agent | undefined) {
 	);
 }
 
+/** Follow the shown session's completed turns without subscribing to every output revision. */
+export function useWorkCompletedTurns(sessionId: string | undefined) {
+	return useStore((state) => sessionId ? state.sessionAgentRuntimeState[sessionId]?.turnCompletedCount : undefined);
+}
+
 export function useAgentProjectName(agent: Agent | undefined): string | undefined {
 	return useWorkAgentProject(agent)?.name;
 }

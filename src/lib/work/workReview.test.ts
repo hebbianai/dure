@@ -19,6 +19,13 @@ const direct: DirectConversation = {
 };
 
 describe("the review of the agent in a Work conversation", () => {
+	it("never substitutes a different host for a checkout without a conversation", () => {
+		expect(workReviewSource(agent, project)).toEqual({ hostId: "host", cwd: "/repo", sessionId: "s" });
+		expect(workReviewSource(agent, { ...project, kind: "local", sshHostId: undefined })).toBeUndefined();
+		expect(workReviewSource(agent, { ...project, sshHostId: undefined })).toBeUndefined();
+		expect(workReviewSource(agent, { ...project, sshHostId: "wrong" })).toBeUndefined();
+	});
+
 	it("uses the exact host, even when two agents share their id and folder name", () => {
 		const local = { ...agent, runtimeBinding: undefined };
 		const localProject = { ...project, kind: "local" as const, sshHostId: undefined };
