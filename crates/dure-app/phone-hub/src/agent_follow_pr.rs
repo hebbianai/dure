@@ -150,19 +150,24 @@ mod tests {
         })
     }
 
-    fn row_summary(
-        presentation: &Option<SessionPresentation>,
-    ) -> Option<(Option<&str>, Option<bool>, Option<bool>, usize)> {
-        presentation.as_ref().map(|p| {
-            (
-                p.agent_id.as_deref(),
-                p.notifications_muted,
-                p.follow_pull_request,
-                p.agent_settings
-                    .iter()
-                    .filter(|kind| kind.as_str() == KIND)
-                    .count(),
-            )
+    #[derive(Debug, PartialEq)]
+    struct RowSummary<'a> {
+        agent_id: Option<&'a str>,
+        muted: Option<bool>,
+        following: Option<bool>,
+        follow_setting_count: usize,
+    }
+
+    fn row_summary(presentation: &Option<SessionPresentation>) -> Option<RowSummary<'_>> {
+        presentation.as_ref().map(|p| RowSummary {
+            agent_id: p.agent_id.as_deref(),
+            muted: p.notifications_muted,
+            following: p.follow_pull_request,
+            follow_setting_count: p
+                .agent_settings
+                .iter()
+                .filter(|kind| kind.as_str() == KIND)
+                .count(),
         })
     }
 
@@ -223,10 +228,25 @@ mod tests {
                 .map(|s| row_summary(&s.presentation))
                 .collect::<Vec<_>>(),
             [
-                Some((Some("can-follow"), Some(true), None, 1)),
-                Some((Some("no-branch"), Some(true), None, 0)),
+                Some(RowSummary {
+                    agent_id: Some("can-follow"),
+                    muted: Some(true),
+                    following: None,
+                    follow_setting_count: 1,
+                }),
+                Some(RowSummary {
+                    agent_id: Some("no-branch"),
+                    muted: Some(true),
+                    following: None,
+                    follow_setting_count: 0,
+                }),
                 // Remote terminal row strips follow_pull_request while keeping other settings.
-                Some((Some("no-branch"), Some(true), None, 0)),
+                Some(RowSummary {
+                    agent_id: Some("no-branch"),
+                    muted: Some(true),
+                    following: None,
+                    follow_setting_count: 0,
+                }),
             ]
         );
         assert_eq!(
@@ -236,11 +256,21 @@ mod tests {
                 .map(|c| row_summary(&c.presentation))
                 .collect::<Vec<_>>(),
             [
-                Some((Some("following"), None, Some(true), 1)),
+                Some(RowSummary {
+                    agent_id: Some("following"),
+                    muted: None,
+                    following: Some(true),
+                    follow_setting_count: 1,
+                }),
                 // Unfollowable local chat keeps presentation = None (no empty struct allocated).
                 None,
                 // Remote chat (`mark_read: false`) strips follow_pull_request while keeping other settings.
-                Some((Some("remote-chat"), Some(true), None, 0)),
+                Some(RowSummary {
+                    agent_id: Some("remote-chat"),
+                    muted: Some(true),
+                    following: None,
+                    follow_setting_count: 0,
+                }),
             ]
         );
     }
