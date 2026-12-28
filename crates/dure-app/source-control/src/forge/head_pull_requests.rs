@@ -410,6 +410,7 @@ pub struct HeadReview {
     pub commit: String,
     pub changes: bool,
     pub opinionated: bool,
+    pub on_decision_page: bool,
     pub feedback: bool,
     pub trusted: bool,
     pub bot: bool,
@@ -420,17 +421,16 @@ impl HeadReview {
         let author = pr["author"]["login"].as_str()?;
         let url = pr["url"].as_str()?;
         let mut seen = std::collections::BTreeSet::new();
+        let recent = pr["reviews"]["nodes"].as_array()?;
+        // Read decisions first so a review on both pages keeps that evidence.
         Some(
-            pr["reviews"]["nodes"]
-                .as_array()?
-                .iter()
-                .chain(
-                    pr["latestOpinionatedReviews"]["nodes"]
-                        .as_array()
-                        .into_iter()
-                        .flatten(),
-                )
-                .filter_map(|r| {
+            pr["latestOpinionatedReviews"]["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| (r, true))
+                .chain(recent.iter().map(|r| (r, false)))
+                .filter_map(|(r, on_decision_page)| {
                     let login = r["author"]["login"].as_str().unwrap_or_default();
                     let id = r["url"]
                         .as_str()?
@@ -455,6 +455,7 @@ impl HeadReview {
                         commit: commit.into(),
                         submitted_at: r["submittedAt"].as_str()?.into(),
                         changes,
+                        on_decision_page,
                         opinionated: matches!(
                             state,
                             "APPROVED" | "DISMISSED" | "CHANGES_REQUESTED"

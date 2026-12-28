@@ -97,31 +97,37 @@ struct Answer {
     reviews: BTreeMap<String, HeadReview>,
 }
 
+// Break same-second ties by numeric review ID.
+fn review_order(r: &HeadReview) -> Option<(i64, u64)> {
+    Some((host_time(&r.submitted_at)?, r.id.parse().ok()?))
+}
+
 // After a restart a comment-only review can be missed if ten newer reviews arrived while the agent worked.
 fn update_reviews(known: &mut BTreeMap<String, HeadReview>, page: &HeadReviews) {
-    // A request missing from both pages has lapsed if all decisions fit.
-    if page.decisions_complete {
-        for r in known.values_mut().filter(|r| r.changes) {
-            r.feedback = false;
-        }
-    }
     for review in &page.nodes {
         known.insert(review.id.clone(), review.clone());
     }
-    // A later decision also replaces a request already waiting in an inbox.
-    // Comments leave it standing. Break same-second ties by numeric review ID.
-    let mut latest = BTreeMap::new();
-    for r in known.values().filter(|r| r.opinionated) {
-        if let Some(at) = host_time(&r.submitted_at) {
-            let order = (at, r.id.len(), r.id.clone());
-            let last = latest.entry(r.author.clone()).or_default();
-            if order > *last {
-                *last = order;
-            }
+    // An approval or dismissal clears earlier requests. Another request can
+    // cover different files, so keep both while this reviewer still objects.
+    let mut cleared = BTreeMap::new();
+    for r in known.values().filter(|r| r.opinionated && !r.changes) {
+        if let Some(order) = review_order(r) {
+            let last = cleared.entry(r.author.clone()).or_default();
+            *last = order.max(*last);
         }
     }
+    let standing: BTreeSet<_> = page
+        .nodes
+        .iter()
+        .filter(|r| r.on_decision_page && r.changes)
+        .map(|r| &r.author)
+        .collect();
     for r in known.values_mut().filter(|r| r.changes && r.trusted) {
-        if latest.get(&r.author).is_some_and(|(_, _, id)| id != &r.id) {
+        if (page.decisions_complete && !standing.contains(&r.author))
+            || cleared
+                .get(&r.author)
+                .is_some_and(|last| review_order(r).is_some_and(|at| at < *last))
+        {
             r.feedback = false;
         }
     }
@@ -167,20 +173,28 @@ impl Answer {
         let Some(since) = store.review_start(&agent).await? else {
             return Ok(());
         };
-        let mut fresh: Vec<_> = self
-            .reviews
-            .values()
-            .filter(|r| {
-                r.trusted
-                    && r.feedback
-                    && host_time(&r.submitted_at).is_some_and(|at| r.changes || at > since + offset)
-            })
-            .collect();
-        if fresh.is_empty() {
-            return Ok(());
+        // Only the backlog at switch-on is limited to one request per reviewer.
+        let mut standing = BTreeMap::new();
+        let mut fresh = Vec::new();
+        for r in self.reviews.values().filter(|r| r.trusted && r.feedback) {
+            let Some(order) = review_order(r) else {
+                continue;
+            };
+            if order.0 > since + offset {
+                fresh.push(r);
+            } else if r.changes {
+                let last = standing.entry(&r.author).or_insert((order, r));
+                if order > last.0 {
+                    *last = (order, r);
+                }
+            }
         }
-        // Preserve batch identities across retries, including a crash after
-        // inbox delivery but before recording its receipt.
+        if !standing.is_empty() {
+            fresh.extend(standing.into_values().map(|(_, r)| r));
+            // Batch keys use the original review ID order, independent of the switch time.
+            fresh.sort_unstable_by_key(|r| &r.id);
+        }
+        // Recover receipts even if every review was dismissed after delivery.
         let mut groups = Vec::new();
         for (key, status, attempt) in store.review_batches(url).await? {
             if !matches!(

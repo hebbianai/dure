@@ -1615,25 +1615,7 @@ async fn pull_request_taken_while_unknown_stays_told_when_the_conversation_chang
     let (mut chat, events) = sleeping_follower().await;
     chat.check_pass().await;
     chat.restart_for_checks().await;
-    let mut answer = crate::workflow_tests::deliver_input_tests::reserve_for_withdrawal(
-        &chat.state,
-        &chat.binding,
-        false,
-    )
-    .await;
-    answer.state = dure_app::AgentTurnEffectStateV1::Accepted;
-    answer.provider_receipt = Some(json!({"accepted":true}));
-    chat.state
-        .store
-        .complete_agent_turn_effect_with_admission(
-            &answer,
-            Some(dure_app::AgentTurnAdmission {
-                retry: false,
-                rows: vec![],
-            }),
-        )
-        .await
-        .unwrap();
+    accept_queued_input(&chat, vec![]).await;
     assert!(chat.check_queue().await.is_empty());
     chat.check_pass().await;
     assert_eq!(chat.check_status().await, "told");
@@ -1970,5 +1952,80 @@ async fn pull_request_approval_after_switch_on_withdraws_a_queued_standing_reque
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+async fn finish_queued_turn(chat: &ChatAgent) {
+    let completed = dure_app::AgentTimelineItemBodyV1::Lifecycle {
+        state: AgentTimelineLifecycleStateV1::TurnCompleted,
+        detail: None,
+    };
+    accept_queued_input(chat, vec![completed]).await;
+}
+
+async fn accept_queued_input(chat: &ChatAgent, rows: Vec<dure_app::AgentTimelineItemBodyV1>) {
+    let mut answer = crate::workflow_tests::deliver_input_tests::reserve_for_withdrawal(
+        &chat.state,
+        &chat.binding,
+        false,
+    )
+    .await;
+    answer.state = dure_app::AgentTurnEffectStateV1::Accepted;
+    answer.provider_receipt = Some(json!({"accepted":true}));
+    chat.state
+        .store
+        .complete_agent_turn_effect_with_admission(
+            &answer,
+            Some(dure_app::AgentTurnAdmission { retry: false, rows }),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn pull_request_a_second_request_by_the_same_person_keeps_the_first_queued() {
+    use crate::pull_requests::tests::{later_decision, observe_reviews, review};
+    let (chat, _) = sleeping_follower().await;
+    let first = review(1, "CHANGES_REQUESTED");
+    observe_reviews(&chat.state, json!([first]), "OPEN").await;
+    chat.check_pass().await;
+    let before = chat.check_queue().await;
+    assert_eq!(before.len(), 1);
+    let second = later_decision(2, "CHANGES_REQUESTED");
+    observe_reviews(&chat.state, json!([first, second]), "OPEN").await;
+    chat.check_pass().await;
+    assert_eq!(chat.check_queue().await.first(), before.first());
+    for key in ["reviews:1", "reviews:2"] {
+        finish_queued_turn(&chat).await;
+        chat.check_pass().await;
+        assert_eq!(
+            chat.state
+                .store
+                .check_delivery(CHECK_URL, key)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("told")
+        );
+    }
+    assert!(chat.check_queue().await.is_empty());
+}
+
+#[tokio::test]
+async fn pull_request_approval_after_a_request_was_told_sends_nothing_more() {
+    use crate::pull_requests::tests::{later_decision, observe_reviews, review};
+    let (chat, _) = sleeping_follower().await;
+    let request = review(1, "CHANGES_REQUESTED");
+    observe_reviews(&chat.state, json!([request]), "OPEN").await;
+    chat.check_pass().await;
+    finish_queued_turn(&chat).await;
+    chat.check_pass().await;
+    let approval = later_decision(2, "APPROVED");
+    observe_reviews(&chat.state, json!([request, approval]), "OPEN").await;
+    chat.check_pass().await;
+    assert!(chat.check_queue().await.is_empty());
+    assert_eq!(
+        chat.state.store.review_batches(CHECK_URL).await.unwrap(),
+        [("reviews:1".into(), "told".into(), 0)]
     );
 }

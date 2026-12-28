@@ -1236,6 +1236,10 @@ pub(crate) async fn observe_reviews(state: &ServiceState, reviews: Value, pr_sta
 }
 
 async fn review_messages(reviews: Value, checks: bool) -> Vec<String> {
+    messages_for_pull(reviewed(reviews, if checks { "FAILURE" } else { "OPEN" })).await
+}
+
+async fn messages_for_pull(pull: HeadPullRequest) -> Vec<String> {
     let root = TempDir::new().unwrap();
     let runs = [
         branch_run("first", "/work", "agent/untrusted", T0),
@@ -1243,10 +1247,7 @@ async fn review_messages(reviews: Value, checks: bool) -> Vec<String> {
     ];
     let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
     register(&backend.store.store, &runs).await;
-    backend.forge.show(
-        "agent/untrusted",
-        reviewed(reviews, if checks { "FAILURE" } else { "OPEN" }),
-    );
+    backend.forge.show("agent/untrusted", pull);
     backend.wake(T0 + 90 * MINUTE).await;
     let store = &backend.store.store;
     let pending = async || backend.observations.failures.pending(store).await.unwrap();
@@ -1550,4 +1551,108 @@ async fn a_waiting_request_is_retracted_only_when_a_missing_decision_is_known() 
             usize::from(i < 2)
         );
     }
+}
+
+pub(crate) fn later_decision(id: u64, state: &str) -> Value {
+    let mut decision = review(id, state);
+    decision["author"] = review(1, "CHANGES_REQUESTED")["author"].clone();
+    decision["submittedAt"] = json!("2099-01-01T00:05:00Z");
+    decision
+}
+
+#[tokio::test]
+async fn two_requests_by_one_reviewer_after_switch_on_give_both_links() {
+    let messages = review_messages(
+        json!([
+            review(1, "CHANGES_REQUESTED"),
+            later_decision(2, "CHANGES_REQUESTED")
+        ]),
+        false,
+    )
+    .await;
+    assert_eq!(messages.len(), 1);
+    for id in [1, 2] {
+        assert!(messages[0].contains(&format!("#pullrequestreview-{id}")));
+    }
+}
+
+#[tokio::test]
+async fn an_earlier_request_off_the_recent_page_survives_a_new_standing_request() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("first", "/work", "agent/untrusted", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    register(&backend.store.store, &runs).await;
+    backend
+        .store
+        .store
+        .follow_checks(&runs[0].agent_id, true)
+        .await
+        .unwrap();
+    let first = review(1, "CHANGES_REQUESTED");
+    let second = later_decision(2, "CHANGES_REQUESTED");
+    backend.forge.show(
+        &runs[0].branch,
+        reviewed_with_decisions(json!([first]), "OPEN", json!([first])),
+    );
+    backend.wake(T0 + MINUTE).await;
+    let waiting = backend
+        .observations
+        .failures
+        .pending(&backend.store.store)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut recent = vec![second.clone()];
+    recent.extend((3..=11).map(|id| {
+        let mut outside = review(id, "COMMENTED");
+        outside["authorCanPushToRepository"] = json!(false);
+        outside
+    }));
+    backend.forge.show(
+        &runs[0].branch,
+        reviewed_with_decisions(json!(recent), "OPEN", json!([second])),
+    );
+    backend.wake(T0 + 10 * MINUTE).await;
+    let failures = &backend.observations.failures;
+    assert!(
+        failures
+            .current(&backend.store.store, &waiting)
+            .await
+            .unwrap()
+    );
+    let pending = failures.pending(&backend.store.store).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    let text = pending[0].message().markdown;
+    assert!(text.contains("#pullrequestreview-1"));
+    assert!(text.contains("#pullrequestreview-2"));
+}
+
+#[tokio::test]
+async fn only_pre_switch_requests_are_reduced_to_one_per_reviewer() {
+    let mut earlier = review(8, "CHANGES_REQUESTED");
+    earlier["submittedAt"] = json!("2020-01-01T00:00:00Z");
+    let mut standing = earlier.clone();
+    standing["url"] = review(10, "CHANGES_REQUESTED")["url"].clone();
+    let mut fresh = review(11, "CHANGES_REQUESTED");
+    fresh["author"] = earlier["author"].clone();
+    let messages = review_messages(json!([earlier, standing, fresh]), false).await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].matches("#pullrequestreview-").count(), 2);
+    assert!(messages[0].contains("#pullrequestreview-10"));
+    assert!(messages[0].contains("#pullrequestreview-11"));
+}
+
+#[tokio::test]
+async fn a_complete_decision_page_rules_out_a_stale_request_even_in_recent_reviews() {
+    let standing = review(2, "CHANGES_REQUESTED");
+    let pull = reviewed_with_decisions(
+        json!([review(1, "CHANGES_REQUESTED"), standing]),
+        "OPEN",
+        json!([standing]),
+    );
+    let messages = messages_for_pull(pull).await;
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("#pullrequestreview-2"));
+    assert!(!messages[0].contains("#pullrequestreview-1"));
 }

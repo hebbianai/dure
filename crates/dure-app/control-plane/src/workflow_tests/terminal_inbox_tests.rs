@@ -1568,10 +1568,9 @@ async fn pull_request_reviews_in_an_uncertain_terminal_batch_are_never_typed_aga
     assert!(failures.pending(&state.store).await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn pull_request_session_inbox_survives_a_crash_before_regrouping_with_a_new_review() {
+async fn restart_after_lost_review_receipt() -> (TempDir, ServiceState, String, String) {
     use crate::pull_requests::tests::{observe_reviews, review};
-    let (_root, mut state, _, _) =
+    let (root, mut state, _, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
     make_fixture_mutation_authority(&mut state);
     prepare_exact_session_run(&state).await;
@@ -1619,6 +1618,40 @@ async fn pull_request_session_inbox_survives_a_crash_before_regrouping_with_a_ne
     state.store.close().await;
     let (mut next, _) = reopen_fixture_service_state(&state, state.store.database_path()).await;
     make_fixture_mutation_authority(&mut next);
+    (root, next, url, id)
+}
+
+#[tokio::test]
+async fn pull_request_session_inbox_recovers_a_dismissed_review_without_new_feedback() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (_root, next, url, id) = restart_after_lost_review_receipt().await;
+    observe_reviews(&next, json!([review(1, "DISMISSED")]), "OPEN").await;
+    let failures = &next.pull_requests.observations().failures;
+    failures.pass(&next).await.unwrap();
+    assert!(failures.pending(&next.store).await.unwrap().is_empty());
+    assert_eq!(
+        next.store
+            .check_delivery(&url, "reviews:1")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("told")
+    );
+    assert_eq!(
+        next.store
+            .orchestration_message_progress(&id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn pull_request_session_inbox_survives_a_crash_before_regrouping_with_a_new_review() {
+    use crate::pull_requests::tests::{observe_reviews, review};
+    let (_root, next, url, id) = restart_after_lost_review_receipt().await;
+    let first = review(1, "COMMENTED");
     observe_reviews(&next, json!([first, review(2, "COMMENTED")]), "OPEN").await;
     let failures = &next.pull_requests.observations().failures;
     let due = failures.pending(&next.store).await.unwrap();
