@@ -367,13 +367,15 @@ impl UsableAccounts<'_> {
         mut self,
         policy: &ProviderRecoveryPolicyV1,
         registered: &[ProviderCredentialProfileV1],
-        source: &RegisteredLogin,
+        identities: &dure_app::ProviderRecoveryAccountIdentitiesV1,
+        source: &AgentExecutionProfileV1,
     ) -> Self {
         if !policy.groups.is_empty() {
             self.0.retain(|entry| {
                 policy.group_allows(
                     registered,
-                    source.profile(),
+                    identities,
+                    source,
                     &entry.account.execution_profile(),
                 )
             });

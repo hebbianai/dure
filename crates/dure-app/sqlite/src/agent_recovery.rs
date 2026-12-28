@@ -12,7 +12,8 @@ use dure_app::{
     AgentRuntimeSelectionV1, AgentSignedOutSwitchV1, AgentStartTurnIntentV1,
     AgentTurnEffectReceiptV1, AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, AgentTurnIdV1,
     DomainStoreErrorV1, DomainStoreFuture, ProviderAccountNameV1, ProviderAccountRoomV1,
-    ProviderIdV1, ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1,
+    ProviderIdV1, ProviderRecoveryAccountIdentitiesV1, ProviderRecoveryPolicyV1,
+    WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
@@ -1494,9 +1495,11 @@ async fn latest_native_attempts_on(
 async fn signed_out_switches_on(
     connection: &mut SqliteConnection,
     at_ms: i64,
+    identities: &HashMap<ProviderIdV1, ProviderRecoveryAccountIdentitiesV1>,
 ) -> Result<Vec<AgentSignedOutSwitchV1>, DomainStoreErrorV1> {
     let mut pools = RecoveryPools::at(at_ms);
     let mut switches = BTreeMap::new();
+    let empty_identities = ProviderRecoveryAccountIdentitiesV1::default();
     for scope in native_scopes_on(connection, &mut pools, None).await? {
         if !scope.has_conversation {
             continue;
@@ -1505,6 +1508,9 @@ async fn signed_out_switches_on(
             .registered_on(connection, &scope.policy.provider_id)
             .await?
             .profiles(&scope.policy.provider_id);
+        let provider_identities = identities
+            .get(&scope.policy.provider_id)
+            .unwrap_or(&empty_identities);
         let (targets, _) = first_targets_on(
             connection,
             &mut pools,
@@ -1513,7 +1519,12 @@ async fn signed_out_switches_on(
             scope.pin.as_ref(),
         )
         .await?;
-        let targets = targets.retain_group_allowed(&scope.policy, &registered, &scope.login);
+        let targets = targets.retain_group_allowed(
+            &scope.policy,
+            &registered,
+            provider_identities,
+            &scope.selection.execution_profile,
+        );
         if !targets.is_empty() {
             let agent_id = scope.selection.agent_id;
             switches.insert(
@@ -1647,6 +1658,7 @@ async fn held_on_cache(
     cache: &mut WaitHoldCache,
     attempt: &AgentRecoveryAttemptV1,
     pin: Option<&AgentRecoveryPinV1>,
+    identities: &HashMap<ProviderIdV1, ProviderRecoveryAccountIdentitiesV1>,
 ) -> Result<Option<AgentRecoveryHoldV1>, DomainStoreErrorV1> {
     let held = attempt.held();
     // A stopped attempt keeps the reason it stopped for, except that group
@@ -1677,21 +1689,28 @@ async fn held_on_cache(
         if let Some(policy) = policy {
             let accounts = cache.accounts_on(connection, provider_id).await?;
             let registered = accounts.profiles(provider_id);
-            let login = accounts.login(attempt.source_execution_profile());
+            let source_login = attempt.source_login();
+            let empty_identities = ProviderRecoveryAccountIdentitiesV1::default();
+            let provider_identities = identities.get(provider_id).unwrap_or(&empty_identities);
             let refused_by_group = attempt.other_organization_targets().iter().any(|t| {
-                !policy.group_allows(&registered, login.profile(), &t.execution_profile())
+                !policy.group_allows(
+                    &registered,
+                    provider_identities,
+                    &source_login,
+                    &t.execution_profile(),
+                )
             });
             if refused_by_group {
                 return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
             }
             // Every other account in the Agent's own group is off the recovery
             // list, even when no outside account was listed.
-            if held.is_none() && policy.in_group(login.profile(), &registered) {
-                let mates = policy.group_mates(login.profile(), &registered);
+            if held.is_none() && policy.in_group(&source_login, &registered, provider_identities) {
+                let mates = policy.group_mates(&source_login, &registered, provider_identities);
                 if !mates.is_empty()
-                    && mates
-                        .iter()
-                        .all(|mate| !policy.is_account_listed(mate, &registered))
+                    && mates.iter().all(|mate| {
+                        !policy.is_account_listed(mate, &registered, provider_identities)
+                    })
                 {
                     return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
                 }
@@ -1704,6 +1723,7 @@ async fn held_on_cache(
 async fn wait_holds_on(
     connection: &mut SqliteConnection,
     cache: &mut WaitHoldCache,
+    identities: &HashMap<ProviderIdV1, ProviderRecoveryAccountIdentitiesV1>,
 ) -> Result<Vec<AgentRecoveryHeldWaitV1>, DomainStoreErrorV1> {
     let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT recoveries.record_json, pins.pinned, pins.pinned_at_ms, selections.selection_json \
@@ -1726,7 +1746,9 @@ async fn wait_holds_on(
         let pin = row
             .get::<Option<bool>, _>("pinned")
             .map(|_| crate::agent_recovery_pin::choice(&row));
-        let Some(reason) = held_on_cache(connection, cache, &attempt, pin.as_ref()).await? else {
+        let Some(reason) =
+            held_on_cache(connection, cache, &attempt, pin.as_ref(), identities).await?
+        else {
             continue;
         };
         let selection_json: Option<String> = row.get("selection_json");
@@ -1765,6 +1787,76 @@ async fn wait_holds_on(
     Ok(holds)
 }
 
+impl SqliteDomainStore {
+    /// Like [`AgentRecoveryStore::agent_recovery_held`], resolving recovery
+    /// group membership with observed provider account identities.
+    pub async fn agent_recovery_held_with(
+        &self,
+        attempt_id: &str,
+        identities: &HashMap<ProviderIdV1, ProviderRecoveryAccountIdentitiesV1>,
+    ) -> Result<Option<AgentRecoveryHoldV1>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_recovery_held", error))?;
+        let Some(attempt) = read_on(&mut connection, attempt_id).await? else {
+            return Ok(None);
+        };
+        let pin = if attempt.held() == Some(AgentRecoveryHoldV1::Unlisted)
+            && attempt.stopped().is_none()
+        {
+            crate::agent_recovery_pin::read_on(&mut connection, attempt.agent_id()).await?
+        } else {
+            None
+        };
+        let mut cache = WaitHoldCache::default();
+        held_on_cache(
+            &mut connection,
+            &mut cache,
+            &attempt,
+            pin.as_ref(),
+            identities,
+        )
+        .await
+    }
+
+    /// Like [`AgentRecoveryStore::agent_recovery_wait_holds`], resolving
+    /// recovery group membership with observed provider account identities.
+    pub async fn agent_recovery_wait_holds_with(
+        &self,
+        identities: &HashMap<ProviderIdV1, ProviderRecoveryAccountIdentitiesV1>,
+    ) -> Result<Vec<AgentRecoveryHeldWaitV1>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
+        let mut cache = WaitHoldCache::default();
+        wait_holds_on(&mut connection, &mut cache, identities).await
+    }
+
+    /// Like [`AgentRecoveryStore::agent_signed_out_switches`], resolving
+    /// recovery group membership with observed provider account identities.
+    pub async fn agent_signed_out_switches_with(
+        &self,
+        observed_at_ms: i64,
+        identities: &HashMap<ProviderIdV1, ProviderRecoveryAccountIdentitiesV1>,
+    ) -> Result<Vec<AgentSignedOutSwitchV1>, DomainStoreErrorV1> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
+        let switches = signed_out_switches_on(&mut transaction, observed_at_ms, identities).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
+        Ok(switches)
+    }
+}
+
 #[cfg(test)]
 impl SqliteDomainStore {
     pub(crate) async fn wait_holds_with_read_counts(
@@ -1776,7 +1868,8 @@ impl SqliteDomainStore {
             .await
             .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
         let mut cache = WaitHoldCache::default();
-        let holds = wait_holds_on(&mut connection, &mut cache).await?;
+        let empty = HashMap::new();
+        let holds = wait_holds_on(&mut connection, &mut cache, &empty).await?;
         Ok((
             holds,
             cache.policy_reads,
@@ -1864,23 +1957,8 @@ impl AgentRecoveryStore for SqliteDomainStore {
         attempt_id: &'a str,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryHoldV1>> {
         Box::pin(async move {
-            let mut connection = self
-                .pool
-                .acquire()
-                .await
-                .map_err(|error| map_sqlx("read_agent_recovery_held", error))?;
-            let Some(attempt) = read_on(&mut connection, attempt_id).await? else {
-                return Ok(None);
-            };
-            let pin = if attempt.held() == Some(AgentRecoveryHoldV1::Unlisted)
-                && attempt.stopped().is_none()
-            {
-                crate::agent_recovery_pin::read_on(&mut connection, attempt.agent_id()).await?
-            } else {
-                None
-            };
-            let mut cache = WaitHoldCache::default();
-            held_on_cache(&mut connection, &mut cache, &attempt, pin.as_ref()).await
+            let empty = HashMap::new();
+            self.agent_recovery_held_with(attempt_id, &empty).await
         })
     }
 
@@ -2031,13 +2109,8 @@ impl AgentRecoveryStore for SqliteDomainStore {
 
     fn agent_recovery_wait_holds(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryHeldWaitV1>> {
         Box::pin(async move {
-            let mut connection = self
-                .pool
-                .acquire()
-                .await
-                .map_err(|error| map_sqlx("read_agent_recovery_wait_holds", error))?;
-            let mut cache = WaitHoldCache::default();
-            wait_holds_on(&mut connection, &mut cache).await
+            let empty = HashMap::new();
+            self.agent_recovery_wait_holds_with(&empty).await
         })
     }
 
@@ -2149,17 +2222,9 @@ impl AgentRecoveryStore for SqliteDomainStore {
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'_, Vec<AgentSignedOutSwitchV1>> {
         Box::pin(async move {
-            let mut transaction = self
-                .pool
-                .begin()
+            let empty = HashMap::new();
+            self.agent_signed_out_switches_with(observed_at_ms, &empty)
                 .await
-                .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
-            let switches = signed_out_switches_on(&mut transaction, observed_at_ms).await?;
-            transaction
-                .commit()
-                .await
-                .map_err(|error| map_sqlx("read_signed_out_switches", error))?;
-            Ok(switches)
         })
     }
 

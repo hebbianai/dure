@@ -80,30 +80,76 @@ pub(super) async fn admit(
         .provider_credential_profiles(target_provider)
         .await
         .map_err(read_refused)?;
-    let source_organization = state
+    let source_obs = state
         .credential_profiles
-        .observe_organization(
+        .observe_profile_login(
             &source.provider_id,
             &source.execution_profile,
             observed_at_ms,
         )
         .await;
-    let target_organization = state
+    let target_obs = state
         .credential_profiles
-        .observe_organization(target_provider, target_execution_profile, observed_at_ms)
+        .observe_profile_login(target_provider, target_execution_profile, observed_at_ms)
         .await;
+    let mut source_identities = match source_policy.as_ref() {
+        Some(policy) => {
+            state
+                .credential_profiles
+                .observe_group_identities(
+                    &source.provider_id,
+                    &source_registered,
+                    policy,
+                    observed_at_ms,
+                )
+                .await
+        }
+        None => dure_app::ProviderRecoveryAccountIdentitiesV1::default(),
+    };
+    if source_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) {
+        source_identities.insert_login(
+            &source.execution_profile,
+            source_obs.as_ref().and_then(|obs| obs.account.as_deref()),
+        );
+    }
+    let mut target_identities = match target_policy.as_ref() {
+        Some(policy) => {
+            state
+                .credential_profiles
+                .observe_group_identities(
+                    target_provider,
+                    &target_registered,
+                    policy,
+                    observed_at_ms,
+                )
+                .await
+        }
+        None => dure_app::ProviderRecoveryAccountIdentitiesV1::default(),
+    };
+    if target_policy.as_ref().is_some_and(|p| !p.groups.is_empty()) {
+        target_identities.insert_login(
+            target_execution_profile,
+            target_obs.as_ref().and_then(|obs| obs.account.as_deref()),
+        );
+    }
     match dure_app::cross_provider_move_boundary(
         source_policy.as_ref(),
         &source_registered,
+        &source_identities,
         dure_app::ProviderRecoveryLoginV1 {
             login: &source.execution_profile,
-            organization: source_organization.as_ref(),
+            organization: source_obs
+                .as_ref()
+                .and_then(|obs| obs.organization.as_ref()),
         },
         target_policy.as_ref(),
         &target_registered,
+        &target_identities,
         dure_app::ProviderRecoveryLoginV1 {
             login: target_execution_profile,
-            organization: target_organization.as_ref(),
+            organization: target_obs
+                .as_ref()
+                .and_then(|obs| obs.organization.as_ref()),
         },
     ) {
         dure_app::RecoveryMoveBoundaryV1::Allowed => {}

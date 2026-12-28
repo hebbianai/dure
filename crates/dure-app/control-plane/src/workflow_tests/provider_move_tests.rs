@@ -479,6 +479,122 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
     }
 }
 
+/// A cross-provider move from a login signed in to the same provider account
+/// as a grouped account (including `default`) is refused as `OutsideGroup`,
+/// while a login whose provider account cannot be known does not count as
+/// inside the group (#4643).
+#[tokio::test]
+async fn a_move_to_another_provider_matches_group_by_provider_account_and_skips_unknown() {
+    use dure_app::{ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore};
+
+    for (case, default_account_uuid, expect_refused) in [
+        (
+            "same provider account as grouped account",
+            Some("acct-shared-a"),
+            true,
+        ),
+        (
+            "unknown provider account does not count as in group",
+            None,
+            false,
+        ),
+    ] {
+        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        let state = &fixture.state;
+        let claude_provider = ProviderIdV1::new("claude").unwrap();
+        // Register a grouped Claude profile folder signed in to `acct-shared-a`.
+        let grouped_dir = fixture.root.path().join("accounts/claude-grouped");
+        fs::create_dir_all(&grouped_dir).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&grouped_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(
+            grouped_dir.join(".claude.json"),
+            json!({ "oauthAccount": {
+                "accountUuid": "acct-shared-a",
+                "organizationUuid": "user-claude",
+                "organizationType": "claude_max",
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        state
+            .credential_profiles
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "claude-grouped".into(),
+                profile_directory_name: "claude-grouped".into(),
+            })
+            .await
+            .unwrap();
+        let mut default_oauth = serde_json::Map::new();
+        if let Some(uuid) = default_account_uuid {
+            default_oauth.insert("accountUuid".into(), json!(uuid));
+        }
+        default_oauth.insert("organizationUuid".into(), json!("user-claude"));
+        default_oauth.insert("organizationType".into(), json!("claude_max"));
+        fs::write(
+            fixture.root.path().join(".claude.json"),
+            json!({ "oauthAccount": default_oauth }).to_string(),
+        )
+        .unwrap();
+        // Move the Claude agent onto Claude's `default` login before grouping.
+        agent_runtime_transition_apply::apply(
+            state,
+            "move-to-claude-default",
+            AgentRuntimeTransitionApplyBodyV1 {
+                target_provider_id: None,
+                ..go_on_with_codex(&AgentExecutionProfileV1::ProviderDefault)
+            },
+        )
+        .await
+        .unwrap();
+        state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: claude_provider,
+                    expected_revision: 0,
+                    idempotency_key: "group-claude-provider-account".into(),
+                    enabled: true,
+                    accounts: Vec::new(),
+                    continue_after_reset: false,
+                    groups: vec![ProviderRecoveryGroupV1 {
+                        name: "Client X".into(),
+                        accounts: vec!["claude-grouped".into(), "claude-backup".into()],
+                    }],
+                },
+                10,
+            )
+            .await
+            .unwrap();
+
+        let mut move_body = go_on_with_codex(&fixture.codex_login);
+        move_body.expected_source_revision = Some(2);
+        let result =
+            agent_runtime_transition_apply::apply(state, "move-provider-account-group", move_body)
+                .await;
+        if expect_refused {
+            let error = result.unwrap_err();
+            let target_name = fixture.codex_login.reference_id().unwrap();
+            assert_eq!(
+                error.code, "agent_runtime_transition_request_invalid",
+                "{case}"
+            );
+            assert_eq!(
+                error.message,
+                format!("{target_name} isn't in a group with default."),
+                "{case}"
+            );
+            assert_eq!(selected_provider(state).await, "claude", "{case}");
+        } else {
+            result.expect(case);
+            assert_eq!(selected_provider(state).await, "codex", "{case}");
+        }
+    }
+}
+
 /// If the recovery policy or registered accounts cannot be read, a move to
 /// another provider must refuse with a retryable error rather than assuming
 /// no groups exist and letting two personal logins cross a group boundary

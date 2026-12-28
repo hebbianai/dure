@@ -777,9 +777,16 @@ impl Watch {
             return false;
         };
         let now = (self.now_ms)();
+        let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
+        let identities = match self.backend.upgrade() {
+            Some(state) => {
+                crate::agent_recovery::observe_grouped_provider_identities(&state, now_i64).await
+            }
+            None => std::collections::HashMap::new(),
+        };
         let switch = self
             .store
-            .agent_signed_out_switches(i64::try_from(now).unwrap_or(i64::MAX))
+            .agent_signed_out_switches_with(now_i64, &identities)
             .await
             .ok()
             .and_then(|switches| {

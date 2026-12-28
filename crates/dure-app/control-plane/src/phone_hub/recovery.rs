@@ -70,19 +70,29 @@ pub(super) async fn recovery_within(
     now_ms: u64,
     reasons_within: Duration,
 ) -> Recovery {
-    recovery_with_reasons(state, now_ms, reasons_within, held_reasons(&state.store)).await
+    let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    let identities = crate::agent_recovery::observe_grouped_provider_identities(state, now).await;
+    recovery_with_reasons(
+        state,
+        now_ms,
+        reasons_within,
+        &identities,
+        held_reasons(&state.store, &identities),
+    )
+    .await
 }
 
 async fn recovery_with_reasons(
     state: &ServiceState,
     now_ms: u64,
     reasons_within: Duration,
+    identities: &HashMap<dure_app::ProviderIdV1, dure_app::ProviderRecoveryAccountIdentitiesV1>,
     reasons: impl Future<Output = HashMap<String, (String, Option<String>)>>,
 ) -> Recovery {
     let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
     let sign_out_moves = state
         .store
-        .agent_signed_out_switches(now)
+        .agent_signed_out_switches_with(now, identities)
         .await
         .unwrap_or_default()
         .into_iter()
@@ -124,8 +134,11 @@ async fn recovery_with_reasons(
     }
 }
 
-async fn held_reasons(store: &SqliteDomainStore) -> HashMap<String, (String, Option<String>)> {
-    let Ok(holds) = store.agent_recovery_wait_holds().await else {
+async fn held_reasons(
+    store: &SqliteDomainStore,
+    identities: &HashMap<dure_app::ProviderIdV1, dure_app::ProviderRecoveryAccountIdentitiesV1>,
+) -> HashMap<String, (String, Option<String>)> {
+    let Ok(holds) = store.agent_recovery_wait_holds_with(identities).await else {
         return HashMap::new();
     };
     holds
@@ -368,10 +381,12 @@ mod tests {
         }));
 
         let started = std::time::Instant::now();
+        let empty_identities = HashMap::new();
         let timed_out = recovery_with_reasons(
             &state,
             500,
             Duration::from_millis(20),
+            &empty_identities,
             std::future::pending(),
         )
         .await;
