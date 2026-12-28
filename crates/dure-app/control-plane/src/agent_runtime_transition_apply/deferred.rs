@@ -892,9 +892,9 @@ pub(crate) async fn message_wake(
     let Ok(now) = now_ms() else {
         return MessageWake::Wakes;
     };
-    let launch = intent.effective_launch_selection();
-    let model = launch.model.as_ref().map(|model| model.as_str());
     let login = &intent.target_execution_profile;
+    let launch = super::session_settings::inherited_launch_selection(state, intent).await;
+    let model = launch.model.as_ref().map(|model| model.as_str());
     let logins = &state.credential_profiles;
     let reset = logins.observe_launch_limit_reset(provider_id, login, model, now);
     let Some(resets_at_ms) = reset.await else {

@@ -1688,8 +1688,8 @@ describe("useAgentPanelState", () => {
 			selectionRevision: 3,
 			launchSelection: {
 				model: null,
-				effort: "high",
-				permissionMode: "default" as const,
+				effort: null,
+				permissionMode: "plan" as const,
 			},
 		};
 		useStore.setState({ agents: [agent] });
@@ -1975,7 +1975,7 @@ describe("useAgentPanelState", () => {
 			expectedOperationId: repairRequired.operationId,
 			routeAuthority: repairRequired.routeAuthority,
 			targetInteractionProfile: repairRequired.targetInteractionProfile,
-			targetLaunchSelection: repairRequired.targetLaunchSelection,
+			targetLaunchSelection: undefined,
 			targetExecutionProfile: preparedExecutionProfile,
 		});
 		expect(useStore.getState().agents[0]?.executionProfile).toEqual(
@@ -2043,7 +2043,7 @@ describe("useAgentPanelState", () => {
 			routeAuthority: repairRequired.routeAuthority,
 			targetInteractionProfile: "structured_protocol",
 			targetExecutionProfile: preparedExecutionProfile,
-			targetLaunchSelection: repairRequired.sourceLaunchSelection,
+			targetLaunchSelection: undefined,
 		});
 		expect(useStore.getState().agents[0]?.executionProfile).toEqual(
 			preparedExecutionProfile,
@@ -2182,7 +2182,7 @@ describe("useAgentPanelState", () => {
 			routeAuthority: repairRequired.routeAuthority,
 			targetInteractionProfile: "native_cli",
 			targetExecutionProfile: preparedExecutionProfile,
-			targetLaunchSelection: repairRequired.sourceLaunchSelection,
+			targetLaunchSelection: undefined,
 		});
 	});
 
@@ -2412,7 +2412,7 @@ describe("useAgentPanelState", () => {
 			expectedOperationId: repairRequired.operationId,
 			routeAuthority: repairRequired.routeAuthority,
 			targetInteractionProfile: repairRequired.targetInteractionProfile,
-			targetLaunchSelection: repairRequired.targetLaunchSelection,
+			targetLaunchSelection: undefined,
 			targetExecutionProfile: preparedExecutionProfile,
 		});
 		expect(useStore.getState().agents[0]?.executionProfile).toEqual(
@@ -2496,7 +2496,7 @@ describe("useAgentPanelState", () => {
 			expectedOperationId: repairRequired.operationId,
 			routeAuthority: repairRequired.routeAuthority,
 			targetInteractionProfile: repairRequired.targetInteractionProfile,
-			targetLaunchSelection: repairRequired.targetLaunchSelection,
+			targetLaunchSelection: undefined,
 			targetExecutionProfile: preparedExecutionProfile,
 		});
 	});
@@ -2532,7 +2532,7 @@ describe("useAgentPanelState", () => {
 			routeAuthority: repairRequired.routeAuthority,
 			targetInteractionProfile: repairRequired.targetInteractionProfile,
 			targetExecutionProfile: repairRequired.targetExecutionProfile,
-			targetLaunchSelection: repairRequired.targetLaunchSelection,
+			targetLaunchSelection: undefined,
 		});
 	});
 
@@ -2727,7 +2727,7 @@ describe("useAgentPanelState", () => {
 			routeAuthority: repairRequired.routeAuthority,
 			targetInteractionProfile: "native_cli",
 			targetExecutionProfile: sourceExecutionProfile,
-			targetLaunchSelection: repairRequired.sourceLaunchSelection,
+			targetLaunchSelection: undefined,
 		});
 		expect(useStore.getState().agents[0]?.executionProfile).toEqual(
 			sourceExecutionProfile,
@@ -2799,7 +2799,7 @@ describe("useAgentPanelState", () => {
 			routeAuthority: repairRequired.routeAuthority,
 			targetInteractionProfile: repairRequired.targetInteractionProfile,
 			targetExecutionProfile: repairRequired.targetExecutionProfile,
-			targetLaunchSelection: repairRequired.targetLaunchSelection,
+			targetLaunchSelection: undefined,
 		});
 		expect(useStore.getState().agents[0]?.interactionProfile).toBeUndefined();
 	});
@@ -2831,7 +2831,7 @@ describe("useAgentPanelState", () => {
 			routeAuthority: repairIntent.routeAuthority,
 			targetInteractionProfile: repairIntent.targetInteractionProfile,
 			targetExecutionProfile: repairIntent.targetExecutionProfile,
-			targetLaunchSelection: repairIntent.targetLaunchSelection,
+			targetLaunchSelection: undefined,
 		});
 		expect(mocks.resolveSelectedRoute).toHaveBeenNthCalledWith(1, undefined);
 		expect(mocks.resolveSelectedRoute).toHaveBeenNthCalledWith(2, undefined);
@@ -3069,7 +3069,7 @@ describe("useAgentPanelState", () => {
 			expectedOperationId: staleRepair.operationId,
 			routeAuthority: staleRepair.routeAuthority,
 			targetInteractionProfile: staleRepair.targetInteractionProfile,
-			targetLaunchSelection: staleRepair.targetLaunchSelection,
+			targetLaunchSelection: undefined,
 			targetExecutionProfile: preparedExecutionProfile,
 		});
 		expect(useStore.getState().agents[0]).toMatchObject({
