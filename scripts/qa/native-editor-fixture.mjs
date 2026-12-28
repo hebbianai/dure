@@ -68,8 +68,11 @@ export async function checkEditor({ provider, binary, version, args = [], config
       request.setEncoding("utf8");
       for await (const chunk of request) raw += chunk;
       const body = JSON.parse(raw);
-      // Command Code asks for a session title separately.
-      const title = provider === "command-code" && !body.tools?.length && prompt(body).startsWith("Session description:");
+      // Title generation is a separate request after the first answer.
+      const title = !body.tools?.length && (
+        (provider === "command-code" && prompt(body).startsWith("Session description:"))
+        || (provider === "continue" && !body.stream && prompt(body).startsWith("Given the following... please reply with a title"))
+      );
       if (!title) requests.push(body);
       const result = { id: "chatcmpl-" + requests.length, created: 1, model: body.model,
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } };
@@ -81,8 +84,13 @@ export async function checkEditor({ provider, binary, version, args = [], config
         return;
       }
       response.writeHead(200, { "Content-Type": "text/event-stream" });
-      const send = (delta, reason) => response.write("data: " + JSON.stringify({ ...result, object: "chat.completion.chunk",
-        choices: [{ index: 0, delta, finish_reason: reason }] }) + "\n\n");
+      // Continue treats a usage chunk as accounting only. Mixing usage
+      // into the delta leaves the next turn without the assistant's reply.
+      const chunk = (choices, usage) => response.write("data: " + JSON.stringify({
+        ...result, object: "chat.completion.chunk", choices, usage,
+      }) + "\n\n");
+      const send = (delta, reason) => chunk([{ index: 0, delta, finish_reason: reason }],
+        provider === "continue" ? undefined : result.usage);
       send(message, null);
       if (!title) {
         const turn = requests.length;
@@ -93,6 +101,7 @@ export async function checkEditor({ provider, binary, version, args = [], config
         if (response.destroyed) return;
       }
       send({}, "stop");
+      if (provider === "continue" && body.stream_options?.include_usage) chunk([], result.usage);
       response.end("data: [DONE]\n\n");
     } catch (error) {
       failure = error;
@@ -146,7 +155,7 @@ export async function checkEditor({ provider, binary, version, args = [], config
         && (provider === "continue" || rows.includes("REPLY_" + count));
     };
     assert.equal(requests.length, 0);
-    fs.mkdirSync(file("src"));
+    fs.mkdirSync(file("src"), { recursive: true });
     fs.writeFileSync(file("src/app.py"), "# autocomplete candidate");
     fs.writeFileSync(file("bob.md"), "autocomplete candidate");
     await checkSubmittedMessages({ command, session, fence, waitFor, modelRequests: requests, prompt,
