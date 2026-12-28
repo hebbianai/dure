@@ -265,7 +265,7 @@ async fn a_runtime_that_cannot_run_is_unavailable() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_timed_out_broker_report_kills_the_runtime_child() {
-    use crate::workflow_tests::hmux_query::{KillOnDrop, unix_process_alive};
+    use crate::process::{KillOnDrop, unix_process_alive};
 
     let directory = tempfile::tempdir().unwrap();
     let runtime = directory.path().join("hmux-runtime");
