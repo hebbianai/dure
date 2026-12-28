@@ -70,6 +70,36 @@ async fn a_lead_hears_once_per_current_window_across_restarts() {
     assert!(messages[2].contains("5-hour") && messages[2].contains("81%"));
 }
 
+#[tokio::test]
+async fn small_reset_time_jitter_does_not_warn_twice_but_a_later_week_does() {
+    let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let lead = BusyLead::start(&state, &["worker-one"]).await;
+    let now = now_ms().unwrap() / 1000;
+    let reset = now + 7 * 24 * 3600;
+    let weekly_snapshot = |at: i64, weekly_reset: i64| {
+        fs::write(
+            state.home.join("codex-usage-snapshots.json"),
+            json!({"schemaVersion": 1, "snapshots": [{
+                "credentialId": null, "capturedAt": at, "attemptedAt": at, "error": null,
+                "rateLimits": [{"limitId": "codex", "usedPercent": 20.0, "resetsAt": at + 3600,
+                    "usedPercentWeekly": 85.0, "weeklyResetsAt": weekly_reset}]
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    for weekly_reset in [reset, reset + 1, reset] {
+        weekly_snapshot(now, weekly_reset);
+        lead_notices::check(&state, now * 1000).await;
+    }
+    assert_eq!(lead.provider.steered().len(), 1);
+
+    let next_week = reset + 7 * 24 * 3600;
+    weekly_snapshot(now, next_week);
+    lead_notices::check(&state, now * 1000).await;
+    assert_eq!(lead.provider.steered().len(), 2);
+}
+
 async fn backup(state: &ServiceState) -> dure_app::ProviderRecoveryAccountV1 {
     register_spare(state, "codex", "plus").await
 }

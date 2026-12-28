@@ -24,6 +24,21 @@ use crate::run_links::{ChildRuntime, LinkedParent, child_ended, child_runtime};
 use crate::{ServiceState, now_ms, utc_minute};
 
 const MAX_CHILDREN: usize = 8;
+/// Provider reset timestamps can drift by a few seconds or minutes inside one
+/// window; treat resets within this tolerance of a kept reading as the same
+/// window, and keep the receipt that much past the reset so drift at the end
+/// of the window does not warn again.
+const RESET_DRIFT_MS: i64 = 10 * 60 * 1000;
+
+fn same_window(kept_until: i64, reset_ms: Option<i64>) -> bool {
+    match reset_ms {
+        Some(reset) => {
+            let kept_reset = kept_until.saturating_sub(RESET_DRIFT_MS);
+            reset.abs_diff(kept_reset) <= RESET_DRIFT_MS as u64
+        }
+        None => true,
+    }
+}
 
 pub(super) async fn follow(state: &ServiceState, mut closing: watch::Receiver<bool>) {
     // A refresh may come from the app. Recheck on the catalog cadence
@@ -291,15 +306,19 @@ pub(crate) async fn check(state: &ServiceState, now: i64) {
         };
         let unsent: Vec<_> = windows
             .filter_map(|(kind, scope, window)| {
-                let period = (&key, kind, scope, window.resets_at_ms);
+                let slot = (&key, kind, scope);
                 let id = match &lead {
-                    ChildParent::Agent { agent_id, .. } => opaque(&(("agent", agent_id), period)),
+                    ChildParent::Agent { agent_id, .. } => opaque(&(("agent", agent_id), slot)),
                     ChildParent::Session(session) => opaque(&(
                         ("session", &session.workspace_id, &session.session_id),
-                        period,
+                        slot,
                     )),
                 };
-                (!sent.contains_key(&id)).then_some((id, kind, scope, window))
+                let already_sent = sent
+                    .get(&id)
+                    .copied()
+                    .is_some_and(|kept| same_window(kept, window.resets_at_ms));
+                (!already_sent).then_some((id, kind, scope, window))
             })
             .collect();
         if unsent.is_empty()
@@ -324,13 +343,14 @@ pub(crate) async fn check(state: &ServiceState, now: i64) {
         }
     }
     for (id, notice) in pending {
-        if sent.len() >= MAX_IDS {
+        if !sent.contains_key(&id) && sent.len() >= MAX_IDS {
             break;
         }
-        // With no reset time the receipt spans one window. A fresh reading
-        // after it expires must also be a new message to the inbox.
+        // Keep the reset out of the receipt ID so small provider timestamp
+        // jitter does not re-warn for the same window; tie the inbox message
+        // ID to the first reading's reset (or capture time when unknown).
         let (message_id, until) = match notice.window.resets_at_ms {
-            Some(reset) => (id.clone(), reset),
+            Some(reset) => (opaque(&(&id, reset)), reset.saturating_add(RESET_DRIFT_MS)),
             None => {
                 let length = if notice.kind == "5h" {
                     5 * 60 * 60 * 1000
