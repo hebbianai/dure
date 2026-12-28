@@ -18,7 +18,7 @@
 
 import { accountSummaryText } from "./accountSwitch";
 import { recoveryText } from "./agentRowText";
-import type { HubSessions, UnifiedRow } from "./allSessions";
+import { currentRowKey, type ListingInput, type SessionSource, type UnifiedRow } from "./allSessions";
 import { t } from "./i18n";
 import type { HubPlacement, HubProbeSession } from "./ipc";
 import { relativeTime } from "./relativeTime";
@@ -31,22 +31,36 @@ interface AttachFailure {
   readonly atUnixMs: number;
 }
 
-export type AttachFailures = Readonly<Record<string, AttachFailure>>;
+/** A Host can answer after an attach. Keep the endpoint so its refusal
+ * follows the same row when the listing learns the Host's key. */
+export type AttachFailures = readonly (AttachFailure & {
+  readonly source: SessionSource;
+  readonly sessionId: string;
+})[];
 
-export function withAttachFailure(
+export function attachFailureFor(
   failures: AttachFailures,
-  sessionId: string,
-  detail: string,
-  atUnixMs: number,
-): AttachFailures {
-  return { ...failures, [sessionId]: { detail, atUnixMs } };
+  input: ListingInput,
+  row: Pick<UnifiedRow, "sessionId" | "key">,
+): AttachFailure | undefined {
+  return failures.find(({ sessionId, source }) =>
+    sessionId === row.sessionId && currentRowKey(input, source, sessionId) === row.key);
 }
 
-/** A controlling attach succeeded, so the earlier refusal no longer describes this session. */
-export function withoutAttachFailure(failures: AttachFailures, sessionId: string): AttachFailures {
-  if (!(sessionId in failures)) return failures;
-  const { [sessionId]: _cleared, ...rest } = failures;
-  return rest;
+/** A controlling attach clears the last refusal through any route to the row. */
+export function withAttachResult(
+  failures: AttachFailures,
+  input: ListingInput,
+  source: SessionSource,
+  sessionId: string,
+  failure?: AttachFailure,
+): AttachFailures {
+  if (!failure && !failures.length) return failures;
+  const key = currentRowKey(input, source, sessionId);
+  const rest = failures.filter((entry) =>
+    entry.sessionId !== sessionId || currentRowKey(input, entry.source, sessionId) !== key);
+  if (failure) return [{ source, sessionId, ...failure }, ...rest];
+  return rest.length === failures.length ? failures : rest;
 }
 
 type SessionInfoFactId =
@@ -74,8 +88,8 @@ export interface SessionInfoFact {
 
 export interface SessionInfoInput {
   readonly row: UnifiedRow;
-  /** Every paired computer's listing: the row may have come by SSH while a laptop also lists it. */
-  readonly hubs: readonly HubSessions[];
+  /** A paired computer's listing of this row when it came over SSH. */
+  readonly relayed?: HubProbeSession;
   /** Where the laptop's sidebar placed the session, if it published one. */
   readonly seat?: HubPlacement;
   readonly failure?: AttachFailure;
@@ -86,7 +100,7 @@ export interface SessionInfoInput {
 export function sessionInfoFacts(input: SessionInfoInput): SessionInfoFact[] {
   const { row, seat, failure, now } = input;
   const session = row.source.session;
-  const listed = hubListing(row, input.hubs);
+  const listed = row.source.kind === "hub" ? row.source.session : input.relayed;
   const facts: SessionInfoFact[] = [];
   const add = (fact: SessionInfoFact): void => {
     if (fact.value.trim() !== "") facts.push(fact);
@@ -157,22 +171,6 @@ export function sessionInfoFacts(input: SessionInfoInput): SessionInfoFact[] {
  */
 export function sessionInfoText(title: string, facts: readonly SessionInfoFact[]): string {
   return [title, ...facts.map((fact) => `${fact.label}: ${fact.value}`)].join("\n");
-}
-
-/**
- * The paired computer's entry for this session, whichever route the row took.
- *
- * The row's own source first, so two laptops listing the same server session
- * describe it the way the row was drawn. Otherwise the first listing that knows
- * it, in the order [`hubKnowing`] uses.
- */
-function hubListing(row: UnifiedRow, hubs: readonly HubSessions[]): HubProbeSession | undefined {
-  if (row.source.kind === "hub") return row.source.session;
-  for (const hub of hubs) {
-    const found = hub.sessions.find((session) => session.session_id === row.sessionId);
-    if (found) return found;
-  }
-  return undefined;
 }
 
 /**
