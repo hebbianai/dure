@@ -213,7 +213,8 @@ type ScmSheet =
 
 /** One open row menu. See `State.rowMenu`. */
 interface RowMenu {
-  readonly rowKey: string;
+  /** The row's agent (`infoKey`), which stays when the listing learns its Host's key. */
+  readonly key: string;
   readonly anchor: MenuAnchor;
 }
 
@@ -1998,7 +1999,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Resolve the pressed row and its actions together from the latest listing. */
   function rowMenu(open: RowMenu): HTMLElement | undefined {
-    const row = listedRows().find((candidate) => candidate.key === open.rowKey);
+    const row = listedRows().find((candidate) => infoKey(candidate) === open.key);
     if (!row) {
       queueMicrotask(() => setState({ rowMenu: undefined }));
       return undefined;
@@ -2052,7 +2053,7 @@ export function startApp(root: HTMLElement): () => void {
       icon: iconInfo,
       // One render that swaps the menu for the sheet, so nothing paints the
       // list bare in between.
-      run: () => setState({ rowMenu: undefined, rowInfo: { key: infoKey(row) } }),
+      run: () => setState({ rowMenu: undefined, rowInfo: { key: open.key } }),
     });
     const removeItem = removeAgentMenuItem(routes, row,
       (target) => setState({ rowMenu: undefined, removeConfirm: target }));
@@ -2354,7 +2355,7 @@ export function startApp(root: HTMLElement): () => void {
         pressing: listingRedraw.pressing,
         redrawResults: listingRedraw.results,
         currentItem: (item) => listingRedraw.pending() ? currentItems().find((row) => row.key === item.key) : item,
-        hold: (row, anchor) => setState({ rowMenu: { rowKey: row.key, anchor } }),
+        hold: (row, anchor) => setState({ rowMenu: { key: infoKey(row), anchor } }),
         openFailedStart: (failedStartKey) => setState({ failedStartKey, banner: undefined }),
         info: (row) => setState({ rowInfo: { key: infoKey(row) } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerQuestion: (card, option) => void answerHomeCard(card, { option }), answerChat: (card, id, answer) => void home.answerChat(card, id, answer), answerKey: asks.keys.answer, answerFolder: asks.folders.answer,

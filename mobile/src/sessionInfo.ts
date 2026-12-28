@@ -104,7 +104,7 @@ export interface SessionInfoInput {
 }
 
 /** The account is known even before the Host first lists this session
- * and the row takes its held key. The open sheet stays with its agent. */
+ * and the row takes its held key. The open menu and sheet stay with their agent. */
 export function infoKey({ key, source }: UnifiedRow): string {
   return source.kind === "hub" && source.account ? agentKey(source) : key;
 }
