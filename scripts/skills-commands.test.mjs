@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { BACKEND_MODULE_COMMAND_NAMES } from "../cli/lib/backend-module-commands.mjs";
+import { readBundledGuide } from "../cli/lib/skills-get-command.mjs";
 import { scriptTestEnvironment } from "./lib/script-test-environment.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -330,14 +331,29 @@ describe("dure skills get", () => {
 
 	it("prints one topic of a guide, from the selected CLI", () => {
 		const options = isolated();
-		expect(topicNames("dure").length).toBeGreaterThan(0);
-		for (const topic of topicNames("dure")) {
-			expect(runCli(["skills", "get", "dure", topic], options)).toBe(readTopic("dure", topic));
-		}
-		const [topic] = topicNames("dure");
+		const topic = topicNames("dure").at(-1);
+		expect(runCli(["skills", "get", "dure", topic], options)).toBe(readTopic("dure", topic));
 		const result = JSON.parse(runCli(["skills", "get", "dure", topic, "--json"], options));
 		expect(result).toMatchObject({ schemaVersion: 1, name: "dure", topic, markdown: readTopic("dure", topic) });
 		expect(existsSync(options.env.DURE_HOME)).toBe(false);
+	});
+
+	it("reads every topic page of the bundle, and only pages a request can name", () => {
+		const usage = "Usage: dure skills get <name> [topic] [--json]";
+		for (const topic of topicNames("dure")) {
+			expect(readBundledGuide({ src: skillsRoot, args: ["get", "dure", topic], usage })).toEqual({ name: "dure", topic, markdown: readTopic("dure", topic) });
+		}
+		const bundle = mkdtempSync(join(tmpdir(), "dure-skill-bundle-"));
+		cleanups.push(() => rmSync(bundle, { recursive: true, force: true }));
+		mkdirSync(join(bundle, "notes", "topics"), { recursive: true });
+		writeFileSync(join(bundle, "notes", "SKILL.md"), "the notes skill");
+		for (const file of ["plan.md", "README.md", "my_topic.md", "draft.txt"]) writeFileSync(join(bundle, "notes", "topics", file), file);
+		expect(readBundledGuide({ src: bundle, args: ["get", "notes"], usage })).toEqual({ name: "notes", topic: undefined, markdown: "the notes skill" });
+		expect(readBundledGuide({ src: bundle, args: ["get", "notes", "plan"], usage })).toEqual({ name: "notes", topic: "plan", markdown: "plan.md" });
+		expect(readBundledGuide({ src: bundle, args: ["get", "notes", "draft"], usage })).toEqual({ error: "The 'notes' guide has no topic 'draft'. Its topics: plan" });
+		for (const topic of ["README", "my_topic", "plan.md", "../SKILL"]) {
+			expect(readBundledGuide({ src: bundle, args: ["get", "notes", topic], usage })).toEqual({ error: usage });
+		}
 	});
 
 	it("answers an unknown topic with the topics there are", () => {

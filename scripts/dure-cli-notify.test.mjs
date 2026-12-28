@@ -170,7 +170,7 @@ describe("dure notify", () => {
     expect(requests).toEqual([]);
   });
 
-  it("gives the command reminder once in each source of notice guidance", async () => {
+  it("gives the command reminder once in the help and once on the guide's page about the person", async () => {
     const { run } = await fixture();
     const help = await run(["--help"]);
     const topic = readFileSync(new URL("../cli/skills/dure/topics/person.md", import.meta.url), "utf8");

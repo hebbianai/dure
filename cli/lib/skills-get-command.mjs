@@ -11,13 +11,14 @@ const WORD = /^[a-z][a-z0-9-]*$/;
  *  must be present in this same CLI bundle; never fall back to the stub. */
 const STUB_SKILLS = ["dure", "dure-browser"];
 
-/** The topic pages of a bundled skill, sorted. A skill without a topics folder
- *  has none. */
+/** The topic pages of a bundled skill, sorted: the files a request can name.
+ *  A skill without a topics folder has none. */
 function topicNames(src, name) {
   try {
     return readdirSync(join(src, name, "topics"))
       .filter((file) => file.endsWith(".md"))
       .map((file) => file.slice(0, -".md".length))
+      .filter((topic) => WORD.test(topic))
       .sort();
   } catch {
     return [];

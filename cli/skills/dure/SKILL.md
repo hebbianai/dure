@@ -22,6 +22,7 @@ command explains itself with `--help`. For websites, read
 The guide follows the installed CLI and needs no running app. Use the `dure`
 executable selected for this session for the guide and for later commands; if
 the session supplies an explicit CLI path, keep using that path, also after a
-failure. If `skills get` is unsupported, say that the versions don't match and
-use `dure --help` and the command's `--help`. Updating Dure restores the
-guide; reinstalling this skill alone does not update the CLI.
+failure. If `skills get` is unsupported, say that the versions don't match,
+find your way with `dure --help` and the command's `--help`, and change
+nothing by guessing. Updating Dure restores the guide; reinstalling this skill
+alone does not update the CLI.
