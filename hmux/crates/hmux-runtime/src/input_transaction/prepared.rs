@@ -22,7 +22,7 @@ pub(crate) struct PreparedInput<'a> {
 enum SubmitTiming {
     Together,
     /// The original transaction owns its final byte through the redraw.
-    /// None means the editor could not be identified at the first byte.
+    /// None fails closed if the first write did not reserve the line.
     Deferred(Option<Instant>),
 }
 
@@ -118,7 +118,6 @@ impl<'a> PreparedInput<'a> {
                 self.admission,
                 InputAdmission::DraftGuarded { .. } | InputAdmission::AgentPrompt(_)
             )
-            || self.admission.submit_person_override(self.input_actor) == Some(true)
         {
             return None;
         }
@@ -177,13 +176,22 @@ impl<'a> PreparedInput<'a> {
             self.admitted_revision
         };
 
+        // The same admission applies to personal and automated prompts.
+        // A collapsed paste cannot be submitted safely without an empty
+        // frame. Refuse while the sender can still retry the entire text.
         let paste = self.deferred_paste(host);
+        if paste.is_some() && (scanner.is_in_paste() || !host.deferred_paste_ready()) {
+            return Ok(InputStep::Complete(InputTransaction {
+                outcome: self.failure(OperationReceiptReason::UnsubmittedDraft),
+                runtime_state: None,
+                admitted_agent_runtime_revision: None,
+            }));
+        }
         let enter = self.awaiting_editor();
         if enter && let SubmitTiming::Deferred(id) = self.submit {
             match id.and_then(|id| host.deferred_enter(fence, id, Instant::now())) {
-                // A full Unix drain can hit its read bound while a new
-                // dialog is arriving. Recheck after the next drain.
-                #[cfg(unix)]
+                // A full Unix drain can hit its read bound. On Windows
+                // the output reader must publish and go quiet first.
                 Some(true) if read == ProgramStatusRead::Unsettled => {
                     return Ok(InputStep::Pending(None));
                 }

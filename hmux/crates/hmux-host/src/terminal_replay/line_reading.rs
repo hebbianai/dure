@@ -364,38 +364,6 @@ impl CursorRow {
                 .all(|cell| cell.is_blank() || cell.is_faint_text())
     }
 
-    /// A marked editor between two rules, with its cursor on the first
-    /// blank before the placeholder. The placeholder itself is localized.
-    /// Qwen Code 0.24 drew all of it at the edge, and 0.30 two columns in
-    /// where the terminal is wide enough.
-    pub(super) fn at_framed_prompt_start(&self) -> bool {
-        let indent = self.cells.iter().take_while(|cell| cell.is_blank()).count();
-        matches!(indent, 0 | 2)
-            && usize::from(self.column) == indent + 2
-            && matches!(self.cells.get(indent..),
-                Some([RowCell::Text { text, faint: false }, RowCell::Blank, RowCell::Blank, ..])
-                    if matches!(text.as_str(), ">" | "*"))
-            && self.stands_between_rules(indent)
-    }
-
-    /// Whether a rule starts `indent` columns in, right above the cursor's row
-    /// and right below. Both may have words in them: Qwen Code names the
-    /// conversation in the one above, and how it asks for permission below.
-    fn stands_between_rules(&self, indent: usize) -> bool {
-        let is_line = |cell: &RowCell| matches!(cell, RowCell::Text { text, .. } if text == "─");
-        let is_rule = |row| {
-            drawn(row)
-                .split_at_checked(indent)
-                .is_some_and(|(before, rule)| {
-                    before.iter().all(RowCell::is_blank)
-                        && rule.len() >= 4
-                        && rule.first().is_some_and(is_line)
-                        && rule.last().is_some_and(is_line)
-                })
-        };
-        is_rule(self.above.as_ref()) && is_rule(self.below.as_ref())
-    }
-
     /// The first empty prompt after a startup panel, as Codex draws it.
     /// Without a known frame, require its marker and a space, the cursor
     /// immediately after them, a faint hint and blank rows or rules on
@@ -967,66 +935,88 @@ impl super::TerminalReplay {
         }
     }
 
-    // 0.24 frames the entire width. 0.33 insets the editor and embeds the
-    // permissions mode in the bottom rule. The transcript uses the same
-    // marker, so require both rules and the live cursor or focus-out footer.
+    /// The same empty editor admits the first brief and a deferred paste.
+    pub(crate) fn at_empty_qwen_editor(&self) -> bool {
+        matches!(PasteEditor::Qwen.read(self), Some(Editor::Empty))
+    }
+
+    // 0.24 frames the entire width. 0.33 can inset both rules two cells.
+    // Either rule may contain text (conversation title or localised mode).
     fn qwen_editor(&self) -> Option<Editor> {
+        use RowCell::{Blank, Text};
+        let marker = |row: &[RowCell]| {
+            let indent = row.iter().take_while(|cell| **cell == Blank).count();
+            (matches!(indent, 0 | 2)
+                && matches!(row.get(indent..), Some([Text {text, faint: false}, Blank, ..])
+                    if matches!(text.as_str(), ">" | "*")))
+            .then_some(indent)
+        };
         let (cursor, column) = self.terminal.cursor_position();
-        let visible = self.terminal.cursor_visible();
-        let first = if visible {
-            cursor
+        // On focus-out Ink parks the cursor in the footer. Only consider
+        // the box immediately above it, including a wrapped placeholder.
+        let footer = if self.terminal.cursor_visible() {
+            None
         } else {
-            let footer = (cursor.saturating_sub(2)..=cursor).rev().find(|&row| {
+            Some((cursor.saturating_sub(2)..=cursor).rev().find(|&row| {
                 self.editor_row(row)
                     .is_some_and(|line| line.starts_with("  ➜ ") && line.contains(" · "))
-            })?;
-            let last = footer.checked_sub(2)?;
-            if self.editor_row(last)?.trim_end() == "    @path/to/file" {
-                last.checked_sub(1)?
-            } else {
-                last
+            })?)
+        };
+        let mut first = match footer {
+            None => cursor,
+            Some(row) => row.checked_sub(2)?,
+        };
+        let (cells, indent) = loop {
+            let cells = self.terminal.row_cells(first).ok()?;
+            if let Some(indent) = marker(&cells) {
+                break (cells, indent);
             }
-        };
-        let cells = self.terminal.row_cells(first).ok()?;
-        let text = super::approval_dialog::text_of(&cells);
-        let (margin, body) = if let Some(body) = text.strip_prefix("  > ") {
-            (2, body)
-        } else {
-            (0, text.strip_prefix("> ")?)
-        };
-        let width = cells.len().checked_sub(2 * margin)?;
-        let rule = format!("{}{}", " ".repeat(margin), "─".repeat(width));
-        if self.editor_row(first.checked_sub(1)?)?.trim_end() != rule {
-            return None;
-        }
-        let mut below = first + 1;
-        let empty = match body.trim_end() {
-            "  Type your message or @path/to/file" => true,
-            "  Type your message or"
-                if self.editor_row(below)?.trim_end() == "    @path/to/file" =>
-            {
-                below += 1;
-                true
+            if footer.is_none() || !cells.starts_with(&[Blank, Blank]) {
+                return None;
             }
-            _ => false,
+            first = first.checked_sub(1)?;
         };
-        let bottom = self.editor_row(below)?;
-        if bottom.trim_end() != rule
-            && !(margin == 2
-                && bottom.starts_with("  ─")
-                && bottom.trim_end().ends_with("──")
-                && bottom.contains(" ⏸ Ask permissions "))
-        {
+        let rule = |row: &[RowCell]| {
+            let is_line = |cell: &RowCell| matches!(cell, Text { text, .. } if text == "─");
+            let end = row
+                .iter()
+                .rposition(|cell| !cell.is_blank())
+                .map_or(0, |i| i + 1);
+            end >= indent + 4
+                && row[..indent].iter().all(RowCell::is_blank)
+                && is_line(&row[indent])
+                && is_line(&row[end - 1])
+        };
+        if !rule(&self.terminal.row_cells(first.checked_sub(1)?).ok()?) {
             return None;
         }
-        let start = margin + 2;
-        if empty {
-            return (!visible || usize::from(column) == start).then_some(Editor::Empty);
-        }
-        if !visible || cells.iter().any(RowCell::is_faint_text) {
-            return None;
-        }
+        let start = indent + 2;
+        let body = cells.get(start..)?;
         let end = usize::from(column);
+        let empty = (footer.is_some() || end == start) && qwen_hint(body);
+        let mut below = first + 1;
+        loop {
+            let row = self.terminal.row_cells(below).ok()?;
+            if rule(&row) {
+                break;
+            }
+            if !empty
+                || !row.get(..start)?.iter().all(RowCell::is_blank)
+                || row.get(start..)?.iter().all(RowCell::is_blank)
+            {
+                return None;
+            }
+            below = below.checked_add(1)?;
+        }
+        if empty {
+            return footer
+                .is_none_or(|row| row == below + 1)
+                .then_some(Editor::Empty);
+        }
+        if footer.is_some() || cells.iter().any(RowCell::is_faint_text) {
+            return None;
+        }
+        let width = cells.len().checked_sub(2 * indent)?;
         // Ink prints a styled cursor space followed by U+200B. Depending
         // on the terminal the latter is absent or joined to the cursor.
         let tail = super::approval_dialog::text_of(cells.get(end..)?);
@@ -1038,6 +1028,22 @@ impl super::TerminalReplay {
             lines: vec![cells[start..end].to_vec()],
         })
     }
+}
+
+// Qwen's cursor covers a blank cell. Ink draws the hint faint or in a
+// muted palette colour with a second padding space. A draft can end in
+// Ink's cursor mark even when its first two characters are spaces.
+fn qwen_hint(body: &[RowCell]) -> bool {
+    let Some((RowCell::Blank, rest)) = body.split_first() else {
+        return false;
+    };
+    let faint = rest.iter().any(RowCell::is_faint_text);
+    (faint || rest.first() == Some(&RowCell::Blank))
+        && rest.iter().any(|cell| !cell.is_blank())
+        && rest.iter().all(|cell| match cell {
+            RowCell::Text { text, faint: dim } => *dim == faint && !text.contains('\u{200b}'),
+            _ => true,
+        })
 }
 
 // Banner.tsx and UpdateNotification.tsx use full-width rounded boxes

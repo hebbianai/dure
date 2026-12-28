@@ -240,18 +240,21 @@ impl TerminalReplay {
         self.noted_brief().filter(|_| {
             self.paste_editor().is_none()
                 && self.program_rests()
-                && self.enter_reaches_agents_line()
+                && self.enter_reaches_agents_line(None)
         })
     }
 
     /// Whether an Enter of the Host's own written now reaches the line editor
-    /// of the running agent, with no startup gate or attention standing.
-    pub(super) fn enter_reaches_agents_line(&self) -> bool {
+    /// of the running agent. Only a deferred submit may finish over
+    /// the same provider error that admitted its text.
+    pub(super) fn enter_reaches_agents_line(&self, admitted_error: Option<u64>) -> bool {
         self.keys_reach_line_editor()
             && self.agent_startup_gate().is_none()
             && self.agent_runtime_state.as_ref().is_some_and(|state| {
                 state.lifecycle == AgentRuntimeLifecycle::Running
-                    && state.attention == AgentRuntimeAttention::None
+                    && (state.attention == AgentRuntimeAttention::None
+                        || (state.attention == AgentRuntimeAttention::Error
+                            && admitted_error == Some(state.revision)))
             })
     }
 

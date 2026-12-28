@@ -63,7 +63,9 @@ use super::line_reading::{
     Editor, LineAnchor, MessageLine, PromptFrame, SteadyLooks, says_pasting,
 };
 use super::{AgentProvider, TerminalReplay, TerminalReplayError, unix_ms_now};
-use crate::local_protocol::{AgentRuntimeStateProjection, ProgramStatusState};
+use crate::local_protocol::{
+    AgentRuntimeAttention, AgentRuntimeStateProjection, ProgramStatusState,
+};
 
 /// How long the message must have stood at the prompt before the Host takes
 /// its Enter for one the program dropped.
@@ -129,7 +131,9 @@ enum HostEnter {
     Unwritten,
     /// The original writer still owes the submit. The periodic writer
     /// must never race it or complete a cancelled transaction.
-    Deferred,
+    /// A failed turn can already be standing when the original prompt
+    /// is admitted. Only that same failure may remain through its Enter.
+    Deferred { admitted_error: Option<u64> },
     /// Claimed, and on its way. One refused at the writer is due again a
     /// while later: once written, it is `Spent`.
     Claimed { at: Instant },
@@ -253,7 +257,13 @@ impl TerminalReplay {
         }
         self.follow_sent_message(SubmitWrite::Admitted, None, None);
         let sent = self.sent_message.as_mut()?;
-        sent.enter = HostEnter::Deferred;
+        sent.enter = HostEnter::Deferred {
+            admitted_error: self
+                .agent_runtime_state
+                .as_ref()
+                .filter(|state| state.attention == AgentRuntimeAttention::Error)
+                .map(|state| state.revision),
+        };
         sent.expected = Some(ExpectedPaste::Exact(paste.0));
         sent.sent_at
     }
@@ -262,7 +272,7 @@ impl TerminalReplay {
     /// with only its paste delivered. A later writer cannot inherit its Enter.
     pub(crate) fn deferred_enter(&mut self, id: Instant, now: Instant) -> Option<bool> {
         let sent = self.sent_message.as_mut()?;
-        if sent.enter != HostEnter::Deferred || sent.sent_at != Some(id) {
+        if !matches!(sent.enter, HostEnter::Deferred { .. }) || sent.sent_at != Some(id) {
             return None;
         }
         if now.saturating_duration_since(id) >= LEFT_MESSAGE_WAITS {
@@ -297,7 +307,7 @@ impl TerminalReplay {
                 return;
             }
             if write == SubmitWrite::Resubmit
-                || (sent.enter == HostEnter::Deferred
+                || (matches!(sent.enter, HostEnter::Deferred { .. })
                     && matches!(write, SubmitWrite::Admitted | SubmitWrite::Brief))
             {
                 sent.spend_enter();
@@ -494,7 +504,7 @@ impl TerminalReplay {
     /// shown yet that it took it.
     pub(super) fn sent_message_untaken(&self, now: Instant) -> bool {
         self.sent_message.as_ref().is_some_and(|sent| {
-            if sent.enter == HostEnter::Deferred
+            if matches!(sent.enter, HostEnter::Deferred { .. })
                 && sent
                     .sent_at
                     .is_some_and(|at| now.saturating_duration_since(at) < LEFT_MESSAGE_WAITS)
@@ -574,7 +584,9 @@ impl TerminalReplay {
                 && match sent.enter {
                     HostEnter::Unwritten => true,
                     HostEnter::Claimed { at } => self.message_settled(now, Some(at)),
-                    HostEnter::Deferred | HostEnter::Queued { .. } | HostEnter::Spent => false,
+                    HostEnter::Deferred { .. } | HostEnter::Queued { .. } | HostEnter::Spent => {
+                        false
+                    }
                 }
         }) && self.left_message_takes_enter();
         if let Some(sent) = self.sent_message.as_mut().filter(|_| due) {
@@ -597,8 +609,12 @@ impl TerminalReplay {
             return false;
         };
         let message = Some(MessageLine::Text { command: false });
+        let admitted_error = match sent.enter {
+            HostEnter::Deferred { admitted_error } => admitted_error,
+            _ => None,
+        };
         sent.line == message
-            && self.enter_reaches_agents_line()
+            && self.enter_reaches_agents_line(admitted_error)
             && if let Some(provider) = self.paste_editor() {
                 provider
                     .read(self)

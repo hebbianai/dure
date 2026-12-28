@@ -1334,7 +1334,7 @@ impl TerminalReplay {
     /// key goes to the dialog the Host sees: the read settled, or the program
     /// wrote nothing for `ANSWER_QUIET`. The one proof for an approval's
     /// answer and for the person's own keys (`read_without_settling`).
-    fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
+    pub(crate) fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
         read == ProgramStatusRead::Settled
             || self
                 .last_output_at
@@ -1922,11 +1922,7 @@ impl TerminalReplay {
         self.provider_conversation_identity
             .as_ref()
             .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
-            && (self.synchronized_update.is_open()
-                || !self.terminal.cursor_visible()
-                || !self
-                    .cursor_row()
-                    .is_ok_and(|row| row.at_framed_prompt_start()))
+            && !self.at_empty_qwen_editor()
     }
 
     pub(super) fn follow_startup_editor(&mut self, now: Instant) {

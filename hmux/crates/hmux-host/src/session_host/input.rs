@@ -257,6 +257,12 @@ impl SessionHost {
         }
     }
 
+    /// Check the frame under the same lock as the first PTY byte.
+    pub fn deferred_paste_ready(&self) -> bool {
+        matches!(&self.current, ProviderEpoch::Running { replay, .. }
+            if replay.at_empty_qwen_editor() && !replay.has_unsubmitted_controller_draft())
+    }
+
     /// Reserve the line at the first written byte of a deferred submit.
     pub fn record_deferred_paste(
         &mut self,
@@ -270,6 +276,14 @@ impl SessionHost {
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
         Ok(replay.record_deferred_paste(paste))
+    }
+
+    /// A blocking ConPTY reader cannot drain on demand. Require the
+    /// same quiet interval as a key sent to a reported dialog.
+    #[cfg(windows)]
+    pub fn output_quiet(&self, now: Instant) -> bool {
+        matches!(&self.current, ProviderEpoch::Running { replay, .. }
+            if replay.output_applied(ProgramStatusRead::Unsettled, now))
     }
 
     /// Recheck the same writer's reservation under the serialized PTY lock.
