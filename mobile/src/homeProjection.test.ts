@@ -255,16 +255,23 @@ it("reads a reached usage limit for an agent in error and shows it in the sessio
 	expect(withFuture.querySelector(".session__detail")?.textContent).toBe(
 		`${recoveryText({ limitResetsAtMs: future }, now)} · Work · Dure`,
 	);
+	paintSessionState(withFuture, { session: limited, runtime: {
+		lifecycle: "running", activity: "waiting", attention: "error", revision: "1", turnCompletedCount: "1",
+		turnFailure: "provider_error",
+	} });
+	expect(withFuture.querySelector(".session__detail")?.textContent).toBe(
+		`${recoveryText({ limitResetsAtMs: future }, now)} · Work · Dure`,
+	);
 	const withPast = renderSessionScreen({ ...base, limitResetsAtMs: now - 1_000, now }, actions);
 	expect(withPast.querySelector(".session__detail")?.textContent).toBe("Work · Dure");
 
-	const failed = renderSessionScreen({ ...base, failureText: "Turn failed", now }, actions);
-	expect(failed.querySelector(".session__detail")?.textContent).toBe("Turn failed · Work · Dure");
+	const failed = renderSessionScreen({ ...base, failureText: "Turn failed · sign-in not valid", now }, actions);
+	expect(failed.querySelector(".session__detail")?.textContent).toBe("Turn failed · sign-\u2060in not valid · Work · Dure");
 	paintSessionState(failed, { session: limited, runtime: {
 		lifecycle: "running", activity: "waiting", attention: "error", revision: "1", turnCompletedCount: "1",
-		turnFailure: "authentication_failed",
+		turnFailure: "rate_limit",
 	} });
-	expect(failed.querySelector(".session__detail")?.textContent).toBe("Turn failed · sign-\u2060in not valid · Work · Dure");
+	expect(failed.querySelector(".session__detail")?.textContent).toBe("Rate limited · Work · Dure");
 	paintSessionState(failed, { session: limited, runtime: {
 		lifecycle: "running", activity: "working", attention: "none", revision: "2", turnCompletedCount: "1",
 	} });
