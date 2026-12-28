@@ -834,7 +834,8 @@ it("offers the model to a terminal agent that goes on by itself after the reset,
 	await screen.findByRole("button", { name: withNeon });
 	expect(screen.queryByText("the line")).toBeNull();
 	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.groupLimit", { model: claudeGroup }));
-	// It still says that it goes on by itself.
+	// It still says that it goes on by itself, and no other time.
+	expect(screen.queryByText(t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) }))).toBeNull();
 	expect(screen.getByText(t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(continuesAtMs, currentLang()) }), { exact: false })).toBeTruthy();
 	await press(withNeon);
 	expect(switched).toHaveBeenCalledOnce();

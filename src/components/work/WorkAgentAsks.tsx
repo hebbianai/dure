@@ -12,6 +12,7 @@ import {
 	type ChatGoOn,
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
+	limitedTurnFailure,
 } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useGoOn } from "@/components/agents/chat/useGoOn";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
@@ -33,7 +34,7 @@ import { useWorkFailedTurnSwitch } from "@/components/work/useWorkFailedTurnSwit
 import { useWorkGoOnWithModel } from "@/components/work/useWorkGoOnWithModel";
 import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useTerminalGoOn, WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
-import { currentLang, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
 	type AgentDisplayState,
@@ -49,7 +50,6 @@ import { type LatestTurnFailure, latestTurnFailure } from "@/lib/agents/chat/tur
 import {
 	presentTurnFailure,
 	stoppedAtLimit,
-	stoppedByLimit,
 	type TurnFailurePresentation,
 } from "@/lib/agents/chat/turnFailureReason";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
@@ -332,7 +332,6 @@ function FailedTurnCard({
 	goOn?: ChatGoOn;
 	children?: ReactNode;
 }) {
-	const presentation = recovery.limit ? stoppedByLimit(said, recovery.limit, currentLang()) : said;
 	return (
 		<ChatTurnFailureSurfaceProvider
 			recovery={recovery}
@@ -342,7 +341,7 @@ function FailedTurnCard({
 			goOn={goOn}
 		>
 			<FailedTurnBar
-				failure={presentation}
+				failure={limitedTurnFailure(said, recovery)}
 				// One time is enough: when it goes on, else when it stopped.
 				stop={recovery.limit?.resetsAtMs === undefined ? { sinceMs: failedAtMs } : undefined}
 				reported={reported}
