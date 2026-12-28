@@ -8,7 +8,6 @@
     "capabilities": [
       "agent_conversation.activity.compaction.v1",
       "agent_conversation.activity.failure.v1",
-      "agent_conversation.activity.files.v1",
       "agent_conversation.activity.since.v1",
       "agent_conversation.activity.v1",
       "agent_conversation.activity.wait.v1",

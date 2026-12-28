@@ -226,11 +226,10 @@ function alertApproval(
     : undefined;
 }
 
-/** The activity feed already identifies the pending permission. An older
- * feed cannot tell whether it needs the file list on the card. */
+/** The activity feed already identifies the pending permission. */
 function alertChatApproval(agent: StoreAgent) {
   const activity = structuredAgentActivity(agent, useStore.getState().structuredAgentRuntimeTiers);
-  if (activity?.attention !== "approval_required" || activity.needsFiles !== false) return;
+  if (activity?.attention !== "approval_required") return;
   const { attentionId: requestId, interactionSessionId } = activity;
   const opaque = /^[A-Za-z0-9._:+-]{1,256}$/;
   if (requestId && interactionSessionId && opaque.test(requestId) && opaque.test(interactionSessionId)) {

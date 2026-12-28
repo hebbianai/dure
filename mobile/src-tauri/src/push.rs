@@ -11,7 +11,8 @@ use crate::{
 };
 use dure_hub_protocol::{
     agent_chat::{
-        AgentChatActionState, AgentChatAnswer, AgentChatTimeline, AgentChatTimelineOutcome,
+        AgentChatActionState, AgentChatAnswer, AgentChatRefusal, AgentChatTimeline,
+        AgentChatTimelineOutcome, HubAgentChatTimelineResult,
     },
     allow::{AllowShown, ALLOW_ONCE},
     catalog::SessionApprovalRequest,
@@ -26,6 +27,7 @@ use dure_hub_protocol::{
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{ipc::Channel, Manager};
 use tauri_plugin_notification::{Action, ActionType, NotificationExt};
 
@@ -45,13 +47,30 @@ pub struct PushActivation {
     /// answers it past its approval sheet, as a Needs you card does.
     #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<ActivationAnswer>,
-    /// A Chat permission checked against its timeline. The screen sends
-    /// this same action through the Chat card's owner check.
+    /// Open the agent before checking the press against the computer.
     #[serde(skip_serializing_if = "Option::is_none")]
-    chat_answer: Option<Box<AgentChatActionInput>>,
+    chat_answer: Option<Box<ChatPress>>,
     /// The conversation a message's alert is about, which the tap opens.
     #[serde(skip_serializing_if = "Option::is_none")]
     talk: Option<ActivationTalk>,
+}
+
+/// The action the person chose and the alert they saw. Only the phone
+/// knows these words. They stay out of logs and the push service.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct ChatPress {
+    approval: PushChatApproval,
+    choice: String,
+    category: String,
+    shown: String,
+}
+
+impl std::fmt::Debug for ChatPress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatPress")
+            .field("approval", &self.approval)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The conversation a tap opens.
@@ -221,6 +240,10 @@ pub struct AlertActions {
     more: String,
     /// What the phone says when an answer from an alert did not land.
     failed: String,
+    #[serde(default)]
+    gone: String,
+    #[serde(default)]
+    unconfirmed: String,
     /// The body of a failed turn's alert, distinct from an answer that did
     /// not land (`failed`). An older mirror leaves the relay's text intact.
     #[serde(default)]
@@ -377,12 +400,11 @@ enum AlertAnswer {
         session: PushId,
         approval: PushApproval,
     },
-    /// Both routes check the same fresh timeline first.
+    /// A Chat permission answered without the screen.
     Chat {
         hub: String,
         session: PushId,
-        approval: PushChatApproval,
-        owner_check: bool,
+        press: ChatPress,
     },
     /// Nothing this alert can answer.
     Unanswerable,
@@ -393,6 +415,7 @@ fn alert_answer(
     hubs: &[HubEntry],
     actions: Option<&AlertActions>,
     choice: &'static str,
+    category: &str,
     shown: &str,
 ) -> AlertAnswer {
     // An unknown preference counts as Face ID: no answer skips a sheet it may need.
@@ -403,11 +426,26 @@ fn alert_answer(
         if paired(hubs, hub).is_none() {
             return AlertAnswer::Unanswerable;
         }
+        let press = ChatPress {
+            approval: approval.clone(),
+            choice: choice.into(),
+            category: category.into(),
+            shown: shown.into(),
+        };
+        if owner_check {
+            return AlertAnswer::Screen(PushActivation {
+                hub: hub.to_owned(),
+                session_id: session.as_str().into(),
+                open_work: false,
+                answer: None,
+                chat_answer: Some(Box::new(press)),
+                talk: None,
+            });
+        }
         return AlertAnswer::Chat {
             hub: hub.to_owned(),
             session: session.clone(),
-            approval: approval.clone(),
-            owner_check,
+            press,
         };
     }
     let Some((hub, session, approval)) = context
@@ -494,6 +532,7 @@ pub fn answer_from_alert(
     choice: &'static str,
     done: impl FnOnce(Option<FailureNotice>) + Send + 'static,
 ) {
+    let deadline = Instant::now() + Duration::from_secs(20);
     let context = PushAlertContext::from_payload(payload);
     let actions = AlertActions::load_for(app);
     let notice =
@@ -503,6 +542,7 @@ pub fn answer_from_alert(
         &paired_hubs(app),
         actions.as_ref(),
         choice,
+        &category,
         &shown,
     ) {
         AlertAnswer::Screen(activation) => {
@@ -513,31 +553,29 @@ pub fn answer_from_alert(
         AlertAnswer::Chat {
             hub,
             session,
-            approval,
-            owner_check,
+            press,
         } => {
-            let failed = notice(actions.as_ref());
+            let Some(words) = actions else {
+                return done(None);
+            };
+            // Only a mirror written when registering the Chat categories
+            // has the words for a lost receipt.
+            if words.unconfirmed.is_empty() {
+                return done(FailureNotice::about(&context, words.failed));
+            }
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                let input =
-                    chat_target(&app, &hub, &session, &approval, choice, &category, &shown).await;
-                let Some(input) = input else {
-                    return done(failed);
-                };
-                if owner_check {
-                    app.state::<PushActivations>().offer(PushActivation {
-                        hub,
-                        session_id: session.into(),
-                        open_work: false,
-                        answer: None,
-                        chat_answer: Some(Box::new(input)),
-                        talk: None,
-                    });
-                    return done(None);
-                }
-                let result = hub_conversation::hub_agent_chat_action(app, hub, input).await;
-                let landed = result.is_ok_and(|answer| answer.state == AgentChatActionState::Done);
-                done(if landed { None } else { failed });
+                let check = prepare_chat_alert(app.clone(), hub.clone(), session, press);
+                let result =
+                    background_chat(deadline, check, || crate::hub_target(&app, &hub).ok()).await;
+                done(result.err().and_then(|why| {
+                    let body = match why {
+                        ChatNotice::Unconfirmed => words.unconfirmed,
+                        ChatNotice::Gone => words.gone,
+                        ChatNotice::Failed => words.failed,
+                    };
+                    FailureNotice::about(&context, body)
+                }));
             });
         }
         AlertAnswer::Here {
@@ -555,65 +593,152 @@ pub fn answer_from_alert(
     }
 }
 
-/// Resolve the box on the paired computer and read just the current page.
-/// A missing row or an unreadable timeline is never permission to act.
-async fn chat_target(
-    app: &tauri::AppHandle,
+/// A read only. The screen opens the agent first and sends a checked
+/// action through the Chat card's owner gate. None means the wait is gone.
+/// A failed read (including an older hub without interaction IDs) proves
+/// nothing about whether the request still waits.
+#[tauri::command]
+pub(crate) async fn prepare_chat_alert(
+    app: tauri::AppHandle,
+    hub: String,
+    session: PushId,
+    press: ChatPress,
+) -> Result<Option<AgentChatActionInput>, ()> {
+    let probe = catalog_of(&app, &hub).await;
+    chat_target(&hub, &session, &press, probe.as_ref(), |read| async {
+        hub_conversation::hub_agent_chat_timeline(app, hub.clone(), read)
+            .await
+            .ok()
+    })
+    .await
+}
+
+async fn chat_target<F: std::future::Future<Output = Option<HubAgentChatTimelineResult>>>(
     hub: &str,
     session: &PushId,
-    approval: &PushChatApproval,
-    choice: &str,
-    category: &str,
-    shown: &str,
-) -> Option<AgentChatActionInput> {
-    let probe = catalog_of(app, hub).await?;
-    let row = probe
+    press: &ChatPress,
+    probe: Option<&HubProbe>,
+    read: impl FnOnce(AgentChatTimelineInput) -> F,
+) -> Result<Option<AgentChatActionInput>, ()> {
+    let Some(row) = probe
+        .ok_or(())?
         .sessions
         .iter()
-        .find(|row| row.agent_chat && row.session.session_id == session.as_str())?;
+        .find(|row| row.agent_chat && row.session.session_id == session.as_str())
+    else {
+        return Ok(None);
+    };
     let target = AgentChatTarget {
         box_id: row.box_id.clone(),
         agent_id: session.as_str().to_owned(),
     };
-    let read = AgentChatTimelineInput {
+    let result = read(AgentChatTimelineInput {
         target: target.clone(),
         before: None,
         limit: Some(1),
-    };
-    let result = hub_conversation::hub_agent_chat_timeline(app.clone(), hub.to_string(), read)
-        .await
-        .ok()?;
+    })
+    .await
+    .ok_or(())?;
     if result.outcome != AgentChatTimelineOutcome::Timeline {
-        return None;
+        return if result.code == Some(AgentChatRefusal::AgentNotFound) {
+            Ok(None)
+        } else {
+            Err(())
+        };
     }
-    let page = result
-        .timeline
-        .as_ref()
-        .filter(|page| page.provider_id == row.session.provider_id);
-    chat_action(hub, target, approval, choice, category, shown, page)
+    let page = result.timeline.ok_or(())?;
+    if page.provider_id != row.session.provider_id {
+        return Ok(None);
+    }
+    page.interaction_session_id.as_ref().ok_or(())?;
+    Ok(chat_action(hub, target, press, Some(&page)))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ChatNotice {
+    Failed,
+    Gone,
+    Unconfirmed,
+}
+
+/// One deadline for the entire press, including queueing and DNS. Letting
+/// go of a blocking task does not stop it, so the read phase cannot write
+/// an answer, and the writer checks the same deadline before sending.
+async fn background_chat(
+    deadline: Instant,
+    check: impl std::future::Future<Output = Result<Option<AgentChatActionInput>, ()>>,
+    paired: impl FnOnce() -> Option<HubEntry>,
+) -> Result<(), ChatNotice> {
+    use tauri::async_runtime::spawn_blocking;
+    use tokio::time::timeout_at;
+    use ChatNotice::{Failed, Gone, Unconfirmed};
+
+    let prepare = async {
+        let input = check.await.map_err(|_| Failed)?.ok_or(Gone)?;
+        let request = hub_conversation::agent_chat_action_request(input).map_err(|_| Failed)?;
+        let entry = paired().ok_or(Failed)?;
+        spawn_blocking(move || {
+            let left = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(Failed)?;
+            let relay = entry
+                .relay_endpoint
+                .as_deref()
+                .zip(entry.server_id.as_deref());
+            let stream = crate::hub_client::dial_within(relay, &entry.fingerprint, left)
+                .map_err(|_| Failed)?;
+            Ok((stream, entry.token, request))
+        })
+        .await
+        .map_err(|_| Failed)?
+    };
+    let (mut stream, token, request) = timeout_at(deadline.into(), prepare)
+        .await
+        .map_err(|_| Failed)??;
+    let write = spawn_blocking(move || {
+        if Instant::now() >= deadline {
+            return Err(Failed);
+        }
+        let result = hub_conversation::agent_chat_action_on_stream(&mut stream, &token, request)
+            .map_err(|_| Failed)?;
+        match result.state {
+            AgentChatActionState::Done => Ok(()),
+            AgentChatActionState::Refused
+                if matches!(
+                    result.code,
+                    Some(AgentChatRefusal::RequestNotFound | AgentChatRefusal::AgentNotFound)
+                ) =>
+            {
+                Err(Gone)
+            }
+            AgentChatActionState::Refused => Err(Failed),
+            AgentChatActionState::Unknown | AgentChatActionState::Unrecognized => Err(Unconfirmed),
+        }
+    });
+    timeout_at(deadline.into(), write)
+        .await
+        .map_err(|_| Unconfirmed)?
+        .map_err(|_| Unconfirmed)?
 }
 
 fn chat_action(
     hub: &str,
     target: AgentChatTarget,
-    approval: &PushChatApproval,
-    choice: &str,
-    category: &str,
-    shown: &str,
+    press: &ChatPress,
     page: Option<&AgentChatTimeline>,
 ) -> Option<AgentChatActionInput> {
+    let approval = &press.approval;
     let permission = chat_permission(page?, approval)?;
-    let allow = match choice {
-        APPROVE => true,
-        "deny" => false,
+    let allow = match (press.choice.as_str(), press.category.as_str()) {
+        (APPROVE, PUSH_WHOLE_CHAT_APPROVAL_CATEGORY)
+            if allows_once(permission)
+                && chat_line(permission).as_deref() == Some(&press.shown) =>
+        {
+            true
+        }
+        ("deny", PUSH_CHAT_APPROVAL_CATEGORY | PUSH_WHOLE_CHAT_APPROVAL_CATEGORY) => false,
         _ => return None,
     };
-    match category {
-        PUSH_WHOLE_CHAT_APPROVAL_CATEGORY
-            if allows_once(permission) && chat_line(permission).as_deref() == Some(shown) => {}
-        PUSH_CHAT_APPROVAL_CATEGORY if !allow => {}
-        _ => return None,
-    }
     // All deliveries of one press use the same bounded backend idempotency
     // key. Hash a tuple rather than joining ids that may contain separators.
     let identity = serde_json::to_vec(&(hub, &target.agent_id, approval)).ok()?;
@@ -850,6 +975,8 @@ pub fn push_alert_actions(
         &actions.deny,
         &actions.more,
         &actions.failed,
+        &actions.gone,
+        &actions.unconfirmed,
         &actions.turn_failed,
         &actions.reply,
         &actions.send,
@@ -1303,6 +1430,8 @@ pub(super) mod tests {
             deny: "Deny".into(),
             more: "There is more.".into(),
             failed: "Dure could not answer that approval.".into(),
+            gone: "That approval is no longer waiting.".into(),
+            unconfirmed: "The answer could not be confirmed.".into(),
             reply: "Reply".into(),
             send: "Send".into(),
             placeholder: "Message the agent".into(),
@@ -1331,15 +1460,146 @@ pub(super) mod tests {
         for owner in [None, Some(true), Some(false)] {
             let (_, actions) = approval_alert(owner);
             let answer = |hubs: &[HubEntry]| {
-                alert_answer(&context, hubs, actions.as_ref(), "deny", "generic")
+                alert_answer(
+                    &context,
+                    hubs,
+                    actions.as_ref(),
+                    "deny",
+                    PUSH_CHAT_APPROVAL_CATEGORY,
+                    "generic",
+                )
             };
             assert_eq!(answer(&[]), AlertAnswer::Unanswerable);
             let paired = answer(&paired_with(&hub()));
             assert_ne!(paired, AlertAnswer::Unanswerable);
-            assert!(
-                matches!(paired, AlertAnswer::Chat {owner_check,..} if owner_check == (owner != Some(false)))
-            );
+            if owner == Some(false) {
+                assert!(matches!(paired, AlertAnswer::Chat { .. }));
+            } else {
+                assert!(matches!(
+                    paired,
+                    AlertAnswer::Screen(PushActivation {
+                        chat_answer: Some(_),
+                        ..
+                    })
+                ));
+            }
         }
+    }
+
+    fn deny_press() -> ChatPress {
+        ChatPress {
+            approval: chat_alert().chat_approval.unwrap(),
+            choice: "deny".into(),
+            category: PUSH_CHAT_APPROVAL_CATEGORY.into(),
+            shown: "generic".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_target_requires_a_reachable_computer_its_agent_provider_and_interaction() {
+        let session = chat_alert().session.unwrap();
+        let mut current = probe_of(&[("agent-1", true, false)]);
+        current.sessions[0].agent_chat = true;
+        let press = deny_press();
+        for probe in [None, Some(probe_of(&[]))] {
+            let offline = probe.is_none();
+            let checked = chat_target(&hub(), &session, &press, probe.as_ref(), |_| async {
+                panic!("no agent to read")
+            })
+            .await;
+            assert!(if offline {
+                checked.is_err()
+            } else {
+                matches!(checked, Ok(None))
+            });
+        }
+        for (provider, interaction, waiting) in [
+            ("codex", Some("chat-1"), true),
+            ("claude", None, true),
+            ("claude", Some("another"), true),
+            ("claude", Some("chat-1"), false),
+            ("claude", Some("chat-1"), true),
+        ] {
+            let page = serde_json::from_value(serde_json::json!({
+                "provider_id":provider,"interaction_session_id":interaction,"latest":1,
+                "pending":if waiting { serde_json::json!([{"kind":"permission","request_id":"ask-1"}]) } else { serde_json::json!([]) }
+            })).unwrap();
+            let checked = chat_target(
+                &hub(),
+                &session,
+                &press,
+                Some(&current),
+                |input| async move {
+                    assert_eq!(input.target.agent_id, "agent-1");
+                    Some(HubAgentChatTimelineResult::timeline(page))
+                },
+            )
+            .await;
+            let expected = if interaction.is_none() {
+                Err(ChatNotice::Failed)
+            } else if provider == "claude" && interaction == Some("chat-1") && waiting {
+                Ok(())
+            } else {
+                Err(ChatNotice::Gone)
+            };
+            if expected.is_ok() {
+                assert!(matches!(checked, Ok(Some(_))));
+            } else {
+                let result = background_chat(
+                    Instant::now() + Duration::from_secs(1),
+                    async { checked },
+                    || panic!("nothing to send"),
+                )
+                .await;
+                assert_eq!(result, expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_deadline_covers_chat_reads_and_a_missing_receipt_is_unconfirmed() {
+        let result = background_chat(
+            Instant::now() + Duration::from_millis(20),
+            std::future::pending(),
+            || panic!("too late to send"),
+        )
+        .await;
+        assert_eq!(result, Err(ChatNotice::Failed));
+        let (relay, hub, served) =
+            crate::alert_content::tests::serve(serde_json::json!({}), 1, |request| {
+                let wire = serde_json::to_value(request).unwrap();
+                assert_eq!(wire["kind"], "agent_chat_answer_v1");
+                assert_eq!(wire["expected_interaction_session_id"], "chat-1");
+                assert_eq!(wire["request_id"], "ask-1");
+                assert_eq!(wire["answer"]["allow"], false);
+                std::thread::sleep(Duration::from_millis(900));
+                ("answer".into(), Vec::new())
+            });
+        let mut entry = paired_with(&hub).pop().unwrap();
+        entry.relay_endpoint = Some(relay);
+        let page = serde_json::from_value(serde_json::json!({
+            "provider_id":"claude","interaction_session_id":"chat-1","latest":1,
+            "pending":[{"kind":"permission","request_id":"ask-1"}]
+        }))
+        .unwrap();
+        let input = chat_action(
+            &hub,
+            AgentChatTarget {
+                box_id: "this-laptop".into(),
+                agent_id: "agent-1".into(),
+            },
+            &deny_press(),
+            Some(&page),
+        )
+        .unwrap();
+        let result = background_chat(
+            Instant::now() + Duration::from_millis(500),
+            async { Ok(Some(input)) },
+            || Some(entry),
+        )
+        .await;
+        assert_eq!(result, Err(ChatNotice::Unconfirmed));
+        assert_eq!(served.join().unwrap(), ["answer"]);
     }
 
     #[test]
@@ -1355,17 +1615,19 @@ pub(super) mod tests {
             }))
             .unwrap()
         };
-        let press = |choice, category, body, page: Option<&AgentChatTimeline>| {
+        let press = |choice: &str, category: &str, body: &str, page: Option<&AgentChatTimeline>| {
             chat_action(
                 &hub(),
                 AgentChatTarget {
                     box_id: "box".into(),
                     agent_id: "agent-1".into(),
                 },
-                &approval,
-                choice,
-                category,
-                body,
+                &ChatPress {
+                    approval: approval.clone(),
+                    choice: choice.into(),
+                    category: category.into(),
+                    shown: body.into(),
+                },
                 page,
             )
         };
@@ -1374,7 +1636,7 @@ pub(super) mod tests {
         let pending = page(json!([other, ask]));
         let allow = || press("approve", whole, "ls", Some(&pending)).unwrap();
         let first = allow();
-        assert_eq!(first, allow());
+        assert!(first == allow());
         let input = serde_json::to_value(&first).unwrap();
         assert_eq!(input["requestId"], "ask-1");
         assert_eq!(input["expectedInteractionSessionId"], "chat-1");
@@ -1394,12 +1656,27 @@ pub(super) mod tests {
             serde_json::to_value(denied).unwrap()["answer"],
             json!({"kind":"permission","allow":false})
         );
+        let files =
+            page(json!([{"kind":"permission","request_id":"ask-1","whole_with_files":true}]));
+        assert!(press("deny", deny, "generic", Some(&files)).is_some());
+        assert!(press("approve", whole, "ls", Some(&files)).is_none());
+        let listed = page(
+            json!([{"kind":"permission","request_id":"ask-1","whole":true,"summary":"ls",
+            "files":[{"path":"src/login.ts","change":"update"}]}]),
+        );
+        assert!(press("deny", deny, "generic", Some(&listed)).is_some());
+        assert!(press("approve", whole, "ls", Some(&listed)).is_none());
+        let denied_whole = press("deny", whole, "generic", Some(&partial)).unwrap();
+        assert_eq!(
+            serde_json::to_value(denied_whole).unwrap()["actionId"],
+            input["actionId"]
+        );
         for stale in [
             None,
             Some(page(json!([]))),
             Some(page(json!([other]))),
             Some(page(
-                json!([{"kind":"permission","request_id":"ask-1","whole_with_files":true}]),
+                json!([{"kind":"reconnect","request_id":"ask-1","connector":"test","url":"https://example.org"}]),
             )),
             Some(page(
                 json!([{"kind":"question","request_id":"ask-1","questions":[]}]),
@@ -1437,7 +1714,7 @@ pub(super) mod tests {
         let hubs = paired_with(&hub());
         let (context, actions) = approval_alert(Some(false));
         assert!(matches!(
-            alert_answer(&context, &hubs, actions.as_ref(), "approve", "Bash: ls"),
+            alert_answer(&context, &hubs, actions.as_ref(), "approve", PUSH_WHOLE_APPROVAL_CATEGORY, "Bash: ls"),
             AlertAnswer::Here { hub: answered, session, approval }
                 if answered == hub()
                     && session.as_str() == "managed_1"
@@ -1447,7 +1724,14 @@ pub(super) mod tests {
         for owner_check in [Some(true), None] {
             let (context, actions) = approval_alert(owner_check);
             assert_eq!(
-                alert_answer(&context, &hubs, actions.as_ref(), "deny", "Bash: ls"),
+                alert_answer(
+                    &context,
+                    &hubs,
+                    actions.as_ref(),
+                    "deny",
+                    PUSH_APPROVAL_CATEGORY,
+                    "Bash: ls"
+                ),
                 AlertAnswer::Screen(PushActivation {
                     hub: hub(),
                     session_id: "managed_1".into(),
@@ -1467,7 +1751,14 @@ pub(super) mod tests {
             PushAlertContext::from_payload(br#"{"aps":{},"dure":{"session":"managed_1"}}"#);
         let (_, actions) = approval_alert(Some(false));
         assert_eq!(
-            alert_answer(&tap_only, &hubs, actions.as_ref(), "approve", "Bash: ls"),
+            alert_answer(
+                &tap_only,
+                &hubs,
+                actions.as_ref(),
+                "approve",
+                PUSH_WHOLE_APPROVAL_CATEGORY,
+                "Bash: ls"
+            ),
             AlertAnswer::Unanswerable
         );
     }
@@ -1506,7 +1797,14 @@ pub(super) mod tests {
         for owner_check in [Some(false), Some(true), None] {
             let (context, actions) = approval_alert(owner_check);
             assert_eq!(
-                alert_answer(&context, &other, actions.as_ref(), "approve", "Bash: ls"),
+                alert_answer(
+                    &context,
+                    &other,
+                    actions.as_ref(),
+                    "approve",
+                    PUSH_WHOLE_APPROVAL_CATEGORY,
+                    "Bash: ls"
+                ),
                 AlertAnswer::Unanswerable
             );
         }

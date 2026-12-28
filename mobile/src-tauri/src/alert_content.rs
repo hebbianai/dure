@@ -126,11 +126,15 @@ fn read_before(payload: &[u8], root: &Path, deadline: Instant) -> Option<AlertTe
             .flatten();
         let permission = page
             .as_ref()
+            .filter(|page| page.provider_id == row.session.provider_id)
             .and_then(|page| chat_permission(page, alerted));
         let line = permission.and_then(chat_line);
         let category = match permission {
             Some(p) if line.is_some() && allows_once(p) => PUSH_WHOLE_CHAT_APPROVAL_CATEGORY,
             Some(_) => PUSH_CHAT_APPROVAL_CATEGORY,
+            // Without a page we still know as much as the original alert.
+            // The app checks the pending permission again at the press.
+            None if row.agent_chat && page.is_none() => PUSH_CHAT_APPROVAL_CATEGORY,
             None => NO_ACTIONS,
         };
         let mut text = compose(&probe, row, None, generic, line)?;
@@ -183,11 +187,13 @@ fn chat_page(
     if answer.outcome != AgentChatTimelineOutcome::Timeline || Instant::now() >= deadline {
         return None;
     }
-    let page = answer.timeline?;
-    (page.provider_id == row.session.provider_id).then_some(page)
+    answer.timeline
 }
 
 fn chat_detail(row: &HubProbeSession, kind: PushKind, page: &AgentChatTimeline) -> Option<String> {
+    if page.provider_id != row.session.provider_id {
+        return None;
+    }
     // If the catalog already saw a different state, the timeline may
     // describe a later turn that finished between the two reads.
     let state = row
@@ -632,7 +638,7 @@ pub unsafe extern "C" fn dure_alert_text_free(text: *mut std::ffi::c_char) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use dure_hub_protocol::agent_chat::{self, AgentChatRefusal, HubAgentChatTimelineResult};
     use dure_hub_protocol::catalog::{
@@ -1341,7 +1347,7 @@ mod tests {
         })
     }
 
-    fn serve(
+    pub(crate) fn serve(
         catalog: Value,
         connections: usize,
         answer: impl Fn(HubRequest) -> (String, Vec<u8>) + Send + 'static,
@@ -1539,6 +1545,13 @@ mod tests {
         for (session, pending, category, body) in [
             ("chat-1", json!([ask]), whole, "ls"),
             ("chat-1", json!([other, ask]), whole, "ls"),
+            (
+                "chat-1",
+                json!([{"request_id":"ask-1","kind":"permission","summary":"edit","whole":true,
+                "files":[{"path":"src/login.ts","change":"update"}]}]),
+                deny,
+                "edit",
+            ),
             ("chat-2", json!([ask]), "", "generic"),
             ("chat-1", json!([other]), "", "generic"),
             ("chat-1", json!([]), "", "generic"),
@@ -1557,7 +1570,7 @@ mod tests {
             (
                 "chat-1",
                 json!([{"request_id":"ask-1","kind":"permission","whole_with_files":true}]),
-                "",
+                deny,
                 "generic",
             ),
             (
@@ -1591,6 +1604,31 @@ mod tests {
                 (Some(category), body),
                 "{pending}"
             );
+            assert_eq!(served.join().unwrap(), ["catalog", "timeline"]);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_chat_page_keeps_deny_after_the_catalog() {
+        let changed = timeline(json!({"interaction_session_id":"chat-1", "pending":[
+            {"request_id":"ask-1","kind":"permission","summary":"ls","whole":true}
+        ]}));
+        for (page, category) in [(Vec::new(), "dure.chat.request"), (changed, "")] {
+            let mut catalog = chat_catalog("blocked");
+            catalog["chat_sessions"][0]["provider_id"] = json!("claude");
+            let (relay, hub, served) =
+                serve(catalog, 2, move |_| ("timeline".into(), page.clone()));
+            let payload = serde_json::to_vec(&json!({
+                "aps":{"alert":{"body":"generic"},"category":"dure.chat.request"},
+                "dure":{"session":"agent-1","kind":"approval","hub":hub,
+                    "chatApproval":{"interactionSessionId":"chat-1","requestId":"ask-1"}}
+            }))
+            .unwrap();
+            let root = tempfile::tempdir().unwrap();
+            paired_with(root.path(), &relay, &hub, true);
+            let text = read(&payload, root.path()).unwrap();
+            assert_eq!(text.category, Some(category));
+            assert_eq!(text.body, "generic");
             assert_eq!(served.join().unwrap(), ["catalog", "timeline"]);
         }
     }

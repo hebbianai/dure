@@ -14,6 +14,7 @@ const native = vi.hoisted(() => ({
 	hubAgentQuestionAnswer: vi.fn(),
 	hubAgentChatTimeline: vi.fn(),
 	hubAgentChatAction: vi.fn(),
+	prepareChatAlert: vi.fn(),
 	attachHubSession: vi.fn(),
 	pushActivations: vi.fn(),
 	pushAlertActions: vi.fn(),
@@ -1227,6 +1228,8 @@ describe("answering from home", () => {
 			deny: t("home.needsYou.deny"),
 			more: t("notifications.push.approvalMore"),
 			failed: t("notifications.push.answer.failed"),
+			gone: t("notifications.push.answer.gone"),
+			unconfirmed: t("chat.approval.unconfirmed"),
 			turnFailed: t("notifications.push.turnFailed"),
 			reply: t("home.needsYou.reply"),
 			send: t("chat.composer.send"),
@@ -1476,21 +1479,54 @@ describe("answering from home", () => {
 			buttonIn(el, label).click();
 		};
 
+		const pressChat = (sessionId: string, allow = true) => activate?.({
+			hub: "qa-hub", sessionId, chatAnswer: {
+				approval: { interactionSessionId: "chat-1", requestId: "req-1" },
+				choice: allow ? "approve" : "deny",
+				category: allow ? "dure.chat.request.whole" : "dure.chat.request",
+				shown: allow ? "ls" : "generic",
+			},
+		});
+
+		it.each(["gone", "failed"] as const)("opens the agent before checking a Chat press and stays there when it is %s", async (why) => {
+			native.hubOpen.mockResolvedValue(probe([chatSession("chat-approve", "blocked")]));
+			native.hubAgentChatTimeline.mockResolvedValue(chatTimeline([]));
+			let finish!: () => void;
+			native.prepareChatAlert.mockImplementationOnce(() => new Promise((resolve, reject) => {
+				finish = () => why === "gone" ? resolve(null) : reject("offline");
+			}));
+			dispose = startApp(root);
+			await settle();
+			pressChat("chat-approve");
+			await settle();
+			expect(root.querySelector(".chat")).not.toBeNull();
+			expect(native.prepareChatAlert).toHaveBeenCalledOnce();
+			finish();
+			await settle();
+			expect(root.querySelector(".chat")).not.toBeNull();
+			expect(root.textContent).toContain(t(`notifications.push.answer.${why}`));
+			expect(biometric.authenticate).not.toHaveBeenCalled();
+			expect(native.hubAgentChatAction).not.toHaveBeenCalled();
+		});
+
 		it.each([false, true])("does not answer when the Chat alert's computer is gone or the box changed (%s)", async (changed) => {
 			native.hubOpen.mockResolvedValue(probe(changed ? [chatSession("absent", "blocked", { box_id: "other" })] : []));
 			native.hubAgentChatTimeline.mockResolvedValue(chatTimeline([]));
 			dispose = startApp(root);
 			await settle();
-			activate?.({ hub: "qa-hub", sessionId: "absent", chatAnswer: {
-				boxId: "this-laptop", agentId: "absent", kind: "answer", requestId: "p", actionId: "alert-1",
+			native.prepareChatAlert.mockResolvedValue({
+				boxId: "this-laptop", agentId: "absent", kind: "answer", requestId: "req-1", actionId: "alert-1",
 				expectedInteractionSessionId: "chat-1", answer: { kind: "permission", allow: false },
-			} });
+			});
+			pressChat("absent", false);
 			await settle();
 			expect(native.hubAgentChatAction).not.toHaveBeenCalled();
 			expect(biometric.authenticate).not.toHaveBeenCalled();
 			expect(root.textContent).toContain(t("notifications.push.answer.gone"));
 		});
-		it.each([true, false])("answers the Chat alert only after its owner passes Face ID (%s)", async (passed) => {
+		it.each([
+			[true, true], [true, false], [false, true], [false, false],
+		])("answers the Chat alert only after Face ID (allow %s, passed %s)", async (allow, passed) => {
 			native.hubOpen.mockResolvedValue(probe([chatSession("chat-approve", "blocked")]));
 			native.hubAgentChatTimeline.mockResolvedValue(chatTimeline([
 				{ request_id: "req-1", kind: "permission", summary: "ls", whole: true },
@@ -1501,10 +1537,11 @@ describe("answering from home", () => {
 			await settle();
 			const action = {
 				kind: "answer", requestId: "req-1", actionId: "press-1", expectedInteractionSessionId: "chat-1",
-				answer: { kind: "permission", allow: true, shown: { scope: "once" } },
+				answer: { kind: "permission", allow, ...(allow && { shown: { scope: "once" } }) },
 			} as const;
 			const target = { boxId: "this-laptop", agentId: "chat-approve" };
-			activate?.({ hub: "qa-hub", sessionId: target.agentId, chatAnswer: { ...target, ...action } });
+			native.prepareChatAlert.mockResolvedValue({ ...target, ...action });
+			pressChat(target.agentId, allow);
 			await settle();
 			expect(biometric.authenticate).toHaveBeenCalledTimes(1);
 			expect(native.hubAgentChatAction.mock.calls).toEqual(passed ? [["qa-hub", target, action]] : []);

@@ -139,7 +139,7 @@ impl Shown {
             answer: activity
                 .attention_id
                 .as_ref()
-                .filter(|_| activity.attention == "approval_required" && !activity.needs_files)
+                .filter(|_| activity.attention == "approval_required")
                 .and_then(|id| {
                     Some(Approval::Chat(PushChatApproval {
                         interaction_session_id: activity

@@ -13,6 +13,7 @@ import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { homeRows, type NeedsYouCard, openRequests } from "./homeProjection";
 import { t } from "./i18n";
+import { ipc } from "./ipc";
 import type { Unsent } from "./personalKept";
 import { activatedApproval, activatedRow, type PushActivation, saidTheWhole } from "./pushActivation";
 import { askingTalk, type WorkListing, workNow } from "./talkAsk";
@@ -112,33 +113,48 @@ export function createAlertTaps(approvalGate: () => ApprovalGate, app: AlertTaps
 	}
 
 	async function answerChat(activation: PushActivation, press: NonNullable<PushActivation["chatAnswer"]>) {
-		const { agentId, boxId, ...action } = press;
-		if (app.screen() === undefined || agentId !== activation.sessionId || action.answer.kind !== "permission") return;
+		if (app.screen() === undefined) return;
 		const tap = taps;
 		const row = await look(() => activatedRow(app.rows(), activation, app.listing()));
 		if (tap !== taps || row === undefined) return;
-		if (
-			row?.source.kind !== "hub" ||
-			!row.source.reachable ||
-			!row.source.session.agent_chat ||
-			row.source.session.box_id !== boxId
-		) {
+		if (row?.source.kind !== "hub" || !row.source.session.agent_chat) {
 			app.say(t("notifications.push.answer.gone"));
 			return;
 		}
 		if (!app.shows(activation)) app.openAgent(row.source);
+		if (!row.source.reachable) {
+			app.say(t("notifications.push.answer.failed"));
+			return;
+		}
+		const screen = app.screen();
 		try {
+			const checked = await ipc.prepareChatAlert(activation.hub, activation.sessionId, press);
+			if (tap !== taps || app.screen() !== screen) return;
+			if (
+				!checked ||
+				checked.agentId !== activation.sessionId ||
+				checked.boxId !== row.source.session.box_id ||
+				checked.requestId !== press.approval.requestId ||
+				checked.expectedInteractionSessionId !== press.approval.interactionSessionId ||
+				checked.answer.kind !== "permission" ||
+				checked.answer.allow !== (press.choice === "approve")
+			) {
+				app.say(t("notifications.push.answer.gone"));
+				return;
+			}
+			const { agentId, boxId, ...action } = checked;
 			const result = await sendChatAction(approvalGate, {
 				hubId: activation.hub,
 				target: { agentId, boxId },
 				terminalEpoch: row.source.session.terminal_epoch,
 			}, action);
 			if (result?.state === "done") void app.readHubs();
-			else if (result) {
-				app.say(t(result.code === "request_not_found" ? "notifications.push.answer.gone" : "notifications.push.answer.failed"));
-			}
+			else if (result?.state === "refused") {
+				const gone = result.code === "request_not_found" || result.code === "agent_not_found";
+				app.say(t(gone ? "notifications.push.answer.gone" : "notifications.push.answer.failed"));
+			} else if (result) app.say(t("chat.approval.unconfirmed"));
 		} catch {
-			app.say(t("notifications.push.answer.failed"));
+			if (tap === taps) app.say(t("notifications.push.answer.failed"));
 		}
 	}
 

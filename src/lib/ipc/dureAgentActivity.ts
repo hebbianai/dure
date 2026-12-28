@@ -49,8 +49,6 @@ export interface DureAgentActivityV1 {
 	attention: "none" | "input_required" | "approval_required" | "error";
 	/** The open request a person must answer, or the failed turn. */
 	attentionId?: string;
-	/** Only a backend that checked the pending permission can say this. */
-	needsFiles?: boolean;
 	/** When that request began (Unix ms), from a backend that sends the
 	 * feed's since form. */
 	attentionSinceUnixMs?: number;
@@ -133,7 +131,6 @@ export function parseDureAgentActivityV1(
 			"activity",
 			"attention",
 			"attentionId",
-			"needsFiles",
 			"attentionSinceUnixMs",
 			"compactingSinceUnixMs",
 			"timelineEpoch",
@@ -174,9 +171,6 @@ export function parseDureAgentActivityV1(
 		...(candidate.attentionId === undefined
 			? {}
 			: { attentionId: candidate.attentionId }),
-		...(candidate.attention === "approval_required" && typeof candidate.needsFiles === "boolean" && {
-			needsFiles: candidate.needsFiles,
-		}),
 		...(Number.isSafeInteger(candidate.attentionSinceUnixMs) && {
 			attentionSinceUnixMs: candidate.attentionSinceUnixMs as number,
 		}),

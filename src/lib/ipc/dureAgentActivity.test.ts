@@ -48,12 +48,6 @@ function event(body: Record<string, unknown>) {
 }
 
 describe("parseDureAgentActivityV1", () => {
-	it("keeps whether the request needs files only when the computer says", () => {
-		for (const needsFiles of [true, false]) {
-			expect(parseDureAgentActivityV1(wire({ needsFiles }))).toEqual(wire({ needsFiles }));
-		}
-	});
-
 	it("keeps the compaction clock for a running chat between turns", () => {
 		const manual = wire({ activity: "waiting", attention: "none", attentionId: undefined, compactingSinceUnixMs: 123 });
 		expect(parseDureAgentActivityV1(manual)?.compactingSinceUnixMs).toBe(123);

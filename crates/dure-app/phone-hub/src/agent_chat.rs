@@ -212,21 +212,6 @@ pub enum ChatAction<'a> {
     },
 }
 
-/// File changes stay on the card even if a phone cannot fetch the
-/// timeline when its alert arrives. Never put the list in the feed.
-#[must_use]
-pub fn permission_needs_files(payload: &Value) -> bool {
-    super::agent_chat_files::changes_files(payload)
-        || payload
-            .pointer("/presentation/files")
-            .and_then(Value::as_array)
-            .is_some_and(|files| !files.is_empty())
-        || payload.pointer("/presentation/wholeWithFiles") == Some(&Value::Bool(true))
-        || ["moreFilesInside", "moreFilesOutside"]
-            .iter()
-            .any(|key| payload["presentation"][key].as_u64().is_some_and(|n| n > 0))
-}
-
 /// The side that answers the phone's chat requests.
 pub trait AgentChatSink: Send + Sync {
     fn timeline(

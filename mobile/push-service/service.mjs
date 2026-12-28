@@ -60,8 +60,8 @@ const ATTACHMENTS = {
 };
 /**
  * What `/health` lists of the shapes this service takes beyond its kinds,
- * read from the rule itself: a computer that sends one is released only once
- * the deployed service lists it.
+ * read from the rule itself. Older deployments ignore chatApproval and
+ * still deliver the approval without its Chat buttons.
  */
 const FEATURES = Object.freeze(Object.entries(ATTACHMENTS).flatMap(([field, { kind, agentless, feature }]) => {
   if (agentless) return [`${kind}.${field}_without_agent`];

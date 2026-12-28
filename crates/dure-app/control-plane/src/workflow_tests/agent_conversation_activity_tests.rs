@@ -94,7 +94,6 @@ fn reading(
         reason_check: None,
         wait_kind: None,
         cloud_turn_unconfirmed: false,
-        needs_files: false,
         at_limit: false,
     }
 }

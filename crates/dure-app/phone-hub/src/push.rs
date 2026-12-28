@@ -77,7 +77,8 @@ pub struct PushEvent {
         skip_serializing_if = "Option::is_none"
     )]
     approval: Option<PushApproval>,
-    /// A Chat permission in place of a terminal approval.
+    /// A Chat permission in place of a terminal approval. Earlier push
+    /// services ignore this field and deliver the same alert without buttons.
     #[serde(
         default,
         deserialize_with = "opaque",
@@ -495,20 +496,6 @@ impl PushService {
             )
         };
         let posted = post(service, event)?;
-        // An older service may ignore the new attachment (already delivered)
-        // or reject the shape. Only its generic refusal warrants a second
-        // signed send, on the same route and with the very same receipt key.
-        if event.chat_approval.is_some()
-            && let Ok(answer) = &posted.answer
-            && answer.status == 403
-            && answer.said.as_deref() == Some("refused")
-        {
-            let plain = PushEvent {
-                chat_approval: None,
-                ..event.clone()
-            };
-            return Ok(post(posted.service, &plain)?.answer);
-        }
         match (&posted.answer, event.without_agentless_notice()) {
             (Ok(Answer { status: 403, .. }), Some(plain)) => {
                 // Told to the log, so that a person who runs their own
@@ -1439,12 +1426,11 @@ mod tests {
         }
     }
 
-    /// A service that says `named` to a Chat permission or a notice without
-    /// an agent, and `plain` to any other alert: None is no answer at all. One
+    /// A service that says `named` to a message that names a notice and no
+    /// agent, and `plain` to any other alert: None is no answer at all. One
     /// from before such a message could go forbids it (#1297). It keeps the
     /// path and the event of each request.
     struct BeforeAgentlessNotices {
-        said: &'static str,
         named: Option<u16>,
         plain: Option<u16>,
         sent: Mutex<Vec<(String, serde_json::Value)>>,
@@ -1457,7 +1443,6 @@ mod tests {
 
         fn saying(named: Option<u16>, plain: Option<u16>) -> Arc<Self> {
             Arc::new(Self {
-                said: "refused",
                 named,
                 plain,
                 sent: Mutex::default(),
@@ -1477,7 +1462,6 @@ mod tests {
             let path = url.path().to_owned();
             let status = match path.as_str() {
                 "/v1/register" | "/v2/register" => Some(200),
-                _ if event.get("chatApproval").is_some() => self.named,
                 _ if event.get("notice").is_some() && event.get("sessionId").is_none() => {
                     self.named
                 }
@@ -1490,7 +1474,7 @@ mod tests {
                 if status == 200 {
                     "registered"
                 } else {
-                    self.said
+                    "refused"
                 },
             ))
         }
@@ -1552,47 +1536,6 @@ mod tests {
         };
         assert_eq!(http.take().len(), 1, "registered once");
         (home, registry, push, wish)
-    }
-
-    #[tokio::test]
-    async fn chat_approval_falls_back_once_only_on_a_plain_refusal() {
-        for v2 in [false, true] {
-            for (status, said) in [
-                (202, "accepted"),
-                (403, "refused"),
-                (403, "grant_expired"),
-                (403, "grant_superseded"),
-                (422, "unsupported_kind"),
-                (503, "unavailable"),
-            ] {
-                // Only v2 has a grant.
-                if !v2 && said.starts_with("grant_") {
-                    continue;
-                }
-                let mut service = BeforeAgentlessNotices::saying(Some(status), Some(202));
-                Arc::get_mut(&mut service).unwrap().said = said;
-                let (_home, registry, push, _) = phone_registered_over(v2, &service);
-                let plain =
-                    serde_json::json!({"kind":"approval","eventId":"e1","sessionId":"agent"});
-                let mut named = plain.clone();
-                named["chatApproval"] =
-                    serde_json::json!({"interactionSessionId":"chat-1","requestId":"ask-1"});
-                let event = serde_json::from_value(named.clone()).unwrap();
-                let result = deliver_alert(registry, push, event, None, None)
-                    .await
-                    .unwrap();
-                let sent: Vec<_> = service.take().into_iter().map(|(_, event)| event).collect();
-                if said == "refused" {
-                    assert_eq!(sent, [named, plain]);
-                } else {
-                    assert_eq!(sent, [named]);
-                }
-                assert_eq!(
-                    matches!(result[..], [(_, Delivery::Delivered)]),
-                    status == 202 || said == "refused"
-                );
-            }
-        }
     }
 
     #[test]

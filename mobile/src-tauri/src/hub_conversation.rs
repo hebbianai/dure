@@ -684,7 +684,7 @@ pub(crate) fn agent_chat_timeline_on_stream<S: Read + Write>(
 
 /// One chat action on an open stream, with the prompt's rule
 /// ([`write_on_stream`]).
-fn agent_chat_action_on_stream<S: Read + Write>(
+pub(crate) fn agent_chat_action_on_stream<S: Read + Write>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
@@ -738,7 +738,7 @@ pub async fn hub_agent_chat_timeline(
 
 /// One action on a chat-owned agent. `actionId` names the press, so a retry
 /// after a lost answer finds what the first attempt did.
-#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -769,7 +769,7 @@ pub enum AgentChatActionInput {
 }
 
 /// The request for an action, normalized as the desktop will normalize it.
-fn agent_chat_action_request(
+pub(crate) fn agent_chat_action_request(
     input: AgentChatActionInput,
 ) -> Result<HubRequest, HubAgentChatActionResult> {
     let refused = |detail: String| {

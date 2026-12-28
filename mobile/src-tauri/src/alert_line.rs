@@ -53,12 +53,7 @@ pub(crate) fn chat_permission<'a>(
         .iter()
         .find(|p| p.request_id == alerted.request_id.as_str())?;
     match &pending.kind {
-        permission @ AgentChatPendingKind::Permission {
-            whole_with_files: false,
-            files,
-            more_files: 0,
-            ..
-        } if files.is_empty() => Some(permission),
+        permission @ AgentChatPendingKind::Permission { .. } => Some(permission),
         _ => None,
     }
 }
@@ -90,8 +85,9 @@ pub(crate) fn chat_line(permission: &AgentChatPendingKind) -> Option<String> {
 }
 
 pub(crate) fn allows_once(permission: &AgentChatPendingKind) -> bool {
-    matches!(permission, AgentChatPendingKind::Permission { allow_scope,.. }
-        if allow_scope.as_deref().unwrap_or(ALLOW_ONCE) == ALLOW_ONCE)
+    matches!(permission, AgentChatPendingKind::Permission {
+        allow_scope, whole_with_files: false, files, more_files: 0, ..
+    } if files.is_empty() && allow_scope.as_deref().unwrap_or(ALLOW_ONCE) == ALLOW_ONCE)
 }
 
 /// A Chat request can carry the command alone, without a tool name.

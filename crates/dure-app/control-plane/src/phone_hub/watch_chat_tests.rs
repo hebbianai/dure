@@ -308,7 +308,10 @@ async fn only_a_chat_permission_names_an_answer_on_the_alert() {
         .await;
     let edit = alert().await;
     assert_eq!(edit["kind"], "approval");
-    assert!(edit.get("chatApproval").is_none());
+    assert_eq!(
+        edit["chatApproval"],
+        json!({"interactionSessionId":"c-chat","requestId":"edit"})
+    );
 }
 
 /// A permission request, a question and a failed turn each reach the phone
@@ -605,7 +608,6 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         reason_check: None,
         wait_kind: None,
         cloud_turn_unconfirmed: false,
-        needs_files: false,
         at_limit: false,
     };
     let starting = shows(ActivityLifecycle::Starting, None);

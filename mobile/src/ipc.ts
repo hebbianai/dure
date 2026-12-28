@@ -1,12 +1,11 @@
 import type { NewAnswer, NewInput, NewOffer, NewResult } from "./newAgent";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
-import { Channel } from "@tauri-apps/api/core";
+import { pushCommands } from "./pushCommands";
 import { type AnswerOffers, agentPromptCommands } from "./agentPromptCommands";
 import { watchCommands } from "./watchCommands";
 import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
-import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
 import type { ServerEntry, ServerLabelEdit } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
@@ -624,22 +623,7 @@ export const ipc = {
     invoke<boolean | null>("plugin:notification|is_permission_granted"),
   syncPushNotifications: (preference: "all" | "approvals" | null, language: "en" | "ko") =>
     invoke<import("./pushNotifications").PushSyncResult>("sync_push_notifications", { preference, language }),
-  /**
-   * Be told when a tap on a phone alert asks for an agent. A tap that
-   * launched the app is delivered as soon as this listens; a later call
-   * replaces the earlier listener. Rejects where the shell cannot listen.
-   */
-  /**
-   * Mirrors the approval preference and the alert actions' copy to the
-   * native side, which registers Allow once, Deny and Reply to match and
-   * reads them when an action runs with no screen.
-   */
-  pushAlertActions: (actions: AlertActions) => invoke<void>("push_alert_actions", { actions }),
-  pushActivations: async (onActivation: (activation: PushActivation) => void): Promise<void> => {
-    const channel = new Channel<PushActivation>();
-    channel.onmessage = onActivation;
-    await invoke<void>("push_activations", { channel });
-  },
+  ...pushCommands,
   resetDevice: () => invoke<void>("reset_device"),
   saveServer: (entry: ServerEntry, labelEdit?: ServerLabelEdit) => invoke<ServerListing>("save_server", { entry, labelEdit }),
   /**

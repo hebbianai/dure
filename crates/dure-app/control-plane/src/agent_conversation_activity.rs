@@ -53,8 +53,6 @@ pub const SINCE_CAPABILITY: &str = "agent_conversation.activity.since.v1";
 /// The compaction form whose records also say why the turn failed
 /// (`turnFailure`, #4550), asked for the same way.
 pub const FAILURE_CAPABILITY: &str = "agent_conversation.activity.failure.v1";
-/// Whether an open permission needs its file list on the card.
-const FILES_CAPABILITY: &str = "agent_conversation.activity.files.v1";
 /// The longest code a `wait` carries; a longer one is no code the clients
 /// word.
 const WAIT_CODE_BYTES: usize = 128;
@@ -153,9 +151,6 @@ pub(crate) struct AgentActivityV1 {
     /// or the failed turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) attention_id: Option<String>,
-    /// The request needs a file list. Only sent in the files form.
-    #[serde(skip)]
-    pub(crate) needs_files: bool,
     /// When the open request `attention_id` names began, or the turn it names
     /// failed (#4550), in Unix milliseconds. The feed sends it only in its
     /// since form, as it does `reason_code` in its wait form.
@@ -627,7 +622,6 @@ async fn activity(
             .map_err(unavailable)?;
     let mut unconfirmed = false;
     let mut at_limit = false;
-    let mut needs_files = false;
     let mut attention_since_ms = None;
     let mut held_until_ms = None;
     let mut turn_failure = None;
@@ -677,15 +671,11 @@ async fn activity(
                     .map(|failure| failure.as_str().to_owned())
             }
             _ => {
-                if let Some(open) = page
+                attention_since_ms = page
                     .pending_requests
                     .iter()
                     .find(|open| Some(&open.request.request_id) == outcome.attention_id.as_ref())
-                {
-                    attention_since_ms = u64::try_from(open.request.created_at_ms).ok();
-                    needs_files =
-                        dure_phone_hub::agent_chat::permission_needs_files(&open.request.payload);
-                }
+                    .and_then(|open| u64::try_from(open.request.created_at_ms).ok());
                 outcome.attention_id.map(|id| id.as_str().to_owned())
             }
         };
@@ -730,7 +720,6 @@ async fn activity(
             "waiting"
         },
         attention: attention.as_str(),
-        needs_files,
         attention_id,
         compacting_since_ms,
         held_until_ms,
@@ -780,15 +769,12 @@ enum Form {
     Since,
     Compaction,
     Failure,
-    Files,
 }
 
 impl Form {
     fn asked(required: &[String]) -> Self {
         let asks = |form| required.iter().any(|capability| capability == form);
-        if asks(FILES_CAPABILITY) {
-            Self::Files
-        } else if asks(FAILURE_CAPABILITY) {
+        if asks(FAILURE_CAPABILITY) {
             Self::Failure
         } else if asks(COMPACTION_CAPABILITY) {
             Self::Compaction
@@ -886,12 +872,9 @@ fn records(agents: &[AgentActivityV1], form: Form) -> Value {
 /// drops the wait it had. A code that isn't a plain token is left out, and
 /// the kind still says the prompt waits. The since form also says when the
 /// open request began (#4149), or the turn failed (#4550); the failure form
-/// says why it did. The files form also says which permissions need the card.
+/// says why it did.
 fn record(agent: &AgentActivityV1, form: Form) -> Value {
     let mut record = json!(agent);
-    if form >= Form::Files && agent.attention == "approval_required" {
-        record["needsFiles"] = json!(agent.needs_files);
-    }
     if form >= Form::Failure
         && let Some(failure) = &agent.turn_failure
     {
@@ -960,7 +943,6 @@ mod tests {
             reason_check: None,
             wait_kind: None,
             cloud_turn_unconfirmed: false,
-            needs_files: false,
             at_limit: false,
         };
         assert_eq!(
@@ -1023,7 +1005,6 @@ mod tests {
             reason_check: None,
             wait_kind: Some("login"),
             cloud_turn_unconfirmed: false,
-            needs_files: false,
             at_limit: false,
         };
         let body = event_body(
@@ -1076,7 +1057,6 @@ mod tests {
             reason_check: check,
             wait_kind,
             cloud_turn_unconfirmed: false,
-            needs_files: false,
             at_limit: false,
         };
         let sent = |agent: AgentActivityV1| {
@@ -1185,15 +1165,11 @@ mod tests {
             wait_kind: Some("resume"),
             // The app reads this from the conversation: no form sends it.
             cloud_turn_unconfirmed: true,
-            needs_files: false,
             at_limit: true,
         };
         let form = |capabilities: &[&str]| {
             Form::asked(&capabilities.iter().map(|&it| it.into()).collect::<Vec<_>>())
         };
-        let files = form(&["agent_conversation.activity.files.v1"]);
-        assert_eq!(record(&asking, files)["needsFiles"], false);
-        assert!(record(&asking, Form::Failure).get("needsFiles").is_none());
         let asked = record(
             &asking,
             form(&["agent_conversation.activity.v1", SINCE_CAPABILITY]),
