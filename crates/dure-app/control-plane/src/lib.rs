@@ -72,6 +72,7 @@ mod agent_spawn_structured;
 mod agent_spawn_support;
 mod asked_folders;
 mod attach_progress;
+mod backend_dispatch_error;
 pub mod backend_log;
 #[cfg(unix)]
 mod backend_runtime_root;
@@ -100,6 +101,7 @@ mod codex_structured_connection;
 mod codex_timeline_bridge;
 mod dispatch_deadlines;
 mod exact_path;
+mod file_access;
 mod first_prompt;
 #[cfg(test)]
 mod fixture_executable;
@@ -294,7 +296,9 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Duration, timeout};
 
-pub(crate) use exact_path::may_run;
+use backend_dispatch_error::{BackendDispatchError, BackendFailureDispositionV1};
+pub(crate) use file_access::may_run;
+use file_access::{made_or_opened, owner_append_file, owner_file};
 use project_catalog::{register_project, valid_project_id, valid_project_path};
 use wall_clock::now_ms;
 mod control_plane_build_identity;
@@ -1190,23 +1194,6 @@ pub fn decode_gateway_socket_hex(value: &str) -> Result<PathBuf, ControlPlaneErr
     Ok(path)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum BackendFailureDispositionV1 {
-    Unassigned,
-    StaleGeneration,
-    RetrySame,
-    Terminal,
-}
-
-#[derive(Clone, Debug)]
-struct BackendDispatchError {
-    code: String,
-    message: String,
-    details: Option<Value>,
-    disposition: BackendFailureDispositionV1,
-}
-
 impl BackendDispatchError {
     /// Nothing is known to have changed: the same request may be sent again.
     fn retry_same(code: &str, message: &str) -> Self {
@@ -1263,28 +1250,6 @@ impl BackendDispatchError {
             self.disposition = BackendFailureDispositionV1::Terminal;
         }
         self
-    }
-}
-
-impl From<String> for BackendDispatchError {
-    fn from(message: String) -> Self {
-        let code = message
-            .split(':')
-            .next()
-            .unwrap_or("backend_operation_failed")
-            .to_string();
-        Self {
-            code,
-            message,
-            details: None,
-            disposition: BackendFailureDispositionV1::RetrySame,
-        }
-    }
-}
-
-impl From<&str> for BackendDispatchError {
-    fn from(message: &str) -> Self {
-        message.to_string().into()
     }
 }
 
@@ -1464,54 +1429,6 @@ fn ensure_backend_root(
     home: &Path,
 ) -> Result<backend_runtime_root::BackendRuntimeRoot, ControlPlaneError> {
     backend_runtime_root::ensure(home)
-}
-
-fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
-    checked_owner_file(OpenOptions::new().read(true).write(true), path)
-}
-
-/// [`owner_file`], opened to append.
-fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
-    checked_owner_file(OpenOptions::new().read(true).append(true), path)
-}
-
-/// Opens or creates the owner-only regular file at `path` with `options`,
-/// never through a link.
-fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, ControlPlaneError> {
-    #[cfg(unix)]
-    let file = options
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)?;
-    #[cfg(windows)]
-    let file = made_or_opened(options, path)?;
-    let entry = Entry::of(&file)?;
-    if !entry.metadata().is_file() {
-        return Err(ControlPlaneError::Invalid(
-            "backend file must be a regular file",
-        ));
-    }
-    if !entry.owner_only() {
-        return Err(ControlPlaneError::Invalid(
-            "backend file must be owner-only",
-        ));
-    }
-    Ok(file)
-}
-
-/// Opens the file at `path` with `options`, never through a link, and makes it
-/// first, private, when nothing is there.
-fn made_or_opened(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    use dure_private_files::{create_private_file, open_without_following};
-    match create_private_file(path) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            Entry::kept_at(path)?;
-        }
-        Err(error) => return Err(error),
-    }
-    open_without_following(path, options)
 }
 
 /// Opens or creates the store file at `path`, in the backend's private folder,

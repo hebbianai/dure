@@ -155,13 +155,13 @@ mod live {
         let notify = move || {
             #[cfg(windows)]
             {
-                use crate::full_window::{reopen_main, FullWindows, MAIN_WINDOW_LABEL};
+                use crate::full_window::{reopen_main, OpenedWindows, MAIN_WINDOW_LABEL};
 
                 // A live torn-out window brings itself forward when it takes
                 // the click. Leave an orphaned message to any open window.
                 let gone = window_gone(&owner);
                 if (owner == MAIN_WINDOW_LABEL && (!gone || !any_window))
-                    || (gone && app.state::<FullWindows>().any_open().is_none())
+                    || (gone && app.state::<OpenedWindows>().any_open().is_none())
                 {
                     reopen_main(app);
                 }

@@ -2,12 +2,13 @@
 
 // Only the executable permission check and the fixture writer are needed.
 #[allow(dead_code)]
-#[path = "../src/exact_path.rs"]
-mod exact_path;
+#[path = "../src/file_access.rs"]
+mod file_access;
 #[allow(dead_code)]
 #[path = "../src/fixture_executable.rs"]
 mod fixture_executable;
-use exact_path::may_run;
+use dure_control_plane::ControlPlaneError;
+use file_access::may_run;
 
 // These tests start a relay session directly, without the command-line parser.
 #[allow(dead_code)]
