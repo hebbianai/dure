@@ -39,7 +39,7 @@ const MAX_START_BODY_BYTES: usize = 32 * 1024;
 /// Typed wire contract for the `start` object stored in `agent_start_queue`.
 /// Mirrors `agent_start::Start` + `AgentSpawnPreviewBody` so every field is
 /// validated once at `enqueue` rather than coerced piecemeal later.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct QueuedStartBody {
     pub(super) schema_version: u16,

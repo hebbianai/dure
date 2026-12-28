@@ -979,7 +979,7 @@ async fn execute_queued_start(
         serde_json::from_value(applied["receipt"].clone())
             .map_err(|_| BackendDispatchError::from("agent_spawn_plan_invalid"))?;
 
-    let is_terminal = applied_receipt.plan.interaction_profile()
+    let is_terminal = applied_receipt.plan.launch.interaction_profile()
         == dure_app::AgentInteractionProfileV1::NativeCli;
     match applied_receipt.state {
         AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {

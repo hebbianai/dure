@@ -3,7 +3,7 @@
 // moves up, takes out and changes the concurrency limit.
 
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
-import { sendDeliveryUnsupported } from "./agent-spawn-query.mjs";
+import { sendDeliveryUnsupported } from "./send-delivery.mjs";
 import { AGENT_SPAWN_UNATTENDED_CAPABILITY, startRequest } from "./agent-start-query.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
