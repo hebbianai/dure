@@ -375,6 +375,12 @@ async fn only_a_newly_admitted_input_takes_its_routes_mark() {
         .await
         .unwrap();
     assert_eq!(marks(&store).await, vec!["input-queued".to_string()]);
+    let session = input("queued").interaction_session_id;
+    for (name, is_theirs) in [("queued", true), ("unmarked", false), ("other", false)] {
+        let message = input(name).client_message_id;
+        let read = store.agent_input_is_the_persons(&session, &message).await;
+        assert_eq!(read.unwrap(), is_theirs, "{name}");
+    }
 }
 
 #[tokio::test]

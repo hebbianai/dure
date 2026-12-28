@@ -285,7 +285,8 @@ async function reuseManagedAgent(
 		reused = exactPane.agent;
 	}
 
-	if (prompt) await deps.sendInput(reused, prompt, true);
+	if (prompt)
+		await deps.sendInput(reused, prompt, true, undefined, { automated: true });
 	return reused;
 }
 
@@ -347,7 +348,9 @@ export async function reuseAgentByName(
 		);
 	}
 	if (request.prompt) {
-		await sendHmuxAgentCommandInput(existing, request.prompt, true);
+		await sendHmuxAgentCommandInput(existing, request.prompt, true, undefined, {
+			automated: true,
+		});
 	}
 	return existing;
 }

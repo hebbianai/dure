@@ -166,7 +166,7 @@ pub(super) struct ServedHub<'a> {
     pub untold: Option<&'a super::untold::Untold>,
     /// The notices its phones may read. None: it keeps none, and a phone's
     /// question reads as unknown.
-    pub notices: Option<&'a super::notice::NoticeStore>,
+    pub notices: Option<&'a Arc<super::notice::NoticeStore>>,
     /// The server keys that wait on the person, and who answers them. None:
     /// no desktop app publishes any here.
     pub key_asks: Option<&'a super::ssh_key_asks::KeyAsks>,
@@ -390,7 +390,7 @@ impl HubServices {
             push: self.push.as_deref(),
             codes: self.codes.as_deref(),
             untold: self.untold.as_deref(),
-            notices: self.notices.as_deref(),
+            notices: self.notices.as_ref(),
             key_asks: self.key_asks.as_ref(),
             folder_questions: self.folder_questions.as_ref(),
         }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent_compaction::handover::{TEST_CLOCK, advance, ask};
+use crate::agent_compaction::handover::TEST_CLOCK;
 use dure_app_sqlite::ContextStep;
 
 const FRESH: &str = "019f0000-0000-7000-8000-000000000190";
