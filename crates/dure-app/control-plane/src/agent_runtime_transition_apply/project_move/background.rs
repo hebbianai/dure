@@ -500,10 +500,11 @@ async fn list(
         .clear_env()
         .env("DISABLE_AUTOUPDATER", "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
-    for name in ["PATH", crate::person_home::VARIABLE] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
+    if let Some(path) = hebbian_bounded_process::person_launch::search_path() {
+        command.env("PATH", path);
+    }
+    if let Some(home) = std::env::var_os(crate::person_home::VARIABLE) {
+        command.env(crate::person_home::VARIABLE, home);
     }
     for (name, value) in environment.values() {
         command.env(name, value);

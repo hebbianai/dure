@@ -22,16 +22,17 @@ use crate::managed_structured_runtime;
 
 use super::{
     BACKEND_ID, ControlPlaneError, MAX_ACTIVE_CONNECTIONS, MAX_ACTIVE_REQUESTS,
-    MAX_ACTIVE_SUBSCRIPTIONS, SERVICE_DESCRIPTOR_SCHEMA_VERSION, ServeOptions, ServiceDescriptor,
-    ServiceState, agent_conversation, agent_conversation_api, agent_operation_lock,
-    agent_runtime_recovery, assert_owner_directory, assert_owner_regular_file,
-    candidate_descriptor_path, control_plane_build_id, descriptor_hmux_identity,
-    descriptor_socket_path_is_valid, ensure_backend_root, handle_connection, now_ms, owner_file,
-    owner_store_file, provider_credential_profile, provider_extension, random_generation,
-    read_descriptor, read_replacement_intent, resolve_control_plane_executable_identity,
-    resolve_hmux_toolchain_identity, runtime_extension, schedule_runtime,
-    structured_provider_composition, structured_provider_runtime, valid_generation,
-    valid_replacement_direction, workflow_launch, workspace_git, write_descriptor,
+    MAX_ACTIVE_SUBSCRIPTIONS, MAX_ACTIVE_TURNS, SERVICE_DESCRIPTOR_SCHEMA_VERSION, ServeOptions,
+    ServiceDescriptor, ServiceState, agent_conversation, agent_conversation_api,
+    agent_operation_lock, agent_runtime_recovery, assert_owner_directory,
+    assert_owner_regular_file, candidate_descriptor_path, control_plane_build_id,
+    descriptor_hmux_identity, descriptor_socket_path_is_valid, ensure_backend_root,
+    handle_connection, now_ms, owner_file, owner_store_file, provider_credential_profile,
+    provider_extension, random_generation, read_descriptor, read_replacement_intent,
+    resolve_control_plane_executable_identity, resolve_hmux_toolchain_identity, runtime_extension,
+    schedule_runtime, structured_provider_composition, structured_provider_runtime,
+    valid_generation, valid_replacement_direction, workflow_launch, workspace_git,
+    write_descriptor,
 };
 
 mod bound_socket;
@@ -360,6 +361,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::first_prompt::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::pull_requests::follow::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::pull_requests::review::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::agent_lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
@@ -1006,7 +1008,9 @@ async fn prepare_control_plane(
         // the last still has someone to hear the answer.
         stop_slots: Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS)),
         subscription_slots: Arc::new(Semaphore::new(MAX_ACTIVE_SUBSCRIPTIONS)),
+        turn_slots: Arc::new(Semaphore::new(MAX_ACTIVE_TURNS)),
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
+        heavy_turns: Arc::new(crate::heavy_turn::HeavyTurns::load(&root)),
         storage_inspection: Default::default(),
         replacement: replacement::Replacement::of(replaced),
         stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,

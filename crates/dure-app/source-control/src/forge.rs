@@ -42,7 +42,7 @@ pub use host::repository_host;
 pub use head_pull_requests::{
     ForgeRateLimit, HeadPullRequest, HeadPullRequestChecks, HeadPullRequestEvent,
     HeadPullRequestQuery, HeadPullRequestTimeline, HeadPullRequests, HeadReview, HeadReviews,
-    MAX_HEAD_BRANCHES,
+    HeadRevision, MAX_HEAD_BRANCHES,
 };
 
 /// Variables every `gh` Dure runs gets, so a prompt can never park a request
@@ -250,6 +250,9 @@ impl Forge {
 
     fn command<S: AsRef<OsStr>>(&self, directory: &Path, arguments: &[S]) -> CommandSpec {
         let mut command = CommandSpec::new(&self.program);
+        if let Some((key, path)) = hebbian_bounded_process::person_launch::path_override() {
+            command.env(key, path);
+        }
         command
             .current_dir(directory)
             .args(arguments)

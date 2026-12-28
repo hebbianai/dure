@@ -94,6 +94,8 @@ export interface AgentAccountSwitch {
 		sourceId: string | undefined,
 		targetId: string,
 	): boolean;
+	/** The agent's own logins, for a move to another provider (#2857). */
+	readonly own: Pick<AgentAccountChoices, "backend" | "inRecoveryGroup">;
 	/** A pending switch, a failure or an open menu keeps the control shown. */
 	readonly mustShow: boolean;
 	/** The accounts dialog the switcher opens, while it is open. */
@@ -547,6 +549,7 @@ export function useAgentAccountSwitch({
 				}
 			: undefined,
 		recoveryGroupAllows: accountChoices.recoveryGroupAllows,
+		own: accountChoices,
 		mustShow: !!pendingCredentialSwitch || !!accountFailure || accountMenuOpen,
 		// The sign-in keeps its place beside the others: closing one of them
 		// must not start it again.

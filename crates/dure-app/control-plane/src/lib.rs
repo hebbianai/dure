@@ -27,6 +27,7 @@ mod agent_manager;
 mod agent_mute;
 mod agent_name;
 mod agent_operation_lock;
+mod agent_process;
 mod agent_read;
 mod agent_runtime_api;
 mod agent_runtime_at_rest;
@@ -109,6 +110,7 @@ mod fixture_stream;
 mod folder_questions;
 mod gateway;
 mod generation_lock;
+mod heavy_turn;
 #[cfg(unix)]
 mod held_process;
 #[cfg(windows)]
@@ -150,9 +152,6 @@ mod managed_stop;
 mod managed_structured_runtime;
 pub mod mcp_stdio_relay;
 mod message_sender;
-pub mod opencode_connection_driver;
-mod opencode_session_client;
-mod opencode_timeline_bridge;
 mod orchestration_context_batch;
 mod orchestration_event_batch;
 mod orchestration_event_inspection;
@@ -357,9 +356,11 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
 const WORKFLOW_REQUEST_DEADLINE: Duration = Duration::from_secs(180);
 const MAX_ACTIVE_REQUESTS: usize = 16;
 const MAX_ACTIVE_SUBSCRIPTIONS: usize = 64;
-// Long-lived observers must not consume the admission budget ordinary framed
-// requests need to inspect, mutate, or close those same conversations.
-const MAX_ACTIVE_CONNECTIONS: usize = MAX_ACTIVE_SUBSCRIPTIONS + MAX_ACTIVE_REQUESTS;
+const MAX_ACTIVE_TURNS: usize = heavy_turn::MAX_ACTIVE_TURNS;
+// Long-lived observers and heavy-command turns must not consume the admission
+// budget ordinary framed requests need.
+const MAX_ACTIVE_CONNECTIONS: usize =
+    MAX_ACTIVE_SUBSCRIPTIONS + MAX_ACTIVE_REQUESTS + MAX_ACTIVE_TURNS;
 const PERSISTENT_CONNECTION_CAPABILITY: &str = "backend.connection.persistent";
 const PERSISTENT_CONNECTION_MODE: &str = "persistent_v1";
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -968,7 +969,9 @@ struct ServiceState {
     /// For requests to stop: work that never ends may hold every other slot.
     stop_slots: Arc<Semaphore>,
     subscription_slots: Arc<Semaphore>,
+    turn_slots: Arc<Semaphore>,
     connection_slots: Arc<Semaphore>,
+    heavy_turns: Arc<heavy_turn::HeavyTurns>,
     storage_inspection: storage_api::InspectionWalk,
     replacement: replacement::Replacement,
     /// How long a terminal's stop is asked again while its outcome is
@@ -2048,98 +2051,64 @@ async fn query_hmux_for_runtime_transition(
     query_hmux_with_lifecycle(hmux_identity, session_id, workspace_id, stop_fence, true).await
 }
 
-async fn query_hmux_with_lifecycle(
-    hmux_identity: &HmuxToolchainIdentity,
-    session_id: &str,
-    workspace_id: &str,
-    stop_fence: &HmuxStopFence,
-    allow_exited: bool,
-) -> Result<HmuxSessionInspection, HmuxSessionInspectionFailure> {
-    #[cfg(test)]
-    let _test_query_guard = HMUX_TEST_QUERY_LOCK.lock().await;
-    if !hmux_toolchain_metadata_matches(hmux_identity)
-        .map_err(|_| HmuxSessionInspectionFailure::RuntimeIdentityChanged)?
-    {
-        return Err(HmuxSessionInspectionFailure::RuntimeIdentityChanged);
+enum BoundedHmuxCommandError {
+    IdentityChanged,
+    Unavailable,
+    OutputLimit,
+    Timeout,
+    Failed,
+}
+
+struct BoundedHmuxProcess {
+    child: tokio::process::Child,
+    group: Option<owned_process_group::OwnedProcessGroup>,
+}
+
+impl BoundedHmuxProcess {
+    fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        let child = owned_process_group::OwnedProcessGroup::lead(command).spawn()?;
+        let group = owned_process_group::OwnedProcessGroup::of(&child);
+        Ok(Self { child, group })
     }
-    let mut command = Command::new(&hmux_identity.executable_path);
-    command
-        .kill_on_drop(true)
-        .env_remove("DURE_HMUX_BIN")
-        .env_remove("HMUX_DISCOVERY_ROOT")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .arg("--discovery-root")
-        .arg(&hmux_identity.discovery_root)
-        .args([
-            "--json",
-            "session",
-            "show",
-            session_id,
-            "--workspace",
-            workspace_id,
-        ]);
-    let mut child = command
-        .spawn()
-        .map_err(|_| HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or(HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-    let budget = HMUX_QUERY_TIMEOUT;
-    #[cfg(test)]
-    let budget = workflow_tests::hmux_query::QUERY_TIMEOUT
-        .try_with(|limit| *limit)
-        .unwrap_or(budget);
-    let output = timeout(budget, async {
-        let mut bytes = Vec::new();
-        let mut bounded = (&mut stdout).take(MAX_HMUX_OUTPUT_BYTES as u64 + 1);
-        bounded
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|_| HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-        if bytes.len() > MAX_HMUX_OUTPUT_BYTES {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err(HmuxSessionInspectionFailure::DescriptorUnavailable);
+
+    fn end_group(&mut self) {
+        let Some(group) = self.group.take() else {
+            return;
+        };
+        // On Unix, the PID of a child that was already reaped may be reused.
+        #[cfg(unix)]
+        if self.child.id().is_none() {
+            std::mem::forget(group);
+            return;
         }
-        let status = child
-            .wait()
-            .await
-            .map_err(|_| HmuxSessionInspectionFailure::DescriptorUnavailable)?;
-        Ok((status, bytes))
-    })
-    .await
-    .map_err(|_| HmuxSessionInspectionFailure::DescriptorTimeout)??;
-    if !output.0.success() {
-        return Err(HmuxSessionInspectionFailure::DescriptorUnavailable);
+        drop(group);
     }
-    let expected = ExpectedHmuxSession {
-        session_id,
-        workspace_id,
-        runner_principal: &stop_fence.runner_principal,
-        runner_instance: &stop_fence.runner_instance,
-        channel_epoch: &stop_fence.channel_epoch,
-        host_instance_id: &stop_fence.host_instance_id,
-        terminal_epoch: &stop_fence.terminal_epoch,
-    };
-    if allow_exited {
-        parse_exact_hmux_session_for_transition(&output.1, &expected)
-    } else {
-        parse_exact_hmux_session(&output.1, &expected)
+
+    async fn terminate_and_reap(&mut self) {
+        self.end_group();
+        let _ = self.child.kill().await;
+        let _ = self.child.wait().await;
     }
 }
 
-async fn query_hmux_sessions(
+impl Drop for BoundedHmuxProcess {
+    fn drop(&mut self) {
+        self.end_group();
+    }
+}
+
+async fn run_bounded_hmux_command(
     hmux_identity: &HmuxToolchainIdentity,
     arguments: &[String],
-) -> Result<Value, String> {
+    max_output_bytes: usize,
+    budget: Duration,
+) -> Result<Vec<u8>, BoundedHmuxCommandError> {
     #[cfg(test)]
     let _test_query_guard = HMUX_TEST_QUERY_LOCK.lock().await;
     if !hmux_toolchain_metadata_matches(hmux_identity)
-        .map_err(|_| "hmux_session_runtime_identity_changed".to_string())?
+        .map_err(|_| BoundedHmuxCommandError::IdentityChanged)?
     {
-        return Err("hmux_session_runtime_identity_changed".into());
+        return Err(BoundedHmuxCommandError::IdentityChanged);
     }
     let mut command = Command::new(&hmux_identity.executable_path);
     command
@@ -2152,37 +2121,116 @@ async fn query_hmux_sessions(
         .arg(&hmux_identity.discovery_root)
         .arg("--json")
         .args(arguments);
-    let mut child = command
-        .spawn()
-        .map_err(|_| "hmux_session_query_unavailable".to_string())?;
-    let mut stdout = child
+    let mut process = BoundedHmuxProcess::spawn(&mut command)
+        .map_err(|_| BoundedHmuxCommandError::Unavailable)?;
+    let mut stdout = process
+        .child
         .stdout
         .take()
-        .ok_or_else(|| "hmux_session_query_unavailable".to_string())?;
-    let output = timeout(HMUX_QUERY_TIMEOUT, async {
+        .ok_or(BoundedHmuxCommandError::Unavailable)?;
+    let output = match timeout(budget, async {
         let mut bytes = Vec::new();
-        let mut bounded = (&mut stdout).take(MAX_HMUX_SESSION_OUTPUT_BYTES as u64 + 1);
+        let mut bounded = (&mut stdout).take(max_output_bytes as u64 + 1);
         bounded
             .read_to_end(&mut bytes)
             .await
-            .map_err(|_| "hmux_session_query_unavailable".to_string())?;
-        if bytes.len() > MAX_HMUX_SESSION_OUTPUT_BYTES {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            return Err("hmux_session_query_output_limit".to_string());
+            .map_err(|_| BoundedHmuxCommandError::Unavailable)?;
+        if bytes.len() > max_output_bytes {
+            return Err(BoundedHmuxCommandError::OutputLimit);
         }
-        let status = child
+        let status = process
+            .child
             .wait()
             .await
-            .map_err(|_| "hmux_session_query_unavailable".to_string())?;
+            .map_err(|_| BoundedHmuxCommandError::Unavailable)?;
         Ok((status, bytes))
     })
     .await
-    .map_err(|_| "hmux_session_query_timeout".to_string())??;
+    {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => {
+            process.terminate_and_reap().await;
+            return Err(error);
+        }
+        Err(_) => {
+            process.terminate_and_reap().await;
+            return Err(BoundedHmuxCommandError::Timeout);
+        }
+    };
+    process.end_group();
     if !output.0.success() {
-        return Err("hmux_session_query_failed".into());
+        return Err(BoundedHmuxCommandError::Failed);
     }
-    serde_json::from_slice(&output.1).map_err(|_| "hmux_session_payload_invalid".to_string())
+    Ok(output.1)
+}
+
+async fn query_hmux_with_lifecycle(
+    hmux_identity: &HmuxToolchainIdentity,
+    session_id: &str,
+    workspace_id: &str,
+    stop_fence: &HmuxStopFence,
+    allow_exited: bool,
+) -> Result<HmuxSessionInspection, HmuxSessionInspectionFailure> {
+    let budget = HMUX_QUERY_TIMEOUT;
+    #[cfg(test)]
+    let budget = workflow_tests::hmux_query::QUERY_TIMEOUT
+        .try_with(|limit| *limit)
+        .unwrap_or(budget);
+    let arguments = [
+        "session".to_string(),
+        "show".to_string(),
+        session_id.to_string(),
+        "--workspace".to_string(),
+        workspace_id.to_string(),
+    ];
+    let bytes = run_bounded_hmux_command(hmux_identity, &arguments, MAX_HMUX_OUTPUT_BYTES, budget)
+        .await
+        .map_err(|error| match error {
+            BoundedHmuxCommandError::IdentityChanged => {
+                HmuxSessionInspectionFailure::RuntimeIdentityChanged
+            }
+            BoundedHmuxCommandError::Timeout => HmuxSessionInspectionFailure::DescriptorTimeout,
+            BoundedHmuxCommandError::Unavailable
+            | BoundedHmuxCommandError::OutputLimit
+            | BoundedHmuxCommandError::Failed => {
+                HmuxSessionInspectionFailure::DescriptorUnavailable
+            }
+        })?;
+    let expected = ExpectedHmuxSession {
+        session_id,
+        workspace_id,
+        runner_principal: &stop_fence.runner_principal,
+        runner_instance: &stop_fence.runner_instance,
+        channel_epoch: &stop_fence.channel_epoch,
+        host_instance_id: &stop_fence.host_instance_id,
+        terminal_epoch: &stop_fence.terminal_epoch,
+    };
+    if allow_exited {
+        parse_exact_hmux_session_for_transition(&bytes, &expected)
+    } else {
+        parse_exact_hmux_session(&bytes, &expected)
+    }
+}
+
+async fn query_hmux_sessions(
+    hmux_identity: &HmuxToolchainIdentity,
+    arguments: &[String],
+) -> Result<Value, String> {
+    let bytes = run_bounded_hmux_command(
+        hmux_identity,
+        arguments,
+        MAX_HMUX_SESSION_OUTPUT_BYTES,
+        HMUX_QUERY_TIMEOUT,
+    )
+    .await
+    .map_err(|error| match error {
+        BoundedHmuxCommandError::IdentityChanged => "hmux_session_runtime_identity_changed",
+        BoundedHmuxCommandError::Unavailable => "hmux_session_query_unavailable",
+        BoundedHmuxCommandError::OutputLimit => "hmux_session_query_output_limit",
+        BoundedHmuxCommandError::Timeout => "hmux_session_query_timeout",
+        BoundedHmuxCommandError::Failed => "hmux_session_query_failed",
+    })?;
+    serde_json::from_slice(&bytes).map_err(|_| "hmux_session_payload_invalid".to_string())
 }
 
 async fn list_sessions(state: &ServiceState, body: SessionsListBody) -> Result<Value, String> {
@@ -4482,6 +4530,12 @@ async fn dispatch_authorized(
     authority: BackendRequestAuthority,
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
+    if matches!(
+        request.operation.as_str(),
+        pull_requests::review::REVIEW | pull_requests::review::ANSWER
+    ) {
+        return boxed_operation(|| pull_requests::review::dispatch(state, request, None)).await;
+    }
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
     }
@@ -4589,6 +4643,9 @@ async fn dispatch_authorized(
         }
         "work_claim.put" | "work_claim.list" | "work_claim.release" => {
             boxed_operation(|| work_claim::invoke(state, &request.operation, &request.body)).await
+        }
+        heavy_turn::LIST_OPERATION | heavy_turn::CONFIGURE_OPERATION => {
+            boxed_operation(|| heavy_turn::invoke(state, &request.operation, &request.body)).await
         }
         storage_api::INSPECT_OPERATION | storage_api::RECLAIM_OPERATION => {
             boxed_operation(|| storage_api::invoke(state, &request.operation, &request.body)).await
@@ -5369,7 +5426,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let mut stream = stream.check().await?;
         // Which process connected, and when it started: an agent's secret goes
         // only to its own session (#2843).
-        let peer = phone_hub::personal_secret::peer_of(&stream);
+        let peer = agent_process::peer_of(&stream);
         first_line(&mut stream, &mut first.0, limit).await?;
         io::Result::Ok((stream, peer))
     };
@@ -5406,7 +5463,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         // when it goes, however the request ends (#2843). It is served once
         // this build advertises it, one request a connection.
         let secret = request.operation == phone_hub::personal_secret::OPERATION;
-        let mail = request.operation == apps::OPERATION;
+        let mail = apps::operation(&request.operation);
         if persistent && !secret && !mail {
             received.0.clear();
         }
@@ -5414,6 +5471,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         let secret_body = secret.then(|| Wiped::new(std::mem::take(&mut request.body)));
         let alone = !persistent && !requests_persistent_connection(&request);
         let serve_secret = secret && phone_hub::personal_secret::served() && alone;
+        if request.operation == dure_app::app_sign_in::relay::REGISTER {
+            if alone && validate_request(&request, &state).is_ok() {
+                let _ = apps::register(&state, reader, request).await;
+            }
+            return Ok(());
+        }
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }
@@ -5442,6 +5505,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
         }
         if request.operation == agent_read::SUBSCRIBE_OPERATION {
             return agent_read::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == heavy_turn::ACQUIRE_OPERATION {
+            return heavy_turn::handle_acquire(state, reader, request).await;
         }
         // Off, it is an operation this backend does not know.
         if request.operation == phone_hub::notices::SUBSCRIBE_OPERATION
@@ -5479,14 +5545,26 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UncheckedStream) ->
                         // The same process still, now that its request is read:
                         // on macOS the kernel names who last used its end (#2843).
                         let peer = peer.clone().filter(|peer| {
-                            (serve_secret || (mail && alone))
-                                && phone_hub::personal_secret::peer_of(reader.get_ref()).as_ref()
-                                    == Some(peer)
+                            (serve_secret
+                                || (alone
+                                    && (mail
+                                        || request.operation == pull_requests::review::ANSWER)))
+                                && agent_process::peer_of(reader.get_ref()).as_ref() == Some(peer)
                         });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 // Served on this socket alone, where the
                                 // caller's process is known.
+                                if request.operation == pull_requests::review::ANSWER {
+                                    return boxed_operation(|| {
+                                        pull_requests::review::dispatch(
+                                            &dispatch_state,
+                                            &request,
+                                            peer.as_ref(),
+                                        )
+                                    })
+                                    .await;
+                                }
                                 if mail {
                                     return apps::read(&dispatch_state, peer.as_ref(), &request)
                                         .await;

@@ -9,6 +9,7 @@ mod app_instance;
 mod app_update;
 mod app_run_record;
 pub mod app_sign_in;
+mod mail;
 mod worktree_release;
 mod app_home;
 #[cfg(test)]
@@ -1417,8 +1418,8 @@ async fn usage_recent(
 
 /// 최근 N일 사용량 통계 (세션·턴·일별 포함) — 설정 '통계 및 사용량' 페이지용.
 #[tauri::command]
-async fn usage_stats(days: u64) -> Result<usage::UsageStats, String> {
-    tauri::async_runtime::spawn_blocking(move || usage::usage_stats(days.clamp(1, 365)))
+async fn usage_stats(days: u64, sources: usage::LogSources) -> Result<usage::UsageStats, String> {
+    tauri::async_runtime::spawn_blocking(move || usage::usage_stats(days.clamp(1, 365), sources))
         .await
         .map_err(|error| format!("usage stats task failed: {error}"))
 }
@@ -2242,6 +2243,8 @@ pub fn run() {
             return;
         }
     };
+    #[cfg(windows)]
+    launch_environment::offer_dure_command(&app_instance.channel().name);
     let mut app_run = app_run_record::AppRunRecord::begin(&app_instance.channel().control_dir);
     dropped_files::tidy_attachment_folders();
     dure_backend_transport::remove_left_ssh_folders_in_background();
@@ -2291,6 +2294,7 @@ pub fn run() {
         .manage(plugin_issue_tracker::DureIssueTrackerState::default())
         .manage(mobile_pairing::PairingProcess::default())
         .manage(durable_writes::DurableWrites::default())
+        .manage(mail::Mail::default())
         .manage(hub::commands::HubState::default())
         .manage(agent_notice::AgentNoticeLimiter::default())
         .manage(remote_ports::RemotePortForwards::default())
@@ -2325,6 +2329,7 @@ pub fn run() {
                 listen_for_reopen(app.handle(), name);
             }
             awake::start(app.handle());
+            mail::start(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
             dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());
@@ -2397,6 +2402,17 @@ pub fn run() {
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
             hub::personal::hub_personal,
+            hub::work_video::open_work_video,
+            hub::work_video::close_work_video,
+            mail::mail_supported,
+            mail::mail_connections,
+            mail::mail_connect,
+            mail::issues_connect,
+            mail::mail_projects,
+            mail::mail_project,
+            mail::mail_reconnect,
+            mail::mail_disconnect,
+            mail::mail_retry,
             hub::kept_values::kept_values,
             hub::kept_values::kept_value_give,
             hub::team_commands::hub_team_create,
@@ -2607,7 +2623,11 @@ pub fn run() {
             ssh_copy_account,
             read_clipboard_files,
             dictation::dictation_status,
+            dictation::dictation_models,
+            dictation::dictation_model_select,
+            dictation::dictation_model_remove,
             dictation::dictation_model_download,
+            dictation::dictation_model_download_cancel,
             dictation::dictation_start,
             dictation::dictation_cancel,
             dictation::dictation_finish,
@@ -2618,6 +2638,7 @@ pub fn run() {
             dropped_files::save_received_copy,
             dropped_files::save_temp_files,
             dropped_files::save_received_file,
+            dropped_files::open_received_video,
             dropped_files::save_files_to_directory,
             dropped_files::ssh_upload_files_to_directory,
             dropped_files::ssh_upload_files_to_temp_directory,

@@ -42,6 +42,7 @@ const calls = vi.hoisted(() => ({
 	move: vi.fn<AccountMove>(),
 	logins: vi.fn<(profileId?: string) => unknown>(),
 	launch: vi.fn<() => unknown>(),
+	movesTerminals: vi.fn(async (_profileId: string) => true),
 	tell: vi.fn<typeof import("@/lib/work/writeFirst").writeFirst>(),
 	toast: vi.fn(),
 	hold: vi.fn<typeof import("@/lib/ipc/dureAgentRuntimeHold").readAgentRuntimeHold>(async () => undefined),
@@ -50,6 +51,10 @@ vi.mock("@/lib/ipc/dureAgentRuntimeHold", () => ({ readAgentRuntimeHold: calls.h
 vi.mock("@/lib/toast", async (original) => ({
 	...(await original<typeof import("@/lib/toast")>()),
 	showErrorToast: calls.toast,
+}));
+vi.mock("@/lib/agents/providerMove", async (original) => ({
+	...(await original<typeof import("@/lib/agents/providerMove")>()),
+	backendMovesTerminals: calls.movesTerminals,
 }));
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: calls.tell }));
 vi.mock("@/components/work/useWorkLaunchSelection", async () => {
@@ -67,7 +72,7 @@ vi.mock("@/lib/agents/agentCredentialPort", () => ({
 }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
-	usageRecent: vi.fn(async () => ({ claudeLogins: usage, antigravityLogins: usage, codexLogins: [], codexAccounts: [], claude: {}, codex: {} })),
+	usageRecent: vi.fn(async () => ({ claudeLogins: usage, antigravityLogins: usage, codexLogins: usage, codexAccounts: [], claude: {}, codex: {} })),
 }));
 vi.mock("@/components/agents/chat/useAgentChatSession", () => ({ useAgentChatSession: () => calls.session() }));
 vi.mock("@/components/work/useWorkSignInBesideSide", () => ({ useWorkSignInBesideSide: () => ({ open: calls.place }) }));
@@ -708,6 +713,74 @@ it.each([
 	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
 });
 
+const toCodex = t("agents.chat.recovery.goOnWith", { provider: "Codex" });
+
+/** Every Claude account at its limit, and a Codex account with room. */
+function codexHasRoom() {
+	useStore.setState({
+		accounts: [
+			{ id: "acc-team", provider: "claude", name: "Team", dir: "/accounts/claude-team" },
+			{ id: "acc-codex", provider: "codex", name: "Codex work", dir: "/accounts/codex-work" },
+		],
+	});
+	usage = [read("acc-team", 100), read("acc-codex", 10)];
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, permissionMode: "auto_edit" }));
+}
+
+it("goes on with Codex in one press where no Claude account has room, and says that it moves (#2857)", async () => {
+	calls.move.mockReturnValue(new Promise(() => {}));
+	codexHasRoom();
+	failedInTerminal("usage_limit", true, 13_101);
+	await screen.findByRole("button", { name: toCodex });
+	await press(toCodex);
+	expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-codex", { targetProviderId: "codex" });
+	expect(screen.getByRole("button", { name: t("agents.chat.recovery.goOnWithMoving", { provider: "Codex" }) })).toBeTruthy();
+	expect(screen.queryByText(t("agents.row.switchingAccount"))).toBeNull();
+});
+
+it("offers Codex too while the agent waits for the reset, and keeps its line without one (#2857)", async () => {
+	const waits = (failedAtMs: number) => {
+		const shown = failedInTerminal(undefined, true, failedAtMs);
+		act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" }, recoveryWaits: { chatty: resetsAtMs }, waitedLimits: { chatty: { agentId: "chatty", terminalEpoch: "epoch-1", attentionId: `failed-${failedAtMs}`, resetsAtMs } } }));
+		return shown;
+	};
+	codexHasRoom();
+	const card = waits(13_105);
+	await screen.findByRole("button", { name: toCodex });
+	expect(screen.getByText(t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(resetsAtMs, currentLang()) }), { exact: false })).toBeTruthy();
+	card.unmount();
+	usage = [read("acc-team", 100), read("acc-codex", 100)];
+	waits(13_106);
+	await act(async () => {});
+	await act(async () => {});
+	expect(screen.getByText("the line")).toBeTruthy();
+});
+
+it("says what keeps the agent on Claude, once, and offers the press again (#2857)", async () => {
+	const refusal = new DureBackendRequestError("agent_runtime_source_busy", "busy", { kind: "operation", disposition: "retry_same" });
+	calls.move.mockRejectedValue(new AccountSwitchFailure("account_move_unsent_text", "Unsent text.", refusal));
+	codexHasRoom();
+	failedInTerminal("usage_limit", true, 13_102);
+	await screen.findByRole("button", { name: toCodex });
+	await press(toCodex);
+	expect(await screen.findAllByText(/Unsent text\./)).toHaveLength(1);
+	expect(screen.getByRole("button", { name: toCodex })).toBeTruthy();
+});
+
+it.each([
+	{ why: "an older backend", failedAtMs: 13_103, moves: false, mode: "auto_edit" as const },
+	{ why: "an agent in Plan", failedAtMs: 13_104, moves: true, mode: "plan" as const },
+])("offers no other provider for $why (#2857)", async ({ failedAtMs, moves, mode }) => {
+	calls.movesTerminals.mockResolvedValueOnce(moves);
+	codexHasRoom();
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, permissionMode: mode }));
+	failedInTerminal("usage_limit", true, failedAtMs);
+	await act(async () => {});
+	await act(async () => {});
+	expect(screen.queryByRole("button", { name: toCodex })).toBeNull();
+	expect(screen.getByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeTruthy();
+});
+
 it("keeps the line of an agent in its terminal whose Host gives no reason, or whose account Work can't change", () => {
 	failedInTerminal(undefined, true, 13_003);
 	expect(screen.getByText("the line")).toBeTruthy();
@@ -838,6 +911,10 @@ it("offers the model to a terminal agent that goes on by itself after the reset,
 	// It still says that it goes on by itself, and no other time.
 	expect(screen.queryByText(t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) }))).toBeNull();
 	expect(screen.getByText(t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(continuesAtMs, currentLang()) }), { exact: false })).toBeTruthy();
+	// The phone is offered the same.
+	const phone = render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty?.offer).toMatchObject({ group: claudeGroup, model: "gemini-4-neon" }));
+	phone.unmount();
 	await press(withNeon);
 	expect(switched).toHaveBeenCalledOnce();
 	expect(calls.tell).toHaveBeenCalledOnce();
@@ -854,7 +931,9 @@ it("offers the model to a terminal agent that goes on by itself after the reset,
 	// The wait was for an earlier stop: this error is another one.
 	groupLimit(2);
 	waiting(14_052, "failed-earlier");
+	render(<HubModelOffers />);
 	await act(async () => {});
+	expect(useModelOffers.getState().chatty).toBeUndefined();
 	expect(screen.getByText("the line")).toBeTruthy();
 	expect(screen.queryByRole("button")).toBeNull();
 	act(() => useAgentAttention.setState({ recoveryWaits: {}, waitedLimits: {} }));

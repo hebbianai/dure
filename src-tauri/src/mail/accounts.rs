@@ -1,0 +1,522 @@
+//! Only the system store holds the index. A writable preferences file must
+//! never be enough to grant a project access, even by restoring an old copy.
+
+use super::{oauth, relay::Project, ConnectionIdV1, Service};
+use crate::app_sign_in::SystemSignIns;
+use crate::keystore::Item;
+use dure_app::app_sign_in::relay::{MAX_ISSUE_ACCOUNTS, MAX_MAIL_ACCOUNTS};
+use dure_app::app_sign_in::{Retention, SignIn, SignInStore, StoreError};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use zeroize::Zeroizing;
+
+pub(super) const STORAGE: &str = "storage";
+pub(super) type Result<T> = std::result::Result<T, &'static str>;
+
+// Keychain item names are public attributes. A name alone must never
+// authorize a read or delete. Bind the private index to the high-entropy
+// credential bytes, which only this signed app can read without a prompt.
+#[derive(Clone, Serialize, Deserialize)]
+struct Credential {
+    id: ConnectionIdV1,
+    binding: [u8; 32],
+}
+
+impl Credential {
+    fn new(id: ConnectionIdV1, bytes: &[u8]) -> Self {
+        let binding = Sha256::new()
+            .chain_update(b"dure-mail-credential-v1")
+            .chain_update(id.as_str())
+            .chain_update(bytes)
+            .finalize()
+            .into();
+        Self { id, binding }
+    }
+
+    fn load<S: Vault>(&self, store: &S) -> Result<Option<S::Token>> {
+        match store.load(&self.id) {
+            Ok(bytes) if Self::new(self.id.clone(), &bytes).binding == self.binding => {
+                Ok(Some(bytes))
+            }
+            Err(StoreError::Missing) => Ok(None),
+            _ => Err(STORAGE),
+        }
+    }
+
+    fn remove<S: Vault>(&self, store: &S) -> Result<()> {
+        if self.load(store)?.is_some() {
+            SignIn::saved(self.id.clone())
+                .disconnect(store)
+                .map_err(|_| STORAGE)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Account {
+    #[serde(default, skip_serializing_if = "Service::is_mail")]
+    pub service: Service,
+    pub id: ConnectionIdV1,
+    // A rotated grant can outlive the old one even if the store is locked.
+    #[serde(skip)]
+    renewal: Option<Zeroizing<Vec<u8>>>,
+    credential: Credential,
+    pub name: String,
+    pub address: String,
+    pub projects: BTreeSet<Project>,
+    pub needs_sign_in: bool,
+    pub temporary: bool,
+    pub removing: bool,
+    pub revoked: bool,
+    #[serde(skip)]
+    pub unsaved: bool,
+}
+
+impl Account {
+    pub fn renewal_pending(&self) -> bool {
+        self.renewal.is_some()
+    }
+
+    pub fn permits(&self, service: Service, project: &Project) -> bool {
+        self.service == service && self.active() && self.projects.contains(project)
+    }
+
+    pub fn active(&self) -> bool {
+        !self.unsaved && !self.removing && !self.needs_sign_in && !self.projects.is_empty()
+    }
+
+    pub fn label(&self) -> String {
+        if self.name == self.address {
+            self.name.clone()
+        } else {
+            format!("{} <{}>", self.name, self.address)
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Index {
+    // Private to these two slots. A generation number alone cannot
+    // distinguish our interrupted cleanup from an unrelated item.
+    lineage: [u8; 16],
+    generation: u64,
+    accounts: Vec<Account>,
+    // Previous credentials awaiting cleanup after a successful reconnect.
+    retired: Vec<Credential>,
+}
+
+impl Index {
+    fn clear_previous(&self, store: &impl Vault) -> Result<()> {
+        let slot = self.generation.is_multiple_of(2);
+        if let Some(old) = store.index(slot)? {
+            if old.lineage != self.lineage || old.generation.checked_add(1) != Some(self.generation)
+            {
+                return Err(STORAGE);
+            }
+            store.clear_index(slot)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) trait Vault: SignInStore<Token = Zeroizing<Vec<u8>>> {
+    fn temporary_only(&self) -> bool;
+    fn index(&self, slot: bool) -> Result<Option<Index>>;
+    fn add_index(&self, slot: bool, index: &Index) -> Result<()>;
+    fn clear_index(&self, slot: bool) -> Result<()>;
+}
+
+impl Vault for SystemSignIns {
+    fn temporary_only(&self) -> bool {
+        self.store().is_ok_and(|store| store.absent())
+    }
+    fn index(&self, slot: bool) -> Result<Option<Index>> {
+        match self
+            .store()
+            .and_then(|store| store.read(Item::MailIndex(slot)).map_err(Into::into))
+        {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|_| STORAGE),
+            Err(StoreError::Missing) => Ok(None),
+            Err(_) => Err(STORAGE),
+        }
+    }
+
+    fn add_index(&self, slot: bool, index: &Index) -> Result<()> {
+        let bytes = serde_json::to_vec(index).map_err(|_| STORAGE)?;
+        self.store()
+            .map_err(|_| STORAGE)?
+            .add(Item::MailIndex(slot), &bytes)
+            .map_err(|_| STORAGE)
+    }
+
+    fn clear_index(&self, slot: bool) -> Result<()> {
+        self.store()
+            .map_err(|_| STORAGE)?
+            .remove(Item::MailIndex(slot))
+            .map_err(|_| STORAGE)
+    }
+}
+
+pub(super) struct Accounts<S: Vault> {
+    store: S,
+    current: Index,
+    temporary: BTreeMap<ConnectionIdV1, SignIn<S>>,
+    available: bool,
+    pub revision: u64,
+}
+
+fn random_id() -> Result<ConnectionIdV1> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| STORAGE)?;
+    ConnectionIdV1::parse(&format!("{:032x}", u128::from_le_bytes(bytes))).ok_or(STORAGE)
+}
+
+impl<S: Vault> Accounts<S> {
+    pub fn open(store: S) -> Result<Self> {
+        // A locked store is not an empty one. Never cache a failed read.
+        let available = !store.temporary_only();
+        let mut current = Index::default();
+        if available {
+            for (slot, found) in [store.index(false), store.index(true)]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(index) = found? {
+                    if index.generation % 2 != slot as u64 || index.generation == 0 {
+                        return Err(STORAGE);
+                    }
+                    if index.generation > current.generation {
+                        current = index;
+                    }
+                }
+            }
+            for row in &mut current.accounts {
+                if row.temporary {
+                    return Err(STORAGE);
+                }
+                if row.credential.load(&store)?.is_none() {
+                    row.projects.clear();
+                    row.removing = true;
+                }
+            }
+            // A crash after add but before cleanup may leave both slots.
+            if current.generation > 1 {
+                current.clear_previous(&store)?;
+            }
+            current.retired.retain(|key| key.remove(&store).is_err());
+        }
+        Ok(Self {
+            store,
+            current,
+            temporary: BTreeMap::new(),
+            available,
+            revision: 0,
+        })
+    }
+
+    pub fn rows(&self) -> &[Account] {
+        &self.current.accounts
+    }
+
+    pub fn find(&self, id: &ConnectionIdV1) -> Result<&Account> {
+        self.rows().iter().find(|a| &a.id == id).ok_or(STORAGE)
+    }
+
+    fn loaded(&self, row: &Account) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        if let Some(renewal) = &row.renewal {
+            return Ok(Some(renewal.clone()));
+        }
+        if !row.temporary {
+            return row.credential.load(&self.store);
+        }
+        self.temporary
+            .get(&row.credential.id)
+            .ok_or(STORAGE)?
+            .read(&self.store, |bytes| Some(Zeroizing::new(bytes.to_vec())))
+            .map_err(|_| STORAGE)
+    }
+
+    pub fn for_read(
+        &mut self,
+        id: &ConnectionIdV1,
+        service: Service,
+        project: &Project,
+    ) -> Result<(u64, Zeroizing<Vec<u8>>)> {
+        let row = self.find(id)?;
+        if !row.permits(service, project) {
+            return Err("unavailable");
+        }
+        if row.renewal_pending() {
+            // A locked store need not interrupt reads from the in-memory grant.
+            let _ = self.save_renewal(id);
+        }
+        Ok((self.revision, self.token(id)?))
+    }
+
+    pub fn token(&mut self, id: &ConnectionIdV1) -> Result<Zeroizing<Vec<u8>>> {
+        if let Some(token) = self.loaded(self.find(id)?)? {
+            return Ok(token);
+        }
+        self.begin_removal(id)?;
+        Err("unavailable")
+    }
+
+    // The add is the commit. A second desktop cannot concurrently edit this
+    // index (the owner holds the app-home lock for this session).
+    fn commit(
+        &mut self,
+        accounts: Vec<Account>,
+        saved: bool,
+        retire: Option<Credential>,
+    ) -> Result<()> {
+        if saved {
+            let generation = self.current.generation.checked_add(1).ok_or(STORAGE)?;
+            let mut retired = self.current.retired.clone();
+            retired.extend(retire);
+            let mut lineage = self.current.lineage;
+            if generation == 1 {
+                getrandom::fill(&mut lineage).map_err(|_| STORAGE)?;
+            }
+            let mut index = Index {
+                lineage,
+                generation,
+                accounts: accounts.iter().filter(|a| !a.temporary).cloned().collect(),
+                retired,
+            };
+            let slot = generation % 2 == 1;
+            // Retry a failed cleanup before reusing the slot. The add is
+            // final even if clearing the previous slot fails afterwards.
+            self.current.clear_previous(&self.store)?;
+            self.store.add_index(slot, &index)?;
+            self.current.lineage = lineage;
+            self.current.generation = generation;
+            if generation > 1 {
+                let _ = self.current.clear_previous(&self.store);
+            }
+            index.retired.retain(|key| key.remove(&self.store).is_err());
+            self.current.retired = index.retired;
+        }
+        self.current.accounts = accounts;
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn connect(
+        &mut self,
+        service: Service,
+        previous: Option<&ConnectionIdV1>,
+        name: Option<String>,
+        auth: oauth::Authorized,
+    ) -> Result<()> {
+        let old = previous.map(|id| self.find(id).cloned()).transpose()?;
+        if let Some(row) = &old {
+            if row.removing || row.unsaved || row.service != service {
+                return Err(STORAGE);
+            }
+            if service.is_mail() {
+                if row.address != auth.email {
+                    return Err("wrong_account");
+                }
+                return self.save(row.clone(), old, auth.token);
+            }
+            // A new browser grant cannot prove the same user and workspace.
+            // Replace an expired connection, including its ID and grants.
+            if !row.needs_sign_in {
+                return Err("duplicate");
+            }
+        } else {
+            let limit = match service {
+                Service::Mail => MAX_MAIL_ACCOUNTS,
+                Service::Issues => MAX_ISSUE_ACCOUNTS,
+            };
+            let mut same = self.rows().iter().filter(|a| a.service == service);
+            if same.clone().count() >= limit
+                || same.any(|a| a.address.eq_ignore_ascii_case(&auth.email))
+            {
+                return Err("duplicate");
+            }
+        }
+        let row = Account {
+            service,
+            id: random_id()?,
+            credential: Credential::new(random_id()?, &auth.token),
+            name: name.unwrap_or_else(|| auth.email.clone()),
+            address: auth.email,
+            projects: BTreeSet::new(),
+            needs_sign_in: false,
+            temporary: false,
+            removing: false,
+            revoked: false,
+            unsaved: false,
+            renewal: None,
+        };
+        self.save(row, old, auth.token)
+    }
+
+    // Keep the freshest token for both reads and revocation. Retry persistence
+    // without repeating the exchange or changing the connection's grants.
+    pub fn renew(&mut self, id: &ConnectionIdV1, auth: oauth::Authorized) -> Result<()> {
+        let row = self
+            .current
+            .accounts
+            .iter_mut()
+            .find(|a| &a.id == id)
+            .ok_or(STORAGE)?;
+        if row.service != Service::Issues || row.address != auth.email {
+            return Err("wrong_account");
+        }
+        row.renewal = Some(auth.token);
+        self.revision += 1;
+        self.save_renewal(id)
+    }
+
+    pub fn save_renewal(&mut self, id: &ConnectionIdV1) -> Result<()> {
+        let mut row = self.find(id)?.clone();
+        if row.unsaved || (row.needs_sign_in && !row.removing) {
+            return Ok(());
+        }
+        if let Some(token) = row.renewal.take() {
+            self.save(row, Some(self.find(id)?.clone()), token)?;
+        }
+        Ok(())
+    }
+
+    fn save(
+        &mut self,
+        mut row: Account,
+        old: Option<Account>,
+        token: Zeroizing<Vec<u8>>,
+    ) -> Result<()> {
+        let mut rows = self.rows().to_vec();
+        if old.as_ref().is_some_and(|previous| previous.id == row.id) {
+            row.credential = Credential::new(random_id()?, &token);
+        }
+        let credential = row.credential.clone();
+        let key = credential.id.clone();
+        if row.label().len() > 512
+            || row.label().chars().any(char::is_control)
+            || row.name.trim().is_empty()
+        {
+            return Err("invalid_client");
+        }
+        let sign_in = if self.available {
+            // Publish the cleanup obligation before creating the item.
+            // If the process stops now the next open discards any orphan.
+            self.commit(self.rows().to_vec(), true, Some(credential.clone()))?;
+            SignIn::connect(&self.store, key.clone(), token).map_err(|_| STORAGE)?
+        } else {
+            SignIn::until_quit(key.clone(), token).map_err(|_| STORAGE)?
+        };
+        row.temporary = sign_in.retention() == Retention::UntilQuit;
+        row.needs_sign_in = false;
+        if row.temporary && old.as_ref().is_some_and(|a| !a.temporary) {
+            return Err(STORAGE);
+        }
+        let saved = !row.temporary;
+        rows.retain(|a| old.as_ref().is_none_or(|previous| a.id != previous.id));
+        rows.push(row);
+        let retire = old
+            .as_ref()
+            .filter(|a| !a.temporary)
+            .map(|a| a.credential.clone());
+        if let Err(error) = self.commit(rows, saved, retire) {
+            if sign_in.disconnect(&self.store).is_err() {
+                // Keep the pending cleanup in future commits as well.
+                self.current.retired.push(credential);
+            }
+            return Err(error);
+        }
+        if !saved {
+            self.temporary.insert(key, sign_in);
+        }
+        if let Some(a) = old {
+            self.temporary.remove(&a.credential.id);
+        }
+        Ok(())
+    }
+
+    pub fn edit(&mut self, id: &ConnectionIdV1, edit: impl FnOnce(&mut Account)) -> Result<()> {
+        let mut rows = self.rows().to_vec();
+        let row = rows.iter_mut().find(|a| &a.id == id).ok_or(STORAGE)?;
+        let saved = !row.temporary;
+        edit(row);
+        self.commit(rows, saved, None)
+    }
+
+    // Revocations apply immediately, including when the index cannot be
+    // written. The caller publishes this revision before retrying storage.
+    pub fn restrict(
+        &mut self,
+        id: &ConnectionIdV1,
+        change: impl FnOnce(&mut Account),
+    ) -> Result<()> {
+        let row = self
+            .current
+            .accounts
+            .iter_mut()
+            .find(|row| &row.id == id)
+            .ok_or(STORAGE)?;
+        change(row);
+        row.unsaved = !row.temporary;
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn save_restrictions(&mut self, id: &ConnectionIdV1) -> Result<()> {
+        if self.find(id)?.unsaved {
+            self.edit(id, |row| row.unsaved = false)?;
+        }
+        Ok(())
+    }
+
+    pub fn begin_removal(&mut self, id: &ConnectionIdV1) -> Result<()> {
+        self.restrict(id, |row| {
+            row.projects.clear();
+            row.removing = true;
+        })
+    }
+
+    pub fn persist_restriction(&mut self, id: &ConnectionIdV1) -> Result<Service> {
+        self.save_restrictions(id)?;
+        Ok(self.find(id)?.service)
+    }
+
+    pub fn revocation(&self, id: &ConnectionIdV1) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        let row = self.find(id)?;
+        if !row.removing || row.unsaved {
+            return Err(STORAGE);
+        }
+        if row.revoked {
+            return Ok(None);
+        }
+        self.loaded(row)
+    }
+
+    // Only called after the provider has confirmed revocation or there
+    // is no credential left to revoke. No network call holds the lock.
+    pub fn finish_removal(&mut self, id: &ConnectionIdV1) -> Result<()> {
+        let row = self.find(id)?.clone();
+        if !row.removing || row.unsaved {
+            return Err(STORAGE);
+        }
+        if !row.revoked {
+            self.edit(id, |a| a.revoked = true)?;
+        }
+        if row.temporary {
+            self.temporary.remove(&row.credential.id);
+        } else {
+            row.credential.remove(&self.store)?;
+        }
+        let mut rows = self.rows().to_vec();
+        rows.retain(|a| &a.id != id);
+        self.commit(rows, !row.temporary, None)
+    }
+}
+
+#[cfg(test)]
+mod tests;

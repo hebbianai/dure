@@ -268,7 +268,12 @@ export async function readFileDiff(
 	path: string,
 ): Promise<string> {
 	const tracked = await gitExec(project, ["diff", "HEAD", "--", path]);
-	if (tracked.code !== 0 || tracked.stdout.trim()) return readText(tracked);
+	if (tracked.code !== 0) {
+		// Before the first commit even a staged file needs the whole-file diff.
+		if (tracked.code !== 128) return readText(tracked);
+		const head = await gitExec(project, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+		if (head.code !== 1) return readText(tracked);
+	} else if (tracked.stdout.trim()) return tracked.stdout;
 	// --no-index exits 1 whenever the files differ, so its output decides.
 	const untracked = await gitExec(project, [
 		"diff",

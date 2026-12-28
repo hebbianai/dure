@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use super::{DureBackendTransportState, SupportedOperation};
 
 /// The app selects the program independently of the profile and socket.
-fn backend_program() -> Option<BackendProgram> {
+pub(crate) fn backend_program() -> Option<BackendProgram> {
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     return BackendProgram::this_build();
     #[cfg(all(not(test), target_os = "macos"))]

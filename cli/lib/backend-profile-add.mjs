@@ -325,7 +325,9 @@ async function readRemoteDescriptor(run) {
     },
   );
   if (exchange?.kind !== "success") {
-    fail("backend_profiles_add_ssh_failed", { detail: describeSshFailure(exchange) });
+    fail("backend_profiles_add_ssh_failed", {
+      detail: describeSshFailure(exchange), loginDenied: exchange?.loginDenied,
+    });
   }
   return parseRemoteDescriptor(exchange.stdout);
 }

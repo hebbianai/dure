@@ -1,5 +1,6 @@
 /** 공유 카피의 한국어 카탈로그 — semantic ID가 키, 정본은 en/common.ts. */
 export const common: Record<string, string> = {
+	"common.gitForWindowsMissing": "Git for Windows가 없으므로 이 명령을 실행하려면 설치하세요.",
 	"common.backend.thisComputer": "이 컴퓨터",
 
 	"common.closePane": "pane 닫기",
@@ -54,7 +55,6 @@ export const common: Record<string, string> = {
 	"common.fileExplorer": "파일 탐색기",
 	"common.folderOpenFailed": "폴더 열기 실패: {e}",
 	"common.forkFailed": "포크 실패: {e}",
-	"common.hidden": "숨김",
 	"common.hideDetails": "세부 정보 숨기기",
 	"common.hideFromList": "목록에서 숨기기",
 	"common.hmuxSwitch.failed": "세션 전환 실패: {error}",

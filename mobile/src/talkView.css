@@ -12,6 +12,16 @@
   color: var(--status-blocked);
 }
 
+.talk__match {
+  background: var(--glass-chip);
+  border-radius: 8px;
+  box-shadow: 0 0 0 4px var(--glass-chip);
+}
+
+.talk__latest {
+  margin-block: 6px;
+}
+
 /* Said together with the one above. */
 .talk__row--grouped {
   margin-top: -6px;
@@ -370,6 +380,7 @@
   color: var(--status-blocked);
 }
 
+.talk-ask--goes-on .talk-ask__why > .needs-you__ask,
 .talk-ask--unconfirmed .talk-ask__why > .needs-you__ask {
   color: var(--foreground);
 }

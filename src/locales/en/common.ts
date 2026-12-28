@@ -2,6 +2,7 @@ import type { EnglishTranslationDictionary } from "@/lib/settings/englishTransla
 
 /** Copy shared by multiple product surfaces. */
 export const commonEnglishTranslations = {
+	"common.gitForWindowsMissing": "Git for Windows is missing, so install it to run this command.",
 	"common.backend.thisComputer": "This computer",
 	"common.backend.updatingData": "Updating your data…",
 
@@ -57,7 +58,6 @@ export const commonEnglishTranslations = {
 	"common.fileExplorer": "File explorer",
 	"common.folderOpenFailed": "Failed to open folder: {e}",
 	"common.forkFailed": "Fork failed: {e}",
-	"common.hidden": "Hidden",
 	"common.hideDetails": "Hide details",
 	"common.hideFromList": "Hide from list",
 	"common.hmuxSwitch.failed": "Session conversion failed: {error}",

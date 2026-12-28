@@ -4,9 +4,10 @@
 //! 쓰기가 서로를 기다리면 안 되므로, 암호 상태만 짧게 잠그고 소켓 읽기는 잠금
 //! 밖에서 기다린다. 인증서·토큰 판단은 이 모듈에 없다.
 
+use crate::socket::end_connection;
 use rustls::{Connection, StreamOwned};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -201,6 +202,6 @@ impl Write for TlsWriter {
 
 impl TlsInterrupt {
     pub fn interrupt(&self) {
-        let _ = self.socket.shutdown(Shutdown::Both);
+        let _ = end_connection(&self.socket);
     }
 }

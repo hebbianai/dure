@@ -7,7 +7,7 @@ import { sha256Hex } from "@/lib/platform/sha256";
 import { readAttachment, type TeamRefused } from "@/lib/team/client/contract";
 import { reached, UNREADABLE } from "@/lib/team/client/personalTeamClient";
 import { type Document, record, text } from "@/lib/team/client/wireReaders";
-import type { ConversationId, TeamAttachment } from "@/lib/team/teamModel";
+import type { AttachmentStream, ConversationId, TeamAttachment } from "@/lib/team/teamModel";
 
 /** The largest file a workspace keeps. */
 export const MAX_FILE_BYTES = 32 * 1024 * 1024;
@@ -21,6 +21,7 @@ const TOO_LARGE: TeamRefused = { refused: { reason: "invalid_file.too_large" } }
 
 /** The backend's requests for files, as `PersonalCalls` are for the rest. */
 export interface FileCalls {
+	streamVideo?(conversation: ConversationId, file: TeamAttachment, seq: number): Promise<AttachmentStream>;
 	/** A step of sending one: its beginning, a part, or its end. */
 	upload(step: Record<string, unknown>): Promise<unknown>;
 	/** A part of one that a message carries. */
@@ -50,6 +51,7 @@ export type WorkspaceFiles = ReturnType<typeof createWorkspaceFiles>;
 
 export function createWorkspaceFiles(calls: FileCalls) {
 	return {
+		...(calls.streamVideo && { streamVideo: calls.streamVideo }),
 		/** Sends a file for `conversation`, for a post there to carry. */
 		async send(
 			conversation: ConversationId,
