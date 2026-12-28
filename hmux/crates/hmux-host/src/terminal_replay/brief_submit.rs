@@ -199,6 +199,14 @@ impl TerminalReplay {
     /// most: from the start's last move, from that rest, or from the Enter at
     /// rest.
     pub(super) fn brief_enter_untaken(&self, now: Instant) -> bool {
+        // These editors have no status-based startup evidence. Only a
+        // recognised empty editor may reserve a sender's line.
+        if self
+            .paste_editor()
+            .is_some_and(|editor| !editor.waits_for_startup_editor())
+        {
+            return false;
+        }
         let since = match self.unacknowledged_standing() {
             Some(Standing::Rested {
                 brief_at: Some(brief_at),
@@ -227,10 +235,12 @@ impl TerminalReplay {
     /// reach the line editor of the running agent, with no startup gate or
     /// attention standing.
     fn unread_brief(&self) -> Option<UnreadBrief> {
-        // Gemini's only evidence for another Enter is the exact message
+        // For an exact editor the only evidence for another Enter is the exact message
         // still in its editor, even for a fresh brief (#5026).
         self.noted_brief().filter(|_| {
-            !self.is_gemini() && self.program_rests() && self.enter_reaches_agents_line()
+            self.paste_editor().is_none()
+                && self.program_rests()
+                && self.enter_reaches_agents_line()
         })
     }
 

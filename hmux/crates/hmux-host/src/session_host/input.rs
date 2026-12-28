@@ -3,8 +3,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use super::{ProviderEpoch, SessionHost, SessionHostError};
 use crate::local_protocol::{AgentRuntimeStateProjection, FreshPromptLetGoReason, SessionFence};
 use crate::terminal_replay::{
-    AttentionResponse, ControllerDraftEdit, DraftGuardScope, HeldAgentPrompt, ProgramStatusRead,
-    SubmitWrite,
+    AttentionResponse, ControllerDraftEdit, DeferredPaste, DraftGuardScope, HeldAgentPrompt,
+    ProgramStatusRead, SubmitWrite,
 };
 
 impl SessionHost {
@@ -247,6 +247,43 @@ impl SessionHost {
             .map_err(|_| SessionHostError::FenceMismatch)?;
         replay.record_controller_key_input();
         Ok(())
+    }
+
+    /// The encoded sender paste whose Enter must wait for its redraw.
+    pub fn deferred_paste(&self, text: &str) -> Option<DeferredPaste> {
+        match &self.current {
+            ProviderEpoch::Running { replay, .. } => replay.deferred_paste(text),
+            _ => None,
+        }
+    }
+
+    /// Reserve the line at the first written byte of a deferred submit.
+    pub fn record_deferred_paste(
+        &mut self,
+        expected_fence: &SessionFence,
+        paste: DeferredPaste,
+    ) -> Result<Option<Instant>, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.record_deferred_paste(paste))
+    }
+
+    /// Recheck the same writer's reservation under the serialized PTY lock.
+    pub fn deferred_enter(
+        &mut self,
+        expected_fence: &SessionFence,
+        id: Instant,
+        now: Instant,
+    ) -> Option<bool> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return None;
+        };
+        expected_fence.ensure_matches(replay.fence()).ok()?;
+        replay.deferred_enter(id, now)
     }
 
     /// Claims the Host's own Enter for a sender whose Enter the program never

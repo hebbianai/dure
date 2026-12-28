@@ -293,6 +293,12 @@ impl SubmitScanner {
             .map(|(_, fold)| fold.clone())
     }
 
+    /// Track the envelope even if a short write leaves it open. The
+    /// reserved paste belongs to the sender, not to the person's draft.
+    pub(crate) fn observe_reserved_paste(&mut self, bytes: &[u8], continues: bool) {
+        self.observe_chunk(bytes, continues);
+    }
+
     /// Whether a paste is still open: keys written now are part of it.
     pub(crate) fn is_in_paste(&self) -> bool {
         self.in_bracketed_paste
@@ -317,11 +323,22 @@ pub(crate) struct WrittenPrefix<'a> {
     pub(crate) completes_frame: bool,
 }
 
-impl WrittenPrefix<'_> {
+impl<'a> WrittenPrefix<'a> {
+    /// Only split a single encoded bracketed paste and its plain Enter.
+    pub(crate) fn submitted_paste(bytes: &'a [u8]) -> Option<&'a str> {
+        let frame = Self {
+            bytes,
+            continues_frame: false,
+            completes_frame: true,
+        };
+        let text = frame.submitted_text()?;
+        (bytes.starts_with(PASTE_START) && !text.contains('\x1b')).then_some(text)
+    }
+
     /// Only a single complete text-and-Enter write can be compared with a
     /// whole editor. Never identify a message by a partial write or by the
     /// scanner's bounded draft preview.
-    fn submitted_text(&self) -> Option<&str> {
+    fn submitted_text(&self) -> Option<&'a str> {
         if self.continues_frame || !self.completes_frame {
             return None;
         }

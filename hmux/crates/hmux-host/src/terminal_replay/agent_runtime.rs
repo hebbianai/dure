@@ -1,3 +1,4 @@
+use super::left_message::PasteEditor;
 use super::line_reading::{LineAnchor, PromptFrame};
 use super::terminal_dialog::SignInConfirmation;
 use super::turnless_submit::SubmitWaitEnd;
@@ -1224,7 +1225,7 @@ impl TerminalReplay {
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
             || self.terminal_dialog_open()
-            || self.gemini_holds_input()
+            || self.editor_holds_input()
             || self.start_held()
             || self.person_enter_holds_keys()
             || self.fresh_prompt_on_its_way(now)
@@ -1850,7 +1851,7 @@ impl TerminalReplay {
 
     pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
         self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
-        self.forget_taken_gemini_message(Instant::now());
+        self.forget_taken_message(Instant::now());
         self.turn_origin_acknowledge(acknowledgement);
     }
 
@@ -1906,25 +1907,17 @@ impl TerminalReplay {
         held_before && !self.held_agent_prompts.holds_any()
     }
 
-    pub(super) fn is_gemini(&self) -> bool {
-        self.provider_conversation_identity.as_ref().map_or_else(
-            || {
-                self.current_agent_provider()
-                    .or_else(|| self.start_hold.provider())
-                    == Some(AgentProvider::Gemini)
-            },
-            |identity| identity.provider_id == AgentProvider::Gemini.as_str(),
-        )
-    }
-
     /// SessionStart may precede the editor. Only the launch brief waits for
     /// a first look at it. Ordinary input waits solely on evidence of a hold.
     pub(super) fn startup_editor_pending(&self) -> bool {
-        if self.is_gemini() {
+        if self
+            .paste_editor()
+            .is_some_and(PasteEditor::waits_for_startup_editor)
+        {
             return self.provider_start != ProviderStart::Ready
                 && (self.synchronized_update.is_open()
                     || !self.line_view.gemini_editor_settled(Instant::now())
-                    || self.gemini_holds_input());
+                    || self.editor_holds_input());
         }
         self.provider_conversation_identity
             .as_ref()
@@ -1937,7 +1930,11 @@ impl TerminalReplay {
     }
 
     pub(super) fn follow_startup_editor(&mut self, now: Instant) {
-        if self.provider_start != ProviderStart::Ready && self.is_gemini() {
+        if self.provider_start != ProviderStart::Ready
+            && self
+                .paste_editor()
+                .is_some_and(PasteEditor::waits_for_startup_editor)
+        {
             if self.synchronized_update.is_open() {
                 return;
             }
@@ -1958,7 +1955,7 @@ impl TerminalReplay {
                 ProviderStart::Ready => false,
             };
             if (settled || (!empty && overdue))
-                && !self.gemini_holds_input()
+                && !self.editor_holds_input()
                 && !self.has_open_provider_prompt()
                 && !self.terminal_dialog_open()
             {

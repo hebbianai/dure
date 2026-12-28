@@ -11,7 +11,7 @@ use hmux_host::local_protocol::{
 use hmux_host::session_host::{SessionHost, SessionHostError};
 use hmux_host::terminal_replay::{ProgramStatusRead, SubmitWrite};
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 use crate::controller_input::SubmitScanner;
 use crate::controller_input_effect::ControllerInputEffect;
 
@@ -872,7 +872,7 @@ pub(crate) fn apply_input_transaction(
     )
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_input_transaction_with_actor(
     host: &mut SessionHost,
@@ -900,7 +900,7 @@ pub(crate) fn apply_input_transaction_with_actor(
 /// provider's readable output before deciding, so an approval's answer, and a
 /// key of the person's that is to count as a dialog's answer, need a provider
 /// that wrote nothing for a while (`SessionHost::read_without_settling`).
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(crate) fn complete_synchronously(
     mut prepared: PreparedInput<'_>,
     host: &mut SessionHost,

@@ -112,7 +112,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -1871,47 +1871,74 @@ impl held_fresh_prompt::HostWriterRuntime for WindowsServerState {
     }
 }
 
+type AppliedInput<'a> = (
+    MutexGuard<'a, SessionHost>,
+    std::result::Result<
+        crate::input_transaction::InputTransaction,
+        crate::input_transaction::InputTransactionFailure,
+    >,
+);
+
 impl WindowsServerState {
-    fn apply_pty_input_transaction(
-        &self,
-        host: &mut SessionHost,
+    fn apply_pty_input_transaction<'a>(
+        &'a self,
+        mut host: MutexGuard<'a, SessionHost>,
+        publication: &mut Option<MutexGuard<'a, ()>>,
         input: crate::input_transaction::PtyInput<'_>,
         input_effect: ControllerInputEffect,
         admission: crate::input_transaction::InputAdmission,
         input_actor: Option<hmux_host::local_protocol::InputActor>,
-    ) -> Result<
-        std::result::Result<
-            crate::input_transaction::InputTransaction,
-            crate::input_transaction::InputTransactionFailure,
-        >,
-    > {
-        let mut controller_submit = lock(&self.controller_submit)?;
-        let transaction = crate::input_transaction::apply_input_transaction_with_actor(
-            host,
-            &self.fence,
-            &mut controller_submit,
-            input,
-            input_effect,
-            admission,
-            input_actor,
-            |bytes| {
-                let (written, outcome) = self.provider.write_with_progress(bytes);
-                let outcome = outcome.map_err(|_| {
-                    if written == 0 && self.stopping.load(Ordering::Acquire) {
-                        OperationReceiptReason::HostExiting
-                    } else {
-                        OperationReceiptReason::PtyWriteFailed
+    ) -> Result<AppliedInput<'a>> {
+        use crate::input_transaction::{InputStep, PreparedInput, PtyWriteOutcome};
+        let generation = host.controller_generation();
+        let mut prepared =
+            match PreparedInput::new(&mut host, &self.fence, input, input_effect, admission) {
+                Ok(prepared) => prepared.with_input_actor(input_actor),
+                Err(failure) => return Ok((host, Err(failure))),
+            };
+        loop {
+            let read = host
+                .read_without_settling(&self.fence, Instant::now())
+                .unwrap_or(hmux_host::terminal_replay::ProgramStatusRead::Unsettled);
+            let step = {
+                let mut scanner = lock(&self.controller_submit)?;
+                prepared.advance(&mut host, &self.fence, &mut scanner, read, |bytes| {
+                    let (written, outcome) = self.provider.write_with_progress(bytes);
+                    let outcome = outcome.map_err(|_| {
+                        if written == 0 && self.stopping.load(Ordering::Acquire) {
+                            OperationReceiptReason::HostExiting
+                        } else {
+                            OperationReceiptReason::PtyWriteFailed
+                        }
+                    });
+                    PtyWriteOutcome::from_progress(bytes.len(), written, outcome)
+                })
+            };
+            self.agent_prompt_admission.notify();
+            match step {
+                Ok(InputStep::Complete(transaction)) => return Ok((host, Ok(transaction))),
+                Err(failure) => return Ok((host, Err(failure))),
+                Ok(InputStep::Pending(runtime_state)) => {
+                    // ConPTY writes synchronously. Only a reserved paste can
+                    // wait here. The output reader needs both locks to redraw.
+                    debug_assert!(
+                        runtime_state.is_none()
+                            && prepared.awaiting_editor()
+                            && publication.is_some()
+                    );
+                    drop(host);
+                    drop(publication.take());
+                    thread::sleep(Duration::from_millis(20));
+                    *publication = Some(lock(&self.structured_publication)?);
+                    host = lock(&self.host)?;
+                    if self.stopping.load(Ordering::Acquire)
+                        || host.admit_mutation(&self.fence, generation).is_err()
+                    {
+                        return Ok((host, Ok(prepared.failed_submit())));
                     }
-                });
-                crate::input_transaction::PtyWriteOutcome::from_progress(
-                    bytes.len(),
-                    written,
-                    outcome,
-                )
-            },
-        );
-        self.agent_prompt_admission.notify();
-        Ok(transaction)
+                }
+            }
+        }
     }
 
     /// Writes what the Host itself types for a sender (`held_fresh_prompt`,
@@ -1925,20 +1952,22 @@ impl WindowsServerState {
         admission: &crate::input_transaction::InputAdmission,
     ) -> Result<Option<crate::input_transaction::InputTransactionOutcome>> {
         let _agent_prompt_publication = self.agent_prompt_admission.begin_publication()?;
-        let _publication = lock(&self.structured_publication)?;
-        let mut host = lock(&self.host)?;
+        let mut publication = Some(lock(&self.structured_publication)?);
+        let host = lock(&self.host)?;
         if self.stopping.load(Ordering::Acquire) {
             return Ok(None);
         }
         let generation = host.controller_generation();
         host.admit_mutation(&self.fence, generation)?;
-        let transaction = match self.apply_pty_input_transaction(
-            &mut host,
+        let (host, applied) = self.apply_pty_input_transaction(
+            host,
+            &mut publication,
             crate::input_transaction::PtyInput::Structured(intent),
             input_effect,
             admission.clone(),
             None,
-        )? {
+        )?;
+        let transaction = match applied {
             Ok(transaction) => transaction,
             Err(failure) => return Ok(Some(failure.outcome())),
         };
@@ -2088,7 +2117,7 @@ impl WindowsServerState {
             .transpose()?
             .flatten();
         pause_after_agent_prompt_wait_for_test(agent_prompt_wait)?;
-        let _publication = lock(&self.structured_publication)?;
+        let mut publication = Some(lock(&self.structured_publication)?);
         match upstream {
             StructuredUpstream::Input {
                 record_id,
@@ -2097,6 +2126,7 @@ impl WindowsServerState {
                 ..
             } => {
                 let (receipt, publish_viewport) = self.apply_structured_input(
+                    &mut publication,
                     client_id,
                     &surface,
                     record_id,
@@ -2190,8 +2220,9 @@ impl WindowsServerState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn apply_structured_input(
-        self: &Arc<Self>,
+    fn apply_structured_input<'a>(
+        self: &'a Arc<Self>,
+        publication: &mut Option<MutexGuard<'a, ()>>,
         client_id: u64,
         surface: &Arc<Mutex<WindowsTerminalSurface>>,
         record_id: u64,
@@ -2427,8 +2458,9 @@ impl WindowsServerState {
                 false,
             ));
         }
-        let applied = self.apply_pty_input_transaction(
-            &mut host,
+        let (host, applied) = self.apply_pty_input_transaction(
+            host,
+            publication,
             crate::input_transaction::PtyInput::Structured(intent),
             input_effect,
             admission,
@@ -2488,13 +2520,16 @@ impl WindowsServerState {
                 if host.admit_mutation(&self.fence, generation).is_err() {
                     false
                 } else {
-                    match self.apply_pty_input_transaction(
-                        &mut host,
+                    let (locked, applied) = self.apply_pty_input_transaction(
+                        host,
+                        &mut None,
                         crate::input_transaction::PtyInput::Bytes(&application.pty_bytes),
                         ControllerInputEffect::ControlOnly,
                         crate::input_transaction::InputAdmission::Ordinary,
                         None,
-                    )? {
+                    )?;
+                    host = locked;
+                    match applied {
                         Ok(transaction) => transaction.outcome.is_written(),
                         Err(_) => false,
                     }
@@ -3366,7 +3401,7 @@ fn apply_input(
     // refusal, as in the Unix classic receipt.
     type Refusal = (crate::input_transaction::InputTransactionOutcome, Option<String>);
     let result = (|| -> std::result::Result<_, Refusal> {
-        let mut host = lock(&state.host).map_err(|_| {
+        let host = lock(&state.host).map_err(|_| {
             (
                 crate::input_transaction::InputTransactionOutcome::NotWritten(
                     OperationReceiptReason::ResourceLimit,
@@ -3393,7 +3428,8 @@ fn apply_input(
             })?;
         state
             .apply_pty_input_transaction(
-                &mut host,
+                host,
+                &mut None,
                 crate::input_transaction::PtyInput::Bytes(&input.bytes),
                 ControllerInputEffect::DraftCapable,
                 crate::input_transaction::InputAdmission::Ordinary,
@@ -3407,6 +3443,7 @@ fn apply_input(
                     None,
                 )
             })?
+            .1
             .map_err(|failure| (failure.outcome(), failure.detail()))
     })();
     let (outcome, detail) = match &result {

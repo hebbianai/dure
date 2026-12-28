@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 use super::DraftText;
 use super::choice_keys::OfferingCard;
 use super::held_prompts::AgentPromptKey;
+use super::left_message::{ExpectedPaste, PasteEditor};
 
 /// How long after the last key the Host waits before it reads the line: a
 /// frame the program drew before the key can still arrive after it, and the
@@ -830,7 +831,7 @@ impl LineView {
     }
 }
 
-pub(super) enum GeminiEditor {
+pub(super) enum Editor {
     Empty,
     Draft {
         width: usize,
@@ -838,17 +839,44 @@ pub(super) enum GeminiEditor {
     },
 }
 
-impl GeminiEditor {
-    pub(super) fn line(&self, expected: Option<&str>) -> MessageLine {
+impl Editor {
+    pub(super) fn line(&self, expected: Option<&ExpectedPaste>) -> MessageLine {
         let Self::Draft { width, lines } = self else {
             return MessageLine::Empty;
         };
-        let Some(text) = expected.filter(|text| gemini_rows_match(text, *width, lines)) else {
-            return MessageLine::Different;
+        let matches = match expected {
+            Some(ExpectedPaste::Exact(text)) => editor_rows_match(text, *width, lines),
+            Some(ExpectedPaste::OpenClaudeLabel { breaks }) if lines.len() == 1 => {
+                let row = super::approval_dialog::text_of(&lines[0]);
+                let suffix = if *breaks == 0 {
+                    "]".to_owned()
+                } else {
+                    format!(" +{breaks} lines]")
+                };
+                row.strip_prefix("[Pasted text #")
+                    .and_then(|tail| tail.strip_suffix(&suffix))
+                    .is_some_and(|id| {
+                        !id.is_empty()
+                            && !id.starts_with('0')
+                            && id.bytes().all(|b| b.is_ascii_digit())
+                    })
+            }
+            _ => false,
         };
-        MessageLine::Text {
-            command: text.trim_start().starts_with('/'),
+        if matches {
+            MessageLine::Text { command: false }
+        } else {
+            MessageLine::Different
         }
+    }
+
+    /// Bind the session-assigned number on the first matching frame.
+    /// Later redraws and the writer's recheck require the same literal label.
+    pub(super) fn matched_label(&self) -> Option<Box<str>> {
+        let Self::Draft { lines, .. } = self else {
+            return None;
+        };
+        Some(super::approval_dialog::text_of(lines.first()?).into_boxed_str())
     }
 
     /// Identify the rows that already matched before the Enter was spent.
@@ -866,6 +894,167 @@ impl GeminiEditor {
     }
 }
 
+impl PasteEditor {
+    pub(super) fn read(self, replay: &super::TerminalReplay) -> Option<Editor> {
+        if replay.synchronized_update.is_open() {
+            return None;
+        }
+        match self {
+            Self::Gemini => replay.gemini_editor(),
+            Self::OpenClaude => replay.openclaude_editor(),
+            Self::Qwen => replay.qwen_editor(),
+        }
+    }
+}
+
+impl super::TerminalReplay {
+    fn editor_row(&self, row: u16) -> Option<String> {
+        Some(super::approval_dialog::text_of(
+            &self.terminal.row_cells(row).ok()?,
+        ))
+    }
+
+    // OpenClaude draws a nonbreaking space after the marker, a two-cell
+    // hanging indent and two unused columns on the right. Focus-out parks
+    // the cursor below the shortcuts footer until the next paste.
+    fn openclaude_editor(&self) -> Option<Editor> {
+        use RowCell::{Blank, Text};
+        if self.terminal.cursor_visible() {
+            return None;
+        }
+        let (cursor, column) = self.terminal.cursor_position();
+        let last = if column == 0 {
+            let footer = self.editor_row(cursor.checked_sub(1)?)?;
+            if !matches!(footer.trim(), "? for shortcuts" | "esc to interrupt") {
+                return None;
+            }
+            cursor.checked_sub(4)?
+        } else {
+            cursor
+        };
+        let rule =
+            |cells: &[RowCell]| matches!(drawn_rule(cells), Some(Text {text,..}) if text == "─");
+        if !rule(&self.terminal.row_cells(last + 1).ok()?) {
+            return None;
+        }
+        let mut lines = Vec::new();
+        let mut row = last;
+        let width = usize::from(self.terminal.size().1).checked_sub(4)?;
+        loop {
+            let mut cells = self.terminal.row_cells(row).ok()?;
+            let first = matches!(cells.get(..2)?,[Text{text, faint:false}, Text{text:space,..}] if text=="❯" && space=="\u{a0}");
+            if !first && cells[..2] != [Blank, Blank] {
+                return None;
+            }
+            let mut body = cells.split_off(2);
+            if body.iter().any(RowCell::is_faint_text) {
+                return None;
+            }
+            if row == last && column != 0 {
+                let end = usize::from(column).checked_sub(2)?;
+                if body.get(end..)?.iter().any(|cell| *cell != Blank) {
+                    return None;
+                }
+                body.truncate(end);
+            } else {
+                while body.last() == Some(&Blank) {
+                    body.pop();
+                }
+            }
+            if body.len() > width {
+                return None;
+            }
+            lines.push(body);
+            row = row.checked_sub(1)?;
+            if first {
+                break;
+            }
+        }
+        if !rule(&self.terminal.row_cells(row).ok()?) {
+            return None;
+        }
+        if lines.len() == 1 && lines[0].is_empty() {
+            Some(Editor::Empty)
+        } else if column == 0 {
+            None
+        } else {
+            Some(Editor::Draft { width, lines })
+        }
+    }
+
+    // 0.24 frames the entire width. 0.33 insets the editor and embeds the
+    // permissions mode in the bottom rule. The transcript uses the same
+    // marker, so require both rules and the live cursor or focus-out footer.
+    fn qwen_editor(&self) -> Option<Editor> {
+        let (cursor, column) = self.terminal.cursor_position();
+        let visible = self.terminal.cursor_visible();
+        let first = if visible {
+            cursor
+        } else {
+            let footer = (cursor.saturating_sub(2)..=cursor).rev().find(|&row| {
+                self.editor_row(row)
+                    .is_some_and(|line| line.starts_with("  ➜ ") && line.contains(" · "))
+            })?;
+            let last = footer.checked_sub(2)?;
+            if self.editor_row(last)?.trim_end() == "    @path/to/file" {
+                last.checked_sub(1)?
+            } else {
+                last
+            }
+        };
+        let cells = self.terminal.row_cells(first).ok()?;
+        let text = super::approval_dialog::text_of(&cells);
+        let (margin, body) = if let Some(body) = text.strip_prefix("  > ") {
+            (2, body)
+        } else {
+            (0, text.strip_prefix("> ")?)
+        };
+        let width = cells.len().checked_sub(2 * margin)?;
+        let rule = format!("{}{}", " ".repeat(margin), "─".repeat(width));
+        if self.editor_row(first.checked_sub(1)?)?.trim_end() != rule {
+            return None;
+        }
+        let mut below = first + 1;
+        let empty = match body.trim_end() {
+            "  Type your message or @path/to/file" => true,
+            "  Type your message or"
+                if self.editor_row(below)?.trim_end() == "    @path/to/file" =>
+            {
+                below += 1;
+                true
+            }
+            _ => false,
+        };
+        let bottom = self.editor_row(below)?;
+        if bottom.trim_end() != rule
+            && !(margin == 2
+                && bottom.starts_with("  ─")
+                && bottom.trim_end().ends_with("──")
+                && bottom.contains(" ⏸ Ask permissions "))
+        {
+            return None;
+        }
+        let start = margin + 2;
+        if empty {
+            return (!visible || usize::from(column) == start).then_some(Editor::Empty);
+        }
+        if !visible || cells.iter().any(RowCell::is_faint_text) {
+            return None;
+        }
+        let end = usize::from(column);
+        // Ink prints a styled cursor space followed by U+200B. Depending
+        // on the terminal the latter is absent or joined to the cursor.
+        let tail = super::approval_dialog::text_of(cells.get(end..)?);
+        if end <= start || !matches!(tail.trim_end_matches(' '), "" | " \u{200b}") {
+            return None;
+        }
+        Some(Editor::Draft {
+            width,
+            lines: vec![cells[start..end].to_vec()],
+        })
+    }
+}
+
 // Gemini CLI 0.74.1 draws sent messages between the very same two rules.
 // With focus, only the box containing the hidden cursor is the editor.
 // After CSI O, Ink leaves the cursor below the footer. Only the box
@@ -873,15 +1062,16 @@ impl GeminiEditor {
 impl super::TerminalReplay {
     /// A different UI disables the Host's Enter. It says nothing about a
     /// person's input. Only a draft, a queued message or a question holds it.
-    pub(super) fn gemini_holds_input(&self) -> bool {
-        if !self.is_gemini() {
+    pub(super) fn editor_holds_input(&self) -> bool {
+        let Some(provider) = self.paste_editor() else {
             return false;
-        }
-        let editor = self.gemini_editor();
+        };
+        let editor = provider.read(self);
         editor.as_ref().is_some_and(|editor| {
-            matches!(editor, GeminiEditor::Draft { .. }) && !self.released_gemini_draft(editor)
-        }) || self.gemini_queued()
-            || ((editor.is_none() || self.provider_start != super::ProviderStart::Ready)
+            matches!(editor, Editor::Draft { .. }) && !self.released_draft(editor)
+        }) || provider.queued(self)
+            || (provider == PasteEditor::Gemini
+                && (editor.is_none() || self.provider_start != super::ProviderStart::Ready)
                 && self.gemini_question())
     }
 
@@ -946,7 +1136,7 @@ impl super::TerminalReplay {
     }
 
     pub(super) fn at_available_gemini_editor(&self) -> bool {
-        self.gemini_line(None) == Some(MessageLine::Empty) && !self.gemini_queued()
+        matches!(self.gemini_editor(), Some(Editor::Empty)) && !self.gemini_queued()
     }
 
     fn gemini_footer(&self) -> Option<u16> {
@@ -970,11 +1160,7 @@ impl super::TerminalReplay {
         None
     }
 
-    pub(super) fn gemini_line(&self, expected: Option<&str>) -> Option<MessageLine> {
-        Some(self.gemini_editor()?.line(expected))
-    }
-
-    pub(super) fn gemini_editor(&self) -> Option<GeminiEditor> {
+    fn gemini_editor(&self) -> Option<Editor> {
         use super::approval_dialog::text_of;
         use RowCell::{Blank, Text};
 
@@ -1007,7 +1193,7 @@ impl super::TerminalReplay {
                 let hint = text_of(&body);
                 if hint.trim_end_matches(' ') == "  Type your message or @path/to/file" {
                     let above = self.terminal.row_cells(row.checked_sub(1)?).ok()?;
-                    return rule(&above, "▄").then_some(GeminiEditor::Empty);
+                    return rule(&above, "▄").then_some(Editor::Empty);
                 }
                 // Another placeholder (e.g. Vim INSERT) is not a draft.
                 if !away || hint.starts_with("  ") {
@@ -1048,7 +1234,7 @@ impl super::TerminalReplay {
         if !rule(&cells, "▄") {
             return None;
         }
-        Some(GeminiEditor::Draft { width, lines })
+        Some(Editor::Draft { width, lines })
     }
 
     /// Gemini merges everything in this queue into one model request. The
@@ -1096,7 +1282,7 @@ impl super::TerminalReplay {
 // Keep hard newlines and interior spaces. Gemini wraps before the space
 // separating words, or inside a long word at the last column that fits.
 // Count the cells Gemini actually drew, including both halves of wide text.
-fn gemini_rows_match(mut text: &str, width: usize, bottom_up: &[Vec<RowCell>]) -> bool {
+fn editor_rows_match(mut text: &str, width: usize, bottom_up: &[Vec<RowCell>]) -> bool {
     if width == 0 || text.trim().is_empty() {
         return false;
     }

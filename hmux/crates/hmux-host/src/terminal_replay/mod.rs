@@ -67,6 +67,7 @@ pub use execution_location::ExecutionLocationObservation;
 pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
+pub use left_message::DeferredPaste;
 pub use process_load::ProcessLoadObservation;
 pub use program_status::ProgramStatusAdapter;
 pub use provider_prompt::{
@@ -1546,7 +1547,7 @@ impl TerminalReplay {
             program_working: self.program_state() == Some(ProgramStatusState::Working),
             dialog_open: self.terminal_dialog_open()
                 || self.start_held()
-                || self.gemini_holds_input(),
+                || self.editor_holds_input(),
             attention_input_since_raised: self.keys_since_raised.any(),
             now_unix_ms: unix_ms_now(),
         }
@@ -2214,7 +2215,10 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
-        if self.is_gemini() {
+        if self
+            .paste_editor()
+            .is_some_and(left_message::PasteEditor::waits_for_startup_editor)
+        {
             self.follow_startup_editor(now);
         }
         self.settle_sent_message(now);
