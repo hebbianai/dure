@@ -1,5 +1,6 @@
 import { agentBackendProfileId, agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { waitsForPerson } from "@/lib/agents/needsPerson";
 import { buildQuickDispatchPrompt, quickDispatchPromptByteLength } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
 import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
 import {
@@ -31,11 +32,13 @@ export function currentWorkTerminal({ profile, agentId }: { profile: string; age
 	return writesToWorkTerminal(agent, state === "exited") ? agent : undefined;
 }
 
-const TOO_LONG: WriteFirstOutcome = { taken: false, notice: { reason: "terminal.too_long" } };
-
-function exceedsTerminalLimit(text: string) {
+function terminalRefusal(agent: TerminalAgent, text: string): WriteFirstOutcome | undefined {
+	// Enter could answer a question or approve a request in the terminal.
+	if (waitsForPerson(useAgentAttention.getState().displayStates[agent.id]))
+		return { taken: false, notice: { reason: "terminal.attention_pending" } };
 	// Submitting the message adds one byte for Enter.
-	return quickDispatchPromptByteLength(text) + 1 > MAX_MANAGED_AGENT_INPUT_BYTES;
+	if (quickDispatchPromptByteLength(text) + 1 > MAX_MANAGED_AGENT_INPUT_BYTES)
+		return { taken: false, notice: { reason: "terminal.too_long" } };
 }
 
 export async function writeWorkTerminal(
@@ -43,10 +46,10 @@ export async function writeWorkTerminal(
 	body: string,
 	files: readonly TeamDraftFile[],
 ): Promise<WriteFirstOutcome> {
-	// Skip the upload if the text alone cannot fit. Only the server knows the final paths.
-	let text = files.length ? body.trim() : body;
-	if (exceedsTerminalLimit(text)) return TOO_LONG;
+	let text = body;
 	if (files.length) {
+		const beforeUpload = terminalRefusal(agent, body.trim());
+		if (beforeUpload) return beforeUpload;
 		const uploads = files.flatMap(({ fileName, dataB64 }) =>
 			dataB64 === undefined ? [] : [{ fileName, dataB64 }],
 		);
@@ -57,15 +60,16 @@ export async function writeWorkTerminal(
 		} catch {
 			return { taken: false, notice: { reason: "hosting.upload_lost" } };
 		}
-		if (exceedsTerminalLimit(text)) return TOO_LONG;
 		// A replacement session must never receive the previous one's files.
 		const current = currentWorkTerminal({ profile: agentBackendProfileId(agent), agentId: agent.id });
 		if (!sameRemoteManagedBinding(current?.runtimeBinding, agent.runtimeBinding))
 			return { taken: false, notice: { reason: "terminal.changed" } };
 	}
+	// The agent may have asked a question while the server prepared the paths.
+	const refusal = terminalRefusal(agent, text);
+	if (refusal) return refusal;
 	try {
-		await sendHmuxAgentCommandInput(agent, text, true);
-		return { taken: true };
+		await sendHmuxAgentCommandInput(agent, text, true, 0);
 	} catch (error) {
 		if (!agentInputNotWritten(error)) return { taken: false, notice: { reason: "terminal.unconfirmed" } };
 		const code = error instanceof Error && "code" in error ? error.code : undefined;
@@ -73,4 +77,6 @@ export async function writeWorkTerminal(
 			: code === "pane_changed" ? "terminal.changed" : "terminal.refused";
 		return { taken: false, notice: { reason } };
 	}
+	useAgentAttention.getState().armCompletion(agent.sessionId);
+	return { taken: true };
 }

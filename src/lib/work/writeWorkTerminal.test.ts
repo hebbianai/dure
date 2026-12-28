@@ -72,7 +72,32 @@ describe("Work's first message to a terminal agent", () => {
 		await send("server");
 		await send();
 		expect(list.openWith).toHaveBeenCalledExactlyOnceWith("server", agent.id);
-		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "For the terminal", true);
+		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "For the terminal", true, 0);
+	});
+
+	it.each(["working", "unknown"] as const)("sends and arms completion when the agent state is %s", async (state) => {
+		useAgentAttention.setState({ displayStates: { [agent.id]: state } });
+		change(place, () => ({ body: "Hello" }));
+		expect(await send()).toEqual({ taken: true, kept: false });
+		expect(useAgentAttention.getState().armedCompletions).toEqual({ [agent.sessionId]: true });
+		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "Hello", true, 0);
+	});
+
+	it.each(["before", "during"] as const)("keeps the whole draft if a question appears %s upload", async (when) => {
+		const ask = () => useAgentAttention.setState({ displayStates: { [agent.id]: "input" } });
+		if (when === "before") ask();
+		const save = vi.spyOn(transfer, "saveSessionFiles").mockImplementation(async () => {
+			ask();
+			return ["/tmp/server/shot.png"];
+		});
+		change(place, () => ({ body: "Review", files: [file] }));
+		const result = await send();
+		expect(save).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
+		expect(result).toEqual({ taken: false, kept: false });
+		expect(draft()).toMatchObject({ body: "Review", files: [file], sending: false });
+		expect(noticeText(draft().notice!, undefined)).toBe(t("agents.nativeChat.error.attentionPending"));
+		expect(useAgentAttention.getState().armedCompletions).toEqual({});
 	});
 
 	it("refuses an oversized body before uploading any files", async () => {
@@ -100,7 +125,7 @@ describe("Work's first message to a terminal agent", () => {
 		const shorter = body.slice(1);
 		change(place, () => ({ body: shorter }));
 		expect(await send()).toEqual({ taken: true, kept: false });
-		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, shorter + suffix, true);
+		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, shorter + suffix, true, 0);
 		expect(draft()).toMatchObject({ body: "", files: [], sending: false });
 	});
 
@@ -120,7 +145,7 @@ describe("Work's first message to a terminal agent", () => {
 		finish(["/tmp/server/shot.png"]);
 		expect(await first).toEqual({ taken: true, kept: false });
 		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(
-			agent, buildQuickDispatchPrompt("", ["/tmp/server/shot.png"]), true,
+			agent, buildQuickDispatchPrompt("", ["/tmp/server/shot.png"]), true, 0,
 		);
 		expect(list.openWith).not.toHaveBeenCalled();
 		expect(draft()).toMatchObject({ sending: false, files: [later] });
@@ -172,7 +197,8 @@ describe("Work's first message to a terminal agent", () => {
 			expect(await send()).toEqual({ taken: false, kept: false });
 			expect(draft()).toMatchObject({ body: "Hello", sending: false });
 			expect(noticeText(draft().notice!, undefined)).toBe(t("work.conversation.terminalUnconfirmed"));
-			expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "Hello", true);
+			expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "Hello", true, 0);
+			expect(useAgentAttention.getState().armedCompletions).toEqual({});
 			expect(list.openWith).not.toHaveBeenCalled();
 		},
 	);

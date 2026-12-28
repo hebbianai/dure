@@ -156,6 +156,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["hosting.upload_lost", "team.notice.uploadLost"],
 	// Work writes to the terminal itself when no backend runs the agent.
 	["terminal.draft", "agents.nativeChat.error.terminalDraft"],
+	["terminal.attention_pending", "agents.nativeChat.error.attentionPending"],
 	["terminal.changed", "agents.nativeChat.error.changed"],
 	["terminal.refused", "agents.nativeChat.error.refused"],
 	["terminal.unconfirmed", "work.conversation.terminalUnconfirmed"],

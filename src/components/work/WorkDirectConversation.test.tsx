@@ -354,14 +354,16 @@ describe("writing to an agent over the app's SSH connection (#5113)", () => {
 		fireEvent.change(box(), { target: { value: "Check the build" } });
 		send();
 		send();
-		expect(submit).toHaveBeenCalledExactlyOnceWith(remote, "Check the build", true);
+		expect(submit).toHaveBeenCalledExactlyOnceWith(remote, "Check the build", true, 0);
 		expect(directConversations().openWith).not.toHaveBeenCalled();
 		expect(box().value).toBe("Check the build");
 		expect(box().readOnly).toBe(true);
 		expect(screen.queryByTestId("terminal")).toBeNull();
 		expect(screen.getByText(t("work.conversation.inTerminal"))).toBeTruthy();
 		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
+		expect(useAgentAttention.getState().armedCompletions).toEqual({});
 		await confirm();
+		expect(useAgentAttention.getState().armedCompletions).toEqual({ [remote.sessionId]: true });
 		expect(box().value).toBe("");
 		const terminal = screen.getByTestId("terminal");
 		expect(terminal.textContent).toBe(remote.sessionId);
@@ -407,7 +409,7 @@ describe("writing to an agent over the app's SSH connection (#5113)", () => {
 		expect(screen.queryByTestId("terminal")).toBeNull();
 		view.rerender(<WorkDirectConversation row={row} />);
 		expect(box().value).toBe("");
-		expect(submit).toHaveBeenCalledExactlyOnceWith(remote, "First", true);
+		expect(submit).toHaveBeenCalledExactlyOnceWith(remote, "First", true, 0);
 	});
 
 	it("keeps an unconfirmed draft with a warning across a remount without resending", async () => {
@@ -430,11 +432,31 @@ describe("writing to an agent over the app's SSH connection (#5113)", () => {
 		render(<WorkDirectConversation row={row} />);
 		fireEvent.change(box(), { target: { value: "Check the build" } });
 		await act(async () => { send(); });
+		expect(submit).toHaveBeenCalledExactlyOnceWith(remote, "Check the build", true, 0);
+		expect(useAgentAttention.getState().armedCompletions).toEqual({});
 		expect(box().value).toBe("Check the build");
 		expect(screen.getByText(t("agents.nativeChat.error.terminalDraft"))).toBeTruthy();
 		await act(async () => { send(); });
 		expect(submit).toHaveBeenCalledTimes(2);
+		expect(useAgentAttention.getState().armedCompletions).toEqual({ [remote.sessionId]: true });
 		expect(box().value).toBe("");
+	});
+
+	it.each([
+		["an approval", "blocked"],
+		["a question", "input"],
+	] as const)("keeps the message instead of submitting Enter to %s", async (_, state) => {
+		const submit = vi.spyOn(input, "sendHmuxAgentCommandInput").mockResolvedValue(receipt);
+		useAgentAttention.setState({ displayStates: { [remote.id]: state } });
+		render(<WorkDirectConversation row={row} />);
+		fireEvent.change(box(), { target: { value: "Check the build" } });
+		await act(async () => { send(); });
+		expect(submit).not.toHaveBeenCalled();
+		expect(directConversations().openWith).not.toHaveBeenCalled();
+		expect(box().value).toBe("Check the build");
+		expect(box().readOnly).toBe(false);
+		expect(screen.getByText(t("agents.nativeChat.error.attentionPending"))).toBeTruthy();
+		expect(useAgentAttention.getState().armedCompletions).toEqual({});
 	});
 
 	it("keeps an ended session's existing first-message view", () => {
