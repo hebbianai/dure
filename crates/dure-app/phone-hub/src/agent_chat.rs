@@ -22,7 +22,7 @@
 //!   page again with `AgentChatTimelineV1`. No text rides the watch, so the
 //!   projection above stays the only thing that crosses.
 
-pub use super::agent_chat_context::ContextBackoff;
+pub use super::agent_chat_context::{ContextBackoff, SELECTION_CAPABILITY};
 use super::agent_chat_context::{Selection, context_usage};
 use super::agent_chat_delivery::{InputIds, Outcome, PressIds, delivered, recorded, settle};
 use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes_phone_allow};
@@ -106,8 +106,6 @@ pub enum ChatHint {
     Input(AgentInputOriginV1),
     Selection,
 }
-
-pub const SELECTION_CAPABILITY: &str = "agent_conversation.read.selection.v1";
 
 impl ChatHint {
     pub fn input_origin(self) -> Option<AgentInputOriginV1> {

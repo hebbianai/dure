@@ -11,6 +11,9 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// What a backend declares when a read can say which model is chosen.
+pub const SELECTION_CAPABILITY: &str = "agent_conversation.read.selection.v1";
+
 /// A remote tail can exceed the transport byte limit on every poll. Keep
 /// only recent failures, scoped to this hub and this conversation.
 #[derive(Default)]
