@@ -32,7 +32,7 @@ import {
 import {
   missingProviderInstallCommands,
   type ProviderInstallCommand,
-  providerInstallCommand,
+  offeredProviderInstallCommand,
 } from "@/lib/agents/providerInstallCommand";
 import { providerInstallBeside } from "@/lib/agents/providerInstallPane";
 import { providerExecutable } from "@/lib/agents/providerPreflight";
@@ -415,7 +415,7 @@ export function useProviderDetails(providers: readonly Provider[], enabled: bool
     );
     const rawFiles = RAW_FILES[provider];
     const installCommand =
-      display.key === "missing" ? providerInstallCommand(provider) : undefined;
+      display.key === "missing" ? offeredProviderInstallCommand(provider) : undefined;
     return (
       <Disclosure label={t("common.details")} data-provider-details={provider} open={expanded === provider}
         onOpenChange={open => {

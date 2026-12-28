@@ -8,13 +8,13 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkSideTeam } from "@/components/work/WorkSideTeam";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
-import { listOf, t } from "@/lib/i18n";
+import { currentLang, listOf, setLang, t } from "@/lib/i18n";
 import type { ForgeReviewAnswer } from "@/lib/ipc/diffReview";
 import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -22,11 +22,12 @@ import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
+import { TEAM_GITHUB_REFRESH_MS, workTeamGithubCache } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
+	readRun: vi.fn(),
 	readWorkClaims: vi.fn<() => Promise<WorkClaimListResultV1>>(),
 	ghIssueSummaries: vi.fn<
 		(
@@ -62,6 +63,12 @@ vi.mock("@/lib/ipc/dureAgentManager", async (importOriginal) => {
 			mocks.chooseAgentManager(profileId, agentIds, managerChoice, managerHere),
 	};
 });
+
+vi.mock("@/lib/ipc/dureAgentRun", async (original) => ({
+	...(await original<object>()),
+	createRunRequester: (_invoke: unknown, profile: string) =>
+		(...args: unknown[]) => mocks.readRun(profile, ...args),
+}));
 
 vi.mock("@/lib/ipc/dureWorkClaims", async (importOriginal) => {
 	const actual =
@@ -169,6 +176,7 @@ describe("WorkSideTeam", () => {
 		direct.rows = [];
 		workTeamGithubCache.clear();
 		mocks.readWorkClaims.mockReset();
+		mocks.readRun.mockReset().mockResolvedValue({ result: { runs: [] } });
 		mocks.ghIssueSummaries.mockReset();
 		mocks.agentPullRequest.mockReset();
 		mocks.openExternalUrl.mockReset();
@@ -353,6 +361,155 @@ describe("WorkSideTeam", () => {
 		await waitFor(() => expect(screen.getAllByText(/412/).length).toBeGreaterThan(0));
 		expect(mocks.readWorkClaims).toHaveBeenCalledTimes(2);
 		await tell(null);
+	});
+
+	it.each([
+		["opened", "failed", "OPEN", "PR #12 checks failed"],
+		["reopened", "failed", "OPEN", "PR #12 checks failed"],
+		["opened", "passed", "OPEN", "PR #12"],
+		["opened", "running", "OPEN", "PR #12"],
+		["opened", undefined, "OPEN", "PR #12"],
+		["merged", "failed", "MERGED", "PR #12 merged"],
+		["closed", "failed", "CLOSED", "PR #12 closed"],
+		["opened", "failed", "MERGED", "PR #12 merged"],
+	] as const)("shows %s checks %s on a %s chip as %s", async (state, check, chipState, label) => {
+		const language = currentLang();
+		setLang("en");
+		onTestFinished(() => setLang(language));
+		const url = "https://github.com/orbit/atlas/pull/12";
+		mocks.readWorkClaims.mockResolvedValue({
+			complete: true,
+			claims: [{
+				schemaVersion: 1, claimedAtMs: 1, updatedAtMs: 2,
+				claim: { holder: "orbit", repository: "/repo", sessionId: workerA.sessionId, branch: workerA.branch, paths: [] },
+			}],
+		});
+		mocks.agentPullRequest.mockResolvedValue({
+			kind: "open",
+			review: { number: 12, title: "Orbit", state: chipState, url, isDraft: false, baseRef: "main", requestedReviewers: [], reviewDecision: "" },
+		});
+		const checks = check && { state: check, headCommit: "a".repeat(40), atMs: 123 };
+		mocks.readRun.mockResolvedValue({ result: { runs: [{
+			agentId: workerA.id, operationId: "orbit-run", pullRequests: [{ number: 12, url, state, checks }],
+		}] } });
+
+		await act(async () => { render(<WorkSideTeam agent={lead} />); });
+		const chip = screen.getByRole("button", { name: label });
+		expect(chip.classList.contains("text-status-warn")).toBe(label.endsWith("failed"));
+		fireEvent.click(chip);
+		expect(mocks.openExternalUrl).toHaveBeenCalledWith(url);
+		expect(mocks.agentPullRequest).toHaveBeenCalledTimes(1);
+		expect(mocks.readRun.mock.calls).toEqual(chipState === "OPEN" ? [[
+			"local", "agent_spawn.list", { schemaVersion: 1, selector: workerA.id }, { kind: "complete_selected_snapshot" },
+		]] : []);
+	});
+
+	describe("stored checks on open Team pull requests", () => {
+		const url = "https://github.com/orbit/atlas/pull/12";
+		const repository = "/work/dure/.git";
+		const warning = "PR #12 checks failed";
+		const review = {
+			number: 12, title: "Orbit", state: "OPEN", url, isDraft: false,
+			baseRef: "main", requestedReviewers: [], reviewDecision: "",
+		};
+		function claim(worker: Agent, holder = worker.id) {
+			return {
+				schemaVersion: 1 as const, claimedAtMs: 1, updatedAtMs: 2,
+				claim: { repository, holder, sessionId: worker.sessionId, branch: workerA.branch, paths: [] },
+			};
+		}
+		function listed(worker: Agent, state = "failed", unobserved?: string) {
+			const checks = { state, headCommit: "a".repeat(40), atMs: 123 };
+			return { result: {
+				runs: [{ agentId: worker.id, operationId: "orbit-run", pullRequests: [{ number: 12, url, state: "opened", checks }] }],
+				pullRequestObservation: unobserved && [{ repository: unobserved, reason: "timed_out", sinceMs: 100, retryAtMs: 500 }],
+			} };
+		}
+		const show = () => act(async () => { render(<WorkSideTeam agent={lead} />); });
+		beforeEach(() => {
+			const language = currentLang();
+			setLang("en");
+			onTestFinished(() => setLang(language));
+			mocks.readWorkClaims.mockResolvedValue({ complete: true, claims: [claim(workerA)] });
+			mocks.agentPullRequest.mockResolvedValue({ kind: "open", review });
+			mocks.readRun.mockResolvedValue(listed(workerA));
+		});
+
+		it.each([
+			{ total: 2, passed: 2, failed: 0, pending: 0 },
+			{ total: 2, passed: 1, failed: 0, pending: 1 },
+			{ total: 0, passed: 0, failed: 0, pending: 0 },
+		])("honors the current forge summary over a stored failure ($passed passed, $pending pending)", async (checks) => {
+			mocks.agentPullRequest.mockResolvedValue({ kind: "open", review: { ...review, checks } });
+			await show();
+			expect(workTeamGithubCache.peekPullRequest(workerA.worktreePath, workerA.branch)).toMatchObject({ checks });
+			expect(screen.getByRole("button", { name: "PR #12" })).toBeTruthy();
+			expect(mocks.agentPullRequest).toHaveBeenCalledOnce();
+		});
+
+		it("drops a stored failure when this repository stops being observed", async () => {
+			vi.useFakeTimers();
+			onTestFinished(() => { vi.useRealTimers(); });
+			mocks.readRun.mockResolvedValueOnce(listed(workerA, "failed", "/other/.git"))
+				.mockResolvedValue(listed(workerA, "failed", repository));
+			await show();
+			expect(screen.getByRole("button", { name: warning })).toBeTruthy();
+			await act(() => vi.advanceTimersByTimeAsync(TEAM_GITHUB_REFRESH_MS));
+			expect(screen.getByRole("button", { name: "PR #12" })).toBeTruthy();
+		});
+
+		it.each(["passed", "unavailable", "forge passed"])("clears the warning at refresh when checks are %s", async (next) => {
+			vi.useFakeTimers();
+			onTestFinished(() => { vi.useRealTimers(); });
+			await show();
+			expect(screen.getByRole("button", { name: warning })).toBeTruthy();
+			if (next === "forge passed") {
+				mocks.agentPullRequest.mockResolvedValue({ kind: "open", review: {
+					...review, checks: { total: 1, passed: 1, failed: 0, pending: 0 },
+				} });
+			} else if (next === "passed") mocks.readRun.mockResolvedValue(listed(workerA, next));
+			else mocks.readRun.mockRejectedValue(new Error("offline"));
+			await act(() => vi.advanceTimersByTimeAsync(TEAM_GITHUB_REFRESH_MS));
+			expect(screen.getByRole("button", { name: "PR #12" })).toBeTruthy();
+			expect(mocks.agentPullRequest).toHaveBeenCalledTimes(2);
+		});
+
+		it.each([1, 2])("marks the same PR in %i job(s) with the opening agent listed second", async (jobs) => {
+			const second = { ...workerB, branch: workerA.branch, worktreePath: workerA.worktreePath };
+			useStore.setState({ agents: [lead, workerA] });
+			mocks.readWorkClaims.mockResolvedValue({
+				complete: true, claims: [claim(workerA), claim(second, jobs === 1 ? workerA.id : second.id)],
+			});
+			mocks.readRun.mockImplementation(async (_profile, _op, body) =>
+				body.selector === second.id ? listed(second) : { result: { runs: [] } });
+			await show();
+			expect(screen.getByRole("button", { name: "PR #12" })).toBeTruthy();
+			await act(async () => { useStore.setState({ agents: [lead, workerA, second] }); });
+			expect(screen.getAllByRole("button", { name: warning })).toHaveLength(jobs);
+			await act(async () => { useStore.setState({ agents: [lead, second] }); });
+			expect(screen.getByRole("button", { name: warning })).toBeTruthy();
+			expect(mocks.readRun.mock.calls.map((call) => call[2].selector)).toEqual([workerA.id, second.id]);
+			expect(mocks.agentPullRequest).toHaveBeenCalledOnce();
+		});
+
+		it("uses a passing summary for the same URL across two checkouts", async () => {
+			mocks.readWorkClaims.mockResolvedValue({ complete: true, claims: [claim(workerA), claim(workerB)] });
+			mocks.agentPullRequest.mockImplementation(async (repo) => ({
+				kind: "open",
+				review: repo === workerB.worktreePath
+					? { ...review, checks: { total: 1, passed: 1, failed: 0, pending: 0 } }
+					: review,
+			}));
+			await show();
+			expect(screen.getAllByRole("button", { name: "PR #12" })).toHaveLength(2);
+		});
+
+		it("does not read any Run until the cache has an open pull request", async () => {
+			mocks.agentPullRequest.mockResolvedValue({ kind: "none" });
+			await show();
+			expect(mocks.agentPullRequest).toHaveBeenCalledOnce();
+			expect(mocks.readRun).not.toHaveBeenCalled();
+		});
 	});
 
 	it("renders Waits for you, In progress, folded Finished with chevron, issue #N, and PR #N labels via agentPullRequest", async () => {

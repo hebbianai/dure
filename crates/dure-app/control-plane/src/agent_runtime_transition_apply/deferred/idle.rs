@@ -1083,6 +1083,7 @@ async fn capture(state: &ServiceState, agent_id: &AgentIdV1) -> Result<Captured,
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: Some(ObservedIdleV1 {
                 source_authority: *authority,
@@ -1276,6 +1277,7 @@ mod tests {
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: Some(ObservedIdleV1 {
                 source_authority: source.1.clone(),

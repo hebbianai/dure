@@ -708,10 +708,11 @@ describe("AccountsPage sign-in state", () => {
 		}
 	});
 
-	it("keeps to this computer's own login on Windows and says so (#1954)", async () => {
+	it("keeps to this computer's own login on Windows and says so once (#1954)", async () => {
 		setDesktopPlatform("windows");
-		render(<AccountsPage />);
-		expect(await screen.findByText(new RegExp(t("settings.accounts.separationNeedsPosix", { label: "Claude Code" })))).toBeTruthy();
+		const { container } = render(<AccountsPage />);
+		await vi.waitFor(() => expect(container.querySelector('[data-provider="claude"]')).toBeTruthy());
+		expect(container.textContent?.split(t("settings.accounts.oneSignInOnWindows"))).toHaveLength(2);
 		expect(screen.queryByRole("button", { name: t("settings.accounts.add") })).toBeNull();
 	});
 
