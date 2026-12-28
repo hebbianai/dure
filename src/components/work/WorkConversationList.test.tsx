@@ -1075,7 +1075,7 @@ describe("WorkConversationList heavy turn wait (#4860)", () => {
 			render(<WorkConversationList />);
 			const button = screen.getByRole("button", { name: /builder/ });
 			expect(button.textContent).toContain(
-				"Waits for 2 other heavy commands (3 min) · cargo",
+				"Waits for 2 other heavy commands, 3\u00A0min so far · cargo",
 			);
 			expect(button.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe(
 				"live",

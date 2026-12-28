@@ -78,6 +78,7 @@ export const work: Record<string, string> = {
 	"work.conversations.waitsForLead": "Aguardando o responsável",
 	"work.conversations.heavyTurnWaitOne": "Aguardando 1 outro comando pesado",
 	"work.conversations.heavyTurnWaitOther": "Aguardando outros {count} comandos pesados",
+	"work.conversations.heavyTurnWaitElapsed": ", {time} até agora",
 	"work.scheduleNotice.failed": "Após a mudança de {name}, o Dure não conseguiu avisar o agente para configurar novamente os prompts agendados. Eles podem não ser executados.",
 	"work.scheduleNotice.uncertain": "Após a mudança, {name} pode não ter recebido o aviso para configurar novamente os prompts agendados. Eles podem não ser executados.",
 	"work.scheduleNotice.retry": "Avisar o agente novamente",

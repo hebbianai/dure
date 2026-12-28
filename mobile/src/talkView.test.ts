@@ -666,7 +666,7 @@ describe("talkView", () => {
 		});
 		const status = host.querySelector<HTMLElement>(".chat__status");
 		expect(status?.hidden).toBe(false);
-		expect(status?.textContent).toBe("Waits for 1 other heavy command (2 min) · cargo");
+		expect(status?.textContent).toBe("Waits for 1 other heavy command, 2\u00A0min so far · cargo");
 		expect(status?.querySelector(".dure-loader")).toBeNull();
 
 		view?.agentWorks({ workingSinceMs: AT - 60_000, turnClock: clock });

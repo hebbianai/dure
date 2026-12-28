@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { NumberField } from "@/components/settings/NumberField";
 import { SettingRow } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
@@ -112,7 +113,13 @@ export function HeavyTurnLimitSetting({
 			<SettingRow
 				shownTitle={<span data-part="heavyTurns">{title}</span>}
 				title={title}
-				desc={t("settings.agents.heavyTurns.desc")}
+				desc={
+					<KeepWhole
+						text={t("settings.agents.heavyTurns.desc")}
+						name="dure turn"
+						className="rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+					/>
+				}
 				align="center"
 			>
 				<div className="flex items-center gap-2">

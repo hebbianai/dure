@@ -834,6 +834,7 @@ export const en: Record<string, string> = {
   "work.row.waitsForLead": "Waiting for its lead",
   "work.conversations.heavyTurnWaitOne": "Waits for 1 other heavy command",
   "work.conversations.heavyTurnWaitOther": "Waits for {count} other heavy commands",
+  "work.conversations.heavyTurnWaitElapsed": ", {time} so far",
   "work.row.unreachable": "Can't reach its computer",
   "work.row.unreachableMessageWaits": "Can't reach its computer · your message waits",
   "work.conversations.deliveryUnconfirmed": "Delivery not confirmed",

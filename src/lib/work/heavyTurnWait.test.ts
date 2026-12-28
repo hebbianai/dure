@@ -53,18 +53,19 @@ describe("formatHeavyTurnWait", () => {
 	const labels = {
 		one: () => "Waits for 1 other heavy command",
 		other: (count: number) => `Waits for ${count} other heavy commands`,
+		elapsed: (time: string) => `, ${time} so far`,
 	};
 
-	it("formats singular, plural, elapsed time, and optional program name", () => {
+	it("formats singular, plural, no-break elapsed time, and optional program name", () => {
 		expect(
 			formatHeavyTurnWait({ ahead: 1, sinceMs: 1_000, program: "cargo" }, "2 min", labels),
-		).toBe("Waits for 1 other heavy command (2 min) · cargo");
+		).toBe("Waits for 1 other heavy command, 2\u00A0min so far · cargo");
 		expect(
 			formatHeavyTurnWait({ ahead: 3, sinceMs: 1_000, program: "pnpm" }, "", labels),
 		).toBe("Waits for 3 other heavy commands · pnpm");
 		expect(
-			formatHeavyTurnWait({ ahead: 1, sinceMs: 1_000 }, "5 min", labels),
-		).toBe("Waits for 1 other heavy command (5 min)");
+			formatHeavyTurnWait({ ahead: 1, sinceMs: 1_000 }, "1 hr 5 min", labels),
+		).toBe("Waits for 1 other heavy command, 1\u00A0hr 5\u00A0min so far");
 	});
 });
 

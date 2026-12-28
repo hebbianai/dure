@@ -78,6 +78,7 @@ export const work: Record<string, string> = {
 	"work.conversations.waitsForLead": "En attente de son responsable",
 	"work.conversations.heavyTurnWaitOne": "En attente d'une autre commande lourde",
 	"work.conversations.heavyTurnWaitOther": "En attente de {count} autres commandes lourdes",
+	"work.conversations.heavyTurnWaitElapsed": ", {time} pour l'instant",
 	"work.scheduleNotice.failed": "Après le déplacement de {name}, Dure n’a pas pu lui demander de reconfigurer ses instructions planifiées. Elles risquent de ne pas s’exécuter.",
 	"work.scheduleNotice.uncertain": "Après son déplacement, {name} n’a peut-être pas reçu la demande de reconfigurer ses instructions planifiées. Elles risquent de ne pas s’exécuter.",
 	"work.scheduleNotice.retry": "Prévenir à nouveau l’agent",

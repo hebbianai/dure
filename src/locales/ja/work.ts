@@ -78,6 +78,7 @@ export const work: Record<string, string> = {
 	"work.conversations.waitsForLead": "リードの返答を待っています",
 	"work.conversations.heavyTurnWaitOne": "他の重いコマンド 1 件の完了待ち",
 	"work.conversations.heavyTurnWaitOther": "他の重いコマンド {count} 件の完了待ち",
+	"work.conversations.heavyTurnWaitElapsed": "（{time}経過）",
 	"work.scheduleNotice.failed": "{name} の移動後、Dure は予約済みのプロンプトを再設定するよう伝えられませんでした。実行されない可能性があります。",
 	"work.scheduleNotice.uncertain": "{name} の移動後、予約済みのプロンプトを再設定するよう伝わらなかった可能性があります。実行されないおそれがあります。",
 	"work.scheduleNotice.retry": "エージェントにもう一度伝える",

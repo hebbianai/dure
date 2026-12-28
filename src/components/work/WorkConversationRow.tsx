@@ -168,6 +168,7 @@ function useAgentWords(
 			words: formatHeavyTurnWait(now.heavyTurnWait, heavyTurnTime, {
 				one: () => t("work.conversations.heavyTurnWaitOne"),
 				other: (count) => t("work.conversations.heavyTurnWaitOther", { count }),
+				elapsed: (time) => t("work.conversations.heavyTurnWaitElapsed", { time }),
 			}),
 			mark: "working",
 			heavyTurnWait: true,

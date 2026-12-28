@@ -46,6 +46,8 @@ describe("HeavyTurnLimitSetting", () => {
 		});
 		expect(autoRadio.getAttribute("aria-checked")).toBe("true");
 		expect(screen.queryByRole("spinbutton")).toBeNull();
+		const codeSpan = screen.getByText("dure turn");
+		expect(codeSpan.className).toContain("font-mono");
 
 		fireEvent.click(limitRadio);
 		await waitFor(() => expect(configure).toHaveBeenCalledWith(3, baseStatus));

@@ -518,7 +518,7 @@ describe("TeamAgentNow", () => {
 				},
 			});
 			shows();
-			expect(line()).toBe("Waits for 1 other heavy command (2 min) · cargo");
+			expect(line()).toBe("Waits for 1 other heavy command, 2\u00A0min so far · cargo");
 			expect(document.querySelector("[data-slot=work-heavy-turn-wait]")).toBeTruthy();
 		} finally {
 			useAgentAttention.setState({ heavyTurnWaits: {} });

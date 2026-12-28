@@ -493,6 +493,7 @@ export const ko: Record<string, string> = {
   "work.row.waitsForLead": "리드의 답을 기다리는 중",
   "work.conversations.heavyTurnWaitOne": "다른 무거운 명령 1개를 기다리는 중",
   "work.conversations.heavyTurnWaitOther": "다른 무거운 명령 {count}개를 기다리는 중",
+  "work.conversations.heavyTurnWaitElapsed": "({time}째)",
   "work.row.unreachable": "컴퓨터에 연결할 수 없음",
   "work.row.unreachableMessageWaits": "컴퓨터에 연결할 수 없음 · 메시지가 기다리는 중",
   "work.conversations.deliveryUnconfirmed": "전달 확인 안 됨",

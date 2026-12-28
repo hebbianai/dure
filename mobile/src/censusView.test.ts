@@ -855,7 +855,7 @@ describe("the Work list", () => {
         "Waits for 1 other heavy command · cargo",
       );
       expect(rowOf(screen, "unsafe")?.querySelector(".work-row__words")?.textContent).toBe(
-        "Waits for 2 other heavy commands (2 min)",
+        "Waits for 2 other heavy commands, 2\u00A0min so far",
       );
       const mark = rowOf(screen, "unsafe")?.querySelector(".agent-status-dot");
       for (const [name, value] of Object.entries(agentStatusMarkData("working"))) {
@@ -872,7 +872,7 @@ describe("the Work list", () => {
       stop = followWorkingMinutes(screen);
       vi.advanceTimersByTime(500);
       expect(rowOf(screen, "builder")?.querySelector(".work-row__words")?.textContent).toBe(
-        "Waits for 1 other heavy command (1 min) · cargo",
+        "Waits for 1 other heavy command, 1\u00A0min so far · cargo",
       );
     } finally {
       stop?.();

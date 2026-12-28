@@ -73,18 +73,26 @@ export function sameHeavyTurnWait(
 	);
 }
 
+/** Keeps a number and its unit together on one line (e.g. `2\u00A0min`). */
+export function keepDurationUnitsTogether(elapsed: string): string {
+	return elapsed.replace(/(\d) /g, "$1\u00A0");
+}
+
 /** Formats the single waiting line shown in Work rows and conversation bars,
- * e.g. `Waits for 1 other heavy command (2 min) · cargo`. */
+ * e.g. `Waits for 1 other heavy command, 2 min so far · cargo`. */
 export function formatHeavyTurnWait(
 	wait: HeavyTurnWait,
 	elapsed: string | undefined,
 	labels: {
 		readonly one: (count: number) => string;
 		readonly other: (count: number) => string;
+		readonly elapsed: (time: string) => string;
 	},
 ): string {
 	const base = wait.ahead === 1 ? labels.one(wait.ahead) : labels.other(wait.ahead);
-	const timed = elapsed ? `${base} (${elapsed})` : base;
+	const timed = elapsed
+		? `${base}${labels.elapsed(keepDurationUnitsTogether(elapsed))}`
+		: base;
 	return wait.program ? `${timed} · ${wait.program}` : timed;
 }
 

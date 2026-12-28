@@ -2,7 +2,11 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { WorkingTurn } from "@/lib/hub/sessionPresentation";
 import { workedForIn } from "@/lib/ui/compactDuration";
-import { type HeavyTurnWait, sameHeavyTurnWait } from "@/lib/work/heavyTurnWait";
+import {
+	type HeavyTurnWait,
+	keepDurationUnitsTogether,
+	sameHeavyTurnWait,
+} from "@/lib/work/heavyTurnWait";
 import type { TurnClock } from "./computerClock";
 import { element } from "./dom";
 import { currentLanguage, t } from "./i18n";
@@ -114,7 +118,13 @@ function showTime(node: Time): number {
 	const now = node.clock.now();
 	const since = Number(node.dataset.workingSince);
 	const time = now === undefined ? "" : workedForIn(currentLanguage(), since, now);
-	const suffix = !time ? "" : node.dataset.heavyTurnWait === "1" ? ` (${time})` : ` · ${time}`;
+	const suffix = !time
+		? ""
+		: node.dataset.heavyTurnWait === "1"
+			? t("work.conversations.heavyTurnWaitElapsed", {
+					time: keepDurationUnitsTogether(time),
+				})
+			: ` · ${time}`;
 	if (node.textContent !== suffix) node.textContent = suffix;
 	return now === undefined || !node.clock.running()
 		? Infinity
