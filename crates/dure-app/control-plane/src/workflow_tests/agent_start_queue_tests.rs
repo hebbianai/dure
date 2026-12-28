@@ -982,3 +982,298 @@ async fn inherited_auto_edit_is_held_as_permission_removed_when_default_asks() {
     agent_start_queue::tick(&state, 300).await.unwrap();
     assert!(launcher.requests().is_empty());
 }
+
+#[tokio::test]
+async fn auto_start_skips_sign_in_checks_without_room_and_caches_for_a_minute() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingSignInPreparer {
+        delegate: NativeProviderCredentialProfileLaunchPreparer,
+        checks: Arc<AtomicUsize>,
+    }
+
+    impl ProviderCredentialProfileLaunchPreparer for CountingSignInPreparer {
+        fn platform_home(&self) -> Option<&Path> {
+            self.delegate.platform_home()
+        }
+
+        fn prepare(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: &Path,
+        ) -> Result<
+            dure_provider_profile::PreparedProviderProfileLaunch,
+            ProviderCredentialLaunchFailureV1,
+        > {
+            self.delegate.prepare(provider_id, directory)
+        }
+
+        fn observe_login(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: Option<&Path>,
+            reference_ids: &[String],
+            observed_at_ms: i64,
+        ) -> ProviderLoginObservationV1 {
+            self.delegate
+                .observe_login(provider_id, directory, reference_ids, observed_at_ms)
+        }
+
+        fn login_signed_in<'a>(
+            &'a self,
+            _provider_id: &'a ProviderIdV1,
+            _environment: &'a hmux_client::ProviderStateEnvironment,
+            _observed_at_ms: i64,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send + 'a>>
+        {
+            self.checks.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some(false) })
+        }
+    }
+
+    let (root, mut state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let fixture_bin = root.path().join("codex-fixture");
+    state.agent_providers = Arc::new(provider_extension::test_bundled_providers_registry(
+        &["claude"],
+        fixture_bin.to_str().unwrap(),
+    ));
+    let checks = Arc::new(AtomicUsize::new(0));
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.path().to_path_buf(),
+        state.store.clone(),
+        Arc::new(CountingSignInPreparer {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.path().to_path_buf(),
+                Some(root.path().to_path_buf()),
+            ),
+            checks: Arc::clone(&checks),
+        }),
+    ));
+
+    call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": 1 }),
+    )
+    .await
+    .unwrap();
+    set_working_terminals(&state, [AgentIdV1::new("agent-busy-auto").unwrap()].into());
+
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-auto-cached",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "q-auto-cached",
+                "note": "Auto queued task",
+                "place": { "kind": "no_project" },
+                "providerId": "auto",
+                "interactionPreference": "native_cli",
+            },
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+    assert_eq!(enqueued["item"]["waitReason"]["kind"], "computer_busy");
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+    // Ten ticks with no room on the computer must run zero sign-in checks.
+    let now = now_ms().unwrap();
+    let t_busy = now - 50_000;
+    for i in 0..10 {
+        agent_start_queue::tick(&state, t_busy + i * 2_000)
+            .await
+            .unwrap();
+    }
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+    // With room open but no login free, ten ticks within a minute plus list run only one check.
+    set_working_terminals(&state, BTreeSet::new());
+    let t_room = now - 30_000;
+    for i in 0..10 {
+        agent_start_queue::tick(&state, t_room + i * 2_000)
+            .await
+            .unwrap();
+    }
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+    assert_eq!(listed["items"][0]["waitReason"]["kind"], "sign_in_required");
+
+    // Start now asks afresh even while the cached answer is still warm.
+    let err = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "agent_start_queue_start_blocked");
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
+
+    // Past the 1-minute cache TTL, a tick probes again.
+    agent_start_queue::tick(&state, now_ms().unwrap() + 61_000)
+        .await
+        .unwrap();
+    assert_eq!(checks.load(Ordering::SeqCst), 3);
+    assert!(launcher.requests().is_empty());
+}
+
+#[tokio::test]
+async fn auto_no_provider_room_without_reset_time_is_not_held_as_launch_failure() {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    struct FlakyAutoPreparer {
+        delegate: NativeProviderCredentialProfileLaunchPreparer,
+        claude_answers: Mutex<VecDeque<Option<bool>>>,
+    }
+
+    impl ProviderCredentialProfileLaunchPreparer for FlakyAutoPreparer {
+        fn platform_home(&self) -> Option<&Path> {
+            self.delegate.platform_home()
+        }
+
+        fn prepare(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: &Path,
+        ) -> Result<
+            dure_provider_profile::PreparedProviderProfileLaunch,
+            ProviderCredentialLaunchFailureV1,
+        > {
+            self.delegate.prepare(provider_id, directory)
+        }
+
+        fn observe_login(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: Option<&Path>,
+            reference_ids: &[String],
+            observed_at_ms: i64,
+        ) -> ProviderLoginObservationV1 {
+            let mut obs =
+                self.delegate
+                    .observe_login(provider_id, directory, reference_ids, observed_at_ms);
+            if provider_id.as_str() == "claude" {
+                obs.account = Some("claude-acct-1".into());
+            }
+            obs
+        }
+
+        fn login_signed_in<'a>(
+            &'a self,
+            provider_id: &'a ProviderIdV1,
+            _environment: &'a hmux_client::ProviderStateEnvironment,
+            _observed_at_ms: i64,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send + 'a>>
+        {
+            let answer = if provider_id.as_str() == "claude" {
+                self.claude_answers
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Some(true))
+            } else {
+                None
+            };
+            Box::pin(async move { answer })
+        }
+    }
+
+    let (root, mut state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let now = now_ms().unwrap();
+    let now_secs = now / 1000;
+    write_claude_default_limit(root.path(), now_secs, 10.0, now_secs + 3600);
+
+    // Call 1 (tick 1 pre-check): claude confirmed -> check_auto_room succeeds.
+    // Call 2 (tick 1 start prepare): claude unconfirmed (timed out) -> agent_spawn_no_provider_room
+    //   without nextRoomAtMs (both codex and claude unconfirmed).
+    // Calls 3 & 4 (later tick once room returns): claude confirmed -> starts by itself.
+    let answers = VecDeque::from([Some(true), None, Some(true), Some(true)]);
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.path().to_path_buf(),
+        state.store.clone(),
+        Arc::new(FlakyAutoPreparer {
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.path().to_path_buf(),
+                Some(root.path().to_path_buf()),
+            ),
+            claude_answers: Mutex::new(answers),
+        }),
+    ));
+
+    // Enqueue while busy so enqueue does not consume the scripted sign-in sequence.
+    call(
+        &state,
+        LIMIT_SET_OPERATION,
+        json!({ "schemaVersion": 1, "maxWorking": 1 }),
+    )
+    .await
+    .unwrap();
+    set_working_terminals(&state, [AgentIdV1::new("agent-busy-flaky").unwrap()].into());
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-auto-flaky",
+            "start": {
+                "schemaVersion": 1,
+                "idempotencyKey": "q-auto-flaky",
+                "note": "Retry auto when room returns",
+                "place": { "kind": "no_project" },
+                "providerId": "auto",
+                "interactionPreference": "native_cli",
+            },
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id =
+        dure_app::QueueItemIdV1::new(enqueued["item"]["queueId"].as_str().unwrap()).unwrap();
+
+    // Free room; tick 1 hits agent_spawn_no_provider_room without nextRoomAtMs during start.
+    set_working_terminals(&state, BTreeSet::new());
+    agent_start_queue::tick(&state, now).await.unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+    let stored = state
+        .store
+        .queued_agent_start(&queue_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let record = stored.as_ready().unwrap();
+    assert_eq!(
+        record.wait_reason,
+        Some(dure_app::QueuedStartWaitReasonV1::StartBlocked {
+            code: "agent_spawn_no_provider_room".into(),
+            from_launch: false,
+        })
+    );
+    assert!(
+        !record
+            .wait_reason
+            .as_ref()
+            .unwrap()
+            .is_held_launch_failure(now)
+    );
+
+    // Within the 1-minute cache, a tick stays quiet; past 1 minute it re-checks and starts by itself.
+    agent_start_queue::tick(&state, now + 10_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 0);
+
+    agent_start_queue::tick(&state, now + 61_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
+}

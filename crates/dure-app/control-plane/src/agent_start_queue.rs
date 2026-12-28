@@ -325,7 +325,7 @@ impl QueuedStartHost for QueueHost<'_> {
         pol: Option<da::ProviderRecoveryPolicyV1>,
         now: i64,
         root: &'a Path,
-        may_switch: bool,
+        switch_probe: Option<da::ProbePolicy>,
     ) -> QueueFuture<'a, Option<ObservedLoginRoom>> {
         Box::pin(async move {
             let cp = &self.state.credential_profiles;
@@ -338,51 +338,85 @@ impl QueuedStartHost for QueueHost<'_> {
             let Some(lim) = l.launch_limit(m, now) else {
                 return Some(ObservedLoginRoom::Ready);
             };
-            if !may_switch || !l.allows_alternative(&i.execution_profile) {
+            let Some(probe) = switch_probe.filter(|_| l.allows_alternative(&i.execution_profile))
+            else {
                 return Some(ObservedLoginRoom::Limited {
                     resets_at_ms: lim.resets_at_ms,
                     shared_pool: false,
                 });
+            };
+            let key = da::AlternativeRoomKey {
+                provider_id: i.provider_id.clone(),
+                execution_profile: i.execution_profile.clone(),
+                model: m.map(str::to_owned),
+                interaction_preference: i.interaction_preference,
+                root: root.to_path_buf(),
+            };
+            if matches!(probe, da::ProbePolicy::Cached | da::ProbePolicy::CachedOnly)
+                && let Some(cached) = self
+                    .state
+                    .start_queue
+                    .tracker
+                    .cached_alternative_room(&key, now)
+            {
+                return Some(cached);
             }
-            if agent_spawn_preview::alternative(self.state, i, m, now, root, true)
+            if matches!(probe, da::ProbePolicy::CachedOnly) {
+                return None;
+            }
+            let result = if agent_spawn_preview::alternative(self.state, i, m, now, root, true)
                 .await
                 .is_some()
             {
-                return Some(ObservedLoginRoom::Ready);
-            }
-            let mut earliest = lim.resets_at_ms;
-            let ret = |resets_at_ms| {
-                Some(ObservedLoginRoom::Limited {
-                    resets_at_ms,
+                ObservedLoginRoom::Ready
+            } else {
+                let mut earliest = lim.resets_at_ms;
+                if let Some(pol) = pol {
+                    let term = !agent_spawn_api::starts_as_chat(&self.state.agent_providers, i);
+                    if let Ok(pool) = cp
+                        .observe_recovery_pool(
+                            (&pol, &i.execution_profile),
+                            m,
+                            None,
+                            &pol,
+                            now,
+                            term,
+                        )
+                        .await
+                    {
+                        for a in pol.accounts {
+                            let p = a.execution_profile();
+                            if p == i.execution_profile
+                                || pool.own.contains(&a.profile)
+                                || pool.set_aside.other_organization.contains(&a.profile)
+                            {
+                                continue;
+                            }
+                            if let Some(r) = cp
+                                .observe_launch_limit_reset(&i.provider_id, &p, m, now)
+                                .await
+                            {
+                                earliest = earliest.min(r);
+                            }
+                        }
+                    }
+                }
+                ObservedLoginRoom::Limited {
+                    resets_at_ms: earliest,
                     shared_pool: true,
-                })
-            };
-            let Some(pol) = pol else {
-                return ret(earliest);
-            };
-            let term = !agent_spawn_api::starts_as_chat(&self.state.agent_providers, i);
-            let Ok(pool) = cp
-                .observe_recovery_pool((&pol, &i.execution_profile), m, None, &pol, now, term)
-                .await
-            else {
-                return ret(earliest);
-            };
-            for a in pol.accounts {
-                let p = a.execution_profile();
-                if p == i.execution_profile
-                    || pool.own.contains(&a.profile)
-                    || pool.set_aside.other_organization.contains(&a.profile)
-                {
-                    continue;
                 }
-                if let Some(r) = cp
-                    .observe_launch_limit_reset(&i.provider_id, &p, m, now)
-                    .await
-                {
-                    earliest = earliest.min(r);
+            };
+            let expires = match result {
+                ObservedLoginRoom::Limited { resets_at_ms, .. } if resets_at_ms > now => {
+                    now.saturating_add(da::PROBE_CACHE_TTL_MS).min(resets_at_ms)
                 }
-            }
-            ret(earliest)
+                _ => now.saturating_add(da::PROBE_CACHE_TTL_MS),
+            };
+            self.state
+                .start_queue
+                .tracker
+                .cache_alternative_room(key, result, now, expires);
+            Some(result)
         })
     }
 

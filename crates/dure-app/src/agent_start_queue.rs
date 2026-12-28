@@ -466,15 +466,8 @@ pub fn classify_queued_start_error(
     is_login_failure: bool,
     folder_declined_code: &str,
 ) -> QueuedStartWaitReasonV1 {
-    if code == "agent_spawn_no_provider_room"
-        && let Some(resets_at_ms) = details.and_then(|d| d["nextRoomAtMs"].as_i64())
-    {
-        return QueuedStartWaitReasonV1::UsageLimit {
-            provider_id: (provider_id != "auto").then(|| provider_id.to_owned()),
-            account_name: None,
-            resets_at_ms: Some(resets_at_ms),
-            from_launch: true,
-        };
+    if code == "agent_spawn_no_provider_room" {
+        return parse_auto_room_error(code.to_owned(), details, model);
     }
     if is_login_failure
         || matches!(
@@ -677,6 +670,25 @@ mod tests {
             combine_queue_wait_reason(Ok(()), &room, Some(&launch_limit), 5_000),
             None
         );
+
+        let auto_no_room = classify_queued_start_error(
+            "auto",
+            None,
+            None,
+            "agent_spawn_no_provider_room",
+            None,
+            false,
+            "folder_declined",
+        );
+        assert_eq!(
+            auto_no_room,
+            QueuedStartWaitReasonV1::StartBlocked {
+                code: "agent_spawn_no_provider_room".into(),
+                from_launch: false,
+            }
+        );
+        assert!(!auto_no_room.is_from_launch());
+        assert!(!auto_no_room.is_held_launch_failure(1_000));
     }
 
     #[test]
