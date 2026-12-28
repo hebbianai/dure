@@ -102,7 +102,11 @@ pub(crate) async fn preview_agent_spawn_at(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: &Value,
-    resolved: Option<(&project_catalog::ProjectAuthority, &str, bool)>,
+    resolved: Option<(
+        &project_catalog::ProjectAuthority,
+        agent_spawn_api::StartIdentity<'_>,
+        bool,
+    )>,
 ) -> Result<Value, BackendDispatchError> {
     let mut incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
@@ -342,7 +346,7 @@ pub(crate) async fn preview_agent_spawn_at(
         return Err(provider_credential_profile::FIRST_SETUP_OPEN.into());
     }
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
-    let receipt = if let Some((_, nonce, _)) = resolved {
+    let receipt = if let Some((_, start, _)) = resolved {
         agent_spawn_api::preview_for_start(
             &state.store,
             state.agent_providers.as_ref(),
@@ -350,7 +354,7 @@ pub(crate) async fn preview_agent_spawn_at(
             project.projection().clone(),
             request,
             recorded_at_ms,
-            (nonce, service_resolved_base),
+            (start, service_resolved_base),
         )
         .await?
     } else if service_resolved_base {

@@ -12,9 +12,10 @@
 //!
 //! Where Dure could not tell whether the agent had begun on a cut turn's
 //! messages, the copy is Dure's notice of the cut with them inside it
-//! ([`crate::cut_notice_with_messages`]), under the second ID of the one
-//! that began the turn. Where it holds more than one message it is the copy
-//! of each: one steered into the turn has none of its own. Its row says to a
+//! ([`crate::cut_notice_with_messages`]), under the second ID of the first
+//! one it holds: the one that began the turn, unless its sender deleted that
+//! one meanwhile. Where it holds more than one message it is the copy of
+//! each message of the turn: one steered into the turn has none of its own. Its row says to a
 //! person what [`crate::without_cut_notice`] reads.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,8 +90,8 @@ impl InputShownOnce {
     }
 }
 
-/// The first ID of the message that began a cut turn, where `body`, under
-/// that message's second ID `id`, is Dure's notice of the cut with more
+/// The first ID of the first message that Dure's notice of a cut holds, where
+/// `body`, under that message's second ID `id`, is such a notice with more
 /// than one of the turn's messages inside it. The notice that holds one
 /// message is that message's copy alone, as any input under a second ID is.
 fn cut_told_by<'a>(

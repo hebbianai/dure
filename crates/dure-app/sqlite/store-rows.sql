@@ -470,6 +470,9 @@ INSERT INTO agent_hand_offs (agent_id, request_key, fingerprint, conversation_ke
 VALUES ('agent-1', 'split-1', 'brief-1', 'conversation-1', 50, 80, 'agent-2', 'agent-2', 'Review the tests', 100, 'agent-3');
 
 -- step 114 -> 115
+UPDATE agent_spawn_events SET started_by_agent = 1 WHERE sequence = 1;
+
+-- step 115 -> 116
 INSERT INTO agent_start_queue (queue_id, idempotency_key, position, created_at_ms, updated_at_ms, request_json, wait_reason_json)
 VALUES ('queue-1', 'run-queue-1', 1, 1699999980000, 1699999980000, '{"schemaVersion":1,"startBody":{"schemaVersion":1,"idempotencyKey":"run-queue-1","note":"Review auth","place":{"kind":"no_project"},"providerId":"claude","permissionOverride":"require_approvals"},"source":"desktop_or_cli","title":"Review auth"}', '{"kind":"computer_busy","workingAgents":4,"maxWorking":4}');
 INSERT INTO agent_start_queue_settings (singleton, max_working, updated_at_ms)

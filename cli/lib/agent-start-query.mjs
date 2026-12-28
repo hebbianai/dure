@@ -72,7 +72,10 @@ export function cloudRunProblem(providerId, opts) {
   }
 }
 
-export function startSupport(profile, worktree, providerId, choice, executionProfile, unattended) {
+export const AGENT_ORIGIN = "agent_spawn.started_by_agent.v1";
+export const acceptsAgentOrigin = (profile) => profile?.expected?.capabilities?.includes(AGENT_ORIGIN) === true;
+
+export function startSupport(profile, worktree, providerId, choice, executionProfile, unattended, startedByAgent) {
   const required = worktree.kind === "cloud"
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
@@ -80,6 +83,7 @@ export function startSupport(profile, worktree, providerId, choice, executionPro
   const remote = worktree.kind === "cloud" && providerId === "antigravity";
   if (remote) required.push(REMOTE_WRITER);
   if (unattended) required.push(AGENT_SPAWN_UNATTENDED_CAPABILITY);
+  if (startedByAgent === true && acceptsAgentOrigin(profile)) required.push(AGENT_ORIGIN);
   if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
     for (const wanted of choice === "app_selected" ? UNPICKED_ACCOUNT_CHOICES : choice ? [choice] : []) {
       const capability = accountChoiceCapability(executionProfile, worktree, wanted);
@@ -114,12 +118,13 @@ export function startPlace({ projectId, projectPath, implicitProject }) {
  * name in plain words, or from the task when there is no name. */
 export const startHandle = (name) => isDureSlugV1(name) ? name : "agent";
 
-export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice, unattended }) {
+export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice, unattended, required = [] }) {
   const { projectId, projectPath, agentName: _handle, agentNameSupplied: _supplied,
     promptDigest: _digest, includePresentationProject: _presentation, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
     ...(accountChoice ? { accountChoice } : {}),
     ...(unattended ? { unattended } : {}),
+    ...(required.includes(AGENT_ORIGIN) ? { startedByAgent: true } : {}),
     place: startPlace({ projectId, projectPath, implicitProject }),
     ...(name === undefined ? {} : { name }),
   };

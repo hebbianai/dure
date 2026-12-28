@@ -198,6 +198,7 @@ const ALLOWED_QUEUED_START_FIELDS: &[&str] = &[
     "parentAgent",
     "parentClient",
     "parentClaim",
+    "startedByAgent",
     "sendDelivery",
     "includePresentationProject",
 ];

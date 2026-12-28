@@ -759,13 +759,13 @@ pub(crate) async fn read_tail(
     })
 }
 
-/// The newest finished turn of the binding's conversation, however far back
-/// it is, for a reading whose tail holds none: a long turn since, or one a
-/// resume lost, leaves it behind the tail. `None` when no turn has finished,
-/// or the conversation moved to another runtime.
+/// Read up to `limit` rows ending at the newest finished turn, however far
+/// behind the tail it is. `None` when no turn has finished or the conversation
+/// moved to another runtime.
 pub(crate) async fn completed_turn_behind(
     store: &SqliteDomainStore,
     binding: &AgentInteractionBindingV1,
+    limit: usize,
 ) -> Result<Option<CompletedTurn>, DomainStoreErrorV1> {
     let Some(sequence) = latest_turn_completed(store, binding).await? else {
         return Ok(None);
@@ -779,7 +779,7 @@ pub(crate) async fn completed_turn_behind(
                 epoch: binding.timeline_epoch.clone(),
                 sequence: sequence + 1,
             }),
-            limit: OUTCOME_TAIL_ROWS,
+            limit,
         })
         .await?;
     Ok(match read {

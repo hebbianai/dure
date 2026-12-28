@@ -4,7 +4,7 @@
 
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
-import { AGENT_SPAWN_UNATTENDED_CAPABILITY, startRequest } from "./agent-start-query.mjs";
+import { AGENT_ORIGIN, AGENT_SPAWN_UNATTENDED_CAPABILITY, acceptsAgentOrigin, startRequest } from "./agent-start-query.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
@@ -107,6 +107,7 @@ export async function enqueueAgentRun({
   interactionPreference,
   chatFallback = false,
   parent,
+  startedByAgent = false,
   sendDelivery,
   notify,
   noRecovery = false,
@@ -187,6 +188,7 @@ export async function enqueueAgentRun({
     prepareOnly: false,
     accountChoice,
     unattended,
+    required: startedByAgent === true && acceptsAgentOrigin(backend.profile) ? [AGENT_ORIGIN] : [],
   });
   delete start.prepareOnly;
 
@@ -227,6 +229,42 @@ export function formatQueuedRun(report) {
   }
   const { item } = report;
   return `queued #${item.position} (${item.queueId}): ${formatQueueWaitReason(item.waitReason)}`;
+}
+
+/** Runs `dure run --when-room`, writing the output and setting `process.exitCode`. */
+export async function runQueuedAgent(opts, {
+  projectPath, providerId, worktree, executionProfile, runInterface,
+  runParent, notify, runPrompt, idempotencyKey, backend, deadlineMs,
+}) {
+  const queued = await enqueueAgentRun({
+    explicitName: opts.name,
+    appSelected: opts.account === undefined,
+    implicitProject: !opts.projectSpecified && !opts.pathSpecified,
+    projectId: opts.project || undefined,
+    projectPath,
+    providerId,
+    worktree,
+    permissionOverride: opts.skipPermissions ? "bypass_approvals" : opts.permissionOverride,
+    setupCommand: opts.setupCommand,
+    model: opts.model,
+    effort: opts.effort,
+    executionProfile,
+    ...runInterface,
+    parent: runParent.parent,
+    startedByAgent: runParent.startedByAgent,
+    sendDelivery: opts.sendDelivery,
+    notify,
+    noRecovery: opts.noRecovery === true,
+    ephemeral: opts.ephemeral === true,
+    prompt: runPrompt,
+    idempotencyKey,
+    generatedKey: !opts.idempotencyKey,
+    backend,
+    deadlineMs,
+    json: opts.json === true,
+  });
+  process.stdout.write(`${opts.json ? JSON.stringify(queued) : formatQueuedRun(queued)}\n`);
+  process.exitCode = queued.ok ? 0 : 2;
 }
 
 const QUEUE_ACTIONS = new Set(["list", "start", "up", "remove", "limit"]);
