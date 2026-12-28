@@ -83,7 +83,7 @@ export interface CensusModel {
   /** Pending requests read for waiting chat-owned agents, by `HomeRow.row.key`. */
   readonly chatPending?: Readonly<Record<string, readonly AgentChatPending[]>>;
   /** What chat-owned agents in error stopped on, by `HomeRow.row.key`. */
-  readonly chatFailures?: Readonly<Record<string, AgentChatLastFailure | null>>;
+  readonly chatFailures?: Readonly<Record<string, AgentChatLastFailure | "running" | null>>;
   /** This phone's answers to chat-owned agent requests, by `needsYouKey`. */
   readonly chatAnswers?: Readonly<Record<string, ChatRequestAnswer>>;
   /** Home's answers to server keys, each under its card (`keyAskKey`). */
