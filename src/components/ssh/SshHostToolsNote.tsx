@@ -17,7 +17,16 @@ export function SshHostToolsNote({ host, hosts }: { host: SshHostConfig; hosts: 
 			await updateHostTools(hosts, host);
 		} catch (error) {
 			// The row says why a download failed; anything else has no place there.
-			if (!hostToolsFailure(error)) void showSshFailureToast(error, (detail) => detail);
+			if (!hostToolsFailure(error)) {
+				void showSshFailureToast(error, (detail, refused) =>
+					refused
+						? detail
+						: t("ssh.hostTools.notSetUp", {
+								host: host.name,
+								reason: detail.replace(/^(?:[a-z\d]+(?:_[a-z\d]+)+: )+/, ""),
+							}),
+				);
+			}
 		} finally {
 			setBusy(false);
 		}

@@ -87,6 +87,7 @@ export const ssh: Record<string, string> = {
 	"ssh.hostTools.wrongStep": "もう一度試してください。繰り返す場合はDureを更新してください。",
 	"ssh.hostTools.notKept": "このホスト用のツールをこのコンピュータに保存できませんでした: {reason}。",
 	"ssh.hostTools.notKeptStep": "もう一度試してください。",
+	"ssh.hostTools.notSetUp": "{host}にDureのツールを設定できませんでした: {reason}",
 	"ssh.hosts.connect": "接続",
 	"ssh.hosts.edit": "ホストを編集",
 	"ssh.hosts.empty": "登録済みホストがありません",

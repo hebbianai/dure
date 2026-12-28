@@ -87,6 +87,7 @@ export const ssh: Record<string, string> = {
 	"ssh.hostTools.wrongStep": "Tente novamente. Se acontecer de novo, atualize o Dure.",
 	"ssh.hostTools.notKept": "O Dure não conseguiu salvar neste computador as ferramentas para este host: {reason}.",
 	"ssh.hostTools.notKeptStep": "Tente novamente.",
+	"ssh.hostTools.notSetUp": "O Dure não conseguiu instalar suas ferramentas em {host}: {reason}",
 	"ssh.hosts.connect": "Conectar",
 	"ssh.hosts.edit": "Editar host",
 	"ssh.hosts.empty": "Nenhum host registrado",

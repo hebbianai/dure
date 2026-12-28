@@ -124,6 +124,7 @@ import { SshHostsSection } from "@/components/settings/SshHostsSection";
 import { SshHostUnreachedError } from "@/lib/agents/sshHostUnreached";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import { noteHostTools } from "@/lib/ssh/hostTools";
+import * as toasts from "@/lib/toast";
 import { useStore } from "@/store";
 
 const PROD_HOST: SshHostConfig = {
@@ -287,6 +288,18 @@ describe("SshHostsSection", () => {
 		expect(screen.getByRole("status").textContent).toContain(t("ssh.hostTools.unreachable"));
 		fireEvent.click(retry()!);
 		await waitFor(() => expect(mocks.updateHostTools).toHaveBeenCalledWith([PROD_HOST], PROD_HOST));
+
+		// Another failure has no place in the row: it names the host, without a code.
+		const toast = vi.spyOn(toasts, "showErrorToast").mockReturnValue(1);
+		mocks.updateHostTools.mockRejectedValueOnce(
+			new Error("remote_git_checkout_capability_unavailable: could not reach it over SSH"),
+		);
+		await waitFor(() => expect(retry()).toHaveProperty("disabled", false));
+		fireEvent.click(retry()!);
+		await waitFor(() => expect(toast).toHaveBeenCalledOnce());
+		expect(toast.mock.calls[0][0]).toBe(
+			t("ssh.hostTools.notSetUp", { host: PROD_HOST.name, reason: "could not reach it over SSH" }),
+		);
 
 		act(() => noteHostTools({ ...said, done: true, error: null }));
 		expect(retry()).toBeNull();
