@@ -163,4 +163,6 @@ export interface StartedNewAgent {
 	cloud?: true;
 	accountNotice?: LaunchAccountNotice;
 	placeNotice?: StartPlaceNotice;
+	/** The start stayed here only because nobody chose the cloud. */
+	cloudOffer?: { provider: Provider; body: Record<string, unknown> };
 }

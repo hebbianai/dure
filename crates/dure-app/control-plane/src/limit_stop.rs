@@ -16,6 +16,7 @@ use dure_app::{
 
 use crate::agent_conversation_outcome::read_tail;
 use crate::agent_recovery::DialogDecisionV1;
+use crate::agent_runtime_transition_apply::{native::waiting_limit, terminal_conversation};
 use crate::hmux_session_inspection::{AgentRuntimeState, HmuxSessionInspection};
 use crate::provider_login_observation::LaunchLimit;
 use crate::{ServiceState, utc_minute};
@@ -291,15 +292,22 @@ pub(crate) async fn terminal_reading(
         .credential_profiles
         .observe_profile_login(&selection.provider_id, &selection.execution_profile, now_ms)
         .await;
-    // Prefer the model `limit_dialog` read from Claude's live conversation
-    // over spawn-time `selection.model` (which may be unset or pre-`/model`).
-    let model = dialog_limit
-        .as_ref()
-        .and_then(|(models, _)| models.as_deref())
-        .or_else(|| selection.model.as_ref().map(|model| model.as_str()));
-    let window = login
-        .as_ref()
-        .and_then(|login| login.launch_limit(model, now_ms));
+    let window = match &login {
+        Some(login) => {
+            // Prefer the model `limit_dialog` already read from Claude's live
+            // conversation; otherwise resolve the terminal's running model.
+            if let Some(model) = dialog_limit
+                .as_ref()
+                .and_then(|(models, _)| models.as_deref())
+            {
+                login.launch_limit(Some(model), now_ms)
+            } else {
+                let conversation = terminal_conversation(state, selection).await;
+                waiting_limit(state, login, selection, conversation.as_deref(), now_ms).await
+            }
+        }
+        None => None,
+    };
     if !shown
         .turn_failure()
         .or_else(|| Some(attempt.as_ref()?.native_failure.reason))

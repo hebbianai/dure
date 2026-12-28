@@ -560,4 +560,57 @@ mod tests {
         bench.dictation.finish(&Stop::default()).unwrap();
         assert_eq!(bench.loads.load(Ordering::SeqCst), 2);
     }
+
+    #[cfg(feature = "microphone")]
+    #[test]
+    fn what_was_heard_before_a_real_stop_is_still_transcribed() {
+        use crate::Listener;
+        use crate::heard::{Format, Heard};
+
+        struct StoppedSource(Arc<Heard>);
+        struct StoppedRecording(Arc<Heard>);
+
+        impl AudioSource for StoppedSource {
+            fn start(&mut self, _: &Stop) -> Result<Box<dyn Recording>, DictationError> {
+                Ok(Box::new(StoppedRecording(Arc::clone(&self.0))))
+            }
+        }
+        impl Recording for StoppedRecording {
+            fn meter(&self) -> Arc<dyn Meter> {
+                self.0.clone()
+            }
+            fn finish(self: Box<Self>) -> Result<Captured, DictationError> {
+                self.0.take()
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let readings = Arc::new(AtomicUsize::new(0));
+        let engine = Arc::new(FakeEngine {
+            on_load: None,
+            loads: loads.clone(),
+            readings,
+        });
+        let heard = Arc::new(Heard::new(Format {
+            channels: 1,
+            sample_rate: 48_000,
+        }));
+        let mut dictation = Dictation::new(
+            engine,
+            Box::new(StoppedSource(Arc::clone(&heard))),
+            ModelStore::new(root.path()),
+        );
+        let path = dictation.store.path(dictation.engine.as_ref());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"model").unwrap();
+
+        let meter = dictation.start(&Stop::default()).unwrap();
+        heard.hear(&voice().samples);
+        heard.fail("device_not_available: unplugged".into());
+        assert_eq!(meter.ended(), Some(crate::Ended::Gone));
+
+        let transcript = dictation.finish(&Stop::default()).unwrap();
+        assert_eq!(transcript.text, "model heard 16000 samples");
+    }
 }

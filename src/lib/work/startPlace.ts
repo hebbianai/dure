@@ -92,7 +92,9 @@ export async function placeStart(
 			? UNSAID.has(chosenPlace.why.reason)
 			: chosenPlace.why.reason === "not_chosen")
 	)
-		return prepared;
+		return chosenPlace.why.reason === "not_chosen"
+			? { ...prepared, cloudOffer: placeQuestion(request, prepared) }
+			: prepared;
 	if (chosenPlace.kind === "here") return { ...prepared, chosenPlace };
 	const login = parseAgentExecutionProfileV1(chosenPlace.executionProfile);
 	return {

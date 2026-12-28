@@ -1216,6 +1216,26 @@ impl SqliteDomainStore {
         Ok((messages <= refused.own_messages).then(|| refused.code.to_owned()))
     }
 
+    /// Whether a Run of this project started in the provider's cloud before,
+    /// with whatever login.
+    pub async fn ran_in_cloud(
+        &self,
+        provider: &dure_app::ProviderIdV1,
+        project: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (SELECT 1 FROM agent_spawn_receipts WHERE state = 'succeeded'
+                  AND json_extract(receipt_json, '$.plan.request.worktree.kind') = 'cloud'
+                  AND json_extract(receipt_json, '$.plan.request.projectId') = ?2
+                  AND json_extract(receipt_json, '$.plan.request.providerId') = ?1)"#,
+        )
+        .bind(provider.as_str())
+        .bind(project)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("ran_in_cloud", error))
+    }
+
     /// For a project, select its last successful Cloud Run, including Default.
     /// Otherwise, select up to ten different recently used non-default environments.
     /// As with listing, the index selects candidates and the journal proves them.
