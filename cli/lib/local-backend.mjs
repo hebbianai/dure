@@ -1,5 +1,5 @@
 import { ownerDirectory, realPath, regularProgram, retryWhileHeld, syncDirectory } from "./owner-file.mjs";
-import { absoluteProgramPath, controlPlaneProgram, environmentValue, isProgramPath, programCandidates, spawnSync } from "./program-launch.mjs";
+import { absoluteProgramPath, controlPlaneProgram, environmentValue, isProgramPath, programCandidates } from "./program-launch.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -78,7 +78,8 @@ import {
   descriptorRecordsInstallation,
   descriptorRecordsPayload,
   ensureLocalBackendReplacementIntent,
-  generationState,
+  probeControlPlanePreflight,
+  probeGenerationState,
   replacementIntentForDescriptor,
 } from "./local-backend-replacement.mjs";
 import { untilTakenOver, waitsForACli } from "./local-backend-take-over.mjs";
@@ -450,59 +451,6 @@ function validateControlPlaneContract(identity, environment) {
   }
 }
 
-function validateControlPlanePreflight({
-  claudeRuntime,
-  controlPlaneIdentity,
-  environment,
-  hmuxIdentity,
-  root,
-}) {
-  const executable = validateControlPlaneIdentity(
-    controlPlaneIdentity,
-    environment,
-  ).executablePath;
-  const result = spawnSync(
-    executable,
-    [
-      "preflight",
-      "--home",
-      root,
-      "--hmux-bin",
-      hmuxIdentity.executablePath,
-      "--hmux-runtime-bin",
-      hmuxIdentity.runtimeExecutablePath,
-      "--hmux-discovery-root",
-      hmuxIdentity.discoveryRoot,
-      ...claudeStructuredRuntimeArguments(claudeRuntime),
-    ],
-    {
-      encoding: "utf8",
-      env: environment,
-      maxBuffer: MAX_DESCRIPTOR_BYTES,
-      timeout: 5_000,
-      windowsHide: true,
-    },
-  );
-  let receipt;
-  try {
-    receipt = JSON.parse(result.stdout);
-  } catch {}
-  if (
-    result.error ||
-    result.status !== 0 ||
-    !receipt ||
-    Object.keys(receipt).length !== 5 ||
-    receipt.schemaVersion !== 1 ||
-    receipt.kind !== "dure.control_plane.preflight" ||
-    receipt.buildId !== CONTROL_PLANE_BUILD_ID ||
-    receipt.descriptorSchemaVersion !== CURRENT_DESCRIPTOR_SCHEMA_VERSION ||
-    !isDeepStrictEqual(receipt.hmuxIdentity, hmuxIdentity)
-  ) {
-    fail("cli_update_required", { cause: result.error });
-  }
-  validateControlPlaneIdentity(controlPlaneIdentity, environment);
-}
-
 function requestedHmuxExecutable(environment, cliScriptPath) {
   if (process.platform === "win32") return hmuxCommand(environment, process.platform, cliScriptPath);
   return (
@@ -774,39 +722,7 @@ function waitForCurrentService(
 // How a join fails while the owner is only slow to take it.
 const NO_ANSWER_YET = new Set(["backend_transport_unavailable", "backend_transport_timeout"]);
 
-// An owner that does not answer restarts from the installation it records, at
-// its generation, whichever bundle this CLI comes from: many releases share a
-// build, so this CLI's own may be older than the owner's (#1724). An owner
-// whose process holds its generation's lock is only slow: a busy computer's
-// backend refuses connections while its queue is full (#3957). It is joined
-// once it answers, never replaced, and nothing is started beside it. The
-// control plane checks the lock again, for a start that this probe missed.
-// `answered`: it did just now, so it runs.
-async function recoverRecordedService(descriptor, root, options) {
-  const { answered, claudeRuntime, controlPlaneIdentity, environment } = options;
-  const recorded = observeRecordedInstallation(descriptor, environment);
-  const holdsItsLock = () => generationState({
-    executable: controlPlaneIdentity.executablePath,
-    root,
-    generation: descriptor.generation,
-    environment,
-  }) === "running";
-  const runs = answered || holdsItsLock();
-  const started = runs ? ALREADY_RUNNING : startService({
-    activationSourceGeneration: descriptor.activationSourceGeneration,
-    claudeRuntime: claudeRuntimeForControlPlane({
-      controlPlaneIdentity: recorded.controlPlaneIdentity,
-      currentControlPlaneIdentity: controlPlaneIdentity,
-      currentRuntime: claudeRuntime,
-      root,
-    }),
-    controlPlaneIdentity: recorded.controlPlaneIdentity,
-    environment,
-    generation: descriptor.generation,
-    hmuxIdentity: recorded.hmuxIdentity,
-    launchReason: "restart_unreachable",
-    root,
-  });
+async function waitForRecordedService(descriptor, root, { started, runs, executable, environment }) {
   const restarted = await untilServiceReady(started, async (remainingMs) => {
     const current = readDescriptor(root);
     if (current?.generation !== descriptor.generation) return null;
@@ -823,12 +739,57 @@ async function recoverRecordedService(descriptor, root, options) {
     }
   });
   if (!restarted) {
+    const ownerRunning = readDescriptor(root)?.generation === descriptor.generation &&
+      (await probeGenerationState({ executable, root, generation: descriptor.generation, environment })) === "running";
     fail("recovering", {
-      ownerRunning: readDescriptor(root)?.generation === descriptor.generation && holdsItsLock(),
+      ownerRunning,
       startFailure: startFailure(started, descriptor, readDescriptor(root)),
     });
   }
   return restarted;
+}
+
+// An owner that does not answer restarts from the installation it records, at
+// its generation, whichever bundle this CLI comes from: many releases share a
+// build, so this CLI's own may be older than the owner's (#1724). An owner
+// whose process holds its generation's lock is only slow: a busy computer's
+// backend refuses connections while its queue is full (#3957). It is joined
+// once it answers, never replaced, and nothing is started beside it. Only a
+// lock state proven stopped authorizes starting a new process; an indeterminate
+// probe fails as recovering instead of spawning another detached backend.
+// `answered`: it did just now, so it runs.
+async function recoverRecordedService(descriptor, root, options) {
+  const { answered, claudeRuntime, controlPlaneIdentity, environment } = options;
+  const recorded = observeRecordedInstallation(descriptor, environment);
+  const executable = controlPlaneIdentity.executablePath;
+  const initialState = answered
+    ? "running"
+    : await probeGenerationState({
+      executable,
+      root,
+      generation: descriptor.generation,
+      environment,
+    });
+  if (initialState !== "running" && initialState !== "stopped") {
+    fail("recovering");
+  }
+  const runs = initialState === "running";
+  const started = runs ? ALREADY_RUNNING : startService({
+    activationSourceGeneration: descriptor.activationSourceGeneration,
+    claudeRuntime: claudeRuntimeForControlPlane({
+      controlPlaneIdentity: recorded.controlPlaneIdentity,
+      currentControlPlaneIdentity: controlPlaneIdentity,
+      currentRuntime: claudeRuntime,
+      root,
+    }),
+    controlPlaneIdentity: recorded.controlPlaneIdentity,
+    environment,
+    generation: descriptor.generation,
+    hmuxIdentity: recorded.hmuxIdentity,
+    launchReason: "restart_unreachable",
+    root,
+  });
+  return waitForRecordedService(descriptor, root, { started, runs, executable, environment });
 }
 
 // Puts the staged service of `intent` in its source's place.
@@ -1019,6 +980,31 @@ async function ensureService(options) {
       if (!isDeepStrictEqual(readDescriptor(root), existingDescriptor)) {
         fail("local_backend_descriptor_changed");
       }
+      // If the compatible owner still holds its generation lock (or its lock
+      // state cannot be proven stopped), wait or refuse without hashing the
+      // bundle or spawning identity/preflight subprocesses.
+      const executable = resolveExecutablePath(
+        resolveLocalBackendExecutable(options.cliScriptPath, options.environment),
+        options.environment,
+        "local_backend_executable_missing",
+      ).path;
+      const state = await probeGenerationState({
+        executable,
+        root,
+        generation: existingDescriptor.generation,
+        environment: options.environment,
+      });
+      if (state === "running") {
+        return waitForRecordedService(existingDescriptor, root, {
+          started: ALREADY_RUNNING,
+          runs: true,
+          executable,
+          environment: options.environment,
+        });
+      }
+      if (state === null) {
+        fail("recovering");
+      }
     }
   }
   const claudeRuntime = bundledClaudeRuntime(root, options.cliScriptPath);
@@ -1028,13 +1014,17 @@ async function ensureService(options) {
   );
   validateControlPlaneContract(controlPlaneIdentity, options.environment);
   const hmuxIdentity = resolveHmuxToolchainIdentity(options.environment, options.cliScriptPath);
-  validateControlPlanePreflight({
-    claudeRuntime,
-    controlPlaneIdentity,
+  const preflightExecutable = validateControlPlaneIdentity(controlPlaneIdentity, options.environment).executablePath;
+  await probeControlPlanePreflight({
+    buildId: CONTROL_PLANE_BUILD_ID,
+    claudeArguments: claudeStructuredRuntimeArguments(claudeRuntime),
+    descriptorSchemaVersion: CURRENT_DESCRIPTOR_SCHEMA_VERSION,
     environment: options.environment,
+    executable: preflightExecutable,
     hmuxIdentity,
     root,
   });
+  validateControlPlaneIdentity(controlPlaneIdentity, options.environment);
   if (existingDescriptor) {
     const observation = await pingObservation(existingDescriptor, options.environment);
     // An owner of this build that does not answer restarts where it is
