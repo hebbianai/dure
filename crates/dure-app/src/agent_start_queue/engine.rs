@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     AGENT_SPAWN_SCHEMA_VERSION_V1, AGENT_START_QUEUE_SCHEMA_VERSION_V1, AgentExecutionProfileV1,
-    AgentIdV1, AgentInteractionProfileV1, AgentLifecycleModeV1, AgentLifecycleStore,
-    AgentNameInputV1, AgentProviderConversationPlanV1, AgentRecoveryStore,
+    AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1, AgentLifecycleModeV1,
+    AgentLifecycleStore, AgentNameInputV1, AgentProviderConversationPlanV1, AgentRecoveryStore,
     AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1, AgentSpawnJournalReceiptV1,
     AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnModelSelectionV1,
     AgentSpawnParentAgentV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
@@ -19,11 +19,12 @@ use crate::{
     AgentSpawnSendDeliveryV1, AgentSpawnWorktreePolicyV1, AgentTimelineStore, ChildResultPolicyV1,
     ComputerRoomV1, DomainStore, DomainStoreErrorV1, DomainStoreFuture, ProjectIdV1,
     ProviderCredentialProfileStore, ProviderIdV1, ProviderLaunchDefaultsV1,
-    ProviderLaunchPermissionOverrideV1, ProviderPermissionModeV1, QueueItemIdV1,
-    QueueLimitSettingV1, QueuedStartRecordV1, QueuedStartRequestV1, QueuedStartSourceV1,
-    QueuedStartWaitReasonV1, WorkflowSessionPrelaunchCommandV1, classify_queued_start_error,
-    combine_queue_wait_reason, parse_child_result_notify, project_queued_start_detail,
-    project_queued_start_summary, queue_id_for_key, valid_agent_name,
+    ProviderLaunchPermissionOverrideV1, QueueItemIdV1, QueueLimitSettingV1, QueuedStartEntryV1,
+    QueuedStartRecordV1, QueuedStartRequestV1, QueuedStartSourceV1, QueuedStartWaitReasonV1,
+    WorkflowSessionPrelaunchCommandV1, classify_queued_start_error, combine_queue_wait_reason,
+    parse_child_result_notify, project_queued_start_detail, project_queued_start_summary,
+    project_unreadable_queued_start_detail, project_unreadable_queued_start_summary,
+    queue_id_for_key, unreadable_wait_reason, valid_agent_name,
 };
 
 /// Durable store port for the new-agent start queue and its working limit.
@@ -37,12 +38,12 @@ pub trait AgentStartQueueStore: Send + Sync {
         observed_at_ms: i64,
     ) -> DomainStoreFuture<'a, (QueuedStartRecordV1, usize)>;
 
-    fn queued_agent_starts(&self) -> DomainStoreFuture<'_, Vec<QueuedStartRecordV1>>;
+    fn queued_agent_starts(&self) -> DomainStoreFuture<'_, Vec<QueuedStartEntryV1>>;
 
     fn queued_agent_start<'a>(
         &'a self,
         queue_id: &'a QueueItemIdV1,
-    ) -> DomainStoreFuture<'a, Option<QueuedStartRecordV1>>;
+    ) -> DomainStoreFuture<'a, Option<QueuedStartEntryV1>>;
 
     fn update_queued_agent_start_wait<'a>(
         &'a self,
@@ -56,12 +57,12 @@ pub trait AgentStartQueueStore: Send + Sync {
         queue_id: &'a QueueItemIdV1,
         to_front: bool,
         observed_at_ms: i64,
-    ) -> DomainStoreFuture<'a, Vec<QueuedStartRecordV1>>;
+    ) -> DomainStoreFuture<'a, Vec<QueuedStartEntryV1>>;
 
     fn remove_queued_agent_start<'a>(
         &'a self,
         queue_id: &'a QueueItemIdV1,
-    ) -> DomainStoreFuture<'a, Option<QueuedStartRecordV1>>;
+    ) -> DomainStoreFuture<'a, Option<QueuedStartEntryV1>>;
 
     fn agent_start_queue_limit(&self) -> DomainStoreFuture<'_, Option<QueueLimitSettingV1>>;
 
@@ -627,6 +628,7 @@ pub fn unsupported_plan_wait_reason(
         QueuedStartWaitReasonV1::ModelUnavailable {
             provider_id: core.provider_id.as_str().to_owned(),
             model: core.model.as_ref().map(|m| m.as_str().to_owned()),
+            from_launch: false,
         }
     } else if permission_caused {
         QueuedStartWaitReasonV1::PermissionRemoved {
@@ -635,6 +637,7 @@ pub fn unsupported_plan_wait_reason(
     } else {
         QueuedStartWaitReasonV1::StartBlocked {
             code: "agent_spawn_plan_unsupported".into(),
+            from_launch: false,
         }
     }
 }
@@ -691,11 +694,12 @@ pub async fn build_computer_room<S, F, Fut>(
     physical_memory_bytes: Option<u64>,
     load_level: &'static str,
     memory_level: &'static str,
+    running_chats: &[AgentInteractionBindingV1],
     is_chat_working: F,
 ) -> ComputerRoomV1
 where
     S: DomainStore + AgentTimelineStore + AgentStartQueueStore,
-    F: FnMut(AgentIdV1) -> Fut,
+    F: FnMut(AgentInteractionBindingV1) -> Fut,
     Fut: Future<Output = bool>,
 {
     let auto_max = crate::default_max_working_agents(logical_cores, physical_memory_bytes);
@@ -705,7 +709,8 @@ where
         .ok()
         .flatten()
         .and_then(|s| s.max_working);
-    let working_agents = count_working_queued_agents(store, tracker, is_chat_working).await;
+    let working_agents =
+        count_working_queued_agents(store, tracker, running_chats, is_chat_working).await;
     ComputerRoomV1 {
         working_agents,
         max_working: configured.unwrap_or(auto_max),
@@ -719,40 +724,27 @@ where
 pub async fn count_working_queued_agents<S, F, Fut>(
     store: &S,
     tracker: &StartQueueTracker,
+    running_chats: &[AgentInteractionBindingV1],
     mut is_chat_working: F,
 ) -> u32
 where
-    S: DomainStore + AgentTimelineStore,
-    F: FnMut(AgentIdV1) -> Fut,
+    S: AgentTimelineStore,
+    F: FnMut(AgentInteractionBindingV1) -> Fut,
     Fut: Future<Output = bool>,
 {
-    const SNAPSHOT_PAGE: usize = 256;
     let mut working = tracker.working_terminals();
-    let mut after = None;
-    loop {
-        let Ok(page) = store
-            .agent_interactions(after.as_ref(), SNAPSHOT_PAGE)
-            .await
-        else {
-            break;
-        };
-        for binding in &page {
-            if working.contains(&binding.agent_id)
-                || store
-                    .agent_runs_in_cloud(&binding.agent_id)
-                    .await
-                    .unwrap_or(false)
-            {
-                continue;
-            }
-            if is_chat_working(binding.agent_id.clone()).await {
-                working.insert(binding.agent_id.clone());
-            }
+    for binding in running_chats {
+        if working.contains(&binding.agent_id)
+            || store
+                .agent_runs_in_cloud(&binding.agent_id)
+                .await
+                .unwrap_or(false)
+        {
+            continue;
         }
-        if page.len() < SNAPSHOT_PAGE {
-            break;
+        if is_chat_working(binding.clone()).await {
+            working.insert(binding.agent_id.clone());
         }
-        after = page.last().map(|b| b.interaction_session_id.clone());
     }
     u32::try_from(working.len().saturating_add(tracker.in_flight())).unwrap_or(u32::MAX)
 }
@@ -956,17 +948,27 @@ async fn list<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Er
     let current_room = host.computer_room().await;
     let now = host.now_ms().unwrap_or(0);
     let mut projected = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let live_reason = combine_queue_wait_reason(
-            host.check_item_eligibility(item, now, true).await,
-            &current_room,
-            item.wait_reason.as_ref(),
-        );
-        projected.push(project_queued_start_summary(
-            item,
-            index + 1,
-            live_reason.as_ref(),
-        ));
+    for (index, entry) in items.iter().enumerate() {
+        match entry {
+            QueuedStartEntryV1::Ready(item) => {
+                let live_reason = combine_queue_wait_reason(
+                    host.check_item_eligibility(item, now, true).await,
+                    &current_room,
+                    item.wait_reason.as_ref(),
+                );
+                projected.push(project_queued_start_summary(
+                    item,
+                    index + 1,
+                    live_reason.as_ref(),
+                ));
+            }
+            QueuedStartEntryV1::Unreadable(unreadable) => {
+                projected.push(project_unreadable_queued_start_summary(
+                    unreadable,
+                    index + 1,
+                ));
+            }
+        }
     }
     Ok(json!({ "schemaVersion": 1, "items": projected, "room": current_room }))
 }
@@ -982,23 +984,31 @@ async fn get<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::Err
         .queued_agent_starts()
         .await
         .map_err(|err| host.map_error(QueueError::from_store(err)))?;
-    let Some((index, item)) = items
+    let Some((index, entry)) = items
         .iter()
         .enumerate()
-        .find(|(_, e)| e.queue_id == incoming.queue_id)
+        .find(|(_, e)| *e.queue_id() == incoming.queue_id)
     else {
         return Err(host.map_error(QueueError::NotFound));
     };
     let current_room = host.computer_room().await;
     let now = host.now_ms().unwrap_or(0);
-    let live_reason = combine_queue_wait_reason(
-        host.check_item_eligibility(item, now, false).await,
-        &current_room,
-        item.wait_reason.as_ref(),
-    );
+    let projected = match entry {
+        QueuedStartEntryV1::Ready(item) => {
+            let live_reason = combine_queue_wait_reason(
+                host.check_item_eligibility(item, now, false).await,
+                &current_room,
+                item.wait_reason.as_ref(),
+            );
+            project_queued_start_detail(item, index + 1, live_reason.as_ref())
+        }
+        QueuedStartEntryV1::Unreadable(unreadable) => {
+            project_unreadable_queued_start_detail(unreadable, index + 1)
+        }
+    };
     Ok(json!({
         "schemaVersion": 1,
-        "item": project_queued_start_detail(item, index + 1, live_reason.as_ref()),
+        "item": projected,
         "room": current_room,
     }))
 }
@@ -1012,13 +1022,19 @@ async fn start_now<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, 
     let Some(_claim) = host.tracker().try_claim(&incoming.queue_id) else {
         return Err(host.map_error(QueueError::AlreadyStarting));
     };
-    let Some(item) = host
+    let Some(entry) = host
         .store()
         .queued_agent_start(&incoming.queue_id)
         .await
         .map_err(|err| host.map_error(QueueError::from_store(err)))?
     else {
         return Err(host.map_error(QueueError::NotFound));
+    };
+    let QueuedStartEntryV1::Ready(item) = entry else {
+        return Err(host.map_error(QueueError::StartBlocked(
+            incoming.queue_id,
+            unreadable_wait_reason(),
+        )));
     };
     let now = host.now_ms()?;
     if let Err(reason) = host.check_item_eligibility(&item, now, false).await {
@@ -1088,12 +1104,19 @@ async fn reorder<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H:
     host.wake();
     let position = items
         .iter()
-        .position(|i| i.queue_id == incoming.queue_id)
+        .position(|i| *i.queue_id() == incoming.queue_id)
         .map_or(1, |i| i + 1);
     let projected: Vec<_> = items
         .iter()
         .enumerate()
-        .map(|(i, item)| project_queued_start_summary(item, i + 1, item.wait_reason.as_ref()))
+        .map(|(i, entry)| match entry {
+            QueuedStartEntryV1::Ready(item) => {
+                project_queued_start_summary(item, i + 1, item.wait_reason.as_ref())
+            }
+            QueuedStartEntryV1::Unreadable(unreadable) => {
+                project_unreadable_queued_start_summary(unreadable, i + 1)
+            }
+        })
         .collect();
     Ok(
         json!({ "schemaVersion": 1, "queueId": incoming.queue_id, "position": position, "items": projected }),
@@ -1117,10 +1140,20 @@ async fn remove<H: QueuedStartHost>(host: &H, body: &Value) -> Result<Value, H::
     else {
         return Err(host.map_error(QueueError::NotFound));
     };
+    let (queue_id, projected) = match &removed {
+        QueuedStartEntryV1::Ready(item) => (
+            item.queue_id.clone(),
+            project_queued_start_summary(item, 0, item.wait_reason.as_ref()),
+        ),
+        QueuedStartEntryV1::Unreadable(unreadable) => (
+            unreadable.queue_id.clone(),
+            project_unreadable_queued_start_summary(unreadable, 0),
+        ),
+    };
     Ok(json!({
         "schemaVersion": 1,
-        "queueId": removed.queue_id,
-        "removed": project_queued_start_summary(&removed, 0, removed.wait_reason.as_ref()),
+        "queueId": queue_id,
+        "removed": projected,
     }))
 }
 
@@ -1165,12 +1198,18 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
         .queued_agent_starts()
         .await
         .map_err(|err| host.map_error(QueueError::from_store(err)))?;
-    if items.is_empty() {
+    if items
+        .iter()
+        .all(|entry| matches!(entry, QueuedStartEntryV1::Unreadable(_)))
+    {
         host.tracker().clear_waiting_if_unchanged(wait_snapshot);
         return Ok(());
     }
     let mut room_full: Option<QueuedStartWaitReasonV1> = None;
-    for listed in items {
+    for entry in items {
+        let QueuedStartEntryV1::Ready(listed) = entry else {
+            continue;
+        };
         let dynamic = listed.request.is_dynamic_account_or_provider();
         if let Ok(Some(existing)) = find_terminal_or_active_receipt(
             host.store(),
@@ -1202,6 +1241,7 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                 AgentSpawnJournalStateV1::Failed => {
                     let reason = QueuedStartWaitReasonV1::StartBlocked {
                         code: queued_receipt_failure_code(&existing),
+                        from_launch: true,
                     };
                     if listed.wait_reason.as_ref() != Some(&reason) {
                         let _ = host
@@ -1218,10 +1258,11 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
                 _ => {}
             }
         }
-        if matches!(
-            listed.wait_reason,
-            Some(QueuedStartWaitReasonV1::StartBlocked { .. })
-        ) {
+        if listed
+            .wait_reason
+            .as_ref()
+            .is_some_and(|reason| reason.is_held_launch_failure(observed_at_ms))
+        {
             continue;
         }
         if let Err(reason) = host
@@ -1248,7 +1289,9 @@ pub async fn tick_agent_start_queue<H: QueuedStartHost>(
         let Some(_claim) = host.tracker().try_claim(&listed.queue_id) else {
             continue;
         };
-        let Ok(Some(item)) = host.store().queued_agent_start(&listed.queue_id).await else {
+        let Ok(Some(QueuedStartEntryV1::Ready(item))) =
+            host.store().queued_agent_start(&listed.queue_id).await
+        else {
             continue;
         };
         // Re-check computer load, memory pressure and working count before each start.
@@ -1516,6 +1559,7 @@ pub fn usage_limit_wait_reason(
         provider_id: Some(provider_id.as_str().to_owned()),
         account_name,
         resets_at_ms: Some(resets_at_ms),
+        from_launch: false,
     }
 }
 
@@ -1526,6 +1570,7 @@ pub fn sign_in_wait_reason(
     QueuedStartWaitReasonV1::SignInRequired {
         provider_id: Some(provider_id.as_str().to_owned()),
         account_name,
+        from_launch: false,
     }
 }
 
@@ -1633,6 +1678,7 @@ pub fn parse_auto_room_error(
             provider_id: (limited.len() == 1).then(|| (*limited.iter().next().unwrap()).to_owned()),
             account_name: None,
             resets_at_ms: next_room_at_ms,
+            from_launch: false,
         };
     }
     let signed_out = by_reason("signed_out");
@@ -1641,15 +1687,20 @@ pub fn parse_auto_room_error(
             provider_id: (signed_out.len() == 1)
                 .then(|| (*signed_out.iter().next().unwrap()).to_owned()),
             account_name: None,
+            from_launch: false,
         };
     }
     if model.is_some() && logins.iter().any(|e| e["reason"] == "unsupported") {
         return QueuedStartWaitReasonV1::ModelUnavailable {
             provider_id: "auto".into(),
             model,
+            from_launch: false,
         };
     }
-    QueuedStartWaitReasonV1::StartBlocked { code }
+    QueuedStartWaitReasonV1::StartBlocked {
+        code,
+        from_launch: false,
+    }
 }
 
 pub async fn apply_queued_start_policies<S>(
@@ -1705,20 +1756,23 @@ pub async fn check_queued_stored_prerequisites<S>(
 where
     S: DomainStore + ProviderCredentialProfileStore,
 {
-    if permission_inherited
-        && permission_override == Some(ProviderLaunchPermissionOverrideV1::BypassApprovals)
-        && !store
+    if permission_inherited && let Some(queued_override) = permission_override {
+        let queued_mode = queued_override.concrete();
+        let wider = store
             .provider_launch_defaults()
             .await
             .ok()
-            .is_some_and(|d| {
-                d.resolve_permission_mode(provider_id, None)
-                    == ProviderPermissionModeV1::SkipPermissions
-            })
-    {
-        return Err(QueuedStartWaitReasonV1::PermissionRemoved {
-            provider_id: provider_id.as_str().to_owned(),
-        });
+            .is_some_and(|defaults| {
+                let current = defaults.resolve_permission_mode(provider_id, None);
+                !current
+                    .this_or_stricter()
+                    .any(|allowed| allowed == queued_mode)
+            });
+        if wider {
+            return Err(QueuedStartWaitReasonV1::PermissionRemoved {
+                provider_id: provider_id.as_str().to_owned(),
+            });
+        }
     }
     if let AgentExecutionProfileV1::CredentialReference {
         reference_id,
@@ -1741,6 +1795,7 @@ where
                 account_name: account_name
                     .map(str::to_owned)
                     .or_else(|| Some(reference_id.clone())),
+                from_launch: false,
             });
         }
     }

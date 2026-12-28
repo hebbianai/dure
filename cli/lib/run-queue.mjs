@@ -52,7 +52,9 @@ export function formatQueueWaitReason(reason) {
     case "folder_unavailable":
       return reason.trustRequired ? "waits for folder trust" : "project folder is unavailable";
     case "start_blocked":
-      return `blocked (${reason.code ?? "start_failed"})`;
+      return reason.code === "agent_start_queue_unreadable_row"
+        ? "needs a newer Dure version"
+        : `blocked (${reason.code ?? "start_failed"})`;
     default:
       return "waits for room";
   }

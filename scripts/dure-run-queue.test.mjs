@@ -195,6 +195,8 @@ describe("dure run --when-room", () => {
       .toBe("waits for folder trust");
     expect(formatQueueWaitReason({ kind: "start_blocked", code: "not_installed" }))
       .toBe("blocked (not_installed)");
+    expect(formatQueueWaitReason({ kind: "start_blocked", code: "agent_start_queue_unreadable_row" }))
+      .toBe("needs a newer Dure version");
   });
 });
 

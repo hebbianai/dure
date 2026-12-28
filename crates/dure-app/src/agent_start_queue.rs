@@ -12,6 +12,7 @@ use crate::ChildResultNotifyV1;
 pub const AGENT_START_QUEUE_SCHEMA_VERSION_V1: u16 = 1;
 pub const MAX_QUEUED_AGENT_STARTS: usize = 128;
 pub const MAX_WORKING_AGENTS_LIMIT: u32 = 32;
+pub const UNREADABLE_QUEUED_ROW_CODE: &str = "agent_start_queue_unreadable_row";
 
 const MAX_QUEUE_ID_BYTES: usize = 160;
 const MAX_TITLE_BYTES: usize = 256;
@@ -93,17 +94,23 @@ pub enum QueuedStartWaitReasonV1 {
         account_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resets_at_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_launch: bool,
     },
     SignInRequired {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_name: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_launch: bool,
     },
     AccountRemoved {
         provider_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_name: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_launch: bool,
     },
     PermissionRemoved {
         provider_id: String,
@@ -112,23 +119,59 @@ pub enum QueuedStartWaitReasonV1 {
         provider_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_launch: bool,
     },
     FolderUnavailable {
         #[serde(default, skip_serializing_if = "is_false")]
         trust_required: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_launch: bool,
     },
     StartBlocked {
         code: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_launch: bool,
     },
     #[serde(other)]
     Unknown,
 }
 
 impl QueuedStartWaitReasonV1 {
-    /// Start now is allowed when the item waits only for room on this computer.
+    /// Whether this wait reason came from a failed launch attempt rather than
+    /// a pre-launch eligibility read.
+    #[must_use]
+    pub fn is_from_launch(&self) -> bool {
+        match self {
+            Self::UsageLimit { from_launch, .. }
+            | Self::SignInRequired { from_launch, .. }
+            | Self::AccountRemoved { from_launch, .. }
+            | Self::ModelUnavailable { from_launch, .. }
+            | Self::FolderUnavailable { from_launch, .. }
+            | Self::StartBlocked { from_launch, .. } => *from_launch,
+            Self::ComputerBusy { .. } | Self::PermissionRemoved { .. } | Self::Unknown => false,
+        }
+    }
+
+    /// Automatic ticks hold every failure that came from a launch until a
+    /// person asks (Start now) or a known limit reset time passes.
+    #[must_use]
+    pub fn is_held_launch_failure(&self, now_ms: i64) -> bool {
+        match self {
+            Self::UsageLimit {
+                resets_at_ms: Some(reset),
+                from_launch: true,
+                ..
+            } => now_ms < *reset,
+            other => other.is_from_launch(),
+        }
+    }
+
+    /// Start now is allowed when the item waits only for room on this computer,
+    /// or is held after a launch failure so the person can retry on demand.
     #[must_use]
     pub fn allows_start_now(&self) -> bool {
-        matches!(self, Self::ComputerBusy { .. })
+        matches!(self, Self::ComputerBusy { .. }) || self.is_from_launch()
     }
 }
 
@@ -243,6 +286,73 @@ pub struct QueuedStartRecordV1 {
     pub wait_reason: Option<QueuedStartWaitReasonV1>,
 }
 
+/// A persisted queue row written by a newer Dure version (or with an
+/// unrecognized request schema) that this backend keeps in place without
+/// blocking other items or launching it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnreadableQueuedStartV1 {
+    pub queue_id: QueueItemIdV1,
+    pub idempotency_key: String,
+    pub position: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum QueuedStartEntryV1 {
+    Ready(QueuedStartRecordV1),
+    Unreadable(UnreadableQueuedStartV1),
+}
+
+impl QueuedStartEntryV1 {
+    #[must_use]
+    pub fn queue_id(&self) -> &QueueItemIdV1 {
+        match self {
+            Self::Ready(r) => &r.queue_id,
+            Self::Unreadable(u) => &u.queue_id,
+        }
+    }
+
+    #[must_use]
+    pub fn position(&self) -> i64 {
+        match self {
+            Self::Ready(r) => r.position,
+            Self::Unreadable(u) => u.position,
+        }
+    }
+
+    pub fn set_position(&mut self, position: i64) {
+        match self {
+            Self::Ready(r) => r.position = position,
+            Self::Unreadable(u) => u.position = position,
+        }
+    }
+
+    #[must_use]
+    pub fn updated_at_ms(&self) -> i64 {
+        match self {
+            Self::Ready(r) => r.updated_at_ms,
+            Self::Unreadable(u) => u.updated_at_ms,
+        }
+    }
+
+    pub fn set_updated_at_ms(&mut self, updated_at_ms: i64) {
+        match self {
+            Self::Ready(r) => r.updated_at_ms = updated_at_ms,
+            Self::Unreadable(u) => u.updated_at_ms = updated_at_ms,
+        }
+    }
+
+    #[must_use]
+    pub fn as_ready(&self) -> Option<&QueuedStartRecordV1> {
+        match self {
+            Self::Ready(r) => Some(r),
+            Self::Unreadable(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueLimitSettingV1 {
@@ -337,7 +447,7 @@ pub fn combine_queue_wait_reason(
 ) -> Option<QueuedStartWaitReasonV1> {
     match eligibility {
         Err(reason) => Some(reason),
-        Ok(()) if matches!(existing, Some(QueuedStartWaitReasonV1::StartBlocked { .. })) => {
+        Ok(()) if existing.is_some_and(QueuedStartWaitReasonV1::is_from_launch) => {
             existing.cloned()
         }
         Ok(()) if !current_room.has_room() => Some(current_room.busy_reason()),
@@ -362,6 +472,7 @@ pub fn classify_queued_start_error(
             provider_id: (provider_id != "auto").then(|| provider_id.to_owned()),
             account_name: None,
             resets_at_ms: Some(resets_at_ms),
+            from_launch: true,
         };
     }
     if is_login_failure
@@ -373,12 +484,14 @@ pub fn classify_queued_start_error(
         return QueuedStartWaitReasonV1::SignInRequired {
             provider_id: (provider_id != "auto").then(|| provider_id.to_owned()),
             account_name,
+            from_launch: true,
         };
     }
     if code.starts_with("provider_credential_profile_") || code.starts_with("credential_overlay_") {
         return QueuedStartWaitReasonV1::AccountRemoved {
             provider_id: provider_id.to_owned(),
             account_name,
+            from_launch: true,
         };
     }
     if matches!(
@@ -387,21 +500,33 @@ pub fn classify_queued_start_error(
     ) {
         return QueuedStartWaitReasonV1::FolderUnavailable {
             trust_required: false,
+            from_launch: true,
         };
     }
     if code == "schedule_claude_project_trust_required" || code == folder_declined_code {
         return QueuedStartWaitReasonV1::FolderUnavailable {
             trust_required: true,
+            from_launch: true,
         };
     }
     if code.contains("model") || code.contains("effort") {
         return QueuedStartWaitReasonV1::ModelUnavailable {
             provider_id: provider_id.to_owned(),
             model,
+            from_launch: true,
         };
     }
     QueuedStartWaitReasonV1::StartBlocked {
         code: code.to_owned(),
+        from_launch: true,
+    }
+}
+
+#[must_use]
+pub fn unreadable_wait_reason() -> QueuedStartWaitReasonV1 {
+    QueuedStartWaitReasonV1::StartBlocked {
+        code: UNREADABLE_QUEUED_ROW_CODE.into(),
+        from_launch: false,
     }
 }
 
@@ -452,6 +577,43 @@ pub fn project_queued_start_detail(
     value
 }
 
+#[must_use]
+pub fn project_unreadable_queued_start_summary(
+    item: &UnreadableQueuedStartV1,
+    ordinal: usize,
+) -> Value {
+    json!({
+        "queueId": item.queue_id,
+        "idempotencyKey": item.idempotency_key,
+        "position": ordinal,
+        "title": item.title,
+        "projectName": Value::Null,
+        "providerId": Value::Null,
+        "accountName": Value::Null,
+        "model": Value::Null,
+        "effort": Value::Null,
+        "permissionMode": Value::Null,
+        "notePreview": "",
+        "createdAtMs": item.created_at_ms,
+        "updatedAtMs": item.updated_at_ms,
+        "waitReason": unreadable_wait_reason(),
+        "canStartNow": false,
+        "unreadable": true,
+    })
+}
+
+#[must_use]
+pub fn project_unreadable_queued_start_detail(
+    item: &UnreadableQueuedStartV1,
+    ordinal: usize,
+) -> Value {
+    let mut value = project_unreadable_queued_start_summary(item, ordinal);
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("note".into(), Value::String(String::new()));
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,6 +635,23 @@ mod tests {
             serde_json::from_value(serde_json::json!({"kind": "future_reason"})).unwrap();
         assert_eq!(parsed, QueuedStartWaitReasonV1::Unknown);
         assert!(!parsed.allows_start_now());
+    }
+
+    #[test]
+    fn launch_failure_holds_ticks_while_allowing_manual_start_now() {
+        let reason = classify_queued_start_error(
+            "claude",
+            None,
+            None,
+            "claude_conversation_credential_stale",
+            None,
+            true,
+            "folder_declined",
+        );
+        assert!(reason.is_from_launch());
+        assert!(reason.is_held_launch_failure(1_000));
+        assert!(reason.allows_start_now());
+        assert!(!unreadable_wait_reason().allows_start_now());
     }
 
     #[test]

@@ -501,7 +501,8 @@ async fn failed_launch_stays_in_queue_with_reason_and_get_returns_full_note() {
         .unwrap();
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
     assert_eq!(listed["items"][0]["waitReason"]["kind"], "start_blocked");
-    assert_eq!(listed["items"][0]["canStartNow"], false);
+    // Launch failures stay held from automatic ticks while allowing manual Start now.
+    assert_eq!(listed["items"][0]["canStartNow"], true);
 }
 
 #[tokio::test]
@@ -597,4 +598,240 @@ async fn enqueue_rejects_missing_attachment_file_and_incomplete_host_pass_does_n
         .await
         .unwrap();
     assert_eq!(listed["room"]["workingAgents"], 0);
+}
+
+#[tokio::test]
+async fn launch_failure_with_login_code_holds_across_ticks_until_manual_start_now() {
+    let (_root, state, launcher, _) = queue_backend(vec![
+        LaunchOutcome::Fail("claude_conversation_credential_stale"),
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+
+    let enqueued = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-login-launch-fail",
+            "start": start_body("q-login-launch-fail", "codex", "Audit login retry"),
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = enqueued["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // First tick launches once; launch fails with a login code even though pre-launch check passed.
+    agent_start_queue::tick(&state, 1_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+
+    // Three more ticks must NOT relaunch the failed start.
+    agent_start_queue::tick(&state, 20_000).await.unwrap();
+    agent_start_queue::tick(&state, 40_000).await.unwrap();
+    agent_start_queue::tick(&state, 60_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"][0]["waitReason"]["kind"], "sign_in_required");
+    assert_eq!(listed["items"][0]["canStartNow"], true);
+
+    // Manual Start now retries on demand and removes the item on success.
+    let started = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": queue_id }),
+    )
+    .await
+    .unwrap();
+    assert!(started["started"]["receipt"]["plan"]["agentId"].is_string());
+    assert_eq!(launcher.requests().len(), 2);
+    let after = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn unreadable_row_with_unknown_field_stays_in_place_while_other_items_proceed() {
+    let (root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+
+    // Seed an unreadable row (unknown field from a newer version) at position 1.
+    let url = format!(
+        "sqlite://{}",
+        root.path().join("domain.sqlite").to_string_lossy()
+    );
+    let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+    sqlx::query(
+        r#"INSERT INTO agent_start_queue (
+            queue_id, idempotency_key, position, created_at_ms, updated_at_ms,
+            request_json, wait_reason_json
+        ) VALUES ('queue-future01', 'k-future01', 1, 100, 100, ?1, NULL)"#,
+    )
+    .bind(r#"{"schemaVersion":1,"startBody":{"note":"From newer version"},"title":"From newer version","futureField":true}"#)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    // Enqueue a readable item behind it.
+    let second = call(
+        &state,
+        ENQUEUE_OPERATION,
+        json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-readable-second",
+            "start": start_body("q-readable-second", "codex", "Normal queued work"),
+        }),
+    )
+    .await
+    .unwrap();
+    let second_id = second["item"]["queueId"].as_str().unwrap().to_owned();
+
+    // List and get work without failing on the unreadable row.
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["queueId"], "queue-future01");
+    assert_eq!(items[0]["unreadable"], true);
+    assert_eq!(items[0]["canStartNow"], false);
+    assert_eq!(items[1]["queueId"], second_id);
+
+    let detail = call(
+        &state,
+        GET_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": "queue-future01" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(detail["item"]["unreadable"], true);
+
+    // Reorder keeps the unreadable row intact in the line.
+    let moved = call(
+        &state,
+        REORDER_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": second_id, "move": "up" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved["items"][0]["queueId"], second_id);
+    assert_eq!(moved["items"][1]["queueId"], "queue-future01");
+
+    // Start now refuses the unreadable row.
+    let refused = call(
+        &state,
+        START_NOW_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": "queue-future01" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "agent_start_queue_start_blocked");
+
+    // Tick launches the readable row and leaves the unreadable row in place.
+    agent_start_queue::tick(&state, 5_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+    let remaining = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(remaining["items"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["items"][0]["queueId"], "queue-future01");
+
+    // Remove deletes the unreadable row cleanly.
+    call(
+        &state,
+        REMOVE_OPERATION,
+        json!({ "schemaVersion": 1, "queueId": "queue-future01" }),
+    )
+    .await
+    .unwrap();
+    let empty = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(empty["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn inherited_auto_edit_is_held_as_permission_removed_when_default_asks() {
+    let (_root, state, launcher, _) = queue_backend(vec![LaunchOutcome::Succeed]).await;
+    let codex = ProviderIdV1::new("codex").unwrap();
+
+    // Start with wide default (BypassApprovals), and persist a queued start that
+    // inherited `auto_edit` (narrower than SkipPermissions, wider than Default).
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 0,
+                idempotency_key: "defaults-wide-auto-edit".into(),
+                defaults: [(
+                    codex.clone(),
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::BypassApprovals),
+                )]
+                .into(),
+            },
+            100,
+        )
+        .await
+        .unwrap();
+
+    let queue_id = dure_app::QueueItemIdV1::new("queue-auto-edit").unwrap();
+    let req = dure_app::QueuedStartRequestV1 {
+        schema_version: 1,
+        start_body: json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "q-auto-edit",
+            "note": "Inherited auto edit work",
+            "place": { "kind": "no_project" },
+            "providerId": "codex",
+            "permissionOverride": "auto_edit"
+        }),
+        permission_inherited: true,
+        source: dure_app::QueuedStartSourceV1::DesktopOrCli,
+        title: "Inherited auto edit work".into(),
+        project_name: None,
+        account_name: None,
+        notify: None,
+        no_recovery: false,
+        ephemeral: false,
+    };
+    state
+        .store
+        .enqueue_agent_start(&queue_id, "q-auto-edit", &req, None, 150)
+        .await
+        .unwrap();
+
+    // Lower default back to RequireApprovals (Default): auto_edit is now wider than default.
+    state
+        .store
+        .put_provider_launch_defaults(
+            &ProviderLaunchDefaultsPutRequestV1 {
+                schema_version: 1,
+                expected_revision: 1,
+                idempotency_key: "defaults-tighten-auto-edit".into(),
+                defaults: [(
+                    codex,
+                    ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals),
+                )]
+                .into(),
+            },
+            200,
+        )
+        .await
+        .unwrap();
+
+    let listed = call(&state, LIST_OPERATION, json!({ "schemaVersion": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed["items"][0]["waitReason"]["kind"],
+        "permission_removed"
+    );
+    assert_eq!(listed["items"][0]["canStartNow"], false);
+
+    agent_start_queue::tick(&state, 300).await.unwrap();
+    assert!(launcher.requests().is_empty());
 }

@@ -14,16 +14,16 @@ pub(crate) use dure_app::{
 };
 use dure_app::{ProviderRecoveryStore, QueueAutoCache, QueueFuture, QueuedStartHost};
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
-use hmux_local_platform::processor_load::{MemoryPressure, ProcessorLoad, physical_memory_bytes};
+use hmux_local_platform::processor_load::{
+    ComputerLoad, MemoryPressure, ProcessorLoad, physical_memory_bytes,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast::error::RecvError};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::agent_conversation::AgentConversationNotificationKindV1 as ConvKind;
-use crate::agent_conversation_outcome::{
-    ChatRuntime, ConversationOutcome, chat_runtime, read_tail,
-};
+use crate::agent_conversation_outcome::{ConversationOutcome, read_tail};
 use crate::agent_spawn_parent_claim::AgentSpawnParentClaimV1;
 use crate::agent_spawn_preview::{AccountChoice, AutoSettings};
 use crate::agent_spawn_worktree::AgentSpawnPreviewWorktree;
@@ -34,6 +34,8 @@ use crate::{
     agent_spawn_preview, agent_start, now_ms,
 };
 
+const EVENT_WAKE_MIN_GAP: Duration = Duration::from_secs(2);
+
 #[derive(Default)]
 pub(crate) struct StartQueue {
     wake: Notify,
@@ -43,17 +45,17 @@ pub(crate) struct StartQueue {
 }
 
 impl StartQueue {
-    fn read_room_signals(&self) -> (ProcessorLoad, MemoryPressure) {
+    fn read_computer_load(&self) -> ComputerLoad {
         #[cfg(test)]
         {
             let (l, m) = *self.overrides.lock().unwrap_or_else(|e| e.into_inner());
-            return (
-                l.unwrap_or_else(ProcessorLoad::read),
-                m.unwrap_or_else(MemoryPressure::read),
-            );
+            return ComputerLoad {
+                processor: l.unwrap_or_else(ProcessorLoad::read),
+                memory: m.unwrap_or_else(MemoryPressure::read),
+            };
         }
         #[cfg(not(test))]
-        (ProcessorLoad::read(), MemoryPressure::read())
+        ComputerLoad::read()
     }
 
     #[cfg(test)]
@@ -140,19 +142,33 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut events = state.agent_conversations.state_notifications();
     let mut open = true;
-    let mut last_timeline = Instant::now()
-        .checked_sub(Duration::from_secs(5))
+    let mut last_event_wake = Instant::now()
+        .checked_sub(EVENT_WAKE_MIN_GAP)
         .unwrap_or_else(Instant::now);
+    let mut pending_wake: Option<Instant> = None;
     loop {
         tokio::select! {
-            _ = interval.tick() => {}
-            () = state.start_queue.wake.notified() => {}
+            _ = interval.tick() => { pending_wake = None; }
+            () = state.start_queue.wake.notified() => { pending_wake = None; }
+            () = async { tokio::time::sleep_until(pending_wake.unwrap()).await }, if pending_wake.is_some() => {
+                pending_wake = None;
+                last_event_wake = Instant::now();
+            }
             msg = events.recv(), if open && state.start_queue.tracker.has_waiting() => match msg {
-                Ok(n) if n.kinds.iter().any(|k| matches!(k, ConvKind::Runtime | ConvKind::PendingRequests)) => {}
-                Ok(n) if n.kinds.contains(&ConvKind::Timeline) && last_timeline.elapsed() >= Duration::from_secs(2) => {
-                    last_timeline = Instant::now();
+                Ok(n) if n.kinds.iter().any(|k| matches!(k, ConvKind::Runtime | ConvKind::PendingRequests | ConvKind::Timeline)) => {
+                    if last_event_wake.elapsed() < EVENT_WAKE_MIN_GAP {
+                        pending_wake.get_or_insert(last_event_wake + EVENT_WAKE_MIN_GAP);
+                        continue;
+                    }
+                    last_event_wake = Instant::now();
                 }
-                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Lagged(_)) => {
+                    if last_event_wake.elapsed() < EVENT_WAKE_MIN_GAP {
+                        pending_wake.get_or_insert(last_event_wake + EVENT_WAKE_MIN_GAP);
+                        continue;
+                    }
+                    last_event_wake = Instant::now();
+                }
                 Err(RecvError::Closed) => { open = false; continue; }
                 _ => continue,
             }
@@ -259,21 +275,18 @@ impl QueuedStartHost for QueueHost<'_> {
 
     fn computer_room(&self) -> QueueFuture<'_, da::ComputerRoomV1> {
         Box::pin(async move {
-            let (load, mem) = self.state.start_queue.read_room_signals();
+            let load = self.state.start_queue.read_computer_load();
+            let running = self.state.agent_conversation_runtimes.running_bindings();
             da::build_computer_room(
                 self.state.store.as_ref(),
                 &self.state.start_queue.tracker,
-                load.logical_cores,
+                load.processor.logical_cores,
                 physical_memory_bytes(),
-                load.level(),
-                mem.level(),
-                |id| async move {
-                    let Ok(Some(ChatRuntime::Running(live))) =
-                        chat_runtime(&self.state.store, &id).await
-                    else {
-                        return false;
-                    };
-                    read_tail(&self.state.store, &live, 2)
+                load.processor.level(),
+                load.memory.level(),
+                &running,
+                |binding| async move {
+                    read_tail(&self.state.store, &binding, 2)
                         .await
                         .ok()
                         .flatten()
@@ -422,11 +435,13 @@ async fn check_eligibility(
     let (core, extras) = parse_body(&item.request.start_body).map_err(|_| {
         da::QueuedStartWaitReasonV1::StartBlocked {
             code: "agent_spawn_request_invalid".into(),
+            from_launch: false,
         }
     })?;
     let place = place::lookup(state, &extras.place).await.map_err(|_| {
         da::QueuedStartWaitReasonV1::FolderUnavailable {
             trust_required: false,
+            from_launch: false,
         }
     })?;
     let settings = auto_settings(&core);
@@ -459,6 +474,7 @@ async fn check_eligibility(
     if state.credential_profiles.program_missing(&core.provider_id) {
         return Err(da::QueuedStartWaitReasonV1::StartBlocked {
             code: "not_installed".into(),
+            from_launch: false,
         });
     }
     if !agent_spawn_preview::provider_plan_supported(

@@ -1,7 +1,8 @@
 use dure_app::{
     AgentStartQueueStore, ChildResultPolicyV1, DomainStoreErrorV1, DomainStoreFuture,
     MAX_QUEUED_AGENT_STARTS, MAX_WORKING_AGENTS_LIMIT, QueueItemIdV1, QueueLimitSettingV1,
-    QueuedStartRecordV1, QueuedStartRequestV1, QueuedStartWaitReasonV1,
+    QueuedStartEntryV1, QueuedStartRecordV1, QueuedStartRequestV1, QueuedStartWaitReasonV1,
+    UnreadableQueuedStartV1,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -71,7 +72,12 @@ impl SqliteDomainStore {
             .map_err(|error| map_sqlx("enqueue_agent_start", error))?;
         begin_immediate(&mut connection, "enqueue_agent_start").await?;
         let result = async {
-            if let Some(existing) = by_key_on(&mut connection, idempotency_key).await? {
+            if let Some(existing_entry) = by_key_on(&mut connection, idempotency_key).await? {
+                let QueuedStartEntryV1::Ready(existing) = existing_entry else {
+                    return Err(DomainStoreErrorV1::IdempotencyConflict {
+                        reason: "queue idempotency key belongs to an unreadable entry".into(),
+                    });
+                };
                 if !existing.request.same_caller_intent(request) {
                     return Err(DomainStoreErrorV1::IdempotencyConflict {
                         reason: "queue idempotency key was reused with different input".into(),
@@ -110,9 +116,11 @@ impl SqliteDomainStore {
             .execute(&mut *connection)
             .await
             .map_err(|error| map_sqlx("enqueue_agent_start", error))?;
-            let record = by_id_on(&mut connection, queue_id)
-                .await?
-                .ok_or_else(|| storage("agent_start_queue_missing", queue_id.to_string()))?;
+            let Some(QueuedStartEntryV1::Ready(record)) =
+                by_id_on(&mut connection, queue_id).await?
+            else {
+                return Err(storage("agent_start_queue_missing", queue_id.to_string()));
+            };
             let ordinal = ordinal_of_on(&mut connection, &record).await?;
             Ok((record, ordinal))
         }
@@ -120,9 +128,7 @@ impl SqliteDomainStore {
         finish_transaction(&mut connection, "enqueue_agent_start", result).await
     }
 
-    pub async fn queued_agent_starts(
-        &self,
-    ) -> Result<Vec<QueuedStartRecordV1>, DomainStoreErrorV1> {
+    pub async fn queued_agent_starts(&self) -> Result<Vec<QueuedStartEntryV1>, DomainStoreErrorV1> {
         let mut connection = self
             .pool
             .acquire()
@@ -134,7 +140,7 @@ impl SqliteDomainStore {
     pub async fn queued_agent_start(
         &self,
         queue_id: &QueueItemIdV1,
-    ) -> Result<Option<QueuedStartRecordV1>, DomainStoreErrorV1> {
+    ) -> Result<Option<QueuedStartEntryV1>, DomainStoreErrorV1> {
         let mut connection = self
             .pool
             .acquire()
@@ -172,13 +178,13 @@ impl SqliteDomainStore {
     }
 
     /// Moves `queue_id` up one place (or to the front when `to_front` is true),
-    /// returning the updated ordered line.
+    /// returning the updated ordered line while keeping unreadable rows in place.
     pub async fn reorder_queued_agent_start(
         &self,
         queue_id: &QueueItemIdV1,
         to_front: bool,
         observed_at_ms: i64,
-    ) -> Result<Vec<QueuedStartRecordV1>, DomainStoreErrorV1> {
+    ) -> Result<Vec<QueuedStartEntryV1>, DomainStoreErrorV1> {
         if observed_at_ms < 0 {
             return Err(DomainStoreErrorV1::InvalidRecord {
                 field: "observedAtMs",
@@ -193,7 +199,7 @@ impl SqliteDomainStore {
         begin_immediate(&mut connection, "reorder_queued_agent_start").await?;
         let result = async {
             let mut items = list_on(&mut connection).await?;
-            let Some(index) = items.iter().position(|item| item.queue_id == *queue_id) else {
+            let Some(index) = items.iter().position(|item| item.queue_id() == queue_id) else {
                 return Err(DomainStoreErrorV1::NotFound {
                     entity: "queued_agent_start",
                     id: queue_id.to_string(),
@@ -208,16 +214,17 @@ impl SqliteDomainStore {
                 }
                 for (offset, item) in items.iter_mut().enumerate() {
                     let position = i64::try_from(offset + 1).unwrap_or(i64::MAX);
-                    let touched = item.position != position;
-                    item.position = position;
+                    let touched = item.position() != position;
+                    item.set_position(position);
                     if touched {
-                        item.updated_at_ms = item.updated_at_ms.max(observed_at_ms);
+                        let updated_at_ms = item.updated_at_ms().max(observed_at_ms);
+                        item.set_updated_at_ms(updated_at_ms);
                         sqlx::query(
                             "UPDATE agent_start_queue SET position = ?2, updated_at_ms = ?3 WHERE queue_id = ?1",
                         )
-                        .bind(item.queue_id.as_str())
+                        .bind(item.queue_id().as_str())
                         .bind(position)
-                        .bind(item.updated_at_ms)
+                        .bind(updated_at_ms)
                         .execute(&mut *connection)
                         .await
                         .map_err(|error| map_sqlx("reorder_queued_agent_start", error))?;
@@ -233,7 +240,7 @@ impl SqliteDomainStore {
     pub async fn remove_queued_agent_start(
         &self,
         queue_id: &QueueItemIdV1,
-    ) -> Result<Option<QueuedStartRecordV1>, DomainStoreErrorV1> {
+    ) -> Result<Option<QueuedStartEntryV1>, DomainStoreErrorV1> {
         let mut connection = self
             .pool
             .acquire()
@@ -342,14 +349,14 @@ impl AgentStartQueueStore for SqliteDomainStore {
         ))
     }
 
-    fn queued_agent_starts(&self) -> DomainStoreFuture<'_, Vec<QueuedStartRecordV1>> {
+    fn queued_agent_starts(&self) -> DomainStoreFuture<'_, Vec<QueuedStartEntryV1>> {
         Box::pin(SqliteDomainStore::queued_agent_starts(self))
     }
 
     fn queued_agent_start<'a>(
         &'a self,
         queue_id: &'a QueueItemIdV1,
-    ) -> DomainStoreFuture<'a, Option<QueuedStartRecordV1>> {
+    ) -> DomainStoreFuture<'a, Option<QueuedStartEntryV1>> {
         Box::pin(SqliteDomainStore::queued_agent_start(self, queue_id))
     }
 
@@ -372,7 +379,7 @@ impl AgentStartQueueStore for SqliteDomainStore {
         queue_id: &'a QueueItemIdV1,
         to_front: bool,
         observed_at_ms: i64,
-    ) -> DomainStoreFuture<'a, Vec<QueuedStartRecordV1>> {
+    ) -> DomainStoreFuture<'a, Vec<QueuedStartEntryV1>> {
         Box::pin(SqliteDomainStore::reorder_queued_agent_start(
             self,
             queue_id,
@@ -384,7 +391,7 @@ impl AgentStartQueueStore for SqliteDomainStore {
     fn remove_queued_agent_start<'a>(
         &'a self,
         queue_id: &'a QueueItemIdV1,
-    ) -> DomainStoreFuture<'a, Option<QueuedStartRecordV1>> {
+    ) -> DomainStoreFuture<'a, Option<QueuedStartEntryV1>> {
         Box::pin(SqliteDomainStore::remove_queued_agent_start(self, queue_id))
     }
 
@@ -414,39 +421,42 @@ impl AgentStartQueueStore for SqliteDomainStore {
 
 async fn list_on(
     connection: &mut SqliteConnection,
-) -> Result<Vec<QueuedStartRecordV1>, DomainStoreErrorV1> {
+) -> Result<Vec<QueuedStartEntryV1>, DomainStoreErrorV1> {
     let rows = sqlx::query(
         "SELECT * FROM agent_start_queue ORDER BY position ASC, created_at_ms ASC, queue_id ASC",
     )
     .fetch_all(&mut *connection)
     .await
     .map_err(|error| map_sqlx("list_queued_agent_starts", error))?;
-    rows.into_iter().map(from_row).collect()
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| from_row_entry(row).ok())
+        .collect())
 }
 
 async fn by_id_on(
     connection: &mut SqliteConnection,
     queue_id: &QueueItemIdV1,
-) -> Result<Option<QueuedStartRecordV1>, DomainStoreErrorV1> {
+) -> Result<Option<QueuedStartEntryV1>, DomainStoreErrorV1> {
     sqlx::query("SELECT * FROM agent_start_queue WHERE queue_id = ?1")
         .bind(queue_id.as_str())
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| map_sqlx("read_queued_agent_start", error))?
-        .map(from_row)
+        .map(from_row_entry)
         .transpose()
 }
 
 async fn by_key_on(
     connection: &mut SqliteConnection,
     idempotency_key: &str,
-) -> Result<Option<QueuedStartRecordV1>, DomainStoreErrorV1> {
+) -> Result<Option<QueuedStartEntryV1>, DomainStoreErrorV1> {
     sqlx::query("SELECT * FROM agent_start_queue WHERE idempotency_key = ?1")
         .bind(idempotency_key)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| map_sqlx("read_queued_agent_start_by_key", error))?
-        .map(from_row)
+        .map(from_row_entry)
         .transpose()
 }
 
@@ -469,22 +479,45 @@ async fn ordinal_of_on(
     Ok(usize::try_from(ahead).unwrap_or(0).saturating_add(1))
 }
 
-fn from_row(row: SqliteRow) -> Result<QueuedStartRecordV1, DomainStoreErrorV1> {
+fn best_effort_title(request_json: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(request_json)
+        .ok()
+        .and_then(|v| v["title"].as_str().map(str::to_owned))
+        .map(|raw| {
+            raw.chars()
+                .filter(|c| !c.is_control())
+                .take(120)
+                .collect::<String>()
+        })
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Queued start".into())
+}
+
+fn from_row_entry(row: SqliteRow) -> Result<QueuedStartEntryV1, DomainStoreErrorV1> {
     let read_err = |error| corrupt_row("agent_start_queue", error);
     let queue_id = QueueItemIdV1::new(row.try_get::<String, _>("queue_id").map_err(read_err)?)
         .map_err(|reason| DomainStoreErrorV1::InvalidRecord {
             field: "queue_id",
             reason: reason.into(),
         })?;
+    let idempotency_key: String = row.try_get("idempotency_key").map_err(read_err)?;
+    let position: i64 = row.try_get("position").map_err(read_err)?;
+    let created_at_ms: i64 = row.try_get("created_at_ms").map_err(read_err)?;
+    let updated_at_ms: i64 = row.try_get("updated_at_ms").map_err(read_err)?;
     let request_json: String = row.try_get("request_json").map_err(read_err)?;
-    let request: QueuedStartRequestV1 = serde_json::from_str(&request_json)
-        .map_err(|error| serialization("queued agent start", error))?;
-    request
-        .validate()
-        .map_err(|reason| DomainStoreErrorV1::InvalidRecord {
-            field: "request_json",
-            reason: reason.into(),
-        })?;
+    let parsed_request = serde_json::from_str::<QueuedStartRequestV1>(&request_json)
+        .ok()
+        .filter(|request| request.validate().is_ok());
+    let Some(request) = parsed_request else {
+        return Ok(QueuedStartEntryV1::Unreadable(UnreadableQueuedStartV1 {
+            queue_id,
+            idempotency_key,
+            position,
+            created_at_ms,
+            updated_at_ms,
+            title: best_effort_title(&request_json),
+        }));
+    };
     let wait_reason = row
         .try_get::<Option<String>, _>("wait_reason_json")
         .map_err(read_err)?
@@ -492,22 +525,22 @@ fn from_row(row: SqliteRow) -> Result<QueuedStartRecordV1, DomainStoreErrorV1> {
             serde_json::from_str::<QueuedStartWaitReasonV1>(&json)
                 .unwrap_or(QueuedStartWaitReasonV1::Unknown)
         });
-    Ok(QueuedStartRecordV1 {
+    Ok(QueuedStartEntryV1::Ready(QueuedStartRecordV1 {
         queue_id,
-        idempotency_key: row.try_get("idempotency_key").map_err(read_err)?,
-        position: row.try_get("position").map_err(read_err)?,
-        created_at_ms: row.try_get("created_at_ms").map_err(read_err)?,
-        updated_at_ms: row.try_get("updated_at_ms").map_err(read_err)?,
+        idempotency_key,
+        position,
+        created_at_ms,
+        updated_at_ms,
         request,
         wait_reason,
-    })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use dure_app::{
-        AGENT_START_QUEUE_SCHEMA_VERSION_V1, QueueItemIdV1, QueuedStartRequestV1,
-        QueuedStartSourceV1, QueuedStartWaitReasonV1,
+        AGENT_START_QUEUE_SCHEMA_VERSION_V1, QueueItemIdV1, QueuedStartEntryV1,
+        QueuedStartRequestV1, QueuedStartSourceV1, QueuedStartWaitReasonV1,
     };
     use serde_json::json;
 
@@ -575,6 +608,7 @@ mod tests {
             provider_id: Some("claude".into()),
             account_name: None,
             resets_at_ms: Some(900_000),
+            from_launch: false,
         };
         assert!(
             store
@@ -590,7 +624,7 @@ mod tests {
         assert_eq!(
             moved_up
                 .iter()
-                .map(|r| r.queue_id.as_str())
+                .map(|r| r.queue_id().as_str())
                 .collect::<Vec<_>>(),
             vec!["queue-one", "queue-three", "queue-two"]
         );
@@ -602,11 +636,11 @@ mod tests {
         assert_eq!(
             moved_first
                 .iter()
-                .map(|r| r.queue_id.as_str())
+                .map(|r| r.queue_id().as_str())
                 .collect::<Vec<_>>(),
             vec!["queue-two", "queue-one", "queue-three"]
         );
-        assert_eq!(moved_first[0].wait_reason, Some(wait));
+        assert_eq!(moved_first[0].as_ready().unwrap().wait_reason, Some(wait));
 
         // Survives store reopen (restart).
         drop(store);
@@ -615,13 +649,13 @@ mod tests {
         assert_eq!(
             listed
                 .iter()
-                .map(|r| r.queue_id.as_str())
+                .map(|r| r.queue_id().as_str())
                 .collect::<Vec<_>>(),
             vec!["queue-two", "queue-one", "queue-three"]
         );
 
         let removed = reopened.remove_queued_agent_start(&id1).await.unwrap();
-        assert_eq!(removed.unwrap().queue_id, id1);
+        assert_eq!(removed.unwrap().queue_id(), &id1);
         assert_eq!(reopened.queued_agent_starts().await.unwrap().len(), 2);
 
         // Concurrency limit round-trips and resets to Auto (None).
@@ -642,5 +676,58 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn unreadable_row_with_unknown_field_stays_in_place_and_does_not_block_other_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+
+        let id_future = QueueItemIdV1::new("queue-future").unwrap();
+        let id_valid = QueueItemIdV1::new("queue-valid").unwrap();
+        // Insert a row written by a newer version carrying an unknown request field.
+        sqlx::query(
+            r#"INSERT INTO agent_start_queue (
+                queue_id, idempotency_key, position, created_at_ms, updated_at_ms,
+                request_json, wait_reason_json
+            ) VALUES (?1, ?2, 1, 100, 100, ?3, NULL)"#,
+        )
+        .bind(id_future.as_str())
+        .bind("k-future")
+        .bind(r#"{"schemaVersion":1,"startBody":{"note":"Future task"},"title":"Future task","futureField":true}"#)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        store
+            .enqueue_agent_start(&id_valid, "k-valid", &sample_request("valid"), None, 200)
+            .await
+            .unwrap();
+
+        let listed = store.queued_agent_starts().await.unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(
+            matches!(&listed[0], QueuedStartEntryV1::Unreadable(u) if u.queue_id == id_future && u.title == "Future task")
+        );
+        assert!(matches!(&listed[1], QueuedStartEntryV1::Ready(r) if r.queue_id == id_valid));
+
+        // Moving valid row ahead keeps unreadable row intact in the line.
+        let reordered = store
+            .reorder_queued_agent_start(&id_valid, false, 300)
+            .await
+            .unwrap();
+        assert_eq!(reordered[0].queue_id(), &id_valid);
+        assert_eq!(reordered[1].queue_id(), &id_future);
+
+        // Unreadable row can still be read individually and removed cleanly.
+        assert!(matches!(
+            store.queued_agent_start(&id_future).await.unwrap(),
+            Some(QueuedStartEntryV1::Unreadable(_))
+        ));
+        assert!(matches!(
+            store.remove_queued_agent_start(&id_future).await.unwrap(),
+            Some(QueuedStartEntryV1::Unreadable(_))
+        ));
+        assert_eq!(store.queued_agent_starts().await.unwrap().len(), 1);
     }
 }
