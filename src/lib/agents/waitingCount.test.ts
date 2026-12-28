@@ -5,6 +5,9 @@ import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs } from "@/lib/settings/notifyPre
 interface AppFacts {
 	agents: { id: string }[];
 	notifyPrefs: Partial<NotifyPrefs>;
+	/** What Work's list reads besides, where a test reads its rows. */
+	sessionActivity?: Record<string, never>;
+	pinnedPanes?: Record<string, never>;
 }
 
 const mocks = vi.hoisted(() => ({
@@ -44,7 +47,8 @@ import { followWaitingCount, waitingCount } from "@/lib/agents/waitingCount";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
-import { noChoices } from "@/lib/work/workSections";
+import { readWorkConversationList } from "@/lib/work/workRows";
+import { changeRow, noChoices, rowChoices } from "@/lib/work/workSections";
 
 beforeEach(() => {
 	direct.rows = [];
@@ -147,6 +151,45 @@ describe("waitingCount", () => {
 		direct.rows = [on("s1", { unread: 1 })];
 		expect(waitingCount()).toBe(1);
 		direct.rows = [];
+		expect(waitingCount()).toBe(0);
+	});
+
+	it("brings a row that was hidden while its agent was stopped back on Resume, and counts it (#4301)", ({ onTestFinished }) => {
+		onTestFinished(() => useWorkListChoices.setState(noChoices));
+		mocks.store.setState({ sessionActivity: {}, pinnedPanes: {} });
+		direct.rows = [
+			{
+				key: "local\na",
+				source: { profile: "local" },
+				conversation: "cnv-a",
+				kind: "dm",
+				with: [{ principal: "prn-a", kind: "agent", agentId: "a", name: "a" }],
+				newest: { seq: 2, atMs: 1, author: "prn-reader", text: "Run lint.", files: 0 },
+				unread: 0,
+				asking: 0,
+				lastReadSeq: 2,
+				messagesUnconfirmed: true,
+			},
+		];
+		const row = () => {
+			const found = readWorkConversationList().rows.find((each) => each.key === "local\na");
+			if (!found) throw new Error("the conversation has no row");
+			return found;
+		};
+		// Stopped, its row calls nobody and can be hidden.
+		useAgentAttention.setState({ displayStates: { a: "exited" } });
+		useWorkListChoices.setState(changeRow(noChoices, row(), { operation: "hide" }));
+		expect(rowChoices(row(), useWorkListChoices.getState())).toMatchObject({ hidden: true });
+		expect(waitingCount()).toBe(0);
+		// Resumed with the message still unconfirmed, the row is back, on top and
+		// counted: a counted row can't stay hidden.
+		useAgentAttention.setState({ displayStates: { a: "waiting" } });
+		expect(row().waits).toBe(true);
+		expect(rowChoices(row(), useWorkListChoices.getState())).toMatchObject({ hidden: false, canHide: false });
+		expect(waitingCount()).toBe(1);
+		// Once the agent has it, the row is hidden again as the person left it.
+		direct.rows = [{ ...(direct.rows[0] as object), messagesUnconfirmed: undefined, messagesReceived: true }];
+		expect(rowChoices(row(), useWorkListChoices.getState())).toMatchObject({ hidden: true });
 		expect(waitingCount()).toBe(0);
 	});
 
