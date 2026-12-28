@@ -53,7 +53,7 @@ export async function controlPlanePrograms() {
 }
 
 /** Exercise a sender's paste and Enter against the model, including a queued turn. */
-export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly, duringWork = "DURE_DURING_WORK" }) {
+export async function checkSubmittedMessages({ command, session, fence, waitFor, modelRequests, prompt, advanceModel, largeOnly, editorIdle, reportsFocus = true, multilineLong = false, duringWork = "DURE_DURING_WORK" }) {
   const target = ["--target", session.session_id, "--expected-fence-json", JSON.stringify(fence)];
   const start = modelRequests.length;
   const expected = [];
@@ -69,6 +69,10 @@ export async function checkSubmittedMessages({ command, session, fence, waitFor,
   };
   const finish = async () => {
     await advanceModel();
+    if (editorIdle) {
+      await waitFor(() => editorIdle(modelRequests.length), "idle editor after the model reply");
+      return;
+    }
     await waitFor(async () => {
       const { agentRuntimeState } = await command(["session", "show", session.session_id]);
       return agentRuntimeState?.activity === "waiting" && agentRuntimeState.attention === "none";
@@ -83,17 +87,19 @@ export async function checkSubmittedMessages({ command, session, fence, waitFor,
     await finish();
     await send("DURE_SEVEN\nsecond\nthird\nfourth\nfifth\nsixth\nseventh");
     await finish();
-    await send("DURE_LONG_".padEnd(600, "x"));
+    // Cline clips long single lines. Five lines make a verifiable paste label.
+    const long = (prefix, length) => (multilineLong ? prefix + "\n2\n3\n4\n" : prefix).padEnd(length, "x");
+    await send(long("DURE_LONG_", 600));
     await waitFor(() => modelRequests.length === start + expected.length, "long message held at the model");
     await send(duringWork);
     await advanceModel();
     await finish();
-    await command(["send-keys", ...target, "--literal", "\x1b[O"]);
+    if (reportsFocus) await command(["send-keys", ...target, "--literal", "\x1b[O"]);
     await send("DURE_UNFOCUSED");
     await finish();
-    await command(["send-keys", ...target, "--literal", "\x1b[I"]);
+    if (reportsFocus) await command(["send-keys", ...target, "--literal", "\x1b[I"]);
 
-    await send("DURE_LARGE_".padEnd(3000, "x"));
+    await send(long("DURE_LARGE_", 3000));
     await finish();
     await send("DURE_ELEVEN\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11");
     await finish();

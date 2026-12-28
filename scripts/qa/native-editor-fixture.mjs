@@ -1,0 +1,147 @@
+// Exercise the real editors through a supervised PTY with a loopback model.
+// Keep the npm bin name in argv so process inspection can identify the CLI.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { checkSubmittedMessages } from "./managed-provider-fixture.mjs";
+
+const execute = promisify(execFile);
+const bridge = fileURLToPath(new URL("./fixtures/native-provider-input-bridge.py", import.meta.url));
+
+function prompt(body) {
+  const content = body.messages.findLast((message) => message.role === "user"
+    && !String(message.content).startsWith("<system_reminder>")).content;
+  return Array.isArray(content) ? content.map((part) => part.text).join("") : content;
+}
+
+export async function checkEditor({ provider, binary, version, args = [], hint, configure, multilineLong = false }) {
+  const runtime = fs.realpathSync(process.env.DURE_QA_HMUX_RUNTIME);
+  const cli = fs.realpathSync(process.env.DURE_QA_HMUX_BIN);
+  const executable = path.resolve(process.env[binary]);
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(process.env.DURE_HMUX_TEST_STATE_ROOT), provider + "-"));
+  const workspace = path.join(root, "project");
+  const home = path.join(root, "home");
+  for (const dir of [workspace, home]) fs.mkdirSync(dir, { mode: 0o700 });
+  const env = {
+    HOME: home, DURE_HOME: path.join(home, ".dure"), HMUX_DISCOVERY_ROOT: path.join(root, "discovery"),
+    TMPDIR: root, TERM: "xterm-256color", LANG: "C.UTF-8", DO_NOT_TRACK: "1", NO_TELEMETRY: "1",
+    PATH: path.dirname(process.execPath) + ":/usr/bin:/bin:/usr/sbin:/sbin",
+  };
+  fs.mkdirSync(env.HMUX_DISCOVERY_ROOT, { mode: 0o700 });
+  const write = (relative, data) => {
+    const file = path.join(home, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, typeof data === "string" ? data : JSON.stringify(data), { mode: 0o600 });
+  };
+  const options = { env, cwd: workspace, timeout: 30_000 };
+  const command = async (args) => JSON.parse((await execute(cli, ["--json", ...args], options)).stdout);
+  const requests = [];
+  const replies = [];
+  let failure;
+  const waitFor = async (condition, description) => {
+    for (let attempt = 0; attempt < 300; attempt++) {
+      if (failure && description !== "owned provider to exit") throw failure;
+      const result = await condition();
+      if (result) return result;
+      await delay(100);
+    }
+    throw new Error("Timed out waiting for " + description);
+  };
+  const server = http.createServer(async (request, response) => {
+    try {
+      if (request.method === "GET") {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ object: "list", data: [{ id: "model-a", object: "model", owned_by: "fixture" }] }));
+        return;
+      }
+      let raw = "";
+      request.setEncoding("utf8");
+      for await (const chunk of request) raw += chunk;
+      const body = JSON.parse(raw);
+      // Command Code asks for a session title separately.
+      const title = provider === "command-code" && !body.tools?.length && prompt(body).startsWith("Session description:");
+      if (!title) requests.push(body);
+      const result = { id: "chatcmpl-" + requests.length, created: 1, model: body.model,
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } };
+      const message = { role: "assistant", content: title ? "Fixture" : "REPLY_" + requests.length };
+      if (!body.stream) {
+        assert(title, "expected a streaming conversation");
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ ...result, object: "chat.completion", choices: [{ index: 0, message, finish_reason: "stop" }] }));
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      const send = (delta, reason) => response.write("data: " + JSON.stringify({ ...result, object: "chat.completion.chunk",
+        choices: [{ index: 0, delta, finish_reason: reason }] }) + "\n\n");
+      send(message, null);
+      if (!title) await new Promise((resolve) => replies.push(resolve));
+      send({}, "stop");
+      response.end("data: [DONE]\n\n");
+    } catch (error) {
+      failure = error;
+      response.destroy();
+    }
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const file = (name) => path.join(workspace, name);
+  try {
+    configure({ env, write, workspace, url: "http://127.0.0.1:" + server.address().port + "/v1" });
+    assert.equal((await execute(executable, ["--version"], options)).stdout.trim(), version);
+    const sessionId = "native-" + provider;
+    const request = Buffer.from(JSON.stringify({
+      schema: "hmux-managed-create-v1", schemaVersion: 1, idempotencyKey: sessionId,
+      sessionId, workspaceId: sessionId + "-workspace", providerId: provider, permissionMode: "default",
+      providerCwd: workspace, initialRows: 40, initialColumns: 100,
+      command: ["python3", bridge, executable, ...args],
+    }));
+    const frame = Buffer.alloc(4 + request.length);
+    frame.writeUInt32BE(request.length);
+    request.copy(frame, 4);
+    const stdout = await new Promise((resolve, reject) => {
+      const child = execFile(runtime, ["--no-autostart", "internal-hmux-managed-create"],
+        { ...options, encoding: "buffer" }, (error, output) => error ? reject(error) : resolve(output));
+      child.stdin.end(frame);
+    });
+    const created = JSON.parse(stdout.subarray(4).toString());
+    assert.equal(created.state, "completed", JSON.stringify(created));
+    const session = (await command(["ls"])).find((entry) => entry.session_id === sessionId);
+    assert(session);
+    const fence = Object.fromEntries(["workspace_id", "session_id", "runner_principal", "runner_instance",
+      "channel_epoch", "host_instance_id", "terminal_epoch"].map((key) => [key, session[key]]));
+    const screen = async () => (await command(["read", sessionId, "--workspace", session.workspace_id, "--lines", "40"])).lines.join("\n");
+    await waitFor(async () => (await screen()).includes(hint)
+      && (await command(["session", "show", sessionId])).agentRuntimeState?.activity === "waiting", "the running agent and its editor");
+    const advanceModel = async () => {
+      await waitFor(() => replies.length, "model request");
+      replies.shift()();
+    };
+    // These providers have no turn hooks. The Host's estimate stays
+    // working for 30 s. Read the completed reply or the local idle prompt.
+    const editorIdle = async (count) => {
+      const rows = await screen();
+      if (provider === "cline") return rows.includes("* REPLY_" + count) && rows.includes("❯ Ask anything...");
+      return rows.includes(hint) && !rows.includes("esc to interrupt")
+        && (provider === "continue" || rows.includes("REPLY_" + count));
+    };
+    assert.equal(requests.length, 0);
+    await checkSubmittedMessages({ command, session, fence, waitFor, modelRequests: requests, prompt,
+      advanceModel, editorIdle, reportsFocus: false, multilineLong });
+    assert(!failure, String(failure));
+    console.log(provider, version, "passed", requests.length, "distinct model turns");
+  } finally {
+    for (const release of replies) release();
+    server.close();
+    server.closeAllConnections();
+    fs.writeFileSync(file("stop-provider"), "stop");
+    if (fs.existsSync(file("provider-child.json"))) {
+      await waitFor(() => fs.existsSync(file("provider-exit.json")), "owned provider to exit");
+      const read = (name) => JSON.parse(fs.readFileSync(file(name), "utf8"));
+      assert.equal(read("provider-exit.json").waitedPid, read("provider-child.json").pid);
+    }
+  }
+}

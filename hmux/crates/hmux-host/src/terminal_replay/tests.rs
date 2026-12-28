@@ -4,6 +4,7 @@ mod before_first_report;
 mod brief_submit;
 mod causal_reports;
 mod choice_keys;
+mod cli_editors;
 mod controller_input;
 mod dialog_answer;
 mod dismissed_prompt;

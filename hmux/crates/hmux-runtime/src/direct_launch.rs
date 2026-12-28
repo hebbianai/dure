@@ -60,6 +60,32 @@ mod tests {
     }
 
     #[test]
+    fn menu_entrypoints_identify_their_own_provider_but_never_the_windows_shell() {
+        for (provider, binary) in [
+            (AgentProvider::Cline, "cline.exe"),
+            (AgentProvider::Continue, "cn.cmd"),
+            (AgentProvider::CommandCode, "cmd.cmd"),
+        ] {
+            assert_eq!(
+                direct_launch_agent(provider.as_str(), Path::new(binary)),
+                Some(provider)
+            );
+        }
+        assert_eq!(
+            direct_launch_agent("command-code", Path::new("cmd.exe")),
+            None
+        );
+        assert_eq!(
+            direct_launch_agent("command-code", Path::new("cmd")),
+            if cfg!(windows) {
+                None
+            } else {
+                Some(AgentProvider::CommandCode)
+            }
+        );
+    }
+
+    #[test]
     fn only_the_providers_own_program_is_a_direct_launch() {
         assert_eq!(
             direct_launch_agent("claude", Path::new("/opt/homebrew/bin/claude")),

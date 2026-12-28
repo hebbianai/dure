@@ -1,0 +1,196 @@
+use super::*;
+use std::time::Duration;
+
+fn session(provider: &str) -> SessionHost {
+    let mut host = host(provider != "continue");
+    host.observe_provider_conversation_identity(
+        &fence(),
+        ProviderConversationIdentityObservation::new(
+            provider,
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ),
+    )
+    .unwrap();
+    host.observe_agent_runtime_state(
+        &fence(),
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    )
+    .unwrap();
+    host
+}
+
+#[test]
+fn unknown_editors_refuse_even_short_messages_without_writing_or_holding_a_person() {
+    for provider in ["cline", "continue", "command-code"] {
+        let mut host = session(provider);
+        for input in [draft_guarded(b"hello", true), over_draft(b"hello", true)] {
+            let mut writer = PreparedInput::new(
+                &mut host,
+                &fence(),
+                PtyInput::Structured(&input),
+                ControllerInputEffect::DraftCapable,
+                guarded_admission(&input),
+            )
+            .unwrap();
+            let step = writer
+                .advance(
+                    &mut host,
+                    &fence(),
+                    &mut SubmitScanner::default(),
+                    ProgramStatusRead::Settled,
+                    |_| panic!("unreadable {provider} received input"),
+                )
+                .unwrap();
+            assert!(matches!(
+                step,
+                InputStep::Complete(InputTransaction {
+                    outcome: InputTransactionOutcome::NotWritten(
+                        OperationReceiptReason::UnsubmittedDraft
+                    ),
+                    ..
+                })
+            ));
+            assert!(
+                !host
+                    .input_reserved_within(
+                        &fence(),
+                        hmux_host::terminal_replay::DraftGuardScope::Whole
+                    )
+                    .unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn continue_plain_text_preserves_inner_returns_and_defers_only_the_last_byte() {
+    let mut host = session("continue");
+    let rule = "─".repeat(78);
+    let draw = |host: &mut SessionHost, rows: &[&str]| {
+        let mut body = String::new();
+        for (i, line) in rows.iter().enumerate() {
+            let marker = if i == 0 { "●" } else { " " };
+            body.push_str(&format!("│ {marker} {line:74} │\r\n"));
+        }
+        host.ingest_output(
+            &fence(),
+            format!("\x1b[H\x1b[2J\x1b[?25l╭{rule}╮\r\n{body}╰{rule}╯\r\n  ◉ Continue CLI\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+    };
+    let hint = ["▋Ask anything, @ for context, / for slash commands, ! for shell mode"];
+    draw(&mut host, &hint);
+    let input = draft_guarded(b"one\ntwo\nthree", true);
+    let mut writer = PreparedInput::new(
+        &mut host,
+        &fence(),
+        PtyInput::Structured(&input),
+        ControllerInputEffect::DraftCapable,
+        guarded_admission(&input),
+    )
+    .unwrap();
+    let mut scanner = SubmitScanner::default();
+    let mut writes = Vec::new();
+    let mut advance = |host: &mut SessionHost, read| {
+        writer
+            .advance(host, &fence(), &mut scanner, read, |bytes| {
+                writes.push(bytes.to_vec());
+                PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+            })
+            .unwrap()
+    };
+    assert!(matches!(
+        advance(&mut host, ProgramStatusRead::Settled),
+        InputStep::Pending(None)
+    ));
+    draw(&mut host, &["one", "two", "three"]);
+    std::thread::sleep(Duration::from_millis(165));
+    assert!(matches!(
+        advance(&mut host, ProgramStatusRead::Unsettled),
+        InputStep::Pending(None)
+    ));
+    assert!(matches!(
+        advance(&mut host, ProgramStatusRead::Settled),
+        InputStep::Complete(InputTransaction {
+            outcome: InputTransactionOutcome::Written,
+            ..
+        })
+    ));
+    assert_eq!(writes, [b"one\rtwo\rthree".to_vec(), b"\r".to_vec()]);
+    assert!(
+        host.input_reserved_within(
+            &fence(),
+            hmux_host::terminal_replay::DraftGuardScope::OverDraft
+        )
+        .unwrap()
+    );
+    draw(&mut host, &hint);
+    assert!(
+        !host
+            .claim_resubmit(&fence(), Instant::now() + Duration::from_secs(5))
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_managed_editor_must_be_identified_before_the_first_byte() {
+    let mut other = session("cline");
+    let bar = "─".repeat(80);
+    other.ingest_output(&fence(), format!(
+        "\x1b[H\x1b[2J\x1b[?25h{bar}\r\n❯ Ask anything...\r\n{bar}\r\n  ○ Plan ● Act (Tab)\x1b[2;3H"
+    ).as_bytes()).unwrap();
+    for (provider, mut host) in [
+        ("cline", host(false)),
+        ("continue", host(false)),
+        ("command-code", host(false)),
+        // Even a readable frame must belong to the intended CLI.
+        ("command-code", other),
+    ] {
+        let input = draft_guarded(b"hello", true);
+        let admission = InputAdmission::from_validated_structured(
+            input.intent.as_ref().unwrap(),
+            None,
+            false,
+            false,
+            provider,
+            FencedInputGrants {
+                draft_guarded: DraftGuardedInput::Granted(
+                    hmux_runtime_contract::DraftGuardExtensions {
+                        keys: true,
+                        over_draft: true,
+                    },
+                ),
+                ..FencedInputGrants::default()
+            },
+        )
+        .unwrap();
+        let mut writer = PreparedInput::new(
+            &mut host,
+            &fence(),
+            PtyInput::Structured(&input),
+            ControllerInputEffect::DraftCapable,
+            admission,
+        )
+        .unwrap();
+        let result = writer
+            .advance(
+                &mut host,
+                &fence(),
+                &mut SubmitScanner::default(),
+                ProgramStatusRead::Settled,
+                |_| panic!("unidentified {provider} received input"),
+            )
+            .unwrap();
+        assert!(matches!(
+            result,
+            InputStep::Complete(InputTransaction {
+                outcome: InputTransactionOutcome::NotWritten(
+                    OperationReceiptReason::UnsubmittedDraft
+                ),
+                ..
+            })
+        ));
+    }
+}
