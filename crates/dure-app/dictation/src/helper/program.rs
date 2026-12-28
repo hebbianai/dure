@@ -157,7 +157,7 @@ fn allowed() -> bool {
         let block = RcBlock::new(move |granted: Bool| {
             let _ = answer.send(granted.as_bool());
             // SAFETY: CFRunLoopGetMain and CFRunLoopStop are thread-safe.
-            unsafe { CFRunLoopStop(CFRunLoopGetMain()) };
+            CFRunLoopStop(CFRunLoopGetMain());
         });
         let _: () = msg_send![
             class!(AVCaptureDevice),

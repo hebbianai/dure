@@ -586,8 +586,11 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let loads = Arc::new(AtomicUsize::new(0));
+        let readings = Arc::new(AtomicUsize::new(0));
         let engine = Arc::new(FakeEngine {
+            on_load: None,
             loads: loads.clone(),
+            readings,
         });
         let heard = Arc::new(Heard::new(Format {
             channels: 1,
