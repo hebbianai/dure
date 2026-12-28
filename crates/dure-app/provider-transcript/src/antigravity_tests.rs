@@ -554,6 +554,12 @@ fn a_prompt_names_the_model_picked_before_it() {
         shown
     );
     assert_eq!(model(&[picked, reply.clone()]), ran);
+    let unlevelled = json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+        "created_at": "2026-12-28T02:02:01Z", "model": "gemini-pro-orchestrator"});
+    assert_eq!(
+        model(&[reply.clone(), unlevelled]),
+        SessionModel::Recorded("gemini-pro-orchestrator".into())
+    );
     let quoted = prompt(&change("Gemini 3.6 Flash (Medium)"), "");
     assert_eq!(model(&[reply, quoted, failed]), ran);
 }

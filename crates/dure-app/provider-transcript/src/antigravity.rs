@@ -139,7 +139,7 @@ pub(crate) fn antigravity_picked_model(value: &Value) -> Option<&str> {
     (!name.trim().is_empty()).then_some(name)
 }
 
-fn antigravity_step_model(value: &Value) -> Option<(&str, Option<&'static str>)> {
+pub(crate) fn antigravity_step_model(value: &Value) -> Option<(&str, Option<&'static str>)> {
     if value.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
         return None;
     }

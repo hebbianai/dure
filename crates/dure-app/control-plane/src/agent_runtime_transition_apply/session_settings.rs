@@ -14,8 +14,7 @@ use dure_agent_transcripts::TranscriptLocations;
 use dure_app::{
     AgentExecutionProfileV1, AgentInteractionProfileV1, AgentRuntimeLaunchSelectionV1,
     AgentRuntimeSelectionV1, AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionRecordV1,
-    AgentRuntimeTransitionStore as _, AgentSpawnModelSelectionV1, DomainStore as _,
-    DomainStoreErrorV1, ProviderIdV1,
+    AgentRuntimeTransitionStore as _, AgentSpawnModelSelectionV1, DomainStore as _, ProviderIdV1,
 };
 use dure_provider_profile::resume_settings::recorded_selection;
 use dure_provider_profile::transcript::{
@@ -63,6 +62,22 @@ pub(super) async fn successor_launch_selection(
     .and_then(Result::ok)
     .unwrap_or_default();
     carry_session_settings(&intent.source.provider_id, inherited, observed)
+}
+
+/// The selection the terminal `intent` starts will launch with
+/// ([`successor_launch_selection`]), read before its account is prepared.
+pub(super) async fn inherited_launch_selection(
+    state: &ServiceState,
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> AgentRuntimeLaunchSelectionV1 {
+    let source = &intent.source;
+    let provider_id = intent.target_provider_id();
+    if *provider_id != source.provider_id {
+        return intent.effective_launch_selection();
+    }
+    let home = provider_home(state, provider_id, &intent.target_execution_profile).await;
+    let relaunched_at_ms = relaunched_at_ms(state, source).await;
+    successor_launch_selection(intent, home, relaunched_at_ms).await
 }
 
 /// `intent` with the selection its Chat starts with, where it moves a terminal
@@ -265,23 +280,41 @@ pub(crate) async fn provider_home(
     crate::provider_credential_profile::provider_state_directory(provider_id, resolved.as_ref())
 }
 
-/// The model the Agent runs now: a terminal's by the conversation its binding
-/// names, which the Host pass keeps current ([`running_model`]), a Chat's the
-/// one Dure started it with.
-pub(crate) async fn agent_model(
+/// The conversation `selection`'s terminal runs, by its binding, which the
+/// Host pass keeps current. `None` for a Chat.
+pub(crate) async fn terminal_conversation(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
-) -> Result<Option<String>, DomainStoreErrorV1> {
-    let conversation = if selection.interaction_profile == AgentInteractionProfileV1::NativeCli {
-        state
-            .store
-            .agent_checkpoint_binding_authority(&selection.agent_id)
-            .await?
-            .and_then(|authority| authority.binding.provider_conversation_id)
-    } else {
-        None
+) -> Option<String> {
+    if selection.interaction_profile != AgentInteractionProfileV1::NativeCli {
+        return None;
+    }
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&selection.agent_id)
+        .await;
+    authority.ok()??.binding.provider_conversation_id
+}
+
+/// The model a successor of `selection` launches with when it inherits it, by
+/// which the accounts it may move to are judged. Not always the one that runs
+/// ([`running_model`]): a pick inside the terminal is carried over once a turn
+/// ran on it ([`successor_launch_selection`]).
+pub(crate) async fn successor_model(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+) -> Option<String> {
+    let recorded = match terminal_conversation(state, selection).await {
+        Some(conversation) => {
+            recorded_since_relaunch(state, selection, &conversation, read_session_settings_roots)
+                .await
+        }
+        None => None,
     };
-    Ok(running_model(state, selection, conversation.as_deref()).await)
+    recorded
+        .and_then(|settings| recorded_selection(&settings).0)
+        .or_else(|| selection.model.clone())
+        .map(|model| model.as_str().to_owned())
 }
 
 /// The model `conversation` runs on `source`'s account (#2662): the one

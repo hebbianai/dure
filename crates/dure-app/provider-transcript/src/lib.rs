@@ -1789,6 +1789,11 @@ pub fn read_session_model_roots(
         {
             return Some(SessionModel::Shown(model.to_owned()));
         }
+        // Its own quota group limits a model without a level too.
+        if agy {
+            let (model, _) = antigravity::antigravity_step_model(&value)?;
+            return Some(SessionModel::Recorded(model.to_owned()));
+        }
         turn(&value).map(|settings| {
             settings
                 .model

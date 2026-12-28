@@ -311,7 +311,7 @@ pub(crate) async fn agent_recovery_held_detail(
     let mut group_accounts = Vec::with_capacity(mates.len());
     if !mates.is_empty() {
         let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-        let model = model_run_by(state, attempt.agent_id()).await?;
+        let model = target_model(state, attempt.agent_id()).await?;
         let model = model.as_deref();
         let signed_out_reports = state
             .store
@@ -637,8 +637,8 @@ async fn check_target(
         return Ok(record);
     };
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-    // The target goes on with the model the agent runs.
-    let model = model_run_by(state, record.agent_id()).await?;
+    // The target goes on with the model its launch inherits.
+    let model = target_model(state, record.agent_id()).await?;
     let pool = observe_pool(
         state,
         &policy,
@@ -1521,8 +1521,8 @@ async fn stable_native(
     Ok(Some((*selection, authority, inspection)))
 }
 
-/// The model the Agent runs now, by which the logins it may move to are judged.
-async fn model_run_by(
+/// The model by which the logins the Agent may move to are judged.
+async fn target_model(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<Option<String>, &'static str> {
@@ -1531,12 +1531,10 @@ async fn model_run_by(
         .agent_runtime_selection(agent_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let Some(selection) = selection else {
-        return Ok(None);
-    };
-    agent_runtime_transition_apply::agent_model(state, &selection)
-        .await
-        .map_err(|_| "agent_recovery_store_failed")
+    Ok(match selection {
+        Some(selection) => agent_runtime_transition_apply::successor_model(state, &selection).await,
+        None => None,
+    })
 }
 
 /// When the conversation of a native attempt's terminal last finished a turn;

@@ -60,7 +60,7 @@ pub(super) use replacement::retry_parked_chat;
 pub(super) mod schedule_notice;
 mod session_settings;
 pub(crate) use session_settings::{
-    agent_model, api_error, limit_message, provider_home, running_model,
+    api_error, limit_message, provider_home, running_model, successor_model, terminal_conversation,
 };
 pub(super) mod source_background_work;
 mod successor_prompt;

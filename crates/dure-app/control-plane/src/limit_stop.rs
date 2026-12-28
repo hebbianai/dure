@@ -15,7 +15,7 @@ use dure_app::{
 };
 
 use crate::agent_conversation_outcome::read_tail;
-use crate::agent_runtime_transition_apply::agent_model;
+use crate::agent_runtime_transition_apply::{native::waiting_limit, terminal_conversation};
 use crate::hmux_session_inspection::{AgentRuntimeState, HmuxSessionInspection};
 use crate::provider_login_observation::LaunchLimit;
 use crate::{ServiceState, utc_minute};
@@ -272,8 +272,8 @@ pub(crate) async fn terminal_reading(
         .await;
     let window = match &login {
         Some(login) => {
-            let model = agent_model(state, selection).await?;
-            login.launch_limit(model.as_deref(), now_ms)
+            let conversation = terminal_conversation(state, selection).await;
+            waiting_limit(state, login, selection, conversation.as_deref(), now_ms).await
         }
         None => None,
     };

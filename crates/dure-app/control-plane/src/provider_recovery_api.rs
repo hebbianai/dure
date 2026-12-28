@@ -128,13 +128,10 @@ async fn suggested(state: &ServiceState, agent: &AgentIdV1) -> Option<ProviderCr
         .flatten()?;
     let now = now_ms().ok()?;
     let (provider, login) = (&selection.provider_id, &selection.execution_profile);
-    let models = [
-        crate::agent_runtime_transition_apply::agent_model(state, &selection)
-            .await
-            .ok()?,
-    ];
-    let model = models[0].as_deref();
     let lookup = async {
+        let models =
+            [crate::agent_runtime_transition_apply::successor_model(state, &selection).await];
+        let model = models[0].as_deref();
         // The target needs room in the window this login has used up.
         let window = state
             .credential_profiles
