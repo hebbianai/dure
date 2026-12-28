@@ -1682,7 +1682,7 @@ impl TerminalReplay {
             };
         };
         let reported = identity.source == ProviderConversationIdentitySource::ProviderEvent;
-        if !reported && !self.rests_before_its_first_report(target) {
+        if !reported && !self.takes_a_prompt_before_its_first_report(target) {
             return target.unresolved_authority();
         }
         if target
@@ -1726,9 +1726,14 @@ impl TerminalReplay {
     /// conversation, only the provider's report says which
     /// (`launch_conversation_in_doubt`). A fresh brief still waits for that
     /// report.
-    fn rests_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
-        !target.is_fresh()
-            && !self.launch_conversation_in_doubt
+    fn takes_a_prompt_before_its_first_report(&self, target: &AgentPromptTarget) -> bool {
+        !target.is_fresh() && self.rests_before_its_first_report()
+    }
+
+    /// Whether the program says that it rests at its prompt while the provider
+    /// has reported nothing since it started, and nothing was submitted there.
+    pub(super) fn rests_before_its_first_report(&self) -> bool {
+        !self.launch_conversation_in_doubt
             && matches!(
                 self.program_state(),
                 Some(ProgramStatusState::Idle | ProgramStatusState::Done)

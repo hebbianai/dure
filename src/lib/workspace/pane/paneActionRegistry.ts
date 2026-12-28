@@ -27,6 +27,7 @@ type TerminalPaneStatus =
 	| "connecting"
 	| "attached"
 	| "attach_failed"
+	| "ended"
 	| "detached";
 export type ChatPaneStatus =
 	| "idle"

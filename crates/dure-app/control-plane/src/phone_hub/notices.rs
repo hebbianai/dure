@@ -50,7 +50,7 @@ use std::time::{Duration, Instant, SystemTime};
 use dure_app::{AgentIdV1, DomainStore, WorkspaceIdV1};
 use dure_backend_client::local_stream::LocalStream;
 use dure_hub_protocol::notice::{
-    HubNoticeAnswer, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
+    HubNoticeAnswer, LimitFacts, MAX_NOTICE_CODE_POINTS, NoticeTextRefusal, check_kept_notice_text,
     check_notice_text, check_server_name, is_notice_id,
 };
 use dure_hub_protocol::push::{PushId, PushKind};
@@ -376,6 +376,13 @@ struct Origin {
     /// The source feed's limit count, when the notice covers a group.
     #[serde(default)]
     limit_count: Option<u16>,
+    /// What a limit notice's text says, for the phone's own words. Any this
+    /// build can't read leave the text alone.
+    #[serde(
+        default,
+        deserialize_with = "dure_hub_protocol::notice::readable_limit_facts"
+    )]
+    limit_facts: Option<LimitFacts>,
     /// This computer's phones that have the notice from that server's own
     /// phone hub, by device id (#2247). None is sent it again.
     #[serde(default)]
@@ -2023,6 +2030,10 @@ async fn alert_within_answer(
             || event.limit.as_ref().and_then(|limit| limit.group_count()),
             |origin| origin.limit_count,
         ),
+        limit_facts: relayed.map_or_else(
+            || event.limit.as_ref().and_then(|limit| limit.phone_facts()),
+            |origin| origin.limit_facts.clone(),
+        ),
         server: relayed.map(|origin| origin.server.as_str()),
         key: match relayed {
             Some(origin) => origin.key.as_deref(),
@@ -2085,6 +2096,7 @@ pub(crate) struct PhoneNotice<'a> {
     pub(crate) text: Option<&'a str>,
     pub(crate) summary_count: Option<u32>,
     pub(crate) limit_count: Option<u16>,
+    pub(crate) limit_facts: Option<LimitFacts>,
     pub(crate) server: Option<&'a str>,
     /// The key the phone lists the sender under. None for a command.
     pub(crate) key: Option<&'a str>,
@@ -2149,7 +2161,7 @@ impl PhoneHubService {
                 );
                 answer.summary_count = notice.summary_count;
                 answer.limit_count = notice.limit_count;
-                Some(answer)
+                Some(answer.with_limit_facts(notice.limit_facts))
             }
             // Its server took no secret out of a command's words.
             (None, Some(server), Some(text)) => Some(HubNoticeAnswer::from_server_command(

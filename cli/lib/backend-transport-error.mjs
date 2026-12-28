@@ -38,6 +38,8 @@ const MESSAGES = Object.freeze({
   backend_transport_jump_host_untrusted:
     "a jump host on the route this backend profile follows isn't trusted yet",
   backend_transport_malformed_response: "the backend response is malformed",
+  backend_transport_other_rights:
+    "the Dure backend or this command runs as administrator and the other does not; start both the same way",
   backend_transport_output_limit:
     "the backend response exceeded its byte bound",
   backend_transport_peer_untrusted: "the local backend peer is not trusted",
@@ -248,4 +250,12 @@ function firstSetupRefusal({ code, details }) {
   return details?.unchanged
     ? "Nothing changed. " + reason + " Start an agent on it without a task and answer its questions in its terminal. Then try again."
     : reason + " Start this one as a Chat (--runtime chat).";
+}
+
+/** Null for a backend that gave no answer, which a later try can still get.
+ * One that refuses this command's rights runs, and only the person can start
+ * both the same way, so that error goes on to them. */
+export function noAnswer(error) {
+  if (error?.code === "backend_transport_other_rights") throw error;
+  return null;
 }

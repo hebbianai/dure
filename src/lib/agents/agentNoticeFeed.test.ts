@@ -586,6 +586,12 @@ describe("showBackendNotice", () => {
 		await showBackendNotice(SERVER, { ...message, limit: group }, remote);
 		expect(remote.relay.mock.calls.map(([request]) => request.limitCount)).toEqual([undefined, undefined, 2]);
 		expect(remote.relay.mock.calls[2][0]).toMatchObject({ text: message.text, key: "hmux-session-there" });
+		// The facts go as the feed gave them, for one agent and a group.
+		expect(remote.relay.mock.calls.map(([request]) => request.limit)).toEqual([
+			undefined,
+			{ ...group, count: 1 },
+			group,
+		]);
 	});
 
 	it("hands the phones only what they would take", async () => {

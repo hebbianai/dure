@@ -247,6 +247,19 @@ it("says why recovery kept the conversation on its account instead of no account
 			t("agents.recovery.heldOtherOrganization", { account: "Personal" }),
 		],
 		[
+			{ reason: "outside_group", account: "Account A" },
+			t("agents.recovery.heldOutsideGroup", { account: "Account A" }),
+		],
+		[
+			{
+				reason: "outside_group",
+				account: "Account A",
+				detail:
+					"Account C isn't in a group with Account A. Accounts in its group: Account B (not on the recovery list).",
+			},
+			"Account C isn't in a group with Account A. Accounts in its group: Account B (not on the recovery list).",
+		],
+		[
 			{ reason: "pinned", account: "Personal" },
 			t("agents.recovery.heldPinned", { account: "Personal" }),
 		],
@@ -255,6 +268,39 @@ it("says why recovery kept the conversation on its account instead of no account
 			useUsageLimitHandoff({ ...props, recovery: exhausted, held }),
 		);
 		expect(view.result.current.view).toMatchObject({ kind: "failed", error });
+		await act(async () => {});
+		view.unmount();
+	}
+	// A signed-out group mate causes a `failed` stop with `outside_group` held detail.
+	const signedOutStop = {
+		...recovery(null),
+		target: null,
+		stopped: { kind: "failed", code: "agent_recovery_target_signed_out" },
+	} as const;
+	const detail =
+		"Account C isn't in a group with Account A. Accounts in its group: Account D (signed out).";
+	const failedGroupView = renderHook(() =>
+		useUsageLimitHandoff({
+			...props,
+			recovery: signedOutStop,
+			held: { reason: "outside_group", account: "Account A", detail },
+		}),
+	);
+	expect(failedGroupView.result.current.view).toMatchObject({
+		kind: "failed",
+		error: detail,
+	});
+	await act(async () => {});
+	failedGroupView.unmount();
+});
+
+it("says nothing of accounts once Dure gave up on a passing fault, or the person left it stopped (#4529)", async () => {
+	const props = { ...input(), failure: { itemId: "failed-row", createdAtMs: Date.now(), reason: "provider_error" } satisfies LatestTurnFailure };
+	for (const stopped of [{ kind: "exhausted" }, { kind: "failed", code: "agent_recovery_left_stopped" }] as const) {
+		const view = renderHook(() =>
+			useUsageLimitHandoff({ ...props, recovery: { ...recovery(null), target: null, stopped } }),
+		);
+		expect(view.result.current.view).toEqual({ kind: "none" });
 		await act(async () => {});
 		view.unmount();
 	}

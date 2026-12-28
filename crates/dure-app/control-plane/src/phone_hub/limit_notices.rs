@@ -7,7 +7,7 @@ pub(crate) use moves::LimitMoves;
 use std::collections::BTreeMap;
 
 use dure_app::{AgentExecutionProfileV1, AgentIdV1, WorkflowSessionGenerationV1};
-use dure_hub_protocol::notice::check_notice_text;
+use dure_hub_protocol::notice::{LimitFacts, STOPPED_AGENT, check_notice_text};
 use dure_phone_hub::attention::{self, Episode, EpisodeKind};
 use dure_phone_hub::row_state::chat_count;
 use dure_team::redact::redact;
@@ -431,6 +431,17 @@ impl LimitNotice {
         (self.count > 1).then_some(self.count)
     }
 
+    /// What the text says, for the phone to say in its own words.
+    pub(crate) fn phone_facts(&self) -> Option<LimitFacts> {
+        LimitFacts::new(
+            &self.account,
+            self.window,
+            self.scope.as_ref().map(|scope| scope.name.as_str()),
+            self.resets_at_ms,
+            self.waiting,
+        )
+    }
+
     /// Omit only names the notice cannot carry. Keep the count, reset and
     /// held-message facts for both the desktop and its relay.
     pub(crate) fn words(mut self, now: i64) -> (String, Self) {
@@ -450,7 +461,7 @@ impl LimitNotice {
     fn sentence(&self, now: i64) -> String {
         let one = self.count == 1;
         let lead = if one {
-            "It stopped".to_owned()
+            STOPPED_AGENT.to_owned()
         } else {
             dure_hub_protocol::notice::stopped_agents(self.count)
         };
@@ -565,6 +576,13 @@ mod tests {
             "2 agents stopped. This account is at its weekly limit for Fable. It resets in 1 minute. They wait until you give them work."
         );
         assert_eq!(facts.group_count(), Some(2));
+        assert_eq!(
+            serde_json::to_value(facts.phone_facts()).unwrap(),
+            serde_json::json!({
+                "window": "weekly", "scope": { "name": "Fable" },
+                "resets_at_ms": 60_000, "waiting": 0,
+            })
+        );
         let (_, formatted) = LimitNotice::new(&reading, "Studio \u{0600}", 2, Some(0)).words(0);
         assert_eq!(formatted.account, "This account");
         let mut long = facts;
@@ -572,9 +590,14 @@ mod tests {
         let (safe, facts) = long.words(0);
         assert!(check_notice_text(&safe).is_ok());
         assert!(facts.scope.is_none());
+        // The phone is told no more than the shortened text says.
+        assert!(facts.phone_facts().unwrap().scope.is_none());
         assert_eq!(facts.group_count(), Some(2));
         let mut single = LimitNotice::new(&reading, "Work", 1, Some(0));
         single.resets_at_ms = Some(4 * MARGIN);
+        let named = single.phone_facts().unwrap();
+        assert_eq!(named.account.as_deref(), Some("Work"));
+        assert_eq!(named.resets_at_ms, Some(4 * MARGIN));
         assert_eq!(
             single.words(0).0,
             "It stopped. Work is at its weekly limit for Fable. It resets in 4 days. It waits until you give it work."

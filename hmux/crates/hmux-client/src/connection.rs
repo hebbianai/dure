@@ -269,6 +269,16 @@ impl ConnectionOptions {
         self
     }
 
+    /// Ask for the final output even if this viewport is scrolled. A Host that does not
+    /// select this capability keeps publishing its ordinary viewport.
+    #[cfg(feature = "terminal-state-stream")]
+    #[must_use]
+    pub fn with_terminal_exit_tail(mut self) -> Self {
+        self.optional_capabilities
+            .push(hmux_runtime_contract::TERMINAL_EXIT_TAIL_CAPABILITY);
+        self
+    }
+
     /// Opts this writable viewport into preferred width for its attachment
     /// lifetime if the Host supports the role. Does not grant input permission
     /// or change resize records; older Hosts can omit the optional selection.

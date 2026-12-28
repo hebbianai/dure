@@ -143,6 +143,7 @@ fn complete_frame() -> ViewportFrame {
         input_output_timing: None,
         find: None,
         content_reduced: false,
+        exit_tail: None,
     }
 }
 
@@ -206,7 +207,8 @@ fn input_output_timing_is_bounded_and_carries_a_correlation_record() {
 
 #[test]
 fn encoder_and_assembler_preserve_every_fence_and_install_once() {
-    let frame = complete_frame();
+    let mut frame = complete_frame();
+    frame.exit_tail = Some(true);
     let parts = encoded_parts(&frame);
     assert!(parts.len() > 1);
     assert!(parts.len() <= 32);

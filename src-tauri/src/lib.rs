@@ -75,6 +75,7 @@ mod pane_recovery_diagnostics;
 mod webview_diagnostics;
 mod webview_recovery;
 mod conversation_account;
+mod keystore;
 mod launch_answers;
 mod launch_features;
 #[cfg(all(test, unix))]
@@ -2355,6 +2356,8 @@ pub fn run() {
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
             hub::personal::hub_personal,
+            hub::kept_values::kept_values,
+            hub::kept_values::kept_value_give,
             hub::team_commands::hub_team_create,
             hub::team_commands::hub_team_delete,
             hub::team_commands::hub_team_list,
@@ -2639,6 +2642,7 @@ pub fn run() {
             claude_collector::claude_collector_install,
             login_identity::account_login_identity,
             accounts::codex_sign_in_warning,
+            accounts::antigravity_setup_command,
             create_account_dir,
             provider_wiring::provider_wiring_status,
             provider_wiring::provider_wiring_file,

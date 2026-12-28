@@ -24,9 +24,9 @@ use native_process_sample::{ProcessDelta, ProcessSample, process_sample};
 #[path = "support/process_cpu_contract.rs"]
 mod cpu_contract;
 
-const EXPECTED_NODE_VERSION: &str = "24.15.0";
-const EXPECTED_SDK_VERSION: &str = "0.3.353";
-const EXPECTED_CLAUDE_CODE_VERSION: &str = "2.1.353";
+const EXPECTED_NODE_VERSION: &str = "24.24.0";
+const EXPECTED_SDK_VERSION: &str = "0.3.358";
+const EXPECTED_CLAUDE_CODE_VERSION: &str = "2.1.358";
 const IDLE_SAMPLE_WINDOW: Duration = Duration::from_secs(1);
 const SETTLE_WINDOW: Duration = Duration::from_millis(500);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(10);

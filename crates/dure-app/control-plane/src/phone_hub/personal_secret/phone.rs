@@ -218,6 +218,7 @@ impl Recipient {
                     label: label.clone(),
                     deadline_ms,
                     source,
+                    entry: None,
                 };
                 offer::stage(secrets(state), &self.opened, self.home.clone(), post)
                     .await

@@ -1,0 +1,66 @@
+//! Starts an agent in the console this process was started in, on Windows,
+//! where a program can't replace itself with another one: `managed-launch` of
+//! [`dure_provider_adapter::managed_environment`]. The agent gets Dure's
+//! channel and command directory in its environment and its arguments as they
+//! are, never through a command line of `cmd.exe`. Hmux ends the agent with
+//! this process, which it started.
+
+use std::io;
+use std::os::windows::io::AsHandle as _;
+use std::process::Command;
+
+use dure_provider_adapter::managed_environment::{INHERITED_LAUNCH_KEYS, WindowsLaunch};
+use hebbian_bounded_process::windows_job::WindowsJob;
+use tokio::signal::windows::{ctrl_break, ctrl_c};
+
+/// Runs the agent that `arguments` name to its end and returns its exit code.
+///
+/// # Errors
+///
+/// The arguments are not a launch, or the agent doesn't start.
+pub fn managed_launch(arguments: &[String]) -> io::Result<i32> {
+    let launch = WindowsLaunch::parse(arguments)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a managed launch"))?;
+    run_in_this_console(&mut command(&launch)?)
+}
+
+/// Runs `command` to its end as if it were this process, in the same console,
+/// and returns its exit code. It ends with this process; what it started, such
+/// as a backend, does not.
+///
+/// # Errors
+///
+/// The program doesn't start.
+pub fn run_in_this_console(command: &mut Command) -> io::Result<i32> {
+    // Ctrl+C reaches every program of the console, and is the program's to
+    // answer. While someone listens for it, it doesn't end this process, and
+    // the program doesn't inherit that.
+    let _left_to_the_program = (ctrl_c()?, ctrl_break()?);
+    hmux_local_platform::standard_handles::keep_from_children()?;
+    let mut program = command.spawn().map_err(|error| {
+        io::Error::new(error.kind(), {
+            let program = command.get_program().to_string_lossy();
+            format!("{program}: {error}")
+        })
+    })?;
+    // There is none for a program that has ended already.
+    let _ends_with_this_process = WindowsJob::of_one(program.as_handle());
+    Ok(program.wait()?.code().unwrap_or(1))
+}
+
+fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
+    let mut command = Command::new(launch.program);
+    command.args(launch.arguments);
+    for key in INHERITED_LAUNCH_KEYS {
+        command.env_remove(key);
+    }
+    command.env("DURE_APP_CHANNEL", launch.channel);
+    if let Some(directory) = launch.command_directory {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let entries = std::iter::once(directory.into()).chain(std::env::split_paths(&path));
+        let path = std::env::join_paths(entries)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        command.env("PATH", path);
+    }
+    Ok(command)
+}
