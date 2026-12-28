@@ -3005,7 +3005,7 @@ async fn pass_once(st: &ServiceState, p: &mut HostPass, w: &mut AlertWatch) {
 }
 
 fn limit_watch(
-    watched: &Watched,
+    clock: &Arc<AtomicU64>,
     st: &Arc<ServiceState>,
 ) -> (
     HostPass,
@@ -3013,7 +3013,7 @@ fn limit_watch(
     tokio::sync::mpsc::Receiver<crate::phone_hub::notices::FeedEvent>,
 ) {
     let (_, evs) = st.phone_hub.notices.join().unwrap();
-    let clk = Arc::clone(&watched.clock);
+    let clk = Arc::clone(clock);
     let w = AlertWatch::start(
         st,
         Arc::downgrade(st),
@@ -3033,7 +3033,7 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
     };
     let now = watched.clock.load(Ordering::SeqCst) as i64;
     let st = Arc::new(watched.hosts.state);
-    let (mut pass, mut watch, mut evs) = limit_watch(&watched, &st);
+    let (mut pass, mut watch, mut evs) = limit_watch(&watched.clock, &st);
     let dec = |a, e, d, v| st.native_limits.decide(a, e, d, v, None);
     let reached = D::Reached {
         models: None,
@@ -3130,7 +3130,7 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
         None,
     );
     prep_attempt(&st2, m, "m", "d2", now2).await;
-    let (mut p2, mut aw2, mut ev2) = limit_watch(&w2, &st2);
+    let (mut p2, mut aw2, mut ev2) = limit_watch(&w2.clock, &st2);
     pass_once(&st2, &mut p2, &mut aw2).await;
     w2.clock.fetch_add(35_000, Ordering::SeqCst);
     pass_once(&st2, &mut p2, &mut aw2).await;
@@ -3179,7 +3179,7 @@ async fn with_agent_messages_off_phone_keeps_old_alerts_for_limit_dialog_and_fai
     );
     let mid = prep_attempt(&st, m, "m", "d2", now).await;
 
-    let (mut pass, mut watch, mut evs) = limit_watch(&watched, &st);
+    let (mut pass, mut watch, mut evs) = limit_watch(&watched.clock, &st);
     pass_once(&st, &mut pass, &mut watch).await;
     assert_eq!(
         watched.pushes.take(),
