@@ -5,7 +5,6 @@ import iconCheck from "./assets/icon-check.svg";
 import iconCopy from "./assets/icon-copy.svg";
 import { t } from "./i18n";
 import {
-	canCopyMessage,
 	createReplyBar,
 	createTalkCopy,
 	replyButton,
@@ -110,29 +109,25 @@ describe("talkReply", () => {
 		expect(settledReplyTarget(undefined, 1, true)).toBeUndefined();
 	});
 
-	it("checks whole-message copy eligibility across live, empty, deleted, removed, and secret messages", () => {
-		expect(canCopyMessage(message(1, "Plain text."), false)).toBe(true);
-		expect(canCopyMessage(message(2, "   "), false)).toBe(false);
-		expect(canCopyMessage(message(3, "Gone.", { deletedAtMs: 1_000 }), false)).toBe(false);
-		expect(canCopyMessage(message(4, "Removed.", { shownAs: "removed" }), false)).toBe(false);
-		expect(canCopyMessage(message(5, "Secret value."), true)).toBe(false);
-		expect(
-			canCopyMessage(
-				message(6, "Needs token.", {
-					ask: {
-						state: "open",
-						response: { kind: "secret", label: "Token", name: "TOKEN", command: "npm publish", folder: "/app" },
-					},
-				}),
-				false,
-			),
-		).toBe(false);
-		expect(
-			canCopyMessage(
-				message(7, "Needs key.", { ask: { state: "answered", response: { kind: "secretElsewhere" } } }),
-				false,
-			),
-		).toBe(false);
+	it("does not schedule a revert timer when copyText resolves after dispose", async () => {
+		vi.useFakeTimers();
+		try {
+			let resolveCopy: (ok: boolean) => void = () => {};
+			const copyText = vi.fn(() => new Promise<boolean>((resolve) => (resolveCopy = resolve)));
+			const copy = createTalkCopy(copyText, () => Date.now());
+			const btn = copy.button("m-late", "Late text");
+
+			btn.click();
+			copy.dispose();
+			resolveCopy(true);
+			await Promise.resolve();
+			await Promise.resolve();
+
+			expect(btn.dataset.copied).toBeUndefined();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("copies whole message text with in-place check feedback that survives redraws and reverts", async () => {

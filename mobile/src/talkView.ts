@@ -21,6 +21,7 @@ import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib
 
 import "./talkView.css";
 import { isCompacting, type LiveTurn, sameTurn } from "./workingTurn";
+import { canCopyMessage } from "@/lib/team/grantedControls";
 import { secretGiven } from "@/lib/team/askCard";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
 import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
@@ -46,7 +47,7 @@ import { talkOpenButton } from "./talkAsk";
 import { createTalkDelivery, messageCaption } from "./talkDelivery";
 import { createTalkFiles } from "./talkFiles";
 import { createTalkQuestions } from "./talkQuestion";
-import { canCopyMessage, createReplyBar, createTalkCopy, REPLY_PROBLEMS, replyButton, settledReplyTarget, syncReplyButtons, talkMetaNodes, talkQuote, talkQuoteLine } from "./talkReply";
+import { createReplyBar, createTalkCopy, REPLY_PROBLEMS, replyButton, settledReplyTarget, syncReplyButtons, talkMetaNodes, talkQuote, talkQuoteLine } from "./talkReply";
 import { createTalkStatus } from "./talkStatus";
 import { createSecretCards } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
@@ -354,7 +355,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const removed = message.shownAs === "removed";
 				const answered = !gone && !removed && message.answers?.value === undefined ? message.answers?.seq : undefined;
 				const quote = answered !== undefined ? talkQuote(pages?.messages, answered) : undefined;
-				const canCopy = canCopyMessage(message, sent && message.editedAtMs === undefined);
+				const canCopy = canCopyMessage(message);
 				const canReply = !closed && !gone && !removed && !threaded.has(message.id) && !isSecretAsk(message);
 				return {
 					key: JSON.stringify([message, meta.lines, settled, !!secret, fold?.key, newer, quote, canCopy, canReply]),

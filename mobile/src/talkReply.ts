@@ -6,13 +6,10 @@
  */
 
 import { type MessageQuote, messageQuote } from "@/lib/team/messageQuote";
-import { isSecretAsk, isSentSecret, type PrincipalId, type TeamMessage } from "@/lib/team/teamModel";
-import { COPY_FEEDBACK_MS } from "@/lib/ui/copyFeedback";
-import iconCheck from "./assets/icon-check.svg";
-import iconCopy from "./assets/icon-copy.svg";
+import { isSentSecret, type PrincipalId, type TeamMessage } from "@/lib/team/teamModel";
 import iconReply from "./assets/icon-reply.svg";
 import iconX from "./assets/icon-x.svg";
-import type { CopyText } from "./chatCodeBlock";
+import { type CopyText, createCopyButtons } from "./copyButton";
 import { element, glyph, withMessageLang } from "./dom";
 import { t } from "./i18n";
 
@@ -72,60 +69,21 @@ export const REPLY_PROBLEMS: ReadonlySet<string> = new Set([
 	"talk.refused.replyNotAllowed",
 ]);
 
-/** Whether a message offers whole-message Copy (#4837). */
-export function canCopyMessage(message: TeamMessage, hiddenSentSecret: boolean): boolean {
-	return (
-		message.deletedAtMs === undefined &&
-		message.shownAs !== "removed" &&
-		!isSecretAsk(message) &&
-		!hiddenSentSecret &&
-		message.body.trim() !== ""
-	);
-}
-
 /** Whole-message Copy action for a Work conversation, preserving check feedback across row redraws. */
 export function createTalkCopy(copyText: CopyText, now: () => number = Date.now) {
-	let lastCopy: { readonly id: string; readonly until: number } | undefined;
-	const timers = new Set<ReturnType<typeof setTimeout>>();
-
+	const copies = createCopyButtons(now);
 	return {
 		button(id: string, text: string): HTMLButtonElement {
-			const button = element("button", "talk__action talk__copy");
-			button.type = "button";
-			button.setAttribute("aria-label", t("common.copy"));
-			let revert: ReturnType<typeof setTimeout> | undefined;
-			const clearRevert = () => {
-				if (revert === undefined) return;
-				clearTimeout(revert);
-				timers.delete(revert);
-				revert = undefined;
-			};
-			const show = () => {
-				clearRevert();
-				const left = lastCopy?.id === id ? lastCopy.until - now() : 0;
-				const copied = left > 0;
-				button.replaceChildren(glyph(copied ? iconCheck : iconCopy, 16));
-				if (copied) button.dataset.copied = "true";
-				else delete button.dataset.copied;
-				if (copied) {
-					revert = setTimeout(show, left);
-					timers.add(revert);
-				}
-			};
-			const press = async () => {
-				const copied = await copyText(text);
-				if (copied) lastCopy = { id, until: now() + COPY_FEEDBACK_MS };
-				else if (lastCopy?.id === id) lastCopy = undefined;
-				show();
-			};
-			button.addEventListener("click", () => void press());
-			show();
-			return button;
+			return copies.button({
+				key: id,
+				text,
+				label: t("common.copy"),
+				className: "talk__action talk__copy",
+				glyphPx: 16,
+				copyText,
+			});
 		},
-		dispose(): void {
-			for (const timer of timers) clearTimeout(timer);
-			timers.clear();
-		},
+		dispose: () => copies.dispose(),
 	};
 }
 
