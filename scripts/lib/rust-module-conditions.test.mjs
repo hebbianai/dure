@@ -29,17 +29,26 @@ mod after_other;
 pub mod inline {
     #[cfg(unix)]
     mod nested;
+    #[path = "elsewhere"]
+    mod deeper {
+        mod deepest;
+    }
 }
+mod after_inline;
 `;
-    expect(declaredModules(source)).toEqual([
-      { name: "plain", inline: false, path: null, conditions: "" },
-      { name: "system", inline: false, path: "presence_macos.rs", conditions: 'cfg(target_os = "macos")' },
-      { name: "spans_lines", inline: false, path: null, conditions: "cfg(windows)" },
-      { name: "commented", inline: false, path: null, conditions: 'cfg( all(test, target_os = "macos") )' },
-      { name: "trailing", inline: false, path: null, conditions: "cfg(windows)" },
-      { name: "after_other", inline: false, path: null, conditions: "" },
-      { name: "inline", inline: true, path: null, conditions: "" },
-      { name: "nested", inline: false, path: null, conditions: "cfg(unix)" },
+    const modules = declaredModules(source).map(({ within, ...module }) => ({ ...module, within: within.map(({ name }) => name) }));
+    expect(modules).toEqual([
+      { name: "plain", inline: false, path: null, conditions: "", within: [] },
+      { name: "system", inline: false, path: "presence_macos.rs", conditions: 'cfg(target_os = "macos")', within: [] },
+      { name: "spans_lines", inline: false, path: null, conditions: "cfg(windows)", within: [] },
+      { name: "commented", inline: false, path: null, conditions: 'cfg( all(test, target_os = "macos") )', within: [] },
+      { name: "trailing", inline: false, path: null, conditions: "cfg(windows)", within: [] },
+      { name: "after_other", inline: false, path: null, conditions: "", within: [] },
+      { name: "inline", inline: true, path: null, conditions: "", within: [] },
+      { name: "nested", inline: false, path: null, conditions: "cfg(unix)", within: ["inline"] },
+      { name: "deeper", inline: true, path: "elsewhere", conditions: "", within: ["inline"] },
+      { name: "deepest", inline: false, path: null, conditions: "", within: ["inline", "deeper"] },
+      { name: "after_inline", inline: false, path: null, conditions: "", within: [] },
     ]);
   });
 });

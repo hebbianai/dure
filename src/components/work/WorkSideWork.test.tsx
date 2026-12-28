@@ -8,6 +8,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useNativeAgentQuestionAnswering } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import type { AgentQuestionRequest } from "@/lib/agents/questionRequest";
 import { t } from "@/lib/i18n";
+import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 
@@ -101,6 +102,51 @@ it("keeps the card in its place until the question is over", async () => {
 	// The conversation under it never shows a second one.
 	expect(mocks.hidden.mock.lastCall).toEqual([true]);
 	hostSays(undefined);
+	expect(card()).toBeNull();
+	expect(mocks.hidden.mock.lastCall).toEqual([false]);
+});
+
+it("pins the approval over an SSH terminal only when Work can answer it", () => {
+	const remote = (backendProfileId?: string) => managedAgentFixture({
+		...agent,
+		sessionKind: "ssh",
+		runtimeBinding: {
+			...remoteHmuxManagedBinding("s-helper", "workspace-1", "host", "bridge"),
+			backendProfileId,
+		},
+	});
+	useAgentAttention.setState({ displayStates: { helper: "blocked" } });
+	useStore.setState({
+		sessionAgentRuntimeState: {
+			"s-helper": {
+				terminalEpoch: "epoch-1",
+				revision: "1",
+				observedThroughOutputSeq: "1",
+				lifecycle: "running",
+				activity: "waiting",
+				attention: "approval_required",
+				attentionId: "attention-7",
+				source: "provider_event",
+				approvalRequest: {
+					toolName: "Bash",
+					summary: "pnpm db:migrate",
+					choices: ["approve", "deny"],
+					dialogName: "approve Bash",
+				},
+			},
+		},
+	});
+	const server = remote("server");
+	const { rerender } = render(
+		<WorkSideWork agent={server} nativeView="conversation" onSelectNativeView={() => {}} />,
+	);
+	expect(screen.getByRole("button", { name: t("agents.chat.allow") })).toBeTruthy();
+	expect(mocks.hidden.mock.lastCall).toEqual([true]);
+
+	rerender(<WorkSideWork agent={server} nativeView="terminal" onSelectNativeView={() => {}} />);
+	expect(card()).toBeNull();
+
+	rerender(<WorkSideWork agent={remote()} nativeView="conversation" onSelectNativeView={() => {}} />);
 	expect(card()).toBeNull();
 	expect(mocks.hidden.mock.lastCall).toEqual([false]);
 });

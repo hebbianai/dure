@@ -1822,6 +1822,7 @@ impl PhoneHubService {
             // As the app's hub: the backend refuses a zero.
             now_ms: || crate::provider_timeline_journal::now_ms().unwrap_or(0),
             deadline: self.chat_deadline,
+            context_backoff: Default::default(),
         }))
         .observing_terminal_widths(Arc::clone(&screen.widths))
         .asking_screen(

@@ -22,6 +22,7 @@
 #![cfg_attr(test, recursion_limit = "256")]
 
 pub mod agent_chat;
+mod agent_chat_context;
 mod agent_chat_delivery;
 mod agent_chat_files;
 mod agent_chat_request;
