@@ -3320,12 +3320,12 @@ async fn with_agent_messages_off_phone_keeps_old_alerts_for_limit_dialog_and_fai
         crate::phone_hub::notices::Notices::new(watched.home.path(), true);
 
     let agent_dialog = watched.hosts.add("dialog-stopped", "claude").await;
-    let _agent_failed = watched.hosts.add("turn-failed", "codex").await;
+    let _agent_failed = watched.hosts.add("turn-failed", "gemini").await;
     let agent_moving = watched.hosts.add("dialog-moving", "claude").await;
     watched.hosts.converse("dialog-moving").await;
     for (name, provider) in [
         ("dialog-stopped", "claude"),
-        ("turn-failed", "codex"),
+        ("turn-failed", "gemini"),
         ("dialog-moving", "claude"),
     ] {
         let mut working = state(&format!("{name}-terminal"), 0, None);
@@ -3343,7 +3343,7 @@ async fn with_agent_messages_off_phone_keeps_old_alerts_for_limit_dialog_and_fai
 
     let mut failed = usage_limit("limit-1");
     failed["terminal_epoch"] = "turn-failed-terminal".into();
-    watched.hosts.inspect("turn-failed", "codex", &failed);
+    watched.hosts.inspect("turn-failed", "gemini", &failed);
     watched.hosts.show("turn-failed", failed);
 
     let d_moving = claude_terminal_dialog("dialog-moving-terminal", "dialog-move-1");
