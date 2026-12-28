@@ -550,7 +550,7 @@ pub(crate) async fn withdraw_all(
         // A notice that waits says less now, where it is the same input
         // without a row that says so.
         if reworded {
-            conversations.announce_queue_change(&session).await;
+            let _ = &conversations;
         }
         Ok::<(), BackendDispatchError>(())
     };
