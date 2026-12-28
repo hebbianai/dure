@@ -35,7 +35,7 @@ use crate::managed_conversation_identity::ProviderConversationObserver;
 
 mod turn_settings;
 use turn_settings::{
-    ClaudeTurnSettings, ClaudeTurnSettingsTracker, TURN_SETTINGS_EVIDENCE_KIND, TranscriptLookup,
+    ClaudeTurnSettings, ClaudeTurnSettingsTracker, TURN_SETTINGS_EVIDENCE_KIND,
     read_claude_turn_settings,
 };
 
@@ -624,12 +624,10 @@ where
 
     /// Reads the recorded model and effort of the just-finished main-thread
     /// assistant reply from Claude's JSONL transcript (#2718).
-    async fn recorded_turn_settings(&self, lookup: TranscriptLookup) -> Option<ClaudeTurnSettings> {
-        let target_message_ids = match lookup {
-            TranscriptLookup::Skip => return None,
-            TranscriptLookup::MessageIds(ids) => Some(ids),
-            TranscriptLookup::NewestAfterGap => None,
-        };
+    async fn recorded_turn_settings(
+        &self,
+        target_message_ids: Vec<String>,
+    ) -> Option<ClaudeTurnSettings> {
         let home = self.transcript_home.clone()?;
         let session_id = match self.turn_settings.provider_session_id() {
             Some(session_id) => session_id,
@@ -642,7 +640,7 @@ where
             }
         };
         tokio::task::spawn_blocking(move || {
-            read_claude_turn_settings(&home, &session_id, target_message_ids.as_deref())
+            read_claude_turn_settings(&home, &session_id, &target_message_ids)
         })
         .await
         .ok()?
@@ -654,10 +652,10 @@ where
         duplicate: bool,
     ) -> Result<(), ClaudeTimelineBridgeError> {
         let recorded_turn_settings = if !duplicate && event.kind == "turn_completed" {
-            let lookup = self.turn_settings.transcript_lookup_on_turn_completed(
-                self.replay_gap_observed.load(Ordering::Acquire),
-            );
-            self.recorded_turn_settings(lookup).await
+            match self.turn_settings.turn_assistant_message_ids() {
+                Some(ids) => self.recorded_turn_settings(ids).await,
+                None => None,
+            }
         } else {
             None
         };

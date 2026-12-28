@@ -306,7 +306,8 @@ describe("launch selection presentation", () => {
 			effortWaiting: false,
 			state: "next_turn",
 		});
-		// Mid-turn pick uses next_step and sets appliesMidTurn while the turn runs.
+		// Mid-turn pick keeps state "next_turn" (so older windows still parse the
+		// presentation) and sets appliesMidTurn while the turn runs.
 		expect(
 			nextTurnPresentation(
 				claudeLaunch,
@@ -316,7 +317,7 @@ describe("launch selection presentation", () => {
 		).toEqual({
 			modelWaiting: true,
 			effortWaiting: true,
-			state: "next_step",
+			state: "next_turn",
 			appliesMidTurn: true,
 		});
 		// Clamped effort after a carrying turn ends reports not_taken.
@@ -336,7 +337,8 @@ describe("launch selection presentation", () => {
 			effortWaiting: true,
 			state: "not_taken",
 		});
-		// Cross-window serialization round-trips appliesMidTurn and next_step, rejecting non-true flag.
+		// Cross-window serialization round-trips appliesMidTurn with state "next_turn",
+		// rejecting non-true flag and unknown state values.
 		const settings = agentRuntimeSettingActions({
 			provider: "claude",
 			launch: claudeLaunch,
@@ -354,7 +356,7 @@ describe("launch selection presentation", () => {
 			nextTurn: {
 				modelWaiting: true,
 				effortWaiting: false,
-				state: "next_step",
+				state: "next_turn",
 				appliesMidTurn: true,
 			},
 		});
@@ -364,6 +366,12 @@ describe("launch selection presentation", () => {
 			parseAgentLaunchSelectionPresentation({
 				...sent,
 				nextTurn: { ...sent.nextTurn, appliesMidTurn: false },
+			}),
+		).toBeUndefined();
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...sent,
+				nextTurn: { ...sent.nextTurn, state: "next_step" },
 			}),
 		).toBeUndefined();
 	});

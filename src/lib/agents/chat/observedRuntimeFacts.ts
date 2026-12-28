@@ -181,6 +181,9 @@ const TURN_SETTINGS_EVIDENCE_KINDS = new Set([
 interface TurnSettingsScan {
 	readonly observed: ObservedTurnSettings | null | undefined;
 	readonly hasRan: boolean;
+	readonly ranAfterTurnEnd: boolean;
+	readonly ranCount: number;
+	readonly turnEndsSeen: number;
 	readonly bounded: boolean;
 	readonly clearsStarted: boolean;
 }
@@ -192,6 +195,9 @@ function scanTurnSettings(
 		return {
 			observed: undefined,
 			hasRan: false,
+			ranAfterTurnEnd: false,
+			ranCount: 0,
+			turnEndsSeen: 0,
 			bounded: false,
 			clearsStarted: false,
 		};
@@ -200,6 +206,8 @@ function scanTurnSettings(
 	let started: ObservedTurnSettings["started"];
 	let inSession = false;
 	let sawTurnSettings = false;
+	let ranCount = 0;
+	let ranAfterTurnEnd = false;
 	let turnEndsSeen = 0;
 	let bounded = false;
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
@@ -236,8 +244,10 @@ function scanTurnSettings(
 			effort: typeof effort === "string" && effort ? effort : null,
 		};
 		if (phase === "ran") {
+			ranCount += 1;
 			if (ran === undefined) {
 				ran = values;
+				ranAfterTurnEnd = turnEndsSeen === 0;
 				// A turn ended after this `ran` with no newer `ran`: any
 				// earlier `started` belongs to that aborted/empty turn or an
 				// older one and must not be attached.
@@ -266,7 +276,15 @@ function scanTurnSettings(
 			: bounded
 				? null
 				: undefined;
-		return { observed, hasRan: false, bounded, clearsStarted };
+		return {
+			observed,
+			hasRan: false,
+			ranAfterTurnEnd: false,
+			ranCount,
+			turnEndsSeen,
+			bounded,
+			clearsStarted,
+		};
 	}
 	return {
 		observed: {
@@ -276,6 +294,9 @@ function scanTurnSettings(
 			...(inSession ? { inSession: true as const } : {}),
 		},
 		hasRan: ran !== undefined,
+		ranAfterTurnEnd,
+		ranCount,
+		turnEndsSeen,
 		bounded,
 		clearsStarted,
 	};
@@ -299,14 +320,33 @@ export function observedTurnSettings(
 
 /** Merges the newest page's turn-settings scan with the previous observation
  * kept for the same runtime (#2718). Preserves the previously reported
- * `model`/`effort` while a long turn pushes `ran` off the 128-row page, and
- * clears a kept `started` when that turn ends without writing a `ran` row. */
+ * `model`/`effort` while a long turn pushes `ran` off the 128-row page, keeps
+ * an active turn's `started` when `turn_completed` + `ran` arrive after
+ * `started` scrolled off (so a capped pick reports `not_taken`), and clears a
+ * kept `started` when that turn ends without writing a `ran` row. */
 export function reduceObservedTurnSettings(
 	previous: ObservedTurnSettings | null | undefined,
 	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
 ): ObservedTurnSettings | null | undefined {
 	const scan = scanTurnSettings(page);
-	if (scan.hasRan || scan.bounded) return scan.observed;
+	if (scan.bounded) return scan.observed;
+	if (scan.hasRan) {
+		if (
+			scan.observed &&
+			!scan.observed.started &&
+			scan.ranAfterTurnEnd &&
+			scan.ranCount === 1 &&
+			scan.turnEndsSeen <= 1 &&
+			previous?.started &&
+			!previous.started.ended
+		) {
+			return {
+				...scan.observed,
+				started: { ...previous.started, ended: true },
+			};
+		}
+		return scan.observed;
+	}
 	if (!scan.observed) {
 		if (scan.clearsStarted && previous?.started) {
 			return {

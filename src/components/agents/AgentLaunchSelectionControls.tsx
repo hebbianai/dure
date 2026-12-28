@@ -45,7 +45,11 @@ import {
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
-import type { ToolbarControlReveal } from "@/components/ui/toolbar-control";
+import {
+	DETAIL_FOLDED,
+	DETAIL_REVEAL,
+	type ToolbarControlReveal,
+} from "@/components/ui/toolbar-control";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import {
 	type AgentLaunchSelectionSurface,
@@ -561,13 +565,16 @@ export function AgentLaunchSelectionSurfaceControls({
 		unconfirmed ? undefined : turnSettingEffect;
 	// A pick the runtime hasn't said it runs: when it runs, or that it
 	// didn't take, which the pill marks as a selection that doesn't run.
+	const midTurnWaiting =
+		nextTurn?.state === "next_turn" && nextTurn.appliesMidTurn === true;
 	const pickNote = nextTurn
-		? {
-				next_turn: t("agents.runtime.fromNextTurn"),
-				next_step: t("agents.runtime.fromNextStep"),
-				this_turn: t("agents.runtime.fromThisTurn"),
-				not_taken: t("agents.runtime.pickNotTaken"),
-			}[nextTurn.state]
+		? midTurnWaiting
+			? t("agents.runtime.fromNextStep")
+			: {
+					next_turn: t("agents.runtime.fromNextTurn"),
+					this_turn: t("agents.runtime.fromThisTurn"),
+					not_taken: t("agents.runtime.pickNotTaken"),
+				}[nextTurn.state]
 		: undefined;
 	const pickNotTaken = nextTurn?.state === "not_taken";
 	const pickWaiting = (unconfirmed: boolean | undefined) =>
@@ -578,6 +585,23 @@ export function AgentLaunchSelectionSurfaceControls({
 	const selectedModel = modelOptions.find(
 		(option) => option.value === selection.model,
 	);
+	const modelDisplay = selection.loaded
+		? (selectedModel?.label ??
+			(selection.model !== null
+				? humanizeModelId(selection.model)
+				: observedModel !== null
+					? humanizeModelId(observedModel)
+					: t("agents.quickDispatch.autoModel")))
+		: observedModel !== null
+			? humanizeModelId(observedModel)
+			: // Until anything is known the pill reads as its
+				// label; a bare dash is not a menu.
+				t("agents.chat.modelLabel");
+	const effortDisplay = selection.loaded
+		? (selectedEffort?.label ??
+			selection.effort ??
+			t("agents.quickDispatch.autoEffort"))
+		: t("agents.chat.effortLabel");
 	const pickUnconfirmed =
 		nextTurn !== undefined && (nextTurn.modelWaiting || nextTurn.effortWaiting);
 	return (
@@ -678,20 +702,7 @@ export function AgentLaunchSelectionSurfaceControls({
 							icon={<Cpu aria-hidden="true" className="size-3.5 shrink-0" />}
 							reveal={0}
 							label={t("agents.chat.modelLabel")}
-							display={
-								selection.loaded
-									? (selectedModel?.label ??
-										(selection.model !== null
-											? humanizeModelId(selection.model)
-											: observedModel !== null
-												? humanizeModelId(observedModel)
-												: t("agents.quickDispatch.autoModel")))
-									: observedModel !== null
-										? humanizeModelId(observedModel)
-										: // Until anything is known the pill reads as its
-											// label; a bare dash is not a menu.
-											t("agents.chat.modelLabel")
-							}
+							display={modelDisplay}
 							checkedValue={selection.loaded ? selection.model : null}
 							options={selectableModelOptions}
 							open={modelMenuOpen}
@@ -753,13 +764,7 @@ export function AgentLaunchSelectionSurfaceControls({
 							icon={<Gauge aria-hidden="true" className="size-3.5 shrink-0" />}
 							reveal={1}
 							label={t("agents.chat.effortLabel")}
-							display={
-								selection.loaded
-									? (selectedEffort?.label ??
-										selection.effort ??
-										t("agents.quickDispatch.autoEffort"))
-									: t("agents.chat.effortLabel")
-							}
+							display={effortDisplay}
 							checkedValue={selection.loaded ? selection.effort : null}
 							options={selectableEffortOptions}
 							warning={pickRefused(nextTurn?.effortWaiting)}
@@ -817,7 +822,45 @@ export function AgentLaunchSelectionSurfaceControls({
 							pickNotTaken ? "text-status-warn" : "text-muted-foreground",
 						)}
 					>
-						{pickNote}
+						{midTurnWaiting ? (
+							nextTurn.modelWaiting && nextTurn.effortWaiting ? (
+								<>
+									<span className={DETAIL_REVEAL[1]}>{pickNote}</span>
+									<span
+										className={cn(DETAIL_FOLDED[1], DETAIL_REVEAL[0])}
+									>
+										{t("agents.runtime.namedFromNextStep", {
+											pick: effortDisplay,
+										})}
+									</span>
+									<span className={DETAIL_FOLDED[0]}>
+										{t("agents.runtime.namedFromNextStep", {
+											pick: `${modelDisplay} · ${effortDisplay}`,
+										})}
+									</span>
+								</>
+							) : nextTurn.modelWaiting ? (
+								<>
+									<span className={DETAIL_REVEAL[0]}>{pickNote}</span>
+									<span className={DETAIL_FOLDED[0]}>
+										{t("agents.runtime.namedFromNextStep", {
+											pick: modelDisplay,
+										})}
+									</span>
+								</>
+							) : (
+								<>
+									<span className={DETAIL_REVEAL[1]}>{pickNote}</span>
+									<span className={DETAIL_FOLDED[1]}>
+										{t("agents.runtime.namedFromNextStep", {
+											pick: effortDisplay,
+										})}
+									</span>
+								</>
+							)
+						) : (
+							pickNote
+						)}
 					</span>
 				)}
 			</div>

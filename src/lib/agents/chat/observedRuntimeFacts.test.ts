@@ -569,6 +569,46 @@ describe("observedTurnSettings", () => {
 			inSession: true,
 			started: { model: "opus", effort: "high", ended: false },
 		});
+		// Long turn pushes `started` itself off the 128-row page, then ends with
+		// `turn_completed` + `ran` (e.g. capped effort): preserve the active
+		// turn's `started` as `ended: true` so `not_taken` still fires, then
+		// drop it on the following unchanged turn.
+		const scrolledOut = reduceObservedTurnSettings(longRunning, page([]));
+		expect(scrolledOut).toEqual(longRunning);
+		const cappedEnd = reduceObservedTurnSettings(
+			scrolledOut,
+			page([
+				lifecycle(150, "turn_completed"),
+				evidence("ran-151", 151, "session_turn_settings", {
+					phase: "ran",
+					model: "claude-sonnet-5-6",
+					effort: "low",
+				}),
+			]),
+		);
+		expect(cappedEnd).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+			started: { model: "opus", effort: "high", ended: true },
+		});
+		expect(
+			reduceObservedTurnSettings(
+				cappedEnd,
+				page([
+					lifecycle(160, "turn_completed"),
+					evidence("ran-161", 161, "session_turn_settings", {
+						phase: "ran",
+						model: "claude-sonnet-5-6",
+						effort: "low",
+					}),
+				]),
+			),
+		).toEqual({
+			model: "claude-sonnet-5-6",
+			effort: "low",
+			inSession: true,
+		});
 	});
 });
 

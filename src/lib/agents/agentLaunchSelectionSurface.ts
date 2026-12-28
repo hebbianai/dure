@@ -117,11 +117,12 @@ export interface AgentLaunchSelectionPresentationV1 {
 	readonly keepsConversation?: true;
 }
 
-/** Where a pick the runtime has not said it runs stands (#2718). */
-type NextTurnPickState = "next_turn" | "next_step" | "this_turn" | "not_taken";
+/** Where a pick the runtime has not said it runs stands (#2718). Kept to the
+ * original three values so older windows' `parseNextTurn` still accepts the
+ * whole presentation; `appliesMidTurn` refines `next_turn` to the next step. */
+type NextTurnPickState = "next_turn" | "this_turn" | "not_taken";
 const NEXT_TURN_PICK_STATES: readonly NextTurnPickState[] = [
 	"next_turn",
-	"next_step",
 	"this_turn",
 	"not_taken",
 ];
@@ -129,8 +130,8 @@ const NEXT_TURN_PICK_STATES: readonly NextTurnPickState[] = [
 /** Which pick a runtime that takes a named model and effort without a restart
  * has not said it runs (#2718), and where it stands: it runs from the turn
  * that runs now when that turn started with it, and did not take when that
- * turn's end says the runtime ran other values; else it waits for the next
- * step (on an in-session runtime during a running turn) or the next turn.
+ * turn's end says the runtime ran other values; else it waits (`next_turn`,
+ * with `appliesMidTurn: true` during a running turn on an in-session runtime).
  * None for any other runtime. */
 export function nextTurnPresentation(
 	launch: Pick<
@@ -168,9 +169,7 @@ export function nextTurnPresentation(
 		modelWaiting,
 		effortWaiting,
 		state: !carried
-			? appliesMidTurn
-				? "next_step"
-				: "next_turn"
+			? "next_turn"
 			: started.ended
 				? "not_taken"
 				: "this_turn",

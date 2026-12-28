@@ -14,9 +14,7 @@ use dure_app::{
     AgentTimelineMessageRoleV1, AgentTimelineRowV1, ProviderIdV1,
 };
 use dure_provider_adapter::native_provider_effort_level;
-use dure_provider_profile::transcript::{
-    TranscriptRoots, bounded_suffix, find_claude_conversation, read_session_settings_roots, safe_id,
-};
+use dure_provider_profile::transcript::{bounded_suffix, find_claude_conversation, safe_id};
 use serde_json::{Map, Value, json};
 
 use crate::agent_turn_model::{
@@ -171,37 +169,23 @@ fn parse_catalog_aliases(payload: &Map<String, Value>) -> Option<BTreeMap<String
     Some(aliases)
 }
 
-/// Reads the recorded `requestedModel` and `effort` of a specific main-thread
-/// assistant reply from Claude's JSONL transcript (#2718). Scoping by
-/// `target_message_id` prevents a synthetic, API-error, or not-yet-flushed
-/// turn from reading the previous turn's settings. Only falls back to the
-/// newest transcript record when `target_message_id` is `None` (a replay gap
-/// dropped `assistant_message_completed`).
+/// Reads the recorded `requestedModel` and `effort` of this turn's newest real
+/// main-thread assistant reply from Claude's JSONL transcript (#2718). Always
+/// scoped to `target_message_ids` from this turn — never falls back to reading
+/// the newest record in the session after a replay gap, which could read an
+/// earlier turn's settings when the current reply is not yet on disk.
 pub(super) fn read_claude_turn_settings(
     home: &Path,
     session_id: &str,
-    target_message_ids: Option<&[String]>,
+    target_message_ids: &[String],
 ) -> Option<ClaudeTurnSettings> {
-    if !safe_id(session_id) {
-        return None;
-    }
-    let Some(target_ids) = target_message_ids else {
-        let recorded = read_session_settings_roots(
-            &TranscriptRoots::in_state_directory(home),
-            "claude",
-            session_id,
-            None,
-        )
-        .ok()?;
-        return ClaudeTurnSettings::named(recorded.model, recorded.effort);
-    };
-    if target_ids.is_empty() {
+    if !safe_id(session_id) || target_message_ids.is_empty() {
         return None;
     }
     let (_, path) = find_claude_conversation(&home.join("projects"), session_id)?;
     for max_bytes in [NEAR_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_BYTES] {
         let content = bounded_suffix(&path, max_bytes)?;
-        for target_id in target_ids.iter().rev() {
+        for target_id in target_message_ids.iter().rev() {
             for line in content.lines().rev() {
                 if !line.contains(target_id.as_str()) {
                     continue;
@@ -254,18 +238,6 @@ fn is_real_assistant_message_id(id: &str) -> bool {
 
 fn locked<T>(mutex: &SyncMutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// What the bridge needs to read from Claude's transcript on `turn_completed`.
-pub(super) enum TranscriptLookup {
-    /// No transcript read is needed (not enabled, or no main-thread reply ran).
-    Skip,
-    /// Match the newest real main-thread assistant message id from this turn
-    /// in the JSONL (newest last; tried in reverse order).
-    MessageIds(Vec<String>),
-    /// A replay gap dropped `assistant_message_completed`; read the newest
-    /// recorded assistant settings from the JSONL.
-    NewestAfterGap,
 }
 
 enum AssistantIdsUpdate {
@@ -459,21 +431,16 @@ impl ClaudeTurnSettingsTracker {
         self.needs_hydration.store(false, Ordering::Release);
     }
 
-    pub(super) fn transcript_lookup_on_turn_completed(
-        &self,
-        replay_gap_observed: bool,
-    ) -> TranscriptLookup {
+    /// Returns the real main-thread assistant message ids recorded for this
+    /// turn so `turn_completed` can confirm settings strictly from this turn.
+    /// Returns `None` when disabled or when no assistant message id was
+    /// observed (including after a replay gap), leaving the pick unconfirmed.
+    pub(super) fn turn_assistant_message_ids(&self) -> Option<Vec<String>> {
         if !self.is_enabled() {
-            return TranscriptLookup::Skip;
+            return None;
         }
         let ids = locked(&self.turn_assistant_message_ids).clone();
-        if !ids.is_empty() {
-            return TranscriptLookup::MessageIds(ids);
-        }
-        if replay_gap_observed {
-            return TranscriptLookup::NewestAfterGap;
-        }
-        TranscriptLookup::Skip
+        (!ids.is_empty()).then_some(ids)
     }
 
     pub(super) fn plan(
@@ -690,10 +657,7 @@ mod tests {
                 None,
             )
             .apply(&tracker);
-        assert!(matches!(
-            tracker.transcript_lookup_on_turn_completed(false),
-            TranscriptLookup::Skip
-        ));
+        assert_eq!(tracker.turn_assistant_message_ids(), None);
 
         // Real main-thread assistant reply records its exact message id.
         tracker
@@ -705,10 +669,10 @@ mod tests {
                 None,
             )
             .apply(&tracker);
-        assert!(matches!(
-            tracker.transcript_lookup_on_turn_completed(false),
-            TranscriptLookup::MessageIds(ids) if ids == vec!["msg_real_2".to_owned()]
-        ));
+        assert_eq!(
+            tracker.turn_assistant_message_ids(),
+            Some(vec!["msg_real_2".to_owned()])
+        );
 
         // Turn completion records the resolved model and mapped effort.
         let end_plan = tracker.plan(

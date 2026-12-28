@@ -4016,7 +4016,7 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
         identity(),
     )
     .unwrap()
-    .with_transcript_home(Some(transcript_home));
+    .with_transcript_home(Some(transcript_home.clone()));
     adopted_idle
         .validate_attached_snapshot(&json!({
             "queries": [{
@@ -4044,7 +4044,61 @@ async fn claude_turn_settings_evidence_confirms_picks_from_transcript_and_skips_
         "unchanged turn after between-turns adoption must not emit spurious `started`"
     );
 
-    // 6. An older host that omits `takesTurnSettings` writes no evidence.
+    // 6. A replay gap that drops `assistant_message_completed` while only the
+    // previous turn's reply (`pm-mid`) is on disk must leave the pick
+    // unconfirmed instead of reading the previous turn's settings.
+    adopted_idle
+        .ingest_pushed(&claude_event(
+            13,
+            "user_message_accepted",
+            json!({
+                "clientMessageId": "msg-gap-pick",
+                "turnSettings": { "model": "opus", "effort": "low" },
+            }),
+        ))
+        .await
+        .unwrap();
+    let gap_transport = FakeTransport::new(
+        Arc::clone(&store),
+        [json!({
+            "events": [{
+                "sequence": 16,
+                "kind": "turn_completed",
+                "payload": { "clientMessageId": "msg-gap-pick", "result": null },
+            }],
+            "gap": { "requestedAfter": 13, "droppedThrough": 15 },
+            "hasMore": false,
+            "latestSequence": 16,
+            "nextAfterSequence": 16,
+        })],
+        [json!({ "observedThroughSequence": 16, "requests": [] })],
+    );
+    let gap_bridge = ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        gap_transport,
+        AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+        identity(),
+    )
+    .unwrap()
+    .with_transcript_home(Some(transcript_home));
+    gap_bridge
+        .validate_attached_snapshot(&json!({
+            "queries": [{
+                "identity": identity(),
+                "providerSessionId": session_id,
+                "takesTurnSettings": true,
+            }]
+        }))
+        .unwrap();
+    let count_before_gap = turn_settings_rows().await.len();
+    gap_bridge.reconcile().await.unwrap();
+    assert_eq!(
+        turn_settings_rows().await.len(),
+        count_before_gap,
+        "replay gap without this turn's assistant id must not record prior turn's settings"
+    );
+
+    // 7. An older host that omits `takesTurnSettings` writes no evidence.
     let older_store = fixture_with_provider_ref(&temp_dir.path().join("older.sqlite"), None).await;
     let older_bridge = bridge_over(&older_store);
     older_bridge

@@ -684,11 +684,12 @@ describe("AgentLaunchSelectionControls", () => {
 			inPlace: true,
 		});
 
-		// 2. Mid-turn unconfirmed pick says "From the next step".
+		// 2. Mid-turn unconfirmed pick says "From the next step" when wide and
+		// names the pick ("Opus from the next step") when pills fold in a narrow pane.
 		rerender(
 			renderClaude(true, {
 				model: "claude-sonnet-5-6",
-				effort: "low",
+				effort: "xhigh",
 				inSession: true,
 			}),
 		);
@@ -698,7 +699,29 @@ describe("AgentLaunchSelectionControls", () => {
 				name: `${t("agents.chat.modelLabel")}: ${nextStep}`,
 			}),
 		).toBeTruthy();
-		expect(screen.getByRole("status").textContent).toBe(nextStep);
+		const statusSpans = [...screen.getByRole("status").querySelectorAll("span")];
+		expect(statusSpans.map((span) => span.textContent)).toEqual([
+			nextStep,
+			t("agents.runtime.namedFromNextStep", { pick: "Opus" }),
+		]);
+		expect(statusSpans[0]?.className).toContain("@max-sm/chat:hidden");
+		expect(statusSpans[1]?.className).toContain("@max-sm/chat:inline");
+
+		// Effort-only waiting names the effort pick at the effort pill's fold step.
+		rerender(
+			renderClaude(true, {
+				model: "claude-opus-5-6",
+				effort: "low",
+				inSession: true,
+			}),
+		);
+		const effortStatusSpans = [...screen.getByRole("status").querySelectorAll("span")];
+		expect(effortStatusSpans.map((span) => span.textContent)).toEqual([
+			nextStep,
+			t("agents.runtime.namedFromNextStep", { pick: "Ultracode" }),
+		]);
+		expect(effortStatusSpans[0]?.className).toContain("@max-md/chat:hidden");
+		expect(effortStatusSpans[1]?.className).toContain("@max-md/chat:inline");
 
 		// 3. Once the turn ends without confirming, it falls back to "From the next turn".
 		rerender(
