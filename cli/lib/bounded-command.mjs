@@ -120,10 +120,6 @@ export function runBoundedCommand(
         settle({ kind: "success", stdout, stderr });
       });
     } catch (error) {
-      if (error?.name === "AbortError" || error?.code === "ABORT_ERR") {
-        settle({ kind: "aborted", stdout: "", stderr: "" });
-        return;
-      }
       settle({
         kind: "unavailable",
         message: error instanceof Error ? error.message : String(error),

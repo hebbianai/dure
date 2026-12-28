@@ -1100,14 +1100,14 @@ describe("an owner that runs and refuses connections", () => {
       .map((line) => JSON.parse(line)[0]);
     expect(commands).toEqual(["await-generation-stopped"]);
     expect(state.serveLaunches()).toEqual([]);
-  }, 10_000);
+  });
 
   it("rejects a missing control-plane executable instead of masking it as recovering", async () => {
     const state = await refusing();
     state.environment.DURE_CONTROL_PLANE_BIN = join(state.root, "missing-control-plane");
     await expect(state.select()).rejects.toMatchObject({ code: "local_backend_executable_missing" });
     expect(readFileSync(state.log, "utf8")).toBe("");
-  }, 10_000);
+  });
 
   it("gets longer than 3 s to answer a request it accepted", async () => {
     let answersAfterMs = 4_000;

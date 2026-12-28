@@ -66,6 +66,25 @@ it("tells each piece of the answer as it comes, and the whole of it at the end",
   expect(heard).toEqual(["one\n", "two\n"]);
 });
 
+function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const end = stat.lastIndexOf(")");
+      if (end !== -1 && stat[end + 2] === "Z") return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 it.skipIf(process.platform === "win32")(
   "kills both real child and grandchild process group on timeout",
   async () => {
@@ -79,16 +98,16 @@ it.skipIf(process.platform === "win32")(
       `
         import { spawn } from "node:child_process";
         import { renameSync, writeFileSync } from "node:fs";
-        const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+        const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
         writeFileSync(${JSON.stringify(gcPidTmp)}, String(gc.pid));
         renameSync(${JSON.stringify(gcPidTmp)}, ${JSON.stringify(gcPidFile)});
-        setInterval(() => {}, 1000);
+        setTimeout(() => {}, 30_000);
       `,
     );
     const pending = exchangeSshBackendRequest([process.execPath, script], Buffer.from("{}\n"), {
-      deadlineMs: 1_500,
+      deadlineMs: 2_500,
     });
-    const deadline = Date.now() + 5_000;
+    const deadline = Date.now() + 10_000;
     let gcPid = null;
     while (gcPid === null && Date.now() < deadline) {
       if (existsSync(gcPidFile)) {
@@ -107,17 +126,10 @@ it.skipIf(process.platform === "win32")(
     });
     const result = await pending;
     expect(result.kind).toBe("timeout");
-    const exitDeadline = Date.now() + 2_000;
-    let alive = true;
-    while (alive && Date.now() < exitDeadline) {
-      try {
-        process.kill(gcPid, 0);
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      } catch {
-        alive = false;
-      }
+    const exitDeadline = Date.now() + 5_000;
+    while (processAlive(gcPid) && Date.now() < exitDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    expect(alive).toBe(false);
+    expect(processAlive(gcPid)).toBe(false);
   },
-  10_000,
 );

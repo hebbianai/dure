@@ -3,6 +3,7 @@ const ENDING_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 // Signals whose default action ends this process without giving Node's normal
 // teardown a chance to run; SIGALRM is Unix-only (alarm-based CLI timeouts).
 const CLEANUP_SIGNALS = process.platform === "win32" ? ENDING_SIGNALS : [...ENDING_SIGNALS, "SIGALRM"];
+const SIGNAL_EXIT_CODES = Object.freeze({ SIGHUP: 129, SIGINT: 130, SIGALRM: 142, SIGTERM: 143 });
 
 /** Keep handling repeated signals during a protected cleanup when requested. */
 export function processInterrupt(handler, { repeat = false } = {}) {
@@ -86,7 +87,7 @@ function endOnSignal(signal) {
   try {
     process.kill(process.pid, signal);
   } catch {
-    process.exit(129);
+    process.exit(SIGNAL_EXIT_CODES[signal] ?? 129);
   }
 }
 
@@ -111,7 +112,7 @@ export function beforeSignalEnds(cleanUp) {
 export function killOwnedChild(child, grouped = false) {
   if (!child) return;
   const alive = child.exitCode === null && child.signalCode === null;
-  if (grouped && Number.isInteger(child.pid) && child.pid > 0) {
+  if (grouped && process.platform !== "win32" && Number.isInteger(child.pid) && child.pid > 0) {
     try {
       process.kill(-child.pid, "SIGKILL");
     } catch {}
