@@ -2858,7 +2858,16 @@ mod native {
         // A newer reading says that it ended before the time known at the stop.
         let over = look_again(resets_at_ms - 1, false, true).await;
         assert!(over.target().is_none() && over.stopped().is_none());
-        assert!(over.resume_at_ms().is_some());
+        // Its own provider goes on from then, within the usual spread.
+        let resume_at_ms = over.resume_at_ms().unwrap();
+        assert!(resume_at_ms >= resets_at_ms - 1);
+        let AgentRecoveryAttemptV1::Native(over) = over else {
+            panic!("a terminal's attempt")
+        };
+        assert_eq!(
+            over.native_failure.limit_resets_at_ms,
+            Some(resets_at_ms - 1)
+        );
     }
 
     #[tokio::test]

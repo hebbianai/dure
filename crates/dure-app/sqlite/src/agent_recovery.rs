@@ -1504,6 +1504,10 @@ async fn reselect_on(
             && let Some(window) = &mut record.native_failure.go_on_window
         {
             window.limit_ends_at_ms = window.limit_ends_at_ms.min(observed_at_ms);
+            // Its own provider goes on from now, not from a later reset.
+            if let Some(resets_at_ms) = &mut record.native_failure.limit_resets_at_ms {
+                *resets_at_ms = (*resets_at_ms).min(observed_at_ms);
+            }
         }
     }
     if attempt.target().is_none()

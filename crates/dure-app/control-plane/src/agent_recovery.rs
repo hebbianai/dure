@@ -777,6 +777,7 @@ async fn reselect(
     set_aside: &AgentRecoverySetAsideV1,
     observed_at_ms: i64,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
+    let last_turn_finished_at_ms = native_turn_finished_at(state, record).await?;
     state
         .store
         .reselect_agent_recovery_target(
@@ -785,7 +786,7 @@ async fn reselect(
             &[],
             None,
             observed_at_ms,
-            None,
+            last_turn_finished_at_ms,
         )
         .await
         .map_err(|_| "agent_recovery_store_failed")
@@ -872,6 +873,15 @@ async fn limit_is_over(
     else {
         return Ok(false);
     };
+    // One from before the stop says nothing new: a window that has reset since
+    // may be another than the one that ran out.
+    if reading
+        .usage
+        .captured_at_ms
+        .is_none_or(|captured_at_ms| captured_at_ms <= window.stopped_at_ms)
+    {
+        return Ok(false);
+    }
     let conversation =
         agent_runtime_transition_apply::native_source_conversation(&authority, &inspection);
     let ends_at_ms = stopped_limit_end(

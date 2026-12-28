@@ -3074,15 +3074,22 @@ async fn a_waiting_move_ends_with_its_limit_uses_real_hmux() {
     // Readings count in seconds, and this window resets after the stop.
     tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
     let now_s = now_ms().unwrap() / 1_000;
-    fs::write(
-        state.home.join("claude-usage-snapshots.json"),
-        json!({ "schemaVersion": 1, "snapshots": [{ "credentialId": "account",
-            "capturedAt": now_s - 60, "attemptedAt": now_s - 60, "error": null,
+    let read_at = |captured_s: i64| {
+        fs::write(
+            state.home.join("claude-usage-snapshots.json"),
+            json!({ "schemaVersion": 1, "snapshots": [{ "credentialId": "account",
+            "capturedAt": captured_s, "attemptedAt": captured_s, "error": null,
             "windows": [{ "id": "weekly", "kind": "weekly", "model": null,
                 "usedPercent": 97.0, "resetsAt": now_s }] }] })
-        .to_string(),
-    )
-    .unwrap();
+            .to_string(),
+        )
+        .unwrap();
+    };
+    // One from before the stop can't say which window ran out.
+    read_at(now_s - 60);
+    let _ = agent_recovery::advance(state, agent_id).await;
+    assert_eq!(held(state, agent_id).await.as_deref(), Some("unsent_text"));
+    read_at(now_s);
     let _ = agent_recovery::advance(state, agent_id).await;
     assert_eq!(held(state, agent_id).await, None);
     controller.send_input(b"\x7f\x7f".to_vec()).unwrap();
