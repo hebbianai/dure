@@ -733,13 +733,9 @@ mod tests {
         provider: &str,
     ) -> AgentExecutionProfileV1 {
         use crate::provider_credential_profile::RegisterProviderCredentialProfileBodyV1;
-        use std::os::unix::fs::DirBuilderExt;
 
         let directory = format!("{provider}-one");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(root.join("accounts").join(&directory))
+        dure_private_files::create_private_folders(&root.join("accounts").join(&directory))
             .unwrap();
         let profile = state
             .credential_profiles

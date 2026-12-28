@@ -484,6 +484,7 @@ mod tests {
 
     /// A sidebar that can't be written leaves the last one, which a phone is
     /// better off with than with none, until there is no phone.
+    #[cfg(unix)]
     #[test]
     fn a_sidebar_that_cannot_be_written_leaves_the_last_one() {
         use std::os::unix::fs::PermissionsExt as _;

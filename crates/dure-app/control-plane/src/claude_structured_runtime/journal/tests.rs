@@ -168,8 +168,7 @@ fn schema_five_journals_without_schema_six_states_remain_readable() {
     let mut legacy = serde_json::to_value(prepared()).unwrap();
     legacy["schemaVersion"] = 5.into();
     let path = root.path().join("launch.json");
-    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&path, serde_json::to_vec(&legacy).unwrap());
 
     let recovered = read_journal(root.path()).unwrap();
     assert_eq!(recovered.state(), ClaudeRuntimeLaunchStateV1::Prepared);
@@ -296,8 +295,7 @@ fn schema_seven_without_effective_identity_fails_closed() {
     let mut value = serde_json::to_value(prepared()).unwrap();
     value["schemaVersion"] = 7.into();
     let target = root.path().join("launch.json");
-    fs::write(&target, serde_json::to_vec(&value).unwrap()).unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&target, serde_json::to_vec(&value).unwrap());
 
     assert_eq!(
         read_journal(root.path()).unwrap_err(),
@@ -305,6 +303,7 @@ fn schema_seven_without_effective_identity_fails_closed() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn managed_identity_checkpoint_failure_preserves_prepared_replay_source() {
     let root = tempfile::tempdir().unwrap();
@@ -422,8 +421,7 @@ fn legacy_v4_in_flight_source_and_target_preserve_exact_lineage_for_reconciliati
     source["state"] = "query_retired".into();
     source["retainRetirementFence"] = true.into();
     let source_path = source_root.path().join("launch.json");
-    fs::write(&source_path, serde_json::to_vec(&source).unwrap()).unwrap();
-    fs::set_permissions(&source_path, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&source_path, serde_json::to_vec(&source).unwrap());
     let source = read_journal(source_root.path()).unwrap();
     assert_eq!(source.state(), ClaudeRuntimeLaunchStateV1::QueryRetired);
     assert_eq!(source.retirement_authority(), None);
@@ -444,8 +442,7 @@ fn legacy_v4_in_flight_source_and_target_preserve_exact_lineage_for_reconciliati
     target["schemaVersion"] = 4.into();
     target["providerReplacementFence"] = true.into();
     let target_path = target_root.path().join("launch.json");
-    fs::write(&target_path, serde_json::to_vec(&target).unwrap()).unwrap();
-    fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&target_path, serde_json::to_vec(&target).unwrap());
     let target = read_journal(target_root.path()).unwrap();
     assert_eq!(target.replaces(), Some(&source_identity));
     assert_eq!(target.provider_predecessor(), Some(&source_identity));
@@ -472,8 +469,7 @@ fn legacy_v4_in_flight_source_and_target_preserve_exact_lineage_for_reconciliati
     let mut target = serde_json::to_value(target).unwrap();
     target["providerReplacementFence"] = false.into();
     let target_path = target_root.path().join("launch.json");
-    fs::write(&target_path, serde_json::to_vec(&target).unwrap()).unwrap();
-    fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&target_path, serde_json::to_vec(&target).unwrap());
     let mut target = read_journal(target_root.path()).unwrap();
     assert_eq!(target.replaces(), Some(&source_identity));
     assert_eq!(target.provider_predecessor(), None);
@@ -597,8 +593,7 @@ fn legacy_failure_code_normalizes_once_into_the_typed_journal() {
     value["state"] = "failed".into();
     value["failureCode"] = "host_attach_failed".into();
     let target = root.path().join("launch.json");
-    fs::write(&target, serde_json::to_vec(&value).unwrap()).unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&target, serde_json::to_vec(&value).unwrap());
 
     let recovered = read_journal(root.path()).unwrap();
     assert_eq!(
@@ -628,8 +623,7 @@ fn unknown_legacy_failure_does_not_claim_host_attach_semantics() {
     value["state"] = "failed".into();
     value["failureCode"] = "unknown_failure".into();
     let target = root.path().join("launch.json");
-    fs::write(&target, serde_json::to_vec(&value).unwrap()).unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::fixture_files::write_private(&target, serde_json::to_vec(&value).unwrap());
 
     assert!(matches!(
         read_journal(root.path()),
