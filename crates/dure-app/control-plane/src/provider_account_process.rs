@@ -14,6 +14,7 @@ use std::time::Duration;
 use dure_app::{
     ProviderIdV1, provider_account_invocation_v1, provider_credential_environment_policy_v1,
 };
+use dure_provider_adapter::program_files::starting;
 use hmux_client::ProviderStateEnvironment;
 
 use crate::owned_process_group::OwnedProcessGroup;
@@ -110,7 +111,8 @@ async fn run(
     // The provider starts in a folder of its own, so nothing it writes beside
     // the account's state lands in a person's folder.
     let workspace = tempfile::tempdir().ok()?;
-    let mut command = tokio::process::Command::new(executable);
+    let (program, script) = starting(&executable, std::env::var_os("PATH").as_deref()).ok()?;
+    let mut command = tokio::process::Command::new(program);
     command
         .current_dir(workspace.path())
         .stdin(Stdio::null())
@@ -120,7 +122,7 @@ async fn run(
     OwnedProcessGroup::lead(&mut command);
     crate::provider_executable::apply_provider_environment(&mut command, environment);
     apply_account_invocation(&mut command, provider_id.as_str(), environment);
-    command.args(arguments);
+    command.args(script).args(arguments);
     person_launch::restore(command.as_std_mut());
     let mut child = command.spawn().ok()?;
     // Dropping the group stops anything the provider left behind.
