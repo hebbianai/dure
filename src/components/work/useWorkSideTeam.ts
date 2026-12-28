@@ -13,6 +13,7 @@ import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { pendingQuestion } from "@/lib/agents/questionRequest";
 import { unmanagedServerAgents } from "@/lib/agents/relations/agentManagerOptions";
+import { readAgentRun } from "@/lib/ipc/dureRunLaunch";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	readWorkClaims,
@@ -20,6 +21,7 @@ import {
 	type WorkClaimRecordV1,
 } from "@/lib/ipc/dureWorkClaims";
 import { useReadAtBackendStart } from "@/lib/platform/previousBackend";
+import { createKeyedConcurrencyLimit } from "@/lib/scheduling/keyedConcurrencyLimit";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
@@ -231,6 +233,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 	}, [allClaims, agentFacts]);
 
 	const [refreshTick, setRefreshTick] = useState(0);
+	const [failedChecks, setFailedChecks] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
 
 	// Poll at most every 5 minutes while the Team tab is mounted and visible;
 	// nothing runs when the tab is hidden or unmounted.
@@ -258,6 +261,22 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		for (const target of targets.branches) {
 			void workTeamGithubCache.ensurePullRequest(target.repoPath, target.branch);
 		}
+
+		// Only the Runs behind existing branch lookups need checks. The same
+		// visible-tab refresh reads their stored results, never the forge.
+		let current = true;
+		const limit = createKeyedConcurrencyLimit(2);
+		void Promise.all(targets.runs.map(({ profile, id, selectKey }) =>
+			limit(profile, async () => {
+				const run = current ? await readAgentRun(id, profile).catch(() => undefined) : undefined;
+				return [selectKey, run?.failedChecks ?? []] as const;
+			}),
+		)).then((entries) => {
+			if (current) setFailedChecks(new Map(entries));
+		});
+		return () => {
+			current = false;
+		};
 	}, [githubTargetsKey, refreshTick]);
 
 	const githubVersion = useSyncExternalStore(
@@ -272,6 +291,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		return buildWorkTeamJobs({
 			agents: agentFacts,
 			claims: allClaims,
+			failedChecks,
 			github: {
 				issue: (repoPath, number) =>
 					workTeamGithubCache.peekIssue(repoPath, number),
@@ -280,5 +300,5 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 			},
 			nowMs: Date.now(),
 		});
-	}, [agentFacts, allClaims, githubVersion, dayStart]);
+	}, [agentFacts, allClaims, githubVersion, dayStart, failedChecks]);
 }

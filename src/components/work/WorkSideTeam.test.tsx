@@ -8,13 +8,13 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkSideTeam } from "@/components/work/WorkSideTeam";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
-import { listOf, t } from "@/lib/i18n";
+import { currentLang, listOf, setLang, t } from "@/lib/i18n";
 import type { ForgeReviewAnswer } from "@/lib/ipc/diffReview";
 import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -27,6 +27,7 @@ import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
+	readRun: vi.fn(),
 	readWorkClaims: vi.fn<() => Promise<WorkClaimListResultV1>>(),
 	ghIssueSummaries: vi.fn<
 		(
@@ -62,6 +63,12 @@ vi.mock("@/lib/ipc/dureAgentManager", async (importOriginal) => {
 			mocks.chooseAgentManager(profileId, agentIds, managerChoice, managerHere),
 	};
 });
+
+vi.mock("@/lib/ipc/dureAgentRun", async (original) => ({
+	...(await original<object>()),
+	createRunRequester: (_invoke: unknown, profile: string) =>
+		(...args: unknown[]) => mocks.readRun(profile, ...args),
+}));
 
 vi.mock("@/lib/ipc/dureWorkClaims", async (importOriginal) => {
 	const actual =
@@ -169,6 +176,7 @@ describe("WorkSideTeam", () => {
 		direct.rows = [];
 		workTeamGithubCache.clear();
 		mocks.readWorkClaims.mockReset();
+		mocks.readRun.mockReset().mockResolvedValue({ result: { runs: [] } });
 		mocks.ghIssueSummaries.mockReset();
 		mocks.agentPullRequest.mockReset();
 		mocks.openExternalUrl.mockReset();
@@ -317,6 +325,47 @@ describe("WorkSideTeam", () => {
 		await waitFor(() => expect(screen.getAllByText(/412/).length).toBeGreaterThan(0));
 		expect(mocks.readWorkClaims).toHaveBeenCalledTimes(2);
 		await tell(null);
+	});
+
+	it.each([
+		["opened", "failed", "OPEN", "PR #12 checks failed"],
+		["reopened", "failed", "OPEN", "PR #12 checks failed"],
+		["opened", "passed", "OPEN", "PR #12"],
+		["opened", "running", "OPEN", "PR #12"],
+		["opened", undefined, "OPEN", "PR #12"],
+		["merged", "failed", "MERGED", "PR #12 merged"],
+		["closed", "failed", "CLOSED", "PR #12 closed"],
+		["opened", "failed", "MERGED", "PR #12 merged"],
+	] as const)("shows %s checks %s on a %s chip as %s", async (state, check, chipState, label) => {
+		const language = currentLang();
+		setLang("en");
+		onTestFinished(() => setLang(language));
+		const url = "https://github.com/orbit/atlas/pull/12";
+		mocks.readWorkClaims.mockResolvedValue({
+			complete: true,
+			claims: [{
+				schemaVersion: 1, claimedAtMs: 1, updatedAtMs: 2,
+				claim: { holder: "orbit", repository: "/repo", sessionId: workerA.sessionId, branch: workerA.branch, paths: [] },
+			}],
+		});
+		mocks.agentPullRequest.mockResolvedValue({
+			kind: "open",
+			review: { number: 12, title: "Orbit", state: chipState, url, isDraft: false, baseRef: "main", requestedReviewers: [], reviewDecision: "" },
+		});
+		const checks = check && { state: check, headCommit: "a".repeat(40), atMs: 123 };
+		mocks.readRun.mockResolvedValue({ result: { runs: [{
+			agentId: workerA.id, operationId: "orbit-run", pullRequests: [{ number: 12, url, state, checks }],
+		}] } });
+
+		await act(async () => { render(<WorkSideTeam agent={lead} />); });
+		const chip = screen.getByRole("button", { name: label });
+		expect(chip.classList.contains("text-status-warn")).toBe(label.endsWith("failed"));
+		fireEvent.click(chip);
+		expect(mocks.openExternalUrl).toHaveBeenCalledWith(url);
+		expect(mocks.agentPullRequest).toHaveBeenCalledTimes(1);
+		expect(mocks.readRun.mock.calls).toEqual([[
+			"local", "agent_spawn.list", { schemaVersion: 1, selector: workerA.id }, { kind: "complete_selected_snapshot" },
+		]]);
 	});
 
 	it("renders Waits for you, In progress, folded Finished with chevron, issue #N, and PR #N labels via agentPullRequest", async () => {

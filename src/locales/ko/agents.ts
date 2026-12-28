@@ -1141,4 +1141,8 @@ export const agents: Record<string, string> = {
 	"agents.update.hideProgress": "진행 상황 숨기기",
 	"agents.update.goesOn": "업데이트는 계속됩니다.",
 	"agents.remove.keptFolder": "폴더는 유지됩니다: {path}",
+	"agents.followChecks.on": "풀 리퀘스트 따라가기",
+	"agents.followChecks.off": "풀 리퀘스트 따라가기 중지",
+	"agents.followChecks.enabled": "풀 리퀘스트의 검사가 실패하면 Dure가 {name} 에이전트에게 알립니다.",
+	"agents.followChecks.failed": "{name} 에이전트의 풀 리퀘스트 알림 설정을 변경하지 못했습니다.",
 };

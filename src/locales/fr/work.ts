@@ -291,6 +291,7 @@ export const work: Record<string, string> = {
 	"work.side.team.unmanagedMany": "{n} agents sur {servers} n’ont pas de responsable.",
 	"work.side.team.moveUnder": "Déplacer sous cet agent",
 	"work.side.team.moveUnderNote": "Seule la liste change, pas qui reçoit les résultats.",
+	"work.side.team.prChecksFailed": "PR #{number} · Échec des vérifications",
 	"work.side.about.agent": "Agent",
 	"work.side.about.account": "Compte",
 	"work.side.about.runsOn": "S’exécute sur",

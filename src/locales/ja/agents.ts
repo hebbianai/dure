@@ -1142,4 +1142,8 @@ export const agents: Record<string, string> = {
 	"agents.update.hideProgress": "進捗を隠す",
 	"agents.update.goesOn": "更新はこのまま続きます。",
 	"agents.remove.keptFolder": "フォルダーは残ります: {path}",
+	"agents.followChecks.on": "プルリクエストをフォロー",
+	"agents.followChecks.off": "プルリクエストのフォローを解除",
+	"agents.followChecks.enabled": "プルリクエストのチェックが失敗すると、Dure が {name} に知らせます。",
+	"agents.followChecks.failed": "{name} のプルリクエストのフォロー設定を変更できませんでした。もう一度お試しください。",
 };

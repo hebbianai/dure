@@ -134,6 +134,23 @@ it("reads the agent's Run on the exact server generation that reported the runti
 	]);
 });
 
+it("takes failed checks only from this agent's open pull requests with a recorded result", async () => {
+	const url = "https://github.com/orbit/atlas/pull/12";
+	const checks = { state: "failed", headCommit: "a".repeat(40), atMs: 100 };
+	const pr = { state: "opened", number: 12, url, checks };
+	answer.runs = [
+		{ agentId: "other", operationId: "run-other", pullRequests: [pr] },
+		{ agentId: "orbit", operationId: "run-orbit", pullRequests: [
+			null, { ...pr, state: "merged" }, { ...pr, state: "unknown" },
+			{ ...pr, checks: { state: "failed" } }, { ...pr, number: 13 },
+			{ ...pr, checks: { ...checks, state: "passed" } }, pr,
+		] },
+	];
+	await expect(readAgentRun("orbit", "server")).resolves.toEqual({
+		operationId: "run-orbit", failedChecks: [url],
+	});
+});
+
 describe("readRunLaunch", () => {
 	it("identifies a remote parent without offering launch permissions as current settings", async () => {
 		const value = receipt("native_cli");

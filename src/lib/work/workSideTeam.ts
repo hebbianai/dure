@@ -51,6 +51,7 @@ interface TeamJobPlace {
 interface TeamJobPullRequest {
 	readonly number: number;
 	readonly state: "open" | "closed" | "merged";
+	readonly checksFailed?: true;
 	readonly url?: string;
 }
 
@@ -149,7 +150,7 @@ export function matchClaimsByAgent(
 
 /** Distinct issue numbers grouped by repository (for one `gh` call per repo)
  * and distinct `(repoPath, branch)` lookups needed for the managed agents'
- * claims. */
+ * claims, with the Runs that can supply checks for those branches. */
 export function collectTeamGithubTargets(
 	claimsByAgent: ReadonlyMap<string, WorkClaimRecordV1>,
 	agents: readonly TeamAgentFact[],
@@ -158,12 +159,14 @@ export function collectTeamGithubTargets(
 		readonly repoPath: string;
 		readonly numbers: readonly number[];
 	}[];
+	readonly runs: readonly Pick<TeamAgentFact, "id" | "profile" | "selectKey">[];
 	readonly branches: readonly {
 		readonly repoPath: string;
 		readonly branch: string;
 	}[];
 } {
 	const issuesByRepoMap = new Map<string, Set<number>>();
+	const runs: Pick<TeamAgentFact, "id" | "profile" | "selectKey">[] = [];
 	const branchSeen = new Set<string>();
 	const branches: { repoPath: string; branch: string }[] = [];
 
@@ -181,6 +184,7 @@ export function collectTeamGithubTargets(
 			set.add(number);
 		}
 		if (record.claim.branch) {
+			runs.push({ id: agent.id, profile: agent.profile, selectKey: agent.selectKey });
 			const key = `${agent.localRepoPath}\0${record.claim.branch}`;
 			if (!branchSeen.has(key)) {
 				branchSeen.add(key);
@@ -202,7 +206,7 @@ export function collectTeamGithubTargets(
 		(a, b) =>
 			a.repoPath.localeCompare(b.repoPath) || a.branch.localeCompare(b.branch),
 	);
-	return { issuesByRepo, branches };
+	return { issuesByRepo, branches, runs };
 }
 
 interface JobGroup {
@@ -298,11 +302,13 @@ export function buildWorkTeamJobs({
 	agents,
 	claims,
 	github,
+	failedChecks,
 	nowMs,
 }: {
 	agents: readonly TeamAgentFact[];
 	claims: readonly WorkClaimRecordV1[];
 	github: TeamGithubLookup;
+	failedChecks?: ReadonlyMap<string, readonly string[]>;
 	nowMs: number;
 }): TeamJobsView {
 	const claimsByAgent = matchClaimsByAgent(claims, agents);
@@ -364,10 +370,17 @@ export function buildWorkTeamJobs({
 			const pr = github.pullRequest(agent.localRepoPath, record.claim.branch);
 			if (pr && !prSeen.has(pr.number)) {
 				prSeen.add(pr.number);
+				// A job can group several agents on this branch. Only the
+				// opening Run has the checks, whichever agent was listed first.
+				const { url } = pr;
+				const failed = pr.state === "open" && url && groupAgents.some(
+					(member) => failedChecks?.get(member.selectKey)?.includes(url),
+				);
 				pullRequests.push({
 					number: pr.number,
 					state: pr.state,
-					...(pr.url ? { url: pr.url } : {}),
+					...(url ? { url } : {}),
+					...(failed ? { checksFailed: true } : {}),
 				});
 			}
 		}

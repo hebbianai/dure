@@ -291,6 +291,7 @@ export const work: Record<string, string> = {
 	"work.side.team.unmanagedMany": "{servers} で動くエージェント {n} 件には管理役がいません。",
 	"work.side.team.moveUnder": "このエージェントの下へ移動",
 	"work.side.team.moveUnderNote": "一覧での位置だけが変わり、結果の届け先は変わりません。",
+	"work.side.team.prChecksFailed": "PR #{number} チェック失敗",
 	"work.side.about.agent": "エージェント",
 	"work.side.about.account": "アカウント",
 	"work.side.about.runsOn": "実行先",

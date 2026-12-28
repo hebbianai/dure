@@ -290,6 +290,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.team.unmanagedMany": "{n} agents on {servers} have no manager.",
 	"work.side.team.moveUnder": "Move under this agent",
 	"work.side.team.moveUnderNote": "Changes only the list, not who gets the results.",
+	"work.side.team.prChecksFailed": "PR #{number} checks failed",
 	"work.side.about.agent": "Agent",
 	"work.side.about.account": "Account",
 	"work.side.about.runsOn": "Runs on",

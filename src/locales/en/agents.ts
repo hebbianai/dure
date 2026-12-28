@@ -1143,4 +1143,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.update.hideProgress": "Hide progress",
 	"agents.update.goesOn": "The update continues.",
 	"agents.remove.keptFolder": "Its folder stays: {path}",
+	"agents.followChecks.on": "Follow its pull request",
+	"agents.followChecks.off": "Stop following its pull request",
+	"agents.followChecks.enabled": "Dure will tell {name} when a check fails on its pull request.",
+	"agents.followChecks.failed": "Couldn't change whether {name} follows its pull request. Try again.",
 };

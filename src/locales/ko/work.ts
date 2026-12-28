@@ -291,6 +291,7 @@ export const work: Record<string, string> = {
 	"work.side.team.unmanagedMany": "{servers}에서 실행 중인 에이전트 {n}개에 관리자가 없습니다.",
 	"work.side.team.moveUnder": "이 에이전트 아래로 이동",
 	"work.side.team.moveUnderNote": "목록에서의 위치만 바뀌고, 결과를 받는 쪽은 바뀌지 않습니다.",
+	"work.side.team.prChecksFailed": "PR #{number} 검사 실패",
 	"work.side.about.agent": "에이전트",
 	"work.side.about.account": "계정",
 	"work.side.about.runsOn": "실행 위치",

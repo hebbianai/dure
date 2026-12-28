@@ -14,15 +14,37 @@ import type { ParsedWorktree } from "./dureAgentRunWorktree";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 import { isDureDomainIdV1 } from "./dureProtocolIdentity";
 
-/** Only a Run recorded on the same backend generation can supply launch facts. */
+/** As in dure runs, only a complete result for an open PR counts. A URL
+ * identifies it across repositories and successive PRs on the same branch. */
+function failedCheckUrls(pullRequests: unknown): string[] {
+	if (!Array.isArray(pullRequests)) return [];
+	const urls: string[] = [];
+	for (const value of pullRequests) {
+		const pr = asRecord(value);
+		if (!pr || (pr.state !== "opened" && pr.state !== "reopened")) continue;
+		const checks = asRecord(pr.checks);
+		if (
+			checks?.state === "failed" &&
+			typeof checks.headCommit === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(checks.headCommit) &&
+			Number.isSafeInteger(checks.atMs) &&
+			typeof pr.number === "number" && Number.isSafeInteger(pr.number) && pr.number > 0 &&
+			typeof pr.url === "string" && pr.url.endsWith(`/pull/${pr.number}`)
+		) urls.push(pr.url);
+	}
+	return urls;
+}
+
+/** Launch callers pin their generation. Team reads the selected profile's
+ * snapshot for a single agent, never a page of unrelated Runs. */
 export async function readAgentRun(
 	agentId: string,
-	authority: DureBackendRouteAuthorityV1,
-): Promise<{ operationId: string } | undefined> {
-	const { result } = await createRunRequester()(
+	authority: DureBackendRouteAuthorityV1 | string,
+): Promise<{ operationId: string; failedChecks?: readonly string[] } | undefined> {
+	const profile = typeof authority === "string" ? authority : undefined;
+	const { result } = await createRunRequester(undefined, profile)(
 		"agent_spawn.list",
 		{ schemaVersion: 1, selector: agentId },
-		{ kind: "exact", authority },
+		typeof authority === "string" ? { kind: "complete_selected_snapshot" } : { kind: "exact", authority },
 	);
 	const runs = asRecord(result)?.runs;
 	if (!Array.isArray(runs)) throw invalidRunReceipt();
@@ -30,7 +52,8 @@ export async function readAgentRun(
 	if (!run) return undefined;
 	const { operationId } = run;
 	if (!isDureDomainIdV1(operationId)) throw invalidRunReceipt();
-	return { operationId };
+	const failedChecks = failedCheckUrls(run.pullRequests);
+	return failedChecks.length ? { operationId, failedChecks } : { operationId };
 }
 
 function structuredLaunchSessionId(
