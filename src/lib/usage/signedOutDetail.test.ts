@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { dayLabelIn } from "@/lib/ui/clockMoment";
 import {
+	SIGN_IN_EXPIRES_SOON_MS,
+	formatLoginExpiry,
 	formatSignedOutDetail,
+	isLoginExpiringSoon,
 	mergeSignedOutDetails,
+	parseLoginExpiresAtMs,
 	parseSignedOutDetail,
 	signedOutFromCheckError,
 } from "./signedOutDetail";
@@ -17,6 +22,9 @@ const EN: Record<string, string> = {
 		"{provider} says it isn't signed in.",
 	"agents.status.signedOut.noStoredLogin": "No sign-in is stored for it.",
 	"agents.status.signedOut.providerFallback": "The provider",
+	"agents.status.signInEnds": "Sign-in ends {date}",
+	"agents.status.signInEndsToday": "Sign-in ends today",
+	"agents.status.signInEndsTomorrow": "Sign-in ends tomorrow",
 };
 
 function translate(key: string, vars?: Record<string, string>): string {
@@ -130,5 +138,46 @@ describe("signedOutDetail", () => {
 				translate,
 			}),
 		).toBe("Signed out");
+	});
+
+	it("formats sign-in expiry only when ahead and within seven days, using today and tomorrow in words", () => {
+		const now = new Date(2026, 11, 28, 9, 0, 0).getTime();
+		const laterToday = new Date(2026, 11, 28, 18, 0, 0).getTime();
+		const tomorrow = new Date(2026, 11, 29, 15, 0, 0).getTime();
+		const jan3 = new Date(2027, 0, 3, 15, 0, 0).getTime();
+		expect(parseLoginExpiresAtMs(jan3)).toBe(jan3);
+		expect(parseLoginExpiresAtMs(0)).toBeNull();
+		expect(parseLoginExpiresAtMs("2027-01-03")).toBeNull();
+		expect(isLoginExpiringSoon(jan3, now)).toBe(true);
+		expect(isLoginExpiringSoon(now + SIGN_IN_EXPIRES_SOON_MS, now)).toBe(true);
+		expect(isLoginExpiringSoon(now + SIGN_IN_EXPIRES_SOON_MS + 1, now)).toBe(false);
+		expect(isLoginExpiringSoon(now, now)).toBe(false);
+		expect(isLoginExpiringSoon(now - 1_000, now)).toBe(false);
+		expect(
+			formatLoginExpiry(laterToday, { locale: "en-US", nowMs: now, translate }),
+		).toBe("Sign-in ends today");
+		expect(
+			formatLoginExpiry(tomorrow, { locale: "en-US", nowMs: now, translate }),
+		).toBe("Sign-in ends tomorrow");
+		expect(
+			dayLabelIn("en-US", tomorrow, now, {
+				today: "Today",
+				yesterday: "Yesterday",
+				tomorrow: "Tomorrow",
+			}),
+		).toBe("Tomorrow");
+		expect(
+			formatLoginExpiry(jan3, { locale: "en-US", nowMs: now, translate }),
+		).toBe("Sign-in ends January 3");
+		expect(
+			formatLoginExpiry(now + SIGN_IN_EXPIRES_SOON_MS + 1, {
+				locale: "en-US",
+				nowMs: now,
+				translate,
+			}),
+		).toBeNull();
+		expect(
+			formatLoginExpiry(null, { locale: "en-US", nowMs: now, translate }),
+		).toBeNull();
 	});
 });

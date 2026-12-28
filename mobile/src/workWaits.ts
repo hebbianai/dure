@@ -16,7 +16,8 @@ import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
-import type { HubModelOffer } from "@/lib/hub/agentSettingWire";
+import { modelWaitKeys } from "@/lib/agents/chat/modelChangeWait";
+import type { HubModelChangeWait, HubModelOffer } from "@/lib/hub/agentSettingWire";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import { openedDiffs } from "./agentChatFiles";
 import {
@@ -229,15 +230,26 @@ export function waitParts(card: NeedsYouCard): readonly TextPart[] {
 /** What stopped an agent in error, in its own chat's sentences: Dure's own
  * second sentence too, such as a cloud's, and never a provider's raw words,
  * which that chat shows. Where a computer offers a model, its group's sentence
- * comes first (#4621). A terminal agent's computer sends no reason, but that a
+ * comes first, and where that change waits, for what and who tells the agent
+ * then comes last (#4621). A terminal agent's computer sends no reason, but that a
  * limit stopped it: a usage limit where its reset is known, and "Limit
  * reached" alone without one (#4724). */
-function failureSentences(card: NeedsYouCard, offered: HubModelOffer | undefined): readonly string[] {
+function failureSentences(
+	card: NeedsYouCard,
+	offered: HubModelOffer | undefined,
+	waits: HubModelChangeWait | undefined,
+): readonly string[] {
 	const { failure, view } = card;
 	const atLimit = stoppedAtLimit(card);
-	const resets = offered || atLimit ? limitResetsText(view.limitResetsAtMs) : undefined;
-	if (offered) {
-		return [t("agents.chat.turnFailure.groupLimit", { model: offered.group }), ...(resets ? [resets] : [])];
+	const group = (offered ?? waits)?.group;
+	const resets = group !== undefined || atLimit ? limitResetsText(view.limitResetsAtMs) : undefined;
+	if (group !== undefined) {
+		const [until, then] = waits ? modelWaitKeys(waits.after, waits.told === true) : [];
+		return [
+			t("agents.chat.turnFailure.groupLimit", { model: group }),
+			...(resets ? [resets] : []),
+			...(waits && until && then ? [`${t(until, { model: waits.name })} ${t(then)}`] : []),
+		];
 	}
 	if (failure) {
 		const { copy, detail } = failure;
@@ -271,12 +283,13 @@ export function renderFailureRow(
 	const answer = chatAnswers[key];
 	const press = actions.modelOffer?.(card);
 	const offered = press && card.view.goOnWithModel;
-	const atLimit = offered !== undefined || stoppedAtLimit(card);
+	const waits = offered ? undefined : card.view.modelChangeWaits;
+	const atLimit = offered !== undefined || waits !== undefined || stoppedAtLimit(card);
 	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : "failed"}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);
 	wireCardOpen(item, openCard);
-	const [reason, ...more] = failureSentences(card, offered);
+	const [reason, ...more] = failureSentences(card, offered, waits);
 	const why = element("div", "talk-ask__why");
 	why.setAttribute("role", "status");
 	why.append(element("p", "needs-you__ask", reason), ...more.map((text) => element("p", "talk-ask__more", text)));
@@ -299,7 +312,7 @@ export function renderFailureRow(
 	}
 	const switchAccount = atLimit ? actions.switchAccount?.(card) : undefined;
 	if (switchAccount) {
-		const change = element("button", `needs-you__action ${press ? "" : "needs-you__action--primary "}talk-ask__way`, t("account.action"));
+		const change = element("button", `needs-you__action ${press || waits ? "" : "needs-you__action--primary "}talk-ask__way`, t("account.action"));
 		change.type = "button";
 		change.disabled = press?.moving === true;
 		change.addEventListener("click", switchAccount);
@@ -311,7 +324,7 @@ export function renderFailureRow(
 		(answer?.state === "sending" || canRetry(answer));
 	const button = element(
 		"button",
-		`needs-you__action ${switchAccount ? "" : "needs-you__action--primary "}talk-ask__way`,
+		`needs-you__action ${switchAccount || waits ? "" : "needs-you__action--primary "}talk-ask__way`,
 		again ? t("chat.retry") : (actions.openLabel ?? t("home.needsYou.open")),
 	);
 	button.type = "button";

@@ -372,7 +372,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		})];
 		act(() => useBackendCompatibilityStore.setState({ profiles }));
 		expect(lastSent(send).servers).toEqual([
-			{ box_id: "build", backend_profile_id: "build-backend" },
+			{ box_id: "build", backend_profile_id: "build-backend", name: "Build box" },
 		]);
 		// The next pass finds the same, so nothing is sent again.
 		const sent = send.mock.calls.length;
@@ -909,6 +909,21 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(lastSent(send).placements["hmux-1"].presentation?.atLimit).toBe(true);
 		act(() => useAgentAttention.getState().setRecoveryFacts(facts));
 		expect(sent()).toBeUndefined();
+	});
+
+	it("sends that a stopped agent's change of model waits, and no offer beside it (#4621)", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation;
+		const waits = { group: "Claude and GPT models", name: "Gemini 4 Neon", after: "work", told: true } as const;
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		let withdraw = () => {};
+		act(() => { withdraw = offerModel(agent.id, { waits }); });
+		expect(sent()?.modelChangeWaits).toEqual(waits);
+		expect(sent()?.goOnWithModel).toBeUndefined();
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
+		expect(sent()?.modelChangeWaits).toBeUndefined();
+		act(() => withdraw());
 	});
 
 	it.each(["error", "limit"] as const)("sends the model a stopped agent can go on with, only while its state says so: %s (#4621)", (stopped) => {

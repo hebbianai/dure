@@ -263,8 +263,10 @@ The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
 shows the account an agent runs on (`provider_default` for the provider's default
 login), or `unknown`.
-Automatic account recovery moves an agent only within its account's organization,
-between personal plans, or within a recovery group (`dure recovery --help`). Add
+Automatic account recovery treats a recovery group as a closed boundary first:
+an account named in any group shares agents only with accounts it stands in a
+group with (`dure recovery --help`). Accounts in no group move only within
+their own organization or between personal plans. Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
 stays there. `dure runs recovery NAME on|off` changes either later. While
@@ -357,8 +359,10 @@ ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch bac
 so nothing switches later; only a command killed outright leaves it waiting until
 its timeout. Background work that still holds it after ten minutes comes with the
 command that goes on without it (`--without-background-work` and its IDs). The session
-loses that work, though a script it started may run on by itself, so run it only when
-the person, or the agent whose work it is, agrees.
+loses that work, so run it only when the person, or the agent whose work it is, agrees.
+The notice names the processes the session started, and the command lists them
+(`--stop-processes` with their IDs and start times): Dure stops those once the old
+session has ended, and nothing else. Any other script may run on by itself.
 It waits only for work the session reports; run inside the Agent's own session,
 `--when-idle` schedules the switch for when the current turn ends and returns at
 once (`state: "scheduled"`), printing how to take it back. A preview says what already waits for the Agent; naming the account

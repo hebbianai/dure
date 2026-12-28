@@ -1,5 +1,6 @@
 //! One follow per running Claude conversation. Coalesce file writes and
 //! accepted inputs by agent, including conversations without an open view.
+pub(crate) mod handover;
 mod messages;
 mod notice;
 mod worker;
@@ -16,7 +17,7 @@ use dure_provider_profile::transcript::{
     follow::{self, FollowMessage, FollowPage, FollowSink, FollowedConversation},
     newest_conversation_file,
 };
-use notice::{agent_notice, duration, notice_prefix};
+use notice::{agent_notice, notice_prefix};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -357,12 +358,66 @@ struct TerminalState {
 
 #[derive(Default)]
 pub(super) struct Compactions {
+    restored: tokio::sync::OnceCell<()>,
+    actions: Mutex<std::collections::BTreeSet<AgentIdV1>>,
+    writes: Mutex<BTreeMap<AgentIdV1, String>>,
     terminals: Mutex<BTreeMap<AgentIdV1, TerminalState>>,
     tracks: Mutex<BTreeMap<AgentIdV1, Arc<AsyncMutex<Track>>>>,
     pending: Arc<Pending>,
 }
 
 impl Compactions {
+    fn watch_action(&self, id: &AgentIdV1, active: bool) {
+        let mut ids = self.actions.lock().unwrap_or_else(PoisonError::into_inner);
+        if active {
+            ids.insert(id.clone());
+            self.pending.changed(id);
+        } else {
+            ids.remove(id);
+            self.writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(id);
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn watches_for_test(&self, id: &AgentIdV1) -> bool {
+        self.actions.lock().unwrap().contains(id)
+    }
+
+    pub(crate) fn check_action(&self, id: &AgentIdV1) {
+        if self
+            .actions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(id)
+        {
+            self.pending.mark(id, Change::Retry)
+        }
+    }
+    pub(crate) async fn restore_actions(&self, state: &ServiceState) {
+        let _ = self
+            .restored
+            .get_or_try_init(|| async {
+                for id in state.store.context_actions().await? {
+                    self.watch_action(&id, true);
+                }
+                Ok::<_, dure_app::DomainStoreErrorV1>(())
+            })
+            .await;
+    }
+
+    pub(crate) fn retry_actions(&self) {
+        for id in self
+            .actions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            self.pending.mark(id, Change::Retry)
+        }
+    }
+
     /// Reuse the provider conversation pass. Revisions and output
     /// sequence numbers alone never retry a terminal delivery.
     pub(super) fn terminal(&self, reading: &crate::host_pass::HostReading) {
@@ -388,6 +443,13 @@ impl Compactions {
         if !changed {
             return;
         }
+        if !current.ready {
+            self.writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(id);
+        }
+        self.check_action(id);
         if previous.is_none_or(|p| {
             p.generation != current.generation || p.conversation != current.conversation
         }) || self.existing(id).is_some_and(|slot| {
@@ -645,11 +707,7 @@ impl Track {
                 reader.commands(now),
             )
         } else {
-            format!(
-                "This agent spent {} of the last 3 hours compacting its conversation instead of working.\n\nCompact with a short summary when the turn ends: `dure send {} -- \"{COMMAND}\"`",
-                duration(self.episode.figure),
-                id.as_str()
-            )
+            notice::manager_notice(id, self.episode.figure)
         };
         let prefix = notice_prefix(id, &self.episode.conversation);
         let mut input_id = format!("{prefix}{}", self.episode.started);
@@ -744,6 +802,11 @@ pub(super) async fn read(
         .ok_or_else(|| BackendDispatchError::terminal("agent_runtime_inspect_request_invalid"))?;
     let id = &request.agent_id;
     let mut answer = json!({"schemaVersion":1});
+    let handover = handover::load(state, id, request.hide_episode.as_deref()).await?;
+    if let Some(handover) = &handover {
+        answer["load"] = json!({"handover":handover,"heldUpSeconds":0,
+            "todayCompactionCount":0,"todayHeldUpSeconds":0,"untilMs":0});
+    }
     let Some(slot) = bound(state, id, false, false).await else {
         return Ok(answer);
     };
@@ -762,6 +825,9 @@ pub(super) async fn read(
         track.episode.hide(&key);
         state.agent_runtime_changes.announce(id);
     }
+    let local = track.live
+        && track.episode.line(now) == Some("long")
+        && matches!(state.store.agent_runs_in_cloud(id).await, Ok(false));
     let reader = track.reader.lock().unwrap_or_else(PoisonError::into_inner);
     let reading = measure(&reader.stops, now, request.day_start_ms);
     let episode = &track.episode;
@@ -808,6 +874,17 @@ pub(super) async fn read(
         if track.chat.is_some() {
             value["messageCount"] = json!(count);
             value["senders"] = json!(track.messages.breakdown());
+        }
+        if let Some(handover) = handover {
+            value["handover"] = handover;
+        } else if line == Some("long")
+            && track.live
+            && track.chat.as_ref().is_none_or(|b| {
+                b.provider_id.as_str() == "claude" && b.provider_conversation_ref.is_some()
+            })
+            && local
+        {
+            value["canHandover"] = json!(true);
         }
         answer["load"] = value;
     }

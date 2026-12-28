@@ -7,6 +7,7 @@
 import {
 	agentPullRequest,
 	type ForgeReviewAnswer,
+	type ForgeReviewRow,
 } from "@/lib/ipc/diffReview";
 import { type GitHubIssueSummary, ghIssueSummaries } from "@/lib/ipc/github";
 
@@ -17,6 +18,7 @@ export interface TeamBranchPullRequest {
 	readonly title: string;
 	readonly state: "open" | "closed" | "merged";
 	readonly url?: string;
+	readonly checks?: ForgeReviewRow["checks"];
 }
 
 function normalizePrState(state: string): "open" | "closed" | "merged" {
@@ -36,6 +38,7 @@ function pullRequestFromForge(
 		title: review.title,
 		state: normalizePrState(review.state),
 		...(review.url ? { url: review.url } : {}),
+		checks: review.checks,
 	};
 }
 
@@ -92,7 +95,7 @@ export function createWorkTeamGithubCache({
 	fetchIssues = ghIssueSummaries,
 	fetchPullRequest = async (repoPath: string, branch: string) =>
 		pullRequestFromForge(await agentPullRequest(repoPath, branch)),
-	now = Date.now,
+	now = () => Date.now(),
 	ttlMs = TEAM_GITHUB_REFRESH_MS,
 }: {
 	fetchIssues?: (

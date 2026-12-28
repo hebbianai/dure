@@ -2707,7 +2707,8 @@ describe("Run account switching", () => {
           throw new BackendTransportError("backend_transport_remote_error", { details: { code: "backend_operation_unsupported" } });
         }
         return { result: { schemaVersion: 1, ...(kept.busy ? { reasonCode: kept.busy } : {}),
-          ...(kept.backgroundWork ? { backgroundWork: kept.backgroundWork } : {}) } };
+          ...(kept.backgroundWork ? { backgroundWork: kept.backgroundWork } : {}),
+          ...(kept.backgroundProcesses ? { backgroundProcesses: kept.backgroundProcesses, moreBackgroundProcesses: kept.more } : {}) } };
       }
       if (r.operation !== "agent_runtime.transition" || !r.body.atRest) return request(backend, r);
       kept.asks.push(r);
@@ -2898,6 +2899,81 @@ describe("Run account switching", () => {
       wakeAfterStop: true, stopBackgroundWork: true });
     expect(restarts[0].requiredCapabilities).toContain(LEAVES_WORK);
     expect(formatRunsCommand(report)).toContain("Went on without background work: shell shell-1: Run the release checks\nA script it started may still run.");
+  });
+
+  const process = (processId, program = "node") => ({ processId, startTime: `${processId}0`, program });
+
+  it("--when-idle names the processes the restart stops, and its command carries them (#4681)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    leavesWork(f, kept);
+    kept.backgroundProcesses = [4242, 4243, 4244, 4245, 4246, 4247, 4248, 4249, 4250].map((id) => process(id));
+    kept.more = 5;
+    const { said } = await waitMinutes(f, 45, () => {});
+    expect(said[1]).toContain("--without-background-work shell-1 --stop-processes '4242:42420,4243:42430,");
+    expect(said[1]).toContain("4250:42500' --backend local");
+    expect(said[1]).toContain("Dure stops these processes it started: node (4242), node (4243), ");
+    expect(said[1]).toContain("node (4249), node (4250). 5 more aren't stopped. Any other script it started may run on by itself.");
+  });
+
+  it.each([
+    ["a list it can't read whole", [process(4242), { processId: 4243, startTime: 7, program: "node" }]],
+    ["a program that isn't a plain name", [process(4242, "node --token hunter2")]],
+    ["none, as an older backend does", undefined],
+  ])("--when-idle names no process where the backend answers %s (#4681)", async (_label, processes) => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    leavesWork(f, kept);
+    kept.backgroundProcesses = processes;
+    const { said } = await waitMinutes(f, 45, () => {});
+    expect(said[1]).toContain("--without-background-work shell-1 --backend local");
+    expect(said[1]).toContain("A script it started may run on by itself.");
+    expect(said[1]).not.toContain("hunter2");
+  });
+
+  it("--stop-processes carries exactly the list the person agreed to, and the report says what became of it (#4681)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = leavesWork(f, kept);
+    // One more started since: it was never named to the person.
+    kept.backgroundProcesses = [process(4242), process(4243), process(4300)];
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      const { result } = await answer(backend, r);
+      return { result: r.operation === "agent_runtime.hibernate" ? { ...result, agreedProcesses: {
+        stopped: [{ processId: 4242, program: "node" }], stillRunning: [{ processId: 4243, program: "node" }], others: [{ processId: 4300, program: "node" }], notice: " told" } } : result };
+    });
+    const opts = parseRunsOptions(["switch-account", f.entry.name, "--account", "work", "--confirm-restart", "--when-idle",
+      "--without-background-work", "shell-1", "--stop-processes", "4242:42420,4243:42430"]);
+    const { report } = await waitMinutes({ ...f, opts }, 60, () => { if (restarts.length && kept.change) kept.rests(); });
+    expect(restarts).toHaveLength(1);
+    expect(restarts[0].body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId, expectedSourceRevision: 1,
+      wakeAfterStop: true, stopBackgroundWork: true,
+      stopProcesses: [{ processId: 4242, startTime: "42420" }, { processId: 4243, startTime: "42430" }] });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { agreedProcesses: { stopped: [{ processId: 4242 }] } } });
+    expect(formatRunsCommand(report)).toContain("Went on without background work: shell shell-1: Run the release checks\n" +
+      "Stopped its processes: node (4242).\nDure tried to stop these processes, but they still ran after the restart: node (4243).\n" +
+      "Dure stopped none of these, and they still ran after the restart: node (4300).\nAny other script it started may still run.");
+  });
+
+  it("--stop-processes isn't sent to a backend that names no processes (#4681)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = leavesWork(f, kept);
+    const opts = { ...f.opts, withoutWork: ["shell-1"], stopProcesses: "4242:42420" };
+    const { report } = await waitMinutes({ ...f, opts }, 60, () => { if (restarts.length && kept.change) kept.rests(); });
+    expect(restarts[0].body).not.toHaveProperty("stopProcesses");
+    expect(formatRunsCommand(report)).toContain("\nA script it started may still run.");
+  });
+
+  it("--stop-processes is refused without the work it belongs to and for anything but IDs with start times (#4681)", async () => {
+    const f = accountFixture("claude");
+    const run = (...extra) => collectRunsCommand({ ...f, opts: parseRunsOptions(["switch-account", f.entry.name, "--account", "work",
+      "--confirm-restart", "--when-idle", ...extra]) });
+    for (const extra of [["--stop-processes", "4242:1"], ...["", "4242", "node:1", "1:1", "0:1", "-7:1", "4242:x", "4242:1,"]
+      .map((value) => ["--without-background-work", "shell-1", `--stop-processes=${value}`])]) {
+      expect((await run(...extra)).error.code, extra.join(" ")).toBe("runs_request_invalid");
+    }
   });
 
   it.each([
@@ -6841,6 +6917,33 @@ it("finishes on the execution host and only prints Finish for an applying restar
   expect(unavailable).toContain("Recover:");
 });
 
+it.each(["handover", "compact"])("requests %s by name or ID without a confirmation round trip", async (action) => {
+  const operation = "agent_runtime.reduce_context.v1";
+  for (const byName of [true, false]) {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: [operation] };
+    const agentId = f.entry.agentId;
+    const opts = parseRunsOptions([action, byName ? f.entry.name : agentId, "--json"]);
+    const requestBackend = vi.fn((profile, request) => request.operation === operation
+      ? { result: { schemaVersion: 1, agentId, action, state: "waiting" } } : f.requestBackend(profile, request));
+    const report = await collectRunsCommand({ ...f, opts, requestBackend });
+    expect(report).toMatchObject({ ok: true, action, state: "waiting" });
+    expect(formatRunsCommand(report)).toContain("Starts when the agent finishes its current work.");
+    expect(requestBackend.mock.calls.map(([,r]) => r).filter(r => r.operation === operation)).toEqual([
+      expect.objectContaining({ requiredCapabilities: [operation], body: { schemaVersion: 1, agentId, action } }),
+    ]);
+    expect(RUNS_HELP).toContain("dure runs " + action);
+  }
+});
+
+it("does not send context commands to a remote backend", async () => {
+  const f = fixture();
+  f.backend.profile.transport.kind = "ssh";
+  const report = await collectRunsCommand({ ...f, opts: parseRunsOptions(["handover", f.entry.name]) });
+  expect(report.error.message).toBe("This command needs a running Claude agent on this computer.");
+  expect(operations(f)).not.toContain("agent_runtime.reduce_context.v1");
+});
+
 describe("dure runs follow-checks", () => {
   const capability = "agent_runtime.follow_checks.v1";
   const pr = { number: 12, url: "https://github.com/example/app/pull/12", state: "opened" };
@@ -6912,4 +7015,22 @@ describe("dure runs follow-checks", () => {
     expect(formatRunsCommand(shown)).toContain(`Follow checks on, #12 on aaaaaaa, ${words}`);
     if (state === "queued") expect(formatRunsCommand(shown).split("\n")).toContain("Follow checks on, #12 on aaaaaaa, waiting for the agent");
   });
+});
+
+it.each([
+  ["uncertain", "The new conversation started, but its handover may not have arrived. Open the agent in Dure to send it again or to dismiss it."],
+  ["starting", "The new conversation is starting. If it asks a question in its terminal, answer it there."],
+])("reports a handover that is %s without requesting another restart", async (state, words) => {
+  const f = fixture();
+  const operation = "agent_runtime.reduce_context.v1";
+  f.backend.profile.expected = { capabilities: [operation] };
+  const result = { schemaVersion: 1, agentId: f.entry.agentId, action: "handover", state };
+  const requestBackend = (profile, request) => request.operation === operation
+    ? { result } : f.requestBackend(profile, request);
+  const opts = parseRunsOptions(["handover", f.entry.name, "--backend", "local", "--json"]);
+  const report = await collectRunsCommand({ ...f, opts, requestBackend });
+  expect(report).toMatchObject({ ok: true, action: "handover", state });
+  expect(formatRunsCommand(report)).toBe(words);
+  for (const action of ["handover", "compact"])
+    expect(RUNS_HELP).toContain(`dure runs ${action} <agent> [--backend ID] [--json]`);
 });

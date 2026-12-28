@@ -36,6 +36,16 @@ function envelope(result: Record<string, unknown>) {
 	};
 }
 describe("schedule IPC", () => {
+	it("keeps both schedules when one has a malformed automatic pause", async () => {
+		const good = { ...schedule, scheduleId: "weekly", autoPause: { reason: "usage_limit", atMs: 1 } };
+		const bad = { ...schedule, autoPause: { reason: "question", atMs: "yesterday" } };
+		const invokeCommand = vi.fn().mockResolvedValue(envelope({ schedules: [bad, good], complete: true }));
+		const snapshot = await createScheduleClient({ invokeCommand }).list();
+		expect(snapshot.schedules).toEqual([schedule, good]);
+		expect(bad.autoPause.atMs).toBe("yesterday");
+	});
+
+
 	it("falls back only for an older backend missing runtime observation", async () => {
 		const invokeCommand = vi
 			.fn()

@@ -195,6 +195,7 @@ function withRecovery(sessions: HubProbeSession[], scenario: RecoveryScenario): 
 		[16, { continuesAtMs: at(2), heldReason: "other_organization", heldAccount: "Work" }],
 		[17, { continuesAtMs: at(2), heldReason: "unlisted", heldAccount: "Personal", recoveryPinned: true }],
 		[18, { continuesAtMs: at(3), heldReason: "pinned", heldAccount: "Work backup", recoveryPinned: true }],
+		[19, { continuesAtMs: at(2), heldReason: "outside_group", heldAccount: "Client A" }],
 	];
 	if (scenario === "many")
 		waits.push(

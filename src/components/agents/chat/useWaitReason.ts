@@ -10,9 +10,10 @@ const REREAD_MS = 30_000;
 
 /** Why `agent`'s `changeId` still waits, as its backend says it now: work can
  * end and leave typed text that holds the change instead. None before the
- * first answer, or where the backend can't say. */
-export function useWaitReason(agent: Agent, changeId: string | undefined): string | undefined {
-	const visible = useDocumentVisible();
+ * first answer, or where the backend can't say. Read in a hidden window only
+ * for a surface elsewhere (`unseen`). */
+export function useWaitReason(agent: Agent, changeId: string | undefined, unseen: boolean): string | undefined {
+	const visible = useDocumentVisible() || unseen;
 	const profile = agentBackendProfileId(agent);
 	const [held, setHeld] = useState<{ changeId: string; reason: string | undefined }>();
 	useEffect(() => {
