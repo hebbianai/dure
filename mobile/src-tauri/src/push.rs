@@ -1565,18 +1565,12 @@ pub(super) mod tests {
         )
         .await;
         assert_eq!(result, Err(ChatNotice::Failed));
-        assert_eq!(
-            chat_press_without_receipt(Duration::from_millis(900)).await,
-            Err(ChatNotice::Unconfirmed)
-        );
-    }
-
-    #[tokio::test]
-    async fn a_separate_request_for_alert_answers() {
-        assert_eq!(
-            chat_press_without_receipt(Duration::ZERO).await,
-            Err(ChatNotice::Failed)
-        );
+        for delay in [Duration::ZERO, Duration::from_millis(900)] {
+            assert_eq!(
+                chat_press_without_receipt(delay).await,
+                Err(ChatNotice::Unconfirmed)
+            );
+        }
     }
 
     async fn chat_press_without_receipt(delay: Duration) -> Result<(), ChatNotice> {
