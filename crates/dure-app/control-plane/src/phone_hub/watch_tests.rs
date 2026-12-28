@@ -15,12 +15,12 @@ use crate::phone_hub::{ALERT, ALERT_TOLD, DISABLE, PhoneHubService};
 use base64::Engine as _;
 use dure_app::{
     AGENT_SPAWN_SCHEMA_VERSION_V1, AgentExecutionProfileV1, AgentNativeTurnFailureV1,
-    AgentRecoveryStopV1, AgentSpawnAuthorityV1, AgentSpawnJournalEventBodyV1,
-    AgentSpawnJournalEventV1, AgentSpawnJournalStore as _, AgentSpawnLaunchPlanV1,
-    AgentSpawnParentAgentV1, AgentSpawnPermissionModeV1, AgentSpawnPlanDraftV1,
-    AgentSpawnPreviewRequestV1, AgentSpawnRuntimePlanV1, AgentSpawnWorktreePolicyV1,
-    AgentTurnFailureReasonV1, CapabilityIdV1, ChildResultNotifyV1, ChildResultPolicyV1,
-    ContributionIdV2, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceRequestV1,
+    AgentRecoveryStopV1, AgentRecoveryStore as _, AgentSpawnAuthorityV1,
+    AgentSpawnJournalEventBodyV1, AgentSpawnJournalEventV1, AgentSpawnJournalStore as _,
+    AgentSpawnLaunchPlanV1, AgentSpawnParentAgentV1, AgentSpawnPermissionModeV1,
+    AgentSpawnPlanDraftV1, AgentSpawnPreviewRequestV1, AgentSpawnRuntimePlanV1,
+    AgentSpawnWorktreePolicyV1, AgentTurnFailureReasonV1, CapabilityIdV1, ChildResultNotifyV1,
+    ChildResultPolicyV1, ContributionIdV2, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceRequestV1,
     DelegateOnceSessionBindingRequestV1, DelegateOnceTaskSpecV1, OperationEventIdV1, OperationIdV1,
     ProjectIdV1, ProviderIdV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _,
     RuntimeKindIdV1, WorkflowCoordinatorBindingV1, WorkflowSessionGenerationV1, WorkflowStore as _,
