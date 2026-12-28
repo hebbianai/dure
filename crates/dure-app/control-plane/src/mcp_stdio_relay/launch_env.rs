@@ -55,6 +55,15 @@ pub(super) fn uses_launch_env_mode(arguments: &[String]) -> bool {
         .any(|argument| LAUNCH_ENV_FLAGS.contains(&argument.as_str()))
 }
 
+fn push_unique_env(list: &mut Vec<String>, value: String) -> bool {
+    if list.len() < MAX_ENV_LIST && !list.contains(&value) {
+        list.push(value);
+        true
+    } else {
+        false
+    }
+}
+
 impl LaunchEnvOptions {
     pub(super) fn parse(mut arguments: impl Iterator<Item = String>) -> io::Result<Self> {
         let mut launch_env = None;
@@ -69,22 +78,8 @@ impl LaunchEnvOptions {
             }
             let valid = match key.as_str() {
                 "--launch-env" => launch_env.replace(value).is_none(),
-                "--retired-env" => {
-                    if retired_env.len() < MAX_ENV_LIST && !retired_env.contains(&value) {
-                        retired_env.push(value);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                "--marker-env" => {
-                    if marker_env.len() < MAX_ENV_LIST && !marker_env.contains(&value) {
-                        marker_env.push(value);
-                        true
-                    } else {
-                        false
-                    }
-                }
+                "--retired-env" => push_unique_env(&mut retired_env, value),
+                "--marker-env" => push_unique_env(&mut marker_env, value),
                 _ => false,
             };
             if !valid {
