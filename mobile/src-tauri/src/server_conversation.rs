@@ -604,7 +604,7 @@ pub fn prompt(
         Ok(prepared) => prepared,
         Err(refused) => return Ok(ServerAgentPromptResult::from_hub(refused)),
     };
-    let mut surface = match hmux_ssh_transport::attach_agent_prompt_over_ssh(config, fence) {
+    let mut surface = match hmux_ssh_transport::attach_person_agent_prompt_over_ssh(config, fence) {
         Ok(surface) => surface,
         Err(AttachError::Ssh(error)) => {
             return Err(command_error(SERVER_UNREACHABLE, error.to_string()));

@@ -575,6 +575,7 @@ export async function remoteHmuxCommandInput(input: {
 	text: string;
 	submit: boolean;
 	draftGuardWaitMs?: number;
+	automated?: boolean;
 }): Promise<HmuxCommandInputReceipt> {
 	if (!(await backendSupports(BACKEND_FEATURES.hmuxRemoteExactInput))) {
 		throw new Error("remote_hmux_exact_input_backend_unavailable");
@@ -589,6 +590,7 @@ export async function remoteHmuxCommandInput(input: {
 			...(input.draftGuardWaitMs === undefined
 				? {}
 				: { draftGuardWaitMs: input.draftGuardWaitMs }),
+			...(input.automated ? { automated: true } : {}),
 		},
 	});
 	if (!value || typeof value !== "object") {

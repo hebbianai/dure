@@ -1,6 +1,8 @@
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { agentRanLogins, onThisComputer, ownConversationFolders, recoveryListing, registeredAccountNames }
-  from "./recovery-accounts.mjs";
+import {
+  agentRanLogins, blockedProfileFolders, onThisComputer, ownConversationFolders, recoveryListing,
+  registeredAccountNames,
+} from "./recovery-accounts.mjs";
 
 /** Credential profiles registered on one backend: the exact handles runtime
  * switches and Runs launch with, each with the names `dure accounts list`
@@ -8,9 +10,11 @@ import { agentRanLogins, onThisComputer, ownConversationFolders, recoveryListing
  * login, absent from a backend that does not say; `keptFolder` is where an
  * account that has conversations of its own keeps them once a switch makes it
  * share them, null for one that needs no change, and absent from a backend
- * that does not say. `recoveryListed` says whether the recovery list names
- * the login, absent while recovery switches no account. Returns null for an invalid
- * response so callers refuse instead of guessing a generation. */
+ * that does not say; `blocked` names conflicting own entries in the folder
+ * when `provider_recovery.get` reported `blockedProfiles` (#3530).
+ * `recoveryListed` says whether the recovery list names the login, absent
+ * while recovery switches no account. Returns null for an invalid response
+ * so callers refuse instead of guessing a generation. */
 export async function readRegisteredAccountProfiles({ providerId, backend, requestBackend }) {
   const { result } = await requestBackend(backend.profile, {
     operation: "provider_recovery.get", requiredCapabilities: ["account_recovery.v1"],
@@ -25,6 +29,7 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
   const namesOf = registeredAccountNames({ providerId, result, local: onThisComputer(backend.profile) });
   const agentRan = agentRanLogins(result, providerId);
   const keptFolders = ownConversationFolders(result, providerId);
+  const blockedFolders = blockedProfileFolders(result, providerId);
   const listed = recoveryListing(result.policy);
   return profiles.map(({ referenceId, credentialGeneration }) => ({ referenceId, credentialGeneration,
     ...namesOf({ referenceId, credentialGeneration }),
@@ -32,6 +37,7 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
     canObserveLogin: Array.isArray(result.selectedAccounts),
     ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}),
     ...(listed ? { recoveryListed: listed(referenceId, credentialGeneration) } : {}),
+    ...(blockedFolders?.has(credentialGeneration) ? { blocked: blockedFolders.get(credentialGeneration) } : {}),
     ...(keptFolders ? keptFolders.get(credentialGeneration) ?? { keptFolder: null } : {}) }));
 }
 

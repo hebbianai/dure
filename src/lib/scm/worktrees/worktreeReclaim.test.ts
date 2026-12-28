@@ -3,17 +3,19 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
 	buildOutputBytes,
+	ignoredFilesBytes,
+	ignoredFilesWorktrees,
 	isLowDiskSpace,
-	parseCheckoutStorage,
-	reclaimScanOf,
-	volumesOf,
 	keptWorktrees,
+	parseCheckoutStorage,
 	parseVolumeSpaces,
 	parseWorktreeReclaimOutcomes,
 	parseWorktreeReclaimScan,
+	reclaimScanOf,
 	removableBytes,
 	removableWorktrees,
 	summarizeWorktreeReclaim,
+	volumesOf,
 	worktreeDisplayPath,
 } from "@/lib/scm/worktrees/worktreeReclaim";
 
@@ -51,11 +53,109 @@ describe("worktree reclaim scan", () => {
 		expect(removableBytes(scan)).toBe(500);
 	});
 
+	it("accepts ignored_files with file names and unknown future hold strings as kept (#4806)", () => {
+		const digest = "a".repeat(64);
+		const scan = parseWorktreeReclaimScan({
+			repositoryPath: "/work/app",
+			checkouts: [
+				{
+					instance: instance("e"),
+					branch: "run-e",
+					hold: "ignored_files",
+					sizeBytes: 400,
+					ignoredFiles: { entries: [".env", "output/"], more: 2, digest },
+				},
+				{
+					instance: instance("f"),
+					branch: "run-f",
+					hold: "future_reason",
+					sizeBytes: null,
+				},
+			],
+		});
+		expect(removableWorktrees(scan)).toEqual([]);
+		expect(ignoredFilesWorktrees(scan)).toHaveLength(1);
+		expect(ignoredFilesWorktrees(scan)[0]?.ignoredFiles).toEqual({
+			entries: [".env", "output/"],
+			more: 2,
+			digest,
+		});
+		expect(ignoredFilesBytes(scan)).toBe(400);
+		expect(keptWorktrees(scan).map((checkout) => checkout.hold)).toEqual([
+			"ignored_files",
+			"future_reason",
+		]);
+		expect(
+			parseWorktreeReclaimOutcomes(
+				[
+					{
+						outcome: "kept",
+						hold: "ignored_files",
+						ignoredFiles: { entries: [".env"], more: 0, digest },
+					},
+					{ outcome: "kept", hold: "future_reason" },
+				],
+				2,
+			),
+		).toEqual([
+			{
+				outcome: "kept",
+				hold: "ignored_files",
+				ignoredFiles: { entries: [".env"], more: 0, digest },
+			},
+			{ outcome: "kept", hold: "future_reason" },
+		]);
+	});
+
 	it("refuses a malformed backend answer instead of guessing", () => {
 		expect(() =>
 			parseWorktreeReclaimScan({
 				...SCAN,
-				checkouts: [{ ...SCAN.checkouts[0], hold: "maybe" }],
+				checkouts: [{ ...SCAN.checkouts[0], hold: "" }],
+			}),
+		).toThrow();
+		expect(() =>
+			parseWorktreeReclaimScan({
+				...SCAN,
+				checkouts: [{ ...SCAN.checkouts[0], hold: 42 }],
+			}),
+		).toThrow();
+		expect(() =>
+			parseWorktreeReclaimScan({
+				...SCAN,
+				checkouts: [
+					{
+						...SCAN.checkouts[0],
+						hold: "ignored_files",
+						ignoredFiles: { entries: [123], more: 0, digest: "a".repeat(64) },
+					},
+				],
+			}),
+		).toThrow();
+		expect(
+			parseWorktreeReclaimScan({
+				repositoryPath: "/work/app",
+				checkouts: [
+					{
+						instance: instance("g"),
+						branch: "run-g",
+						hold: "ignored_files",
+						sizeBytes: 100,
+						ignoredFiles: { entries: [".env"], more: 0 },
+					},
+				],
+			}).checkouts[0]?.ignoredFiles,
+		).toEqual({ entries: [".env"], more: 0 });
+		expect(() =>
+			parseWorktreeReclaimScan({
+				...SCAN,
+				checkouts: [
+					{
+						...SCAN.checkouts[0],
+						hold: "ignored_files",
+						ignoredFiles: { entries: [".env"], more: 0, digest: "" },
+					},
+				],
 			}),
 		).toThrow();
 		expect(() =>

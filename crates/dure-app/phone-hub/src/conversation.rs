@@ -1472,7 +1472,7 @@ impl ConversationSink for LocalConversations {
             Err(refusal) => return refusal,
         };
         let mut surface =
-            match TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence) {
+            match TerminalSurfaceAttachment::connect_local_person_agent_prompt(&catalog, &fence) {
                 Ok(surface) => surface,
                 Err(error) => return attach_refusal(&error),
             };
@@ -2097,6 +2097,7 @@ mod tests {
             attention_id: None,
             source: hmux_client::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "3".into(),
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
