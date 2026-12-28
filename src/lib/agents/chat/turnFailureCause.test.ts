@@ -5,6 +5,7 @@ import {
 	turnFailureCause,
 	withChosenLogin,
 } from "@/lib/agents/chat/turnFailureCause";
+import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDelivery";
 
 function row(
 	sequence: number,
@@ -133,5 +134,33 @@ describe("latestTurnFailure", () => {
 				userInput: null,
 			}),
 		).toEqual({ itemId: "failed-1", createdAtMs: 10, reason: "usage_limit" });
+	});
+});
+
+describe("a turn whose message nobody confirmed (#4817)", () => {
+	const started = row(1, "message-1", { type: "lifecycle", state: "turn_started", detail: null });
+	const asked = row(2, "message-1", { type: "message", role: "user", markdown: "finish this" });
+	const saysSo = (message: string = DELIVERY_UNCONFIRMED_WORDS) =>
+		row(3, "message-1", { type: "error", code: "agent_conversation_turn_unconfirmed", message });
+	const failed = row(4, "message-1", { type: "lifecycle", state: "turn_failed", detail: "provider_error" });
+	const latest = { itemId: "item-4", createdAtMs: 4, reason: "provider_error", userInput: "finish this" } as const;
+
+	it("is unconfirmed by the row the backend writes before it closes the turn", () => {
+		expect(latestTurnFailure(latest, [started, asked, saysSo(), failed])?.cause?.unconfirmed).toBe(true);
+	});
+
+	it("is a failure without that row, and where the provider said why", () => {
+		expect(latestTurnFailure(latest, [started, asked, failed])).toEqual({
+			itemId: "item-4",
+			createdAtMs: 4,
+			reason: "provider_error",
+		});
+		expect(turnFailureCause([...failedTurn, saysSo()], "message-1")?.unconfirmed).toBeUndefined();
+		expect(turnFailureCause([saysSo()], "message-2")).toBeUndefined();
+	});
+
+	it("leaves a cloud's own words to the row that has them", () => {
+		const cloud = saysSo("Claude did not confirm delivery. Check Claude before sending again.");
+		expect(turnFailureCause([cloud], "message-1")).toBeUndefined();
 	});
 });
