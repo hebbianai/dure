@@ -23,7 +23,7 @@ import {
   type HubAgentSettingRefusal,
 } from "@/lib/hub/agentSettingWire";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
-import type { HubSessions } from "./allSessions";
+import type { HubSessions, RowRoute } from "./allSessions";
 import iconBell from "./assets/icon-bell.svg";
 import iconBellOff from "./assets/icon-bell-off.svg";
 import iconLock from "./assets/icon-lock.svg";
@@ -97,19 +97,20 @@ const KINDS: { readonly [Kind in HubAgentSettingKind]: KindRule<Kind> } = {
 
 /**
  * The setting items for one session row: from the first reachable computer
- * whose row names the agent, one per kind it offers and this phone knows.
+ * whose row names the agent and offers a setting this phone knows.
  */
 export function agentSettingActions(
-  hubs: readonly HubSessions[],
-  sessionId: string,
+  routes: readonly RowRoute[],
 ): AgentSettingAction[] {
-  for (const hub of hubs) {
+  for (const { hub, session } of routes) {
     if (!hub.reachable) continue;
-    const presentation = hub.sessions.find((session) => session.session_id === sessionId)?.presentation;
+    const { presentation } = session;
     const agentId = presentation?.agentId;
     if (!presentation || !agentId) continue;
     const offered = presentation.agentSettings ?? [];
-    return HUB_AGENT_SETTING_KINDS.filter((kind) => offered.includes(kind)).map((kind) => ({
+    const known = HUB_AGENT_SETTING_KINDS.filter((kind) => offered.includes(kind));
+    if (!known.length) continue;
+    return known.map((kind) => ({
       id: `setting-${kind}`,
       hubId: hub.hubId,
       agentId,

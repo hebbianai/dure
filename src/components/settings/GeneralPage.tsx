@@ -1,21 +1,17 @@
 import { DefaultProvider } from "@/components/settings/AgentLaunchPreferences";
+import { DictationModelSection } from "@/components/settings/DictationModelSection";
 import { LanguageSelectOptions } from "@/components/settings/LanguageSelectOptions";
 import { Button } from "@/components/ui/button";
-import { NumberField } from "@/components/settings/NumberField";
 import { Segmented } from "@/components/ui/segmented";
 import { SettingRow, SettingSwitch, SettingsSection } from "@/components/settings/SettingsSection";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { langSettingFrom, t } from "@/lib/i18n";
-import { normalizeAutoSaveDelay } from "@/lib/settings/autoSave";
 import {
   hiddenAgentToolbarControlDescriptors,
   withAgentToolbarControlRestored,
 } from "@/lib/workspace/pane/agentToolbarControls";
 import { agentSpawnInteractionPreference, resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
-import {
-  DEFAULT_UI_PREFS,
-  useGeneralPageState,
-} from "@/components/settings/useGeneralPageState";
+import { useGeneralPageState } from "./useGeneralPageState";
 import type { UiPrefs } from "@/store";
 
 export function InterfaceSettings() {
@@ -43,6 +39,7 @@ export function InterfaceSettings() {
           </SelectField>
         </SettingRow>
       </SettingsSection>
+      <DictationModelSection />
       {showInterfaceSection && (
         <SettingsSection label={t("settings.general.section.interface")}>
           {interfaceMode.selectable && (
@@ -111,8 +108,6 @@ export function InterfaceSettings() {
             </SelectOption>
           </SelectField>
         </SettingRow>
-
-        <SettingSwitch name="general.confirmClosePinnedTab" checked={ui.confirmClosePinnedTab} onChange={(v) => setUi({ confirmClosePinnedTab: v })} />
       </SettingsSection>
     </>
   );
@@ -123,40 +118,6 @@ export function EditorSettings() {
   return (
     <SettingsSection label={t("common.editor")}>
       <SettingSwitch name="general.autoSaveFiles" checked={ui.autoSaveFiles} onChange={(v) => setUi({ autoSaveFiles: v })} />
-
-      <SettingRow
-        title={t("settings.general.autoSaveDelay.title")}
-        desc={t("settings.general.autoSaveDelay.desc")}
-        align="center"
-      >
-        <div className="flex items-center gap-2">
-          {/* Normalize only on commit so partial input remains editable. */}
-          <NumberField
-            className="h-8 w-[108px] text-xs"
-            value={ui.autoSaveDelayMs}
-            onCommit={(raw) =>
-              setUi({ autoSaveDelayMs: normalizeAutoSaveDelay(raw, DEFAULT_UI_PREFS.autoSaveDelayMs) })
-            }
-          />
-          <span className="text-xs text-muted-foreground">ms</span>
-        </div>
-      </SettingRow>
-
-      <SettingRow
-        title={t("settings.general.defaultDiffView.title")}
-        desc={t("settings.general.defaultDiffView.desc")}
-        align="center"
-      >
-        <Segmented
-          variant="pills"
-          value={ui.defaultDiffView}
-          onChange={(v) => setUi({ defaultDiffView: v })}
-          options={[
-            { value: "inline", label: t("settings.general.defaultDiffView.inline") },
-            { value: "split", label: t("settings.general.defaultDiffView.split") },
-          ]}
-        />
-      </SettingRow>
 
       <SettingRow
         title={t("settings.general.diffWordWrap.title")}
@@ -173,24 +134,6 @@ export function EditorSettings() {
           ]}
         />
       </SettingRow>
-
-      <SettingRow
-        title={t("settings.general.diffFileTree.title")}
-        desc={t("settings.general.diffFileTree.desc")}
-        align="center"
-      >
-        <Segmented
-          variant="pills"
-          value={ui.defaultDiffFileTree}
-          onChange={(v) => setUi({ defaultDiffFileTree: v })}
-          options={[
-            { value: "shown", label: t("settings.general.diffFileTree.shown") },
-            { value: "hidden", label: t("common.hidden") },
-          ]}
-        />
-      </SettingRow>
-
-      <SettingSwitch name="general.minimap" checked={ui.minimap} onChange={(v) => setUi({ minimap: v })} />
 
       <SettingSwitch name="general.markdownReviewNotes" checked={ui.markdownReviewNotes} onChange={(v) => setUi({ markdownReviewNotes: v })} />
     </SettingsSection>

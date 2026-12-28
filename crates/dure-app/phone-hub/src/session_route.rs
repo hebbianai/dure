@@ -12,11 +12,9 @@ use crate::permission::PhonePermission;
 use dure_hub_conversation::paste::NotRouted;
 use hmux_client::LocalSessionCatalog;
 
-/// Whether this computer routes a saved file to where a session's program
-/// reads it: on Unix only. The route on Windows refuses a file while the
-/// terminal runs SSH instead of sending it there (#2469), so a phone is not
-/// offered one yet.
-pub(crate) const ROUTES_FILES: bool = cfg!(unix);
+/// Only advertise file delivery where Hmux can also copy across SSH.
+/// On Windows Hmux checks the local session but refuses an SSH terminal.
+pub(crate) const OFFERS_ROUTED_FILES: bool = cfg!(unix);
 
 /// The paths `paths` are read by in the session's program, for the provider
 /// process `terminal_epoch` names, or why the route did not take them, in the
@@ -44,7 +42,6 @@ pub(crate) fn route_files(
 pub(crate) const NOT_PAIRED: &str = "session_file_phone_removed";
 
 /// As [`route_files`], with the route's own error.
-#[cfg(unix)]
 pub(crate) fn route(
     catalog: &LocalSessionCatalog,
     workspace_id: &str,
@@ -61,16 +58,4 @@ pub(crate) fn route(
         paths,
         || permission.holds(),
     )
-}
-
-#[cfg(not(unix))]
-pub(crate) fn route(
-    _catalog: &LocalSessionCatalog,
-    _workspace_id: &str,
-    _session_id: &str,
-    _terminal_epoch: &str,
-    _paths: Vec<String>,
-    _permission: &PhonePermission,
-) -> Result<Vec<String>, String> {
-    Err("session_file_route_unsupported".into())
 }

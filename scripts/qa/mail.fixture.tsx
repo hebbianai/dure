@@ -1,0 +1,53 @@
+import { createRoot } from "react-dom/client";
+import { AppsPage } from "@/components/settings/AppsPage";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import "@/index.css";
+
+const view = new URLSearchParams(location.search).get("scene") ?? "setup";
+const lang = view.endsWith("-ko") ? "ko" : "en";
+const scene = view.replace(/-ko$/, "");
+await ensureLangLoaded(lang);
+setLang(lang);
+document.documentElement.lang = lang;
+
+const studio = { id: "studio", scopeId: "personal", rootId: "desk", repositoryId: "art" };
+const garden = { id: "garden", scopeId: "personal", rootId: "home", repositoryId: "trees" };
+const work = { id: "a".repeat(32), name: "Work", address: "work@example.org", projects: scene === "empty" ? [] : [studio], needsSignIn: false, temporary: false, removing: false, unsaved: scene === "recovery" };
+const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
+const invoke = bridge.invoke.bind(bridge);
+bridge.invoke = async (command, args = {}) => {
+	if (command === "mail_connections") return {
+		connections: scene === "setup" ? [] : [
+			work,
+			{ id: "b".repeat(32), name: "Private", address: "private@example.org", projects: scene === "empty" ? [] : [garden], needsSignIn: true, temporary: false, removing: scene === "empty" || scene === "recovery" },
+		],
+	};
+	if (command === "mail_disconnect" && scene === "recovery") return { connections: [work], missingSignIn: true };
+	if (command === "mail_projects") return {
+		complete: true, projects: scene === "empty" ? [] : [{ project: studio, name: "Studio" }, { project: garden, name: "Garden" }],
+	};
+	return invoke(command, args);
+};
+
+const root = document.getElementById("root");
+if (root) createRoot(root).render(
+	<TooltipProvider>
+		<div className="h-screen overflow-y-auto bg-background text-foreground" style={{ padding: 32 }}><AppsPage /></div>
+	</TooltipProvider>,
+);
+if (scene === "disconnect" || scene === "grant" || scene === "recovery") {
+	const observer = new MutationObserver(() => {
+		if (!root?.textContent?.includes("Studio")) return;
+		const item = document.querySelector<HTMLElement>('[role="menuitem"]');
+		const label = t(scene === "grant" ? "settings.mail.add" : scene === "recovery" ? "settings.mail.finish" : "settings.mail.disconnect");
+		const button = [...document.querySelectorAll("button")].find(it => it.textContent === label);
+		if (item || (button && scene !== "grant")) {
+			observer.disconnect();
+			(item ?? button)?.click();
+		} else if (button && button.getAttribute("aria-expanded") === "false") {
+			button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		}
+	});
+	observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+}

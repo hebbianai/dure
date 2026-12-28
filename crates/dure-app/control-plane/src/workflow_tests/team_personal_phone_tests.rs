@@ -307,6 +307,36 @@ async fn a_phone_reads_and_answers_as_the_person() {
     assert_eq!(offers_personal(), kept, "{features:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_hub_search_finds_an_older_direct_reply_and_excludes_channels() {
+    let backend = backend().await;
+    assert!(backend.phones.supports_search());
+    let direct = direct_with(&backend.state, AGENT).await;
+    backend.agent_says("pool timeout", "c-channel").await;
+    for (text, id) in [("Fix the pool timeout", "c-old"), ("Done", "c-new")] {
+        let sent = command(&backend.state, Some(AGENT), &post(&direct, text, id))
+            .await
+            .unwrap();
+        assert_eq!(sent["reply"]["reply"], "posted");
+    }
+    let phones = backend.phones;
+    let answer = tokio::task::spawn_blocking(move || {
+        let query =
+            json!({ "read": "search", "text": "POOL timeout", "kinds": ["dm"], "limit": 50 });
+        answer_query(Ok(&*phones), Ok(serde_json::from_value(query).unwrap()))
+    })
+    .await
+    .unwrap();
+    let PersonalOutcome::Result(result) = answer.outcome else {
+        panic!("search failed");
+    };
+    let hits = result["answer"]["with"]["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["conversation"], json!(direct));
+    assert_eq!(hits[0]["body"], "Fix the pool timeout");
+    assert_eq!(hits[0]["seq"], 1);
+}
+
 /// The phone's second frame, after its greeting on the real relay.
 pub(super) async fn personal_request(phone: &Phone, document: Value) -> PersonalOutcome {
     use std::io::Write as _;

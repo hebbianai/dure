@@ -16,6 +16,7 @@
 use std::ffi::OsString;
 
 mod relay;
+use relay::Allowed;
 pub(crate) use relay::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
 #[cfg(test)]
 mod tests;
@@ -23,5 +24,14 @@ mod tests;
 pub async fn run_from_arguments(
     arguments: impl Iterator<Item = OsString>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    crate::stdio_connection_driver::run("ACP agent", arguments, relay::AcpRelay::default()).await
+    let mut arguments = arguments.peekable();
+    let mut allowed = Allowed::default();
+    if arguments.next_if(|flag| flag == "--allow").is_some() {
+        let value = arguments.next().and_then(|value| value.into_string().ok());
+        allowed = value
+            .and_then(|value| Allowed::parse(&value))
+            .ok_or("the ACP driver allows edits or everything")?;
+    }
+    let relay = relay::AcpRelay::allowing(allowed);
+    crate::stdio_connection_driver::run("ACP agent", arguments, relay).await
 }

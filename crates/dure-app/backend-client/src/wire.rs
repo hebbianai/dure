@@ -171,7 +171,29 @@ pub fn serialize_request_alone(
     body: &Value,
     required_capabilities: &[&str],
 ) -> Result<WipedBytes, DureBackendTransportError> {
-    let request = request_of(selected, request_id, operation, body, required_capabilities);
+    serialize_request_alone_in_scope(
+        selected,
+        request_id,
+        operation,
+        body,
+        required_capabilities,
+        None,
+    )
+}
+
+/// When a decision survives a restart, also require this durable backend scope.
+pub fn serialize_request_alone_in_scope(
+    selected: &SelectedProfile,
+    request_id: &str,
+    operation: &str,
+    body: &Value,
+    required_capabilities: &[&str],
+    scope_id: Option<&str>,
+) -> Result<WipedBytes, DureBackendTransportError> {
+    let mut request = request_of(selected, request_id, operation, body, required_capabilities);
+    if let Some(scope) = scope_id {
+        request.header["expected"]["scopeId"] = json!(scope);
+    }
     let mut frame = WipedBytes::encode(&request, MAX_REQUEST_BYTES).map_err(|_| too_large())?;
     if frame.0.len() >= MAX_REQUEST_BYTES {
         return Err(too_large());

@@ -115,6 +115,7 @@ fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubPro
         folder_answer: false,
         personal: false,
         personal_answers: false,
+        personal_search_v1: false,
         secret_v1: false,
         secret_until_v1: false,
         messages_replace_v1: false,

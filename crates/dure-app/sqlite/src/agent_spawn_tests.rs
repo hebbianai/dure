@@ -1589,6 +1589,7 @@ async fn schema_ninety_nine_indexes_the_agent_and_name_of_its_runs() {
     for statement in [
         "DROP INDEX agent_spawn_receipts_planned_agent_id",
         "DROP INDEX agent_spawn_receipts_planned_agent_name",
+        "DROP INDEX agent_spawn_receipts_state_agent_name_idx",
         "ALTER TABLE agent_spawn_receipts DROP COLUMN planned_agent_id",
         "ALTER TABLE agent_spawn_receipts DROP COLUMN planned_agent_name",
         "UPDATE store_metadata SET schema_version = 99, min_reader_version = 99, \

@@ -57,6 +57,10 @@ fn failure(code: &str) -> BackendFailure {
 }
 
 impl PersonalBackend for Backend {
+    fn supports_search(&self) -> bool {
+        true
+    }
+
     fn has_any(&self) -> bool {
         self.has_any.load(Ordering::SeqCst)
     }
@@ -147,6 +151,7 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
     let hub = serving(&backend);
     let after = json!({ "atMs": 5, "conversation": "cnv-1" });
     let list = json!({ "read": "recent", "kinds": ["dm"], "limit": 50, "after": after });
+    let search = json!({ "read": "search", "text": "pool timeout", "kinds": ["dm"], "limit": 50 });
     let timeline = json!({ "read": "timeline", "conversation": "cnv-1", "range": { "before": 9 }, "limit": 20 });
     let post = json!({
         "do": "post", "conversation": "cnv-1", "body": "B, please.", "clientId": "c-1", "readThrough": 9,
@@ -173,6 +178,12 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
         document
     };
     let cases = [
+        (
+            query(BOX_ID),
+            search.clone(),
+            "team.personal_query",
+            json!({ "schemaVersion": 1, "query": search }),
+        ),
         (
             query(BOX_ID),
             list.clone(),

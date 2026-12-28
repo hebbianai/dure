@@ -3960,7 +3960,13 @@ async fn complete_turn_effect_on(
             } else {
                 // No cloud turn started. The original turn still owns the
                 // thread and the queue head keeps its place and identity.
-                crate::agent_queued_steer::release_reservation_on(connection, intent).await?;
+                crate::agent_queued_steer::release_reservation_on(
+                    connection,
+                    &binding,
+                    intent,
+                    completion.updated_at_ms,
+                )
+                .await?;
                 rows.retain(|body| matches!(body, AgentTimelineItemBodyV1::Error { .. }));
                 true
             };

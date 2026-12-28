@@ -218,6 +218,14 @@ pub fn read_working_directory_claims(
     .map_err(use_error_as_instance)
 }
 
+/// One read of all retained working directories for a read-only repository scan,
+/// avoiding one exclusive file lock and JSON parse per worktree.
+pub(super) fn snapshot_retained_directories() -> Result<Vec<PathBuf>, GitCheckoutInstanceError> {
+    DirectoryUseGuard::open()
+        .map(|guard| guard.state.claims.into_values().collect())
+        .map_err(use_error_as_instance)
+}
+
 /// Called only after the lifecycle has durably closed launch admission and
 /// retired the runtime. Missing claims are idempotent legacy/response-loss cases.
 pub fn release_working_directory(id: &OperationIdV1) -> Result<(), GitCheckoutInstanceError> {
