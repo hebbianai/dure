@@ -1013,6 +1013,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.folderTrust.goneTitle": "{agent} can't start",
 	"agents.folderTrust.goneEffect": "The account for this start was removed or signed in again since. End this start, then start the agent again.",
 	"agents.folderTrust.endStart": "End this start",
+	"agents.folderTrust.confirmServer": "If you set up this server, confirm it first. You’ll choose whether to allow folder access next.",
 	"agents.folderTrust.trust": "Trust",
 	"agents.folderTrust.dontTrust": "Don't trust",
 	"agents.folderTrust.replace": "Replace and trust",

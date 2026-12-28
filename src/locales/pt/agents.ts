@@ -992,6 +992,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.goneTitle": "{agent} não pode ser iniciado",
 	"agents.folderTrust.goneEffect": "A conta deste início foi removida ou entrou novamente desde então. Encerre este início e inicie o agente de novo.",
 	"agents.folderTrust.endStart": "Encerrar este início",
+	"agents.folderTrust.confirmServer": "Se você configurou este servidor, confirme-o primeiro. Depois, escolha se deseja permitir o acesso à pasta.",
 	"agents.folderTrust.trust": "Confiar",
 	"agents.folderTrust.dontTrust": "Não confiar",
 	"agents.folderTrust.replace": "Substituir e confiar",
