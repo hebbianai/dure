@@ -19,6 +19,7 @@ import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { modelWaitKeys } from "@/lib/agents/chat/modelChangeWait";
 import type { HubModelChangeWait, HubModelOffer } from "@/lib/hub/agentSettingWire";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
+import { standingFailureCopy } from "./agentChat";
 import { openedDiffs } from "./agentChatFiles";
 import {
 	addPermissionAnswers,
@@ -252,9 +253,9 @@ function failureSentences(
 		];
 	}
 	if (failure) {
-		const { copy, detail } = failure;
+		const { detail } = failure;
 		return [
-			t(copy),
+			t(standingFailureCopy(failure)),
 			...(resets ? [resets] : []),
 			...(detail && typeof detail !== "string" ? [t(detail.key, detail.vars)] : []),
 		];
@@ -285,7 +286,7 @@ export function renderFailureRow(
 	const offered = press && card.view.goOnWithModel;
 	const waits = offered ? undefined : card.view.modelChangeWaits;
 	const atLimit = offered !== undefined || waits !== undefined || stoppedAtLimit(card);
-	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : "failed"}`);
+	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : card.failure?.unconfirmed ? "unconfirmed" : "failed"}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);
 	wireCardOpen(item, openCard);

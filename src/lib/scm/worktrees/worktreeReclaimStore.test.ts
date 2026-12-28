@@ -5,8 +5,12 @@ const reclaimWorktrees = vi.fn();
 vi.mock("@/lib/ipc", () => ({
 	scanReclaimableWorktrees: (path: string, protectedRoots: string[]) =>
 		scanReclaimableWorktrees(path, protectedRoots),
-	reclaimWorktrees: (path: string, instances: unknown[], protectedRoots: string[]) =>
-		reclaimWorktrees(path, instances, protectedRoots),
+	reclaimWorktrees: (
+		path: string,
+		instances: unknown[],
+		protectedRoots: string[],
+		includeIgnored?: readonly string[],
+	) => reclaimWorktrees(path, instances, protectedRoots, includeIgnored),
 }));
 vi.mock("@/store", () => ({
 	useStore: {
@@ -27,6 +31,7 @@ import {
 	dismissLowDiskNotice,
 	getWorktreeReclaimState,
 	lowDiskOffer,
+	reclaimIgnoredProjectWorktrees,
 	reclaimProjectWorktrees,
 	resetWorktreeReclaimStoreForTest,
 	scanProjectWorktrees,
@@ -87,6 +92,7 @@ describe("worktree reclaim store", () => {
 			"/work/app",
 			[clean.instance, other.instance],
 			PROTECTED,
+			[],
 		);
 		expect(getWorktreeReclaimState().projects["/work/app"]).toMatchObject({
 			status: "ready",
@@ -97,6 +103,30 @@ describe("worktree reclaim store", () => {
 				failed: [],
 			},
 		});
+	});
+
+	it("removes ignored_files worktrees only through explicit opt-in with the shown digests", async () => {
+		const digest = "a".repeat(64);
+		const ignored = {
+			instance: instance("4"),
+			branch: "run-4",
+			hold: "ignored_files",
+			sizeBytes: 400,
+			ignoredFiles: { entries: [".env"], more: 0, digest },
+		};
+		scanReclaimableWorktrees.mockResolvedValueOnce(scanOf(clean, ignored));
+		await scanProjectWorktrees("/work/app");
+		reclaimWorktrees.mockResolvedValue([{ outcome: "removed", freedBytes: 400 }]);
+		scanReclaimableWorktrees.mockResolvedValueOnce(scanOf(clean));
+
+		await reclaimIgnoredProjectWorktrees("/work/app");
+
+		expect(reclaimWorktrees).toHaveBeenCalledWith(
+			"/work/app",
+			[ignored.instance],
+			PROTECTED,
+			[digest],
+		);
 	});
 
 	it("shows a failed scan without losing the last list", async () => {

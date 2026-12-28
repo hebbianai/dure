@@ -4,12 +4,14 @@ import { startStepSentence } from "@/lib/agents/startStepWords";
 import { t } from "@/lib/i18n";
 import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 
-/** The most specific machine code a spawn failure carries: the backend
- *  stage's own error code (e.g. `claude_conversation_host_attach_failed`)
+/** The most specific machine code a spawn failure carries: the refused
+ *  provider check, the backend stage's own error code
  *  when present, then the transport error's code, then the generic bucket.
  *  The journaled code is what the failure notice and any triage reads —
  *  "quick_dispatch_failed" alone hid the real cause for a full evening. */
 export function quickDispatchFailureCode(cause: unknown): string {
+	const reason = startStepFailure(cause)?.reasonCode;
+	if (reason) return reason;
 	if (typeof cause === "object" && cause !== null) {
 		const { code, details } = cause as {
 			code?: unknown;
@@ -53,8 +55,10 @@ export function backendIsGoneHere(cause: unknown): boolean {
 /** What a person reads about a start that failed on `hostName` (null for this
  *  computer). */
 export function quickDispatchFailureMessage(cause: unknown, hostName: string | null): string {
+	const step = startStepFailure(cause);
 	const message = cause instanceof Error ? cause.message : String(cause);
-	const code = quickDispatchFailureCode(cause);
+	// A provider's reason belongs to the report, never to the transport.
+	const code = step?.errorCode ?? quickDispatchFailureCode(cause);
 	const { statusCode, applyCode } = startCodes(cause);
 	const last = statusCode ?? applyCode ?? code;
 	// A transport timeout can also come from resolving the Host or previewing
@@ -71,7 +75,6 @@ export function quickDispatchFailureMessage(cause: unknown, hostName: string | n
 			? t("agents.quickDispatch.unreachableHere")
 			: t("agents.hostBackend.unreachable", { host: hostName, page: t("settings.nav.servers") });
 	}
-	const step = startStepFailure(cause);
 	if (step) return startStepSentence(step, hostName, t);
 	// Only a code came: it is for the details, not for the person.
 	return message === code ? t("agents.startFailure.general") : message;
