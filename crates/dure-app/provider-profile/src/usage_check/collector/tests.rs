@@ -220,6 +220,22 @@ async fn ten_quick_refreshes_run_one_round() {
     assert_eq!(reads(&directories), [2]);
 }
 
+/// Agents that stop together share one check. One that stops right after a
+/// check waits its time out and is read anew, also with others.
+#[tokio::test]
+async fn agents_that_stop_together_share_one_check_and_a_later_one_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, directories) = counting_accounts(root.path(), &["counting-a"]);
+    let apart = Duration::from_millis(400);
+    let stop = || accounts.check_after_error(apart);
+    let started = std::time::Instant::now();
+    tokio::join!(stop(), stop(), stop());
+    assert_eq!(reads(&directories), [1]);
+    tokio::join!(stop(), stop(), stop());
+    assert_eq!(reads(&directories), [2]);
+    assert!(started.elapsed() >= apart);
+}
+
 /// A host that stops checking during a round answers that it does not
 /// check here, and that round stands for none: checking here again, the
 /// next refresh runs a round of its own, however soon.

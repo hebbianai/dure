@@ -360,6 +360,10 @@ fn ended_within(ended: i64, now: i64, within: Duration) -> bool {
         .is_some_and(|age| age < within.as_millis())
 }
 
+/// How far apart the checks are that agents' errors ask for
+/// ([`ProviderAccounts::check_after_error`]).
+pub const CHECKS_AFTER_ERRORS_APART: Duration = Duration::from_secs(60);
+
 /// One provider's accounts and readings inside the shared owner.
 pub struct ProviderAccounts<R: AccountUsageReader> {
     inner: Mutex<AccountsInner<R::Reading>>,
@@ -673,6 +677,24 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             .failing
             .store(round != Round::Read, Ordering::Relaxed);
         Some(round)
+    }
+
+    /// Checks now for an agent that stopped on an error its provider gave no
+    /// reason for: the reading may say it was a limit. A round that ended
+    /// just before may have read the account before it ran out, so this waits
+    /// until `apart` after it. However many agents stop together, they share
+    /// one round, also one under way.
+    pub async fn check_after_error(&self, apart: Duration) {
+        let ended = match self.refresh.try_lock() {
+            Ok(last) => last.ended,
+            Err(_) => return,
+        };
+        let since = ended.and_then(|ended| u64::try_from(now_millis() - ended).ok());
+        if let Some(rest) = since.and_then(|since| apart.checked_sub(Duration::from_millis(since)))
+        {
+            tokio::time::sleep(rest + Duration::from_millis(1)).await;
+        }
+        self.refresh_unless_within(apart).await;
     }
 
     /// Returns once a login renewal under way, if any, has ended. A host that
