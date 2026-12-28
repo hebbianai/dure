@@ -1,5 +1,5 @@
-//! Where this device keeps the private keys of its team organizations, and
-//! the passwords and keys the person keeps for a project (`hub/kept_values.rs`).
+//! Where this device keeps team keys, passwords and keys for a project
+//! (`hub/kept_values.rs`), and connected app sign-ins (`app_sign_in.rs`).
 //!
 //! The system's credential store holds them, except in a disposable test
 //! root, where a plain file does. How much either protects depends on the
@@ -119,6 +119,8 @@ pub(crate) enum Item<'a> {
     Seal { record: &'a str, generation: u64 },
     /// A value the person keeps for a project, by its entry's random ID.
     Kept(&'a str),
+    /// A connected app's sign-in. Only the system store may hold one.
+    Connection(&'a dure_app::app_sign_in::ConnectionId),
 }
 
 /// What the running build may use: decided when it was compiled, and by its
@@ -299,6 +301,7 @@ impl Keystore {
                 format!("{}.seal.{record}.{generation}", self.home)
             }
             Item::Kept(entry) => format!("{}.kept.{entry}", self.home),
+            Item::Connection(id) => format!("{}.connection.{}", self.home, id.as_str()),
         }
     }
 }

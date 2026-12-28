@@ -155,6 +155,39 @@ fn posted(
 }
 
 impl Opened {
+    /// Mail is available only to the person's own agent whose sole seat
+    /// is their direct conversation. Check membership even in empty rooms.
+    pub(crate) async fn private_agent(
+        &self,
+        home: HomeId,
+        agent: AgentRef,
+    ) -> Result<bool, PersonalError> {
+        use dure_team::names::kind;
+        use dure_team::resource::Scope;
+        let person = self.person.clone();
+        let scope = Scope::Organization(self.organization.clone());
+        self.look(move |facts| {
+            let Some(principal) = facts.agent_principal(&home, &agent) else {
+                return false;
+            };
+            if facts.principal(&principal).and_then(|p| p.owner).as_ref() != Some(&person) {
+                return false;
+            }
+            let Some(direct) = facts.dm_between(&dm_parties(&person, &principal)) else {
+                return false;
+            };
+            facts.candidate_objects(
+                &principal,
+                &scope,
+                &kind::of(kind::CONVERSATION),
+                &[],
+                None,
+                2,
+            ) == [direct]
+        })
+        .await
+    }
+
     /// The person's own words at this exact place, while the message is
     /// still present. An agent speaking on their behalf is not the person.
     pub(crate) async fn authored_message(
