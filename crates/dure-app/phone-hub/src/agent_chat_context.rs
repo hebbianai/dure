@@ -8,18 +8,18 @@ use dure_app::{
 use dure_hub_protocol::agent_chat::AgentChatContextUsage;
 use serde_json::Value;
 
-pub(crate) const PROJECTION: &str = "agent_runtime.projection.inspect";
-
 #[derive(serde::Deserialize)]
-struct Selection {
+pub(super) struct Selection {
     authority: AgentRuntimeBindingAuthorityV1,
+    // Only an explicit null says the provider chooses the model.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
     model: Option<AgentSpawnModelSelectionV1>,
 }
 
 pub(crate) fn context_usage(
     binding: &AgentInteractionBindingV1,
     page: &AgentTimelinePageV1,
-    inspect: impl FnOnce() -> Option<Value>,
+    selection: Selection,
 ) -> Option<AgentChatContextUsage> {
     let namespace = match binding.provider_id.as_str() {
         "claude" => "provider.claude",
@@ -32,15 +32,8 @@ pub(crate) fn context_usage(
         return None;
     }
 
-    // A pick between turns need not write a timeline row. Only inspect
-    // the selection once the original rows have proved a reading.
+    // A model pick between turns need not write a timeline row.
     let (counts, model) = reading(page, namespace)?;
-    let mut projection = inspect()?;
-    if projection["state"] != "stable" {
-        return None;
-    }
-    let selection: Selection =
-        serde_json::from_value(projection.get_mut("receipt")?.take()).ok()?;
     let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: current } =
         selection.authority
     else {

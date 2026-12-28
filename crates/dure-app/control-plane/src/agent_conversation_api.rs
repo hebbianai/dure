@@ -23,6 +23,7 @@ use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationNotificationV1, AgentConversationService,
     AgentProviderCommandErrorV1, AgentProviderCommands,
 };
+use crate::agent_runtime_projection::{self, AgentRuntimeObservedV1};
 use crate::runtime_login_failures::{ReattachFailure, ReattachFailures, WaitsFor};
 use crate::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, BackendDispatchError,
@@ -1501,6 +1502,7 @@ async fn stream_subscription(
 // ([`AgentConversationApi::stops`]), and the login the latest failure is
 // about when moving to another account answers it. A client offers Stop
 // without the hint, and takes a failure for the login it first saw it on.
+// A selection lets the phone hub check a reading after a between-turn pick.
 pub(crate) async fn project_hints(
     state: &ServiceState,
     result: &mut Value,
@@ -1544,6 +1546,29 @@ pub(crate) async fn project_hints(
                 tracing::warn!(%error, "Could not read the login a failed turn ran on");
             }
         }
+    }
+    // A turn or a pick can hold the operation lock for minutes. Read the
+    // committed selection directly, including the next launch while at rest.
+    let selection = match agent_runtime_projection::read_from(&state.store, &binding.agent_id).await
+    {
+        Ok(AgentRuntimeObservedV1::Stable {
+            authority,
+            selection,
+        }) => Some((*authority, selection.model)),
+        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) => {
+            let model = transition.intent.effective_launch_selection().model;
+            Some((transition.intent.source_authority, model))
+        }
+        _ => None,
+    };
+    // Only repeat the authority of this very page. Never expose a terminal
+    // binding or another conversation's selection.
+    if let Some((authority, model)) = selection
+        && let dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding: current } =
+            &authority
+        && current.same_history_authority(&binding)
+    {
+        result["selection"] = json!({"authority": authority, "model": model});
     }
     Ok(())
 }

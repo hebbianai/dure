@@ -186,18 +186,52 @@ describe("the chat of a chat-owned agent", () => {
     expect(status()).toContain(t("chat.status.working"));
   });
 
-  it("shows a tappable context ring only from 80% and still sends the same draft", async () => {
+  function openScreen(overrides: Partial<AgentChatViewOptions>, machine = "MacBook Pro", work?: () => void) {
+    const { options } = open(overrides);
+    const screen = renderAgentChatScreen({ title: "Ada", machine }, {
+      back: vi.fn(), work, chat: (body) => controller!.mount(body),
+    });
+    document.body.append(screen);
+    return { container: screen, options };
+  }
+
+  it.each([undefined, 79, 80, 100])("shows context in the header from 80% with a right action at %s", async (used) => {
+    const work = vi.fn();
+    const { container } = openScreen({
+      fetch: async () => answer(timeline(used === undefined ? {} : { context_usage: { used_tokens: used, capacity_tokens: 100 } })),
+    }, "MacBook Pro", work);
+    await flush();
+    const place = container.querySelector(".agent-chat-screen__machine")!;
+    expect(place.textContent).toBe(used && used >= 80 ? `MacBook Pro · Context: ${used}% used` : "MacBook Pro");
+    expect(place.querySelector("button, a")).toBeNull();
+    expect(container.querySelector(".agent-chat__context, .toast")).toBeNull();
+    container.querySelector<HTMLButtonElement>(".session__icons button")!.click();
+    expect(work).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a long computer name and the whole warning when the header mounts again", async () => {
+    const machine = "MacBook Pro in the studio";
+    const { container } = openScreen({
+      fetch: async () => answer(timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } })),
+    }, machine);
+    await flush();
+    const another = renderAgentChatScreen({ title: "Ada", machine }, { back: vi.fn(), chat: (body) => controller!.mount(body) });
+    expect(another.querySelector(".agent-chat-screen__machine")?.textContent).toBe(`${machine} · Context: 85% used`);
+    expect(container.querySelector(".session__chat")?.childElementCount).toBe(0);
+  });
+
+  it("keeps the same field, Send and draft when the header shows context", async () => {
     vi.useFakeTimers();
     const styles = document.body.appendChild(document.createElement("style"));
     styles.textContent = ["chatView.css", "agentChatView.css"]
       .map((name) => readFileSync(join(import.meta.dirname, name), "utf8")).join("\n");
     let used = 124000;
-    const { container, options } = open({
+    const { container, options } = openScreen({
       idlePollMs: 100,
       fetch: async () => answer(timeline({ context_usage: { used_tokens: used, capacity_tokens: 200000 } })),
     });
     await flush();
-    const ring = () => container.querySelector<HTMLButtonElement>("button.agent-chat__context");
+    const place = () => container.querySelector(".agent-chat-screen__machine")?.textContent;
     const input = container.querySelector("textarea")!;
     const draft = "Look at this:\nline two\nline three";
     input.value = draft;
@@ -209,25 +243,12 @@ describe("the chat of a chat-owned agent", () => {
       return { flex, width, height, minWidth, minHeight, maxHeight };
     });
     const before = sizes();
-    expect(ring()).toBeNull();
-    used = 160000;
-    await vi.advanceTimersByTimeAsync(100);
-    expect(ring()?.getAttribute("aria-label")).toBe("Context: 80% used. 160k of 200k tokens in this conversation");
+    expect(place()).toBe("MacBook Pro");
     used = 170000;
     await vi.advanceTimersByTimeAsync(100);
-    const button = ring()!;
-    expect(button.nextElementSibling).toBe(container.querySelector(".chat__send"));
-    // Out of the flex flow, the button cannot take width from the text.
-    const style = getComputedStyle(button);
-    expect(style.position).toBe("absolute");
-    expect(parseFloat(style.width)).toBeGreaterThanOrEqual(44);
-    expect(parseFloat(style.height)).toBeGreaterThanOrEqual(44);
+    expect(place()).toBe("MacBook Pro · Context: 85% used");
     expect(sizes()).toEqual(before);
     expect(before[1]).toMatchObject({ width: "32px", height: "32px" });
-    expect(button.getAttribute("aria-label")).toBe("Context: 85% used. 170k of 200k tokens in this conversation");
-    button.click();
-    expect(container.querySelector(".toast--neutral .toast__title")?.textContent).toBe("Context: 85% used");
-    expect(container.querySelector(".toast__detail")?.textContent).toBe("170k of 200k tokens in this conversation");
     expect(options.act).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(input);
     expect([input.selectionStart, input.selectionEnd]).toEqual([4, 8]);
@@ -235,46 +256,43 @@ describe("the chat of a chat-owned agent", () => {
     expect(options.act).toHaveBeenCalledWith({ kind: "send", actionId: "press-1", text: draft });
     used = 24000;
     await vi.advanceTimersByTimeAsync(150);
-    expect(ring()).toBeNull();
+    expect(place()).toBe("MacBook Pro");
     expect(container.querySelector(".toast")).toBeNull();
   });
 
-  it("keeps context and Stop usable through a dropped read, then clears the ring on fallback", async () => {
+  it("keeps context and Stop usable through a dropped read, then clears the header on fallback", async () => {
     vi.useFakeTimers();
     const report = timeline({ turn: { turn_id: "turn-7" }, context_usage: { used_tokens: 85, capacity_tokens: 100 } });
-    const { container, options } = open({ activePollMs: 100, fetch: vi.fn()
+    const { container, options } = openScreen({ activePollMs: 100, fetch: vi.fn()
       .mockResolvedValueOnce(answer(report)).mockRejectedValueOnce(new Error("lost connection"))
       .mockRejectedValueOnce({ code: "agent_chat_desktop_outdated", message: "old" }) });
     await flush();
-    const ring = container.querySelector<HTMLButtonElement>(".agent-chat__context")!;
+    const place = container.querySelector(".agent-chat-screen__machine")!;
     const stop = container.querySelector<HTMLButtonElement>(".agent-chat__stop")!;
     expect(stop.hidden).toBe(false);
-    ring.click();
-    const note = container.querySelector(".toast");
-    expect(note).not.toBeNull();
+    expect(place.textContent).toBe("MacBook Pro · Context: 85% used");
     await vi.advanceTimersByTimeAsync(100);
-    expect(container.querySelector(".agent-chat__context")).toBe(ring);
-    expect(container.querySelector(".toast")).toBe(note);
+    expect(place.textContent).toBe("MacBook Pro · Context: 85% used");
     expect(stop.hidden).toBe(false);
     stop.click();
     await flush();
     expect(options.act).toHaveBeenCalledWith({ kind: "interrupt", actionId: "press-1", turnId: "turn-7" });
     await vi.advanceTimersByTimeAsync(100);
-    expect(container.querySelector(".agent-chat__context, .toast")).toBeNull();
+    expect(place.textContent).toBe("MacBook Pro");
   });
 
-  it("removes an open context note when the next answer has no reading or requires fallback", async () => {
+  it("clears header context when the next answer has no reading or requires fallback", async () => {
     vi.useFakeTimers();
     const report = timeline({ context_usage: { used_tokens: 85, capacity_tokens: 100 } });
-    const { container } = open({ idlePollMs: 100, fetch: vi.fn()
+    const { container } = openScreen({ idlePollMs: 100, fetch: vi.fn()
       .mockResolvedValueOnce(answer(report)).mockResolvedValueOnce(answer(timeline()))
       .mockResolvedValueOnce(answer(report)).mockRejectedValueOnce({ code: "conversation_version_unsupported", message: "new" }) });
     await flush();
     for (let i = 0; i < 2; i++) {
-      container.querySelector<HTMLButtonElement>(".agent-chat__context")!.click();
-      expect(container.querySelector(".toast")).not.toBeNull();
+      const place = container.querySelector(".agent-chat-screen__machine")!;
+      expect(place.textContent).toBe("MacBook Pro · Context: 85% used");
       await vi.advanceTimersByTimeAsync(100);
-      expect(container.querySelector(".agent-chat__context, .toast")).toBeNull();
+      expect(place.textContent).toBe("MacBook Pro");
       await vi.advanceTimersByTimeAsync(100);
     }
   });

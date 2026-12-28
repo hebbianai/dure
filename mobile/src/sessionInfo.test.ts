@@ -205,8 +205,8 @@ describe("attach failures", () => {
 describe("sessionInfoText", () => {
   it("copies the context and its token counts with only one colon", () => {
     expect(sessionInfoText("Ada", [
-      { id: "context", label: "Context: 62% used", value: "124k of 200k tokens in this conversation" },
-    ])).toBe("Ada\nContext: 62% used · 124k of 200k tokens in this conversation");
+      { id: "context", label: "Context", value: "62% used · 124k of 200k tokens" },
+    ])).toBe("Ada\nContext: 62% used · 124k of 200k tokens");
   });
 
   it("copies the same lines in the same order as the sheet", () => {

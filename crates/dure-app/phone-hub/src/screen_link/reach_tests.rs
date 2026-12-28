@@ -829,33 +829,29 @@ fn an_agent_on_another_backend_is_listed_only_while_a_screen_is_attached() {
 }
 
 #[test]
-fn context_usage_reads_the_runtime_through_the_screen_for_both_profiles() {
+fn conversation_reads_reach_the_local_backend_without_a_screen() {
     let hub = Hub::hosting();
     let (own, chats, _) = chats(&hub);
-    let inspect = |profile| {
+    let read = |profile| {
         chats.request(
             profile,
-            "agent_runtime.projection.inspect",
-            json!({"schemaVersion":1,"agentId":"here"}),
+            "agent_conversation.read",
+            json!({}),
             PATIENCE,
             None,
             Asks::Reads,
         )
     };
+    assert!(read(LOCAL_PROFILE).is_ok());
     assert_eq!(
-        inspect(LOCAL_PROFILE),
-        Err(BackendFailure::screen_unreachable())
+        own.asked(),
+        [format!("{LOCAL_PROFILE} agent_conversation.read")]
     );
+    assert_eq!(read("remote"), Err(BackendFailure::screen_unreachable()));
     let (desktop, reached) = desktop();
     let (_screen, _) = hub.attach(desktop);
-    for profile in [LOCAL_PROFILE, "remote"] {
-        assert!(inspect(profile).is_ok());
-        assert_eq!(
-            reached.chats.asked(),
-            [format!("{profile} agent_runtime.projection.inspect")]
-        );
-    }
-    assert!(own.asked().is_empty());
+    assert!(read("remote").is_ok());
+    assert_eq!(reached.chats.asked(), ["remote agent_conversation.read"]);
 }
 
 #[test]

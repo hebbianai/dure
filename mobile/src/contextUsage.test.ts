@@ -27,7 +27,7 @@ describe("conversation context", () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
     try {
       expect(contextUsage(page(124000))).toMatchObject({
-        title: "컨텍스트 62% 사용", detail: "이 대화에서 200k 중 124k 토큰",
+        title: "컨텍스트 62% 사용", label: "컨텍스트", detail: "62% 사용 · 200k 중 124k 토큰",
       });
     } finally {
       saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);

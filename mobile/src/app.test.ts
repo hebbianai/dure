@@ -7826,8 +7826,8 @@ describe("세션 화면의 데스크탑 묶음", () => {
     onTestFinished(() => { read.mockRestore(); });
     const root = await openAllSessions();
     for (const [agentId, title, detail] of [
-      ["First", "Context: 62% used", "124k of 200k tokens in this conversation"],
-      ["Second", "Context: 12% used", "24k of 200k tokens in this conversation"],
+      ["First", "Context", "62% used · 124k of 200k tokens"],
+      ["Second", "Context", "12% used · 24k of 200k tokens"],
       ["Older", undefined, undefined],
       ["Unrelated", undefined, undefined],
     ] as const) {
@@ -7863,7 +7863,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
         ...(used === undefined ? {} : { context_usage: { used_tokens: used, capacity_tokens: 100 } }),
       },
     });
-    const line = (root: HTMLElement) => root.querySelector('[data-fact="context"] dt')?.textContent;
+    const line = (root: HTMLElement) => root.querySelector('[data-fact="context"] dd')?.textContent;
     const hold = async (root: HTMLElement, name: string) => {
       await holdRow([...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((node) => node.textContent?.includes(name)));
       await settle();
@@ -7881,12 +7881,52 @@ describe("세션 화면의 데스크탑 묶음", () => {
       return root;
     };
 
+    it("accepts a slow answer while activity keeps changing on the same route", async () => {
+      const { ipc } = await import("./ipc");
+      let finish!: () => void;
+      const paused = new Promise<void>((resolve) => { finish = resolve; });
+      const read = vi.spyOn(ipc, "hubAgentChatTimeline")
+        .mockImplementationOnce(async () => { await paused; return reading(62); })
+        .mockResolvedValue(reading(85));
+      onTestFinished(() => { read.mockRestore(); });
+      const root = await open();
+      for (const activity of [200, 300]) {
+        hubCatalogSessions = [chat("Ada", activity)];
+        await pullDown(root);
+      }
+      expect(read).toHaveBeenCalledTimes(1);
+      finish();
+      await settle();
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
+      await pullDown(root);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(line(root)).toBe("85% used · 85 of 100 tokens");
+    });
+
+    it("marks the same sheet copied without rolling back a newer answer", async () => {
+      const { ipc } = await import("./ipc");
+      const clipboard = await import("@tauri-apps/plugin-clipboard-manager");
+      let finish!: () => void;
+      const copy = vi.spyOn(clipboard, "writeText").mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+      const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading(85));
+      onTestFinished(() => { read.mockRestore(); copy.mockRestore(); });
+      const root = await open();
+      pick(root, ".session-info__copy").click();
+      await settle();
+      hubCatalogSessions = [chat("Ada", 200)];
+      await pullDown(root);
+      finish();
+      await settle();
+      expect(pick(root, ".session-info__copy").textContent).toBe(t("복사됨"));
+      expect(line(root)).toBe("85% used · 85 of 100 tokens");
+    });
+
     it("checks context on a later listing even when a model pick left activity unchanged", async () => {
       const { ipc } = await import("./ipc");
       const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockResolvedValueOnce(reading(62)).mockResolvedValue(reading());
       onTestFinished(() => { read.mockRestore(); });
       const root = await open();
-      expect(line(root)).toBe("Context: 62% used");
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 15_000);
       onTestFinished(() => { clock.mockRestore(); });
       await pullDown(root);
@@ -7901,13 +7941,13 @@ describe("세션 화면의 데스크탑 묶음", () => {
         .mockImplementation(async () => { await paused; return reading(); });
       onTestFinished(() => { read.mockRestore(); });
       const root = await open();
-      expect(line(root)).toBe("Context: 62% used");
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
       pick(root, ".session-info__copy").click();
       await settle();
       hubCatalogSessions = [chat("Ada", 200)];
       await pullDown(root);
       expect(read).toHaveBeenCalledTimes(2);
-      expect(line(root)).toBe("Context: 62% used");
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
       expect(pick(root, ".session-info__copy").textContent).toBe(t("복사됨"));
       release();
       await settle();
@@ -7931,10 +7971,10 @@ describe("세션 화면의 데스크탑 묶음", () => {
       await settle();
       await hold(root, "Ada");
       await info(root);
-      expect(line(root)).toBe("Context: 12% used");
+      expect(line(root)).toBe("12% used · 12 of 100 tokens");
       release();
       await settle();
-      expect(line(root)).toBe("Context: 12% used");
+      expect(line(root)).toBe("12% used · 12 of 100 tokens");
     });
 
     it.each(["menu", "sheet"])("follows a Host key change in the %s and separates the same session ID", async (where) => {
@@ -7958,13 +7998,13 @@ describe("세션 화면의 데스크탑 묶음", () => {
       listed = true;
       await pullDown(root);
       if (where === "menu") await info(root);
-      expect(line(root)).toBe("Context: 62% used");
+      expect(line(root)).toBe("62% used · 62 of 100 tokens");
       expect(read).toHaveBeenLastCalledWith(host.id, { boxId: "this-laptop", agentId: "same" }, undefined, 60);
       pick(root, ".session-info").click();
       await settle();
       await hold(root, "Grace");
       await info(root);
-      expect(line(root)).toBe("Context: 12% used");
+      expect(line(root)).toBe("12% used · 12 of 100 tokens");
       expect(read).toHaveBeenLastCalledWith(other.id, { boxId: "this-laptop", agentId: "same" }, undefined, 60);
     });
   });

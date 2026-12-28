@@ -361,64 +361,6 @@
   font: 400 calc(15 * var(--type))/1.467 var(--font-ui);
 }
 
-/* Stack the two targets in Send's existing column, even at 320px.
-   A single-line draft needs room above it. Longer drafts already have it. */
-.agent-chat .chat__composer:has(.agent-chat__context) {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  min-height: calc(98px + env(safe-area-inset-bottom));
-}
-
-html[data-keyboard="on"] .agent-chat .chat__composer:has(.agent-chat__context) {
-  min-height: 98px;
-}
-
-.agent-chat .chat__field {
-  position: relative;
-}
-
-.agent-chat__context {
-  position: absolute;
-  right: -2px;
-  bottom: 38px;
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 0;
-  background: none;
-}
-
-.agent-chat__context::before,
-.agent-chat__context::after {
-  content: "";
-  grid-area: 1 / 1;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: var(--glass-chip);
-}
-
-.agent-chat__context:active::before {
-  background: var(--glass-edge);
-}
-
-.agent-chat__context::after {
-  width: 18px;
-  height: 18px;
-  background: conic-gradient(var(--status-warn) var(--used), var(--glass-edge) 0);
-  -webkit-mask: radial-gradient(transparent 6px, currentColor 7px);
-  mask: radial-gradient(transparent 6px, currentColor 7px);
-}
-
-.agent-chat .chat__field > .toast {
-  position: absolute;
-  bottom: max(90px, calc(100% + 8px));
-  inset-inline: 0;
-}
-
 /* Stop sits in the field beside Send while a turn runs, a chip on the
    field's last line like Send's circle. */
 .agent-chat__stop {
@@ -455,4 +397,42 @@ html[data-keyboard="on"] .agent-chat .chat__composer:has(.agent-chat__context) {
   color: var(--muted-foreground);
   font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
   text-align: center;
+}
+
+/* Keep each part whole. On its own line the caption fills the width
+   and the separator in the column gap falls outside the line. */
+.agent-chat-screen__machine:has(.agent-chat-screen__context) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 0.8em;
+  overflow: hidden;
+  word-break: keep-all;
+}
+
+/* Size for three digits even before a reading arrives, so wrapping
+   never moves the transcript. Centre the name alone until then. */
+.agent-chat-screen__machine:has(.agent-chat-screen__context:empty) {
+  justify-content: flex-start;
+}
+
+.agent-chat-screen__name:has(+ :empty) {
+  position: relative;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.agent-chat-screen__context {
+  position: relative;
+  flex: 1 0 9.1em;
+  min-height: 1lh;
+  white-space: nowrap;
+  color: var(--status-warn);
+}
+
+.agent-chat-screen__context > span {
+  position: absolute;
+  inset-inline-end: 100%;
+  width: 0.8em;
+  color: var(--muted-foreground);
 }

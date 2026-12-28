@@ -97,6 +97,7 @@ export interface RowInfo {
   readonly key: string;
   readonly copied?: true;
   readonly request?: { readonly route: string; readonly observed: string; readonly started: number };
+  readonly loading?: true;
   readonly retry?: true;
   readonly context?: SessionInfoInput["context"];
 }
@@ -118,6 +119,7 @@ export function readInfoContext(
   const observed = JSON.stringify([presentation?.activityAt, presentation?.displayState]);
   const started = Date.now();
   const same = open.request?.route === route;
+  if (same && open.loading) return open;
   // A model pick can leave activity unchanged. Recheck on a later listing
   // at Chat's idle pace, without giving the sheet its own timer.
   if (same && !open.retry && open.request?.observed === observed &&
@@ -133,7 +135,7 @@ export function readInfoContext(
       ? { provider_id, context_usage: timeline.context_usage } : undefined;
     show({ ...pending, context });
   }, failed);
-  return pending;
+  return { ...pending, loading: true };
 }
 
 /** The lines of the info sheet, in the order it draws them and the copy writes them. */
@@ -163,7 +165,7 @@ export function sessionInfoFacts(input: SessionInfoInput): SessionInfoFact[] {
   add({ id: "provider", label: t("sessionInfo.provider"), value: session.provider_id });
   const context = contextUsage(input.context);
   if (context && input.context?.provider_id === session.provider_id && row.source.kind === "hub" && row.source.session.agent_chat) {
-    add({ id: "context", label: context.title, value: context.detail });
+    add({ id: "context", label: context.label, value: context.detail });
   }
   // Only when the computer reported one: a session without an account line is
   // not "on the default account", it is one the phone was told nothing about.
@@ -214,7 +216,7 @@ export function sessionInfoFacts(input: SessionInfoInput): SessionInfoFact[] {
  * was on the screen.
  */
 export function sessionInfoText(title: string, facts: readonly SessionInfoFact[]): string {
-  return [title, ...facts.map(({ id, label, value }) => id === "context" ? `${label} · ${value}` : `${label}: ${value}`)].join("\n");
+  return [title, ...facts.map(({ label, value }) => `${label}: ${value}`)].join("\n");
 }
 
 /**

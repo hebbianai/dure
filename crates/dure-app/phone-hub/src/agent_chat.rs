@@ -22,6 +22,7 @@
 //!   page again with `AgentChatTimelineV1`. No text rides the watch, so the
 //!   projection above stays the only thing that crosses.
 
+use super::agent_chat_context::{Selection, context_usage};
 use super::agent_chat_delivery::{InputIds, Outcome, PressIds, delivered, recorded, settle};
 use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes_phone_allow};
 use super::conversation::BoxRoute;
@@ -416,7 +417,6 @@ struct Bound {
 /// The only operations a chat can ask for without write permission.
 enum ChatRead {
     Inspect,
-    Projection,
     Timeline,
     /// Only for a backend without `deliver_input`. It goes in 0.4.0.
     InspectInput,
@@ -456,7 +456,6 @@ impl Asked<'_> {
         let operation = match read {
             ChatRead::Inspect => "agent_conversation.inspect",
             ChatRead::Timeline => "agent_conversation.read",
-            ChatRead::Projection => super::agent_chat_context::PROJECTION,
             ChatRead::InspectInput => "agent_conversation.inspect_input",
         };
         let within = self.within()?;
@@ -515,18 +514,17 @@ impl Asked<'_> {
         before: Option<u64>,
         limit: usize,
     ) -> Result<AgentTimelinePageV1, Refusal> {
-        self.page_and_stop(bound, before, limit)
-            .map(|(page, _)| page)
+        self.page_with_hints(bound, before, limit)
+            .map(|(page, ..)| page)
     }
 
-    /// [`Self::page`], and whether the agent's provider has no Stop. An older
-    /// backend doesn't say.
-    fn page_and_stop(
+    /// An older backend may omit either hint beside the page.
+    fn page_with_hints(
         &self,
         bound: &Bound,
         before: Option<u64>,
         limit: usize,
-    ) -> Result<(AgentTimelinePageV1, bool), Refusal> {
+    ) -> Result<(AgentTimelinePageV1, bool, Option<Selection>), Refusal> {
         let (direction, cursor) = match before {
             None => ("tail", Value::Null),
             Some(sequence) => (
@@ -550,7 +548,7 @@ impl Asked<'_> {
         match field::<AgentTimelineReadV1>(&result, "read").ok_or_else(unreadable)? {
             AgentTimelineReadV1::Page { page } => {
                 let cannot_stop = field(&result, "stops") == Some(false);
-                Ok((*page, cannot_stop))
+                Ok((*page, cannot_stop, field(&result, "selection")))
             }
             AgentTimelineReadV1::Reset { .. } => Err((
                 AgentChatRefusal::Unavailable,
@@ -819,34 +817,29 @@ impl AgentChatSink for BackendAgentChats {
             });
         let asked = self.asked();
         let read = asked.bound(agent_id).and_then(|bound| {
-            // One store read. Inspect the longer tail before taking just
-            // the requested rows for the phone and its paging cursor.
-            let look_back = before.is_none()
+            // Only Chat's newest page (AGENT_CHAT_PAGE) needs the longer
+            // tail. Home cards and alerts ask for just one or eight rows.
+            let context = before.is_none()
+                && limit >= 60
+                && bound.binding.agent_id.as_str() == agent_id
                 && matches!(bound.binding.provider_id.as_str(), "claude" | "codex");
-            let rows = if look_back {
-                MAX_AGENT_CHAT_ITEMS
-            } else {
-                limit
+            let rows = if context { MAX_AGENT_CHAT_ITEMS } else { limit };
+            let (page, cannot_stop, selection) = match asked.page_with_hints(&bound, before, rows) {
+                // A remote response has a byte limit. Don't lose the requested
+                // page or its approvals just to look for an older reading.
+                Err(_) if rows > limit => {
+                    let (page, stop, _) = asked.page_with_hints(&bound, before, limit)?;
+                    (page, stop, None)
+                }
+                result => result?,
             };
-            asked
-                .page_and_stop(&bound, before, rows)
-                .map(|read| (bound, read))
+            let usage = selection
+                .filter(|_| context)
+                .and_then(|hint| context_usage(&bound.binding, &page, hint));
+            Ok((bound, page, cannot_stop, usage))
         });
         match read {
-            Ok((bound, (mut page, cannot_stop))) => {
-                let usage = if before.is_none() && bound.binding.agent_id.as_str() == agent_id {
-                    super::agent_chat_context::context_usage(&bound.binding, &page, || {
-                        asked
-                            .call(
-                                &bound.profile_id,
-                                ChatRead::Projection,
-                                json!({"schemaVersion":1,"agentId":agent_id}),
-                            )
-                            .ok()
-                    })
-                } else {
-                    None
-                };
+            Ok((bound, mut page, cannot_stop, usage)) => {
                 if page.rows.len() > limit {
                     page.rows.drain(..page.rows.len() - limit);
                     page.has_more = true;

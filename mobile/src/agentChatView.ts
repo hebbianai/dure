@@ -23,7 +23,7 @@
  */
 
 import "./agentChatView.css";
-import { contextButton } from "./agentChatContextView";
+import { contextCaption } from "./agentChatContextView";
 import { turnErrorDetail } from "@/lib/agents/chat/turnFailureReason";
 import { QUEUED_WITHOUT_TURN_MS, queuedUntilRunning } from "@/lib/agents/chat/queuedUntilRunning";
 import {
@@ -293,7 +293,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     refresh: () => void refresh(),
   });
   const { outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
-  const showContext = contextButton(send);
+  const context = contextCaption();
   input.placeholder = t("chat.composer.placeholder");
   send.setAttribute("aria-label", t("chat.composer.send"));
 
@@ -675,7 +675,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   }
 
   const applyStep = (step: AgentChatStep) => {
-    if (step.kind !== "wait") showContext(visible && step.kind === "show" ? step.timeline : undefined);
+    if (step.kind !== "wait") context.show(visible && step.kind === "show" ? step.timeline : undefined);
     if (step.kind === "fallback") {
       wait = undefined;
       fallback = step.fallback;
@@ -829,6 +829,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     },
     mount(container) {
       frame.mount(container);
+      context.mount(container);
     },
     setVisible(next) {
       if (visible === next) return;
@@ -837,7 +838,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (visible) {
         void refresh();
       } else {
-        showContext();
+        context.show();
         frame.release();
         resetQueueWait();
         if (timer !== undefined) clearTimeout(timer);
@@ -846,7 +847,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       holdWatch();
     },
     dispose() {
-      showContext();
+      context.show();
       disposed = true;
       followStatus(false);
       resetQueueWait();
@@ -857,11 +858,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   };
 }
 
-/**
- * The screen of an agent that is its chat alone: a header and its chat,
- * nothing else (`chatOnlyScreen.ts`). There is no terminal tab — a chat-owned
- * agent has no terminal, and an ended agent's is gone.
- */
+/** The header and chat in `chatOnlyScreen.ts`. A chat-owned agent has
+ * no terminal tab, and an ended agent's terminal is gone. */
 export function renderAgentChatScreen(
   model: {
     readonly title: string;
@@ -893,7 +891,7 @@ export function renderAgentChatScreen(
   }
   bar.append(back, heading, icons);
   const body = element("div", "session__chat");
-  actions.chat(body);
   screen.append(bar, body);
+  actions.chat(body);
   return screen;
 }

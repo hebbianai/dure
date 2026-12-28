@@ -189,6 +189,72 @@ fn turn_running() -> Option<AgentActivityEvidence> {
 }
 
 #[tokio::test]
+async fn phone_hub_reads_the_selection_between_turns_and_at_rest_without_a_screen() {
+    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
+    use dure_phone_hub::agent_chat::ChatBackend as _;
+
+    let (_root, mut state, agent, binding, _runtime) = codex_chat(None, true, None).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let read = || {
+        let chats = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
+        let body = json!({
+            "schemaVersion": 1, "interactionSessionId": binding.interaction_session_id,
+            "direction": "tail", "limit": 60,
+        });
+        tokio::task::spawn_blocking(move || {
+            chats
+                .request(
+                    "local",
+                    "agent_conversation.read",
+                    body,
+                    std::time::Duration::from_secs(5),
+                    None,
+                    dure_phone_hub::permission::Asks::Reads,
+                )
+                .unwrap()
+        })
+    };
+    let original = read().await.unwrap();
+    agent_runtime_transition_apply::apply(
+        &state,
+        "pick",
+        pick(&agent, Some("gpt-5.4"), Some("high"), None),
+    )
+    .await
+    .unwrap();
+    let guard = state.agent_operations.acquire(&agent).await;
+    let picked = read().await.unwrap();
+    drop(guard);
+    hibernate(
+        &state,
+        "rest",
+        HibernateBodyV1 {
+            schema_version: 1,
+            agent_id: agent,
+            expected_source_revision: 2,
+            wake_after_stop: false,
+            scheduled_work_holds: false,
+            stop_background_work: false,
+            ended_conversation: None,
+            expected_idle: None,
+        },
+    )
+    .await
+    .unwrap();
+    let resting = read().await.unwrap();
+    let expected = |model: Option<&str>| {
+        json!({
+            "authority": {"interactionProfile":"structured_protocol", "binding": binding},
+            "model": model,
+        })
+    };
+    assert_eq!(original["selection"], expected(None));
+    assert_eq!(picked["selection"], expected(Some("gpt-5.4")));
+    assert_eq!(resting["selection"], expected(Some("gpt-5.4")));
+}
+
+#[tokio::test]
 async fn a_codex_chat_takes_a_pick_of_its_model_and_effort_without_a_restart() {
     let (_root, state, agent_id, binding, runtime) = codex_chat(None, true, None).await;
 

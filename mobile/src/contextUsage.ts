@@ -32,6 +32,7 @@ export function contextUsage(page?: Pick<AgentChatTimeline, "provider_id" | "con
   return {
     percent, used, capacity, warning: fraction >= 0.8,
     title: t("agentChat.contextUsed", { percent }),
-    detail: t("agentChat.contextTokens", { used, capacity }),
+    label: t("agentChat.context"),
+    detail: t("agentChat.contextTokens", { percent, used, capacity }),
   };
 }

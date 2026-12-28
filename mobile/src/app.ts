@@ -2155,8 +2155,8 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   async function copySessionInfo(open: RowInfo, text: string): Promise<void> {
-    if (!(await copyText(text)) || state.rowInfo !== open) return;
-    setState({ rowInfo: { ...open, copied: true }, banner: undefined });
+    if (!(await copyText(text)) || state.rowInfo?.key !== open.key) return;
+    setState({ rowInfo: { ...state.rowInfo, copied: true }, banner: undefined });
   }
 
   /**

@@ -87,15 +87,8 @@ impl<L: ChatBackend> ChatBackend for ChatsByProfile<L> {
         origin: Option<AgentInputOriginV1>,
         asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
-        // The in-process chat adapter serves only agent_conversation.*.
-        // The screen's backend transport can also inspect the selection
-        // on the local profile. Without it the counts stay off the phone.
-        let backend = if operation == crate::agent_chat_context::PROJECTION {
-            &self.screen
-        } else {
-            self.backend(profile_id)
-        };
-        backend.request(profile_id, operation, body, within, origin, asks)
+        self.backend(profile_id)
+            .request(profile_id, operation, body, within, origin, asks)
     }
 
     fn subscribe(
