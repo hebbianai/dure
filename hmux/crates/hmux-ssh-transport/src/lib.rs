@@ -69,7 +69,7 @@ mod transport;
 pub use attach::{
     AttachError, OutputBudget, OutputStop, RelayReceipt, RemoteAttach,
     attach_agent_prompt_over_ssh, attach_controller_over_ssh, attach_observer_over_ssh,
-    attach_over_ssh, attach_terminal_surface_over_ssh, connect_resizer_over_ssh,
+    attach_over_ssh, attach_terminal_surface_over_ssh, connect_over_ssh, connect_resizer_over_ssh,
     depart_gracefully_over_ssh, describe_attestation, relay_output,
 };
 pub use catalog::{
@@ -86,7 +86,11 @@ pub use catalog::{
     list_sessions_over_ssh, list_sessions_with_facts_over_ssh, source_control_status_over_ssh,
     write_session_input_over_ssh,
 };
-pub use catalog::{conversation, session_paste, session_resolution};
+pub use catalog::{
+    SESSION_PRESENCE_REQUEST_VERSION, SessionPresence, conversation,
+    list_sessions_with_standalone_exit_over_ssh, session_ended_over_ssh, session_paste,
+    session_resolution,
+};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves, end_connections};
 pub use error::{FailedJumpHost, ForwardRefusal, JumpHostFailure, SshTransportError};

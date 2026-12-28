@@ -347,6 +347,7 @@ fn failure_keeps_the_last_success_snapshot_fields() {
         captured_at: Some(100),
         attempted_at: Some(100),
         error: None,
+        signed_out: None,
         renewal: None,
         reading: CodexUsageReading {
             rate_limit_resets_available: None,

@@ -1834,6 +1834,41 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
     assert_eq!(rows.chat_served("chat-a", true, &Recovery::default()), None);
 }
 
+/// A chat agent that goes on by itself after a passing fault says so while it
+/// waits (#4529), and not beside another state.
+#[test]
+fn a_chat_agents_row_says_that_it_goes_on_after_a_passing_fault() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let fault = SessionRecoveryFault {
+        cause: Some("overloaded".into()),
+        attempt_id: Some("attempt-1".into()),
+    };
+    let recovery = Recovery {
+        fault_waits: [(
+            "chat-a".to_owned(),
+            FaultWait {
+                fault: fault.clone(),
+                continues_at_ms: Some(T0),
+            },
+        )]
+        .into(),
+        ..Recovery::default()
+    };
+    for (activity, attention, state, waits) in [
+        ("waiting", "none", "waiting", true),
+        ("working", "none", "working", false),
+        ("waiting", "error", "error", false),
+    ] {
+        rows.rows
+            .chat_read("chat-a", &chat_activity(activity, attention), Some(T0));
+        let served = rows.chat_served("chat-a", true, &recovery).unwrap();
+        assert_eq!(served.display_state.as_deref(), Some(state));
+        assert_eq!(served.recovery_fault, waits.then(|| fault.clone()));
+        assert_eq!(served.continues_at_ms, waits.then_some(T0));
+    }
+}
+
 /// A chat agent its usage limit stopped says when that limit resets, only
 /// beside the failure (#4588): not once it goes on, nor what an earlier
 /// screen said. One that rests after it says so with no reading of it.
@@ -1889,6 +1924,66 @@ fn a_chat_agents_row_says_when_the_limit_that_stopped_it_resets() {
         says("error", Some(1)),
         "a row the screen holds is the screen's"
     );
+}
+
+/// The row of a terminal agent that stands at its account's limit, as the
+/// wire carries it (#4708).
+fn at_limit(rows: &Rows, now_ms: u64, recovery: &Recovery) -> Value {
+    serde_json::to_value(rows.served_with("a", now_ms, recovery)).unwrap()
+}
+
+/// The backend's list of the agent `a` at the limit episode `attention_id` of
+/// the terminal `epoch`, which resets an hour after `T0`.
+fn limited(epoch: &str, attention_id: &str) -> Recovery {
+    let limit = row_state::LimitReached {
+        terminal_epoch: epoch.into(),
+        attention_id: attention_id.into(),
+        resets_at_ms: T0 + 3_600_000,
+    };
+    Recovery {
+        limits_reached: [(agent("a"), limit)].into(),
+        ..Recovery::default()
+    }
+}
+
+/// A terminal agent at Claude's own limit dialog travels as a turn that
+/// failed at the limit does, in the fields a phone already out reads: the
+/// error, its reset and no dialog. Any other episode or terminal, and a reset
+/// that passed, leave the dialog as an older computer sends it.
+#[test]
+fn a_terminal_agents_row_says_the_limit_its_backend_lists_it_at() {
+    let rows = Rows::new();
+    let mut dialog = reading(EPOCH, "waiting", "input_required", 0);
+    dialog.input_reason = Some(hmux_session_protocol::AgentInputReason::TerminalDialog);
+    rows.read("a", 1, dialog, T0);
+    let limit = limited(EPOCH, "attention-1");
+    let as_limit =
+        json!({"displayState": "error", "atLimit": true, "limitResetsAtMs": T0 + 3_600_000});
+    let as_dialog = json!({"displayState": "input", "terminalDialog": true});
+    assert_eq!(at_limit(&rows, T0, &limit), as_limit);
+    for none in [
+        Recovery::default(),
+        limited(EPOCH, "attention-2"),
+        limited("another-terminal", "attention-1"),
+    ] {
+        assert_eq!(at_limit(&rows, T0, &none), as_dialog, "{none:?}");
+    }
+    let passed = T0 + 3_600_000;
+    rows.rows.forget("a");
+    let mut dialog = reading(EPOCH, "waiting", "input_required", 0);
+    dialog.input_reason = Some(hmux_session_protocol::AgentInputReason::TerminalDialog);
+    rows.read("a", 2, dialog, passed);
+    assert_eq!(at_limit(&rows, passed, &limit), as_dialog);
+
+    // A turn that failed, with the reset the backend lists and without.
+    rows.read("a", 3, reading(EPOCH, "waiting", "error", 0), T0);
+    assert_eq!(at_limit(&rows, T0, &limit), as_limit);
+    let failed = json!({"displayState": "error"});
+    assert_eq!(at_limit(&rows, T0, &Recovery::default()), failed);
+    // The agent goes on, also before its backend's next look.
+    rows.read("a", 4, working(0), T0);
+    assert_eq!(at_limit(&rows, T0, &limit)["limitResetsAtMs"], Value::Null);
+    assert_eq!(at_limit(&rows, T0, &limit)["displayState"], "working");
 }
 
 /// The backend's word on an unconfirmed cloud turn stands beside what the

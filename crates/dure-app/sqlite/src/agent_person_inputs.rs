@@ -77,6 +77,25 @@ pub(crate) async fn record_on(
     Ok(())
 }
 
+/// Drops the person mark of `client_message_id` when its waiting fallback copy
+/// is taken back after the provider's event stream confirms the original.
+pub(crate) async fn drop_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    client_message_id: &dure_app::AgentClientMessageIdV1,
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query(
+        "DELETE FROM agent_person_inputs WHERE interaction_session_id = ?1 \
+         AND client_message_id = ?2",
+    )
+    .bind(session.as_str())
+    .bind(client_message_id.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("drop_agent_person_input", error))?;
+    Ok(())
+}
+
 /// SQL that is true when the person wrote to the agent after the timeline
 /// place `boundary` names: an alias with a conversation's
 /// `interaction_session_id`, `timeline_epoch` and `sequence`. That is a

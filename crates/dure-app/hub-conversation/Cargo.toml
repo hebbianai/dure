@@ -2,8 +2,8 @@
 name = "dure-hub-conversation"
 version = "0.1.0"
 edition = "2024"
-# As dure-provider-transcript, whose transcript pages this answers from.
-rust-version = "1.87"
+# As notify-types, which dure-provider-transcript's `follow` links.
+rust-version = "1.91"
 license = "Apache-2.0"
 publish = false
 description = "The rules the Dure desktop hub and hmux mobile-gateway answer a phone's Chat and terminal pastes by"

@@ -1163,6 +1163,15 @@ pub enum AgentTimelineMutationV1 {
     SettleHistory {
         settled_at_ms: i64,
     },
+    /// The provider's own event stream recorded that it accepted
+    /// `client_message_id` on this runtime (such as local Claude's
+    /// `user_message_accepted`, #4301). Settles a matching non-accepted turn
+    /// effect on this runtime as accepted and takes back any still-waiting
+    /// fallback copy (`<id>-queued`).
+    AcceptInput {
+        client_message_id: AgentClientMessageIdV1,
+        accepted_at_ms: i64,
+    },
 }
 
 impl AgentTimelineMutationV1 {
@@ -1228,6 +1237,7 @@ impl AgentTimelineMutationV1 {
                 timestamp("canceledAtMs", *canceled_at_ms)
             }
             Self::SettleHistory { settled_at_ms } => timestamp("settledAtMs", *settled_at_ms),
+            Self::AcceptInput { accepted_at_ms, .. } => timestamp("acceptedAtMs", *accepted_at_ms),
         }
     }
 }
@@ -1750,6 +1760,10 @@ pub struct AgentTimelineFailureV1 {
     /// it. None when Dure's own notice opened the turn, such as a move's,
     /// which nobody sends again.
     pub user_input: Option<String>,
+    /// Until when the failure is no news, because Dure repairs it or is about
+    /// to (#4529). Only a page read sets it, and only this backend reads it.
+    #[serde(skip)]
+    pub held_until_ms: Option<i64>,
 }
 
 impl AgentTimelineFailureV1 {

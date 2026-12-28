@@ -325,6 +325,7 @@ const HOST_CAPABILITIES: &[&str] = &[
     EXECUTION_LOCATION_PROJECTION_CAPABILITY,
     AGENT_IDENTITY_PROJECTION_CAPABILITY,
     AGENT_RUNTIME_STATE_CAPABILITY,
+    hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
     SCREEN_SNAPSHOT_PROFILE_CAPABILITY,
     AGENT_STATE_REPORT_CAPABILITY,
     AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
@@ -4431,7 +4432,7 @@ fn retryable_idle_retirement_reason(reason: SessionRetirementReceiptReason) -> b
 struct ClientRegistration {
     state: Arc<ServerState>,
     client_id: u64,
-    session_retirement_admin: bool,
+    counts_as_attachment: bool,
     owns_control: bool,
     active: bool,
 }
@@ -4440,13 +4441,13 @@ impl ClientRegistration {
     fn new(
         state: Arc<ServerState>,
         client_id: u64,
-        session_retirement_admin: bool,
+        counts_as_attachment: bool,
         owns_control: bool,
     ) -> Self {
         Self {
             state,
             client_id,
-            session_retirement_admin,
+            counts_as_attachment,
             owns_control,
             active: true,
         }
@@ -4455,7 +4456,7 @@ impl ClientRegistration {
     fn cleanup(&mut self) -> Result<()> {
         {
             let _attach = lock_attach_gate(&self.state.attach_gate);
-            if !self.session_retirement_admin {
+            if self.counts_as_attachment {
                 self.state.remove_attachment_locked(self.client_id)?;
             }
             self.state.subscribers.remove(self.client_id)?;
@@ -4475,7 +4476,7 @@ impl Drop for ClientRegistration {
             return;
         }
         let _attach = lock_attach_gate(&self.state.attach_gate);
-        if !self.session_retirement_admin {
+        if self.counts_as_attachment {
             if let Ok(mut attachments) = self.state.attachments.lock() {
                 attachments.remove(&self.client_id);
             }
@@ -4580,7 +4581,7 @@ fn serve_client(
         .read_frame(&codec)?
         .ok_or("Hmux client closed before hello")?
         .into_valid()?;
-    let FrameBody::Hello(hello) = hello_frame.body else {
+    let FrameBody::Hello(mut hello) = hello_frame.body else {
         return Err("first Hmux frame must be hello".into());
     };
     let attach_mode = match hello.requested_mode {
@@ -4620,6 +4621,7 @@ fn serve_client(
             RetryPosture::Never,
         );
     };
+    hello.restrict_runtime_state_capabilities();
     if let Err(rejection) = permit.promote(connection_class(
         &state,
         &hello.requested_mode,
@@ -4634,6 +4636,15 @@ fn serve_client(
             HOST_OVERLOAD_WRITE_TIMEOUT,
         );
         return Ok(ConnectionEnd::Rejected(rejection));
+    }
+    if !hello.valid_runtime_state_request() {
+        return refuse(
+            &codec,
+            &writer,
+            ErrorCode::AuthorizationDenied,
+            "runtime state delivery needs observer mode and agent_runtime_state_v1, without a reconnect cursor or snapshot profile",
+            RetryPosture::Never,
+        );
     }
     // A waiting hook attaches to nothing, so nothing below applies to it.
     if question_wait::is_requested(&state.common, &hello) {
@@ -4856,6 +4867,9 @@ fn serve_client(
             capability != hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY
         });
     }
+    let runtime_state_only = selected_capabilities.iter().any(|capability| {
+        capability == hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY
+    });
     let agent_runtime_state = selected_capabilities
         .iter()
         .any(|capability| capability == AGENT_RUNTIME_STATE_CAPABILITY);
@@ -4979,12 +4993,25 @@ fn serve_client(
     let queue = Arc::new(BoundedQueue::with_host_budget(
         SUBSCRIBER_QUEUE_MAX_RECORDS,
         SUBSCRIBER_QUEUE_MAX_ACCOUNTED_BYTES,
-        SUBSCRIBER_QUEUE_MAX_AGE,
+        // A waiting state remains valid until replaced, even behind an old
+        // identity. Record, byte and Host-wide limits still apply.
+        if runtime_state_only {
+            Duration::MAX
+        } else {
+            SUBSCRIBER_QUEUE_MAX_AGE
+        },
         Arc::clone(&state.resources),
     ));
     let receiver = queue.receiver();
     let backpressure = Arc::new(AtomicBool::new(false));
-    let delivery = if terminal_viewport_projection {
+    let delivery = if runtime_state_only {
+        SubscriberDelivery::new_runtime_state_only(
+            queue,
+            Arc::clone(&backpressure),
+            state.diagnostics.clone(),
+            snapshot_projection,
+        )
+    } else if terminal_viewport_projection {
         SubscriberDelivery::new_viewport(
             queue,
             Arc::clone(&backpressure),
@@ -5001,10 +5028,12 @@ fn serve_client(
             snapshot_projection,
         )
     };
+    let discrete_projections = terminal_viewport_projection || runtime_state_only;
+    let counts_as_attachment = !session_retirement_admin && !runtime_state_only;
     let mut viewport_worker = None;
     let (ack, reply, exit) = {
         let mut host = lock(&state.host)?;
-        let reply = if terminal_viewport_projection {
+        let reply = if discrete_projections {
             None
         } else {
             Some(attach_reply(
@@ -5016,16 +5045,16 @@ fn serve_client(
             )?)
         };
         let (inspection, tombstone) = host.inspect_metadata(&state.fence)?;
-        let initial_agent_identity = (terminal_viewport_projection && agent_identity)
+        let initial_agent_identity = (discrete_projections && agent_identity)
             .then(|| inspection.agent_identity.cloned())
             .flatten();
-        let initial_working_directory = (terminal_viewport_projection && working_directory_frame)
+        let initial_working_directory = (discrete_projections && working_directory_frame)
             .then(|| inspection.working_directory.cloned())
             .flatten();
-        let initial_agent_runtime_state = (terminal_viewport_projection && agent_runtime_state)
+        let initial_agent_runtime_state = (discrete_projections && agent_runtime_state)
             .then(|| inspection.agent_runtime_state.cloned())
             .flatten();
-        let initial_provider_conversation_identity = (terminal_viewport_projection
+        let initial_provider_conversation_identity = (discrete_projections
             && provider_conversation_identity)
             .then(|| inspection.provider_conversation_identity.cloned())
             .flatten();
@@ -5076,7 +5105,14 @@ fn serve_client(
                 }
             }
         };
-        if !session_retirement_admin {
+        // A completed epoch's exit must follow its queued semantic seed.
+        if runtime_state_only
+            && let Some(exit) = &exit
+            && !delivery.deliver(&mut PreparedFrame::new(FrameBody::Exit(exit.clone())))
+        {
+            return Err("Hmux runtime state exit queue is unavailable".into());
+        }
+        if counts_as_attachment {
             if let Err(error) = state.register_attachment_locked(client_id) {
                 drop(host);
                 drop(publish_order);
@@ -5088,7 +5124,7 @@ fn serve_client(
             .subscribers
             .insert(client_id, Arc::clone(&delivery), Some(permit))
         {
-            if !session_retirement_admin {
+            if counts_as_attachment {
                 let _ = state.remove_attachment_locked(client_id);
             }
             drop(host);
@@ -5125,7 +5161,10 @@ fn serve_client(
         };
         drop(host);
         drop(publish_order);
-        if let Some(viewport) = viewport_projection {
+        if let Some(mut viewport) = viewport_projection {
+            if hmux_runtime_contract::terminal_exit_tail_permitted(&ack.selected_capabilities) {
+                viewport.projection.request_exit_tail();
+            }
             match state.register_seeded_terminal_view_projection(
                 client_id,
                 viewport.projection,
@@ -5141,7 +5180,7 @@ fn serve_client(
                 Ok(worker) => viewport_worker = Some(worker),
                 Err(error) => {
                     let _ = state.subscribers.remove(client_id);
-                    if !session_retirement_admin {
+                    if counts_as_attachment {
                         let _ = state.remove_attachment_locked(client_id);
                     }
                     state.remove_terminal_surface(client_id);
@@ -5158,7 +5197,7 @@ fn serve_client(
     let mut registration = ClientRegistration::new(
         Arc::clone(&state),
         client_id,
-        session_retirement_admin,
+        counts_as_attachment,
         owns_control,
     );
     let current_output_seq = ack.current_output_seq;
@@ -5206,7 +5245,7 @@ fn serve_client(
             }
         }
     }
-    if let Some(exit) = exit {
+    if let Some(exit) = exit.filter(|_| !runtime_state_only) {
         send_body(&codec, &writer, frame_id, FrameBody::Exit(exit))?;
         frame_id += 1;
     }
@@ -5692,7 +5731,7 @@ fn client_read_loop(
                 }
                 application.response
             }
-            FrameBody::ScreenSnapshotRequest(request) => {
+            FrameBody::ScreenSnapshotRequest(request) if !delivery.runtime_state_only() => {
                 if request.expected_fence != state.fence {
                     FrameBody::Error(ErrorFrame {
                         origin_code: None,

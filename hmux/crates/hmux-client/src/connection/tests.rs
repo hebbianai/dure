@@ -1015,6 +1015,7 @@ fn viewport_seed_record() -> terminal_state_protocol::TerminalStateRecord {
                 input_output_timing: None,
                 find: None,
                 content_reduced: false,
+                exit_tail: None,
             },
         ))),
     }
@@ -2071,6 +2072,90 @@ fn terminal_surface_stages_latest_semantics_until_async_viewport_catches_up() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+fn runtime_state_only_requires_a_confirming_read_only_ack() {
+    let mut ack = hello_ack(&["agent_runtime_state_v1"]);
+    let attach = |ack| {
+        let (transport, _host) = relayed_transport(&[frame(1, FrameBody::HelloAck(ack))]);
+        LocalConnection::attach_over_transport(
+            transport,
+            fence(),
+            "secret".into(),
+            ConnectionOptions::runtime_state_only(),
+        )
+    };
+    assert!(matches!(
+        attach(ack.clone()),
+        Err(ClientError::MissingCapability {
+            capability: "agent_runtime_state_only_v1"
+        })
+    ));
+    ack.selected_capabilities
+        .push("agent_runtime_state_only_v1".into());
+    ack.lifecycle = LifecycleState::Controlling;
+    assert!(matches!(
+        attach(ack),
+        Err(ClientError::InconsistentStream { .. })
+    ));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn runtime_state_only_commits_at_ack_and_advances_without_a_viewport() {
+    use hmux_session_protocol::{
+        ProviderConversationIdentityProjection, ProviderConversationIdentitySource,
+    };
+    let ack = hello_ack(&[
+        "agent_runtime_state_only_v1",
+        "agent_runtime_state_v1",
+        "provider_conversation_identity_v1",
+    ]);
+    let (transport, mut host) = relayed_transport(&[frame(1, FrameBody::HelloAck(ack))]);
+    let mut connection = LocalConnection::attach_over_transport(
+        transport,
+        fence(),
+        "secret".into(),
+        ConnectionOptions::runtime_state_only()
+            .with_optional_capabilities(&["provider_conversation_identity_v1"]),
+    )
+    .unwrap();
+    assert_eq!(connection.attach_replay(), &AttachReplay::RuntimeStateOnly);
+    assert!(connection.initial_snapshot().is_none());
+    assert!(matches!(
+        connection.require_initial_snapshot(),
+        Err(ClientError::InconsistentStream {
+            reason: "This attach has no seeding snapshot"
+        })
+    ));
+    assert!(connection.initial_terminal_state().is_none());
+    assert!(connection.terminal_projection_handle().is_err());
+    assert!(connection.terminal_input_writer_capability().is_none());
+    let request = host.read_frame(&codec()).unwrap().unwrap();
+    let FrameBody::Hello(hello) = &request.frame().body else {
+        panic!("missing hello")
+    };
+    assert!(hello.requests_runtime_state_only() && hello.valid_runtime_state_request());
+    let identity =
+        FrameBody::ProviderConversationIdentity(ProviderConversationIdentityProjection {
+            fence: fence(),
+            revision: 1,
+            observed_through_output_seq: 500,
+            provider_id: "codex".into(),
+            conversation_id: "conversation".into(),
+            source: ProviderConversationIdentitySource::ProviderEvent,
+        });
+    host.write_frame(&codec().encode(&frame(2, identity.clone())).unwrap())
+        .unwrap();
+    assert_eq!(connection.read_body().unwrap(), identity);
+    host.write_frame(&codec().encode(&frame(3, identity)).unwrap())
+        .unwrap();
+    assert!(matches!(
+        connection.read_body(),
+        Err(ClientError::InconsistentStream { .. })
+    ));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn viewport_attach_does_not_require_legacy_snapshot_or_output_capabilities() {
     use hmux_runtime_contract::{
         TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
@@ -2242,6 +2327,37 @@ fn an_agent_prompt_attach_requires_one_selected_prompt_lane() {
             capability: hmux_session_protocol::AGENT_PROMPT_CAPABILITY,
         }
     ));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn exit_tail_is_optional_and_preserves_the_observer_profile() {
+    let options = crate::TerminalSurfaceAttachment::connection_options(
+        crate::TerminalSurfaceAccess::ReadOnly,
+        None,
+    );
+    let reader = attach_capability_profile(&options);
+    let hidden = attach_capability_profile(&options.with_terminal_exit_tail());
+    assert_eq!(reader.required, hidden.required);
+    assert!(
+        !reader
+            .requested
+            .iter()
+            .any(|c| c == "terminal_exit_tail_v1")
+    );
+    assert!(
+        hidden
+            .requested
+            .iter()
+            .any(|c| c == "terminal_exit_tail_v1")
+    );
+    assert_eq!(hidden.requested.len(), reader.requested.len() + 1);
+    assert!(
+        reader
+            .requested
+            .iter()
+            .all(|c| hidden.requested.contains(c))
+    );
 }
 
 #[cfg(feature = "terminal-state-stream")]
@@ -3039,6 +3155,55 @@ fn terminal_surface_delivery_replaces_viewports_across_fifo_receipts_and_events(
     };
     assert_eq!(latest.projection_revision, 3);
     assert_eq!(latest.title, "latest");
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn held_delivery_keeps_the_marked_multipart_exit_tail_before_exit() {
+    use terminal_state_protocol::terminal_state_record;
+
+    let (mut surface, mut host) = terminal_surface_with_live_host();
+    write_viewport_revision(&mut host, 2);
+    let mut last = viewport_record_at(3, "final");
+    let Some(terminal_state_record::Body::ViewportFrame(frame)) = last.body.as_mut() else {
+        unreachable!()
+    };
+    frame.exit_tail = Some(true);
+    let parts = viewport_frame_parts(&last, b"exit-tail");
+    assert!(parts.len() > 1);
+    for part in &parts {
+        write_opaque_payload(&mut host, part);
+    }
+    host.write_frame(
+        &codec()
+            .encode(&WireFrame {
+                protocol_version: PROTOCOL_V1,
+                frame_id: 100,
+                body: FrameBody::Exit(Exit {
+                    final_output_seq: 3,
+                    exit_code: Some(0),
+                    platform_status: None,
+                    reason: "done".into(),
+                }),
+            })
+            .unwrap(),
+    )
+    .unwrap();
+
+    let hold = HeldUntil(|| Instant::now() + Duration::from_secs(1));
+    for part in &parts {
+        let ConnectionRecord::TerminalState(delivered) =
+            surface.read_held_delivery_record(&hold).unwrap()
+        else {
+            panic!("exit overtook a viewport part");
+        };
+        assert_eq!(&delivered, part);
+    }
+    assert_eq!(surface.current_frame().viewport().exit_tail, Some(true));
+    let ConnectionRecord::Control(exit) = surface.read_held_delivery_record(&hold).unwrap() else {
+        panic!("missing exit after the marked batch");
+    };
+    assert!(matches!(exit.as_ref(), FrameBody::Exit(_)));
 }
 
 #[cfg(feature = "terminal-state-stream")]

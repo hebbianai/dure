@@ -1,5 +1,6 @@
 mod chat_limits;
 mod parent_account;
+mod passing_fault;
 mod provider_choice;
 mod quota_group;
 
@@ -1091,8 +1092,9 @@ async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
             inputs[0].input,
             format!(
                 "Your previous turn stopped at a usage limit. Dure moved this conversation to \
-                 another account, as requested; continue where you left off. {}",
-                crate::agent_recovery::ACCOUNT_MOVE_ENDED
+                 another account, as requested; continue where you left off. {}{}",
+                crate::agent_recovery::ACCOUNT_MOVE_ENDED,
+                agent_runtime_transition_apply::left_work::NOT_KNOWN
             )
         );
     }

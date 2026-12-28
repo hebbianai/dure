@@ -14,8 +14,8 @@ use dure_hub_protocol::agent_remove::{AgentRemoveRefusal, HubAgentRemoveResult};
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::git_status::BranchFacts;
 use dure_hub_protocol::session_account::{
-    AccountUsage, HubSessionAccountResult, SeparateLimitUsage, SessionAccountChoice,
-    SessionAccountOutcome, UsageWindow,
+    AccountSignedOut, AccountSignedOutObservation, AccountUsage, HubSessionAccountResult,
+    SeparateLimitUsage, SessionAccountChoice, SessionAccountOutcome, UsageWindow,
 };
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::{
@@ -1430,6 +1430,17 @@ struct HubSessionAccountChoiceReply {
     agent_ran: Option<bool>,
     #[serde(default)]
     unnamed: bool,
+    #[serde(default)]
+    signed_out: Option<HubAccountSignedOutReply>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HubAccountSignedOutReply {
+    #[serde(default)]
+    since_ms: Option<i64>,
+    #[serde(default)]
+    last_seen: Option<AccountSignedOutObservation>,
 }
 
 #[derive(Deserialize)]
@@ -1505,6 +1516,12 @@ impl HubSessionAccountReply {
                     .collect(),
                 agent_ran: choice.agent_ran,
                 unnamed: choice.unnamed,
+                signed_out: choice.signed_out.map(|signed_out| AccountSignedOut {
+                    since_ms: signed_out.since_ms.filter(|ms| *ms >= 0),
+                    last_seen: signed_out
+                        .last_seen
+                        .filter(|obs| *obs != AccountSignedOutObservation::Other),
+                }),
             })
             .collect();
         let mut result = HubSessionAccountResult::answered(self.outcome, accounts);

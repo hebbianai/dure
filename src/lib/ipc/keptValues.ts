@@ -1,0 +1,64 @@
+// The passwords and keys kept on this computer for a project (#4625), through
+// `src-tauri/src/hub/kept_values.rs`. No answer holds a value.
+import { invoke } from "@tauri-apps/api/core";
+import { readTeamError } from "@/lib/team/client/contract";
+import { count, each, moment, record, text } from "@/lib/team/client/wireReaders";
+import type { KeptGive } from "@/lib/team/client/secretActions";
+import type { KeptChoices, KeptValue, TeamOutcome } from "@/lib/team/teamModel";
+
+type KeptRequest =
+	| { do: "list"; target?: Record<string, unknown> }
+	| { do: "add"; folder: string; label: string; value: string }
+	| { do: "replace"; id: string; value: string }
+	| { do: "forget"; id: string }
+	| { do: "forgetProject"; folder: string; others: readonly string[] };
+
+const ask = async (request: KeptRequest) => record(await invoke<unknown>("kept_values", { request }));
+
+function readKept(value: unknown): KeptValue | undefined {
+	const entry = record(value);
+	if (!entry || !text(entry.id) || !text(entry.label) || !text(entry.project)) return undefined;
+	const given = record(entry.lastGiven);
+	return {
+		id: entry.id,
+		label: entry.label,
+		project: entry.project,
+		...(given && moment(given.atMs) && text(given.agent) ? { lastGiven: { atMs: given.atMs, agent: given.agent } } : {}),
+		...(entry.removing === true ? { removing: true as const } : {}),
+	};
+}
+
+async function outcome<Taken extends object>(asked: () => Promise<Taken>): Promise<TeamOutcome<Taken>> {
+	try {
+		return { taken: true, ...(await asked()) };
+	} catch (error) {
+		return { taken: false, notice: readTeamError(error).refused };
+	}
+}
+
+/** Everything kept, for Settings. */
+export const keptValues = () => outcome(async () => ({ values: each((await ask({ do: "list" }))?.values, readKept) }));
+
+/** What is kept for the project of the agent `target` names, as the backend
+ * has it; `undefined` when it has no project on record. */
+export async function keptFor(target: Record<string, unknown>): Promise<KeptChoices> {
+	const read = await outcome(async () => (await ask({ do: "list", target })) ?? {});
+	if (!read.taken) return read.notice.reason.startsWith("hosting.kept_") ? read : undefined;
+	const { project, values } = read as { project?: unknown; values?: unknown };
+	return text(project) && Array.isArray(values) ? { taken: true, project, values: each(values, readKept) } : undefined;
+}
+
+export const addKept = (folder: string, label: string, value: string) =>
+	outcome(async () => { await ask({ do: "add", folder, label, value }); return {}; });
+
+/** How many removals did not go through; each stays on the list. */
+const removal = (request: KeptRequest) =>
+	outcome(async () => { const left = (await ask(request))?.left; return { left: count(left) ? left : 1 }; });
+export const replaceKept = (id: string, value: string) => removal({ do: "replace", id, value });
+export const forgetKept = (id: string) => removal({ do: "forget", id });
+export const forgetKeptOfProject = (folder: string, others: readonly string[]) =>
+	removal({ do: "forgetProject", folder, others });
+
+/** Gives a kept value, or the typed one in `body` while keeping it. */
+export const giveKept = (body: Record<string, unknown>, how: KeptGive) =>
+	invoke<unknown>("kept_value_give", { body, ...how });

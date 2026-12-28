@@ -92,6 +92,7 @@ export interface ViewportFrameRecordOptions {
 	readonly hasMoreBefore?: boolean;
 	readonly hasMoreAfter?: boolean;
 	readonly contentReduced?: boolean;
+	readonly exitTail?: boolean;
 	readonly followTail?: boolean;
 	/** Explicit undefined models an unknown distance; omission keeps the default. */
 	readonly rowsFromTail?: bigint;
@@ -225,6 +226,7 @@ export function viewportFrameRecord(
 					emojiWidth: 2,
 				}),
 				throughEventId: options.throughEventId ?? 0n,
+				exitTail: options.exitTail,
 				followTail,
 				hasMoreBefore: options.hasMoreBefore ?? false,
 				hasMoreAfter: options.hasMoreAfter ?? false,
@@ -262,7 +264,7 @@ export function viewportFramePartRecords(
 	if (decoded.record.body.case !== "viewportFrame") {
 		throw new Error("viewport frame fixture is invalid");
 	}
-	const revision = decoded.record.body.value.projectionRevision;
+	const { projectionRevision: revision, appliedIntentSeq } = decoded.record.body.value;
 	const frameBytes = toBinary(ViewportFrameSchema, decoded.record.body.value);
 	const chunkSize = Math.ceil(frameBytes.byteLength / partCount);
 	const chunks: Uint8Array[] = [];
@@ -285,6 +287,7 @@ export function viewportFramePartRecords(
 						partCount,
 						totalFrameBytes: frameBytes.byteLength,
 						frameChunk: chunk,
+						appliedIntentSeq,
 						projectionRevision: revision,
 					}),
 				},

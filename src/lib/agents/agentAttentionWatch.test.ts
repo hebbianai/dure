@@ -1349,4 +1349,58 @@ describe("a request of an agent that another agent started goes to its lead firs
     // From the person's own shell.
     expect(held({ runParent: { sessionId: "s", workspaceId: "w" } })).toEqual({});
   });
+
+  it("shows a Chat agent's provider_error at once without holding it for terminal recovery (#4724)", () => {
+    const chatAgent = agentFixture({
+      id: "chat-a",
+      sessionId: "session-chat-a",
+      provider: "claude",
+      interactionProfile: {
+        schemaVersion: 1,
+        kind: "structured_protocol",
+        backendProfileId: "local",
+        interactionSessionId: "interaction-chat-a",
+      },
+    });
+    const baseActivity = {
+      agentId: "chat-a",
+      interactionSessionId: "interaction-chat-a",
+      lifecycle: "running" as const,
+      timelineEpoch: "timeline-1",
+      turnCompletedSequence: "0",
+    };
+    useAgentAttention.setState({ recoveryUnknown: { "chat-a": true } });
+    useStore.setState({
+      agents: [chatAgent],
+      agentActivity: { "chat-a": "working" },
+      sessionAgentRuntimeState: {},
+      structuredAgentRuntimeTiers: {
+        local: {
+          "chat-a": { ...baseActivity, activity: "working", attention: "none" },
+        },
+      },
+    });
+    const stop = installAgentAttentionWatch();
+    try {
+      useStore.setState({
+        structuredAgentRuntimeTiers: {
+          local: {
+            "chat-a": {
+              ...baseActivity,
+              activity: "waiting",
+              attention: "error",
+              attentionId: "failed-1",
+              turnFailure: { reason: "provider_error" },
+            },
+          },
+        },
+      });
+      const attention = useAgentAttention.getState();
+      expect(attention.displayStates["chat-a"]).toBe("error");
+      expect(attention.episodeKinds["chat-a"]).toBe("failure");
+    } finally {
+      stop();
+      useAgentAttention.setState({ recoveryUnknown: {} });
+    }
+  });
 });

@@ -35,7 +35,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-use super::{AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome};
+use super::{
+    AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome, SignedOutObservation,
+    SnapshotSignedOut,
+};
 use crate::login_usage::{LoginUsageLocation, LoginUsageV1, read_login_usage};
 
 const CACHE_SCHEMA_VERSION: u32 = 1;
@@ -1086,12 +1089,25 @@ pub fn apply_check<T>(
         Ok(reading) => {
             snapshot.captured_at = Some(attempted_at);
             snapshot.error = None;
+            snapshot.signed_out = None;
             snapshot.reading = reading;
         }
         Err(code) => {
             // The last success is never erased. The error describes only this
             // attempt, which the app shows as stale beside `captured_at`.
             snapshot.error = Some(code.to_string());
+            if let Some(observation) = SignedOutObservation::from_check_error(code) {
+                snapshot.signed_out = Some(match snapshot.signed_out {
+                    Some(existing) => SnapshotSignedOut {
+                        since: existing.since.min(attempted_at),
+                        last_seen: existing.last_seen.prefer(observation),
+                    },
+                    None => SnapshotSignedOut {
+                        since: attempted_at,
+                        last_seen: observation,
+                    },
+                });
+            }
         }
     }
 }

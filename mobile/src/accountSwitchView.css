@@ -60,7 +60,8 @@ button.account-sheet__row:active {
   background: var(--glass-chrome);
 }
 
-button.account-sheet__row:disabled {
+button.account-sheet__row:disabled,
+.account-sheet__row--disabled {
   opacity: 0.5;
 }
 
@@ -87,6 +88,11 @@ button.account-sheet__row:disabled {
  * Per line, since a model's own limit can be full while the account is not. */
 .account-sheet__detail--limited {
   color: var(--destructive);
+}
+
+/* The account in use is signed out: its agent waits on the person. */
+.account-sheet__detail--blocked {
+  color: var(--status-blocked);
 }
 
 /* The account in use, or the one a switch waits for: a choice, not work

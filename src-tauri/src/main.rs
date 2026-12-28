@@ -53,6 +53,12 @@ mod hmux_exact_termination;
 #[cfg(windows)]
 mod hmux_input_contract;
 #[cfg(windows)]
+#[allow(
+    dead_code,
+    reason = "only the team module uses it on Windows, which has no commands there yet (#1422)"
+)]
+mod keystore;
+#[cfg(windows)]
 mod launch_environment;
 #[cfg(windows)]
 mod login_shell;

@@ -1454,10 +1454,40 @@ fn the_first_ordered_start_settles_startup_keys_but_not_a_persons_prompt() {
             replay.fresh_prompt_spent(&fresh_agent_prompt_target()),
             pending
         );
-        if !pending {
-            assert!(replay.has_agent_runtime_state());
-        }
+        assert!(replay.has_agent_runtime_state());
     }
+}
+
+#[test]
+fn an_ordered_start_publishes_state_without_taking_a_prompt_or_its_following_draft() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    let read = ProgramStatusRead::Unsettled;
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::inserted("/compact"), read)
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+        .unwrap();
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::inserted("x"), read)
+        .unwrap();
+
+    let (fold, _, _) = replay
+        .apply_agent_state_report_with_identity(ordered_start(), None)
+        .unwrap();
+    assert_eq!(applied(fold).activity, AgentRuntimeActivity::Waiting);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert!(replay.fresh_prompt_spent(&fresh_agent_prompt_target()));
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(1), read)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    assert!(!replay.is_semantically_quiescent());
+
+    replay
+        .apply_agent_state_report(causal(2, "turn", false))
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
 }
 
 #[test]

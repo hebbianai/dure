@@ -7,3 +7,20 @@ export function chosenPlace(result) {
   if (destination?.kind === "here") return typeof destination.why?.reason === "string" ? destination : undefined;
   return destination?.kind === "cloud" ? destination : undefined;
 }
+
+/** What a repeated start is told when the cloud surely never had its task:
+ * why, for which login, and the agent and the start that waited for it. */
+export function refusedStart(destination) {
+  const refused = destination?.kind === "cloud" ? destination.refused : undefined;
+  return typeof refused?.code === "string" && typeof refused.agentId === "string" &&
+    typeof refused.operationId === "string" ? refused : undefined;
+}
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** The key of the start that goes on here instead: always the same one, so a
+ * repeated start finds that agent and makes no other. One from a UUID stays a
+ * UUID, since `made_by_new` (agent_start.rs) knows a person's start by that. */
+export const hereKey = (idempotencyKey) => UUID.test(idempotencyKey)
+  ? ((parseInt(idempotencyKey[0], 16) + 8) % 16).toString(16) + idempotencyKey.slice(1)
+  : `${idempotencyKey}-here`;
