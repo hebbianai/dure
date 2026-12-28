@@ -293,13 +293,25 @@ function volumeLines(result) {
   ];
 }
 
+function isBuildOutputIncomplete(checkout) {
+  return checkout.buildOutputIncomplete === true;
+}
+
 /** One line per checkout: what it holds, where it is and its state. */
 function checkoutRow(storage, checkout, backendId, holderId) {
+  const incomplete = isBuildOutputIncomplete(checkout);
+  const size = incomplete
+    ? (checkout.buildOutputBytes > 0 ? `≥${formatBytes(checkout.buildOutputBytes)}` : "—")
+    : formatBytes(checkout.buildOutputBytes);
+  const baseState = checkoutState(checkout, backendId, holderId);
+  const state = incomplete && !baseState
+    ? (checkout.buildOutputBytes > 0 ? "not measured in full" : "not measured")
+    : baseState;
   return {
     bytes: checkout.buildOutputBytes,
-    size: formatBytes(checkout.buildOutputBytes),
+    size,
     label: checkoutLabel(storage, checkout),
-    state: checkoutState(checkout, backendId, holderId),
+    state,
   };
 }
 
@@ -329,12 +341,14 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
   const { storage } = repository;
   lines.push(`  ${storage.repositoryPath}`);
   const left = unmeasured(repository);
+  const incompleteBuildOutputs = storage.checkouts.filter(isBuildOutputIncomplete).length;
+  const incompleteCount = left.length + incompleteBuildOutputs;
   const rows = [
     ...storage.checkouts.map((checkout) => checkoutRow(storage, checkout, backendId, holderId)),
     ...left.map((checkout) => unmeasuredRow(storage, checkout)),
   ].sort((one, other) => other.bytes - one.bytes);
   const building = rows.filter((row) => row.bytes > 0);
-  lines.push(buildOutputLine(building, left.length, rows.length));
+  lines.push(buildOutputLine(building, incompleteCount, rows.length));
   const ordered = all ? rows : building;
   const shown = all ? ordered : ordered.slice(0, LARGEST_ROWS);
   const sizeWidth = Math.max(9, ...shown.map((row) => row.size.length));
@@ -367,7 +381,7 @@ function repositoryLines(result, repository, { all, backendId, holderId }) {
         " (merged, unused; code stays)",
     );
   }
-  const alone = left.length > 0 ? aloneCommand(result, repository, ["storage"], backendId) : null;
+  const alone = incompleteCount > 0 ? aloneCommand(result, repository, ["storage"], backendId) : null;
   if (alone) lines.push(`  Measure it alone: ${alone}`);
   return lines;
 }
@@ -382,7 +396,13 @@ export function formatStorage(result, { all = false, backendId, timeLimitMs, hol
     return [...backupLines, "No projects are registered on this backend."].join("\n");
   }
   const lines = [...volumeLines(result), ...backupLines];
-  if (result.repositories.some((repository) => unmeasured(repository).length > 0)) {
+  if (
+    result.repositories.some(
+      (repository) =>
+        unmeasured(repository).length > 0 ||
+        (repository.storage?.checkouts ?? []).some(isBuildOutputIncomplete),
+    )
+  ) {
     lines.push(
       `Not complete: time ran out after ${seconds(timeLimitMs)}. A size with ≥ is what was read by then.`,
     );

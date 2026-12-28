@@ -350,9 +350,84 @@ fn stopping_after_the_status_pass_offers_all_worktrees_without_labels_or_sizes()
     let labeled_clean = named(&labeled, "clean");
     assert_eq!(labeled_clean.reclaim.as_ref().unwrap().hold, None);
     assert_eq!(labeled_clean.reclaim.as_ref().unwrap().size_bytes, None);
+    assert!(
+        labeled_clean.build_output_incomplete,
+        "skipped size walk must mark build_output_incomplete"
+    );
     assert_eq!(
         labeled_clean.reclaim_reason,
         Some(GitCheckoutReclaimReason::Merged)
+    );
+}
+
+#[test]
+fn completed_build_output_walk_is_kept_when_another_walk_stops() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let repository = Repository::new();
+    fs::write(repository.root.join(".gitignore"), "target/\n.env\n").unwrap();
+    git(&repository.root, &["add", ".gitignore"]);
+    git(&repository.root, &["commit", "-m", "ignore target and env"]);
+
+    // Two merged, unused linked worktrees kept for non-regenerable `.env`
+    // (or dirty) so Phase 2a skips them and Phase 2b walks their CACHEDIR.TAG
+    // target/ directories. Make them dirty so they enter Phase 2b (not 2a).
+    let first = repository.finished_checkout("dirty-first");
+    fs::write(first.join("untracked.txt"), "keep\n").unwrap();
+    let first_target = first.join("target");
+    fs::create_dir_all(&first_target).unwrap();
+    fs::write(
+        first_target.join("CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+    fs::write(first_target.join("artifact.bin"), vec![1_u8; 4096]).unwrap();
+
+    let second = repository.finished_checkout("dirty-second");
+    fs::write(second.join("untracked.txt"), "keep\n").unwrap();
+    let second_target = second.join("target");
+    fs::create_dir_all(&second_target).unwrap();
+    fs::write(
+        second_target.join("CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+    for index in 0..40 {
+        fs::write(
+            second_target.join(format!("blob-{index}.bin")),
+            vec![2_u8; 256],
+        )
+        .unwrap();
+    }
+
+    // Stop midway through Phase 2b: enough checks for Phase 1 + one worktree's
+    // small walk, then trip `stopped()` before the larger walk finishes.
+    let listing = list_checkouts(&repository.root, &[]).unwrap();
+    let mut kept_completed = false;
+    for limit in 1..120usize {
+        let calls = AtomicUsize::new(0);
+        let tripped = AtomicBool::new(false);
+        let storage = listing.measure_reclaim(|| {
+            if calls.fetch_add(1, Ordering::Relaxed) >= limit {
+                tripped.store(true, Ordering::Relaxed);
+                true
+            } else {
+                false
+            }
+        });
+        if tripped.load(Ordering::Relaxed)
+            && storage
+                .checkouts
+                .iter()
+                .any(|entry| !entry.reclaimable_build_outputs.is_empty())
+        {
+            kept_completed = true;
+            break;
+        }
+    }
+    assert!(
+        kept_completed,
+        "a worktree that completed its build-output walk must keep its reclaimable_build_outputs even when stopped() trips before the batch joins"
     );
 }
 
@@ -401,8 +476,16 @@ fn a_protected_project_inside_a_finished_worktree_holds_it() {
 #[test]
 fn snapshot_classification_matches_live_authority_across_states() {
     let repository = Repository::new();
+    fs::write(repository.root.join(".gitignore"), ".env\n").unwrap();
+    git(&repository.root, &["add", ".gitignore"]);
+    git(&repository.root, &["commit", "-m", "ignore env"]);
+
     let running = repository.running_checkout("running");
     let finished = repository.finished_checkout("finished");
+    let dirty = repository.finished_checkout("dirty");
+    fs::write(dirty.join("untracked.txt"), "wip\n").unwrap();
+    let ignored = repository.finished_checkout("ignored");
+    fs::write(ignored.join(".env"), "SECRET=1\n").unwrap();
     let retained = repository.finished_checkout("retained");
     let retained_claim = crate::checkout_fixture::operation("retained-dir");
     crate::retain_working_directory(&retained, &retained_claim).unwrap();
@@ -419,6 +502,32 @@ fn snapshot_classification_matches_live_authority_across_states() {
     );
 
     let storage = inspect(&repository);
+    let worktrees = crate::reclaim::repository_worktrees(&repository.root).unwrap();
+    let occupants = worktrees.occupants(&[]);
+    for worktree in &worktrees.linked {
+        let canonical = dunce::canonicalize(&worktree.path).unwrap();
+        let snapshot_candidate = storage
+            .checkouts
+            .iter()
+            .find(|entry| Path::new(&entry.path) == canonical)
+            .expect("every linked worktree appears in storage.checkouts")
+            .reclaim
+            .as_ref();
+        let live_candidate = crate::reclaim::classify(&repository.root, worktree, &occupants);
+        match (snapshot_candidate, live_candidate) {
+            (Some(snap), Some(live)) => {
+                assert_eq!(snap.instance, live.instance, "{canonical:?}");
+                assert_eq!(snap.branch, live.branch, "{canonical:?}");
+                assert_eq!(snap.hold, live.hold, "{canonical:?}");
+                assert_eq!(snap.ignored_files, live.ignored_files, "{canonical:?}");
+            }
+            (None, None) => {}
+            (snap, live) => panic!(
+                "snapshot and live classify disagreed on {canonical:?}: snapshot={snap:?}, live={live:?}"
+            ),
+        }
+    }
+
     assert_eq!(
         named(&storage, "running").reclaim.as_ref().unwrap().hold,
         Some(GitCheckoutReclaimHold::InUse)
@@ -431,23 +540,16 @@ fn snapshot_classification_matches_live_authority_across_states() {
         named(&storage, "finished").reclaim.as_ref().unwrap().hold,
         None
     );
-    assert!(named(&storage, "foreign").reclaim.is_none());
-
-    let scan = crate::scan_reclaimable_checkouts(&repository.root, &[]).unwrap();
-    assert_eq!(scan.checkouts.len(), 3);
-    assert!(scan.checkouts.iter().any(|c| {
-        Path::new(&c.instance.canonical_path) == running
-            && c.hold == Some(GitCheckoutReclaimHold::InUse)
-    }));
-    assert!(scan.checkouts.iter().any(|c| {
-        Path::new(&c.instance.canonical_path) == retained
-            && c.hold == Some(GitCheckoutReclaimHold::InUse)
-    }));
-    assert!(
-        scan.checkouts
-            .iter()
-            .any(|c| { Path::new(&c.instance.canonical_path) == finished && c.hold.is_none() })
+    assert_eq!(
+        named(&storage, "dirty").reclaim.as_ref().unwrap().hold,
+        Some(GitCheckoutReclaimHold::Dirty)
     );
+    assert_eq!(
+        named(&storage, "ignored").reclaim.as_ref().unwrap().hold,
+        Some(GitCheckoutReclaimHold::IgnoredFiles)
+    );
+    assert!(named(&storage, "foreign").reclaim.is_none());
+    let _ = (&running, &finished, &dirty, &ignored);
     crate::release_working_directory(&retained_claim).unwrap();
 }
 

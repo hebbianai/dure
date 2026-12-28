@@ -85,6 +85,10 @@ impl GitCheckoutVolume {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitCheckoutStorageEntry {
@@ -94,6 +98,11 @@ pub struct GitCheckoutStorageEntry {
     /// The repository's own checkout rather than a linked worktree.
     pub main: bool,
     pub build_output_bytes: u64,
+    /// True when the size walk for this checkout was skipped or stopped
+    /// before completion (`build_output_bytes` is a lower bound, or `0` when
+    /// no walk ran). Omitted when measured in full.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub build_output_incomplete: bool,
     /// Present for a linked worktree the product created.
     pub reclaim: Option<GitCheckoutReclaimCandidate>,
     /// Present when `reclaim` offers it for removal.
@@ -233,6 +242,7 @@ impl GitCheckoutListing {
                 branch: worktree.branch_name(),
                 main,
                 build_output_bytes: 0,
+                build_output_incomplete: false,
                 reclaim,
                 reclaim_reason,
                 reclaimable_build_outputs: Vec::new(),
@@ -362,12 +372,35 @@ impl GitCheckoutListing {
             })
             .collect();
         let whole_walks = in_parallel(&walkable, &stopped, |&i| {
-            measure(&items[i].path, Measure::Everything, &stopped)
+            let item = &items[i];
+            let walk = measure(&item.path, Measure::Everything, &stopped);
+            match walk {
+                Ok(usage) => {
+                    let reclaimable_build_outputs = if scope != MeasureScope::WorktreesOnly
+                        && !usage.incomplete
+                        && !usage.holds_repository
+                        && can_have_reclaimable_build_outputs(
+                            &ctx,
+                            &item.path,
+                            item.worktree.locked,
+                            item.entry.reclaim.as_ref(),
+                            item.observed.as_ref(),
+                            item.worktree.head.as_deref(),
+                            item.worktree.branch.is_some(),
+                        ) {
+                        collect_reclaimable_build_outputs(&item.path, &usage.build_output_sizes)
+                    } else {
+                        Vec::new()
+                    };
+                    Ok((usage, reclaimable_build_outputs))
+                }
+                Err(partial) => Err(partial),
+            }
         });
         for (i, walk) in walkable.into_iter().zip(whole_walks) {
-            if let Some(Ok(usage)) = walk {
+            if let Some(Ok((usage, reclaimable_build_outputs))) = walk {
                 let item = &mut items[i];
-                item.measured = true;
+                item.measured = !usage.incomplete;
                 item.entry.build_output_bytes = usage.build_output_bytes;
                 if let Some(candidate) = item.entry.reclaim.as_mut() {
                     settle_removable(candidate, &usage);
@@ -375,29 +408,15 @@ impl GitCheckoutListing {
                         item.entry.reclaim_reason = None;
                     }
                 }
-                if scope != MeasureScope::WorktreesOnly
-                    && !usage.incomplete
-                    && !stopped()
-                    && can_have_reclaimable_build_outputs(
-                        &ctx,
-                        &item.path,
-                        item.worktree.locked,
-                        item.entry.reclaim.as_ref(),
-                        item.observed.as_ref(),
-                        item.worktree.head.as_deref(),
-                        item.worktree.branch.is_some(),
-                    )
-                {
-                    item.entry.reclaimable_build_outputs =
-                        collect_reclaimable_build_outputs(&item.path, &usage.build_output_sizes);
-                }
+                item.entry.reclaimable_build_outputs = reclaimable_build_outputs;
             } else if let Some(Err(partial)) = walk {
                 items[i].entry.build_output_bytes = partial.build_output_bytes;
             }
         }
         // Phase 2b (`All` / `ReclaimOnly`): merged, unused linked worktrees
-        // not offered whole (#2685). Both candidacy checks (`git merge-tree`)
-        // and build-output walks run in parallel and respect `stopped()`.
+        // not offered whole (#2685). Each worker completes candidate validation
+        // and collection before joining so earlier completed walks are never
+        // discarded if a later walk hits `stopped()`.
         if scope != MeasureScope::WorktreesOnly && !stopped() {
             let unmeasured_linked: Vec<usize> = items
                 .iter()
@@ -417,21 +436,25 @@ impl GitCheckoutListing {
                 ) {
                     return None;
                 }
-                Some(measure(&item.path, Measure::BuildOutput, &stopped))
+                match measure(&item.path, Measure::BuildOutput, &stopped) {
+                    Ok(usage) => {
+                        let candidates = if usage.incomplete {
+                            Vec::new()
+                        } else {
+                            collect_reclaimable_build_outputs(&item.path, &usage.build_output_sizes)
+                        };
+                        Some(Ok((usage, candidates)))
+                    }
+                    Err(partial) => Some(Err(partial)),
+                }
             });
             for (i, result) in unmeasured_linked.into_iter().zip(walks) {
                 match result.flatten() {
-                    Some(Ok(usage)) => {
+                    Some(Ok((usage, candidates))) => {
                         let item = &mut items[i];
-                        item.measured = true;
+                        item.measured = !usage.incomplete;
                         item.entry.build_output_bytes = usage.build_output_bytes;
-                        if !usage.incomplete && !stopped() {
-                            item.entry.reclaimable_build_outputs =
-                                collect_reclaimable_build_outputs(
-                                    &item.path,
-                                    &usage.build_output_sizes,
-                                );
-                        }
+                        item.entry.reclaimable_build_outputs = candidates;
                     }
                     Some(Err(partial)) => {
                         items[i].entry.build_output_bytes = partial.build_output_bytes;
@@ -453,6 +476,7 @@ impl GitCheckoutListing {
             for (i, walk) in remaining.into_iter().zip(walks) {
                 match walk {
                     Some(Ok(usage)) => {
+                        items[i].measured = !usage.incomplete;
                         items[i].entry.build_output_bytes = usage.build_output_bytes;
                     }
                     Some(Err(partial)) => {
@@ -460,6 +484,11 @@ impl GitCheckoutListing {
                     }
                     None => {}
                 }
+            }
+        }
+        if scope == MeasureScope::All {
+            for item in &mut items {
+                item.entry.build_output_incomplete = !item.measured;
             }
         }
         storage.checkouts = items.into_iter().map(|item| item.entry).collect();

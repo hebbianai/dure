@@ -847,4 +847,53 @@ describe("dure storage refusals", () => {
     expect(removed).toContain("removed .worktrees/unsized (31.0 GiB)");
     expect(fake.requests[1].operation).toBe("storage.reclaim");
   });
+
+  it("distinguishes unknown and partial build-output sizes when Phase 2 stops with empty unmeasured", async () => {
+    const unknownOnly = sample();
+    unknownOnly.repositories[0].storage.unmeasured = [];
+    unknownOnly.repositories[0].storage.checkouts = [
+      {
+        path: "/work/app",
+        branch: "main",
+        main: true,
+        buildOutputBytes: 0,
+        buildOutputIncomplete: true,
+        reclaim: null,
+        reclaimReason: null,
+      },
+      {
+        ...linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+        buildOutputIncomplete: true,
+      },
+    ];
+    const { text: unknownText } = await run(["--all"], backend(unknownOnly));
+    expect(unknownText).toContain("Not complete: time ran out");
+    expect(unknownText).toContain("Build output unknown; 2 of 2 checkouts not measured in time");
+    expect(unknownText).toMatch(/—  main\s+not measured/u);
+    expect(unknownText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
+    expect(unknownText).not.toContain("0 KiB in 0 of 2 checkouts");
+
+    const partial = sample();
+    partial.repositories[0].storage.unmeasured = [];
+    partial.repositories[0].storage.checkouts = [
+      {
+        path: "/work/app",
+        branch: "main",
+        main: true,
+        buildOutputBytes: 12 * GIB,
+        buildOutputIncomplete: true,
+        reclaim: null,
+        reclaimReason: null,
+      },
+      {
+        ...linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+        buildOutputIncomplete: true,
+      },
+    ];
+    const { text: partialText } = await run(["--all"], backend(partial));
+    expect(partialText).toContain("Build output at least 12.0 GiB; 2 of 2 checkouts not measured in time");
+    expect(partialText).toMatch(/≥12\.0 GiB  main\s+not measured in full/u);
+    expect(partialText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
+    expect(partialText).toContain("Reclaimable 1 worktree");
+  });
 });
