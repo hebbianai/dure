@@ -2589,6 +2589,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
         hmux_host::terminal_replay::ProgramStatusAdapter {
             is_open_review: dure_provider_hooks::program_status::is_open_review,
             ends_turn: dure_provider_hooks::program_status::ends_turn,
+            silenced: false,
         },
     )?;
     if let Some(start) = provider_start::expected(

@@ -15,7 +15,8 @@
 //! program slow to take the first finds an empty prompt and does nothing.
 //! Text that begins with `/` is left alone: a slow command may open a picker,
 //! which would take that Enter. So is a program that reports no status of its
-//! own, and a line whose prompt no rule closes, which the Host cannot tell
+//! own, unless only the terminal keeps it from doing so, as a Windows ConPTY
+//! does Claude Code (`ProgramStatusAdapter::silenced`, #4750), and a line whose prompt no rule closes, which the Host cannot tell
 //! from other text.
 //!
 //! The line is read as the program draws, and only once a frame is complete
@@ -317,7 +318,7 @@ impl TerminalReplay {
 
     /// Whether an Enter written now would submit the message and nothing else.
     fn left_message_takes_enter(&self) -> bool {
-        self.program_state().is_some()
+        self.program_speaks_status()
             && self.enter_reaches_agents_line()
             && self
                 .sent_message
