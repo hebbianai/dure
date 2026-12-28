@@ -1,8 +1,12 @@
 import { agentBackendProfileId, agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { buildQuickDispatchPrompt } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
+import { buildQuickDispatchPrompt, quickDispatchPromptByteLength } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
 import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
-import { agentInputNotWritten, sendHmuxAgentCommandInput } from "@/lib/sessions/managed/managedAgentInput";
+import {
+	agentInputNotWritten,
+	MAX_MANAGED_AGENT_INPUT_BYTES,
+	sendHmuxAgentCommandInput,
+} from "@/lib/sessions/managed/managedAgentInput";
 import type { TeamDraftFile } from "@/lib/team/teamModel";
 import { sameRemoteManagedBinding } from "@/lib/terminal/managedBindingEquality";
 import { isRemoteHmuxPaneBinding, type RemoteHmuxManagedPaneBindingV1 } from "@/lib/terminal/terminalBinding";
@@ -27,12 +31,21 @@ export function currentWorkTerminal({ profile, agentId }: { profile: string; age
 	return writesToWorkTerminal(agent, state === "exited") ? agent : undefined;
 }
 
+const TOO_LONG: WriteFirstOutcome = { taken: false, notice: { reason: "terminal.too_long" } };
+
+function exceedsTerminalLimit(text: string) {
+	// Submitting the message adds one byte for Enter.
+	return quickDispatchPromptByteLength(text) + 1 > MAX_MANAGED_AGENT_INPUT_BYTES;
+}
+
 export async function writeWorkTerminal(
 	agent: TerminalAgent,
 	body: string,
 	files: readonly TeamDraftFile[],
 ): Promise<WriteFirstOutcome> {
-	let text = body;
+	// Skip the upload if the text alone cannot fit. Only the server knows the final paths.
+	let text = files.length ? body.trim() : body;
+	if (exceedsTerminalLimit(text)) return TOO_LONG;
 	if (files.length) {
 		const uploads = files.flatMap(({ fileName, dataB64 }) =>
 			dataB64 === undefined ? [] : [{ fileName, dataB64 }],
@@ -44,6 +57,7 @@ export async function writeWorkTerminal(
 		} catch {
 			return { taken: false, notice: { reason: "hosting.upload_lost" } };
 		}
+		if (exceedsTerminalLimit(text)) return TOO_LONG;
 		// A replacement session must never receive the previous one's files.
 		const current = currentWorkTerminal({ profile: agentBackendProfileId(agent), agentId: agent.id });
 		if (!sameRemoteManagedBinding(current?.runtimeBinding, agent.runtimeBinding))

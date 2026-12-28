@@ -159,6 +159,7 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["terminal.changed", "agents.nativeChat.error.changed"],
 	["terminal.refused", "agents.nativeChat.error.refused"],
 	["terminal.unconfirmed", "work.conversation.terminalUnconfirmed"],
+	["terminal.too_long", "work.conversation.terminalTooLong"],
 	// What this computer's backend, as the home of its agents, would not do.
 	["home.unknown_agent", "team.notice.agentUnknown"],
 	["hosting.agent_unknown", "team.notice.agentUnknown"],

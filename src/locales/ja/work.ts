@@ -98,6 +98,7 @@ export const work: Record<string, string> = {
 	"work.conversation.nothingYet": "まだ何もありません。このエージェントからのメッセージはここに表示されます。",
 	"work.conversation.inTerminal": "このエージェントとの会話はターミナルにあります。",
 	"work.conversation.terminalUnconfirmed": "メッセージが届いている可能性があるので、再送する前にターミナルを確認してください。",
+	"work.conversation.terminalTooLong": "メッセージが長すぎてターミナルに送れません。短くするか、分けて送ってください。",
 	"work.conversation.resting": "{time}から休止中です。メッセージを送ると再開します。",
 	"work.conversation.reading": "読み込み中…",
 	"work.conversation.unreachable": "{server} に接続できません。",

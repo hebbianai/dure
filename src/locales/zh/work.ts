@@ -98,6 +98,7 @@ export const work: Record<string, string> = {
 	"work.conversation.nothingYet": "这里还没有内容。此智能体发给你的消息会显示在这里。",
 	"work.conversation.inTerminal": "与此智能体的对话在它的终端里。",
 	"work.conversation.terminalUnconfirmed": "消息可能已送达，请先查看终端再决定是否重发。",
+	"work.conversation.terminalTooLong": "消息太长，无法发送到终端。请缩短内容或分段发送。",
 	"work.conversation.resting": "自 {time} 起休息中。发送消息即可唤醒。",
 	"work.conversation.reading": "正在读取…",
 	"work.conversation.unreachable": "无法连接 {server}。",

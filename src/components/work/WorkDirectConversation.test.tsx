@@ -377,6 +377,21 @@ describe("writing to an agent over the app's SSH connection (#5113)", () => {
 		expect(document.activeElement).toBe(box());
 	});
 
+	it("keeps Korean text one byte over the terminal limit and explains why it was not sent", async () => {
+		const submit = vi.spyOn(input, "sendHmuxAgentCommandInput").mockResolvedValue(receipt);
+		render(<WorkDirectConversation row={row} />);
+		// Each syllable takes three UTF-8 bytes. Enter is one more byte.
+		const body = "한".repeat(input.MAX_MANAGED_AGENT_INPUT_BYTES / 3);
+		fireEvent.change(box(), { target: { value: body } });
+		await act(async () => { send(); });
+		expect(submit).toHaveBeenCalledTimes(0);
+		expect(directConversations().openWith).not.toHaveBeenCalled();
+		expect(box().value).toBe(body);
+		expect(box().readOnly).toBe(false);
+		expect(screen.getByText(t("work.conversation.terminalTooLong"))).toBeTruthy();
+		expect(screen.queryByTestId("terminal")).toBeNull();
+	});
+
 	it("leaves a different conversation alone when the terminal confirms a write", async () => {
 		const { submit, confirm } = pendingWrite();
 		const other = agent("other", { provider: "gemini" });

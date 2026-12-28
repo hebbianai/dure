@@ -75,6 +75,35 @@ describe("Work's first message to a terminal agent", () => {
 		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, "For the terminal", true);
 	});
 
+	it("refuses an oversized body before uploading any files", async () => {
+		const save = vi.spyOn(transfer, "saveSessionFiles").mockResolvedValue(["/tmp/server/shot.png"]);
+		const body = `${"한".repeat(input.MAX_MANAGED_AGENT_INPUT_BYTES / 3)}a`;
+		change(place, () => ({ body, files: [file] }));
+		expect(await send()).toEqual({ taken: false, kept: false });
+		expect(save).not.toHaveBeenCalled();
+		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
+		expect(draft()).toMatchObject({ body, files: [file], sending: false });
+		expect(noticeText(draft().notice!, undefined)).toBe(t("work.conversation.terminalTooLong"));
+	});
+
+	it("counts the server path and Enter and accepts a write exactly at the limit", async () => {
+		const paths = ["/tmp/사진/shot.png"];
+		vi.spyOn(transfer, "saveSessionFiles").mockResolvedValue(paths);
+		const suffix = buildQuickDispatchPrompt("x", paths).slice(1);
+		const body = "a".repeat(input.MAX_MANAGED_AGENT_INPUT_BYTES - new TextEncoder().encode(suffix).byteLength);
+		change(place, () => ({ body, files: [file] }));
+		expect(await send()).toEqual({ taken: false, kept: false });
+		expect(input.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
+		expect(draft()).toMatchObject({ body, files: [file], sending: false });
+		expect(noticeText(draft().notice!, undefined)).toBe(t("work.conversation.terminalTooLong"));
+
+		const shorter = body.slice(1);
+		change(place, () => ({ body: shorter }));
+		expect(await send()).toEqual({ taken: true, kept: false });
+		expect(input.sendHmuxAgentCommandInput).toHaveBeenCalledExactlyOnceWith(agent, shorter + suffix, true);
+		expect(draft()).toMatchObject({ body: "", files: [], sending: false });
+	});
+
 	it("locks the same draft for Work and the quick message window through a file-only upload", async () => {
 		let finish!: (paths: string[]) => void;
 		const save = vi.spyOn(transfer, "saveSessionFiles").mockImplementation(
