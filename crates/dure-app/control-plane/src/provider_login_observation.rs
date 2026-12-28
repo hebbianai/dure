@@ -33,6 +33,9 @@ const MAX_LOGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 /// Organization names longer than this are not shown.
 const MAX_ORGANIZATION_NAME_CHARS: usize = 80;
 
+/// The length of the shorter window that providers limit a login by.
+pub(crate) const FIVE_HOURS_MS: i64 = 5 * 60 * 60 * 1000;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ProviderLoginObservationV1 {
     pub(crate) usage: LoginUsageV1,
@@ -80,13 +83,21 @@ impl ProviderLoginObservationV1 {
 
     /// When the limit that stopped an agent at `stopped_at_ms` ended or will
     /// end, where the reading names no window used up now. One that has reset
-    /// since is taken for that limit: its login can be used again.
+    /// since is taken for that limit: its login can be used again. A newer
+    /// reading shows that by a 5-hour window that began after the stop.
     pub(crate) fn stopped_limit_ends_at_ms(&self, stopped_at_ms: i64) -> Option<i64> {
         let reset = self.usage.reset_windows.iter();
+        let began_since = self.usage.five_hour.filter(|window| {
+            window.captured_at_ms > stopped_at_ms
+                && window
+                    .resets_at_ms
+                    .is_none_or(|resets_at_ms| resets_at_ms - FIVE_HOURS_MS > stopped_at_ms)
+        });
         reset
             .map(|window| window.reset_at_ms)
             .filter(|reset_at_ms| *reset_at_ms > stopped_at_ms)
             .min()
+            .or(began_since.map(|window| window.captured_at_ms))
             .or_else(|| self.limit_resets_at_ms())
     }
 
@@ -938,5 +949,23 @@ mod tests {
         assert_eq!(reading.stopped_limit_ends_at_ms(500), Some(9_000));
         let nothing = ProviderLoginObservationV1::default();
         assert_eq!(nothing.stopped_limit_ends_at_ms(400), None);
+
+        // Read again after the reset, the 5-hour window is a new one.
+        let five_hours = |resets_at_ms| ProviderLoginObservationV1 {
+            usage: LoginUsageV1 {
+                five_hour: Some(UsageWindowV1 {
+                    used_percent: 10.0,
+                    resets_at_ms,
+                    captured_at_ms: 800,
+                }),
+                ..LoginUsageV1::default()
+            },
+            ..ProviderLoginObservationV1::default()
+        };
+        let ends_at_ms = |resets_at_ms| five_hours(resets_at_ms).stopped_limit_ends_at_ms(400);
+        assert_eq!(ends_at_ms(Some(FIVE_HOURS_MS + 500)), Some(800));
+        assert_eq!(ends_at_ms(None), Some(800));
+        let same_window = Some(FIVE_HOURS_MS + 300);
+        assert_eq!(ends_at_ms(same_window), same_window);
     }
 }

@@ -482,10 +482,6 @@ const NATIVE_TARGET_READY_TIMEOUT_MS: i64 = 120_000;
 /// When recovery looks again at a terminal whose Host answered too late.
 const HOST_RECHECK_MS: i64 = 15_000;
 
-/// How long a limit no reading names an end for is taken to last: the length of
-/// Claude's shorter window. Later nothing says that it still stands.
-const UNREAD_LIMIT_MS: i64 = 5 * 60 * 60 * 1000;
-
 /// How often one attempt tries again after text typed just before its stop.
 const MAX_KEPT_FOR_TEXT: u32 = 20;
 
@@ -737,9 +733,9 @@ async fn reselect(
         .map_err(|_| "agent_recovery_store_failed")
 }
 
-/// Whether a terminal's move to another provider waits for text that its
-/// person has typed there and not sent (#2857): the move would end it. Once
-/// the limit has reset, the Agent's own provider goes on instead.
+/// Whether a terminal Agent that may go on with another provider waits for text
+/// that its person has typed there and not sent (#2857): any move would end
+/// it. Once the limit has reset, the Agent's own provider goes on instead.
 async fn waits_for_unsent_text(
     state: &ServiceState,
     record: &AgentRecoveryAttemptV1,
@@ -748,23 +744,46 @@ async fn waits_for_unsent_text(
     let AgentRecoveryAttemptV1::Native(native) = record else {
         return Ok(false);
     };
-    if record.other_provider().is_none()
-        || native
-            .native_failure
-            .go_on_window
-            .is_none_or(|window| window.limit_ends_at_ms <= now_ms)
-    {
+    if record.target().is_none() || !may_go_on(&native.native_failure, now_ms) {
         return Ok(false);
     }
-    let waits = matches!(
+    Ok(matches!(
         stable_native(state, record.agent_id()).await?,
         Some((_, _, Ok(inspection)))
             if !inspection.is_exited_exact() && inspection.holds_unsent_text()
-    );
-    if waits {
-        state.native_limits.hold_for_text(record.agent_id());
-    }
-    Ok(waits)
+    ))
+}
+
+/// Whether the failure is a limit that lasts, of an Agent that may go on with
+/// another provider.
+fn may_go_on(failure: &AgentNativeTurnFailureV1, now_ms: i64) -> bool {
+    let window = failure.go_on_window;
+    window.is_some_and(|window| now_ms < window.limit_ends_at_ms)
+}
+
+/// Why the attempt's Agent can't go on with the other provider it holds once
+/// its terminal has no unsent text: Dure can't read its conversation.
+async fn unread_conversation(
+    state: &ServiceState,
+    record: &AgentRecoveryAttemptV1,
+) -> Result<Option<String>, &'static str> {
+    let Some(target_provider) = record.other_provider() else {
+        return Ok(None);
+    };
+    let Some((selection, authority, Ok(inspection))) =
+        stable_native(state, record.agent_id()).await?
+    else {
+        return Ok(None);
+    };
+    let conversation =
+        agent_runtime_transition_apply::native_source_conversation(&authority, &inspection);
+    Ok(agent_runtime_transition_apply::conversation_refusal(
+        state,
+        &selection,
+        target_provider,
+        conversation.as_deref(),
+    )
+    .await)
 }
 
 /// Before a target's first apply, read what this host observes about the pool:
@@ -996,6 +1015,23 @@ async fn may_start(
                 .await
             {
                 may_start = MayStartV1::Yes;
+            }
+            // Text typed at the limit holds a move back and ends nothing.
+            if may_start == MayStartV1::Superseded
+                && let Some(target) = &record.target
+                && may_go_on(
+                    &record.native_failure,
+                    now_ms().map_err(|_| "agent_recovery_clock_unavailable")?,
+                )
+                && inspection.terminal_epoch == record.native_failure.terminal_epoch
+                && inspection.attention_id() == Some(record.native_failure.attention_id.as_str())
+                && inspection.turn_failure_beside_text() == Some(record.native_failure.reason)
+            {
+                return Ok(if target.profile.provider_id == record.provider_id {
+                    MayStartV1::Undecided
+                } else {
+                    MayStartV1::Yes
+                });
             }
             if may_start == MayStartV1::Superseded
                 && record.target.is_none()
@@ -1411,6 +1447,9 @@ async fn advance_attempt(
         if record.stopped().is_some() {
             return stopped_result(record.stopped());
         }
+        if record.other_provider().is_none() {
+            state.native_limits.release_text(agent_id);
+        }
         let operation_id = record
             .runtime_operation_id()
             .map_err(|_| "agent_recovery_identity_invalid")?;
@@ -1552,6 +1591,13 @@ async fn advance_attempt(
                         continue;
                     }
                     if waits_for_unsent_text(state, &record, observed_at_ms).await? {
+                        if let Some(code) = unread_conversation(state, &record).await? {
+                            record = set_aside_target(state, &record, &[], &code).await?;
+                            continue;
+                        }
+                        if record.other_provider().is_some() {
+                            state.native_limits.hold_for_text(agent_id);
+                        }
                         return waits;
                     }
                 }
@@ -1565,7 +1611,6 @@ async fn advance_attempt(
         }
         if let (None, Some(_)) = (record.target(), record.resume_at_ms()) {
             // The same runtime continues; only the provider's reset is awaited.
-            state.native_limits.release_text(agent_id);
             if let Some(resume_at_ms) = reset_ahead(&record, observed_at_ms) {
                 return Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms));
             }
@@ -1980,7 +2025,24 @@ async fn observe_native_failure(
     let Some(attention_id) = inspection.attention_id().or(after_dialog.as_deref()) else {
         return Ok(NativeObservationV1::Nothing);
     };
-    let (reason, reached, group, at_dialog) = match inspection.settled_turn_failure() {
+    // With both switches off, only a limit the Agent stopped at since its
+    // person let terminals go on with another provider is recovery's (#2857).
+    let allowed_since_stop = inspection
+        .attention_since_unix_ms()
+        .and_then(|since| i64::try_from(since).ok())
+        .filter(|since| {
+            policy.as_ref().is_some_and(|policy| {
+                policy.goes_on_at(AgentInteractionProfileV1::NativeCli, *since)
+            })
+        });
+    // Such a limit is taken up beside unsent text too, which holds its move.
+    let settled = inspection.settled_turn_failure().or_else(|| {
+        inspection.turn_failure_beside_text().filter(|reason| {
+            allowed_since_stop.is_some()
+                && reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit)
+        })
+    });
+    let (reason, reached, group, at_dialog) = match settled {
         Some(AgentTurnFailureReasonV1::ProviderError) if repairs_faults => {
             return Ok(passing_fault::observe(
                 state,
@@ -2079,17 +2141,8 @@ async fn observe_native_failure(
     {
         return Ok(NativeObservationV1::Nothing);
     }
-    // With both switches off, only a limit the Agent stopped at since its
-    // person let terminals go on with another provider is recovery's (#2857).
-    let stopped_at_ms = inspection
-        .attention_since_unix_ms()
-        .and_then(|since| i64::try_from(since).ok())
-        .filter(|since| {
-            reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit)
-                && policy.as_ref().is_some_and(|policy| {
-                    policy.goes_on_at(AgentInteractionProfileV1::NativeCli, *since)
-                })
-        });
+    let stopped_at_ms = allowed_since_stop
+        .filter(|_| reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit));
     let Some(policy) =
         policy.filter(|policy| stopped_at_ms.is_some() || policy.active_at(observed_at_ms))
     else {
@@ -2182,7 +2235,8 @@ async fn observe_native_failure(
                 .or_else(|| reading.stopped_limit_ends_at_ms(stopped_at_ms)),
                 (None, None) => None,
             }
-            .unwrap_or(stopped_at_ms + UNREAD_LIMIT_MS),
+            // Later than that, nothing says that the limit still stands.
+            .unwrap_or(stopped_at_ms + crate::provider_login_observation::FIVE_HOURS_MS),
         }),
         None => None,
     };

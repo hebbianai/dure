@@ -64,7 +64,7 @@ pub(crate) use session_settings::{
 };
 pub(super) mod source_background_work;
 mod successor_prompt;
-pub(crate) use provider_move::takes_agent;
+pub(crate) use provider_move::{conversation_refusal, takes_agent};
 pub(crate) use successor_prompt::HeldNotice;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
