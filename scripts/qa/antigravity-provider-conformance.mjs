@@ -60,6 +60,13 @@ const server = http.createServer(async (request, response) => {
   const newest = JSON.stringify(contents.at(-1));
   joinedMessages.push([...JSON.stringify(contents).matchAll(/DURE_QA_JOINED ([a-z-]+)/gu)].map((match) => match[1]));
   for (const [, caller] of JSON.stringify(contents.filter((content) => content.parts?.some((part) => part.functionResponse))).matchAll(/released by ([\w-]+)/gu)) callers.add(caller);
+  // A turn that the model's service turns down.
+  if (newest.includes("DURE_QA_REFUSED")) {
+    observations.push("refused");
+    response.writeHead(403, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ error: { code: 403, message: "The fixture model refuses this key.", status: "PERMISSION_DENIED" } }));
+    return;
+  }
   const joined = newest.includes("DURE_QA_JOINED");
   const command = newest.match(/DURE_QA_COMMAND_(\w+?)_END/u)?.[1];
   observations.push(joined ? "joined" : command ? `command ${command}` : "answer");

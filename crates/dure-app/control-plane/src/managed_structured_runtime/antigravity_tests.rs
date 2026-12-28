@@ -163,6 +163,11 @@ async fn after_the_reconnect(
     let page = page(service, &binding).await;
     assert_eq!(turn_ends(&page).last().unwrap(), "TurnCanceled");
     release(root, "three");
+    // agy answers this turn as ended and says the failure in its last message.
+    let refused = end_turn(manager, service, &binding, "DURE_QA_REFUSED", None).await;
+    assert_eq!(turn_ends(&refused).last().unwrap(), "TurnFailed");
+    println!("agy's refused turn: {:?}", told_failure(&refused));
+    assert!(told_failure(&refused).is_some());
     manager.stop_binding(&binding, false).await.unwrap();
 }
 
