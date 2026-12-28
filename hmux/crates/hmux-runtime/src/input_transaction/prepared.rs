@@ -211,12 +211,6 @@ impl<'a> PreparedInput<'a> {
                 admitted_agent_runtime_revision: None,
             }));
         };
-        if paste
-            .as_ref()
-            .is_some_and(|paste| paste.needs_trailing_space())
-        {
-            WrittenPrefix::append_paste_space(self.encoded.to_mut());
-        }
         let enter = self.awaiting_editor();
         if enter && let SubmitTiming::Deferred(id) = self.submit {
             match id.and_then(|id| host.deferred_enter(fence, id, Instant::now())) {
@@ -231,8 +225,19 @@ impl<'a> PreparedInput<'a> {
             }
         }
         let body = !enter && (paste.is_some() || matches!(self.submit, SubmitTiming::Deferred(_)));
+        let padding = paste
+            .as_ref()
+            .and_then(|p| p.padding)
+            .map(|padding| WrittenPrefix::pad_paste(self.encoded.to_mut(), padding));
         let end = self.encoded.len() - usize::from(body);
         let progress = write(&self.encoded[self.written..end]);
+        // A WouldBlock retry rechecks admission against the original paste.
+        // Once any prefix is written the padded frame is fixed.
+        if progress.bytes_written == 0
+            && let Some(range) = padding
+        {
+            self.encoded.to_mut().drain(range);
+        }
         let start = self.written;
         self.written += progress.bytes_written;
         let prefix = &self.encoded[start..self.written];

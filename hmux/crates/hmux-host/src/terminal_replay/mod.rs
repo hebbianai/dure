@@ -68,7 +68,7 @@ pub use execution_location::ExecutionLocationObservation;
 pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
-pub use left_message::DeferredPaste;
+pub use left_message::{DeferredPaste, PastePadding};
 pub use process_load::ProcessLoadObservation;
 pub use program_status::ProgramStatusAdapter;
 pub use provider_prompt::{

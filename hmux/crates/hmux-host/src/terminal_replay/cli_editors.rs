@@ -1,7 +1,7 @@
 //! Editors that always need the original writer to finish the submit.
-//! Read from the live cursor and the adjacent rules, never a transcript search.
+//! Read the nearest framed editor, never search the transcript for a draft.
 use super::approval_dialog::text_of;
-use super::left_message::{DeferredPaste, ExpectedPaste};
+use super::left_message::{DeferredPaste, ExpectedPaste, PastePadding};
 use super::line_reading::{Editor, RowCell};
 use super::{AgentProvider, TerminalReplay};
 use terminal_state_protocol::ColorKind;
@@ -35,12 +35,7 @@ impl CliEditor {
 
     // Match the paste maps before the Enter. In particular, the final CR
     // is not a second line in Continue's label. JS string limits count UTF-16.
-    pub(super) fn deferred(self, text: &str, columns: u16) -> Option<DeferredPaste> {
-        // Each CLI can execute a leading slash command even with a final
-        // space. Decline the literal message before writing any bytes.
-        if text.trim_start().starts_with('/') {
-            return None;
-        }
+    pub(super) fn deferred(self, text: &str) -> Option<DeferredPaste> {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let count = text.lines().count();
         let units = text.encode_utf16().count();
@@ -77,45 +72,58 @@ impl CliEditor {
                 format!("[{head}{ellipsis} +{count}L]")
             }
             _ => {
-                // Cline's picker can appear above or below the rules. Continue
-                // searches from the last space/newline and buffers long pastes.
-                // Both trim the separator before sending the user's text.
                 let end = text.trim_end_matches(' ');
+                let command = end.trim_start().starts_with('/');
+                let last = end.split_whitespace().next_back().unwrap_or_default();
                 let close_picker = match self {
-                    Self::Cline => end
-                        .split_whitespace()
-                        .next_back()
-                        .is_some_and(|word| word.starts_with(['/', '@'])),
+                    // Cline keeps searching across tabs and newlines.
+                    // Only a literal space ends a word starting with @.
+                    Self::Cline => {
+                        last.starts_with('/')
+                            || end
+                                .rsplit(' ')
+                                .next()?
+                                .split_whitespace()
+                                .any(|word| word.starts_with('@'))
+                    }
                     Self::Continue => {
                         end.encode_utf16().count() < 50
-                            && end
-                                .rsplit([' ', '\n'])
-                                .next()
-                                .is_some_and(|word| word.starts_with('@'))
+                            && end.rsplit([' ', '\n']).next()?.starts_with('@')
                     }
-                    Self::CommandCode => false,
+                    Self::CommandCode => last == "@" || (command && last == end.trim_start()),
+                };
+                // Continue 1.5.47 trims its slash query. A single space
+                // leaves /cle selecting /clear. TextBuffer buffers a paste
+                // of at least 50 UTF-16 units without invoking that picker.
+                let padding = if self == Self::Continue && command && units < 50 {
+                    Some(PastePadding::Inside(50 - units))
+                } else if !close_picker || text.ends_with(' ') {
+                    None
+                } else if self == Self::CommandCode && units == 300 {
+                    // Unit 301 creates a label whose expansion retains
+                    // the extra space. Leave it outside the brackets.
+                    Some(PastePadding::After)
+                } else {
+                    Some(PastePadding::Inside(1))
                 };
                 let compact = text
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .collect::<String>();
-                // Command Code can lose the inverse cursor when Ink breaks
-                // a long word. Leave a cell for it without crossing the
-                // 300-unit label threshold: expanded labels retain the space.
-                let show_cursor =
-                    self == Self::CommandCode && units >= usize::from(columns) && units < 300;
                 return (!compact.is_empty()).then(|| DeferredPaste {
                     expected: ExpectedPaste::CliText {
                         compact: compact.into_boxed_str(),
-                        close_picker,
+                        // Ink can drop Command Code's cursor. Its menus
+                        // are checked below the lower rule instead.
+                        close_picker: close_picker && self != Self::CommandCode,
                     },
-                    add_space: (show_cursor || close_picker) && !text.ends_with(' '),
+                    padding,
                 });
             }
         };
         Some(DeferredPaste {
             expected: ExpectedPaste::Exact(label.into_boxed_str()),
-            add_space: false,
+            padding: None,
         })
     }
 
@@ -231,6 +239,26 @@ fn end_at(body: &mut Vec<RowCell>, column: usize) -> Option<()> {
     Some(())
 }
 
+// A Cline completion box can sit against either rule. The selected row
+// can still be present in the frame that first shows the trailing space.
+fn cline_picker(replay: &TerminalReplay, rule: u16, step: i16) -> bool {
+    let mut row = rule;
+    while let Some(next) = row.checked_add_signed(step) {
+        let Some(line) = row_text(replay, next) else {
+            break;
+        };
+        let line = line.trim_start();
+        if line.starts_with("│ ❯") {
+            return true;
+        }
+        if !(line.starts_with('│') || (row == rule && line.starts_with(['╭', '╰']))) {
+            break;
+        }
+        row = next;
+    }
+    false
+}
+
 // OpenTUI puts the real cursor after the draft. A scrolled five-row
 // textarea can still show the chevron. Never accept a suffix as the body.
 fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
@@ -260,7 +288,11 @@ fn cline(replay: &TerminalReplay, cursor: u16, column: u16) -> Option<Editor> {
         } else {
             Vec::new()
         };
-        if first && cells(replay, row.checked_sub(1)?)? != bottom {
+        if first
+            && (cells(replay, row - 1)? != bottom
+                || cline_picker(replay, row - 1, -1)
+                || cline_picker(replay, cursor + 1, 1))
+        {
             return None;
         }
         if row == cursor {
@@ -293,9 +325,17 @@ fn ink_bottom(replay: &TerminalReplay, cursor: u16) -> Option<(u16, Vec<RowCell>
         {
             return Some((row, line));
         }
-        if text_of(&line)
-            .trim_start()
-            .starts_with(['❯', '│', '╭', '▋'])
+        let text = text_of(&line);
+        let text = text.trim_start();
+        // Continue and Command Code put navigation under file choices.
+        // Command Code's slash choices pair a command and a description.
+        if text.starts_with(['❯', '│', '╭', '▋'])
+            || text.starts_with("↑/↓")
+            || text.starts_with("↑↓")
+            || text
+                .strip_prefix('/')
+                .and_then(|choice| choice.split_once("  "))
+                .is_some_and(|(command, _)| !command.contains('/'))
         {
             return None;
         }
@@ -407,7 +447,7 @@ fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Ed
             }
             line.drain(..2.min(line.len()));
             // The first glyph of the suggestion is under the inverse
-            // cursor. A real draft has an inverse space at its end.
+            // cursor. Never infer an empty editor without that cursor.
             if lines.is_empty()
                 && inverse == Some(2)
                 && (line.is_empty() || (line.len() > 1 && hint(&line[1..])))
@@ -417,13 +457,20 @@ fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Ed
         } else if rule(&line) && line.len() == width {
             return None;
         }
-        if lines.is_empty() {
-            end_at(&mut line, inverse?.checked_sub(if first { 2 } else { 0 })?)?;
-        } else if inverse.is_some() {
-            return None;
+        // Ink can lose the inverse span when wrapWithIndent splits it.
+        // The two rules and marker delimit the draft. Enter still needs
+        // every glyph of the expected paste, and a visible cursor must end it.
+        if let Some(col) = inverse {
+            if !lines.is_empty() {
+                return None;
+            }
+            end_at(&mut line, col.checked_sub(if first { 2 } else { 0 })?)?;
         }
         lines.push(line);
         if first {
+            if inverse.is_none() && lines.iter().all(Vec::is_empty) {
+                return None;
+            }
             return Some(Editor::Draft {
                 width: width.checked_sub(2)?,
                 lines,

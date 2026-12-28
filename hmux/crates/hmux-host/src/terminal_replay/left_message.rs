@@ -168,15 +168,15 @@ pub(super) enum ExpectedPaste {
 /// The expected editor text or paste label, retained until the Enter is spent.
 pub struct DeferredPaste {
     pub(super) expected: ExpectedPaste,
-    pub(super) add_space: bool,
+    pub padding: Option<PastePadding>,
 }
 
-impl DeferredPaste {
-    /// End the last word inside the paste so the cursor can settle
-    /// before Enter. The CLI trims this space on submission.
-    pub fn needs_trailing_space(&self) -> bool {
-        self.add_space
-    }
+/// Spaces the CLI trims after dismissing completion. A space outside
+/// the paste does not count towards the CLI's paste label threshold.
+#[derive(Clone, Copy)]
+pub enum PastePadding {
+    Inside(usize),
+    After,
 }
 
 impl PasteEditor {
@@ -220,9 +220,9 @@ impl PasteEditor {
         Some(ExpectedPaste::Exact(expected.into_boxed_str()))
     }
 
-    fn deferred(self, text: &str, columns: u16) -> Option<DeferredPaste> {
+    fn deferred(self, text: &str) -> Option<DeferredPaste> {
         if let Self::Cli(editor) = self {
-            return editor.deferred(text, columns);
+            return editor.deferred(text);
         }
         if self != Self::Qwen {
             return None;
@@ -234,7 +234,7 @@ impl PasteEditor {
             expected: ExpectedPaste::Exact(
                 format!("[Pasted Content {chars} chars]").into_boxed_str(),
             ),
-            add_space: false,
+            padding: None,
         })
     }
 
@@ -284,7 +284,7 @@ impl TerminalReplay {
     }
 
     pub(crate) fn deferred_paste(&self, text: &str) -> Option<DeferredPaste> {
-        self.paste_editor()?.deferred(text, self.terminal.size().1)
+        self.paste_editor()?.deferred(text)
     }
 
     /// Reserve the empty line at the first byte. No submit, turn or
