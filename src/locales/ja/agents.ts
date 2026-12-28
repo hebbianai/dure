@@ -994,6 +994,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.goneTitle": "{agent} を開始できません",
 	"agents.folderTrust.goneEffect": "この開始に使うアカウントは、その後削除されたか、再ログインされました。この開始を終了してから、エージェントをもう一度開始してください。",
 	"agents.folderTrust.endStart": "この開始を終了",
+	"agents.folderTrust.confirmServer": "Dure がまだ {server} の ID を確認していないため、回答がサーバーに届きません。ご自身で設定したサーバーなら、まず確認してください。その後、このフォルダーを信頼するかどうかを選べます。",
 	"agents.folderTrust.trust": "信頼する",
 	"agents.folderTrust.dontTrust": "信頼しない",
 	"agents.folderTrust.replace": "置き換えて信頼",

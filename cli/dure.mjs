@@ -21,12 +21,14 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
-import { checkedIdempotencyKey, invalidRunParentOptions, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
+import { checkedIdempotencyKey, parseLaunchArgs, parseOpts } from "./lib/cli-options.mjs";
+import { writeCliActionError } from "./lib/cli-action-error.mjs";
 import { misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
-import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
-import { runNotifyPolicy } from "./lib/run-child-results.mjs";
+import { invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
+import { permissionProblem, RUN_OPTIONS_HINT, runParentProblem, runUsageProblem, spawnReuseProblem } from "./lib/run-usage.mjs";
+import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { checkHome } from "./lib/home-check.mjs";
@@ -1618,12 +1620,8 @@ async function cmdAgentSpawn(sub, opts) {
       (opts.account !== undefined && !opts.account) ||
       (opts.setupCommand !== undefined &&
         (!opts.setupCommand || dedicatedWorktree?.kind !== "dedicated")) ||
-      (opts.skipPermissions === true && opts.permissionOverride !== undefined) ||
-      (opts.permissionOverride !== undefined &&
-        !["require_approvals", "auto_edit", "bypass_approvals"].includes(
-          opts.permissionOverride,
-        )) ||
-      invalidRunParentOptions(opts) ||
+      permissionProblem(opts) !== null ||
+      runParentProblem(opts) !== null ||
       invalidLaunchSelection(opts) ||
       (opts.worktree === false &&
         (opts.baseCommit !== undefined || opts.branch !== undefined)));
@@ -1719,11 +1717,6 @@ function writeAgentSpawnReport(report, opts, formatters) {
   process.exitCode = formatters.agentSpawnQueryExitCode(report);
 }
 
-/** Whether any of the parent flags a new Run takes is given. */
-function hasRunParentOptions(opts) {
-  return opts.parent !== undefined || opts.parentWorkspace !== undefined || opts.noParent === true;
-}
-
 /** The parent a new Run records (run-parent.mjs), or null after writing why
  * it can't be resolved. `registry`, the app's Agent list, resolves
  * --parent AGENT. */
@@ -1744,51 +1737,9 @@ async function resolveCliRunParent(opts, backend, registry, errorKind) {
   }
 }
 
-function writeCliActionError(
-  error,
-  opts,
-  apiVersion,
-  kind,
-  fallbackCode = "client_action_failed",
-) {
-  const code = typeof error?.code === "string" ? error.code : fallbackCode;
-  const message = error instanceof Error ? error.message : String(error);
-  if (opts.json) {
-    process.stderr.write(
-      `${JSON.stringify({
-        schemaVersion: 1,
-        apiVersion,
-        kind,
-        error: { code, message },
-      })}\n`,
-    );
-  } else {
-    process.stderr.write(`\x1b[31m${code}: ${message}\x1b[0m\n`);
-  }
-  process.exitCode = 2;
-}
-
 async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
-  if (
-    !opts.project ||
-    !opts.name ||
-    (Boolean(opts.prompt) && Boolean(positionalPrompt)) ||
-    (Boolean(opts.agent) && Boolean(opts.provider) && opts.agent !== opts.provider) ||
-    opts.pathSpecified === true ||
-    opts.worktreeSpecified === true ||
-    opts.spaceSpecified === true ||
-    opts.baseCommit !== undefined ||
-    opts.branch !== undefined ||
-    opts.skipPermissions === true ||
-    opts.permissionOverride !== undefined ||
-    opts.setupCommand !== undefined ||
-    opts.runtime !== undefined || opts.sendDelivery !== undefined ||
-    opts.backendSpecified === true || opts.account !== undefined || opts.noRecovery === true || opts.ephemeral === true ||
-    hasLaunchSelection(opts) ||
-    hasRunParentOptions(opts)
-  ) {
-    fail(RUN_HELP);
-  }
+  const problem = spawnReuseProblem(opts, { positionalPrompt });
+  if (problem) fail(`${problem}\n${RUN_OPTIONS_HINT}`);
   const idempotencyKey =
     opts.idempotencyKey ||
     `reuse-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -1847,10 +1798,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     opts.lead === true || opts.mergePolicy !== undefined
       ? await import("./lib/lead-run-prompt.mjs")
       : null;
-  const { invalidRunOptions } = await import("./lib/run-options.mjs");
-  if (invalidRunOptions(opts, { legacySpawn, prompt, positionalPrompt, leadRun })) {
-    fail(RUN_HELP);
-  }
+  const { AGENT_SPAWN_SEND_DELIVERIES } = await import("./lib/agent-spawn-query.mjs");
+  const usageProblem = runUsageProblem(opts, { prompt, positionalPrompt, legacySpawn,
+    mergePolicies: leadRun?.LEAD_MERGE_POLICIES ?? [], sendDeliveries: AGENT_SPAWN_SEND_DELIVERIES, notifyModes: CHILD_RESULT_NOTIFY_MODES });
+  if (usageProblem) fail(`${usageProblem}\n${RUN_OPTIONS_HINT}`);
   if (opts.listEnvironments) {
     const { listCloudEnvironments } = await import("./lib/run-cloud-environments.mjs");
     const backend = await backendProfileQueryContext(opts);
@@ -1906,21 +1857,15 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const backend = await backendProfileQueryContext(opts);
   const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error");
   if (!runParent) return;
-  let notify;
-  try {
-    notify = runNotifyPolicy(opts.notify, runParent.parent);
-  } catch (error) {
-    writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
-    return;
-  }
   const projectPath = opts.projectSpecified
     ? undefined
     : backendProjectPathSelector(opts, backend, true);
   const deadlineMs =
     opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
-  let handOff;
-  if (opts.handOff) {
-    try {
+  let notify, handOff;
+  try {
+    notify = runNotifyPolicy(opts.notify, runParent.parent);
+    if (opts.handOff) {
       const { planHandOff } = await import("./lib/run-hand-off.mjs");
       handOff = await planHandOff({ opts, backend, registry: clientRegistry, caller: runParent.parent,
         brief: runPrompt, retryKey: idempotencyKey, projectPath });
@@ -1930,10 +1875,10 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
         return;
       }
       idempotencyKey = handOff.key;
-    } catch (error) {
-      writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
-      return;
     }
+  } catch (error) {
+    writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
+    return;
   }
   let runInterface, executionProfile, place;
   try {
