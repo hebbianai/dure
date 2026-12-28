@@ -165,9 +165,9 @@ fn keys_that_close_a_menu_hold_no_message() {
 fn the_hosts_own_enter_never_reaches_a_menu() {
     let mut replay = after_a_turn(AgentRuntimeAttention::None);
     draws(&mut replay, screen("", AT_REST).as_bytes());
-    assert!(replay.enter_reaches_agents_line());
+    assert!(replay.enter_reaches_agents_line(None));
     draws(&mut replay, screen("", MODEL_MENU).as_bytes());
-    assert!(!replay.enter_reaches_agents_line());
+    assert!(!replay.enter_reaches_agents_line(None));
 }
 
 #[test]

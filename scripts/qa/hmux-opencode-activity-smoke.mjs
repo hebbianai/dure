@@ -5,6 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
+import { checkSubmittedMessages } from "./managed-provider-fixture.mjs";
 
 // Native activity smoke for OpenCode and Kilo Code, which is built on it: a
 // real provider in a real Hmux session, driven against a local model fixture,
@@ -15,12 +16,12 @@ import { promisify } from "node:util";
 const providers = {
   opencode: {
     label: "OpenCode", binary: "DURE_QA_OPENCODE_BIN", variable: "OPENCODE_CONFIG_CONTENT",
-    launcher: "managed-opencode-launch.sh", config: "opencode/opencode.json", versions: ["1.18.29", "1.19.5"],
+    launcher: "managed-opencode-launch.sh", config: "opencode/opencode.json", versions: ["1.18.29", "1.19.5", "1.19.6"],
     environment: { OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" },
   },
   kilocode: {
     label: "Kilo Code", binary: "DURE_QA_KILO_BIN", variable: "KILO_CONFIG_CONTENT",
-    launcher: "managed-kilo-launch.sh", config: "kilo/kilo.json", versions: ["7.8.27"],
+    launcher: "managed-kilo-launch.sh", config: "kilo/kilo.json", versions: ["7.8.27", "7.11.3"],
     environment: {
       KILO_DISABLE_AUTOUPDATE: "1", KILO_DISABLE_DEFAULT_PLUGINS: "1", KILO_DISABLE_MODELS_FETCH: "1",
       KILO_DISABLE_SESSION_INGEST: "1", KILO_DISABLE_SHARE: "1", KILO_TELEMETRY_LEVEL: "off",
@@ -118,10 +119,11 @@ const server = http.createServer(async (request, response) => {
   const mainTurn = body.tools?.some((tool) => tool.function?.name === "bash") === true;
   const afterTool = body.messages?.at(-1)?.role === "tool";
   const users = (body.messages ?? []).filter((message) => message.role === "user");
-  const prompt = JSON.stringify(users.at(-1)?.content ?? "");
+  const content = users.at(-1)?.content ?? "";
+  const prompt = JSON.stringify(content);
   let delta = { role: "assistant", content: mainTurn ? "DURE_OPENCODE_OK" : "Fixture" };
   if (mainTurn) {
-    evidence.modelRequests.push({ afterTool, prompt: prompt.slice(0, 80) });
+    evidence.modelRequests.push({ afterTool, prompt: prompt.slice(0, 80), content });
     if (prompt.includes("HOLD_UNTIL_INTERRUPTED")) {
       await new Promise((resolve) => { request.on("close", resolve); });
       return;
@@ -283,6 +285,22 @@ try {
   const interrupted = await observe("interrupted turn");
   assert.equal(interrupted.attention, "none", "an interrupt is not an error");
   assert.equal(interrupted.turn_completed_count, "2", "an interrupted turn does not complete");
+
+  await checkSubmittedMessages({
+    command, session, fence, waitFor, modelRequests: evidence.modelRequests,
+    prompt: ({ content }) => {
+      // Kilo appends environment details as a separate part. Expanding a
+      // paste summary in either editor leaves one separator after the text.
+      const text = Array.isArray(content) ? content.map((part) => part.text)
+        .filter((part) => !part.startsWith("\n\n<environment_details>")).join("") : content;
+      return text.replace(/ $/u, "");
+    },
+    advanceModel: async () => {
+      await waitFor(() => releaseModel, "message held at the model");
+      await waitFor(async () => (await current())?.activity === "working", "Host working on the message");
+      release();
+    },
+  });
 
   assert(readEvents().some((event) => event.type === "session.status"), "the person's plugin keeps running");
   // The provider may add its own $schema key; Dure must never add to this file.

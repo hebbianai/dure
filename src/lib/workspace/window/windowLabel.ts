@@ -1,8 +1,12 @@
+import type { NativeSecondaryWindowRole } from "@/lib/ipc/core";
 import type { Space } from "@/types";
 
 export const MAIN_WINDOW_LABEL = "main";
 /** Must match the `win-*` capability globs in src-tauri/capabilities/. */
 export const SECONDARY_WINDOW_LABEL_PREFIX = "win-";
+export const SOURCE_CONTROL_WINDOW_LABEL = `${SECONDARY_WINDOW_LABEL_PREFIX}source-control`;
+/** Must match PRESENTATION_WINDOW_LABEL in src-tauri/src/full_window.rs. */
+export const FILE_PRESENTATION_WINDOW_LABEL = `${SECONDARY_WINDOW_LABEL_PREFIX}presentation`;
 
 const WINDOW_LABEL = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -27,6 +31,27 @@ export function popoutWindowSpaceId(label: string): string | undefined {
 /** One stable window for an agent's large view. */
 export function agentSessionWindowLabel(agentId: string): string {
 	return `${SECONDARY_WINDOW_LABEL_PREFIX}session-${agentId}`;
+}
+
+/** One stable window for an agent's diff review. */
+export function diffWindowLabel(agentId: string): string {
+	return `${SECONDARY_WINDOW_LABEL_PREFIX}diff-${agentId}`;
+}
+
+/** Single frontend label derivation for every Rust secondary window role. */
+export function secondaryWindowLabel(role: NativeSecondaryWindowRole): string {
+	switch (role.kind) {
+		case "popout":
+			return popoutWindowLabel(role.desktopId);
+		case "diff":
+			return diffWindowLabel(role.agentId);
+		case "sessionWindow":
+			return agentSessionWindowLabel(role.agentId);
+		case "sourceControl":
+			return SOURCE_CONTROL_WINDOW_LABEL;
+		case "presentation":
+			return FILE_PRESENTATION_WINDOW_LABEL;
+	}
 }
 
 /** A full workspace window by its label's shape: main, or `win-<time>-<n>`,

@@ -661,6 +661,9 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
+
 #[cfg(not(target_os = "macos"))]
 mod platform {
     use std::path::PathBuf;
@@ -708,7 +711,12 @@ mod platform {
         Class::OsUnbound
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    fn entry(name: &str) -> Result<super::linux::Entry<'_>, KeystoreError> {
+        Ok(super::linux::Entry::new(SERVICE, name))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn entry(name: &str) -> Result<keyring::Entry, KeystoreError> {
         keyring::Entry::new(SERVICE, name).map_err(refusal)
     }

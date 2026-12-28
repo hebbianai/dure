@@ -1971,6 +1971,18 @@ async fn observe_native_failure(
                     false,
                 ),
                 Err(decision) => {
+                    // The next scheduled reading may be minutes away.
+                    if matches!(decision, LimitDecisionV1::Undecided { .. })
+                        && state.native_limits.is_new(
+                            agent_id,
+                            &inspection.terminal_epoch,
+                            attention_id,
+                        )
+                    {
+                        state
+                            .account_usage
+                            .check_after_error(selection.provider_id.as_str());
+                    }
                     state.native_limits.decide(
                         agent_id,
                         &inspection.terminal_epoch,
