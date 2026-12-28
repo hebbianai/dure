@@ -86,14 +86,14 @@ pub(crate) fn evaluate_reading(
         // If any unknown-reset bucket for this model's quota group aged out
         // without a newer reading, surviving sibling windows cannot prove
         // room or reset.
-        if reading.group_has_stale_unknown_window(model) {
+        if group_has_stale_unknown_window(reading, model) {
             return LimitMenuResetReading::Unknown;
         }
         // Antigravity's `antigravity_check` moves expired buckets into
         // `reset_group_windows` once `resetsAt <= now_ms`. A full window
         // captured at/after the menu opened whose reset has now passed proves
         // the limit reset (with no active full window above).
-        for window in reading.reset_group_windows_for(model) {
+        for window in reset_group_windows_for(reading, model) {
             if window.used_percent >= 100.0
                 && window.captured_at_ms >= menu_opened_at_ms
                 && window
@@ -126,6 +126,40 @@ pub(crate) fn evaluate_reading(
         }
     }
     LimitMenuResetReading::Unknown
+}
+
+/// Group windows for `model`'s quota group whose `resets_at_ms` has already
+/// passed (`resets_at_ms <= observed_at_ms`), preserved from the latest
+/// Antigravity snapshot so limit-menu reset checks can verify the reset.
+fn reset_group_windows_for(
+    reading: &ProviderLoginObservationV1,
+    model: Option<&str>,
+) -> Vec<dure_provider_profile::login_usage::UsageWindowV1> {
+    let Some(group) = reading.quota_group(model) else {
+        return Vec::new();
+    };
+    reading
+        .usage
+        .reset_group_windows
+        .iter()
+        .filter(|window| window.group == group)
+        .map(|window| window.usage)
+        .collect()
+}
+
+/// Whether `model`'s quota group had an unknown-reset bucket dropped without a
+/// newer reading, so surviving sibling windows cannot prove room.
+fn group_has_stale_unknown_window(
+    reading: &ProviderLoginObservationV1,
+    model: Option<&str>,
+) -> bool {
+    reading.quota_group(model).is_some_and(|group| {
+        reading
+            .usage
+            .stale_unknown_groups
+            .iter()
+            .any(|stale| stale == group)
+    })
 }
 
 /// Reads the limit-menu reset status for a known Agent and its live Hmux
