@@ -1102,6 +1102,7 @@ export const settings: Record<string, string> = {
 	"settings.shortcuts.list.title": "Atajos de teclado",
 	"settings.general.section.navigation": "Navegación",
 	"settings.general.tabOrder.title": "Orden de pestañas",
+	"settings.shortcuts.group.composer": "Cuadro de mensaje",
 	"settings.shortcuts.group.global": "Global",
 	"settings.shortcuts.group.pinpoint": "Señalar elemento",
 	"settings.shortcuts.group.terminalEditing": "Terminal · Edición",

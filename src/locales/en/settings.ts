@@ -1107,6 +1107,7 @@ export const settingsEnglishTranslations = {
 	"settings.shortcuts.list.title": "Keyboard Shortcuts",
 	"settings.general.section.navigation": "Navigation",
 	"settings.general.tabOrder.title": "Tab order",
+	"settings.shortcuts.group.composer": "Message box",
 	"settings.shortcuts.group.global": "Global",
 	"settings.shortcuts.group.pinpoint": "Pinpoint",
 	"settings.shortcuts.group.terminalEditing": "Terminal · Editing",
