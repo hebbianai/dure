@@ -20,6 +20,14 @@ vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
 	}),
 }));
 
+// The store publishes each durable commit through Tauri's emit. With no bridge
+// in a test, every emit polls for it every 25 ms, so a simulated day of fake
+// time ran millions of timers and the 24-hour steps timed out.
+vi.mock("@tauri-apps/api/event", () => ({
+	emit: vi.fn(async () => {}),
+	listen: vi.fn(async () => () => {}),
+}));
+
 vi.mock("@/lib/settings/settingsBus", () => ({
 	openSettingsPage: (...args: unknown[]) => mocks.openSettingsPage(...args),
 }));
