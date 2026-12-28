@@ -690,7 +690,7 @@ finished a turn and is idle, needs input or approval, exited, or failed to
 launch. A settled child stays settled, so `--children next --after CURSOR`,
 with `observation.cursor` from the last result, waits for the next child to
 settle anew instead. Name another parent with `dure wait --children all <agent>` or
-`<session> --workspace ID`. The `dure` skill covers the states and exit codes.
+`<session> --workspace ID`. `dure skills get dure children` covers the states and exit codes.
 The parent does not have to wait: each finished turn, request for input or
 approval, error, exit or stop of a child also arrives in its inbox as one short
 Message. It carries the pull request links and the first paragraph of the
