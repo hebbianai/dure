@@ -545,7 +545,8 @@ function buildSshTransportArgv(
       `IdentityFile=${resolvedReferences.identityFile}`,
     );
   } else if (profile.auth.kind === "ssh_agent") {
-    argv.push("-o", "IdentitiesOnly=no", "-o", "IdentityFile=none");
+    // With -F /dev/null, omitting IdentityFile lets ssh try its defaults after the agent.
+    argv.push("-o", "IdentitiesOnly=no");
   } else {
     fail("backend_transport_invalid_request");
   }
@@ -697,7 +698,7 @@ function mapExchangeFailure(result, transportKind) {
   if (transportKind === "ssh") {
     if (result.kind === "unavailable") fail("backend_transport_ssh_unavailable");
     fail("backend_transport_ssh_failed", {
-      details: { context: describeSshFailure(result) },
+      details: { context: describeSshFailure(result), ...(result.loginDenied && { login: "denied" }) },
     });
   }
   if (result.code === GATEWAY_OTHER_RIGHTS_STATUS) fail("backend_transport_other_rights");

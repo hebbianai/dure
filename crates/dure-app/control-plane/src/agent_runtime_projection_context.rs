@@ -145,11 +145,11 @@ pub(crate) async fn read_agent(
 
 // Deterministic workspace names locate evidence; only an exact committed journal
 // grants a move. Pre-existing workspace names with this prefix remain readable.
-async fn committed_workspace_move(
+pub(crate) async fn committed_move(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     workspace: &dure_app::WorkspaceRecordV1,
-) -> Result<Option<AgentRuntimeWorkspaceMoveProjectionV1>, String> {
+) -> Result<Option<dure_app::AgentRuntimeTransitionIntentV1>, String> {
     let Some(operation) = workspace
         .workspace_id
         .as_str()
@@ -175,15 +175,29 @@ async fn committed_workspace_move(
     {
         return Ok(None);
     }
+    Ok(Some(transition.intent))
+}
+
+async fn committed_workspace_move(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    workspace: &dure_app::WorkspaceRecordV1,
+) -> Result<Option<AgentRuntimeWorkspaceMoveProjectionV1>, String> {
+    let Some(intent) = committed_move(state, agent_id, workspace).await? else {
+        return Ok(None);
+    };
+    let Some(movement) = intent.workspace_move else {
+        return Ok(None);
+    };
     Ok(Some(AgentRuntimeWorkspaceMoveProjectionV1 {
-        operation_id: operation,
-        committed_selection_revision: transition.intent.source.revision + 1,
-        source_root_path: movement.source_workspace.root_path.clone(),
-        source_authority: match &transition.intent.source_authority {
+        operation_id: intent.operation_id,
+        committed_selection_revision: intent.source.revision + 1,
+        source_root_path: movement.source_workspace.root_path,
+        source_authority: match &intent.source_authority {
             AgentRuntimeBindingAuthorityV1::NativeCli { authority } => Some(authority.clone()),
             _ => None,
         },
-        source_structured_binding: match &transition.intent.source_authority {
+        source_structured_binding: match &intent.source_authority {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => Some(binding.clone()),
             _ => None,
         },
