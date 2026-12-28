@@ -189,7 +189,7 @@ recipient, accepts edited/redacted text, and never submits the draft.
 
 `project add` registers a shared working location in the connected app and
 creates no pane, session or worktree; it is the client-side counterpart of the
-backend-only `dure projects register` (`dure skills get dure run`). In a local project added only from
+backend-only `dure projects register` (`dure projects register --help`). In a local project added only from
 the command line, Codex ignores the repository's own `.codex` settings until
 someone adds the folder in the app (**Open local folder**), even though it is
 listed already. A local folder uses the local
