@@ -13,7 +13,7 @@
 
 import { newActionId } from "./actionId";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
-import { type CloudAnswers, cloudAnswers, pushMessage, questionKey, waitingChanges } from "./cloudChanges";
+import { type CloudAnswers, cloudAnswers, questionKey, waitingChanges } from "./cloudChanges";
 import { element } from "./dom";
 import type { HomeRow } from "./homeProjection";
 import { t } from "./i18n";
@@ -90,9 +90,9 @@ export function createTalkCloud(port: TalkCloudPort): TalkCloud {
 	async function bring(open: NonNullable<ReturnType<typeof question>>): Promise<void> {
 		const { answers, changes } = open;
 		problem = undefined;
-		const id = answers.press(changes, newActionId);
+		const { id, text } = answers.press(changes, newActionId);
 		port.changed();
-		const failed = await port.post(pushMessage(changes), id);
+		const failed = await port.post(text, id);
 		answers.settle(changes, { state: !failed ? "done" : failed.unsure ? "unknown" : "refused" });
 		if (disposed) return;
 		problem = failed && { key: keyOf(open), why: failed.why };
