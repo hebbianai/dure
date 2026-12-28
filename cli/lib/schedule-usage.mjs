@@ -22,11 +22,13 @@ const NEW_AGENT_OPTIONS = [
 const VALUES = [
   ["--agent", "agent"], ["--project", "project"], ["--path", "path"], ["--provider", "provider"], ["--name", "name"],
   ["--id", "id"], ["--cron", "cron"], ["--timezone", "timezone"], ["--model", "model"], ["--effort", "effort"],
-  ["--base-commit", "baseCommit"], ["--expected-revision", "expectedRevision"],
+  ["--base-commit", "baseCommit"], ["--expected-revision", "expectedRevision"], ["--prompt", "prompt"],
+  ["--credential-reference", "credentialReference"], ["--credential-generation", "credentialGeneration"],
+  ["--backend", "backend"], ["--deadline-ms", "deadlineMs"],
 ];
 
 const backendOf = (opts) => (opts.backendSpecified && opts.backend ? ` --backend ${opts.backend}` : "");
-const oneSchedule = (sub, opts) => `dure schedule ${sub} needs one schedule ID; dure schedule list${backendOf(opts)} shows them.`;
+export const oneSchedule = (sub, opts) => `dure schedule ${sub} needs one schedule ID; dure schedule list${backendOf(opts)} shows them.`;
 const wholeRevision = (revision) => Number.isSafeInteger(revision) && revision >= 1;
 const revisionNeeded = (scheduleId, opts) =>
   `--expected-revision N is needed, a whole number from 1: dure schedule show ${scheduleId}${backendOf(opts)} prints the revision.`;
@@ -71,10 +73,13 @@ export function scheduleUsageProblem(opts, { action, sub, scheduleId, expectedRe
 }
 
 /** The first thing wrong with a `dure schedule set`, or null. `changes` is
- * what the command read as the fields to change. An option that only a new
- * schedule takes never comes this far: see `fixedByCreate`. */
-export function scheduleSetProblem(opts, { scheduleId, expectedRevision, changes }) {
+ * what the command read as the fields to change, and `options` every option
+ * it takes. An option that only a new schedule takes never comes this far:
+ * see `fixedByCreate`. */
+export function scheduleSetProblem(opts, { scheduleId, expectedRevision, changes, options = [] }) {
+  const noValue = swallowed(opts, options);
   return first([
+    [noValue !== null, () => noValue],
     [opts.rest.length > 2, () => "dure schedule set takes one schedule ID; give a new prompt with --prompt TEXT."],
     [opts.rest.length !== 2 || !scheduleId, () => oneSchedule("set", opts)],
     [!wholeRevision(expectedRevision), () => revisionNeeded(scheduleId, opts)],

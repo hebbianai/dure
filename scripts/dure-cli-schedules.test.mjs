@@ -274,7 +274,11 @@ describe("dure schedule", () => {
       [["set", "nightly", "--expected-revision", "2", "--provider", "codex", "--enabled"],
         "set doesn't change --provider: a schedule keeps its ID, and the agent it starts or sends to. Create another schedule for that.",
         "dure schedule set", 2],
-      [["prune"], "dure schedule prune needs one schedule ID; dure schedule list shows them.", "dure schedule prune"],
+      // One of set's own options written with "=" is a typing mistake, not an option of create.
+      [["set", "nightly", "--expected-revision", "2", "--name=Fix"], "Unknown flag --name=Fix. Did you mean --name?", "dure schedule set", 2],
+      [["set", "nightly", "--cron", "--expected-revision", "2"], "--cron needs a value: --expected-revision came right after it.", "dure schedule set"],
+      [["create", "--backend", "--cron", "0 9 * * *", "do it"], "--backend needs a value: --cron came right after it.", "dure schedule create"],
+      [["prune", "--backend", "remote"], "dure schedule prune needs one schedule ID; dure schedule list --backend remote shows them.", "dure schedule prune"],
     ]) {
       const result = refused(...args);
       expect(result.status, args.join(" ")).toBe(status);
@@ -992,10 +996,10 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
       "Waiting for a turn of agent agent-work-3: it is working",
       "Waiting for a turn of agent agent-work-3: it has a question open",
       "Waiting for a turn of agent agent-work-3: it is stopped at an error or a limit",
-      "Waiting for a turn of agent agent-work-3: it is asleep; if it stays so, dure runs resume agent-work-3 --confirm-restart wakes it",
+      "Waiting for a turn of agent agent-work-3: it is asleep; if it stays so, dure runs resume agent-work-3 --confirm-restart --backend local wakes it",
       "Waiting for a turn of agent agent-work-3: its login is at its usage limit",
-      "Waiting for a turn of agent agent-work-3: it is asleep; if it stays so, dure runs resume agent-work-3 --confirm-restart wakes it",
-      "Waiting for a turn of agent agent-work-3: it couldn't be started; dure runtime get agent-work-3 says why",
+      "Waiting for a turn of agent agent-work-3: it is asleep; if it stays so, dure runs resume agent-work-3 --confirm-restart --backend local wakes it",
+      "Waiting for a turn of agent agent-work-3: it couldn't be started; dure runtime get agent-work-3 --backend local says why",
       "Waiting for a turn of agent agent-work-3: it is signed out",
       "Waiting for a turn of agent agent-work-3: its terminal session has ended",
       "Waiting for a turn of agent agent-work-3: its runtime is changing or does not answer",
@@ -1027,7 +1031,7 @@ describe("a schedule that sends its prompt to an agent that exists", () => {
     const refused = await collectScheduleUpdate({ ...update, idempotencyKey: "remodel", changes: { model: "claude-opus-5-5" } });
     expect(refused.error?.code).toBe("backend_schedule_request_invalid");
     expect(formatScheduleCommand(refused)).toBe("check-in sends its prompt to an agent that exists, which keeps its own model and effort: " +
-      "set changes its --cron, --timezone, --name and --prompt. Nothing was changed.");
+      "set takes no --model or --effort for it. Nothing was changed.");
     expect(requests.map((request) => request.operation)).toEqual(["schedule.show", "schedule.put", "schedule.show"]);
   });
 

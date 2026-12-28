@@ -24,6 +24,8 @@ describe("what dure schedule says about a new schedule", () => {
       "--agent sends the prompt to an agent that exists, so it takes no --provider: that describes a new one."],
     [{ agentSpecified: true, agent: "--cron", cron: undefined }, { sendsToAgent: true }, "--agent needs a value: --cron came right after it."],
     [{ name: "--json" }, {}, "--name needs a value: --json came right after it."],
+    [{ backend: "--cron", cron: undefined }, {}, "--backend needs a value: --cron came right after it."],
+    [{ credentialReference: "--cron", cron: undefined }, {}, "--credential-reference needs a value: --cron came right after it."],
     [{ agentSpecified: true, agent: "worker", projectSpecified: true, project: "dure", worktreeSpecified: true, worktree: false, model: "model-6" },
       { sendsToAgent: true },
       "--agent sends the prompt to an agent that exists, so it takes no --project, --no-worktree or --model: those describe a new one."],
@@ -92,6 +94,10 @@ describe("what dure schedule set says", () => {
       .toBe("dure schedule set needs one schedule ID; dure schedule list shows them.");
     expect(scheduleSetProblem({ rest: ["set", "nightly", "new prompt"] }, { scheduleId: "nightly", expectedRevision: 2, changes: { enabled: true } }))
       .toBe("dure schedule set takes one schedule ID; give a new prompt with --prompt TEXT.");
+    // The revision that followed an option without its value is no prompt.
+    expect(scheduleSetProblem({ rest: ["set", "nightly", "2"], cron: "--expected-revision" },
+      { scheduleId: "nightly", changes: { expression: "--expected-revision" }, options: ["--cron", "--expected-revision"] }))
+      .toBe("--cron needs a value: --expected-revision came right after it.");
     for (const expectedRevision of [undefined, 0, 1.5, Number.NaN]) {
       expect(set({}, { expectedRevision }), String(expectedRevision))
         .toBe("--expected-revision N is needed, a whole number from 1: dure schedule show nightly prints the revision.");

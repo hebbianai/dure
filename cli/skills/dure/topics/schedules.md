@@ -29,8 +29,8 @@ The prompt takes a turn of its own. While the agent works, has a question
 open or stopped at a limit it waits, and a later one is merged into it.
 `dure schedule runs` shows where each prompt stands: `Sent` means the agent
 has it, not that it answered, and one that waits or was not sent says why
-and, where a command helps, which. Once the agent was ended or removed, the
-schedule turns itself off.
+where Dure can read it, with the command where one helps. Once the agent was
+ended or removed, the schedule turns itself off.
 
 ## Pause, change, try
 
@@ -60,7 +60,8 @@ the command with the `--idempotency-key` it printed as `Retry key`.
 - **Runs that started and never reported**, stuck at a prompt, a sign-in or a
   limit, done without a report, or waiting for the person:
   `dure schedule prune ID` lists them. Read the list; `--yes` removes those
-  agents. A worktree with work in it stays.
+  agents and keeps their worktrees, of which a clean one goes later, as
+  below.
 - **"Started" is not "done"**: a run's report says that its task finished
   (`dure schedule inspect RUN_KEY`). A status Dure can't read proves neither
   that the agent ended nor that it finished.
