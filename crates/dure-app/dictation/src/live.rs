@@ -50,7 +50,6 @@ impl Read {
     }
 }
 
-const FIRST: Duration = Duration::from_millis(480);
 const INTERVAL: Duration = Duration::from_secs(1);
 
 impl Live {
@@ -82,7 +81,9 @@ impl Live {
         let through = self.pause.boundary(sound);
         let rate = usize::from(sound.channels) * sound.sample_rate as usize;
         if through.is_none() {
-            let delay = self.cadence.unwrap_or(FIRST);
+            // The first preview only needs enough speech to pass the
+            // click filter below. Space out subsequent guesses.
+            let delay = self.cadence.unwrap_or_default();
             // If there is no gap for a whole model window, keep listening
             // and wait for a pause instead of re-reading ever longer guesses.
             if self.pause.quiet()
@@ -240,6 +241,15 @@ mod tests {
         read.send
             .send((Some(words(text)), Duration::from_millis(elapsed_ms)))
             .unwrap();
+    }
+
+    #[test]
+    fn the_first_preview_begins_on_the_first_meter_tick_with_enough_speech() {
+        let mut live = Live::default();
+        assert!(live.poll(|| Some(audio(240, 0))).is_none());
+        let read = live.poll(|| Some(audio(120, 0))).unwrap();
+        assert_eq!(read.reading, Reading::Preview);
+        assert_eq!(read.speech.samples().len(), 360 * 16);
     }
 
     #[test]
