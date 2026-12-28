@@ -232,8 +232,6 @@ async fn an_agents_unexplained_error_is_checked_soon_and_agents_share_it() {
         together: Duration::from_millis(50),
         apart,
     };
-    accounts.check_here(false);
-    accounts.check_after_error();
     let accounts = &accounts;
     let hold = directories[0].join("hold");
     let read = |count: usize| {
@@ -245,9 +243,6 @@ async fn an_agents_unexplained_error_is_checked_soon_and_agents_share_it() {
         }
     };
     let steps = async {
-        tokio::time::sleep(apart).await;
-        assert_eq!(reads(&directories), [0], "the other host checks");
-        accounts.check_here(true);
         read(1).await;
         // No error, no check.
         tokio::time::sleep(apart * 2).await;
@@ -271,6 +266,25 @@ async fn an_agents_unexplained_error_is_checked_soon_and_agents_share_it() {
         read(4).await;
         tokio::time::sleep(apart * 2).await;
         assert_eq!(reads(&directories), [4], "nothing is left to check");
+
+        // Its fresh reading alone would start no round here again.
+        accounts.check_here(false);
+        accounts.check_after_error();
+        tokio::time::sleep(apart * 2).await;
+        assert_eq!(reads(&directories), [4], "the other host checks");
+        accounts.check_here(true);
+        read(5).await;
+
+        // Nor would one after a round this host stopped checking in.
+        std::fs::write(&hold, b"").unwrap();
+        accounts.check_after_error();
+        while started_at(&directories)[0].len() < 6 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        accounts.check_here(false);
+        accounts.check_here(true);
+        std::fs::remove_file(&hold).unwrap();
+        read(7).await;
     };
     tokio::time::timeout(Duration::from_secs(20), async {
         tokio::select! {

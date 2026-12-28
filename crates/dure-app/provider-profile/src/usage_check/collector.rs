@@ -683,10 +683,14 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         }
         // An error from here on asks for a check of its own.
         let asked = self.error_unread.swap(false, Ordering::Relaxed);
+        let deferred = self.checks_here.subscribe();
         let round = self.collect().await;
-        if !self.checks_here() {
-            // This round stands for none, so its error still asks.
+        // A round this host stopped checking in may lack accounts, also when
+        // it checks here again by now: its error still asks.
+        if deferred.has_changed().unwrap_or(false) {
             self.error_unread.fetch_or(asked, Ordering::Relaxed);
+        }
+        if !self.checks_here() {
             // Not failing here either: the other host checks it.
             self.signals.failing.store(false, Ordering::Relaxed);
             return None;
@@ -744,6 +748,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         // As it starts, and each time it checks here again, it goes on from
         // the readings in the file.
         let mut from_file = true;
+        let mut for_error = false;
         loop {
             // A host that defers waits, taking in the wakes meant for its
             // rounds: none is left to start a second round right after the
@@ -766,7 +771,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
                     _ = tokio::time::sleep(hold) => {}
                     // A changed catalog checks now.
                     _ = self.signals.wake.notified() => {}
-                    () = self.error_due() => {}
+                    () = self.error_due() => for_error = true,
                     _ = checks_here.changed() => {
                         from_file = true;
                         continue;
@@ -784,11 +789,16 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             }
             read = round == Round::Read;
             let some_provider_reads = providers.iter().any(|provider| !provider.failing());
+            // A round an agent's error asked for comes on top of the
+            // schedule, so its failure doesn't back the schedule off further.
+            if std::mem::take(&mut for_error) && round == Round::Failed {
+                schedule.failure_streak = schedule.failure_streak.saturating_sub(1);
+            }
             let delay = schedule.after(round, some_provider_reads, now_secs());
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = self.signals.wake.notified() => {}
-                () = self.error_due() => {}
+                () = self.error_due() => for_error = true,
                 // It stopped checking, or stopped and checks again: it goes
                 // on from the file's readings either way.
                 _ = checks_here.changed() => from_file = true,
