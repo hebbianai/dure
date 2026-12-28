@@ -90,31 +90,44 @@ pub(super) async fn stop_source(
     let operation_id = &transition.intent.operation_id;
     let mut observed = observe_source(state, &transition.intent.source, authority).await?;
     keep_ended_source(state, transition, authority, &observed).await?;
-    // At the limit, the exact stop a discarding change takes: fenced to the
-    // conversation, which the target resumes. A legacy move keeps its plan.
-    // A change that continues a turn asks the login's reading again, as
-    // admission did where nothing typed the limit.
-    // A change asked to wait for rest ends no work, so on its own account it
-    // waits at the limit too (#3902). The journal alone says so here.
-    let waits_on_its_account = transition.never_ends_work() && !transition.intent.moves_account();
+    let requires_idle = transition.intent.source_stop_policy.requires_idle();
     let at_limit = match &observed {
+        // A move to another provider ends no unsent text (#2857), so a
+        // settled session takes the fenced stop, which its Host refuses once
+        // a key is typed.
         SourceObservation::Inspected(inspection)
-            if transition.intent.workspace_move.is_none() && !waits_on_its_account =>
+            if !(transition.intent.moves_provider() && inspection.is_stop_boundary()) =>
         {
-            let policy = &transition.intent.source_stop_policy;
-            let starts_now = transition.deferred_target.is_none();
-            limit_change_goes_over(policy, starts_now, inspection).is_some()
-                || stop_reads_limit(state, transition).await
+            stops_at_limit(state, transition, inspection).await
         }
         _ => false,
     };
-    if !transition.intent.source_stop_policy.requires_idle() || at_limit {
+    if !requires_idle || at_limit {
         match observed {
             SourceObservation::Inspected(inspection) => {
                 admit_stop(transition, &inspection)?;
                 if !inspection.is_exited_exact() {
                     let provider = inspection.live_provider_process();
                     left_work::note(state, operation_id, provider).await;
+                    if transition.intent.moves_provider() {
+                        // Nothing fences this stop to an empty prompt or to
+                        // the limit, so the last thing before it is another
+                        // look, after what takes time to read.
+                        let ends_anyway =
+                            !requires_idle || stop_reads_limit(state, transition).await;
+                        let SourceObservation::Inspected(now) =
+                            observe_source(state, &transition.intent.source, authority).await?
+                        else {
+                            return Err(kept_busy(AgentBusyReason::StateUnavailable));
+                        };
+                        admit_stop(transition, &now)?;
+                        let as_seen = now.is_exited_exact()
+                            || now.controller_input_pending == Some(false)
+                                && (ends_anyway || types_limit(transition, &now));
+                        if !as_seen {
+                            return Err(kept_busy(AgentBusyReason::StateUnavailable));
+                        }
+                    }
                     stop_exact(
                         state,
                         authority,
@@ -217,6 +230,27 @@ pub(super) async fn stop_source(
                     let held_until =
                         *held_until.get_or_insert_with(|| Instant::now() + HELD_INPUT_TIMEOUT);
                     if cause != KeptCause::HostReportsChange || Instant::now() >= held_until {
+                        // At the limit the Host refuses for any key pressed
+                        // since, also one that emptied the prompt again
+                        // (#2857). The look just taken shows an empty prompt,
+                        // which is all a move to another provider waits for.
+                        if cause == KeptCause::HostReportsChange
+                            && transition.intent.moves_provider()
+                            && refreshed.limit_failure().is_some()
+                            && refreshed.controller_input_pending == Some(false)
+                        {
+                            stop_exact(
+                                state,
+                                authority,
+                                Some(conversation.clone()),
+                                &workspace,
+                                stop_identity(operation_id, 0),
+                                None,
+                            )
+                            .await
+                            .map_err(SourceStopFailure::from)?;
+                            break;
+                        }
                         return Err(cause.into());
                     }
                     tokio::time::sleep(HELD_INPUT_PAUSE).await;
@@ -367,6 +401,37 @@ pub(crate) async fn reading_keeps_waiting(
         .is_some()
 }
 
+/// Whether `inspection` shows the source at its limit, where a change takes
+/// the exact stop a discarding one does: fenced to the conversation, which the
+/// target resumes. A legacy move keeps its plan. A change that continues a
+/// turn asks the login's reading again, as admission did where nothing typed
+/// the limit.
+async fn stops_at_limit(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    inspection: &HmuxSessionInspection,
+) -> bool {
+    // A change asked to wait for rest ends no work, so on its own account it
+    // waits at the limit too (#3902). The journal alone says so here.
+    let waits_on_its_account = transition.never_ends_work() && !transition.intent.moves_account();
+    transition.intent.workspace_move.is_none()
+        && !waits_on_its_account
+        && (types_limit(transition, inspection) || stop_reads_limit(state, transition).await)
+}
+
+/// Whether the Host itself says that the limit stopped the source.
+fn types_limit(
+    transition: &AgentRuntimeTransitionRecordV1,
+    inspection: &HmuxSessionInspection,
+) -> bool {
+    limit_change_goes_over(
+        &transition.intent.source_stop_policy,
+        transition.deferred_target.is_none(),
+        inspection,
+    )
+    .is_some()
+}
+
 /// Whether the stop of a change that continues a turn its admission let go
 /// at the limit finds the reading still says so, for the same conversation.
 pub(crate) async fn stop_reads_limit(
@@ -442,6 +507,12 @@ fn admit_stop(
         inspection,
     )
     .map_err(|_| KeptCause::NotAsPlanned)?;
+    if transition.intent.moves_provider()
+        && !inspection.is_exited_exact()
+        && inspection.holds_unsent_text()
+    {
+        return Err(kept_busy(AgentBusyReason::InputPending));
+    }
     // A restart that accepted ending background work at admission still checks
     // at stop time that no foreground turn, open attention, or unsent text
     // appeared in between (including across recovery).
@@ -1278,8 +1349,9 @@ async fn target_launch(
     prepared_profile: &PreparedProviderCredentialLaunchV1,
 ) -> Result<NativeTargetLaunch, TargetStartFailure> {
     let source = &transition.intent.source;
+    let target_provider = transition.intent.target_provider_id();
     let provider_home = crate::provider_credential_profile::provider_state_directory(
-        &source.provider_id,
+        target_provider,
         prepared_profile.resolved(),
     );
     let launch = super::session_settings::successor_launch_selection(
@@ -1295,7 +1367,7 @@ async fn target_launch(
             transition.intent.moves_account()
                 || state
                     .store
-                    .conversation_moved_account(&source.provider_id, conversation)
+                    .conversation_moved_account(target_provider, conversation)
                     .await
                     .map_err(|error| TargetStartFailure::retryable(store_error(error)))?
         }
@@ -1309,14 +1381,14 @@ async fn target_launch(
         .await
         .map_err(|error| TargetStartFailure::retryable(store_error(error)))?;
     let request = dure_app::AgentProviderSessionLaunchRequestV1 {
-        provider_id: &source.provider_id,
+        provider_id: target_provider,
         permission_mode: &permission_mode,
         model: launch.model.as_ref(),
         effort: launch.effort.as_ref(),
         provider_conversation_ref: target_conversation.as_option(),
         conversation_placeholder: hmux_client::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER,
         account_moved,
-        launch_features: provider_defaults.launch_features(&source.provider_id),
+        launch_features: provider_defaults.launch_features(target_provider),
     };
     let mut provider = match &transition.intent.workspace_move {
         Some(movement) => state.agent_providers.project_move_session_launch_plan(
@@ -1382,7 +1454,7 @@ async fn target_launch(
         launch_idempotency_key: identity.launch_idempotency_key,
         session_id: identity.session_id,
         workspace_id,
-        provider_id: source.provider_id.clone(),
+        provider_id: target_provider.clone(),
         provider_conversation_ref: transition
             .intent
             .target_conversation_plan()
@@ -1514,7 +1586,7 @@ async fn finish_target_start(
         .await);
     }
     let provider_conversation_id = match validate_target_observation(
-        &transition.intent.source,
+        transition.intent.target_provider_id(),
         &transition.intent.target_conversation_plan(),
         &inspection,
     ) {
@@ -1687,11 +1759,11 @@ async fn target_authority(
 }
 
 fn validate_target_observation(
-    source: &AgentRuntimeSelectionV1,
+    target_provider: &dure_app::ProviderIdV1,
     provider_conversation: &AgentProviderConversationPlanV1,
     inspection: &HmuxSessionInspection,
 ) -> Result<Option<String>, ()> {
-    if inspection.provider_id != source.provider_id.as_str() {
+    if inspection.provider_id != target_provider.as_str() {
         return Err(());
     }
     // Hmux forgets the live identity projection after an immediate provider
@@ -1864,7 +1936,7 @@ mod tests {
 
         assert!(
             validate_target_observation(
-                &structured_source(),
+                &structured_source().provider_id,
                 &AgentProviderConversationPlanV1::resume("conversation-1").unwrap(),
                 &inspection,
             )

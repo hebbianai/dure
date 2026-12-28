@@ -599,8 +599,8 @@ describe("a failed turn's actions", () => {
 				.disabled,
 		).toBe(true);
 
-		// A move that didn't happen says why on the same line, and the
-		// buttons come back.
+		// A move that didn't happen says why above the buttons, which come
+		// back.
 		const reason = "Work moves to another provider only between personal logins.";
 		const failed = t("agents.chat.recovery.goOnWithFailed", {
 			provider: "Codex",
@@ -622,7 +622,8 @@ describe("a failed turn's actions", () => {
 				.disabled,
 		).toBe(false);
 		const line = document.querySelector("[data-turn-failure-actions]");
-		expect(line?.textContent).toContain(failed);
+		expect(line?.firstElementChild?.textContent).toBe(failed);
+		expect(line?.lastElementChild?.tagName).toBe("BUTTON");
 		expect(line?.textContent).not.toContain(
 			t("agents.chat.recovery.goOnWithNote", { provider: "Codex" }),
 		);

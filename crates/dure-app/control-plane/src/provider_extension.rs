@@ -851,6 +851,28 @@ pub(crate) fn test_launcher_provider_registry(
     test_provider_registry(provider, executable, false, source)
 }
 
+/// Several bundled providers' terminals, each running its `executable`.
+#[cfg(test)]
+pub(crate) fn test_terminal_provider_registry(
+    providers: &[(&'static str, &'static str, &str)],
+) -> AgentProviderRegistry {
+    let mut registry = AgentProviderRegistry::default();
+    for (extension, provider, executable) in providers {
+        register_provider(
+            &mut registry,
+            BundledAgentProvider::new(
+                extension,
+                "Dure test terminal provider",
+                provider,
+                executable,
+                test_integration_source(),
+                test_structured_sessions([]),
+            ),
+        );
+    }
+    registry
+}
+
 #[cfg(test)]
 fn test_provider_registry(
     provider: &str,

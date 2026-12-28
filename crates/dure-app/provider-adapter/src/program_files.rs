@@ -1,6 +1,8 @@
 //! Which folders PATH names, which files a provider's program can be in one,
 //! and what starts such a file.
 
+#[cfg(any(windows, test))]
+use hmux_runtime_contract::windows_launch::npm_packages;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -35,30 +37,13 @@ pub fn programs_in(directory: &Path, executable: &str) -> Vec<PathBuf> {
     programs
 }
 
-/// The npm packages that install a provider's program, by its name. Another
-/// package's command by the same name isn't the provider's.
-#[cfg(any(windows, test))]
-const NPM_PACKAGES: [(&str, &str); 9] = [
-    ("amp", "@ampcode/cli"),
-    ("amp", "@sourcegraph/amp"),
-    ("claude", "@anthropic-ai/claude-code"),
-    ("gemini", "@google/gemini-cli"),
-    ("kimi", "@moonshot-ai/kimi-code"),
-    ("opencode", "opencode-ai"),
-    ("pi", "@earendil-works/pi-coding-agent"),
-    ("pi", "@mariozechner/pi-coding-agent"),
-    ("qwen", "@qwen-code/qwen-code"),
-];
-
 /// The files that the command `name` starts in its packages in `directory`, as
 /// each package's own `package.json` names them. Amp and Claude Code are
 /// programs of their own by now. An older version that is a script counts as not
 /// installed: what asks for their logins and usage starts them without Node.
 #[cfg(any(windows, test))]
 fn npm_programs(directory: &Path, name: &str) -> Vec<PathBuf> {
-    NPM_PACKAGES
-        .iter()
-        .filter(|(command, _)| command.eq_ignore_ascii_case(name))
+    npm_packages(name)
         .filter_map(|(command, package)| {
             let package = directory.join("node_modules").join(package);
             let manifest = std::fs::read(package.join("package.json")).ok()?;
@@ -71,7 +56,7 @@ fn npm_programs(directory: &Path, name: &str) -> Vec<PathBuf> {
             let within = file
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_)));
-            let starts = is_node_script(file) && !matches!(*command, "amp" | "claude")
+            let starts = is_node_script(file) && !matches!(command, "amp" | "claude")
                 || file
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));

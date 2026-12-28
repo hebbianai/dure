@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { RUN_HELP, SPAWN_USAGE } from "../cli/lib/agent-run-help.mjs";
 import { checkedIdempotencyKey, parseLaunchArgs, parseOpts, RUN_OPTIONS, SPAWN_OPTIONS, SPAWN_ACTION_OPTIONS } from "../cli/lib/cli-options.mjs";
-import { classifyMessageArgs, flagTakenAsMessage } from "../cli/lib/message-arguments.mjs";
+import { classifyMessageArgs, flagTakenAsMessage, unknownMessageFlag } from "../cli/lib/message-arguments.mjs";
 import { installHmuxStub, runSessionCli } from "./lib/dure-session-test-fixture.mjs";
 
 const roots = [];
@@ -35,6 +35,24 @@ describe("message options at the CLI boundary", () => {
       expect(result.status, result.stderr).toBe(2);
       expect(result.stderr).toContain("--json came after the message; put options before the message or before --");
     }
+  });
+
+  it("says how a server is named where --host is given to a command that takes --backend", () => {
+    const named = "Unknown flag --host: a server is named here by its backend profile, as --backend ID. "
+      + "dure profiles list shows them.";
+    for (const args of [["--host", "db", "run the tests"], ["--host=db", "run the tests"]]) {
+      expect(parseLaunchArgs("run", args).error, args.join(" "))
+        .toBe(`${named} To use it as text, put it after -- or quote it inside the prompt.`);
+    }
+    expect(unknownMessageFlag("--host", ["--backend", "--json"], null)).toBe(named);
+    // A command with no --backend has no profile to name, nor has one that also writes
+    // to another computer, as dure send does; and a near miss is still a typo.
+    for (const flags of [["--json"], ["--backend", "--to-client"]]) {
+      expect(unknownMessageFlag("--host", flags, "message"))
+        .toBe("Unknown flag --host. To use it as text, put it after -- or quote it inside the message.");
+    }
+    expect(unknownMessageFlag("--bakend", ["--backend", "--json"], "message"))
+      .toBe("Unknown flag --bakend. Did you mean --backend? To use it as text, put it after -- or quote it inside the message.");
   });
 
   it("accepts every option in the help for its launch form", () => {

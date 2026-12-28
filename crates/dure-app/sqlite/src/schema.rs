@@ -2255,6 +2255,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_DELIVERY_INDEX,
     crate::pull_request_events::CREATE_QUEUED_INDEX,
     crate::pull_request_events::CREATE_REVIEW_STARTS,
+    crate::pr_review::CREATE_QUESTIONS,
+    crate::pr_review::CREATE_MESSAGES,
+    crate::pr_review::PENDING,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4394,6 +4397,22 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             117 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    117,
+                    118,
+                    &[
+                        crate::pr_review::CREATE_QUESTIONS,
+                        crate::pr_review::CREATE_MESSAGES,
+                        crate::pr_review::PENDING,
+                    ],
+                    "migrate_v117_to_v118",
+                )
+                .await?;
+            }
+            118 => {
                 // The subfolder inside a checkout that a resumed Claude
                 // terminal session starts in (#2062), frozen once at spawn
                 // preview and transition admission so every retry sends the
@@ -4414,10 +4433,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    117,
                     118,
+                    119,
                     &statements,
-                    "migrate_v117_to_v118",
+                    "migrate_v118_to_v119",
                 )
                 .await?;
             }

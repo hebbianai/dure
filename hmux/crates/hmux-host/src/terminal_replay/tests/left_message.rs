@@ -287,6 +287,7 @@ fn a_program_its_terminal_silences_gets_the_enter_once_too() {
         is_open_review: |_| false,
         ends_turn: |_| false,
         silenced: true,
+        menu_row: |_| None,
     });
     submits(&mut replay, SubmitWrite::Admitted);
     shows(&mut replay, LEFT);

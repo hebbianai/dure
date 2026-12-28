@@ -5,7 +5,7 @@
 //! and then acting is not one step: it guards against a mistake, not a race.
 use std::collections::BTreeSet;
 
-use dure_app::{AgentGoalStore, AgentIdV1, DomainStore};
+use dure_app::{AgentGoalStatusV1, AgentGoalStore, AgentIdV1, DomainStore};
 use dure_app_sqlite::AgentSpawnListing;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -47,18 +47,33 @@ pub(super) async fn inspect(
         .await
         .map_err(failed)?
         .ok_or_else(|| BackendDispatchError::terminal("agent_runtime_stake_agent_not_found"))?;
-    let goal = state.store.agent_goal(&agent_id).await.map_err(failed)?;
-    let unread_messages = state
-        .store
-        .unread_agent_messages(&agent_id)
-        .await
-        .map_err(failed)?;
-    Ok(json!({
-        "schemaVersion": 1,
-        "manages": manages(state, &agent_id).await?,
-        "goal": goal.map(|goal| goal.status),
-        "unreadMessages": unread_messages,
-    }))
+    Ok(json!(read(state, &agent_id).await?))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Stake {
+    schema_version: u16,
+    pub(crate) manages: usize,
+    pub(crate) goal: Option<AgentGoalStatusV1>,
+    pub(crate) unread_messages: u64,
+}
+
+pub(crate) async fn read(
+    state: &ServiceState,
+    id: &AgentIdV1,
+) -> Result<Stake, BackendDispatchError> {
+    let goal = state.store.agent_goal(id).await.map_err(failed)?;
+    Ok(Stake {
+        schema_version: 1,
+        manages: manages(state, id).await?,
+        goal: goal.map(|goal| goal.status),
+        unread_messages: state
+            .store
+            .unread_agent_messages(id)
+            .await
+            .map_err(failed)?,
+    })
 }
 
 /// How many Agents it manages now, by the rule the Work view follows

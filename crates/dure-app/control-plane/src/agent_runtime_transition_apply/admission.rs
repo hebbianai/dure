@@ -597,6 +597,16 @@ async fn load_or_admit(
                         .await?
                     }
                 };
+                if let Some(target_provider) = &target_provider {
+                    provider_move::admit_terminal(
+                        state,
+                        &source,
+                        target_provider,
+                        &inspection,
+                        provider_conversation_ref.as_option(),
+                    )
+                    .await?;
+                }
                 if provider_conversation_ref.as_option().is_none()
                     && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
                 {
@@ -825,6 +835,17 @@ async fn load_or_admit(
             authority => {
                 if body.only_if_ended && !source_already_stopped {
                     return Err(source_not_ended());
+                }
+                if let (Some(target_provider), AgentRuntimeBindingAuthorityV1::NativeCli { .. }) =
+                    (&target_provider, &authority)
+                {
+                    provider_move::admit_conversation(
+                        state,
+                        &source,
+                        target_provider,
+                        authority.provider_conversation_ref(),
+                    )
+                    .await?;
                 }
                 let mut in_place = false;
                 if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority {

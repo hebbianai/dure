@@ -31,7 +31,7 @@ use crate::workspace_git::{
 #[path = "agent_spawn_project_records_tests.rs"]
 mod project_records;
 
-#[path = "agent_spawn_checkout_tests.rs"]
+#[path = "workflow_tests/agent_spawn_checkout_tests.rs"]
 mod checkout_registration;
 
 struct FixtureWorkspace;
