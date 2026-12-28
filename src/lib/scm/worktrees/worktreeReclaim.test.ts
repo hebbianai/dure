@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+	AUTO_REMOVE_OFFER_MIN_BYTES,
+	AUTO_REMOVE_OFFER_MIN_COUNT,
 	buildOutputBytes,
 	ignoredFilesBytes,
 	ignoredFilesWorktrees,
@@ -9,11 +11,13 @@ import {
 	keptWorktrees,
 	parseCheckoutStorage,
 	parseVolumeSpaces,
+	parseWorktreeAutoRemoveMap,
 	parseWorktreeReclaimOutcomes,
 	parseWorktreeReclaimScan,
 	reclaimScanOf,
 	removableBytes,
 	removableWorktrees,
+	shouldOfferWorktreeAutoRemove,
 	summarizeWorktreeReclaim,
 	volumesOf,
 	worktreeDisplayPath,
@@ -304,6 +308,74 @@ describe("checkout storage", () => {
 				...STORAGE,
 				checkouts: [{ ...STORAGE.checkouts[1], reclaimReason: "abandoned" }],
 			}),
+		).toThrow();
+	});
+});
+
+describe("worktree auto-remove rules", () => {
+	const removableCandidate = (index: number, sizeBytes: number) => ({
+		instance: instance(`r${index}`),
+		branch: `run-${index}`,
+		hold: null,
+		sizeBytes,
+	});
+
+	it("offers auto-remove strictly above 20 removable worktrees or 10 GiB", () => {
+		const twenty = Array.from({ length: AUTO_REMOVE_OFFER_MIN_COUNT }, (_, i) =>
+			removableCandidate(i, 1024),
+		);
+		expect(
+			shouldOfferWorktreeAutoRemove({
+				repositoryPath: "/work/app",
+				checkouts: twenty,
+			}),
+		).toBe(false);
+		expect(
+			shouldOfferWorktreeAutoRemove({
+				repositoryPath: "/work/app",
+				checkouts: [...twenty, removableCandidate(99, 1024)],
+			}),
+		).toBe(true);
+		expect(
+			shouldOfferWorktreeAutoRemove({
+				repositoryPath: "/work/app",
+				checkouts: [removableCandidate(0, AUTO_REMOVE_OFFER_MIN_BYTES)],
+			}),
+		).toBe(false);
+		expect(
+			shouldOfferWorktreeAutoRemove({
+				repositoryPath: "/work/app",
+				checkouts: [removableCandidate(0, AUTO_REMOVE_OFFER_MIN_BYTES + 1)],
+			}),
+		).toBe(true);
+	});
+
+	it("parses and validates auto-remove state maps", () => {
+		expect(
+			parseWorktreeAutoRemoveMap({
+				"/work/app": {
+					enabled: true,
+					offerDismissed: true,
+					lastRemoved: {
+						removedCount: 4,
+						freedBytes: 512 * 1024 * 1024,
+						removedAtMs: 1_700_000_000_000,
+					},
+				},
+			}),
+		).toEqual({
+			"/work/app": {
+				enabled: true,
+				offerDismissed: true,
+				lastRemoved: {
+					removedCount: 4,
+					freedBytes: 512 * 1024 * 1024,
+					removedAtMs: 1_700_000_000_000,
+				},
+			},
+		});
+		expect(() =>
+			parseWorktreeAutoRemoveMap({ "/work/app": { enabled: "yes" } }),
 		).toThrow();
 	});
 });

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::Write;
@@ -3050,24 +3050,7 @@ fn control_environment(key: &str) -> bool {
     key == "HMUX" || key.starts_with("HMUX_") || key.starts_with("DURE_")
 }
 
-/// The `present` keys to remove: inherited client identity plus settings
-/// reserved by the SDK host.
-/// Authentication and provider configuration retain their existing authority;
-/// the SDK host supplies its own reserved settings after this boundary.
-pub(crate) fn outer_claude_session_environment<'a>(
-    present: impl Iterator<Item = &'a String>,
-) -> BTreeSet<String> {
-    const RESERVED: [&str; 4] = [
-        "CLAUDE_AGENT_SDK_VERSION",
-        "CLAUDE_PID",
-        "CLAUDE_EFFORT",
-        "DISABLE_AUTOUPDATER",
-    ];
-    hmux_runtime_contract::launching_client_session_env_keys(present)
-        .into_iter()
-        .chain(RESERVED.map(String::from))
-        .collect()
-}
+pub(crate) use crate::provider_executable::outer_claude_session_environment;
 
 fn validate_environment(
     environment: &BTreeMap<String, String>,

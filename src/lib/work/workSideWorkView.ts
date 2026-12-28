@@ -9,7 +9,7 @@ import {
 } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
-import { olderBackendOf } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
+import { questionBackendOf } from "@/lib/agents/chat/nativeAgentQuestionAnswering";
 import { nativeAgentRequests } from "@/lib/agents/chat/nativeAgentRequests";
 import {
 	nativeConversationRecord,
@@ -218,7 +218,7 @@ export function resolveWorkAttentionRoute({
 	const requests = nativeAgentRequests(
 		runtime,
 		undefined,
-		olderBackendOf(agent),
+		questionBackendOf(agent),
 	);
 	if (requests.answersHere) {
 		return { kind: "work_card" };

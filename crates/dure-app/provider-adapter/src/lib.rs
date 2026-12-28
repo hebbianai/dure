@@ -472,7 +472,8 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         provider_id: "cline",
         executable: "cline",
         startup_arguments: &["--tui"],
-        prompt_delivery: PromptDelivery::FramedPositional,
+        // Cline 3.0.77 clears its positional prompt when --id selects a chat.
+        prompt_delivery: PromptDelivery::FreshFramedPositional,
         default_arguments: &[],
         auto_edit_arguments: None,
         plan_arguments: None,

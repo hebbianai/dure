@@ -230,3 +230,64 @@ describe("unansweredSinceMs", () => {
 		expect(unansweredSinceMs(undefined, "me")).toBeUndefined();
 	});
 });
+
+describe("agentNow heavyTurnWait", () => {
+	const wait = { program: "cargo", ahead: 2, sinceMs: 1_700_000_000_000 } as const;
+
+	it("carries heavyTurnWait while working or waiting and suppresses unconfirmed progress", () => {
+		const progress = {
+			progress_unconfirmed: true,
+		} as NonNullable<HmuxAgentRuntimeState["progress"]>;
+		const observedWorking = agentNow("working", {
+			observed: true,
+			runtime: {
+				lifecycle: "running",
+				activity: "working",
+				progress,
+			},
+			heavyTurnWait: wait,
+		});
+		expect(observedWorking).toMatchObject({ kind: "responding", display: "working", heavyTurnWait: wait });
+		expect(observedWorking).not.toHaveProperty("unconfirmed");
+		expect(agentNow("waiting", { heavyTurnWait: wait })).toEqual({
+			kind: "responding",
+			display: "working",
+			heavyTurnWait: wait,
+		});
+	});
+
+	it("never hides approval, error, recovery continuation, compacting, or exit behind a heavyTurnWait", () => {
+		expect(agentNow("blocked", { heavyTurnWait: wait })).toEqual({
+			kind: "waits",
+			display: "blocked",
+		});
+		expect(agentNow("error", { heavyTurnWait: wait })).toEqual({
+			kind: "waits",
+			display: "error",
+		});
+		expect(agentNow("exited", { heavyTurnWait: wait })).toEqual({
+			kind: "away",
+			display: "exited",
+		});
+		expect(
+			agentNow("waiting", {
+				error: { sinceMs: 5, reason: "rate_limit" },
+				recovery: { continuesAtMs: 1_800_000_000_000 },
+				heavyTurnWait: wait,
+			}),
+		).toEqual({
+			kind: "continues",
+			atMs: 1_800_000_000_000,
+		});
+		expect(
+			agentNow("working", {
+				chatCompactingSinceMs: 1_700_000_000_000,
+				heavyTurnWait: wait,
+			}),
+		).toEqual({
+			kind: "responding",
+			display: "working",
+			compactingSinceMs: 1_700_000_000_000,
+		});
+	});
+});

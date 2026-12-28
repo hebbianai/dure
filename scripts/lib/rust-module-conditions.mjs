@@ -30,26 +30,41 @@ function attributesBefore(source, end) {
 }
 
 /**
- * The modules a Rust source declares: { name, inline, path, conditions }. `path`
- * is its #[path], `conditions` the text of its cfg attributes.
+ * The modules a Rust source declares: { name, inline, path, conditions, within }.
+ * `path` is its #[path], `conditions` the text of its cfg attributes, and
+ * `within` the inline modules around it, the outermost first. rustfmt's
+ * indentation tells where an inline module ends.
  */
 export function declaredModules(source) {
-  return [...source.matchAll(/^[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([;{])/gm)].map((match) => {
+  let open = [];
+  return [...source.matchAll(/^([ \t]*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([;{])/gm)].map((match) => {
+    const [, indent, name, end] = match;
     const attributes = attributesBefore(source, match.index);
-    return {
-      name: match[1],
-      inline: match[2] === "{",
+    open = open.filter((outer) => match.index < outer.end);
+    const module = {
+      name,
+      inline: end === "{",
       path: attributes.map((text) => /^path = "([^"]+)"$/.exec(text)?.[1]).find(Boolean) ?? null,
       conditions: attributes.filter((text) => text.startsWith("cfg(")).join(" "),
+      within: open.map((outer) => outer.module),
     };
+    if (module.inline) {
+      const close = source.indexOf(`\n${indent}}`, match.index);
+      open.push({ module, end: close < 0 ? source.length : close });
+    }
+    return module;
   });
 }
 
 /**
  * The files a declared module may be in: its #[path] from the folder `beside`
  * which it is declared, or its name in the `folder` of the declaring file's
- * modules.
+ * modules. Each inline module around it adds its own #[path] or name.
  */
-export function moduleFiles({ name, path }, beside, folder) {
+export function moduleFiles({ name, path, within }, beside, folder) {
+  for (const outer of within) {
+    folder = outer.path ? join(beside, outer.path) : join(folder, outer.name);
+    beside = folder;
+  }
   return path ? [join(beside, path)] : [join(folder, `${name}.rs`), join(folder, name, "mod.rs")];
 }
