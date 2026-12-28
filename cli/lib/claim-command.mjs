@@ -28,8 +28,9 @@ const CLAIM_HELP = `dure claim — say what you are working on so others see ove
 
 A claim is advisory: nothing is locked. It belongs to one Git repository (all of
 its worktrees) and replaces the holder's previous claim there. HOLDER defaults
-to the current Dure session; then --branch and --worktree default to the
-current checkout. Outside a session, name the holder (an agent or bot name).
+to the current Dure session, or to the agent in a Chat; then --branch and
+--worktree default to the current checkout. Outside a session, name the holder
+(an agent or bot name). A claim under a given name stands beside your own.
 
 Path patterns are relative to the current directory inside the repository and
 may use * and ? within a name and ** across folders. A folder covers everything

@@ -91,9 +91,9 @@ gave; from an agent's own shell, here or for a server's agent, the rename is tha
 agent's. The app shows the same name, and one given there is the backend's too.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
-List and show include pull requests on the Run's branch or one claimed by
-an agent in a terminal (opened, closed, reopened or merged). They show checks
-while the pull request is open.
+List and show include pull requests on the Run's branch or one the agent claimed
+(opened, closed, reopened or merged). They show checks while the pull request
+is open.
 In --json, pullRequests[].source says "run" or "claim" when the backend reports it.
 The pullRequests field in --json keeps the last known checks even after a close or merge.
 List names any repository the backend cannot ask.
