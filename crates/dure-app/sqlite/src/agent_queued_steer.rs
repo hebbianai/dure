@@ -425,8 +425,10 @@ impl crate::SqliteDomainStore {
     }
 }
 
-/// How many of a conversation's newest rows are read for the turn that a
-/// waiting notice tells of.
+/// How many of a conversation's rows are read for the turn that a waiting
+/// notice tells of: half of them before the row that the record of the
+/// notice's first message names, the rest from there on. A notice is put
+/// together from a turn that began and was cut within far fewer.
 const NOTICE_TURN_ROWS: i64 = 256;
 
 /// The notices of cut turns that wait in `binding`'s queue go on without the
@@ -446,9 +448,9 @@ const NOTICE_TURN_ROWS: i64 = 256;
 /// A notice its provider is being given is past this, as input a turn took
 /// is: it is asked again when that provider gives it back
 /// ([`notice_waits_on`]), and its own second ID, withdrawn meanwhile, says
-/// that its first message is gone. So is one whose turn the newest rows no
-/// longer show as the notice has it, or that cannot be read. True when a
-/// notice changed.
+/// that its first message is gone. So is one whose turn the rows no longer
+/// show as the notice has it, or that cannot be read. True when a notice
+/// changed.
 ///
 /// This is a step of the write it is part of, which it must not undo: what
 /// fails in it is taken back to where it began, and the notices stay as
@@ -512,25 +514,6 @@ async fn put_together_again_on(
             notices.push(kept);
         }
     }
-    if notices.is_empty() {
-        return Ok(false);
-    }
-    let rows = sqlx::query(
-        "SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id, \
-         provider_message_id, body_json, created_at_ms FROM agent_timeline_rows \
-         WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 \
-         ORDER BY sequence DESC LIMIT ?3",
-    )
-    .bind(session.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .bind(NOTICE_TURN_ROWS)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(failed)?;
-    let rows: Result<Vec<_>, _> = rows.into_iter().rev().map(timeline_row_from_row).collect();
-    let Ok(rows) = rows else {
-        return Ok(false);
-    };
     let mut changed = false;
     for kept in notices {
         let waits = &kept.intent.client_message_id;
@@ -540,6 +523,27 @@ async fn put_together_again_on(
         while let Some(of) = dure_app::refused_steer_original_id(first) {
             first = of;
         }
+        // Its turn is read around its first message, however long the
+        // conversation went on since the cut (#5068).
+        let rows = sqlx::query(
+            "SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id, \
+             provider_message_id, body_json, created_at_ms FROM agent_timeline_rows \
+             WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence >= ( \
+                 SELECT timeline_sequence - ?4 / 2 FROM agent_turn_effects \
+                 WHERE interaction_session_id = ?1 AND client_message_id = ?3) \
+             ORDER BY sequence LIMIT ?4",
+        )
+        .bind(session.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .bind(first)
+        .bind(NOTICE_TURN_ROWS)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
+        let rows: Result<Vec<_>, _> = rows.into_iter().map(timeline_row_from_row).collect();
+        let Ok(rows) = rows else {
+            continue;
+        };
         // The cut it tells of: the newest whose turn held its first message.
         // What a provider wrote since is no text of that turn.
         let cuts = rows.iter().rev().filter(|row| {

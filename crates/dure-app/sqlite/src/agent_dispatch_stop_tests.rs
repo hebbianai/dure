@@ -460,6 +460,75 @@ async fn fixture_with_event_limit(path: &std::path::Path, event_limit: usize) ->
 }
 
 #[tokio::test]
+async fn schedule_prune_rechecks_both_the_cursor_and_input_inside_dispatch_stop() {
+    let root = TempDir::new().unwrap();
+    let fixture = fixture(&root.path().join("domain.sqlite")).await;
+    let store = &fixture.store;
+    let plan = preserve_plan(&fixture, "prune", 200);
+    let planned = store.plan_agent_dispatch_stop(&plan).await.unwrap();
+    let request = authorize_request(&plan);
+    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = plan.runtime_authority()
+    else {
+        unreachable!();
+    };
+    let cursor = |sequence| dure_app::AgentTimelineCursorV1 {
+        epoch: binding.timeline_epoch.clone(),
+        sequence,
+    };
+    let stale = cursor(1);
+    let refused = async |position: &dure_app::AgentTimelineCursorV1| {
+        let err = store
+            .authorize_agent_dispatch_stop_by(&request, None, Some(position))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, DomainStoreErrorV1::IdentityConflict { reason, .. } if reason == "scheduled conversation changed")
+        );
+        assert_eq!(
+            store
+                .agent_dispatch_stop(plan.operation_id())
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(&planned)
+        );
+        assert!(
+            store
+                .effective_agent_runtime_close(plan.agent_id())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    };
+    // No input yet. Only a mismatching cursor can refuse this plan.
+    refused(&stale).await;
+    store
+        .record_agent_turn_intent(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("later").unwrap(),
+                input: "One more thing".into(),
+                requested_at_ms: 205,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    // Even the exact current cursor cannot authorize over later input.
+    let now = crate::agent_timeline::timeline_cursor_on(
+        &mut store.pool.acquire().await.unwrap(),
+        binding,
+    )
+    .await
+    .unwrap();
+    refused(&now).await;
+    store.authorize_agent_dispatch_stop(&request).await.unwrap();
+}
+
+#[tokio::test]
 async fn planned_stop_keeps_legacy_registration_after_spawn_progress_and_restart() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("domain.sqlite");

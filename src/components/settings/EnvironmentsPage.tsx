@@ -17,6 +17,7 @@ import {
 	type WorkspaceEnvironment,
 } from "@/lib/environments/workspaceEnvironmentContract";
 import { t } from "@/lib/i18n";
+import { dureBackendRefused } from "@/lib/ipc/dureBackend";
 import { transitionEnvironment } from "@/lib/ipc/dureWorkspaceEnvironment";
 import { errorMessage } from "@/lib/payloadGuards";
 import type { Project } from "@/types";
@@ -27,7 +28,7 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 	const { snapshot, error: loadError, refresh } = useWorkspaceEnvironments();
 	const pro = useInterfaceMode() === "pro" && Boolean(snapshot?.proAvailable);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState(false);
+	const [error, setError] = useState<string>();
 	const [connectFailure, setConnectFailure] = useState<{
 		id: string;
 		message: string;
@@ -44,12 +45,16 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 	) => {
 		if (!snapshot) return;
 		setBusy(true);
-		setError(false);
+		setError(undefined);
 		try {
 			await transitionEnvironment(environment, operation, snapshot.authority);
 			setConfirm(null);
-		} catch {
-			setError(true);
+		} catch (cause) {
+			setError(
+				dureBackendRefused(cause, "environment_git_for_windows_missing")
+					? t("common.gitForWindowsMissing")
+					: t("environments.failed"),
+			);
 		} finally {
 			await refresh().catch(() => {});
 			setBusy(false);
@@ -96,7 +101,7 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 				</Button>
 			</div>
 			{(error || Boolean(loadError)) && (
-				<ErrorText>{t("environments.failed")}</ErrorText>
+				<ErrorText>{error ?? t("environments.failed")}</ErrorText>
 			)}
 			{snapshot?.environments.length === 0 && (
 				<p className="text-sm text-muted-foreground">

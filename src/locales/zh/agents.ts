@@ -808,6 +808,9 @@ export const agents: Record<string, string> = {
 		"在代理运行的位置，账户“{account}”已退出登录，因此未做任何更改。",
 	"agents.accountSwitch.targetOtherFolder":
 		"在代理运行的位置，Codex 没有使用账户“{account}”的文件夹，因此未做任何更改。",
+	"agents.move.unsentText": "{name} 的终端里有未发送的文本。请先发送或清除，然后用 {to} 继续。",
+	"agents.move.conversationUnread": "Dure 无法读取此智能体的 {from} 对话，{to} 将在没有该对话的情况下开始。",
+	"agents.move.stays": "{name} 仍留在 {from}。",
 	"agents.accountSwitch.stateUnknown": "代理启动后还没有报告任何状态，Dure 无法判断它是否空闲。请给它发一条消息，等它回答后再切换。",
 	"agents.accountSwitch.accountFolder":
 		"该账户的文件夹在 Dure 共享提供方文件的位置已有自有 {entries}。",

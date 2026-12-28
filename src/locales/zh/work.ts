@@ -78,6 +78,8 @@ export const work: Record<string, string> = {
 	"work.conversations.waitsForLead": "正在等待负责人答复",
 	"work.scheduleNotice.failed": "{name} 已迁移，但 Dure 未能通知它重新设置定时提示词。这些提示词可能不会执行。",
 	"work.scheduleNotice.uncertain": "{name} 已迁移，但可能没有收到重新设置定时提示词的通知。这些提示词可能不会执行。",
+	"work.scheduleNotice.handoverFailed": "{name} 已迁移，但 Dure 未能告诉它接下来要继续什么。",
+	"work.scheduleNotice.handoverUncertain": "{name} 已迁移，但可能没有收到接下来要继续什么的说明。",
 	"work.scheduleNotice.retry": "再次通知智能体",
 	"work.failedStart.cutOff": "智能体运行之前，启动就中断了。",
 	"work.failedStart.onlyRemove": "此次启动无法重试。请将其移除，并启动一个新的智能体。",

@@ -171,36 +171,49 @@ impl Service<'_> {
             .json(&json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":params}))
             .send()
             .map_err(|_| Error::Unavailable)?;
-        let mut rpc = mail_response(reply).map_err(|error| match error {
+        let result = rpc_result(reply, 1).map_err(|error| match error {
             Error::TooLong if params["name"] != "get_thread" => Error::Unavailable,
             _ => error,
         })?;
-        if rpc["jsonrpc"] != "2.0" || rpc["id"] != 1 || rpc.get("error").is_some() {
-            return Err(Error::Unavailable);
-        }
-        let result = rpc.get_mut("result").ok_or(Error::Unavailable)?;
-        if result
-            .get("isError")
-            .is_some_and(|v| v.as_bool() != Some(false))
-            || result["resultType"] == "input_required"
-            || result.get("inputRequests").is_some()
-        {
-            return Err(Error::Unavailable);
-        }
-        if let Some(data) = result.get_mut("structuredContent") {
-            return serde_json::from_value(data.take()).map_err(|_| Error::Unavailable);
-        }
-        // Older MCP responses encode the same JSON as a single text item.
-        let content = result["content"].as_array().ok_or(Error::Unavailable)?;
-        if content.len() != 1 || content[0]["type"] != "text" {
-            return Err(Error::Unavailable);
-        }
-        let text = content[0]["text"].as_str().ok_or(Error::Unavailable)?;
-        serde_json::from_str(text).map_err(|_| Error::Unavailable)
+        tool_data(result)
     }
 }
 
-fn mail_response(reply: reqwest::blocking::Response) -> Result<Value, Error> {
+pub(super) fn tool_data<T: serde::de::DeserializeOwned>(mut result: Value) -> Result<T, Error> {
+    if let Some(data) = result.get_mut("structuredContent") {
+        return serde_json::from_value(data.take()).map_err(|_| Error::Unavailable);
+    }
+    // Older MCP responses encode the same JSON as a single text item.
+    let content = result["content"].as_array().ok_or(Error::Unavailable)?;
+    if content.len() != 1 || content[0]["type"] != "text" {
+        return Err(Error::Unavailable);
+    }
+    let text = content[0]["text"].as_str().ok_or(Error::Unavailable)?;
+    serde_json::from_str(text).map_err(|_| Error::Unavailable)
+}
+
+pub(super) fn rpc_result(reply: reqwest::blocking::Response, id: u64) -> Result<Value, Error> {
+    let mut rpc = mcp_response(reply)?;
+    if rpc["jsonrpc"] != "2.0"
+        || rpc["id"] != id
+        || rpc.get("error").is_some()
+        || rpc.get("method").is_some()
+    {
+        return Err(Error::Unavailable);
+    }
+    let result = rpc.get_mut("result").ok_or(Error::Unavailable)?;
+    if result
+        .get("isError")
+        .is_some_and(|v| v.as_bool() != Some(false))
+        || result["resultType"] == "input_required"
+        || result.get("inputRequests").is_some()
+    {
+        return Err(Error::Unavailable);
+    }
+    Ok(result.take())
+}
+
+fn mcp_response(reply: reqwest::blocking::Response) -> Result<Value, Error> {
     const LIMIT: u64 = 2 * 1024 * 1024;
     if !reply.status().is_success() {
         return json_response(reply, LIMIT);

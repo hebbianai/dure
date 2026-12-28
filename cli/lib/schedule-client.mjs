@@ -7,7 +7,7 @@ import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs"
 import { validProjectPath } from "./project-contract.mjs";
 import { shortIds } from "./short-id.mjs";
 import { CODEX_LOGIN_UNAVAILABLE } from "./spawn-credential-refusal.mjs";
-import { isScheduleChatRuntime, isScheduleRuntime, schedulePromptWait, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
+import { isScheduleChatRuntime, isScheduleRuntime, schedulePromptWait, scheduleRuntimeStatus, SCHEDULE_CLEANUP_CAPABILITY, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
 
 // A schedule that records the interface its runs start on (`native_cli`).
 const SCHEDULE_INTERACTION_PREFERENCE_CAPABILITY = "schedule.interaction_preference_v1";
@@ -153,10 +153,17 @@ function validRun(value) {
   );
 }
 
-function validOccurrence(value, scheduleId) {
+function validCleanup(value) {
+  return record(value) && isDureDomainIdV1(value.agentId) && boundedText(value.name, 1024, SCHEDULE_TEXT) &&
+    (exactKeys(value, ["agentId", "name", "reason"]) && validReason(value.reason) ||
+      exactKeys(value, ["agentId", "name", "revision"]) && typeof value.revision === "string" && /^[a-f0-9]{64}$/.test(value.revision));
+}
+
+function validOccurrence(value, scheduleId, cleanup) {
   return (
     exactKeys(value, ["schemaVersion", "scheduleId", "scheduleRevision", "trigger", "idempotencyKey", "launchState",
       ...(value?.agentId === undefined ? [] : ["agentId"]),
+      ...(cleanup && validCleanup(value?.cleanup) ? ["cleanup"] : []),
       ...(value?.blockedReason === undefined ? [] : ["blockedReason"]),
       ...(value?.operationId === undefined ? [] : ["operationId"]),
       ...(value?.errorCode === undefined ? [] : ["errorCode"]),
@@ -180,7 +187,7 @@ function validOccurrence(value, scheduleId) {
   );
 }
 
-function parseBackendPayload(value, action, scheduleId) {
+function parseBackendPayload(value, action, scheduleId, cleanup) {
   if (!record(value) || value.schemaVersion !== SCHEDULE_CLIENT_SCHEMA_VERSION) {
     return { error: "backend_schedule_payload_invalid" };
   }
@@ -213,7 +220,7 @@ function parseBackendPayload(value, action, scheduleId) {
       !exactKeys(value, ["schemaVersion", "occurrences"]) ||
       !Array.isArray(value.occurrences) ||
       value.occurrences.length > MAX_SCHEDULE_OCCURRENCES ||
-      value.occurrences.some((item) => !validOccurrence(item, scheduleId))
+      value.occurrences.some((item) => !validOccurrence(item, scheduleId, cleanup))
     ) {
       return { error: "backend_schedule_payload_invalid" };
     }
@@ -389,6 +396,7 @@ export async function collectScheduleCommand(options = {}) {
           ...(includeRuntime ? [SCHEDULE_RUNTIME_CAPABILITY] : []),
           ...(agentTargets ? [SCHEDULE_AGENT_TARGET_CAPABILITY] : []),
           ...(progress ? [SCHEDULE_PROGRESS_CAPABILITY] : []),
+          ...(normalized.cleanup ? [SCHEDULE_CLEANUP_CAPABILITY] : []),
           ...(normalized.action === "put" && normalized.worktree?.kind === "project_root"
             ? ["schedule.worktree_project_root_v1"] : []),
           ...(normalized.action === "put" && normalized.interactionPreference !== undefined
@@ -413,6 +421,7 @@ export async function collectScheduleCommand(options = {}) {
     response.result,
     normalized.action,
     normalized.scheduleId,
+    normalized.cleanup,
   );
   const observedAtMs = Date.now();
   const durationMs = Math.max(0, observedAtMs - startedAt);

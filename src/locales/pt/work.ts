@@ -78,6 +78,8 @@ export const work: Record<string, string> = {
 	"work.conversations.waitsForLead": "Aguardando o responsável",
 	"work.scheduleNotice.failed": "Após a mudança de {name}, o Dure não conseguiu avisar o agente para configurar novamente os prompts agendados. Eles podem não ser executados.",
 	"work.scheduleNotice.uncertain": "Após a mudança, {name} pode não ter recebido o aviso para configurar novamente os prompts agendados. Eles podem não ser executados.",
+	"work.scheduleNotice.handoverFailed": "{name} mudou, e o Dure não conseguiu dizer ao agente com o que continuar.",
+	"work.scheduleNotice.handoverUncertain": "{name} mudou e pode não ter recebido com o que continuar.",
 	"work.scheduleNotice.retry": "Avisar o agente novamente",
 	"work.failedStart.cutOff": "O início foi interrompido antes de o agente ser executado.",
 	"work.failedStart.onlyRemove": "Este início não pode ser tentado novamente. Remova-o e inicie um novo agente.",

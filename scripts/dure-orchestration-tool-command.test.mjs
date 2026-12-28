@@ -265,3 +265,16 @@ describe("dure orchestration invoke with an MCP tool name", () => {
     expect(JSON.parse(result.stderr).error.code).toBe("orchestration_integration_missing");
   });
 });
+
+it("explains a workflow command refusal without changing the receipt", async () => {
+  const state = { kind: "failed", code: "command_git_for_windows_missing" };
+  const response = { receipt: { task: { state } } };
+  const output = vi.fn();
+  const result = await runOrchestrationInvokeFromCli({
+    arguments_: ["workflow.graph.inspect", "{}"], environment: {}, output, request: async () => response,
+  });
+  expect(result).toBe(response);
+  expect(JSON.parse(output.mock.calls[0][0])).toEqual({
+    ...response, message: "Git for Windows is missing, so install it to run this command.",
+  });
+});

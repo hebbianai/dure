@@ -367,20 +367,24 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
     }
 }
 
-/// Puts the Agent, which runs in its terminal, to rest in the records alone:
-/// it hibernated and nothing has woken it.
+/// Records that the Agent hibernated and nothing has woken it.
 async fn put_to_rest(
     state: &ServiceState,
     agent: &AgentIdV1,
     operation: &str,
 ) -> AgentRuntimeTransitionRecordV1 {
-    let source = state.store.agent_runtime_selection(agent).await;
-    let source = source.unwrap().unwrap();
-    let authority = state.store.agent_checkpoint_binding_authority(agent).await;
-    let requested_at_ms = source.updated_at_ms.max(20);
-    let source_authority = AgentRuntimeBindingAuthorityV1::NativeCli {
-        authority: authority.unwrap().unwrap(),
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = crate::agent_runtime_projection::read_from(&state.store, agent)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a stable agent before rest");
     };
+    let source = *selection;
+    let source_authority = *authority;
+    let requested_at_ms = source.updated_at_ms.max(20);
     let conversation = source_authority
         .provider_conversation_ref()
         .map(str::to_owned);
@@ -389,6 +393,7 @@ async fn put_to_rest(
         schema_version: 1,
         operation_id: operation_id.clone(),
         idempotency_key: format!("{operation}-key"),
+        target_interaction_profile: source.interaction_profile,
         target_execution_profile: source.execution_profile.clone(),
         source,
         source_authority,
@@ -397,7 +402,6 @@ async fn put_to_rest(
             conversation,
         )
         .unwrap(),
-        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         target_launch_selection: None,
         workspace_move: None,
         requested_at_ms,

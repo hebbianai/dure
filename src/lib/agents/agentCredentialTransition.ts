@@ -2,6 +2,7 @@ import { readAccountsToShare } from "@/lib/agents/accountConversationSharing";
 import {
 	accountSwitchFailure,
 	sharingNotAgreed,
+	terminalMoveFailure,
 	unqueuedSwitchFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import {
@@ -55,7 +56,7 @@ export function requestAgentCredentialTransition({
 	shareConversations?: true;
 	/** A person chose Stop and switch for this exact busy Chat. */
 	stopAtRevision?: number;
-	/** Another provider a Chat agent goes on with, on that provider's login
+	/** Another provider the agent goes on with, on that provider's login
 	 * `targetCredentialId` (#2857): a conversation of its own there, so no
 	 * account shares one. */
 	targetProviderId?: Provider;
@@ -126,6 +127,11 @@ export function requestAgentCredentialTransition({
 					runtime: result,
 				};
 			} catch (error) {
+				const kept =
+					movesProvider && targetProviderId
+						? terminalMoveFailure(agent, targetProviderId, error)
+						: undefined;
+				if (kept) throw kept;
 				if (!(error instanceof DureAgentRuntimeSourceActiveError)) {
 					throw await accountSwitchFailure(agentId, targetCredentialId, error);
 				}

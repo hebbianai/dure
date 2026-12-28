@@ -22,7 +22,9 @@ export interface MailProject {
 	readonly repositoryId: string;
 }
 
-export interface MailConnection {
+export interface AppConnection {
+	readonly service: "mail" | "issues";
+	readonly renewalPending: boolean;
 	readonly id: string;
 	readonly name: string;
 	readonly address: string;
@@ -44,27 +46,32 @@ function readProject(value: unknown): MailProject {
 	return { id, scopeId, rootId, repositoryId };
 }
 
-function readConnection(value: unknown): MailConnection {
-	const { id, name, address, projects, needsSignIn, temporary, removing, unsaved = false } = asRecord(value) ?? {};
-	if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
+function readConnection(value: unknown): AppConnection {
+	const { service = "mail", renewalPending = false, id, name, address, projects, needsSignIn, temporary, removing, unsaved = false } = asRecord(value) ?? {};
+	if ((service !== "mail" && service !== "issues") || typeof renewalPending !== "boolean" ||
+		typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) ||
 		typeof name !== "string" || !name || typeof address !== "string" || !address ||
 		!Array.isArray(projects) ||
 		typeof needsSignIn !== "boolean" || typeof temporary !== "boolean" || typeof removing !== "boolean" || typeof unsaved !== "boolean") invalid();
-	return { id, name, address, projects: projects.map(readProject), needsSignIn, temporary, removing, unsaved };
+	return { service, renewalPending, id, name, address, projects: projects.map(readProject), needsSignIn, temporary, removing, unsaved };
 }
 
-export type MailAction =
-	| { command: "mail_connections" }
+export type AppAction =
+	| { command: "mail_connections" | "issues_connect" }
 	| { command: "mail_connect"; name: string | null }
 	| { command: "mail_reconnect" | "mail_disconnect" | "mail_retry"; id: string }
 	| { command: "mail_project"; id: string; project: MailProject; allow: boolean };
 
-export async function mailConnections({ command, ...args }: MailAction) {
+export async function mailConnections({ command, ...args }: AppAction) {
 	const response = await invoke<unknown>(command, args);
-	if (response === null && (command === "mail_connect" || command === "mail_reconnect")) return null;
-	const { connections, missingSignIn = false } = asRecord(response) ?? {};
+	if (response === null && (command === "mail_connect" || command === "mail_reconnect" || command === "issues_connect")) return null;
+	const { connections, issuesHost, missingSignIn = false } = asRecord(response) ?? {};
 	if (!Array.isArray(connections) || typeof missingSignIn !== "boolean") invalid();
-	return { connections: connections.map(readConnection), missingSignIn };
+	if (issuesHost !== undefined && (typeof issuesHost !== "string" || !issuesHost.trim())) invalid();
+	const rows = connections.map(readConnection);
+	const issues = rows.filter(row => row.service === "issues");
+	if (issues.length > 1 || (issues.length && !issuesHost)) invalid();
+	return { connections: rows, issuesHost, missingSignIn };
 }
 
 export async function localMailProjects() {
@@ -105,11 +112,11 @@ export function mailError(failure: unknown): string {
 	switch (failure) {
 		case "invalid_client": return "settings.mail.invalid";
 		case "wrong_account": return "settings.mail.wrong";
-		case "duplicate": return "settings.mail.duplicate";
+		case "duplicate": return "settings.apps.duplicate";
 		case "storage": return "settings.mail.storage";
 		case "sign_in":
 		case "reconnect":
 		case "timeout": return "settings.mail.signInFailed";
-		default: return "settings.mail.unavailable";
+		default: return "settings.apps.unavailable";
 	}
 }
