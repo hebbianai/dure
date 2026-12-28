@@ -1451,10 +1451,12 @@ describe("public CI workflow wiring", () => {
     for (const binary of windowsBundle.externalBin) {
       expect(standIn).toContain(`"src-tauri/${posix.dirname(binary)}/$program-x86_64-pc-windows-msvc.exe"`);
     }
-    // Its resource folders need none: the build script makes them.
+    // Its resources need none: the build script makes the folders, and a single
+    // file is in the repository.
     const buildScript = readFileSync(resolve(repositoryRoot, "src-tauri/build.rs"), "utf8");
-    for (const folder of Object.keys(windowsBundle.resources)) {
-      expect(buildScript).toContain(`create_dir_all("${folder.replace(/\/$/, "")}")`);
+    for (const source of Object.keys(windowsBundle.resources)) {
+      if (source.endsWith("/")) expect(buildScript).toContain(`create_dir_all("${source.slice(0, -1)}")`);
+      else expect(existsSync(resolve(repositoryRoot, "src-tauri", source)), source).toBe(true);
     }
   });
 
@@ -1743,7 +1745,17 @@ describe("public CI workflow wiring", () => {
     const githubEnv = join(cwd, "github-env");
     mkdirSync(runnerTemp);
     writeFileSync(githubEnv, "");
-    const environment = { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv };
+    // The steps only ask Rust for the machine's name, so the test needs no Rust.
+    const triple = "x86_64-unknown-linux-gnu";
+    const programs = join(cwd, "programs");
+    mkdirSync(programs);
+    writeFileSync(join(programs, "rustc"), `#!/bin/sh\necho "host: ${triple}"\n`, { mode: 0o755 });
+    const environment = {
+      ...process.env,
+      PATH: `${programs}:${process.env.PATH}`,
+      RUNNER_TEMP: runnerTemp,
+      GITHUB_ENV: githubEnv,
+    };
     // How GitHub runs a step: `bash -e`, or `bash -eo pipefail` with `shell: bash`.
     const run = (step, env = environment) =>
       spawnSync("bash", [step.shell === "bash" ? "-eo" : "-e", ...(step.shell === "bash" ? ["pipefail"] : []), "-c", step.run], {
@@ -1760,7 +1772,6 @@ describe("public CI workflow wiring", () => {
     // Every program tauri-build copies into the app.
     const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
     expect(bundle.externalBin.toSorted()).toEqual(["binaries/hmux", "binaries/hmux-runtime"]);
-    const triple = spawnSync("rustc", ["-vV"], { encoding: "utf8" }).stdout.match(/^host: (.+)$/m)[1];
     expect(spawnSync(join(cwd, `src-tauri/binaries/hmux-runtime-${triple}`)).status).toBe(97);
     let failed = run(steps[check], checked);
     expect(failed.status).toBe(1);
@@ -3464,6 +3475,11 @@ describe("script test CI coverage", () => {
     for (const step of downloads) expect(step["timeout-minutes"], step.name).toBeGreaterThan(0);
     const bounded = job.steps.reduce((total, step) => total + (step["timeout-minutes"] ?? 0), 0);
     expect(job["timeout-minutes"]).toBeGreaterThan(bounded);
+  });
+
+  it("refreshes apt before installing a missing sshd even with zsh cached", () => {
+    const setup = workflow.jobs["scripts-vitest"].steps.map((step) => step.run).join("\n");
+    expect(setup).toMatch(/if \[ ! -x \/usr\/sbin\/sshd \]; then\s+sh scripts\/ci-apt-update\.sh\s+sudo apt-get install -y --no-install-recommends openssh-server\s+fi/);
   });
 
   it("keeps the apt mirror out of the grouped script jobs", () => {

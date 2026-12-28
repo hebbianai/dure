@@ -355,14 +355,13 @@ leaves out is named with its reason in
 The script tests start processes and use the
 file system, so they run on the Macs as in the release; the interface tests and
 the static checks run on Linux. The Mac parts start from the builds of the Cargo
-dependencies that a night of the same week saved
+dependencies that a night of the same week kept as an artifact of its run
 ([`scripts/full-verification-cache.mjs`](../../scripts/full-verification-cache.mjs)),
 except on the Sunday night run, which builds clean; each part's summary says
-whether a copy was used and whether its own was saved or skipped for room. A
-part saves only a copy that fits, beside every other cache, under `LIMIT_GB` in
-that script, which follows the organization's Actions cache limit (15 GB): a job
-can't read that setting, so lower `LIMIT_GB` before the limit is lowered. A
-release never reads that cache. It publishes nothing, and no merge and no Beta
+whether a copy was used and whether its own was saved, or why not. The copies
+are artifacts rather than Actions cache entries, so they take none of the room
+other workflows' caches share, and they expire after a week. A release never
+reads them. It publishes nothing, and no merge and no Beta
 version waits for it. A night with a failed check opens an issue, and later
 nights comment on it; a night that ended before its checks did says so in an
 issue of its own. Fix a failure on `main` soon: the next version for Stable

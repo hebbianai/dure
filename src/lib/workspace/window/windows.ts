@@ -5,14 +5,8 @@ import { DURABLE_APP_STORE_NAME, useStore } from "@/store";
 import { useEffect } from "react";
 import { create } from "zustand";
 import { emitTo } from "@tauri-apps/api/event";
-import {
-  currentMonitor,
-  getCurrentWindow,
-  type Effect,
-  type EffectState,
-} from "@tauri-apps/api/window";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { setShellGlass, setTrafficLightDrop } from "@/lib/ipc";
-import { presentationWindowGeometry } from "@/lib/workspace/window/presentationWindowGeometry";
 import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import {
@@ -37,6 +31,7 @@ import {
 	normalizeAgentSessionSourcePaneOwnerId,
 	publishAgentSessionSource,
 	rememberAgentSessionSource,
+	settleFollowedSessionWindows,
 	subscribeAgentSessionRuntimeState,
 } from "@/lib/workspace/window/agentSessionWindowSource";
 import { backendStatusWindowMirror } from "@/lib/platform/backendStatusWindowMirror";
@@ -49,15 +44,12 @@ import {
 	lookupSecondaryWindow,
 	pollForWindow,
 	revealSecondaryWindow,
-	SECONDARY_WINDOW_EVENT_TIMEOUT_MS,
 	SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
 	SECONDARY_WINDOW_OPEN_TIMEOUT_MS,
 	secondaryWindowOpening,
-	SecondaryWindowOperationTimeout,
 } from "@/lib/workspace/window/secondaryWindowOperation";
 import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompatibility";
 import {
-	type NativeSecondaryWindowFrame,
 	type NativeSecondaryWindowRole,
 	openNativeDesktopWindow,
 	openNativeSecondaryWindow,
@@ -67,7 +59,7 @@ import { savedWindowFrameOptions } from "@/lib/workspace/window/windowSavedFrame
 import {
 	agentSessionWindowLabel,
 	popoutWindowLabel,
-	SECONDARY_WINDOW_LABEL_PREFIX,
+	secondaryWindowLabel,
 } from "@/lib/workspace/window/windowLabel";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import {
@@ -81,7 +73,10 @@ import {
 } from "@/lib/workspace/window/spaceWindow";
 import type { Space } from "@/types";
 
-export { SECONDARY_WINDOW_LABEL_PREFIX } from "@/lib/workspace/window/windowLabel";
+export {
+	FILE_PRESENTATION_WINDOW_LABEL,
+	SECONDARY_WINDOW_LABEL_PREFIX,
+} from "@/lib/workspace/window/windowLabel";
 export {
 	DURABLE_STORE_REHYDRATED_EVENT,
 	rehydrateDurableStore,
@@ -259,20 +254,6 @@ export const useTrafficLightMetrics = create<{
   setRight: (right) => set((state) => (state.right === right ? state : { right })),
 }));
 
-export const GLASS_WINDOW_NATIVE_OPTIONS = {
-  // macOS가 비활성 창을 활성화하는 첫 클릭도 WKWebView에 전달한다. 이 값이
-  // 없으면 첫 클릭은 창만 key 상태로 만들고 xterm은 두 번째 클릭을 기다린다.
-  acceptFirstMouse: true,
-  // 웹뷰가 투명해야 그 뒤의 effect view가 보인다. 이걸 끄면 WKWebView가 불투명
-  // 배경을 칠해 유리가 통째로 가려진다.
-  transparent: true,
-  windowEffects: {
-    effects: ["menu" as Effect],
-    state: "active" as EffectState,
-    radius: SHELL_CORNER_RADIUS,
-  },
-};
-
 /** 앱의 전체 창을 하나 더 연다(VSCode "새 창"). 같은 UI·같은 데스크탑 목록을
  *  공유하되, 이 창은 지정된 데스크탑을 활성으로 시작한다. 각 창의 활성
  *  데스크탑은 독립적이라 모니터별로 다른 데스크탑을 볼 수 있다.
@@ -293,7 +274,6 @@ export async function openDesktopWindow(desktopId: string) {
  *  desktop 창과 마찬가지로 label은 "win-" 접두사(capabilities glob)와 overlay
  *  타이틀바를 쓴다. 같은 에이전트로 다시 열면 기존 창을 포커스한다. */
 const openingSecondaryWindows = new Set<string>();
-const uncertainSessionWindows = new Map<string, number>();
 /** How long a window whose creation was given up on can still appear. */
 const LATE_WINDOW_MS = 10_000;
 
@@ -314,10 +294,8 @@ export async function restoreWindowAfterSecondaryClose(windowLabel = "main") {
 type SecondaryWindowOpening = "revealed" | "created" | "busy";
 
 interface SecondaryWindowConfig {
-  label: string;
   role: NativeSecondaryWindowRole;
   title: string;
-  frame?: NativeSecondaryWindowFrame;
   /** Whether the window takes the keyboard, as one a person just opened does.
    *  With `false` a new window is created without it and is not shown again,
    *  since showing a window gives it the keyboard on macOS; one that is
@@ -326,44 +304,33 @@ interface SecondaryWindowConfig {
 }
 
 /** Shared open-or-focus flow for single-instance secondary windows
- *  (diff / popout / source control / presentation): reveal the existing window
- *  with the same stable label, otherwise ask the native app to open it by
- *  typed role with its platform chrome and storage.
+ *  (diff / popout / source control / presentation): ask the native app to
+ *  atomically create the window by typed role or reveal its existing one.
  *  Rejects when the window can be neither revealed nor created. */
 async function revealOrCreateSecondaryWindow({
-  label,
   role,
   title,
-  frame,
   focus = true,
 }: SecondaryWindowConfig): Promise<SecondaryWindowOpening> {
-  // 빠른 더블클릭 방지: getByLabel~생성 사이 비동기 창에서 두 호출이 모두
-  // "없음"을 보고 같은 label로 생성하면 두 번째가 거부된다. 진행 중 표시로 막는다.
+  const label = secondaryWindowLabel(role);
   if (openingSecondaryWindows.has(label)) return "busy";
   openingSecondaryWindows.add(label);
   const opening = secondaryWindowOpening();
   try {
-    const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-    const existing = await opening.lookup(() => WebviewWindow.getByLabel(label));
-    if (existing) {
-      if (focus) await opening.reveal(existing);
-      return "revealed";
-    }
-    const saved = await savedWindowFrameOptions(label);
-    const mergedFrame =
-      frame || Object.keys(saved).length > 0 ? { ...frame, ...saved } : undefined;
+    const saved = await settleWithin(
+      savedWindowFrameOptions(label),
+      SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
+      {},
+    );
+    const frame = Object.keys(saved).length > 0 ? saved : undefined;
     const { alwaysOnTop } = keepOnTopWindowOptions(label);
     const opened = await opening.create(() =>
       openNativeSecondaryWindow(role, title, {
         focus,
         alwaysOnTop,
-        ...(mergedFrame ? { frame: mergedFrame } : {}),
+        ...(frame ? { frame } : {}),
       }),
     );
-    if (focus) {
-      const target = await opening.lookup(() => WebviewWindow.getByLabel(label));
-      if (target) await opening.reveal(target);
-    }
     return opened.created ? "created" : "revealed";
   } finally {
     openingSecondaryWindows.delete(label);
@@ -373,7 +340,7 @@ async function revealOrCreateSecondaryWindow({
 /** Button-driven openers log a failure instead of surfacing it. */
 async function openOrFocusSecondaryWindow(
   config: SecondaryWindowConfig & {
-    /** Console prefix for both the async creation error event and thrown failures. */
+    /** Console prefix for thrown failures. */
     failureLog: string;
   },
 ): Promise<boolean> {
@@ -387,7 +354,6 @@ async function openOrFocusSecondaryWindow(
 
 export async function openAgentDiffWindow(agentId: string, title?: string) {
   await openOrFocusSecondaryWindow({
-    label: `${SECONDARY_WINDOW_LABEL_PREFIX}diff-${agentId}`,
     role: { kind: "diff", agentId },
     title: title ? `Diff — ${title}` : "Diff",
     failureLog: "Failed to open the Diff window:",
@@ -418,83 +384,60 @@ export async function openAgentSessionWindow(
   openingSecondaryWindows.add(ownLabel);
   const opening = secondaryWindowOpening();
   try {
-    const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+		await settleFollowedSessionWindows();
 		// A large window that followed a conversation to this Agent keeps the
-		// label it was opened with.
+		// label it was opened with, which only the frontend tracks.
 		const followedLabel = followedSessionWindowLabel(agentId);
-		const followed = followedLabel
-			? await opening.lookup(() => WebviewWindow.getByLabel(followedLabel))
-			: null;
-		const label = followedLabel && followed ? followedLabel : ownLabel;
-		const existing =
-			followed ??
-			(await opening.lookup(() => WebviewWindow.getByLabel(label)));
-    if (existing) {
-			uncertainSessionWindows.delete(label);
-			void publishAgentSessionSource(
-				label,
-				agentId,
-				source,
-			).catch(() => {});
-      await opening.reveal(existing);
-      return;
-    }
-		const uncertainUntil = uncertainSessionWindows.get(label);
-		if (uncertainUntil !== undefined && uncertainUntil > Date.now()) {
-			// The opening that gave this window up waited its whole time for
-			// it; this one only looks briefly whether it has come since.
-			const recovered = await pollForWindow(
-				() => WebviewWindow.getByLabel(label).catch(() => null),
-				SECONDARY_WINDOW_EVENT_TIMEOUT_MS + SECONDARY_WINDOW_LOOKUP_TIMEOUT_MS,
-				200,
+		if (followedLabel && followedLabel !== ownLabel) {
+			const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+			const followed = await opening.lookup(() =>
+				WebviewWindow.getByLabel(followedLabel),
 			);
-			uncertainSessionWindows.delete(label);
-			if (!recovered) {
-				throw new SecondaryWindowOperationTimeout("secondary window creation");
+			if (followed) {
+				void publishAgentSessionSource(
+					followedLabel,
+					agentId,
+					source,
+				).catch(() => {});
+				await opening.reveal(followed);
+				return;
 			}
-			void publishAgentSessionSource(
-				label,
-				agentId,
-				source,
-			).catch(() => {});
-			await opening.reveal(recovered);
-			return;
+			await forgetFollowedSessionWindow(followedLabel);
 		}
-		uncertainSessionWindows.delete(label);
-		if (followedSessionWindowAgent(label)) {
-			await forgetFollowedSessionWindow(label);
-		}
-		const { alwaysOnTop } = keepOnTopWindowOptions(label);
-		let opened: { label: string; created: boolean };
-		try {
-			opened = await opening.create(() =>
-				openNativeSecondaryWindow(
-					{
-						kind: "sessionWindow",
-						agentId,
-						sourceWindow: source.windowLabel,
-						...(source.paneOwnerId ? { sourcePane: source.paneOwnerId } : {}),
-					},
-					title ? `Dure — ${title}` : "Dure",
-					{ focus: true, alwaysOnTop },
-				),
+		// Clear a stale followed-agent record for `ownLabel` before Rust creates
+		// a fresh window so the mounting page reads `agentId`, not the old target.
+		if (followedSessionWindowAgent(ownLabel)) {
+			const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+			const existingOwn = await opening.lookup(() =>
+				WebviewWindow.getByLabel(ownLabel),
 			);
-		} catch (error) {
-			if (error instanceof SecondaryWindowOperationTimeout) {
-				uncertainSessionWindows.set(label, Date.now() + LATE_WINDOW_MS);
+			if (!existingOwn) {
+				await forgetFollowedSessionWindow(ownLabel);
 			}
-			throw error;
 		}
-		uncertainSessionWindows.delete(label);
+		const { alwaysOnTop } = keepOnTopWindowOptions(ownLabel);
+		const opened = await opening.create(() =>
+			openNativeSecondaryWindow(
+				{
+					kind: "sessionWindow",
+					agentId,
+					sourceWindow: source.windowLabel,
+					...(source.paneOwnerId ? { sourcePane: source.paneOwnerId } : {}),
+				},
+				title ? `Dure — ${title}` : "Dure",
+				{ focus: true, alwaysOnTop },
+			),
+		);
+		if (opened.created && followedSessionWindowAgent(opened.label)) {
+			await forgetFollowedSessionWindow(opened.label);
+		}
 		if (!opened.created) {
 			void publishAgentSessionSource(
-				label,
+				opened.label,
 				agentId,
 				source,
 			).catch(() => {});
 		}
-		const target = await opening.lookup(() => WebviewWindow.getByLabel(label));
-    if (target) await opening.reveal(target);
   } catch (e) {
     console.error("Failed to open the session window:", e);
   } finally {
@@ -513,7 +456,6 @@ export async function openPopoutWindow(
   { focus }: { focus?: boolean } = {},
 ) {
   return openOrFocusSecondaryWindow({
-    label: popoutWindowLabel(desktopId),
     role: { kind: "popout", desktopId },
     title: title || "Dure",
     focus,
@@ -622,29 +564,22 @@ export async function closePopoutWindow(desktopId: string) {
  *  DiffWindow와 같은 bare-root 문법(?panel=source-control). */
 export async function openSourceControlWindow() {
   await openOrFocusSecondaryWindow({
-    label: `${SECONDARY_WINDOW_LABEL_PREFIX}source-control`,
     role: { kind: "sourceControl" },
     title: t("common.sourceControl"),
     failureLog: "Failed to open the source control window:",
   });
 }
 
-/** Must match PRESENTATION_WINDOW_LABEL in src-tauri/src/full_window.rs. */
-export const FILE_PRESENTATION_WINDOW_LABEL = `${SECONDARY_WINDOW_LABEL_PREFIX}presentation`;
-
 /** The one window an agent presents a file in (?panel=presentation). A new
- *  window covers most of the display this window is on; presenting again
- *  reveals and focuses the same window at the size the person left it.
- *  Rejects when the window can be neither revealed nor created. */
+ *  window covers most of the display this window is on (computed in Rust);
+ *  presenting again reveals and focuses the same window at the size the person
+ *  left it. Rejects when the window can be neither revealed nor created. */
 export async function openFilePresentationWindow(
   title: string,
 ): Promise<"revealed" | "created"> {
-  const monitor = await currentMonitor().catch(() => null);
   const opening = await revealOrCreateSecondaryWindow({
-    label: FILE_PRESENTATION_WINDOW_LABEL,
     role: { kind: "presentation" },
     title,
-    frame: presentationWindowGeometry(monitor),
   });
   if (opening === "busy") throw new Error("The presentation window is already opening");
   return opening;

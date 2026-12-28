@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 
-// Only the empty Space mounts in the mock WebView. Its neighbours use the same
-// saved layouts, attention and restore records as background Spaces in Dure.
+// Seed the saved layouts, attention and restore records of background Spaces.
 async function seed(lang) {
   const { ensureLangLoaded } = await import("/src/lib/i18n.ts");
   const { useAgentAttention } = await import(
@@ -76,7 +75,10 @@ async function seed(lang) {
     workspaceId: HMUX_LOCAL_SHELL_WORKSPACE_ID,
   };
   const layout = (panels) => ({
-    panels,
+    // Dockview also needs the id on each panel when a language switch remounts it.
+    panels: Object.fromEntries(
+      Object.entries(panels).map(([id, definition]) => [id, { id, ...definition }]),
+    ),
     grid: {
       width: 1080,
       height: 800,
@@ -104,7 +106,7 @@ async function seed(lang) {
     at: Date.now(),
     file: { source: "local", path: "/work/release/notes.md" },
   });
-  useSpacesCollapsedGroups.setState({ collapsed: { unopened: true } });
+  useSpacesCollapsedGroups.setState({ collapsed: {} });
   store.setState({
     language: lang,
     spaces,
@@ -261,9 +263,7 @@ export async function captureSpacesList(page, capture) {
             needs: pen.measureText(search.placeholder).width,
             has: width,
             count: list.querySelectorAll("[data-space-desktop-section]").length,
-            folded: list
-              .querySelector("[aria-expanded]:has(#unopened-agents-heading)")
-              ?.getAttribute("aria-expanded"),
+            showsAgentWithoutPane: /Update receipts|영수증 정리/.test(list.innerText),
           };
         });
         assert.equal(facts.count, 3);
@@ -281,7 +281,7 @@ export async function captureSpacesList(page, capture) {
         assert.deepEqual(facts.overflow, []);
         assert.deepEqual(facts.leadingSeparators, []);
         assert.deepEqual(facts.tones, ["live", "attention"]);
-        assert.equal(facts.folded, "false");
+        assert.equal(facts.showsAgentWithoutPane, false);
         assert.equal(
           facts.placeholder,
           lang === "en" ? "Search panes" : "pane 검색",

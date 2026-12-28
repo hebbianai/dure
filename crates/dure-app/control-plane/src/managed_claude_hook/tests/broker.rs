@@ -60,6 +60,7 @@ async fn report_in(
         17,
         Some(4242),
         serde_json::to_vec(event).unwrap(),
+        Instant::now() + Duration::from_secs(30),
     )
     .await
     .map(drop)
@@ -257,4 +258,34 @@ async fn a_runtime_that_cannot_run_is_unavailable() {
         report(directory.path().join("missing-runtime"), &event).await,
         Err(HookFailure::Unavailable)
     );
+}
+
+/// When the hook's budget expires while waiting on `hmux-runtime`, the runtime
+/// child must be terminated rather than left orphaned under PID 1 (#4912).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_timed_out_broker_report_kills_the_runtime_child() {
+    use crate::workflow_tests::hmux_query::blocked_worker::Worker;
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = directory.path().join("hmux-runtime");
+    let mut worker = Worker::fixture(&runtime, "cat >/dev/null\nworker");
+    let event = serde_json::json!({ "hook_event_name": "Stop", "session_id": "c1" });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let report = report_to_broker(
+        runtime,
+        None,
+        session_fence(&environment()).unwrap(),
+        17,
+        Some(4242),
+        serde_json::to_vec(&event).unwrap(),
+        deadline,
+    );
+    let result = Worker::wait(report).await;
+    assert!(
+        matches!(result, Err(HookFailure::Timeout)),
+        "expected HookFailure::Timeout, got {result:?}"
+    );
+    let pid = worker.ready().await;
+    worker.assert_stopped(pid).await;
 }

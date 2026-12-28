@@ -1,5 +1,7 @@
-//! A Chat agent goes on with another provider (#2857), as
-//! `dure runtime switch AGENT chat --provider codex --account ACCOUNT` asks.
+//! An agent goes on with another provider (#2857), as
+//! `dure runtime switch AGENT chat|terminal --provider codex --account ACCOUNT`
+//! asks. A terminal's whole move runs on a real Host, in
+//! `native_account_recovery_tests`.
 
 use super::*;
 use crate::provider_credential_profile::{
@@ -216,6 +218,24 @@ fn company(id: &str) -> Option<ProviderOrganizationV1> {
     organization(id, ProviderOrganizationKindV1::Company)
 }
 
+/// Has `state` read both providers' logins as one person's own, from the
+/// account folders under `root`.
+#[cfg(unix)]
+pub(super) fn use_personal_logins(state: &mut ServiceState, root: &Path) {
+    state.credential_profiles = Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
+        root.to_path_buf(),
+        Arc::clone(&state.store),
+        Arc::new(Logins {
+            claude: personal("user-claude"),
+            codex: personal("user-codex"),
+            delegate: NativeProviderCredentialProfileLaunchPreparer::new(
+                root.to_path_buf(),
+                Some(root.to_path_buf()),
+            ),
+        }),
+    ));
+}
+
 struct Fixture {
     root: TempDir,
     _destination: TempDir,
@@ -231,12 +251,17 @@ async fn fixture(
     claude: Option<ProviderOrganizationV1>,
     codex: Option<ProviderOrganizationV1>,
 ) -> Fixture {
-    let (root, destination, mut state, _) = super::project_move_tests::setup_provider_mode(
-        Vec::new(),
-        "claude",
-        AgentInteractionProfileV1::StructuredProtocol,
-    )
-    .await;
+    fixture_in(AgentInteractionProfileV1::StructuredProtocol, claude, codex).await
+}
+
+/// The same with the agent in this kind of view.
+async fn fixture_in(
+    view: AgentInteractionProfileV1,
+    claude: Option<ProviderOrganizationV1>,
+    codex: Option<ProviderOrganizationV1>,
+) -> Fixture {
+    let (root, destination, mut state, _) =
+        super::project_move_tests::setup_provider_mode(Vec::new(), "claude", view).await;
     state.agent_providers = Arc::new(
         provider_extension::test_local_agent_provider_registry_with_chat(&["claude", "codex"]),
     );
@@ -491,6 +516,121 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
     }
 }
 
+/// A cross-provider move from a login signed in to the same provider account
+/// as a grouped account (including `default`) is refused as `OutsideGroup`,
+/// while a login whose provider account cannot be known does not count as
+/// inside the group (#4643).
+#[tokio::test]
+async fn a_move_to_another_provider_matches_group_by_provider_account_and_skips_unknown() {
+    use dure_app::{ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore};
+
+    for (case, default_account_uuid, expect_refused) in [
+        (
+            "same provider account as grouped account",
+            Some("acct-shared-a"),
+            true,
+        ),
+        (
+            "unknown provider account does not count as in group",
+            None,
+            false,
+        ),
+    ] {
+        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        let state = &fixture.state;
+        let claude_provider = ProviderIdV1::new("claude").unwrap();
+        // Register a grouped Claude profile folder signed in to `acct-shared-a`.
+        let grouped_dir = fixture.root.path().join("accounts/claude-grouped");
+        dure_private_files::create_private_directory(&grouped_dir).unwrap();
+        fs::write(
+            grouped_dir.join(".claude.json"),
+            json!({ "oauthAccount": {
+                "accountUuid": "acct-shared-a",
+                "organizationUuid": "user-claude",
+                "organizationType": "claude_max",
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        state
+            .credential_profiles
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "claude-grouped".into(),
+                profile_directory_name: "claude-grouped".into(),
+            })
+            .await
+            .unwrap();
+        let mut default_oauth = serde_json::Map::new();
+        if let Some(uuid) = default_account_uuid {
+            default_oauth.insert("accountUuid".into(), json!(uuid));
+        }
+        default_oauth.insert("organizationUuid".into(), json!("user-claude"));
+        default_oauth.insert("organizationType".into(), json!("claude_max"));
+        fs::write(
+            fixture.root.path().join(".claude.json"),
+            json!({ "oauthAccount": default_oauth }).to_string(),
+        )
+        .unwrap();
+        // Move the Claude agent onto Claude's `default` login before grouping.
+        agent_runtime_transition_apply::apply(
+            state,
+            "move-to-claude-default",
+            AgentRuntimeTransitionApplyBodyV1 {
+                target_provider_id: None,
+                ..go_on_with_codex(&AgentExecutionProfileV1::ProviderDefault)
+            },
+        )
+        .await
+        .unwrap();
+        state
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id: claude_provider,
+                    expected_revision: 0,
+                    idempotency_key: "group-claude-provider-account".into(),
+                    enabled: true,
+                    accounts: Vec::new(),
+                    continue_after_reset: false,
+                    groups: vec![ProviderRecoveryGroupV1 {
+                        name: "Client X".into(),
+                        accounts: vec!["claude-grouped".into(), "claude-backup".into()],
+                    }],
+                    go_on_with: None,
+                },
+                10,
+            )
+            .await
+            .unwrap();
+
+        let mut move_body = go_on_with_codex(&fixture.codex_login);
+        move_body.expected_source_revision = Some(2);
+        let result =
+            agent_runtime_transition_apply::apply(state, "move-provider-account-group", move_body)
+                .await;
+        if expect_refused {
+            let error = result.unwrap_err();
+            let target_name = fixture.codex_login.reference_id().unwrap();
+            assert_eq!(
+                error.code, "agent_runtime_transition_request_invalid",
+                "{case}"
+            );
+            assert_eq!(
+                error.message,
+                format!("{target_name} isn't in a group with default."),
+                "{case}"
+            );
+            assert_eq!(selected_provider(state).await, "claude", "{case}");
+        } else {
+            result.expect(case);
+            assert_eq!(selected_provider(state).await, "codex", "{case}");
+        }
+    }
+}
+
 /// If the recovery policy or registered accounts cannot be read, a move to
 /// another provider must refuse with a retryable error rather than assuming
 /// no groups exist and letting two personal logins cross a group boundary
@@ -707,6 +847,115 @@ async fn a_chat_agent_goes_on_with_codex_and_is_handed_its_work() {
     )
     .await
     .unwrap();
+}
+
+/// A terminal keeps its person's unsent text, also at its limit, where a
+/// change of account goes over it; and it never goes on in a Chat.
+#[tokio::test]
+async fn a_terminal_with_unsent_text_or_asked_into_a_chat_is_left_as_it_was() {
+    let terminal = AgentInteractionProfileV1::NativeCli;
+    let mut fixture = fixture_in(terminal, personal("user-claude"), personal("user-codex")).await;
+    make_fixture_mutation_authority(&mut fixture.state);
+    let at_limit = serde_json::json!({
+        "attention": "error", "attention_id": "attention-4", "turn_failure": "usage_limit"
+    });
+    super::project_move_tests::write_restart_inspection_for(
+        &mut fixture.state,
+        "claude",
+        at_limit,
+        true,
+        None,
+        "conversation-1",
+    );
+    let ask = |view| AgentRuntimeTransitionApplyBodyV1 {
+        target_interaction_profile: view,
+        ..go_on_with_codex(&fixture.codex_login)
+    };
+    let unsent = agent_runtime_transition_apply::apply(&fixture.state, "unsent", ask(terminal))
+        .await
+        .unwrap_err();
+    assert_eq!(unsent.code, "agent_runtime_source_busy");
+    assert_eq!(
+        unsent.details.as_ref().unwrap()["reasonCode"],
+        "controller_input_pending"
+    );
+    assert!(
+        unsent
+            .message
+            .contains("Send or clear it, then go on with Codex."),
+        "{}",
+        unsent.message
+    );
+    // So it is while its conversation can't be read.
+    super::project_move_tests::write_restart_inspection_for(
+        &mut fixture.state,
+        "claude",
+        serde_json::json!({ "attention": "error", "attention_id": "attention-4",
+            "turn_failure": "usage_limit" }),
+        false,
+        None,
+        "conversation-1",
+    );
+    let unread = agent_runtime_transition_apply::apply(&fixture.state, "unread", ask(terminal))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unread.code,
+        "agent_runtime_provider_conversation_unavailable"
+    );
+    let into_chat = agent_runtime_transition_apply::apply(
+        &fixture.state,
+        "into-chat",
+        ask(AgentInteractionProfileV1::StructuredProtocol),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(into_chat.code, "agent_runtime_transition_request_invalid");
+    assert_eq!(selected_provider(&fixture.state).await, "claude");
+    assert!(
+        fixture
+            .state
+            .store
+            .active_agent_runtime_transition(&agent())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// Between terminals an agent goes from Claude Code to Codex alone, and any
+/// other move is refused before its terminal is looked at.
+#[tokio::test]
+async fn a_terminal_goes_on_with_no_other_provider() {
+    let terminal = AgentInteractionProfileV1::NativeCli;
+    for (source, target) in [("codex", "claude"), ("claude", "gemini")] {
+        let (_root, _destination, mut state, launcher) =
+            super::project_move_tests::setup_provider_mode(Vec::new(), source, terminal).await;
+        make_fixture_mutation_authority(&mut state);
+        let refused = agent_runtime_transition_apply::apply(
+            &state,
+            "other-direction",
+            AgentRuntimeTransitionApplyBodyV1 {
+                target_interaction_profile: terminal,
+                target_provider_id: Some(ProviderIdV1::new(target).unwrap()),
+                ..go_on_with_codex(&AgentExecutionProfileV1::ProviderDefault)
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "agent_runtime_native_profile_unavailable");
+        assert!(refused.message.contains("only from Claude Code to Codex"));
+        assert_eq!(selected_provider(&state).await, source);
+        assert!(launcher.requests().is_empty());
+        assert!(
+            state
+                .store
+                .active_agent_runtime_transition(&agent())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 }
 
 /// The source's provider stops the source and the target's starts the

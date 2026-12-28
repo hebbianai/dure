@@ -52,9 +52,19 @@ impl AppData {
             return Ok(());
         }
         fs::create_dir_all(&self.0)?;
+        #[cfg(unix)]
         let mut marker = fs::File::create(&path)?;
+        #[cfg(windows)]
+        let mut marker = match dure_private_files::create_private_file(&path) {
+            Ok(marker) => marker,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.try_exists()? => {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         marker.write_all(MARKER_TEXT.as_bytes())?;
         marker.sync_all()?;
+        drop(marker);
         dure_private_files::sync_folder(&self.0)
     }
 
@@ -88,6 +98,10 @@ mod tests {
         app_data.mark_handed_over().unwrap();
         app_data.mark_handed_over().unwrap();
         assert!(app_data.handed_over());
+        let marker = app_data.directory().join(MARKER);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), MARKER_TEXT);
+        #[cfg(windows)]
+        assert!(dure_private_files::Entry::at(&marker).unwrap().owner_only());
     }
 
     /// The app can stop between the backend's move and its own note.

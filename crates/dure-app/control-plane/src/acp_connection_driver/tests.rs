@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 #[cfg(unix)]
 use tokio::time::{Duration, Instant, sleep, timeout};
 
-use super::relay::{AcpRelay, OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
+use super::relay::{AcpRelay, Allowed, OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD, STEER_METHOD};
 #[cfg(unix)]
 use crate::json_rpc_socket_client::{JsonRpcSocketClient, JsonRpcSocketIncoming};
 use crate::stdio_connection_driver::{Error, Output, Relay};
@@ -279,6 +279,142 @@ fn an_agent_that_asks_again_with_the_same_id_is_answered_once() {
         json!({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": 7}}),
     ));
     assert_eq!(open(&mut relay), json!([other]));
+}
+
+/// The driver answers what the permission mode allows with the agent's own
+/// one-time option, with or without a client, and leaves the rest open.
+#[test]
+fn approvals_the_mode_gave_are_answered_without_the_person() {
+    let ask = |id: u64, kind: &str| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "s", "toolCall": {"kind": kind}, "options": [
+                {"optionId": "always", "kind": "allow_always"},
+                {"optionId": "once", "kind": "allow_once"},
+                {"optionId": "reject", "kind": "reject_once"},
+            ],
+        }})
+    };
+    for (allowed, answered) in [
+        (Allowed::Nothing, [false, false]),
+        (Allowed::Edits, [true, false]),
+        (Allowed::Everything, [true, true]),
+    ] {
+        let mut relay = AcpRelay::allowing(allowed);
+        let mut left = Vec::new();
+        for (id, (kind, answered)) in (1..).zip(["edit", "execute"].into_iter().zip(answered)) {
+            let sent = relay.on_agent(ask(id, kind));
+            if answered {
+                let outcome = json!({"outcome": "selected", "optionId": "once"});
+                assert_eq!(
+                    agent(sent)["result"]["outcome"],
+                    outcome,
+                    "{allowed:?} {kind}"
+                );
+            } else {
+                left.push(client(sent));
+            }
+        }
+        assert_eq!(open(&mut relay), json!(left), "{allowed:?}");
+        // Another request is never the mode's to answer.
+        let question =
+            json!({"jsonrpc": "2.0", "id": 9, "method": "elicitation/create", "params": {}});
+        client(relay.on_agent(question));
+    }
+}
+
+/// OpenCode's replay leaves out the message it is writing (measured on
+/// 1.19.6), so the driver adds what was written while no client was connected.
+#[test]
+fn a_load_ends_with_the_message_opencode_is_writing() {
+    let chunk = |kind: &str, id: &str, text: &str| {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
+            "sessionUpdate": kind, "messageId": id, "content": {"type": "text", "text": text},
+        }}})
+    };
+    let reply = |id: &str, text: &str| chunk("agent_message_chunk", id, text);
+    let done = |id: u64| json!({"jsonrpc": "2.0", "id": format!("dure-{id}"), "result": {}});
+    const PART: &str = "A part that is finished. ";
+    let finished = format!("{PART}Another that ended.");
+    for (during, ended) in [
+        // Nothing new, and new text.
+        (vec![], vec![("m2", format!("{PART}Another"))]),
+        (
+            vec![("m2", " one")],
+            vec![("m2", format!("{PART}Another one"))],
+        ),
+        // The replay tells the part that is finished, before or after new text.
+        (vec![("m2", PART)], vec![("m2", format!("{PART}Another"))]),
+        (
+            vec![("m2", " one"), ("m2", PART)],
+            vec![("m2", format!("{PART}Another one"))],
+        ),
+        // The message ends during the load, and the next one starts.
+        (
+            vec![("m2", " that ended."), ("m2", &finished), ("m3", "Next")],
+            vec![("m2", finished.clone()), ("m3", "Next".into())],
+        ),
+        (
+            vec![("m2", PART), ("m2", "Another that ended.")],
+            vec![("m2", finished.clone())],
+        ),
+    ] {
+        let mut relay = connected();
+        agent(relay.on_client(json!({"id": 1, "method": "initialize", "params": {}})));
+        client(relay.on_agent(json!({"jsonrpc": "2.0", "id": "dure-1", "result": {"agentInfo": {"name": "OpenCode"}}})));
+        agent(relay.on_client(prompt(2, "p1", "Go")));
+        client(relay.on_agent(chunk("agent_thought_chunk", "m2", "Hmm")));
+        client(relay.on_agent(reply("m2", PART)));
+        // The client goes here.
+        client(relay.on_agent(reply("m2", "Another")));
+        relay.connect();
+        let load =
+            |id: u64| json!({"id": id, "method": "session/load", "params": {"sessionId": "s"}});
+        agent(relay.on_client(load(3)));
+        client(relay.on_agent(reply("m1", "An earlier turn")));
+        client(relay.on_agent(chunk("agent_thought_chunk", "m2", "Hmm")));
+        for (id, text) in &during {
+            none(relay.on_agent(reply(id, text)));
+        }
+        let mut expected: Vec<_> = ended
+            .iter()
+            .map(|(id, text)| Output::Client(reply(id, text)))
+            .collect();
+        expected.push(Output::Client(
+            json!({"jsonrpc": "2.0", "id": 3, "result": {}}),
+        ));
+        assert_eq!(outputs(relay.on_agent(done(3))), expected, "{during:?}");
+
+        // What it writes then goes on as before, also for the next client.
+        let (id, text) = ended.last().unwrap();
+        client(relay.on_agent(reply(id, " more")));
+        relay.connect();
+        agent(relay.on_client(load(4)));
+        let sent = outputs(relay.on_agent(done(4)));
+        assert_eq!(sent[0], Output::Client(reply(id, &format!("{text} more"))));
+        assert_eq!(sent.len(), 2);
+
+        // The connection that sent the prompt is gone, and its answer with it.
+        none(relay.on_agent(done(2)));
+        // A finished message is the replay's alone.
+        agent(relay.on_client(load(5)));
+        client(relay.on_agent(reply(id, text)));
+        client(relay.on_agent(done(5)));
+    }
+}
+
+/// agy replays the message it is writing, so its replay stays as it is.
+#[test]
+fn a_replay_that_holds_all_text_is_left_alone() {
+    let mut relay = connected();
+    agent(relay.on_client(prompt(1, "p1", "Go")));
+    let chunk = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
+        "sessionUpdate": "agent_message_chunk", "messageId": "step-1", "content": {"type": "text", "text": "One"},
+    }}});
+    client(relay.on_agent(chunk.clone()));
+    relay.connect();
+    agent(relay.on_client(json!({"id": 2, "method": "session/load", "params": {}})));
+    client(relay.on_agent(chunk));
+    client(relay.on_agent(json!({"jsonrpc": "2.0", "id": "dure-2", "result": {}})));
 }
 
 #[test]
@@ -551,4 +687,115 @@ async fn a_second_connection_answers_the_agent_and_gets_the_first_ones_prompt_an
     );
     assert_eq!(seen[3]["result"]["outcome"]["optionId"], "once");
     driver.abort();
+}
+
+/// The server an agent opens for itself has a password of its own each run,
+/// which the driver's own output never names.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_agent_gets_a_new_secret_each_run() {
+    let root = crate::fixture_files::private_root();
+    let executable = root.path().join("agent");
+    crate::fixture_executable::write_fixture_executable(
+        &executable,
+        "#!/bin/sh\nprintf %s \"$AGENT_PASSWORD\" > \"$1\"\n",
+    );
+    let mut secrets = std::collections::BTreeSet::new();
+    for run in ["first", "second"] {
+        let written = root.path().join(run);
+        let arguments = [
+            "--allow".into(),
+            "edits".into(),
+            "--secret".into(),
+            "AGENT_PASSWORD".into(),
+            "--endpoint".into(),
+            root.path().join("driver.sock").into_os_string(),
+            "--".into(),
+            executable.clone().into_os_string(),
+            written.clone().into_os_string(),
+        ];
+        // The agent ends as soon as it has written its secret.
+        let _ = super::run_from_arguments(arguments.into_iter()).await;
+        let secret = std::fs::read_to_string(written).unwrap();
+        assert_eq!(secret.len(), 43);
+        secrets.insert(secret);
+    }
+    assert_eq!(secrets.len(), 2);
+
+    let refused = super::run_from_arguments(["--allow".into(), "all".into()].into_iter()).await;
+    assert!(refused.is_err());
+}
+
+fn steer(id: u64, joins: &str, text: &str) -> Value {
+    json!({"id": id, "method": STEER_METHOD, "params": {
+        "sessionId": "s", "prompt": [{"type": "text", "text": text}], "joinsClientMessageId": joins,
+    }})
+}
+
+fn ended(id: &Value, reason: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": reason}})
+}
+
+/// agy answers a prompt as soon as it takes one more, and works on with both
+/// (measured on 1.6.4): the turn ends with the last one it took.
+#[test]
+fn a_prompt_that_joins_a_turn_ends_it() {
+    let mut relay = connected();
+    let first = agent(relay.on_client(prompt(1, "m1", "hello")));
+    let second = agent(relay.on_client(steer(2, "m1", "and this")));
+    assert_eq!(second["method"], "session/prompt");
+    assert_eq!(
+        second["params"],
+        json!({"sessionId": "s", "prompt": [{"type": "text", "text": "and this"}]})
+    );
+    assert_eq!(
+        client(relay.on_agent(ended(&first["id"], "end_turn"))),
+        json!({"jsonrpc": "2.0", "id": 2, "result": {}})
+    );
+    assert_eq!(status(&mut relay, "m1"), json!({"status": "pending"}));
+    // What it asks now stays open, and one more can join.
+    client(relay.on_agent(
+        json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {}}),
+    ));
+    let third = agent(relay.on_client(steer(3, "m1", "and that")));
+    // It refuses one while it waits for the person. The turn goes on.
+    assert_eq!(
+        client(relay.on_agent(json!({"jsonrpc": "2.0", "id": third["id"],
+            "error": {"code": -32603, "message": "answer it first"}})))["error"]["message"],
+        "answer it first"
+    );
+    assert_eq!(open(&mut relay).as_array().unwrap().len(), 1);
+    // The turn's end reaches the connection that waits for it by then.
+    relay.connect();
+    none(relay.on_client(prompt(4, "m1", "hello")));
+    assert_eq!(
+        client(relay.on_agent(ended(&second["id"], "end_turn"))),
+        json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}})
+    );
+    assert_eq!(status(&mut relay, "m1")["status"], "answered");
+}
+
+/// A prompt that came too late to join would start a turn of its own.
+#[test]
+fn only_a_running_turn_takes_another_prompt() {
+    let mut relay = connected();
+    let none_runs = "no ACP turn takes another prompt now";
+    assert_eq!(refused(relay.on_client(steer(1, "m1", "x"))), none_runs);
+    let first = agent(relay.on_client(prompt(2, "m1", "hello")));
+    assert_eq!(refused(relay.on_client(steer(3, "m0", "x"))), none_runs);
+    let second = agent(relay.on_client(steer(4, "m1", "x")));
+    assert_eq!(
+        refused(relay.on_client(steer(5, "m1", "y"))),
+        "another ACP prompt is joining the turn"
+    );
+    // Stopped before it answered either: both end, the turn as stopped.
+    agent(relay.on_client(json!({"method": "session/cancel", "params": {"sessionId": "s"}})));
+    client(relay.on_agent(ended(&first["id"], "end_turn")));
+    assert_eq!(refused(relay.on_client(steer(6, "m1", "z"))), none_runs);
+    assert_eq!(
+        client(relay.on_agent(ended(&second["id"], "cancelled"))),
+        json!({"jsonrpc": "2.0", "id": 2, "result": {"stopReason": "cancelled"}})
+    );
+    agent(relay.on_client(prompt(7, "m2", "next")));
+    agent(relay.on_client(steer(8, "m2", "x")));
 }

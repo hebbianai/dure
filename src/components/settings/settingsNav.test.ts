@@ -9,7 +9,12 @@ import { LANGUAGES } from "@/locales/languages";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
 
 describe("Settings by subject", () => {
-  const nav = settingsNavigationGroups(true, true, true);
+  const nav = settingsNavigationGroups(true, true, true, false, [], [], null, true);
+  it("hides Mail until this desktop supports it", () => {
+    expect(settingsPageFor(settingsNavigationGroups(true, true, true), "apps")).toBeUndefined();
+    const other = settingsNavigationGroups(false, true, true, false, [], [], null, true);
+    expect(settingsPageFor(other, "apps")).toBeUndefined();
+  });
   it.each(LANGUAGES)("takes Settings page names from their titles in $id", async ({ id }) => {
     const previous = currentLang();
     await ensureLangLoaded(id);
@@ -47,7 +52,7 @@ describe("Settings by subject", () => {
   it("lists the same destinations in both interface modes", () => {
     expect(nav.map(group => group.items.map(item => item.id))).toEqual([
       ["agents", "terminal", "shortcuts", "notifications"],
-      ["mobile", "workspaces", "servers"],
+      ["apps", "mobile", "workspaces", "servers"],
       ["appearance", "storage", "privacy"],
     ]);
   });
@@ -64,7 +69,7 @@ describe("Settings by subject", () => {
     for (const [route, page] of Object.entries({
       accounts: "agents", providers: "agents", agentTooling: "agents", plugins: "agents", usage: "agents",
       general: "appearance", appearance: "appearance", terminal: "terminal",
-      mobile: "mobile", workspaces: "workspaces", environments: "servers", backends: "servers",
+      apps: "apps", mobile: "mobile", workspaces: "workspaces", environments: "servers", backends: "servers",
       storage: "storage", updates: "storage", privacy: "privacy", macos: "privacy",
       notifications: "notifications", shortcuts: "shortcuts",
     })) expect(settingsPageFor(nav, route as PageId)).toBe(page);
@@ -98,7 +103,7 @@ describe("Settings by subject", () => {
 
   it("keeps VM cleanup and SSH hosts when Backends is hidden, and omits unavailable subjects", () => {
     const local = settingsNavigationGroups(false, false, false);
-    for (const route of ["macos", "backends", "workspaces"] as const)
+    for (const route of ["macos", "backends", "workspaces", "apps"] as const)
       expect(settingsPageFor(local, route)).toBeUndefined();
     expect(settingsPageFor(local, "environments")).toBe("servers");
     for (const query of [
@@ -129,7 +134,9 @@ describe("Settings by subject", () => {
     for (const [id, label] of [
       ["terminal", "settings.appearance.lineHeight.title"],
       ["terminal", "settings.general.autoSaveFiles.title"],
-      ["notifications", "settings.notifications.event.agentMessage.title"],
+      ["notifications", "settings.nav.keyword.agentMessage"],
+      ["apps", "settings.mail.title"],
+      ["apps", "settings.issues.title"],
       ["mobile", "settings.mobilePairing.title"],
       ["updates", "agents.update.auto.title"],
       ["updates", "settings.general.appUpdates.betaTitle"],
@@ -139,6 +146,30 @@ describe("Settings by subject", () => {
     ]) {
       const results = filterSettingsNavigation(nav, t(label)).flatMap(g => g.items);
       expect(results.some(r => (r.target ?? r.id) === id), label).toBe(true);
+    }
+  });
+
+  it.each(LANGUAGES)("finds the current notification switches by their old names in $id", async ({ id }) => {
+    const previous = currentLang();
+    await ensureLangLoaded(id);
+    setLang(id);
+    try {
+      const groups = settingsNavigationGroups(true, true, true);
+      for (const [title, keyword, query] of [
+        ["agents.nextUp.needsYou", "settings.nav.keyword.approvalRequired", "approval"],
+        ["settings.notifications.event.messages.title", "settings.nav.keyword.agentMessage", "messages from agents"],
+        ["settings.notifications.event.messages.title", "settings.nav.keyword.teamMessages", "direct messages"],
+        ["settings.notifications.event.messages.title", "settings.nav.keyword.teamMessages", "mentions"],
+        ["settings.notifications.event.sessions.title", "settings.nav.keyword.sessionExited", "session ended"],
+        ["settings.notifications.event.sessions.title", "settings.nav.keyword.terminalBell", "bell"],
+      ]) {
+        for (const term of [t(title), t(keyword), query]) {
+          const hits = filterSettingsNavigation(groups, term).flatMap(group => group.items);
+          expect.soft(hits.some(hit => hit.target === "notifications" && hit.label === t(title)), term).toBe(true);
+        }
+      }
+    } finally {
+      setLang(previous);
     }
   });
 });

@@ -11,6 +11,8 @@ import { turnClock } from "./computerClock";
 import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery, ReceivedFile } from "./personalCommands";
 import type { Draft } from "./personalKept";
+import { NEW_CARD_HOLD_MS } from "./requestPress";
+import { createTalkCloud, type TalkCloudPort } from "./talkCloud";
 import { createTalkView } from "./talkView";
 import type { TalkController } from "./talkViewOptions";
 import type { TalkViewOptions } from "./talkViewOptions";
@@ -598,6 +600,171 @@ describe("talkView", () => {
 		styles.remove();
 	});
 
+	it("shows a missing Work match in place of live status until the person returns to the latest messages", async () => {
+		query.mockResolvedValue(page([message(73, "After")]));
+		open({ match: 72 });
+		await settle();
+		const status = () => host.querySelector(".chat__status")?.textContent;
+		expect(status()).toBe(t("talk.match.missing"));
+		view!.agentWorks({ workingSinceMs: AT - 60_000 });
+		expect(status()).toBe(t("talk.match.missing"));
+		query.mockResolvedValue(page([message(72, "Target"), message(73, "After")]));
+		view!.told();
+		await settle();
+		expect(status()).toBe("");
+		expect(host.querySelector(".talk__match")?.getAttribute("data-seq")).toBe("72");
+		view!.agentWorks(true);
+		expect(status()).toBe("");
+		host.querySelector<HTMLButtonElement>(".talk__latest")!.click();
+		await settle();
+		expect(status()).toBe(t("chat.status.working"));
+	});
+
+	it("holds a Work match across a watch update without marking later messages read or caching a partial page", async () => {
+		query.mockResolvedValue(page([message(71, "Before"), message(72, "Target"), message(73, "After")], true));
+		open({ match: 72 });
+		await settle();
+		expect(query).toHaveBeenCalledWith(expect.objectContaining({ read: "timeline", range: { after: 61 } }));
+		expect(words()).toEqual(["Before", "Target", "After"]);
+		expect(host.querySelector(".talk__match")?.getAttribute("data-seq")).toBe("72");
+		view!.told();
+		await settle();
+		expect(words()).toContain("Target");
+		expect(command).not.toHaveBeenCalled();
+		expect(keep).not.toHaveBeenCalled();
+		query.mockResolvedValue(page([message(150, "Current")], true));
+		host.querySelector<HTMLButtonElement>(".talk__latest")!.click();
+		await settle();
+		expect(words()).toEqual(["Current"]);
+		expect(sent("mark_read")).toEqual([{ do: "mark_read", conversation: "cnv-1", seq: 150 }]);
+	});
+
+	it("leaves an older Work match and reads the latest page when accepting a cloud card", async () => {
+		vi.useFakeTimers();
+		localStorage.clear();
+		const cloud = createTalkCloud({
+			agent: () => ({
+				provider: "codex",
+				displayState: "waiting",
+				activityAt: 1,
+				row: {
+					source: {
+						kind: "hub",
+						hubId: "hub",
+						reachable: true,
+						session: { agent_chat: true, box_id: "box", session_id: "agent-login", terminal_epoch: "epoch" },
+					},
+				},
+			}) as unknown as ReturnType<TalkCloudPort["agent"]>,
+			read: vi.fn(async () => ({
+				outcome: "timeline" as const,
+				timeline: {
+					provider_id: "codex" as const,
+					items: [{ kind: "cloud_changes" as const, sequence: 4, place: "waiting" as const, branch: "codex/dure-1", seen_by: "public" as const }],
+					history_complete: true,
+					latest: 9,
+					turn: null,
+					pending: [],
+					queued: [],
+				},
+			})),
+			post: (body, clientId) => view!.post(body, clientId),
+			changed: () => view?.asked(),
+			storage: localStorage,
+		});
+		try {
+			query.mockResolvedValueOnce(page([message(71, "Before"), message(72, "Target")], true));
+			open({ match: 72, asks: () => cloud.card() });
+			await settle();
+			expect(host.querySelector(".talk__latest")).not.toBeNull();
+			expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ read: "timeline", range: { after: 61 } }));
+
+			cloud.follow(true);
+			await vi.advanceTimersByTimeAsync(0);
+			await vi.advanceTimersByTimeAsync(NEW_CARD_HOLD_MS);
+
+			const bring = [...host.querySelectorAll<HTMLButtonElement>(".talk-ask button")]
+				.find((each) => each.textContent === t("chat.cloudChanges.bring"));
+			expect(bring).toBeDefined();
+
+			const cloudBody = t("chat.cloudChanges.message", { branch: "codex/dure-1" });
+			query.mockResolvedValueOnce(page([mine(150, cloudBody), message(151, "Pushed to main.")], true));
+			bring!.click();
+			await settle();
+
+			expect(sent("post")).toEqual([
+				expect.objectContaining({ do: "post", conversation: "cnv-1", body: cloudBody }),
+			]);
+			expect(host.querySelector(".talk__latest")).toBeNull();
+			expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ read: "timeline", range: "latest" }));
+			expect(words()).toEqual([cloudBody, "Pushed to main."]);
+			expect(host.querySelector(".chat__outgoing")?.children).toHaveLength(0);
+		} finally {
+			cloud.dispose();
+			localStorage.clear();
+		}
+	});
+
+	it("leaves an older Work match and reads the latest page when pressing Send again", async () => {
+		const missed = mine(72, "Please check the build", {
+			clientId: "first",
+			notDelivered: [{ agent: AGENT, limit: "delivery.write_failed" }],
+		});
+		const resentId = sentAgainAs(missed as TeamMessage, AGENT);
+		query.mockResolvedValueOnce(page([message(71, "Before"), missed], true));
+		open({ match: 72 });
+		await settle();
+		expect(host.querySelector(".talk__latest")).not.toBeNull();
+		expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ read: "timeline", range: { after: 61 } }));
+
+		query.mockResolvedValueOnce(
+			page([mine(150, "Please check the build", { clientId: resentId }), message(151, "Build is green.")], true),
+		);
+		host.querySelector<HTMLButtonElement>(".talk__again")!.click();
+		await settle();
+
+		expect(sent("post")).toEqual([
+			{ do: "post", conversation: "cnv-1", body: "Please check the build", clientId: resentId },
+		]);
+		expect(host.querySelector(".talk__latest")).toBeNull();
+		expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ read: "timeline", range: "latest" }));
+		expect(words()).toEqual(["Please check the build", "Build is green."]);
+		expect(host.querySelector(".chat__outgoing")?.children).toHaveLength(0);
+	});
+
+	it("stays on an older Work match when answering a question card", async () => {
+		const asked = message(72, "Which option?", {
+			ask: {
+				state: "open",
+				response: {
+					kind: "select",
+					minSelections: 1,
+					maxSelections: 1,
+					options: [{ id: "a", label: "Option A" }],
+				},
+			},
+		});
+		query.mockResolvedValue(page([message(71, "Before"), asked], true));
+		open({ match: 72 });
+		await settle();
+		expect(host.querySelector(".talk__latest")).not.toBeNull();
+
+		host.querySelector<HTMLButtonElement>(".talk-question__option")!.click();
+		await settle();
+
+		expect(sent("post")).toEqual([
+			{
+				do: "post",
+				conversation: "cnv-1",
+				body: "",
+				clientId: "answer-1",
+				answers: { seq: 72, value: { kind: "select", optionIds: ["a"] } },
+			},
+		]);
+		expect(host.querySelector(".talk__latest")).not.toBeNull();
+		expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ read: "timeline", range: { after: 61 } }));
+	});
+
 	it("shows the messages, where the new ones begin, and marks them read", async () => {
 		open();
 		await settle();
@@ -1093,9 +1260,9 @@ describe("talkView", () => {
 		});
 
 		it("is as tall as a finger needs, and looks no taller than the other actions", async () => {
-			const css = readFileSync(join(import.meta.dirname, "talkView.css"), "utf8");
+			const css = readFileSync(join(import.meta.dirname, "chatView.css"), "utf8");
 			const styles = document.head.appendChild(document.createElement("style"));
-			styles.textContent = readFileSync(join(import.meta.dirname, "chatView.css"), "utf8") + css;
+			styles.textContent = css;
 			await shows([missed()]);
 			const [button] = buttons();
 			expect(getComputedStyle(button).minHeight).toBe("32px");

@@ -692,6 +692,166 @@ describe("dure storage refusals", () => {
     expect(fake.requests.some((request) => request.operation === "storage.reclaim" && request.body.buildOutputs?.length === 1)).toBe(true);
   });
 
+  it("measures and prints agent conversations when the backend advertises storage.conversations.v1 (#4898)", async () => {
+    const conversations = {
+      schemaVersion: 1,
+      oldCutoffDays: 14,
+      retention: {
+        claude: { present: true, cleanupPeriodDays: 30, isDefault: true, settingsPath: "/home/u/.claude/settings.json" },
+        gemini: { present: false, enabled: true, maxAge: "30d" },
+      },
+      snapshot: {
+        schemaVersion: 1,
+        measuredAtMs: 1_798_432_618_000,
+        stoppedEarly: false,
+        elapsedMs: 1_200,
+        totalBytes: 45 * GIB,
+        fileCount: 320,
+        oldBytes: 32 * GIB,
+        oldConversationCount: 18,
+        helperBytes: 12 * GIB,
+        projects: [
+          {
+            projectId: "app",
+            displayName: "App",
+            totalBytes: 41 * GIB,
+            fileCount: 300,
+            oldBytes: 30 * GIB,
+            oldConversationCount: 16,
+            helperBytes: 12 * GIB,
+            providers: [
+              { provider: "claude", totalBytes: 38 * GIB, fileCount: 280, oldBytes: 28 * GIB, oldConversationCount: 15, helperBytes: 12 * GIB },
+              { provider: "codex", totalBytes: 3 * GIB, fileCount: 20, oldBytes: 2 * GIB, oldConversationCount: 1 },
+            ],
+          },
+        ],
+        other: {
+          totalBytes: 4 * GIB,
+          fileCount: 20,
+          oldBytes: 2 * GIB,
+          oldConversationCount: 2,
+          providers: [
+            { provider: "antigravity", totalBytes: 4 * GIB, fileCount: 20, oldBytes: 2 * GIB, oldConversationCount: 2 },
+          ],
+        },
+        providersWithoutCleanup: ["codex", "antigravity"],
+      },
+    };
+    const fake = backend(inspected, {
+      capabilities: ["storage.v1", "storage.time_limit.v1", "storage.conversations.v1", "projects.list"],
+    });
+    const baseRequest = fake.requestBackend;
+    fake.requestBackend = vi.fn(async (profile, request, options) => {
+      if (request.operation === "storage.conversations.inspect") {
+        fake.requests.push(request);
+        return { result: conversations };
+      }
+      return baseRequest(profile, request, options);
+    });
+
+    const plain = await run([], fake);
+    expect(plain.status).toBe(0);
+    expect(plain.text).toContain("Agent conversations");
+    expect(plain.text).toContain("45.0 GiB in 320 files · 32.0 GiB from agents that ended more than 14 days ago · 12.0 GiB in helpers");
+    expect(plain.text).toContain("App · 41.0 GiB · 30.0 GiB old · Claude Code 38.0 GiB, Codex 3.0 GiB");
+    expect(plain.text).toContain("Other folders · 4.0 GiB · 2.0 GiB old (outside your projects, or started outside Dure)");
+    expect(plain.text).toContain("Claude Code removes its conversations after 30 days by itself.");
+    expect(plain.text).toContain("Codex and Antigravity keep conversations until they're removed.");
+
+    const asJson = await run(["--json"], fake);
+    expect(asJson.status).toBe(0);
+    expect(JSON.parse(asJson.text).conversations).toEqual(conversations);
+
+    // Reclaim never touches conversations.
+    fake.requests.length = 0;
+    const reclaim = await run(["reclaim"], fake);
+    expect(reclaim.status).toBe(0);
+    expect(fake.requests.some((request) => request.operation === "storage.conversations.inspect")).toBe(false);
+  });
+
+  it("formats stopped-early conversation measurements and disabled Claude persistence", () => {
+    const partial = {
+      ...inspected,
+      conversations: {
+        schemaVersion: 1,
+        oldCutoffDays: 14,
+        retention: {
+          claude: { present: true, cleanupPeriodDays: 0, isDefault: false },
+          gemini: { present: true, enabled: true, maxAge: "7d" },
+        },
+        snapshot: {
+          schemaVersion: 1,
+          measuredAtMs: 1_798_432_618_000,
+          stoppedEarly: true,
+          elapsedMs: 30_000,
+          totalBytes: 18 * GIB,
+          fileCount: 90,
+          oldBytes: 0,
+          oldConversationCount: 0,
+          projects: [
+            {
+              projectId: "app",
+              displayName: "App",
+              totalBytes: 18 * GIB,
+              fileCount: 90,
+              oldBytes: 0,
+              oldConversationCount: 0,
+              providers: [{ provider: "claude", totalBytes: 18 * GIB, fileCount: 90, oldBytes: 0, oldConversationCount: 0 }],
+            },
+          ],
+          providersWithoutCleanup: [],
+        },
+      },
+    };
+    const text = formatStorage(partial, { backendId: "local" });
+    expect(text).toContain("At least 18.0 GiB in 90 files · stopped after 30 seconds");
+    // Single provider: omits provider breakdown.
+    expect(text).toContain("  App · 18.0 GiB\n");
+    expect(text).toContain("Claude Code is set not to keep conversations.");
+    expect(text).toContain("Gemini CLI removes its conversations after 7 days by itself.");
+
+    const subSecond = formatStorage(
+      {
+        ...partial,
+        conversations: {
+          ...partial.conversations,
+          snapshot: { ...partial.conversations.snapshot, elapsedMs: 200 },
+        },
+      },
+      { backendId: "local" },
+    );
+    expect(subSecond).toContain("At least 18.0 GiB in 90 files · stopped after 1 second");
+    expect(subSecond).not.toContain("1 seconds");
+  });
+
+  it("still prints worktrees when conversations inspection is refused (e.g. storage_busy) (#4898)", async () => {
+    const fake = backend(inspected, {
+      capabilities: ["storage.v1", "storage.time_limit.v1", "storage.conversations.v1", "projects.list"],
+    });
+    const baseRequest = fake.requestBackend;
+    fake.requestBackend = vi.fn(async (profile, request, options) => {
+      if (request.operation === "storage.conversations.inspect") {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "storage_busy", disposition: "retry_same" },
+        });
+      }
+      return baseRequest(profile, request, options);
+    });
+
+    const plain = await run([], fake);
+    expect(plain.status).toBe(0);
+    expect(plain.text).toContain("App");
+    expect(plain.text).toContain("Build output");
+    expect(plain.text).toContain("Agent conversations");
+    expect(plain.text).toContain("Another storage scan is running on this backend; try again shortly.");
+
+    const asJson = await run(["--json"], fake);
+    expect(asJson.status).toBe(0);
+    const body = JSON.parse(asJson.text);
+    expect(body.repositories).toHaveLength(inspected.repositories.length);
+    expect(body.conversations).toBeUndefined();
+  });
+
   it("keeps worktrees with non-regenerable ignored files on --yes alone and removes them only with --include-ignored (#4806)", async () => {
     expect(parseStorageCommand(["reclaim", "--include-ignored", "--yes"])).toEqual({
       action: "reclaim",
@@ -810,5 +970,118 @@ describe("dure storage refusals", () => {
     const stale = await run(["reclaim", "--include-ignored", "--yes"], changed);
     expect(stale.status).toBe(0);
     expect(stale.text).toContain("kept .worktrees/has-env: ignored files: .env, .env.local and 3 more");
+  });
+
+  it("offers and removes worktrees whose size was not measured in time without printing 0 KiB", async () => {
+    const partial = structuredClone(inspected);
+    partial.repositories[0].storage.checkouts = [
+      { path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+      linked("sized", 0, { reason: "merged", sizeBytes: 12 * GIB }),
+      linked("unsized", 0, { reason: "no_session", sizeBytes: null }),
+    ];
+    partial.repositories.pop();
+    const { text: plan } = await run(["reclaim"], backend(partial));
+    expect(plan).toContain("Reclaimable 2 worktrees, at least 12.0 GiB");
+    expect(plan).toContain("   12.0 GiB  .worktrees/sized    merged");
+    expect(plan).toContain("          —  .worktrees/unsized  no session");
+    expect(plan).not.toContain("0 KiB");
+
+    const allUnsized = structuredClone(partial);
+    allUnsized.repositories[0].storage.checkouts = [
+      { path: "/work/app", branch: "main", main: true, buildOutputBytes: 0, reclaim: null, reclaimReason: null },
+      linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+    ];
+    const { text: storageText } = await run([], backend(allUnsized));
+    expect(storageText).toContain("  Reclaimable 1 worktree\n");
+    expect(storageText).not.toContain("Reclaimable 1 worktree, 0 KiB");
+
+    const { text: unsizedPlan } = await run(["reclaim"], backend(allUnsized));
+    expect(unsizedPlan).toContain("Reclaimable 1 worktree\n          —  .worktrees/unsized  merged");
+
+    const { text: jsonPlan } = await run(["reclaim", "--json"], backend(allUnsized));
+    expect(JSON.parse(jsonPlan).reclaimable[0].sizeBytes).toBeNull();
+
+    const fake = backend(allUnsized);
+    const { status, text: removed } = await run(["reclaim", "--yes"], fake);
+    expect(status).toBe(0);
+    expect(removed).toContain("removed .worktrees/unsized (31.0 GiB)");
+    expect(fake.requests[1].operation).toBe("storage.reclaim");
+  });
+
+  it("negotiates partialBuildOutput and uses neutral incomplete wording without blaming a timeout", async () => {
+    const unknownOnly = structuredClone(inspected);
+    unknownOnly.repositories.pop();
+    unknownOnly.repositories[0].storage.unmeasured = [];
+    unknownOnly.repositories[0].storage.checkouts = [
+      {
+        path: "/work/app",
+        branch: "main",
+        main: true,
+        buildOutputBytes: 0,
+        buildOutputIncomplete: true,
+        reclaim: null,
+        reclaimReason: null,
+      },
+      {
+        ...linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+        buildOutputIncomplete: true,
+      },
+    ];
+    // Backend advertising `storage.partial_build_output.v1` receives `partialBuildOutput: true`.
+    const capable = backend(unknownOnly, {
+      capabilities: ["storage.v1", "storage.time_limit.v1", "storage.partial_build_output.v1", "projects.list"],
+    });
+    const { text: unknownText } = await run(["--all"], capable);
+    expect(capable.requests[0]).toEqual({
+      operation: "storage.inspect",
+      body: { schemaVersion: 1, timeLimitMs: 150_000, partialBuildOutput: true },
+      requiredCapabilities: ["storage.v1", "storage.time_limit.v1", "storage.partial_build_output.v1"],
+    });
+    expect(unknownText).toContain(
+      "Not complete: some build output could not be measured in full. A size with ≥ is what was read.",
+    );
+    expect(unknownText).not.toContain("time ran out");
+    expect(unknownText).not.toContain("NaN");
+    expect(unknownText).toContain("Build output unknown; 2 of 2 checkouts not measured in full");
+    expect(unknownText).toMatch(/—  \(main checkout\)\s+not measured/u);
+    expect(unknownText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
+    expect(unknownText).not.toContain("0 KiB in 0 of 2 checkouts");
+
+    // Without `timeLimitMs` (e.g. a read error on a backend without time limits),
+    // `formatStorage` never prints `NaN seconds` or claims the deadline expired.
+    const withoutLimit = formatStorage(unknownOnly, { all: true, backendId: "local" });
+    expect(withoutLimit).toContain(
+      "Not complete: some build output could not be measured in full. A size with ≥ is what was read.",
+    );
+    expect(withoutLimit).not.toContain("NaN");
+    expect(withoutLimit).not.toContain("time ran out");
+
+    const partial = structuredClone(inspected);
+    partial.repositories.pop();
+    partial.repositories[0].storage.unmeasured = [];
+    partial.repositories[0].storage.checkouts = [
+      {
+        path: "/work/app",
+        branch: "main",
+        main: true,
+        buildOutputBytes: 12 * GIB,
+        buildOutputIncomplete: true,
+        reclaim: null,
+        reclaimReason: null,
+      },
+      {
+        ...linked("unsized", 0, { reason: "merged", sizeBytes: null }),
+        buildOutputIncomplete: true,
+      },
+    ];
+    // Older backend without `storage.partial_build_output.v1` is never sent `partialBuildOutput`.
+    const legacy = backend(partial);
+    const { text: partialText } = await run(["--all"], legacy);
+    expect(legacy.requests[0].body.partialBuildOutput).toBeUndefined();
+    expect(legacy.requests[0].requiredCapabilities).toEqual(["storage.v1", "storage.time_limit.v1"]);
+    expect(partialText).toContain("Build output at least 12.0 GiB; 2 of 2 checkouts not measured in full");
+    expect(partialText).toMatch(/≥12\.0 GiB  \(main checkout\)\s+not measured in full/u);
+    expect(partialText).toMatch(/—  \.worktrees\/unsized\s+reclaimable · merged/u);
+    expect(partialText).toContain("Reclaimable 1 worktree");
   });
 });

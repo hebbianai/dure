@@ -2,38 +2,36 @@
 // The previous night's Cargo builds of the dependencies, for the Mac parts of
 // the full verification of main (#3630).
 //
-// A Mac part restores the newest copy for its part, toolchain, workflow file
-// and week into a folder of its own, takes it into the leased Cargo target, and
-// cargo rebuilds what changed since. At its end the part keeps only the builds
-// of the dependencies from crates.io and git, since this repository's own
-// crates change every night and take most of the room, and saves them if they
-// fit. A part that failed saves them too, since it goes on after a failed
-// command and so builds them, and after a restore its older copy is gone by
-// then. A copy from a part that stopped partway lacks some; cargo builds those
-// each night until the dependencies change or Sunday's clean run.
-// The cache never:
+// A Mac part downloads the newest copy for its part, toolchain, workflow file
+// and week, an artifact of an earlier scheduled run of this workflow on main,
+// takes it into the leased Cargo target, and cargo rebuilds what changed
+// since. At its end the part keeps only the builds of the dependencies from
+// crates.io and git, since this repository's own crates change every night and
+// take most of the room, and keeps them as an artifact of its own run for a
+// week. A part that failed keeps them too, since it goes on after a failed
+// command and so builds them. A copy from a part that stopped partway lacks
+// some; cargo builds those each night until the dependencies change or
+// Sunday's clean run.
 //
-// - restores on the Sunday night run, which builds clean and starts the week's
-//   copies, so that a pass that only holds with the cache lasts a week at most;
-// - saves from a run started by hand, from a part that was cancelled, ran out
-//   of time or never started, or a copy that keeps no build;
-// - saves a copy that does not fit under the repository's cache limit beside
-//   every other cache, since GitHub would evict the least recently used ones.
-//   A part later in line leaves room for app-core's copy, since app-core's gate
-//   is the night's floor;
-// - gets read by a release: no other workflow uses its prefix.
+// The copies are artifacts, not entries in the Actions cache: the cache's room
+// is shared with every other workflow, which fill it to its limit, and GitHub
+// evicts the least recently used entries first, which a copy read once a night
+// always is. An artifact counts against no shared room and expires by itself.
+// Only a run's own jobs write its artifacts, so a copy comes only from a night
+// of main. The copies never:
 //
-// The Mac jobs hold no token that can change the repository's Actions, so they
-// delete no copy. The workflow's Linux job deletes a part's older copies once
-// that part has taken in the week's newest copy, or found none to restore, and
-// the part saves about an hour later. A copy for tonight's exact dependencies
-// stays, and is not saved again; so does a copy that could not be restored.
-// The merge queue's cleanup (`removeReplacedCopies` in lib/main-caches.mjs)
-// also removes a copy that a newer one of the same week replaced; both keep a
-// part's newest copy. A missing or unreadable copy, or a lookup that fails,
-// means a clean build or no save, never a failed night.
+// - get restored on the Sunday night run, which builds clean and starts the
+//   week's copies, so that a pass that only holds with the cache lasts a week
+//   at most;
+// - get kept from a run started by hand, from a part that was cancelled, ran
+//   out of time or never started, or when they hold no build;
+// - get read by a release: release.yml downloads only artifacts of its own
+//   runs (scripts/release-dependencies.mjs).
 //
-//   node scripts/full-verification-cache.mjs plan|adopt|room|report <part>
+// A missing or unreadable copy, or a lookup that fails, means a clean build or
+// no copy kept, never a failed night.
+//
+//   node scripts/full-verification-cache.mjs plan|adopt|pack|report <part>
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -43,25 +41,18 @@ import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { externalLockEntries } from "./lib/main-caches.mjs";
 
 export const CACHE_PREFIX = "full-verification";
-/** The Mac parts that keep a copy, in the order they get the room. */
+/** The Mac parts that keep a copy. */
 export const CACHED_PARTS = Object.freeze(["app-core", "hmux-and-desktop"]);
 export const WORKFLOW = ".github/workflows/full-verification-of-main.yml";
-/** The folder in the runner's temp that the copy is restored to and saved from. */
+/** The folder in the runner's temp that a copy is unpacked to and packed from. */
 export const STAGING = "full-verification-build-cache";
+/** The packed copy, in the runner's temp, as the save step keeps it. */
+export const ARCHIVE = `${STAGING}.tar.zst`;
+/** The folder in the runner's temp that the restore step downloads a copy to. */
+export const DOWNLOAD = `${STAGING}-in`;
+// The scheduled runs searched for the week's newest copy, newest first.
+const RUNS = 10;
 const MiB = 1024 ** 2;
-// The least room kept free under the limit for what other workflows save while
-// a part saves; the largest cache of another workflow, when that is more.
-export const MARGIN_BYTES = 256 * MiB;
-// The least room kept for a part earlier in line until its copy of the night
-// is saved, when no copy of its own says more: app-core's first copy took
-// 548 MiB (#3630).
-export const HELD_BYTES = 768 * MiB;
-// The repository's Actions cache limit, from its settings. A job's token can't
-// read it (GET /actions/cache/storage-limit takes a personal token), so it is
-// kept here: lower it here before the setting is lowered.
-export const LIMIT_GB = 15;
-// GitHub's limit is in GB, read here as 10^9 bytes, the smaller reading.
-const GB = 1e9;
 const LOOKUP_MS = 15_000;
 const PACK_MS = 10 * 60_000;
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -88,7 +79,7 @@ export function leasedTarget(environment) {
   return target;
 }
 
-/** The key of `part`'s copy tonight, and the start of the keys it may restore. */
+/** The name of `part`'s copy tonight, and the start of the names it may restore. */
 export function cacheKeys({ part, workflowText, lockfiles, target, now }) {
   // The lease names the target's folder after `rustc -vV`.
   const rust = path.basename(path.dirname(target));
@@ -189,56 +180,44 @@ export function moveContents(from, to) {
 const holdsBuild = (folder) =>
   fs.readdirSync(folder, { withFileTypes: true }).some((entry) => (entry.isDirectory() ? holdsBuild(path.join(folder, entry.name)) : entry.name !== "CACHEDIR.TAG"));
 
-/** The bytes of the files under `folder`. */
-export function folderSize(folder) {
-  let total = 0;
-  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-    const file = path.join(folder, entry.name);
-    total += entry.isDirectory() ? folderSize(file) : fs.lstatSync(file).size;
-  }
-  return total;
-}
-
 /**
- * The bytes of the folder's archive, packed as actions/cache packs it (zstd
- * without its long mode), or NaN. A pack that runs out of time is stopped with
- * its whole process group.
+ * Runs a bash pipeline with `args` as its `$1`, `$2`…; rejects with its first
+ * line of errors, which names the cause. One that runs out of time is stopped
+ * with its whole process group.
  */
-export function packedSize(folder, { timeoutMs = PACK_MS } = {}) {
-  return new Promise((resolve) => {
-    let out = "";
-    const child = spawn("bash", ["-o", "pipefail", "-c", 'tar -cf - -C "$1" . | zstd -T0 -q -c | wc -c', "bash", folder], {
-      detached: true,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+function pipeline(script, args, { timeoutMs = PACK_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    let errors = "";
+    const child = spawn("bash", ["-o", "pipefail", "-c", script, "bash", ...args], { detached: true, stdio: ["ignore", "ignore", "pipe"] });
     const timer = setTimeout(() => {
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {}
     }, timeoutMs);
-    child.stdout.on("data", (chunk) => {
-      out += chunk;
+    child.stderr.on("data", (chunk) => {
+      errors += chunk;
     });
-    child.on("error", () => {
+    child.on("error", (error) => {
       clearTimeout(timer);
-      resolve(Number.NaN);
+      reject(error);
     });
-    child.on("close", (status) => {
+    child.on("close", (status, signal) => {
       clearTimeout(timer);
-      resolve(status === 0 ? Number.parseInt(out.trim(), 10) : Number.NaN);
+      if (status === 0) resolve();
+      else reject(new Error(signal ? `it ran out of time after ${timeoutMs / 60_000} minutes` : errors.trim().split("\n")[0].trim() || `it exited with ${status}`));
     });
   });
 }
 
-/** About what the folder's archive takes; without zstd, the folder's own size, which is more. */
-export async function archiveSize(folder, { pack = packedSize } = {}) {
-  const bytes = await pack(folder);
-  return bytes > 0 ? bytes : folderSize(folder);
-}
+/** Packs what `folder` holds into the zstd archive `archive`. */
+export const packFolder = (folder, archive, options) => pipeline('tar -cf - -C "$1" . | zstd -T0 -q -c > "$2"', [folder, archive], options);
 
-async function api(environment, route, { method = "GET", fetch = globalThis.fetch } = {}) {
+/** Unpacks the zstd archive `archive` into `folder`. */
+export const unpackArchive = (archive, folder, options) =>
+  pipeline('mkdir -p -m 700 "$2" && zstd -d -q -c "$1" | tar -xf - -C "$2"', [archive, folder], options);
+
+async function api(environment, route, { fetch = globalThis.fetch } = {}) {
   const response = await fetch(`${environment.GITHUB_API_URL || "https://api.github.com"}/repos/${environment.GITHUB_REPOSITORY}${route}`, {
-    method,
     headers: {
       accept: "application/vnd.github+json",
       authorization: `Bearer ${environment.GH_TOKEN}`,
@@ -246,82 +225,54 @@ async function api(environment, route, { method = "GET", fetch = globalThis.fetc
     },
     signal: AbortSignal.timeout(LOOKUP_MS),
   });
-  if (!response.ok) throw new Error(`${method} ${route} answered ${response.status}`);
+  if (!response.ok) throw new Error(`GET ${route} answered ${response.status}`);
   return response.json();
 }
 
-/** Every cache of the repository, on every ref. The list is current; the usage figure lags by minutes. */
-async function listCaches(environment, fetch) {
-  const caches = [];
-  for (let page = 1; page <= 20; page++) {
-    const { total_count: total, actions_caches: listed } = await api(environment, `/actions/caches?per_page=100&page=${page}`, { fetch });
-    if (!Number.isInteger(total) || !Array.isArray(listed)) throw new Error("the cache list answered without its caches");
-    for (const { key, ref, size_in_bytes: size } of listed) {
-      if (typeof key !== "string" || !Number.isFinite(size) || size < 0) throw new Error("the cache list answered a cache without its size");
-      caches.push({ key, ref, size });
-    }
-    if (caches.length >= total) return caches;
-    if (listed.length === 0) throw new Error("the cache list changed while it was read");
-  }
-  throw new Error("the cache list has more than 2,000 caches");
-}
+const ID = /^[1-9]\d*$/;
 
 /**
- * The repository's cache limit and use, the largest cache of another workflow,
- * and the nightly's copies on this ref; `{ error }` if they could not be read.
+ * The week's newest copy whose name starts with `restoreKey`, as
+ * { runId, artifactId, exact }, or null: from the newest scheduled run of this
+ * workflow on main, other than this one, that keeps one. Nothing a run by
+ * hand, a pull request or another workflow kept is used.
  */
-export async function readBudget(environment, { fetch = globalThis.fetch } = {}) {
-  try {
-    const caches = await listCaches(environment, fetch);
-    const ours = ({ key }) => key.startsWith(`${CACHE_PREFIX}-`);
-    return {
-      limitBytes: LIMIT_GB * GB,
-      usageBytes: caches.reduce((total, { size }) => total + size, 0),
-      largestBytes: Math.max(0, ...caches.filter((cache) => !ours(cache)).map(({ size }) => size)),
-      copies: caches.filter((cache) => cache.ref === environment.GITHUB_REF && ours(cache)),
-    };
-  } catch (error) {
-    return { error: message(error) };
+export async function newestCopy(environment, { key, restoreKey, fetch = globalThis.fetch }) {
+  const { workflow_runs: runs } = await api(environment, `/actions/workflows/${path.basename(WORKFLOW)}/runs?event=schedule&branch=main&per_page=${RUNS}`, { fetch });
+  if (!Array.isArray(runs)) throw new Error("the run list answered without its runs");
+  const ours = (run) =>
+    ID.test(String(run?.id)) &&
+    String(run.id) !== environment.GITHUB_RUN_ID &&
+    run.event === "schedule" &&
+    run.head_branch === "main" &&
+    run.path === WORKFLOW &&
+    run.repository?.full_name === environment.GITHUB_REPOSITORY &&
+    run.head_repository?.full_name === environment.GITHUB_REPOSITORY;
+  for (const run of runs.filter(ours)) {
+    const { artifacts } = await api(environment, `/actions/runs/${run.id}/artifacts?per_page=100`, { fetch });
+    if (!Array.isArray(artifacts)) throw new Error(`the artifacts of run ${run.id} answered without their list`);
+    const copy = artifacts.find(
+      (artifact) =>
+        typeof artifact?.name === "string" &&
+        artifact.name.startsWith(restoreKey) &&
+        artifact.expired === false &&
+        ID.test(String(artifact.id)) &&
+        String(artifact.workflow_run?.id) === String(run.id),
+    );
+    if (copy) return { runId: String(run.id), artifactId: String(copy.id), exact: copy.name === key };
   }
+  return null;
 }
 
-/** The bytes of the largest copy each part earlier in line than `part` has. */
-export function aheadSizes(part, budget) {
-  const ahead = CACHED_PARTS.slice(0, CACHED_PARTS.indexOf(part));
-  return Object.fromEntries(
-    ahead.map((name) => [name, Math.max(0, ...(budget.copies ?? []).filter(({ key }) => key.startsWith(`${CACHE_PREFIX}-${name}-`)).map(({ size }) => size))]),
-  );
-}
-
-/**
- * Whether `part` saves its copy of tonight, of `size` bytes, and why, with the
- * bytes it had free when that depended on the room. `ahead` is what each part
- * earlier in line took before tonight.
- */
-export function roomDecision({ part, key, size, budget, byHand, ahead = {} }) {
-  if (budget.error) return { save: false, reason: `No copy saved: the room under the cache limit could not be read (${budget.error})` };
-  const keys = budget.copies.map((copy) => copy.key);
-  if (keys.includes(key)) return { save: false, reason: "No copy saved: tonight's copy is saved already" };
-  // A part earlier in line keeps its room until its copy of the night is saved.
-  const own = `${CACHE_PREFIX}-${part}-`;
-  const waiting = CACHED_PARTS.slice(0, CACHED_PARTS.indexOf(part)).filter((name) => !keys.includes(`${CACHE_PREFIX}-${name}-${key.slice(own.length)}`));
-  const held = waiting.reduce((total, name) => total + Math.max(HELD_BYTES, ahead[name] ?? 0), 0);
-  const free = budget.limitBytes - budget.usageBytes - Math.max(MARGIN_BYTES, budget.largestBytes ?? 0) - held;
-  const room = `${mib(Math.max(0, free))} free under the ${budget.limitBytes / GB} GB limit${held > 0 ? `, after ${mib(held)} kept for ${waiting.join(" and ")}` : ""}`;
-  if (byHand) return { save: false, free, reason: `No copy saved: a run started by hand saves none. Tonight's would take ${mib(size)}, with ${room}` };
-  if (size > free) return { save: false, free, reason: `Skipped for room: tonight's copy takes ${mib(size)}, with ${room}` };
-  return { save: true, free, reason: room };
-}
-
-/** The line the part's summary gets. */
+/** The line the part's summary gets. `saved` says whether the save step kept tonight's copy. */
 export function reportLine({ state, jobStatus, saved }) {
   const used = state.used ?? "Not used: the cache step failed";
   const kept =
     state.save === true
       ? saved
-        ? `Saved tonight's copy, ${mib(saved.size)}; there was ${state.room}`
+        ? `Saved tonight's copy, ${mib(state.size)}`
         : "The save of tonight's copy did not finish"
-      : (state.room ?? (jobStatus === "success" ? "No copy saved: the cache step failed" : "No copy saved: the part did not run to its end"));
+      : (state.reason ?? (jobStatus === "success" ? "No copy saved: the cache step failed" : "No copy saved: the part did not run to its end"));
   return `**Build cache:** ${used}. ${kept}.`;
 }
 
@@ -331,18 +282,12 @@ function output(values, environment) {
 }
 
 const SUNDAY_LINE = "Not restored: the Sunday night run builds without the cache";
+const NO_COPY_LINE = "Not used: no copy yet this week for this part, toolchain and workflow, so a clean build";
 
 export async function run(
   command,
   part,
-  {
-    environment = process.env,
-    now = new Date(),
-    fetch = globalThis.fetch,
-    cwd = repository,
-    pack = packedSize,
-    pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  } = {},
+  { environment = process.env, now = new Date(), fetch = globalThis.fetch, cwd = repository, pack = packFolder, unpack = unpackArchive } = {},
 ) {
   const temp = environment.RUNNER_TEMP ?? "";
   if (!path.isAbsolute(temp)) throw new Error("RUNNER_TEMP must be an absolute path");
@@ -360,110 +305,72 @@ export async function run(
         target: leasedTarget(environment),
         now,
       });
-      const clean = cleanNight({ event: environment.GITHUB_EVENT_NAME, now });
-      // Before the Linux job deletes the older copies, which waits for every
-      // part's plan: what the parts earlier in line took, and whether the week
-      // has a copy to restore.
-      const budget = await readBudget(environment, { fetch });
-      record({
-        ...keys,
-        clean,
-        ahead: budget.error ? {} : aheadSizes(part, budget),
-        listed: budget.error ? null : budget.copies.some(({ key }) => key.startsWith(keys.restoreKey)),
-        ...(clean ? { used: SUNDAY_LINE } : {}),
-      });
-      // The Sunday run still runs the restore step, with a key no copy has, so
-      // that the Linux job deletes the older copies once it has finished.
-      output(
-        {
-          restore: true,
-          key: keys.key,
-          "restore-from": clean ? `${CACHE_PREFIX}-${part}-clean-${environment.GITHUB_RUN_ID}-${environment.GITHUB_RUN_ATTEMPT}` : keys.key,
-          "restore-key": clean ? "" : keys.restoreKey,
-        },
-        environment,
-      );
+      let copy = null;
+      let used = SUNDAY_LINE;
+      if (!cleanNight({ event: environment.GITHUB_EVENT_NAME, now })) {
+        try {
+          copy = await newestCopy(environment, { ...keys, fetch });
+          // The step that takes the copy in says what it used.
+          used = copy ? "Not used: the week's newest copy could not be downloaded, so a clean build" : NO_COPY_LINE;
+        } catch (error) {
+          used = `Not used: the week's copies could not be listed (${message(error)}), so a clean build`;
+        }
+      }
+      record({ ...keys, used, exact: copy?.exact ?? false });
+      output({ restore: copy !== null, key: keys.key, "run-id": copy?.runId, "artifact-id": copy?.artifactId }, environment);
     } catch (error) {
       record({ used: `Not used: the cache could not be planned (${message(error)})` });
       output({ restore: false }, environment);
     }
   } else if (command === "adopt") {
-    // After the restore step: what it found, if anything, goes into the target.
-    // `done` lets the Linux job delete the part's older copies: once the
-    // week's newest copy is taken in, or there was none to restore. A copy for
-    // tonight's exact dependencies stays, since tonight's would take its key
-    // and its room (#3630). actions/cache answers a download that failed with
-    // a warning and no match, so a copy that the week had and that was not
-    // restored stays too.
-    let done = false;
+    // After the restore step: the copy it downloaded goes into the target. A
+    // step that ends before it says what it used keeps this line.
+    record({ used: "Not used: the downloaded copy could not be taken in, so a clean build" });
     try {
-      if (state.clean) {
-        remove(staging);
-        done = true;
-      } else if (environment.MATCHED_KEY) {
+      await unpack(path.join(temp, DOWNLOAD, ARCHIVE), staging);
+      try {
         moveContents(staging, leasedTarget(environment));
-        const exact = environment.CACHE_HIT === "true";
-        record({ used: exact ? "Used the copy for these exact dependencies" : "Used the week's newest copy; cargo rebuilt what changed since" });
-        done = !exact;
-      } else {
-        remove(staging);
-        record({
-          used:
-            state.listed === false
-              ? "Not used: no copy yet this week for this part, toolchain and workflow, so a clean build"
-              : state.listed
-                ? "Not used: the week's copy could not be restored, so a clean build"
-                : "Not used: no copy was restored, so a clean build",
-        });
-        done = state.listed === false;
+        record({ used: state.exact ? "Used the copy for these exact dependencies" : "Used the week's newest copy; cargo rebuilt what changed since" });
+      } catch (error) {
+        record({ used: `Used in part: the restored copy could not all be taken in (${message(error)})` });
       }
     } catch (error) {
-      record({ used: `Used in part: the restored copy could not all be taken in (${message(error)})` });
+      record({ used: `Not used: the week's newest copy could not be unpacked (${message(error)}), so a clean build` });
     }
-    output({ done }, environment);
-  } else if (command === "room") {
+    remove(path.join(temp, DOWNLOAD));
+    remove(staging);
+  } else if (command === "pack") {
     let decision;
     try {
       if (!state.key) throw new Error("the cache could not be planned");
+      if (environment.GITHUB_EVENT_NAME !== "schedule") throw new Error("a run started by hand saves none");
       const target = leasedTarget(environment);
       prune(target, dependencyNames(trackedLockfiles(cwd).map(({ text }) => text)));
       remove(staging);
       moveContents(target, staging);
       // A part that stopped before cargo ran leaves only the target's tag.
       if (!holdsBuild(staging)) throw new Error("the part built none of its dependencies");
-      const choice = {
-        part,
-        key: state.key,
-        budget: await readBudget(environment, { fetch }),
-        byHand: environment.GITHUB_EVENT_NAME !== "schedule",
-        ahead: state.ahead,
-      };
-      // The archive is smaller than the folder: it is packed to measure only
-      // when the folder alone does not fit, or for a run by hand, which says
-      // what it would take.
-      const folder = folderSize(staging);
-      const plain = roomDecision({ ...choice, size: folder, byHand: false });
-      const measure = plain.free !== undefined && (choice.byHand || !plain.save);
-      decision = roomDecision({ ...choice, size: measure ? await archiveSize(staging, { pack }) : folder });
+      const archive = path.join(temp, ARCHIVE);
+      remove(archive);
+      try {
+        await pack(staging, archive);
+      } catch (error) {
+        throw new Error(`tonight's copy could not be packed (${message(error)})`);
+      }
+      decision = { save: true, size: fs.statSync(archive).size };
+      // Room on the runner's disk for the upload.
+      remove(staging);
     } catch (error) {
       decision = { save: false, reason: `No copy saved: ${message(error)}` };
     }
-    record({ save: decision.save, room: decision.reason });
+    record(decision);
     output({ save: decision.save }, environment);
   } else if (command === "report") {
-    let saved = null;
-    if (state.save === true) {
-      // The save step warns rather than fails; the copy's listing says.
-      for (let attempt = 0; attempt < 2 && !saved; attempt++) {
-        if (attempt > 0) await pause(5000);
-        saved = (await readBudget(environment, { fetch })).copies?.find(({ key }) => key === state.key) ?? null;
-      }
-    }
-    const line = reportLine({ state, jobStatus: environment.JOB_STATUS, saved });
+    const line = reportLine({ state, jobStatus: environment.JOB_STATUS, saved: ID.test(environment.ARTIFACT_ID ?? "") });
     console.log(line);
     if (environment.GITHUB_STEP_SUMMARY) fs.appendFileSync(environment.GITHUB_STEP_SUMMARY, `\n${line}\n`);
   } else {
-    throw new Error(`usage: full-verification-cache.mjs plan|adopt|room|report <part>`);
+    throw new Error(`usage: full-verification-cache.mjs plan|adopt|pack|report <part>`);
   }
   return 0;
 }

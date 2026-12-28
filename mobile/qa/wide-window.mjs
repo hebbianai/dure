@@ -41,12 +41,23 @@ try {
       const shot = label => page.screenshot({ path: join(output, "artifacts", `${name}-${label}.png`) });
       const evidence = () => page.evaluate(() => window.wideQA);
       const sidebar = page.locator(".workspace__list");
-      const terminal = page.locator(".session__terminal");
-      const box = page.locator(".tray__box");
+      const terminal = page.locator(".session:not(.workspace__behind) .session__terminal");
+      const box = page.locator(".session:not(.workspace__behind) .tray__box");
+      const listBack = page.locator(".workspace__detail .session:not(.workspace__behind) .list-back");
       const back = page.locator(".scm .session__header .icon-tap").first();
+      const assertCenteredHeading = async width => {
+        await expect.poll(async () => page.evaluate(expected => {
+          const detail = document.querySelector(".workspace__detail")?.getBoundingClientRect();
+          const heading = document.querySelector(".workspace__detail .session:not(.workspace__behind) .session__heading")?.getBoundingClientRect();
+          if (!detail || !heading || Math.round(detail.width) !== expected - 320) return false;
+          return Math.abs((heading.left + heading.right) / 2 - (detail.left + detail.right) / 2) <= 1;
+        }, width)).toBe(true);
+      };
       await page.goto(`${url}wide.html`);
-      await expect(page.getByRole("tab", { name: "Main", exact: true })).toBeVisible();
-      await expect(page.getByRole("tab", { name: "Personal", exact: true })).toBeVisible();
+      await expect(sidebar.getByRole("button", { name: "Search", exact: true })).toBeVisible();
+      await expect(sidebar.getByRole("button", { name: "HebbianIDE", exact: true })).toBeVisible();
+      await expect(sidebar.locator('[data-needs-you="s-pay-retry"]')).toBeVisible();
+      await expect(sidebar.getByRole("button", { name: "New", exact: true })).toBeVisible();
       await expect(page.getByRole("heading", { name: "Select a session" })).toBeVisible();
       await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(320);
       await shot("empty-wide");
@@ -67,7 +78,7 @@ try {
       }
       await page.keyboard.insertText("echo preserved-draft");
       const draft = await box.inputValue();
-      const sizes = [[839, 900], [840, 900], [390, 844], [1180, 820], [820, 1180], [1366, 1024], [1024, 700]];
+      const sizes = [[839, 900], [840, 900], [932, 430], [390, 844], [1180, 820], [820, 1180], [1366, 1024], [1024, 768]];
       for (const [width, height] of sizes) {
         await page.setViewportSize({ width, height });
         await expect.poll(async () => (await evidence()).resizes.at(-1)?.columns).toBeGreaterThan(8);
@@ -77,11 +88,18 @@ try {
         assert.equal(await box.inputValue(), draft);
         assert.equal((await evidence()).attachments.length, 1);
         assert.equal((await evidence()).detaches.length, 0);
-        const rect = await page.locator(".session").boundingBox();
+        const rect = await page.locator(".session:not(.workspace__behind)").boundingBox();
         assert.equal(rect.x, width >= 840 ? 320 : 0);
         assert.equal(Math.round(rect.width), width >= 840 ? width - 320 : width);
-        if (width < 840) await expect(sidebar).toBeHidden();
-        else await expect(sidebar).toBeVisible();
+        if (width < 840) {
+          await expect(sidebar).toBeHidden();
+          await expect(listBack).toHaveCount(1);
+          await expect(listBack).toBeVisible();
+        } else {
+          await expect(sidebar).toBeVisible();
+          await expect(listBack).toHaveCount(1);
+          await expect(listBack).toBeHidden();
+        }
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       }
       const resizeColumns = (await evidence()).resizes.map(item => item.columns);
@@ -123,12 +141,15 @@ try {
       await shot("terminal-narrow");
       await page.setViewportSize({ width: 1024, height: 900 });
 
-      // Git is the detail route; the current attachment is kept underneath it.
+      // Git is the detail route; the current attachment is kept underneath it,
+      // and Back stays visible because it returns to the session, not the list.
       await page.locator(".session__icon--connection").click();
       await expect(page.locator(".scm__file-open").first()).toBeVisible();
+      await expect(back).toBeVisible();
       assert.equal((await page.locator(".scm").boundingBox()).x, 320);
       await page.locator(".scm__file-open").first().click();
       await expect(page.locator(".diff__body, .diff__lines, .diff__line").first()).toBeVisible();
+      await expect(back).toBeVisible();
       await shot("diff-wide");
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(sidebar).toBeHidden();
@@ -152,25 +173,72 @@ try {
       await shot("commit-sheet-wide");
       await page.getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(sidebar).toHaveJSProperty("inert", false);
-      // An explicit new selection replaces the detail and attaches exactly once.
-      await sidebar.locator('[data-session-id="s-pay-retry"]').click();
-      await expect(terminal).toBeVisible();
-      await expect.poll(async () => (await evidence()).attachments.length).toBe(2);
+
+      // Agent chat and Work conversation also hide Back at wide widths and keep
+      // their headings centered, while restoring Back below 840px.
+      await sidebar.locator('[data-session-id="s-chat"]').click();
+      await expect(page.locator(".agent-chat .chat__row").first()).toBeVisible();
       await expect(page.locator(".scm")).toHaveCount(0);
-      await page.getByRole("tab", { name: "Personal", exact: true }).click();
-      await expect(terminal).toBeVisible();
-      assert.equal((await evidence()).attachments.length, 2);
-      // Returning to phone navigation is still Back -> current session list.
+      for (const [width, height] of [[1024, 768], [932, 430]]) {
+        await page.setViewportSize({ width, height });
+        await expect(listBack).toHaveCount(1);
+        await expect(listBack).toBeHidden();
+        await assertCenteredHeading(width);
+      }
       await page.setViewportSize({ width: 390, height: 844 });
+      await expect(listBack).toBeVisible();
+      await page.setViewportSize({ width: 1024, height: 900 });
+
+      await sidebar.locator('[data-session-id="s-mobile-folder"]').click();
+      await expect(page.locator(".talk .chat__row").first()).toBeVisible();
+      for (const [width, height] of [[1024, 768], [932, 430]]) {
+        await page.setViewportSize({ width, height });
+        await expect(listBack).toHaveCount(1);
+        await expect(listBack).toBeHidden();
+        await assertCenteredHeading(width);
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(listBack).toBeVisible();
+      await page.setViewportSize({ width: 1024, height: 900 });
+
+      // A terminal opened from a Work conversation keeps Back because it returns
+      // to that conversation rather than the Work list.
+      await page.getByRole("button", { name: "Show its work", exact: true }).click();
+      await expect(terminal.locator(".terminal-viewport-row").first()).toBeVisible();
+      await expect.poll(async () => (await evidence()).attachments.length).toBe(2);
+      await expect(page.locator(".session__back")).toBeVisible();
       await page.locator(".session__back").click();
-      await expect(terminal).toHaveCount(0);
-      await expect(page.getByRole("tab", { name: "Personal", exact: true })).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator(".talk .chat__row").first()).toBeVisible();
+      await expect(listBack).toHaveCount(1);
+      await expect(listBack).toBeHidden();
+
+      // An explicit new selection replaces the detail and attaches exactly once.
+      await sidebar.locator('[data-needs-you="s-pay-retry"]').getByRole("button", { name: "Open the terminal", exact: true }).click();
+      await expect(terminal.locator(".terminal-viewport-row").first()).toBeVisible();
+      await expect.poll(async () => (await evidence()).attachments.length).toBe(3);
+      await expect(listBack).toHaveCount(1);
+      await expect(listBack).toBeHidden();
+      // Filtering the Work list keeps the open terminal attached.
+      await sidebar.getByRole("button", { name: "Search", exact: true }).click();
+      const workingScope = sidebar.getByRole("toolbar").getByRole("button", { name: /^Working/ });
+      await workingScope.click();
+      await expect(workingScope).toHaveAttribute("aria-pressed", "true");
+      await expect(terminal).toBeVisible();
+      assert.equal((await evidence()).attachments.length, 3);
+      // Returning to phone navigation is still Back -> current Work list.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(listBack).toBeVisible();
+      await listBack.click();
+      await expect(page.locator(".session:not(.workspace__behind)")).toHaveCount(0);
+      await expect(sidebar).toBeVisible();
+      await expect(workingScope).toHaveAttribute("aria-pressed", "true");
       await shot("home-narrow");
       await page.setViewportSize({ width: 1024, height: 900 });
       await expect(page.getByRole("heading", { name: "Select a session" })).toBeVisible();
+      await expect(page.locator(".workspace__behind")).toBeHidden();
       assert.deepEqual(errors, []);
       await writeFile(join(output, "artifacts", `${name}-evidence.json`), JSON.stringify(await evidence(), null, 2));
-      console.log(`${name}: PASS — resize, attachment/draft/scrollback, hardware keys, census, Git/diff/sheet, navigation`);
+      console.log(`${name}: PASS — resize, attachment/draft/scrollback, hardware keys, census, Git/diff/sheet, Back visibility, navigation`);
     } catch (error) {
       if (page) {
         await page.screenshot({ path: join(output, "artifacts", `${name}-failure.png`) });

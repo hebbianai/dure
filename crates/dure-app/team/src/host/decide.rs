@@ -637,6 +637,9 @@ impl<'a> Draft<'a> {
                 id: delivery.clone(),
                 state,
             });
+            if found.state == DeliveryState::Cancelled && state == DeliveryState::Taken {
+                self.late_take(&found);
+            }
         }
         Ok(Reply::Done)
     }

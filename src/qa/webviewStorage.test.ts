@@ -12,7 +12,7 @@ vi.mock("@/lib/ipc/core", () => ({ webviewStorageOptions: probe.options }));
 vi.mock("@/lib/ipc/windowFocusQa", () => ({
 	webviewStorageQaSnapshot: probe.snapshot,
 	reportWindowFocusQa: probe.report,
-	openWebviewStorageQaNativePeer: vi.fn(),
+	openWebviewStorageQaPeer: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ emitTo: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({

@@ -29,6 +29,7 @@
 //! rustls 스트림을 읽기/쓰기 절반으로 기계적으로 나누기만 한다.
 
 pub mod agent_chat;
+pub mod agent_context;
 pub mod agent_read;
 pub mod agent_remove;
 pub mod agent_setting;
@@ -59,6 +60,7 @@ pub mod secret;
 pub mod session_account;
 pub mod session_file;
 pub mod session_resume;
+pub mod socket;
 pub mod ssh_key_ask;
 pub mod start_agent;
 pub mod team;

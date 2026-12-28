@@ -252,6 +252,11 @@ export interface TeamReaction {
 	by: readonly PrincipalId[];
 }
 
+export interface AttachmentStream {
+	src: string;
+	release(): void;
+}
+
 export interface TeamAttachment {
 	id: string;
 	name: string;
@@ -449,6 +454,8 @@ export interface TeamMessage {
 	body: string;
 	mentions: readonly PrincipalId[];
 	clientId: string;
+	/** An actual agent recipient for these words. Older hosts omit this. */
+	agentDelivery?: { previouslyTaken: boolean; retractionTaken?: boolean };
 	/** A personal page's projection of the backend's existing receipts. */
 	/** Work alone adds the last two for an agent that never started: the
 	 * message waits for another try, or nothing is left to say of it. */
@@ -746,9 +753,11 @@ export interface TeamChannelsActions {
 		seq: number,
 		limit: number,
 	): Promise<{ bytes: Uint8Array; whole: boolean }>;
+	/** A selected video in Work. The player owns the stream until it closes. */
+	streamVideo?(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<AttachmentStream>;
 	/** Puts one attachment of message `seq` in front of the person. Rejects
 	 * when it can't; its chip says so. */
-	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<void>;
+	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number, target?: "default"): Promise<void>;
 	createChannel(
 		organization: OrganizationId,
 		channel: TeamChannelDraft,

@@ -51,6 +51,7 @@ mod agent_read_marks;
 mod agent_recovery;
 mod agent_recovery_pin;
 mod agent_runtime_at_rest;
+pub use agent_runtime_at_rest::{RestartOutcomes, RestartProcess};
 mod agent_runtime_checkout;
 mod agent_runtime_close;
 mod agent_runtime_dispatch;
@@ -76,6 +77,8 @@ mod client_outbox;
 mod client_views;
 mod conversation_account;
 pub use conversation_account::UsageBinding;
+mod conversation_storage;
+pub use conversation_storage::ConversationStorageInventoryV1;
 mod error;
 mod held_agent_starts;
 mod open_steps;
@@ -90,6 +93,7 @@ mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_recovery_usage;
 pub use provider_recovery_usage::Run as AccountRun;
+pub mod pr_review;
 mod pull_request_events;
 mod records;
 mod remote_message_notices;
@@ -670,7 +674,9 @@ impl AgentDispatchStopStore for SqliteDomainStore {
             dure_app::AgentRuntimeCloseRecordV1,
         ),
     > {
-        Box::pin(agent_dispatch_stop::authorize(&self.pool, request, None))
+        Box::pin(agent_dispatch_stop::authorize(
+            &self.pool, request, None, None,
+        ))
     }
 
     fn terminalize_agent_dispatch_stop<'a>(

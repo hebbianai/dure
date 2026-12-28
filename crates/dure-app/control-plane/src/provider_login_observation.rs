@@ -29,6 +29,8 @@ use serde_json::Value;
 pub(crate) const CODEX_CREDENTIAL_FILE: &str = "auth.json";
 /// Where a Codex login's ID token names its ChatGPT plan.
 const CODEX_PLAN_CLAIM: &str = "/https:~1~1api.openai.com~1auth/chatgpt_plan_type";
+/// Where a Codex login's ID token names its ChatGPT user.
+const CODEX_USER_CLAIM: &str = "/https:~1~1api.openai.com~1auth/chatgpt_user_id";
 const MAX_LOGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 /// Organization names longer than this are not shown.
 const MAX_ORGANIZATION_NAME_CHARS: usize = 80;
@@ -40,6 +42,12 @@ pub(crate) struct ProviderLoginObservationV1 {
     /// The provider account this login signs in as, when the provider records
     /// it. Two logins with one account share its limits.
     pub(crate) account: Option<String>,
+    /// The login's identity for recovery groups: both the provider account and
+    /// its organization/workspace (Claude: `accountUuid` + `organizationUuid`;
+    /// Codex: `tokens.account_id` + `chatgpt_user_id`). `None` when either part
+    /// cannot be read, so recovery groups never merge two organizations or two
+    /// users of one workspace (#4643).
+    pub(crate) group_identity: Option<String>,
     /// The organization this login signs in to, when the provider records it.
     pub(crate) organization: Option<ProviderOrganizationV1>,
     /// False when the app's latest check found the login signed out.
@@ -49,6 +57,8 @@ pub(crate) struct ProviderLoginObservationV1 {
 }
 
 pub(crate) type MoveWindow<'a> = (&'a LaunchLimit, &'a [Option<String>]);
+
+pub(crate) type ScopedWindow<'a> = (&'static str, Option<(&'static str, &'a str)>, UsageWindowV1);
 
 impl ProviderLoginObservationV1 {
     /// A recovery group alone cannot identify the provider's ambient login.
@@ -260,25 +270,42 @@ impl ProviderLoginObservationV1 {
         &'a self,
         model: Option<&'a str>,
     ) -> impl Iterator<Item = (&'static str, UsageWindowV1)> + 'a {
+        self.scoped_launch_windows(model)
+            .map(|(kind, _, window)| (kind, window))
+    }
+
+    /// Keep the provider's model or group identity for notices about a
+    /// specific window, even when it resets with the general one.
+    pub(crate) fn scoped_launch_windows<'a>(
+        &'a self,
+        model: Option<&'a str>,
+    ) -> impl Iterator<Item = ScopedWindow<'a>> + 'a {
         let group = self.quota_group(model);
         // Include a full general window even when the login could keep
         // working on paid overage. It has no included room for a new Run.
         self.usage
             .five_hour
             .into_iter()
-            .map(|w| ("5h", w))
-            .chain(self.usage.weekly.map(|w| ("weekly", w)))
-            .chain(
-                self.model_windows(model)
-                    .map(|limited| ("weekly", limited.window)),
-            )
+            .map(|w| ("5h", None, w))
+            .chain(self.usage.weekly.map(|w| ("weekly", None, w)))
+            .chain(self.model_windows(model).map(|limited| {
+                (
+                    "weekly",
+                    Some(("model", limited.model.as_str())),
+                    limited.window,
+                )
+            }))
             .chain(self.usage.group_windows.iter().filter_map(move |window| {
                 let kind = match window.window.as_str() {
                     "5h" => "5h",
                     "weekly" => "weekly",
                     _ => "usage",
                 };
-                (Some(window.group.as_str()) == group).then_some((kind, window.usage))
+                (Some(window.group.as_str()) == group).then_some((
+                    kind,
+                    Some(("group", window.group.as_str())),
+                    window.usage,
+                ))
             }))
     }
 }
@@ -467,12 +494,20 @@ pub(crate) struct RegisteredLoginObservationV1 {
     pub(crate) organization: Option<ProviderOrganizationV1>,
 }
 
+pub(crate) fn supersedes_report(
+    generation: &str,
+    renewed_at_ms: Option<i64>,
+    report: &ProviderRecoverySignedOutV1,
+) -> bool {
+    generation == report.profile.credential_generation
+        && renewed_at_ms > Some(report.signed_out_at_ms)
+}
+
 impl RegisteredLoginObservationV1 {
     /// Whether this login was signed in after an Agent reported it signed
     /// out, so the report no longer describes it.
     pub(crate) fn supersedes(&self, report: &ProviderRecoverySignedOutV1) -> bool {
-        self.credential_generation == report.profile.credential_generation
-            && self.renewed_at_ms > Some(report.signed_out_at_ms)
+        supersedes_report(&self.credential_generation, self.renewed_at_ms, report)
     }
 
     /// Folds a standing Agent sign-out report into this login's observation.
@@ -563,9 +598,14 @@ pub(crate) fn observe(
                     .and_then(|record| record.get("oauthAccount")?.get(field))
             };
             let signed_out_detail = reading.usage.signed_out;
+            let account_uuid = text(account("accountUuid"));
+            let organization_uuid = text(account("organizationUuid"));
+            let group_identity =
+                group_identity_pair(account_uuid.as_deref(), organization_uuid.as_deref());
             ProviderLoginObservationV1 {
                 usage: reading.usage,
-                account: text(account("accountUuid")),
+                account: account_uuid,
+                group_identity,
                 organization: organization(
                     provider_id,
                     account("organizationUuid"),
@@ -616,12 +656,20 @@ pub(crate) fn observe(
             let claims = tokens
                 .and_then(|tokens| tokens.get("id_token")?.as_str())
                 .and_then(jwt_claims);
+            let workspace_id = text(workspace);
+            let user_id = text(
+                claims
+                    .as_ref()
+                    .and_then(|claims| claims.pointer(CODEX_USER_CLAIM)),
+            );
+            let group_identity = group_identity_pair(workspace_id.as_deref(), user_id.as_deref());
             ProviderLoginObservationV1 {
                 usage,
                 pay_by_use: auth
                     .as_ref()
                     .is_some_and(|auth| auth["auth_mode"] == "apikey"),
-                account: text(workspace),
+                account: workspace_id,
+                group_identity,
                 organization: organization(
                     provider_id,
                     workspace,
@@ -875,4 +923,12 @@ fn codex_login_stored_since(check: &UsageCheckV1, auth: &Path) -> bool {
 fn grok_login_stored_since(check: &UsageCheckV1, auth: &Path) -> bool {
     fs::metadata(auth).is_ok_and(|auth| auth.is_file())
         && file_written_at_ms(auth).is_some_and(|written| written > check.checked_at_ms)
+}
+
+/// Encodes a `(account, organization)` or `(workspace, user)` pair for
+/// recovery-group matching. Returns `None` when either half is missing so
+/// recovery groups never merge two organizations or two users of one workspace.
+fn group_identity_pair(first: Option<&str>, second: Option<&str>) -> Option<String> {
+    let (first, second) = (first?, second?);
+    serde_json::to_string(&(first, second)).ok()
 }

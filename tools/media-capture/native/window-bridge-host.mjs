@@ -14,25 +14,6 @@ import {
   parseNativeWindowBridgeRequest,
 } from "./window-bridge.mjs";
 
-const CREATION_TIMEOUT_MS = 5_000;
-
-function waitForCreation(window) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error("native interaction window creation timed out")),
-      CREATION_TIMEOUT_MS,
-    );
-    void window.once("tauri://created", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    void window.once("tauri://error", (event) => {
-      clearTimeout(timer);
-      reject(event.payload);
-    });
-  });
-}
-
 async function createInteractionWindow({
   role,
   options,
@@ -48,7 +29,13 @@ async function createInteractionWindow({
     options,
     scenarioId,
   });
-  if (await WebviewWindow.getByLabel(identity.label)) {
+  const existing = await WebviewWindow.getByLabel(identity.label);
+  if (existing) {
+    if (options?.focus !== false) {
+      await existing.show();
+      await existing.unminimize();
+      await existing.setFocus();
+    }
     return { label: identity.label, created: false, state: "existing" };
   }
   const declared = nativeWindowPlan({ proof, scenarioId }).find(
@@ -57,24 +44,26 @@ async function createInteractionWindow({
   if (!declared || declared.create !== false) {
     throw new Error("native interaction window plan is missing");
   }
-  const window = new WebviewWindow(identity.label, {
-    acceptFirstMouse: true,
-    backgroundThrottling: "disabled",
-    dragDropEnabled: false,
-    focus: true,
-    height: declared.height,
-    hiddenTitle: true,
-    minHeight: 480,
-    minWidth: 720,
-    title: declared.title,
-    titleBarStyle: "overlay",
-    transparent: false,
-    url: declared.url,
-    width: declared.width,
-    x: declared.x,
-    y: declared.y,
+  await invoke("plugin:window-focus-qa|open_qa_window", {
+    request: {
+      acceptFirstMouse: true,
+      focus: true,
+      focusable: true,
+      fromConfig: true,
+      label: identity.label,
+      minHeight: 480,
+      minWidth: 720,
+      visible: true,
+    },
   });
-  await waitForCreation(window);
+  if (options?.focus !== false) {
+    const created = await WebviewWindow.getByLabel(identity.label);
+    if (created) {
+      await created.show();
+      await created.unminimize();
+      await created.setFocus();
+    }
+  }
   return {
     label: identity.label,
     created: true,

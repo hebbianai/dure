@@ -109,6 +109,8 @@ pub use managed_broker::{
     RemoteManagedRehostError, RemoteManagedStopError, reconcile_managed_rehost_over_ssh,
     reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,
 };
+#[cfg(windows)]
+pub use route::computers_config;
 pub use route::{
     AcceptedKeys, AcceptedKeysLock, ConnectCommand, Destination, HostKey, JumpHost, KnownHost,
     LearnedRoute, Located, NotLocated, OnFile, OpenSsh, OtherHostKey, Place, Presentation,

@@ -9,7 +9,9 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use dure_provider_profile::transcript::{claude_project_key, codex_turn, safe_id, text_content};
+use dure_provider_profile::transcript::{
+    claude_project_key, codex_turn, pi_project_directory_name, safe_id, text_content,
+};
 use message_title::last_message_title_from_windows;
 use serde::{Deserialize, Serialize};
 
@@ -510,22 +512,6 @@ fn pi_sessions_root() -> PathBuf {
     transcript_locations().roots.pi_sessions
 }
 
-fn pi_project_directory_name(cwd: &Path) -> String {
-    let cwd = cwd.to_string_lossy();
-    let without_root = cwd.trim_start_matches(['/', '\\']);
-    let encoded = without_root
-        .chars()
-        .map(|character| {
-            if matches!(character, '/' | '\\' | ':') {
-                '-'
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
-    format!("--{encoded}--")
-}
-
 fn pi_session(path: &Path, cwd: &Path) -> Option<Conversation> {
     // Long-running Pi sessions routinely exceed the inspection budget. The
     // provider identity is in the first record, so inspect only a bounded
@@ -767,7 +753,7 @@ fn parse_opencode_sessions(cwd: &Path, output: &[u8]) -> Vec<Conversation> {
     out
 }
 
-fn opencode_list_command(cwd: &Path) -> CommandSpec {
+fn opencode_list_command(cwd: &Path) -> Option<CommandSpec> {
     #[cfg(unix)]
     {
         let shell = resolve_login_shell();
@@ -778,26 +764,33 @@ fn opencode_list_command(cwd: &Path) -> CommandSpec {
                 "exec opencode session list --max-count 200 --format json",
             ])
             .current_dir(cwd);
-        command
+        Some(command)
     }
     #[cfg(windows)]
     {
-        let mut command = CommandSpec::new("cmd");
+        let resolved = crate::provider_preflight::resolve_login_command_environment(
+            "opencode",
+            cwd,
+            hmux_client::TerminalEnvironment::default(),
+        )
+        .ok()?;
+        let mut command = CommandSpec::new(resolved.executable);
         command
-            .args([
-                "/D",
-                "/S",
-                "/C",
-                "opencode session list --max-count 200 --format json",
-            ])
+            .args(["session", "list", "--max-count", "200", "--format", "json"])
+            .clear_env()
             .current_dir(cwd);
-        command
+        for (name, value) in resolved.environment {
+            command.env(name, value);
+        }
+        Some(command)
     }
 }
 
 pub fn list_opencode(cwd: &str) -> Vec<Conversation> {
     let cwd = Path::new(cwd);
-    let command = opencode_list_command(cwd);
+    let Some(command) = opencode_list_command(cwd) else {
+        return Vec::new();
+    };
     let Ok(output) = bounded_process::run(
         &command,
         PROVIDER_LIST_TIMEOUT,

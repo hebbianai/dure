@@ -410,12 +410,12 @@ impl SessionHost {
         Ok(())
     }
 
-    /// The provider this session launched reports its own start; see
-    /// `TerminalReplay::expect_start`.
-    pub fn expect_start(
+    /// The provider launched in this epoch and the report, if any, to expect.
+    pub fn observe_provider_start(
         &mut self,
         expected_fence: &SessionFence,
-        expected: crate::terminal_replay::ExpectedStart,
+        provider: Option<crate::local_protocol::AgentProvider>,
+        expected: Option<crate::terminal_replay::ExpectedStart>,
     ) -> Result<(), SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -423,7 +423,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        replay.expect_start(std::time::Instant::now(), expected);
+        replay.observe_provider_start(provider, expected);
         Ok(())
     }
 
@@ -1578,6 +1578,43 @@ mod tests {
             assert_eq!(tombstone.unwrap().exit_kind, kind);
             assert!(host.provider_process().is_none());
         }
+    }
+
+    #[test]
+    fn backend_reconnects_to_the_qwen_conversation_the_host_followed_while_detached() {
+        let mut host = host();
+        let fence = host.current_fence().clone();
+        let identity = |id| {
+            ProviderConversationIdentityObservation::new(
+                "qwen-code",
+                id,
+                crate::local_protocol::ProviderConversationIdentitySource::ProviderEvent,
+            )
+        };
+        let (_, backend) = host
+            .grant_control(&fence, host.controller_generation())
+            .unwrap();
+        host.report_provider_conversation_identity(&fence, identity("first"))
+            .unwrap();
+        let (_, detached) = host.release_control(&fence, backend).unwrap();
+        let mut next = identity("second");
+        next.previous_conversation_id = Some("first".into());
+        host.report_provider_conversation_identity(&fence, next)
+            .unwrap();
+        host.grant_control(&fence, detached).unwrap();
+        let (snapshot, _) = host.inspect(&fence).unwrap();
+        let resume = snapshot.provider_conversation_identity.unwrap();
+        assert_eq!(resume.conversation_id, "second");
+        let completed = host
+            .complete_provider(&fence, exit_status(ProviderExitKind::Normal))
+            .unwrap();
+        assert_eq!(
+            completed
+                .tombstone
+                .provider_conversation_identity
+                .as_deref(),
+            Some(resume.as_ref())
+        );
     }
 
     #[test]

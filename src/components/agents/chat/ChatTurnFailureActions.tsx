@@ -110,11 +110,11 @@ interface ChatTurnFailureSurface {
 	/** Sends the latest failed turn's message again; none while the session
 	 * cannot, or once it did. */
 	readonly resend: (() => void) | undefined;
-	/** The message whose delivery Dure could not confirm that the session
+	/** The messages whose delivery Dure could not confirm that the session
 	 * can send again now (`unconfirmedToSendAgain`), and the send. */
-	readonly sendAgainFor: string | undefined;
-	/** The message it sent again last (`sentAgainMessageId`). */
-	readonly sentAgain: string | undefined;
+	readonly sendAgainFor: ReadonlySet<string> | undefined;
+	/** Messages whose copies already stand in the conversation or queue. */
+	readonly sentAgain: ReadonlySet<string> | undefined;
 	readonly sendAgain: ((clientMessageId: string) => void) | undefined;
 	readonly goOn: ChatGoOn | undefined;
 	/** Its latest failed turn stands in a box among the messages. */
@@ -164,8 +164,8 @@ export function ChatTurnFailureSurfaceProvider({
 	resend?: () => void;
 	goOn?: ChatGoOn;
 	boxed?: boolean;
-	sendAgainFor?: string;
-	sentAgain?: string;
+	sendAgainFor?: ReadonlySet<string>;
+	sentAgain?: ReadonlySet<string>;
 	sendAgain?: (clientMessageId: string) => void;
 	children: ReactNode;
 }) {
@@ -191,7 +191,7 @@ export function useSendUnconfirmedAgain(
 ): (() => void) | undefined {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const sendAgain = surface?.sendAgain;
-	return sendAgain && clientMessageId && surface.sendAgainFor === clientMessageId
+	return sendAgain && clientMessageId && surface.sendAgainFor?.has(clientMessageId)
 		? () => sendAgain(clientMessageId)
 		: undefined;
 }
@@ -284,7 +284,7 @@ export function UnconfirmedTurnAdvice({
 }) {
 	const sendAgain = useSendUnconfirmedAgain(clientMessageId);
 	const sentAgain = useContext(ChatTurnFailureSurfaceContext)?.sentAgain;
-	return failure?.unconfirmed && !(clientMessageId && sentAgain === clientMessageId) ? (
+	return failure?.unconfirmed && !(clientMessageId && sentAgain?.has(clientMessageId)) ? (
 		<span className="mt-0.5 basis-full text-pretty text-muted-foreground">
 			{t(sendAgain ? "agents.chat.turnFailure.sendAgainIfUnanswered" : "agents.chat.turnFailure.writeAgainIfUnanswered")}
 		</span>
@@ -464,12 +464,10 @@ export function ChatTurnFailureActions({
 						{ provider: PROVIDERS[goOnWith.provider].label },
 					),
 					run: goOnWith.run,
-					...(!offeredAgain && {
-						note:
-							moveFailure ||
-							t("agents.chat.recovery.goOnWithNote", {
-								provider: PROVIDERS[goOnWith.provider].label,
-							}),
+					...(!moveFailure && {
+						note: t("agents.chat.recovery.goOnWithNote", {
+							provider: PROVIDERS[goOnWith.provider].label,
+						}),
 					}),
 				},
 			]
@@ -545,9 +543,8 @@ export function ChatTurnFailureActions({
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
 		!recovery?.answered && withModel?.waits,
-		// A failed move whose offer no longer holds still says why, and one
-		// offered again says it before the buttons.
-		(!goOnWith || offeredAgain) && !recovery?.answered && moveFailure,
+		// Why a move failed stands before the buttons, which are what to do now.
+		!recovery?.answered && moveFailure,
 	].filter((note): note is string => typeof note === "string");
 	const actionNotes = actions.flatMap((action: RecoveryAction) =>
 		action.note ? [action.note] : [],
@@ -559,10 +556,11 @@ export function ChatTurnFailureActions({
 			className="mt-1.5 flex basis-full flex-wrap items-center gap-1.5"
 		>
 			{notes.map((note) => (
-				// What it waits for is a sentence: the buttons start below it.
+				// What it waits for, or why it didn't move, is a sentence: the
+				// buttons start below it.
 				<span
 					key={note}
-					className={cn((note === withModel?.waits || recovery?.continuesAtMs !== undefined) && "basis-full")}
+					className={cn((note === withModel?.waits || note === moveFailure || recovery?.continuesAtMs !== undefined) && "basis-full")}
 				>
 					{note}
 				</span>

@@ -35,6 +35,7 @@ use super::start_agent;
 use super::terminal_width::TerminalWidths;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::personal::{PersonalCommand, PersonalFailure};
+use dure_hub_protocol::socket::end_connection;
 use dure_hub_protocol::watch::{self, Changes, Ender, WatchPace, WatchSignal};
 use hmux_client::{SessionDescriptor, SessionLifecycle};
 use std::collections::HashMap;
@@ -134,6 +135,8 @@ pub(super) struct ServedHub<'a> {
     pub agent_remove_sink: Option<&'a super::agent_remove::AgentRemoveSink>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
+    /// The backend that owns context requests for either kind of agent.
+    pub agent_contexts: Option<&'a dyn super::agent_context::AgentContexts>,
     /// The side that reads and drives a chat-owned agent's conversation.
     pub agent_chats: Option<&'a dyn super::agent_chat::AgentChatSink>,
     /// The side that keeps what this box's agents say to the person: its
@@ -249,6 +252,8 @@ pub struct HubServices {
     pub(crate) agent_remove_sink: Option<Arc<super::agent_remove::AgentRemoveSink>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
+    /// The backend that owns context requests for either kind of agent.
+    pub(crate) agent_contexts: Option<Arc<dyn super::agent_context::AgentContexts>>,
     /// The side that reads and drives a chat-owned agent's conversation.
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
     /// The side that keeps what this box's agents say to the person.
@@ -313,6 +318,7 @@ impl HubServices {
             agent_removals: None,
             agent_remove_sink: None,
             conversations: None,
+            agent_contexts: None,
             agent_chats: None,
             personal: None,
             secrets: None,
@@ -367,6 +373,7 @@ impl HubServices {
             agent_removals: self.agent_removals.as_deref(),
             agent_remove_sink: self.agent_remove_sink.as_deref(),
             conversations: self.conversations.as_deref(),
+            agent_contexts: self.agent_contexts.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
             personal: self.personal.as_ref(),
             secrets: self.secrets.as_deref(),
@@ -648,6 +655,15 @@ impl HubServices {
         self
     }
 
+    #[must_use]
+    pub fn serving_agent_contexts(
+        mut self,
+        backend: Arc<dyn super::agent_context::AgentContexts>,
+    ) -> Self {
+        self.agent_contexts = Some(backend);
+        self
+    }
+
     /// Attach the side that serves agent conversations. Without it,
     /// conversation requests are refused `unavailable`.
     #[must_use]
@@ -910,7 +926,7 @@ impl LiveConnections {
             && let Some(oldest) = entries.iter_mut().find(unproved)
         {
             oldest.let_go = true;
-            let _ = oldest.handle.shutdown(std::net::Shutdown::Both);
+            let _ = end_connection(&oldest.handle);
         }
         entries.push(LiveConnection {
             id,
@@ -986,7 +1002,7 @@ impl LiveConnections {
         // the older, and the place of that one is what it waits for.
         for entry in entries.iter_mut().filter(|entry| older(entry)) {
             entry.let_go = true;
-            let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            let _ = end_connection(&entry.handle);
         }
         if !has_room {
             return false;
@@ -1089,7 +1105,7 @@ impl LiveConnections {
         self.closed.store(true, Ordering::Release);
         let (mut ends, mut wakes) = (Vec::new(), Vec::new());
         for entry in entries.iter_mut() {
-            let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            let _ = end_connection(&entry.handle);
             // What it has open elsewhere, as `close_device` ends it: a terminal on
             // a quiet box would otherwise hold its thread, and a `join`, until the
             // box says something.
@@ -1176,7 +1192,7 @@ impl LiveConnections {
                 .map(|entry| {
                     // First, so that nothing it still says is passed on.
                     entry.let_go = true;
-                    let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+                    let _ = end_connection(&entry.handle);
                     (entry.end.take(), entry.wake.take())
                 })
                 .unzip()
@@ -1225,7 +1241,7 @@ fn close_expired_in(
         if now < deadline {
             next = Some(next.map_or(deadline, |next| next.min(deadline)));
         } else {
-            let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            let _ = end_connection(&entry.handle);
         }
     }
     next
@@ -1705,7 +1721,14 @@ pub(super) fn serve_one(
             ..
         }
     );
-    if listener::write_ack_for(&mut tls, hello.device, outcome).is_err() {
+    if listener::write_ack_for(
+        &mut tls,
+        hello.device,
+        outcome,
+        hello.agent_load_v1 && hub.agent_contexts.is_some(),
+    )
+    .is_err()
+    {
         return;
     }
 

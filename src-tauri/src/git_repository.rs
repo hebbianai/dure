@@ -35,7 +35,7 @@ fn command(path: &str) -> CommandSpec {
     // platform's PATH/toolchain environment. Stable diagnostics classify only
     // Git's explicit non-repository result; all other failures stay unknown.
     command.clear_env();
-    for (key, value) in std::env::vars_os() {
+    for (key, value) in hebbian_bounded_process::person_launch::environment() {
         if !key.to_string_lossy().starts_with("GIT_") {
             command.env(key, value);
         }

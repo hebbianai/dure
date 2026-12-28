@@ -9,6 +9,7 @@ mod app_instance;
 mod app_update;
 mod app_run_record;
 pub mod app_sign_in;
+mod mail;
 mod worktree_release;
 mod app_home;
 #[cfg(test)]
@@ -104,6 +105,8 @@ mod managed_provider_launch;
 mod menu_bar;
 mod mobile_pairing;
 mod native_title_bar;
+#[cfg(any(target_os = "macos", windows, test))]
+mod notification_activation;
 mod notification_click_qa;
 mod notification_withdrawal;
 mod provider_extension;
@@ -2176,6 +2179,10 @@ fn listen_for_reopen(app: &tauri::AppHandle, name: &str) {
 }
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if keystore::linux::is_worker_invocation(std::env::args_os().skip(1)) {
+        keystore::Keystore::run_keyring_worker();
+    }
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
     launch_environment::remove_terminal_scoped_variables();
@@ -2244,6 +2251,8 @@ pub fn run() {
             return;
         }
     };
+    #[cfg(windows)]
+    launch_environment::offer_dure_command(&app_instance.channel().name);
     let mut app_run = app_run_record::AppRunRecord::begin(&app_instance.channel().control_dir);
     dropped_files::tidy_attachment_folders();
     dure_backend_transport::remove_left_ssh_folders_in_background();
@@ -2293,6 +2302,7 @@ pub fn run() {
         .manage(plugin_issue_tracker::DureIssueTrackerState::default())
         .manage(mobile_pairing::PairingProcess::default())
         .manage(durable_writes::DurableWrites::default())
+        .manage(mail::Mail::default())
         .manage(hub::commands::HubState::default())
         .manage(agent_notice::AgentNoticeLimiter::default())
         .manage(remote_ports::RemotePortForwards::default())
@@ -2327,12 +2337,14 @@ pub fn run() {
                 listen_for_reopen(app.handle(), name);
             }
             awake::start(app.handle());
+            mail::start(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
             dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());
+            #[cfg(any(target_os = "macos", windows))]
+            notification_activation::register_app_handle(app.handle());
             #[cfg(target_os = "macos")]
             {
-                macos_notification_center::register_app_handle(app.handle());
                 let main = objc2::MainThreadMarker::new().expect("app setup runs on the main thread");
                 if let Err(error) = durable_window_exit::quit_request::observe(main) {
                     eprintln!("[quit-request] quit requests will not name their sender: {error}");
@@ -2399,6 +2411,17 @@ pub fn run() {
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
             hub::personal::hub_personal,
+            hub::work_video::open_work_video,
+            hub::work_video::close_work_video,
+            mail::mail_supported,
+            mail::mail_connections,
+            mail::mail_connect,
+            mail::issues_connect,
+            mail::mail_projects,
+            mail::mail_project,
+            mail::mail_reconnect,
+            mail::mail_disconnect,
+            mail::mail_retry,
             hub::kept_values::kept_values,
             hub::kept_values::kept_value_give,
             hub::team_commands::hub_team_create,
@@ -2609,7 +2632,11 @@ pub fn run() {
             ssh_copy_account,
             read_clipboard_files,
             dictation::dictation_status,
+            dictation::dictation_models,
+            dictation::dictation_model_select,
+            dictation::dictation_model_remove,
             dictation::dictation_model_download,
+            dictation::dictation_model_download_cancel,
             dictation::dictation_start,
             dictation::dictation_cancel,
             dictation::dictation_finish,
@@ -2620,6 +2647,7 @@ pub fn run() {
             dropped_files::save_received_copy,
             dropped_files::save_temp_files,
             dropped_files::save_received_file,
+            dropped_files::open_received_video,
             dropped_files::save_files_to_directory,
             dropped_files::ssh_upload_files_to_directory,
             dropped_files::ssh_upload_files_to_temp_directory,

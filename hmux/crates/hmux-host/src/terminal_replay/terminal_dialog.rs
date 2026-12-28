@@ -24,8 +24,15 @@
 //! raises it at once, with no grace, also over a turn that failed before the
 //! person ran the sign-in, and follows it as a `SignInConfirmation` until the
 //! person's answer settles.
+//!
+//! A program may also open a menu below its prompt and report nothing of it,
+//! as agy does at a usage limit. The Host raises no wait for that, but reads
+//! the menu from the screen and writes nothing into it for a sender
+//! (`dialog_holds_keys`).
 use super::TerminalReplay;
 use super::agent_runtime::InputAcknowledgement;
+use super::approval_dialog::text_of;
+use super::line_reading::drawn_rule;
 use crate::local_protocol::{
     AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusState,
 };
@@ -67,13 +74,40 @@ fn grace_over(grace_started: Option<Instant>, now: Instant) -> bool {
 }
 
 impl TerminalReplay {
-    /// Whether a dialog holds the terminal's keys: one the program reports
-    /// open (OSC 7501 `blocked`), or the confirmation a provider shows after
-    /// its sign-in until the person's answer settles. Text and Enter written
-    /// now would answer it, so writes the Host admits for a sender do not go
-    /// out: a prompt to a running conversation refuses, and a fresh agent's
-    /// brief and a draft-guarded write wait. Ordinary input still reaches
-    /// it, and a bare Enter answers it (`submitted_input`).
+    /// Whether text and Enter written now would answer something other than
+    /// the prompt: a dialog (`terminal_dialog_open`) or a menu the program
+    /// drew (`menu_open`). Writes the Host admits for a sender do not go out:
+    /// a prompt to a running conversation refuses, and a fresh agent's brief
+    /// and a draft-guarded write wait. Ordinary input still reaches it, and
+    /// what the person's keys do to their line is read as without the menu.
+    pub(super) fn dialog_holds_keys(&self) -> bool {
+        self.terminal_dialog_open() || self.menu_open()
+    }
+
+    /// Whether the running program shows a menu below its prompt: the row it
+    /// draws under one (`menu_row`) is on the screen, and no rule of a prompt
+    /// is below that row.
+    pub(super) fn menu_open(&self) -> bool {
+        let running = self
+            .agent_runtime_state
+            .as_ref()
+            .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Running);
+        let Some(menu_row) = self.menu_row().filter(|_| running) else {
+            return false;
+        };
+        let (rows, _) = self.terminal.size();
+        (0..rows)
+            .rev()
+            .filter_map(|row| self.terminal.row_cells(row).ok())
+            .take_while(|cells| drawn_rule(cells).is_none())
+            .any(|cells| text_of(&cells).starts_with(menu_row))
+    }
+
+    /// Whether a dialog holds the terminal's keys that a report tells of: one
+    /// the program reports open (OSC 7501 `blocked`), or the confirmation a
+    /// provider shows after its sign-in until the person's answer settles. A
+    /// sender's write waits (`dialog_holds_keys`), and a bare Enter answers it
+    /// (`submitted_input`).
     #[must_use]
     pub fn terminal_dialog_open(&self) -> bool {
         self.program_reports_blocked() || self.sign_in_confirmation_holds_keys()

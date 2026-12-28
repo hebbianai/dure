@@ -1,4 +1,21 @@
+import { lstatSync } from "node:fs";
 import { createConnection } from "node:net";
+import { ownerOnly } from "./owner-file.mjs";
+
+export function gatewayArguments(path, generation) {
+  return ["gateway", "--socket-hex", Buffer.from(path, "utf8").toString("hex"), "--expected-generation", generation];
+}
+
+export function ownerOnlySocket(pathname, lstat = lstatSync) {
+  const expectedUid = process.geteuid?.();
+  if (!Number.isSafeInteger(expectedUid)) return false;
+  try {
+    const metadata = lstat(pathname);
+    return !metadata.isSymbolicLink() && metadata.isSocket() && ownerOnly(metadata, process.platform, expectedUid);
+  } catch {
+    return false;
+  }
+}
 
 // Keep ordinary replies incremental. For a reply the caller must clear,
 // read into one allocation, plus a byte to detect a reply over the limit.

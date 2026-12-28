@@ -1,34 +1,33 @@
 import { Mic, Square } from "lucide-react";
+import { useHeldFor } from "@/components/agents/chat/useHeldFor";
 import type { Dictation } from "@/components/agents/chat/useDictation";
 import { IconButton } from "@/components/ui/icon-button";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { downloadPercent, modelSize } from "@/lib/dictation/dictationText";
 import { t } from "@/lib/i18n";
+import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
+import { formatShortcutTooltip } from "@/lib/settings/shortcutBindings";
 import { cn } from "@/lib/utils";
 
 /** The composer's microphone: press to dictate, press again to put what was
  * said into the draft. While it listens it wears a ring as wide as the voice
  * is loud, so a microphone that hears nothing shows before the words are
  * lost. */
-export function ChatComposerDictationButton({
-	dictation,
-	disabled,
-}: {
-	dictation: Dictation;
-	disabled?: boolean;
-}) {
+export function ChatComposerDictationButton({ dictation }: { dictation: Dictation }) {
+	const keys = useShortcutKeys("toggle-dictation");
 	if (!dictation.available) return null;
 	const { open } = dictation;
 	const listening = dictation.phase === "listening";
+	const label = t(listening ? "agents.chat.dictation.stop" : open ? "common.cancel" : "agents.chat.dictation.start");
 	const level = listening ? (dictation.status?.level ?? 0) : 0;
 	return (
 		<IconButton
 			data-slot="chat-composer-dictation"
-			title={t(listening ? "agents.chat.dictation.stop" : open ? "common.cancel" : "agents.chat.dictation.start")}
+			title={formatShortcutTooltip(label, keys)}
+			aria-label={label}
 			pressed={open}
-			// Never off while the microphone is open or opening: this closes it.
-			disabled={!open && (disabled || dictation.phase !== "idle")}
+			disabled={!dictation.canToggle}
 			// The cursor stays in the draft: Escape and Enter are for it, and the
 			// words land there.
 			onMouseDown={(event) => {
@@ -52,7 +51,8 @@ export function ChatComposerDictationButton({
  * question before a model is fetched, then one quiet line for each step. */
 export function ChatComposerDictationLine({ dictation }: { dictation: Dictation }) {
 	const { phase, slow, status } = dictation;
-	if (phase === "idle") return null;
+	const reading = useHeldFor(phase === "reading", 1_000);
+	if (phase === "idle" || (phase === "reading" && !reading)) return null;
 	if (phase === "asking") {
 		return (
 			<InlineConfirmRow

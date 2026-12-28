@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::process::Stdio;
 
 use agent_orchestration::domain::graph::ActionValues;
+use hebbian_bounded_process::command_shell::{self, Shell};
 use hebbian_bounded_process::person_launch;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -16,6 +17,22 @@ pub(super) struct ActionFailure {
     pub outputs: Option<ActionValues>,
 }
 
+fn shell_command(
+    shell: Option<Shell>,
+    script: &str,
+) -> Result<tokio::process::Command, ActionFailure> {
+    let shell = shell.ok_or(failure("command_git_for_windows_missing", false))?;
+    let mut command = tokio::process::Command::new(&shell.program);
+    command.args(shell.args(script));
+    if let Some(path) = shell.search_path {
+        command
+            .env_remove("BASH_ENV")
+            .env_remove("ENV")
+            .env("PATH", path);
+    }
+    Ok(command)
+}
+
 pub(super) async fn execute(
     inputs: &ActionValues,
     directory: &std::path::Path,
@@ -27,10 +44,8 @@ pub(super) async fn execute(
         .get("timeoutSeconds")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(60);
-    let mut command = tokio::process::Command::new("/bin/sh");
+    let mut command = shell_command(command_shell::resolve(directory, "/bin/sh"), script)?;
     command
-        .arg("-c")
-        .arg(script)
         .current_dir(directory)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -132,6 +147,69 @@ fn failure(code: &'static str, uncertain: bool) -> ActionFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_git_refuses_the_command_before_spawn() {
+        let error = shell_command(None, "exit 1").err().unwrap();
+        assert_eq!(error.code, "command_git_for_windows_missing");
+        assert!(!error.uncertain && error.outputs.is_none());
+    }
+
+    #[test]
+    fn git_bash_does_not_read_startup_files() {
+        let shell = Shell {
+            program: "bash.exe".into(),
+            search_path: Some("tools".into()),
+        };
+        let command =
+            shell_command(Some(shell), "true").unwrap_or_else(|failure| panic!("{}", failure.code));
+        for key in ["BASH_ENV", "ENV"] {
+            assert!(
+                command
+                    .as_std()
+                    .get_envs()
+                    .any(|(name, value)| name.eq_ignore_ascii_case(key) && value.is_none())
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn git_bash_keeps_script_input_and_exit_status_separate() {
+        let root = tempfile::Builder::new()
+            .prefix("two words")
+            .tempdir()
+            .unwrap();
+        let script = "printf '%s' '\"$HOME\" %PATH%'\ncat\nexit 23";
+        let inputs = BTreeMap::from([
+            ("script".into(), json!(script)),
+            ("stdin".into(), json!("$(touch injected)\n")),
+        ]);
+        let failure = execute(&inputs, root.path()).await.err().unwrap();
+        assert_eq!(failure.code, "command_exit_failed");
+        let output = failure.outputs.unwrap();
+        assert_eq!(output["exitCode"], 23);
+        assert_eq!(output["stdout"], "\"$HOME\" %PATH%$(touch injected)\n");
+        assert!(!root.path().join("injected").exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn timeout_stops_the_grandchild_too() {
+        let root = tempfile::tempdir().unwrap();
+        let inputs = BTreeMap::from([
+            (
+                "script".into(),
+                json!("(touch ready; sleep 3; touch escaped) & wait"),
+            ),
+            ("timeoutSeconds".into(), json!(2)),
+        ]);
+        let failure = execute(&inputs, root.path()).await.err().unwrap();
+        assert_eq!(failure.code, "command_timed_out");
+        assert!(root.path().join("ready").exists());
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        assert!(!root.path().join("escaped").exists());
+    }
 
     #[tokio::test]
     async fn workflow_graph_command_receives_mapping_as_data_and_observes_real_output() {

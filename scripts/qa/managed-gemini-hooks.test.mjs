@@ -185,6 +185,111 @@ test("only a persisted matching main conversation can report activity or exact r
     { provider_id: "gemini", conversation_id: conversation });
 });
 
+function resumed(t) {
+  const root = fixture(t);
+  const older = path.join(root, "session-2026-09-14T09-59-905bbb07.jsonl");
+  const current = path.join(root, "session-2026-09-14T10-00-905bbb07.jsonl");
+  const header = JSON.stringify({ sessionId: conversation, kind: "main" }) + "\n";
+  fs.writeFileSync(older, header);
+  const normalize = (name, fields = {}) => normalizeGeminiReport(event(name, {
+    transcript_path: current, ...fields,
+  }), fence, root);
+  return { root, older, current, header, normalize };
+}
+
+test("resume uses the persisted main sibling before the new transcript exists", (t) => {
+  const { normalize } = resumed(t);
+  assert.equal(normalize("BeforeAgent")?.report.activity, "working");
+});
+
+test("a headerless first model call on resume qualifies the original transcript's answer", (t) => {
+  const { current, older, normalize } = resumed(t);
+  fs.writeFileSync(current, JSON.stringify({ type: "user", content: [{ text: "Continue" }] }) + "\n");
+  assert.equal(normalize("BeforeModel")?.report.activity, "working");
+  normalize("AfterModel", { transcript_path: older, llm_response: { candidates: [{ finishReason: "STOP" }] } });
+  const end = normalize("AfterAgent", { transcript_path: older, prompt_response: "Done" });
+  assert.equal(end.report.turn_completed, true);
+});
+
+test("a long first message in the headerless transcript is not taken for a header", (t) => {
+  const { current, normalize } = resumed(t);
+  fs.writeFileSync(current, JSON.stringify({ type: "user", content: [{ text: "한".repeat(3000) }] }) + "\n");
+  assert.equal(normalize("BeforeModel")?.report.activity, "working");
+});
+
+test("an explicit foreign or subagent header always wins over a main sibling", (t) => {
+  const { current, older, normalize } = resumed(t);
+  for (const header of [{ sessionId: conversation, kind: "subagent" },
+    { sessionId: conversation.slice(0, -1) + "0", kind: "main" }]) {
+    fs.writeFileSync(current, JSON.stringify(header) + "\n");
+    assert.equal(normalize("BeforeModel"), undefined);
+    fs.renameSync(current, older);
+    assert.equal(normalize("BeforeModel"), undefined);
+  }
+});
+
+test("a missing or headerless subagent transcript cannot borrow the parent identity", (t) => {
+  const { root, older, header, normalize } = resumed(t);
+  const nested = path.join(root, conversation);
+  fs.mkdirSync(nested);
+  fs.writeFileSync(path.join(nested, path.basename(older)), header);
+  const child = "871e319a-2a24-4a7e-b111-267289e5a1af";
+  const transcript_path = path.join(nested, child + ".jsonl");
+  for (const record of [undefined, { type: "user" }, { sessionId: child, kind: "subagent" }]) {
+    if (record) fs.writeFileSync(transcript_path, JSON.stringify(record) + "\n");
+    assert.equal(normalize("BeforeModel", { transcript_path }), undefined);
+  }
+});
+
+test("a resumed turn cannot use a symlink, directory or unrelated file as its sibling", (t) => {
+  const { current, older, root, normalize } = resumed(t);
+  const other = path.join(root, "session-2026-09-14T09-59-aaaaaaaa.jsonl");
+  fs.renameSync(older, other);
+  assert.equal(normalize("BeforeAgent"), undefined);
+  fs.symlinkSync(other, older);
+  assert.equal(normalize("BeforeAgent"), undefined);
+  fs.unlinkSync(older);
+  fs.mkdirSync(older);
+  assert.equal(normalize("BeforeAgent"), undefined);
+  fs.symlinkSync(other, current);
+  assert.equal(normalize("BeforeAgent"), undefined);
+});
+
+test("resume bounds the directory walk even when no matching sibling is found", (t) => {
+  const { normalize } = resumed(t);
+  let reads = 0;
+  let closed = false;
+  t.mock.method(fs, "opendirSync", () => ({
+    readSync() {
+      reads++;
+      return reads > 1024 ? null : { name: "unrelated" };
+    },
+    closeSync() { closed = true; },
+  }));
+  assert.equal(normalize("BeforeAgent"), undefined);
+  assert.equal(reads, 1024);
+  assert(closed);
+});
+
+test("a local agent's model calls carry the parent path but cannot finish its turn", (t) => {
+  const { older, normalize } = resumed(t);
+  const hook = (name, fields) => normalize(name, { transcript_path: older, ...fields });
+  const stop = { llm_response: { candidates: [{ finishReason: "STOP" }] } };
+  const tool = { tool_name: "invoke_agent", tool_input: { agent_name: "generalist", prompt: "Respond OK." } };
+  hook("BeforeModel");
+  hook("AfterModel", stop);
+  hook("BeforeTool", tool);
+  assert.equal(hook("BeforeModel").report.activity, "working");
+  assert.equal(hook("Notification", { notification_type: "ToolPermission" }).report.attention, "approval_required",
+    "its question still reaches the person");
+  hook("AfterModel", stop);
+  hook("AfterTool", tool);
+  assert.equal(hook("AfterAgent", { prompt_response: "Interrupted" }).report.turn_completed, false);
+  assert.equal(hook("BeforeModel").report.activity, "working");
+  hook("AfterModel", stop);
+  assert.equal(hook("AfterAgent", { prompt_response: "Done" }).report.turn_completed, true);
+});
+
 
 test("published entrypoints execute through a symlinked parent directory", (t) => {
   const root = fixture(t);

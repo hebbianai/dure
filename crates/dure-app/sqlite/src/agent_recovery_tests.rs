@@ -1006,6 +1006,7 @@ async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_ano
     // Cross-provider automatic launch also avoids a provider whose login is in its last hour.
     let provider_rooms = [
         dure_app::ProviderLaunchRoomV1 {
+            superseded_sign_out_at_ms: None,
             provider_id: dure_app::ProviderIdV1::new("claude").unwrap(),
             account: Some(c.clone()),
             reading: Some((10.0, now)),
@@ -1016,6 +1017,7 @@ async fn sign_in_expiry_counts_as_lost_and_last_hour_avoids_new_starts_while_ano
             login_expires_at_ms: Some(now + 30 * 60 * 1000),
         },
         dure_app::ProviderLaunchRoomV1 {
+            superseded_sign_out_at_ms: None,
             provider_id: dure_app::ProviderIdV1::new("codex").unwrap(),
             account: None,
             reading: Some((50.0, now)),
@@ -3941,6 +3943,27 @@ async fn logins_set_aside_without_a_failure_exhaust_the_attempt() {
         .unwrap();
     assert_eq!(exhausted.target(), None);
     assert_eq!(exhausted.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
+}
+
+#[tokio::test]
+async fn lead_limit_notice_requires_an_active_switch_policy_to_count_a_target() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("policy.sqlite"), policy()).await;
+    let source = interaction_binding();
+    let mut policy = store
+        .provider_recovery_policy(&source.provider_id)
+        .await
+        .unwrap()
+        .unwrap();
+    for (enabled, now, expected) in [(true, 100, true), (true, 99, false), (false, 100, false)] {
+        policy.enabled = enabled;
+        policy.continue_after_reset = true;
+        let available = store
+            .recovery_has_target(&policy, &source.execution_profile, unusable([]), now)
+            .await
+            .unwrap();
+        assert_eq!(available, expected, "enabled={enabled}, now={now}");
+    }
 }
 
 #[tokio::test]

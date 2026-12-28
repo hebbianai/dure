@@ -354,12 +354,22 @@ fn begins_path(word: &str) -> bool {
 /// How OpenSSH for Windows writes the folder that holds the machine's files.
 const PROGRAM_DATA: &str = "__PROGRAMDATA__";
 
+fn program_data() -> String {
+    std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into())
+}
+
+/// The computer's own config, which `ssh` reads after the person's.
+#[cfg(windows)]
+#[must_use]
+pub fn computers_config() -> PathBuf {
+    PathBuf::from(program_data() + "\\ssh\\ssh_config")
+}
+
 /// Releases of OpenSSH differ in whether `ssh -G` expands a leading `~`, and
 /// the one for Windows prints [`PROGRAM_DATA`] as it is.
 fn expand(file: &str) -> PathBuf {
     if let Some(rest) = file.strip_prefix(PROGRAM_DATA) {
-        let folder = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
-        return PathBuf::from(folder + rest);
+        return PathBuf::from(program_data() + rest);
     }
     match file.strip_prefix("~/") {
         Some(rest) => super::home_directory().join(rest),

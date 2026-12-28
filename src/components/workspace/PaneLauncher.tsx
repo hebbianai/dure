@@ -15,7 +15,6 @@ import {
 	useWorkspaceDurableLayoutCommit,
 	useWorkspaceRuntimeDesktopId,
 } from "@/components/workspace/WorkspaceRuntimeContext";
-import { pathBasename } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import { showErrorToast } from "@/lib/toast";
 import { openAgentPanel } from "@/lib/workspace/dock";
@@ -90,7 +89,6 @@ export function PaneLauncher(props: IDockviewPanelProps<PaneSplitPaneParams>) {
 				await quickAdd.onAddRepositoryAgent(
 					desktopId,
 					{
-						label: pathBasename(target.cwd),
 						path: target.cwd,
 						...(host ? { hostId: host.id } : {}),
 					},

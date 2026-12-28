@@ -17,7 +17,8 @@ const MAX_WORKFLOW_PROVIDER_ARGUMENTS_V1: usize = 64;
 const MAX_WORKFLOW_PROVIDER_ARGUMENT_BYTES_V1: usize = 4 * 1024;
 const MAX_WORKFLOW_PROVIDER_ARGUMENTS_BYTES_V1: usize = 16 * 1024;
 const MAX_WORKFLOW_PRELAUNCH_COMMAND_BYTES_V1: usize = 4 * 1024;
-const MAX_WORKFLOW_HANDOFF_BYTES_V1: usize = 32 * 1024;
+/// What a terminal takes as one prompt.
+pub const MAX_WORKFLOW_HANDOFF_BYTES_V1: usize = 32 * 1024;
 const MAX_WORKFLOW_RESULT_BYTES_V1: usize = 16 * 1024;
 
 macro_rules! workflow_id {

@@ -1,6 +1,101 @@
 use super::*;
+use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+
+/// Object-ID hash format of a Git repository.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ObjectFormat {
+    Sha1,
+    Sha256,
+}
+
+impl ObjectFormat {
+    pub(super) fn oid_width(self) -> usize {
+        match self {
+            Self::Sha1 => 40,
+            Self::Sha256 => 64,
+        }
+    }
+}
+
+pub(super) fn detect_object_format(repository: &Path) -> Result<ObjectFormat, GitCheckoutUseError> {
+    let format = one_git_line(
+        successful_output(repository, &["rev-parse", "--show-object-format"], None)?,
+        "git rev-parse --show-object-format returned an invalid format",
+    )?;
+    match format.as_str() {
+        "sha1" => Ok(ObjectFormat::Sha1),
+        "sha256" => Ok(ObjectFormat::Sha256),
+        _ => Err(GitCheckoutUseError::new(
+            "checkout_use_git_failed",
+            format!("Git returned an unsupported object format: {format}"),
+        )),
+    }
+}
+
+fn encode_domain_fields(domain: &[u8], fields: &[&str]) -> Result<Vec<u8>, GitCheckoutUseError> {
+    let mut bytes = Vec::with_capacity(
+        domain.len() + 1 + fields.iter().map(|field| field.len() + 1).sum::<usize>(),
+    );
+    bytes.extend_from_slice(domain);
+    bytes.push(0);
+    for field in fields {
+        if field.as_bytes().contains(&0) {
+            return Err(request_error(
+                "checkout-use digest fields must not contain NUL",
+            ));
+        }
+        bytes.extend_from_slice(field.as_bytes());
+        bytes.push(0);
+    }
+    Ok(bytes)
+}
+
+pub(super) fn hash_blob_oid(
+    format: ObjectFormat,
+    bytes: &[u8],
+) -> Result<String, GitCheckoutUseError> {
+    if bytes.len() > MAX_RECORD_BYTES {
+        return Err(GitCheckoutUseError::new(
+            "checkout_use_record_too_large",
+            "checkout-use hash input exceeded the bounded record size",
+        ));
+    }
+    let header = format!("blob {}\0", bytes.len());
+    let mut hex = String::with_capacity(format.oid_width());
+    match format {
+        ObjectFormat::Sha1 => {
+            use sha1::Digest as _;
+            let mut hasher = sha1::Sha1::new();
+            hasher.update(header.as_bytes());
+            hasher.update(bytes);
+            for byte in hasher.finalize() {
+                let _ = write!(&mut hex, "{byte:02x}");
+            }
+        }
+        ObjectFormat::Sha256 => {
+            use sha2::Digest as _;
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(header.as_bytes());
+            hasher.update(bytes);
+            for byte in hasher.finalize() {
+                let _ = write!(&mut hex, "{byte:02x}");
+            }
+        }
+    }
+    Ok(hex)
+}
+
+pub(super) fn digest_fields_local(
+    format: ObjectFormat,
+    domain: &[u8],
+    fields: &[&str],
+) -> Result<String, GitCheckoutUseError> {
+    let bytes = encode_domain_fields(domain, fields)?;
+    hash_blob_oid(format, &bytes)
+}
 
 fn authority_git(
     repository: &Path,
@@ -82,20 +177,7 @@ pub(super) fn digest_fields(
     domain: &[u8],
     fields: &[&str],
 ) -> Result<String, GitCheckoutUseError> {
-    let mut bytes = Vec::with_capacity(
-        domain.len() + 1 + fields.iter().map(|field| field.len() + 1).sum::<usize>(),
-    );
-    bytes.extend_from_slice(domain);
-    bytes.push(0);
-    for field in fields {
-        if field.as_bytes().contains(&0) {
-            return Err(request_error(
-                "checkout-use digest fields must not contain NUL",
-            ));
-        }
-        bytes.extend_from_slice(field.as_bytes());
-        bytes.push(0);
-    }
+    let bytes = encode_domain_fields(domain, fields)?;
     hash_bytes(repository, &bytes, false)
 }
 
@@ -206,12 +288,180 @@ impl Authority {
         Self::for_validated_instance(&repository, &instance)
     }
 
+    pub(super) fn from_snapshot(
+        repository: PathBuf,
+        git_common_dir: PathBuf,
+        canonical_path: String,
+        path_digest: String,
+        format: ObjectFormat,
+    ) -> Self {
+        Self {
+            repository,
+            git_common_dir,
+            canonical_path,
+            reference: format!("{REF_PREFIX}{path_digest}"),
+            path_digest,
+            oid_width: format.oid_width(),
+        }
+    }
+
     pub(super) fn valid_oid(&self, value: &str) -> bool {
         value.len() == self.oid_width
             && value
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
     }
+
+    pub(super) fn digest_fields_local(
+        &self,
+        domain: &[u8],
+        fields: &[&str],
+    ) -> Result<String, GitCheckoutUseError> {
+        let format = match self.oid_width {
+            40 => ObjectFormat::Sha1,
+            64 => ObjectFormat::Sha256,
+            _ => {
+                return Err(GitCheckoutUseError::new(
+                    "checkout_use_git_failed",
+                    "Git returned an unsupported object-id width",
+                ));
+            }
+        };
+        digest_fields_local(format, domain, fields)
+    }
+}
+
+fn valid_hex_oid(value: &str, width: usize) -> bool {
+    value.len() == width
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+pub(super) fn load_all_state_blobs(
+    repository: &Path,
+    format: ObjectFormat,
+) -> Result<HashMap<String, Result<Vec<u8>, GitCheckoutUseError>>, GitCheckoutUseError> {
+    let oid_width = format.oid_width();
+    let ref_format = "%(refname)%00%(objectname)%00%(objecttype)%00%(symref)%00%(objectsize)%00";
+    let output = successful_output(
+        repository,
+        &[
+            "for-each-ref",
+            &format!("--format={ref_format}"),
+            REF_PREFIX,
+        ],
+        None,
+    )?;
+    if output.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut blobs: HashMap<String, Result<Vec<u8>, GitCheckoutUseError>> = HashMap::new();
+    let mut pending: Vec<(String, String, usize)> = Vec::new();
+    for line in output
+        .split(|byte| *byte == b'\n')
+        .filter(|l| !l.is_empty())
+    {
+        let fields: Vec<_> = line.split(|byte| *byte == 0).collect();
+        if fields.len() != 6 || !fields[5].is_empty() {
+            return Err(state_error(
+                "checkout-use ref listing had an unexpected format",
+            ));
+        }
+        let refname = std::str::from_utf8(fields[0])
+            .map_err(|_| state_error("checkout-use ref name is not UTF-8"))?;
+        let Some(key) = refname.strip_prefix(REF_PREFIX).map(str::to_owned) else {
+            continue;
+        };
+        if blobs.contains_key(&key) || fields[2] != b"blob" || !fields[3].is_empty() {
+            blobs.insert(
+                key,
+                Err(state_error(
+                    "checkout-use ref is duplicated, symbolic, or not a direct blob ref",
+                )),
+            );
+            continue;
+        }
+        let Some(oid) = std::str::from_utf8(fields[1])
+            .ok()
+            .filter(|oid| valid_hex_oid(oid, oid_width))
+        else {
+            blobs.insert(
+                key,
+                Err(state_error(
+                    "checkout-use ref has the wrong Git object-id width",
+                )),
+            );
+            continue;
+        };
+        let size = std::str::from_utf8(fields[4])
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok().filter(|n| n.to_string() == s))
+            .filter(|&n| n > 0 && n <= MAX_RECORD_BYTES);
+        match size {
+            Some(size) => pending.push((key, oid.to_owned(), size)),
+            None => {
+                blobs.insert(
+                    key,
+                    Err(GitCheckoutUseError::new(
+                        "checkout_use_record_too_large",
+                        "checkout-use blob is empty or exceeds the bounded record size",
+                    )),
+                );
+            }
+        }
+    }
+    const BATCH_BUDGET: usize = 2 * 1024 * 1024;
+    let mut start = 0;
+    while start < pending.len() {
+        let mut end = start;
+        let mut budget = 0usize;
+        while end < pending.len() {
+            let est = pending[end].2 + oid_width + 32;
+            if end > start && budget + est > BATCH_BUDGET {
+                break;
+            }
+            budget += est;
+            end += 1;
+        }
+        let chunk = &pending[start..end];
+        let stdin: Vec<u8> = chunk
+            .iter()
+            .flat_map(|(_, oid, _)| oid.bytes().chain(std::iter::once(b'\n')))
+            .collect();
+        let stdout = successful_output(repository, &["cat-file", "--batch"], Some(&stdin))?;
+        let mut cursor = 0usize;
+        for (key, expected_oid, expected_size) in chunk {
+            let nl = stdout[cursor..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .ok_or_else(|| state_error("git cat-file --batch output truncated"))?;
+            let header = std::str::from_utf8(&stdout[cursor..cursor + nl])
+                .map_err(|_| state_error("git cat-file --batch header is not UTF-8"))?;
+            let parts: Vec<_> = header.split(' ').collect();
+            let actual_size = parts
+                .get(2)
+                .and_then(|s| s.parse::<usize>().ok().filter(|n| n.to_string() == *s));
+            if parts.len() != 3
+                || parts[0] != expected_oid
+                || parts[1] != "blob"
+                || actual_size != Some(*expected_size)
+            {
+                return Err(state_error(
+                    "git cat-file --batch returned an unexpected blob",
+                ));
+            }
+            let body_start = cursor + nl + 1;
+            let body_end = body_start + *expected_size;
+            if stdout.get(body_end) != Some(&b'\n') {
+                return Err(state_error("git cat-file --batch body truncated"));
+            }
+            blobs.insert(key.clone(), Ok(stdout[body_start..body_end].to_vec()));
+            cursor = body_end + 1;
+        }
+        start = end;
+    }
+    Ok(blobs)
 }
 
 pub(super) fn read_state(
@@ -324,4 +574,35 @@ pub(super) fn compare_and_swap_using(
             String::from_utf8_lossy(&output.stderr).trim_end_matches(['\r', '\n'])
         ),
     ))
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+
+    #[test]
+    fn local_blob_oid_matches_git_hash_object_for_sha1_and_sha256() {
+        for (format_arg, expected_format) in [
+            ("sha1", ObjectFormat::Sha1),
+            ("sha256", ObjectFormat::Sha256),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new("git")
+                .args(["init", "--quiet", &format!("--object-format={format_arg}")])
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            if !status.success() {
+                continue;
+            }
+            assert_eq!(detect_object_format(dir.path()).unwrap(), expected_format);
+            let fields = [
+                "/work/repo/.worktrees/one",
+                "dwt1_0123456789abcdef0123456789abcdef",
+            ];
+            let from_git = digest_fields(dir.path(), PATH_DOMAIN, &fields).unwrap();
+            let local = digest_fields_local(expected_format, PATH_DOMAIN, &fields).unwrap();
+            assert_eq!(local, from_git, "format={format_arg}");
+        }
+    }
 }

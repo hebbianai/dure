@@ -51,7 +51,7 @@ pub(super) async fn resolve(state: &ServiceState, target: &Target) -> Option<(Ag
     if !here(state, &agent).await.ok()? || !protocol::agent_ok(&sender.name) {
         return None;
     }
-    let root = session_root(state, &sender).await.ok()?;
+    let root = session_root(state, &sender.agent_id).await.ok()?;
     #[cfg(test)]
     if secrets(state).test().parents.is_some() {
         return Some((agent, sender.name));

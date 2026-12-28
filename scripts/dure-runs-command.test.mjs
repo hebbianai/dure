@@ -300,6 +300,21 @@ describe("durable Run commands", () => {
     expect(report).toMatchObject({ ok: true, runs: [{ recovery: "unknown", liveness: "unknown" }] });
     expect(formatRunsCommand(report)).toContain("\tunknown\tunknown\t");
   });
+  it.each(["claim", "run", undefined])("shows pull requests with source %s and keeps the backend JSON", async (source) => {
+    const f = fixture();
+    const pr = { number: 7, url: "https://github.com/example/app/pull/7", state: "opened", openedAtMs: 1000,
+      ...(source && { source }) };
+    f.entry.pullRequests = [pr];
+    const list = await collectRunsCommand({ ...f, opts: parseRunsOptions(["list", "--json"]) });
+    const show = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
+    expect(formatRunsCommand(list, 3_601_000)).toContain("\t#7 opened");
+    expect(formatRunsCommand(show, 3_601_000)).toContain(`Pull request #7: opened 1h ago (${pr.url})`);
+    expect(JSON.parse(JSON.stringify(list)).runs[0].pullRequests).toEqual([pr]);
+    expect(JSON.parse(JSON.stringify(show)).run.pullRequests).toEqual([pr]);
+    expect(RUNS_HELP).toContain("pullRequests[].source");
+    expect(RUNS_HELP).toContain("one the agent claimed");
+    expect(formatRunsCommand(show, 3_601_000).includes("claimed branch")).toBe(source === "claim");
+  });
   it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
     const f = fixture();
     const now = Date.UTC(2026, 11, 6, 12);
@@ -7032,7 +7047,7 @@ it("does not send context commands to a remote backend", async () => {
 describe("dure runs follow-checks", () => {
   const capability = "agent_runtime.follow_checks.v1";
   const pr = { number: 12, url: "https://github.com/example/app/pull/12", state: "opened" };
-  function following() {
+  function following(eligibility = {}) {
     const f = fixture();
     f.backend.profile.expected = { capabilities: [capability] };
     f.entry.followChecks = { enabled: false, branch: "agent/fix" };
@@ -7044,10 +7059,32 @@ describe("dure runs follow-checks", () => {
         throw new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_follow_checks_no_branch" } });
       }
       if (wire.operation.endsWith(".set")) enabled = wire.body.followChecks;
-      return { result: { schemaVersion: 1, agentId: f.entry.agentId, followChecks: enabled } };
+      return { result: { schemaVersion: 1, agentId: f.entry.agentId, followChecks: enabled, ...eligibility } };
     });
     return f;
   }
+
+  it("names the newer claimant when follow-pr on is refused", async () => {
+    const f = following({ canFollow: false, claimedBy: "Reviewer" });
+    f.entry.followChecks.branch = undefined;
+    const report = await collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-pr", f.entry.name, "on"]) });
+    expect(report.ok).toBe(false);
+    expect(report.error.code).toBe("agent_follow_checks_no_branch");
+    expect(formatRunsCommand(report)).toContain("Reviewer now claims the branch");
+    expect(formatRunsCommand(report)).not.toContain("no branch of its own");
+  });
+
+  it.each([undefined, "Reviewer"])("reports a suspended switch and the newer claimant %s", async (claimedBy) => {
+    const status = { canFollow: true };
+    const f = following(status);
+    const run = (...args) => collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-pr", f.entry.name, ...args]) });
+    expect((await run("on")).ok).toBe(true);
+    Object.assign(status, { canFollow: false, claimedBy });
+    const report = await run();
+    expect(formatRunsCommand(report)).toContain("on, but no branch right now");
+    if (claimedBy) expect(formatRunsCommand(report)).toContain("Reviewer");
+    expect(report.canFollow).toBe(false);
+  });
 
   it.each(["follow-pr", "follow-checks"])("%s reports what each backend follows in words and JSON", async action => {
     for (const reviewsSupported of [true, false]) {
@@ -7101,6 +7138,7 @@ describe("dure runs follow-checks", () => {
     const result = await collectRunsCommand({ ...f, opts: parseRunsOptions(["follow-checks", f.entry.name, "on"]) });
     expect(result.ok).toBe(false);
     expect(formatRunsCommand(result)).toContain("This agent has no branch of its own to follow.");
+    expect(formatRunsCommand(result)).toContain("dure claim");
     expect(operations(f)).toContain("agent_runtime.follow_checks.set");
   });
 
@@ -7146,4 +7184,106 @@ it.each([
   expect(formatRunsCommand(report)).toBe(words);
   for (const action of ["handover", "compact"])
     expect(RUNS_HELP).toContain(`dure runs ${action} <agent> [--backend ID] [--json]`);
+});
+
+describe("one reader for an observed pull request", () => {
+  const capability = "agent_runtime.pr_review.v1";
+  const head = "7ac412e" + "1".repeat(33);
+  const run = async (args, review, capabilities = [capability], transport = "local") => {
+    const rejected = review instanceof Error;
+    const f = fixture();
+    f.backend.profile.expected = { capabilities };
+    f.backend.profile.transport.kind = transport;
+    if (args.includes("--backend")) f.backend.profile.id = args[args.indexOf("--backend") + 1];
+    f.entry.name = "Orbit";
+    f.page.runs.push({ ...f.entry, agentId: "agent-finch", operationId: "run-finch", name: "Finch" });
+    const requests = [];
+    const requestBackend = async (profile, request) => {
+      if (request.operation.startsWith("agent_runtime.pr_review.")) {
+        requests.push(request);
+        if (rejected) throw review;
+        if (review === null) return null;
+        return { result: { schemaVersion: 1, number: 42, reader: "Finch", id: "17", head, ...review } };
+      }
+      if (request.operation === "agent_spawn.list") {
+        return { result: { ...f.page, runs: f.page.runs.filter(entry => entry.name === request.body.selector) } };
+      }
+      return f.requestBackend(profile, request);
+    };
+    const report = await collectRunsCommand({ ...f, requestBackend, opts: parseRunsOptions(args.includes("--") ? args : [...args, "--json"]) });
+    return { report, text: formatRunsCommand(report), code: runsCommandExitCode(report), requests, author: f.entry.agentId };
+  };
+  const review = ["review", "Orbit", "42", "--reader", "Finch"];
+  it.each([
+    [{ state: "waiting" }, "PR #42 waits for Finch's yes on 7ac412e. Don't merge yet."],
+    [{ state: "waiting", previous: "6ae32d9" + "b".repeat(33) }, "Finch's yes was for 6ae32d9. PR #42 now waits for its yes on 7ac412e."],
+    [{ state: "not-yet", reason: '이전 "결제"\n기록' }, 'Not yet from Finch: 이전 "결제"\n기록'],
+    [{ state: "yes" }, head],
+  ])("shows %j and only lets an approved head through", async (reply, expected) => {
+    const { report, text, code, requests, author } = await run(review, reply);
+    expect(text).toBe(expected);
+    expect(code === 0).toBe(reply.state === "yes");
+    expect(requests).toMatchObject([{ requiredCapabilities: [capability], body: {
+      agentId: author, readerId: "agent-finch", number: 42,
+    } }]);
+    expect(JSON.parse(JSON.stringify(report)).review).toMatchObject({ head, ...reply });
+  });
+  it("refuses a partial approval", async () => {
+    expect((await run(review, { state: "yes", head: "7ac412e" })).code).not.toBe(0);
+  });
+  it.each([["yes"], ["not-yet", "결제 내역"], ["not-yet", '  "first"\nsecond  ']])("answers %s without naming a caller", async (...answer) => {
+    const { requests, code, report } = await run(["answer", "17", ...answer], { state: answer[0], reason: answer[1] });
+    expect(requests[0].body).toEqual({ schemaVersion: 1, id: "17", answer: answer[0], ...(answer[1] && { reason: answer[1] }) });
+    expect(report.review.state).toBe(answer[0]);
+    expect(code).toBe(0);
+  });
+  it("gives the update step without asking an old backend", async () => {
+    for (const args of [review, ["answer", "17", "yes"]]) {
+      const { requests, code, text } = await run(args, {}, []);
+      expect(requests).toEqual([]);
+      expect(code).not.toBe(0);
+      expect(text).toBe("This Dure backend can't ask another agent yet. Update it.");
+    }
+  });
+  it("keeps the update advice if a profile overstates the backend", async () => {
+    const old = Object.assign(new Error("missing"), { code: "backend_transport_capability_missing" });
+    expect((await run(review, old)).text).toBe("This Dure backend can't ask another agent yet. Update it.");
+  });
+  it("does not send a remote answer from a gateway process", async () => {
+    const result = await run(["answer", "17", "yes"], { state: "yes" }, [capability], "ssh");
+    expect(result.requests).toEqual([]);
+    expect(result.code).not.toBe(0);
+    expect(result.text).toBe("Answer from the reader's own Chat or terminal on this computer.");
+  });
+  it.each([
+    { state: "yes", head: "7ac412e" }, { state: "yes", reader: 1 }, { state: "yes", id: "x" },
+    { state: "refused" }, { state: "not-yet" },
+    { state: "yes", schemaVersion: 2 }, null,
+  ])("reports a malformed reply as runs_response_invalid %j", async reply => {
+    const result = await run(review, reply);
+    expect(result.report.error?.code).toBe("runs_response_invalid");
+    expect(result.code).not.toBe(0);
+  });
+  it.each([
+    [{ state: "waiting", previous: "abcdef" }, "Finch's yes was for abcdef. PR #42 now waits for its yes on 7ac412e.", 2],
+    [{ state: "yes", proof: {} }, head, 0],
+  ])("leaves previous and proof to the backend for %j", async (reply, expected, exit) => {
+    const { text, code, report } = await run(review, reply);
+    expect(text).toBe(expected);
+    expect(code).toBe(exit);
+    expect(report.review).toMatchObject(reply);
+  });
+  it("names a non-default backend in a question and accepts a leading dash after --", async () => {
+    const result = await run([...review, "--backend", "work"], { state: "waiting" });
+    expect(result.requests[0].body.backend).toBe("work");
+    expect(RUNS_HELP).toContain("answer ID yes [--backend ID]");
+    expect(RUNS_HELP).toContain('not-yet -- "-');
+    const reply = await run(["answer", "17", "not-yet", "--json", "--", "-missing"], { state: "not-yet", reason: "-missing" });
+    expect(reply.requests[0].body.reason).toBe("-missing");
+  });
+  it("explains the explicit retry after uncertain typing", async () => {
+    const retry = await run(review, { state: "waiting", retried: true });
+    expect(retry.text).toContain("another reader");
+    expect(retry.text).toContain("again");
+  });
 });

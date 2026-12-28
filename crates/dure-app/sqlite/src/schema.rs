@@ -2168,6 +2168,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_RUNTIME_TRANSITIONS,
     CREATE_AGENT_RUNTIME_TRANSITIONS_ACTIVE_INDEX,
     crate::agent_runtime_transition::request_replay::CREATE_REQUEST_RECEIPTS,
+    crate::agent_runtime_at_rest::ADD_RESTART_OUTCOMES,
+    crate::agent_runtime_at_rest::INDEX_RESTART_OUTCOMES,
     CREATE_AGENT_RUNTIME_CLOSES,
     CREATE_AGENT_RUNTIME_CLOSES_ACTIVE_INDEX,
     ADD_AGENT_RUNTIME_CLOSE_RESTING_TURN,
@@ -2238,6 +2240,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::workflow_graph::execution_schema::EVENTS,
     crate::workflow_graph::execution_schema::ACTIVE_INDEX,
     crate::work_claims::CREATE_CLAIMS,
+    crate::work_claims::ADD_PROVEN_AGENT,
+    crate::work_claims::ADD_PROOF_UPDATED_AT,
     crate::child_result_policies::CREATE_CHILD_RESULT_POLICIES,
     crate::agent_manager_choices::CREATE_AGENT_MANAGER_CHOICES,
     crate::agent_recovery_pin::CREATE_PINS,
@@ -2253,6 +2257,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::pull_request_events::CREATE_DELIVERY_INDEX,
     crate::pull_request_events::CREATE_QUEUED_INDEX,
     crate::pull_request_events::CREATE_REVIEW_STARTS,
+    crate::pr_review::CREATE_QUESTIONS,
+    crate::pr_review::CREATE_MESSAGES,
+    crate::pr_review::PENDING,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -2288,6 +2295,11 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::remote_servers::CREATE_ALL[0],
     crate::remote_servers::CREATE_ALL[1],
     crate::agent_lifecycle::CREATE_AGENT_LIFECYCLES,
+    crate::agent_runtime_removal::CREATE_COMPLETED_REMOVAL_INDEX,
+    crate::agent_names::CREATE_GIVEN_NAME_INDEX,
+    crate::agent_spawn::CREATE_STATE_AGENT_NAME_INDEX,
+    crate::orchestration::message_progress::CREATE_OPENED_INTERACTION_INDEX,
+    crate::orchestration::message_progress::CREATE_DELIVERY_EVENT_CURSOR_INDEX,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4338,6 +4350,89 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     115,
                     statements,
                     "migrate_v114_to_v115",
+                )
+                .await?;
+            }
+            115 => {
+                let mut statements = Vec::new();
+                if !table_column_exists(
+                    pool,
+                    "agent_runtime_transition_requests",
+                    "restart_outcomes_json",
+                )
+                .await?
+                {
+                    statements.push(crate::agent_runtime_at_rest::ADD_RESTART_OUTCOMES);
+                }
+                statements.push(crate::agent_runtime_at_rest::INDEX_RESTART_OUTCOMES);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    115,
+                    116,
+                    &statements,
+                    "migrate_v115_to_v116",
+                )
+                .await?;
+            }
+            116 => {
+                // Indexes for occupied-name reads, given-name lookups and
+                // message-progress lookups (#4890). Purely additive.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    116,
+                    117,
+                    &[
+                        crate::agent_runtime_removal::CREATE_COMPLETED_REMOVAL_INDEX,
+                        crate::agent_names::CREATE_GIVEN_NAME_INDEX,
+                        crate::agent_spawn::CREATE_STATE_AGENT_NAME_INDEX,
+                        crate::orchestration::message_progress::CREATE_OPENED_INTERACTION_INDEX,
+                        crate::orchestration::message_progress::CREATE_DELIVERY_EVENT_CURSOR_INDEX,
+                    ],
+                    "migrate_v116_to_v117",
+                )
+                .await?;
+            }
+            117 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    117,
+                    118,
+                    &[
+                        crate::pr_review::CREATE_QUESTIONS,
+                        crate::pr_review::CREATE_MESSAGES,
+                        crate::pr_review::PENDING,
+                    ],
+                    "migrate_v117_to_v118",
+                )
+                .await?;
+            }
+            118 => {
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("proven_agent_id", crate::work_claims::ADD_PROVEN_AGENT),
+                    (
+                        "proof_updated_at_ms",
+                        crate::work_claims::ADD_PROOF_UPDATED_AT,
+                    ),
+                ] {
+                    if !table_column_exists(pool, "work_claims", column).await? {
+                        statements.push(statement);
+                    }
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    118,
+                    119,
+                    &statements,
+                    "migrate_v118_to_v119",
                 )
                 .await?;
             }

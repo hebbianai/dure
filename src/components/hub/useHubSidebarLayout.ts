@@ -21,16 +21,9 @@
  * it on catalog entries, separate from the durable placement projection, so
  * activity changes do not rewrite the phone's layout cache.
  *
- * # The title is the sidebar's title
- *
- * A row's title on the phone is whatever the laptop puts in this table; the
- * phone has no conversation of its own to read one from. So the table has to
- * carry the same title the sidebar draws, and for an agent with no open pane
- * that is not `agent.name`: the name is the worktree slug (`codex-14`), which
- * on the phone read as a list of branches. The sidebar resolves the unopened
- * row's title from the provider's conversation history and the live session
- * title (`unopenedAgentRows`); this hook resolves it the same way, from the
- * same inputs, so the two screens name the same session the same thing.
+ * The phone has no local conversation history. For agents without panes
+ * it needs the live or provider title here, otherwise it shows a list of
+ * worktree names such as codex-14.
  *
  * Titles change rarely — once when the conversation earns one — so carrying
  * them keeps to the change-only rule above.
@@ -94,7 +87,7 @@ import {
 	agentRowActivityAt,
 	agentRowPrompt,
 	indexUnopenedAgentConversations,
-	resolveUnopenedAgentPresentation,
+	resolveUnopenedAgentTitle,
 	unopenedAgentConversation,
 } from "@/lib/spaces/unopenedAgentPresentation";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -282,6 +275,10 @@ export function useHubSidebarLayoutForSpaces(
 		() => (agent: Agent) => {
 			const { displayState } = stateOf(agent);
 			const failed = isFailedDisplayState(displayState);
+			// One that goes on by itself after its limit's reset can go on now too.
+			const offered =
+				failed ||
+				(displayState === "waiting" && recoveryWaits[agent.id] !== undefined && recoveryFaults[agent.id] === undefined);
 			return {
 				...publishedWait(
 					recoveryWaits[agent.id],
@@ -293,8 +290,8 @@ export function useHubSidebarLayoutForSpaces(
 				limitResetsAtMs:
 					matchedLimitResetMs(displayState, runtimeStates[agent.sessionId], recoveryLimits[agent.id], Date.now()) ??
 					(failed ? chatLimits[agent.id]?.resetsAtMs : undefined),
-				goOnWithModel: failed ? modelOffers[agent.id]?.offer : undefined,
-				modelChangeWaits: failed ? modelOffers[agent.id]?.waits : undefined,
+				goOnWithModel: offered ? modelOffers[agent.id]?.offer : undefined,
+				modelChangeWaits: offered ? modelOffers[agent.id]?.waits : undefined,
 				// One that ended is told nothing any more; one that rests wakes.
 				goOnUntold: untoldAgents[agent.id] && (displayState !== "exited" || restingSince[agent.id] !== undefined),
 				restingSinceMs: restingSince[agent.id],
@@ -367,12 +364,12 @@ export function useHubSidebarLayoutForSpaces(
 				chatAgent: chatOwnedAgent(agent),
 				branch: branchOf(agent.id),
 				projectName: repository?.projectName ?? pathBasename(agent.worktreePath),
-				title: resolveUnopenedAgentPresentation({
+				title: resolveUnopenedAgentTitle({
 					agent,
 					liveConversationTitle: conversationTitle(agent.id),
 					liveSessionTitle: sessionTitle[agent.sessionId],
 					conversation: unopenedAgentConversation(conversationIndex, agent, project),
-				}).title,
+				}),
 				hostId: project?.sshHostId,
 				presentation: sessionPresentation({
 					kind: "agent", provider: agent.provider,

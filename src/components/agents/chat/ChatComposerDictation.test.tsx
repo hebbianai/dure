@@ -77,7 +77,7 @@ function Composer({
 		<div>
 			<ChatComposerDictationLine dictation={dictation} />
 			<output data-testid="draft">{draft}</output>
-			<ChatComposerDictationButton dictation={dictation} disabled={disabled} />
+			<ChatComposerDictationButton dictation={dictation} />
 		</div>
 	);
 }
@@ -204,6 +204,18 @@ describe("composer dictation", () => {
 			["error", t("agents.chat.dictation.failure.corrupt")],
 		]);
 		expect(off()).toBe(false);
+	});
+
+	it("returns to idle quietly when a download was cancelled from Settings", async () => {
+		const { provider, state } = fakeProvider({ model: "downloading" });
+		render(<Composer provider={provider} />);
+		await press();
+		state.status = { ...state.status, model: "missing", downloadFailure: "model_download_cancelled" };
+		await wait(600);
+		expect(toasts).toEqual([]);
+		expect(line()).toBeUndefined();
+		expect(off()).toBe(false);
+		expect(screen.getByTestId("draft").textContent).toBe("fix this");
 	});
 
 	it("says the microphone could not be used, and goes back to idle", async () => {

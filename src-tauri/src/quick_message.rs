@@ -20,7 +20,7 @@ use tauri_plugin_global_shortcut::Shortcut;
 // The box's window, whose page is `index.html?quickMessage=1`. Its label
 // lives in the file the quit-confirmation example builds on its own.
 pub(crate) use crate::durable_window_exit::QUICK_MESSAGE_LABEL;
-use crate::full_window::FullWindows;
+use crate::full_window::OpenedWindows;
 
 pub(crate) mod capture;
 #[cfg(any(target_os = "macos", test))]
@@ -1344,7 +1344,7 @@ fn press<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let _turn = lock(&state.turn);
     let quick = state.window(app)?;
     let full_window_open = app
-        .try_state::<FullWindows>()
+        .try_state::<OpenedWindows>()
         .is_some_and(|windows| windows.any_open().is_some());
     match pressed(
         shown(&state, quick.as_ref(), state.focus_just_taken()),
@@ -2021,8 +2021,8 @@ mod tests {
     fn only_a_full_window_sets_the_shortcut_or_shows_the_box() {
         let app = app();
         let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
-        create_window(&main, "win-9-9").unwrap();
-        let mut others = vec![app.get_webview_window("win-9-9").unwrap(), quick_box(&app)];
+        assert!(create_window(&main, "win-9-9").is_err());
+        let mut others = vec![window(&app, "win-9-9"), quick_box(&app)];
         for label in [
             "win-popout-desk-a",
             "win-session-agent-a",
@@ -2208,7 +2208,7 @@ mod tests {
         let quick = quick_box(&app);
         assert_eq!(quick.url().unwrap().query(), Some("quickMessage=1"));
         assert!(crate::full_window::caller(quick.as_ref()).is_none());
-        let windows = app.state::<FullWindows>();
+        let windows = app.state::<OpenedWindows>();
         assert!(!windows.admits(QUICK_MESSAGE_LABEL));
         assert_eq!(windows.any_open().as_deref(), Some(MAIN_WINDOW_LABEL));
 
@@ -2249,15 +2249,15 @@ mod tests {
         );
     }
 
-    /// A page that may open windows may name one `quick-message` while the
-    /// box is not built: that window is not the box, and Rust will not take it
-    /// for one.
+    /// No window may create `quick-message` from JS, and even an unrecorded
+    /// window under that label is not taken for the box.
     #[test]
     fn a_window_a_page_names_quick_message_is_not_the_box() {
         let app = app();
         let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
-        create_window(&main, QUICK_MESSAGE_LABEL).unwrap();
-        let named = app.get_webview_window(QUICK_MESSAGE_LABEL).unwrap();
+        let refused = create_window(&main, QUICK_MESSAGE_LABEL).unwrap_err();
+        assert!(refused.contains("not allowed"), "{refused}");
+        let named = window(&app, QUICK_MESSAGE_LABEL);
 
         assert_eq!(
             invoke(&named, "quick_message_resize", json!({ "height": 200.0 })),

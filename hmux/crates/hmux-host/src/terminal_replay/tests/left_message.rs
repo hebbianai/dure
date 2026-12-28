@@ -165,6 +165,18 @@ fn the_enter_of_a_message_left_on_the_line_is_written_again_once() {
     }
 }
 
+#[test]
+fn claude_still_waits_three_seconds_for_its_enter() {
+    let mut replay = at_its_prompt(IDLE);
+    submits(&mut replay, SubmitWrite::Admitted);
+    let start = Instant::now();
+    replay
+        .ingest_output_at(&input_box(30, 100, LEFT), start)
+        .unwrap();
+    assert!(!replay.claim_resubmit(start + Duration::from_millis(2999)));
+    assert!(replay.claim_resubmit(start + Duration::from_secs(3)));
+}
+
 /// Claude keeps a short rest of the text as it is, on rows of its own.
 #[test]
 fn a_message_of_several_rows_is_found_too() {
@@ -287,6 +299,7 @@ fn a_program_its_terminal_silences_gets_the_enter_once_too() {
         is_open_review: |_| false,
         ends_turn: |_| false,
         silenced: true,
+        menu_row: |_| None,
     });
     submits(&mut replay, SubmitWrite::Admitted);
     shows(&mut replay, LEFT);

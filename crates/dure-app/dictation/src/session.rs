@@ -63,6 +63,23 @@ impl Dictation {
         }
     }
 
+    /// Replaces the engine used for future recordings. Refuses while a
+    /// recording is open so switching never disrupts an active dictation.
+    /// Keeps the loaded model warm when the engine and model are unchanged.
+    pub fn set_engine(&mut self, engine: Arc<dyn Engine>) -> Result<(), DictationError> {
+        if self.recording.is_some() {
+            return Err(DictationError::AlreadyRecording);
+        }
+        if self.engine.id() == engine.id() && self.engine.model() == engine.model() {
+            return Ok(());
+        }
+        self.engine = engine;
+        self.model = None;
+        self.used = None;
+        self.pending = Weak::new();
+        Ok(())
+    }
+
     /// Starts listening. Refused before the microphone opens when the model
     /// that would read the speech is not here, so nobody talks to no one.
     /// The meter shows the recording without waiting for the model, and
@@ -189,7 +206,7 @@ impl Dictation {
             Err(DictationError::NotRecording)
         } else if has_voice {
             transcriber
-                .transcribe(&speech, live.phrase(), stop)
+                .transcribe(&speech, live.phrase(crate::PhraseEnd::Cut), stop)
                 .map(Some)
         } else {
             Ok(None)
@@ -679,6 +696,124 @@ mod tests {
         bench.dictation.start(&Stop::default()).unwrap();
         bench.dictation.finish(&Stop::default()).unwrap();
         assert_eq!(bench.loads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn switching_models_while_idle_applies_to_the_next_turn_and_never_disrupts_an_active_recording()
+    {
+        const OTHER_MODEL: ModelDescriptor = ModelDescriptor {
+            file_name: "other.bin",
+            url: "",
+            // `printf other | sha256sum`
+            sha256: "d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa",
+            bytes: 5,
+        };
+        struct OtherEngine {
+            loads: Arc<AtomicUsize>,
+            readings: Arc<AtomicUsize>,
+        }
+        impl Engine for OtherEngine {
+            fn id(&self) -> &'static str {
+                "first"
+            }
+            fn model(&self) -> &'static ModelDescriptor {
+                &OTHER_MODEL
+            }
+            fn load(&self, model: &[u8]) -> Result<Box<dyn Transcriber>, DictationError> {
+                self.loads.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(FakeTranscriber(
+                    String::from_utf8_lossy(model).into_owned(),
+                    self.readings.clone(),
+                )))
+            }
+        }
+
+        let mut bench = bench(voice());
+        put(&bench);
+        let other_loads = Arc::new(AtomicUsize::new(0));
+        let other = Arc::new(OtherEngine {
+            loads: other_loads.clone(),
+            readings: bench.readings.clone(),
+        });
+        let other_path = bench.dictation.store.path(other.as_ref());
+        std::fs::write(&other_path, b"other").unwrap();
+
+        // Warm the first model and confirm setting the same model keeps it warm.
+        bench.dictation.start(&Stop::default()).unwrap();
+        assert_eq!(
+            bench.dictation.finish(&Stop::default()).unwrap().text,
+            "model heard 16000 samples"
+        );
+        let same_engine = Arc::clone(&bench.dictation.engine);
+        bench.dictation.set_engine(same_engine).unwrap();
+        assert!(bench.dictation.model.is_some());
+
+        // Switching while recording is refused without disrupting the active turn.
+        bench.dictation.start(&Stop::default()).unwrap();
+        assert_eq!(
+            bench.dictation.set_engine(other.clone()),
+            Err(DictationError::AlreadyRecording)
+        );
+        assert_eq!(
+            bench.dictation.finish(&Stop::default()).unwrap().text,
+            "model heard 16000 samples"
+        );
+        assert_eq!(bench.loads.load(Ordering::SeqCst), 1);
+
+        // Switching once idle unloads the old model and loads the new one on next start.
+        bench.dictation.set_engine(other).unwrap();
+        assert!(bench.dictation.model.is_none());
+        bench.dictation.start(&Stop::default()).unwrap();
+        assert_eq!(
+            bench.dictation.finish(&Stop::default()).unwrap().text,
+            "other heard 16000 samples"
+        );
+        assert_eq!(other_loads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn switching_models_after_cancel_does_not_rejoin_the_previous_models_load() {
+        const OTHER_MODEL: ModelDescriptor = ModelDescriptor {
+            file_name: "other.bin",
+            url: "",
+            sha256: "d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa",
+            bytes: 5,
+        };
+        struct OtherEngine {
+            readings: Arc<AtomicUsize>,
+        }
+        impl Engine for OtherEngine {
+            fn id(&self) -> &'static str {
+                "first"
+            }
+            fn model(&self) -> &'static ModelDescriptor {
+                &OTHER_MODEL
+            }
+            fn load(&self, model: &[u8]) -> Result<Box<dyn Transcriber>, DictationError> {
+                Ok(Box::new(FakeTranscriber(
+                    String::from_utf8_lossy(model).into_owned(),
+                    self.readings.clone(),
+                )))
+            }
+        }
+
+        let (mut bench, resume) = loading_bench(voice(), false);
+        bench.dictation.start(&Stop::default()).unwrap();
+        bench.dictation.cancel();
+
+        let other = Arc::new(OtherEngine {
+            readings: bench.readings.clone(),
+        });
+        let other_path = bench.dictation.store.path(other.as_ref());
+        std::fs::write(&other_path, b"other").unwrap();
+        bench.dictation.set_engine(other).unwrap();
+
+        bench.dictation.start(&Stop::default()).unwrap();
+        assert_eq!(
+            bench.dictation.finish(&Stop::default()).unwrap().text,
+            "other heard 16000 samples"
+        );
+        resume.send(()).unwrap();
     }
 
     #[cfg(feature = "microphone")]

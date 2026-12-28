@@ -253,6 +253,19 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("expectedJournalRevision").is_some(),
         capability: "agent_runtime.transition.keep_current_login.v1",
     },
+    // The same from a terminal to the other provider's terminal: a backend
+    // with only the entry below refuses it. The first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| {
+            body.get("targetProviderId").is_some()
+                && body
+                    .get("targetInteractionProfile")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("native_cli")
+        },
+        capability: "agent_runtime.transition.provider_move.terminal.v1",
+    },
     // A move to another provider's Chat, which stays the same agent (#2857);
     // an older backend refuses the field.
     BodyCapability {
@@ -846,6 +859,7 @@ mod tests {
                 "provider_credential_profile.rename",
                 "provider_credential_profile.servers.copy",
                 "provider_credential_profile.servers.list",
+                "storage.conversations.inspect",
             ]
         );
         for operation in &local {
@@ -892,6 +906,7 @@ mod tests {
             "provider_credential_profile.forget.v1",
             "provider_credential_profile.rename.v1",
             "provider_credential_profile.servers.v1",
+            "storage.conversations.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
         }
@@ -1047,6 +1062,17 @@ mod tests {
                 &serde_json::json!({"agentId": "agent-1", "targetProviderId": "codex"})
             ),
             Some("agent_runtime.transition.provider_move.v1")
+        );
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({
+                    "agentId": "agent-1",
+                    "targetProviderId": "codex",
+                    "targetInteractionProfile": "native_cli"
+                })
+            ),
+            Some("agent_runtime.transition.provider_move.terminal.v1")
         );
         assert_eq!(
             super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),

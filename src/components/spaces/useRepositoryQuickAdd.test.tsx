@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 	message: vi.fn(),
 	showErrorToast: vi.fn(),
 	prepare: vi.fn(),
+	supports: vi.fn(),
 	runPrepared: vi.fn(),
 	addAgent: vi.fn(),
 	ensureRuntime: vi.fn(),
@@ -56,8 +57,7 @@ vi.mock("@/lib/agents/addAgentCanonicalRun", () => ({
 		cause !== null &&
 		(cause as { details?: { retry?: string } }).details?.retry ===
 			"same_intent",
-	supportsCanonicalAddAgentRun: (policy: { project: { kind: string } }) =>
-		policy.project.kind === "local",
+	supportsCanonicalAddAgentRun: mocks.supports,
 }));
 vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
 	openTerminalOnDesktop: mocks.openTerminalOnDesktop,
@@ -86,7 +86,7 @@ const project = {
 	kind: "local" as const,
 	isRepo: true,
 };
-const target = { label: "Repo", path: "/repo" };
+const target = { path: "/repo" };
 
 describe("repository quick Add Agent action", () => {
 	afterEach(() => vi.unstubAllEnvs());
@@ -104,6 +104,7 @@ describe("repository quick Add Agent action", () => {
 	beforeEach(() => {
 		for (const mock of Object.values(mocks)) mock.mockReset();
 		mocks.readSshHosts.mockReturnValue([]);
+		mocks.supports.mockImplementation((policy) => policy.project.kind === "local");
 		// This window shows the Space: what is asked for opens here.
 		mocks.withDesktopDockview.mockImplementation((_id: string, action: () => void) =>
 			action(),
@@ -325,11 +326,12 @@ describe("repository quick Add Agent action", () => {
 		expect(mocks.addAgent).toHaveBeenCalledTimes(2);
 	});
 
-	it("still opens explicit options without registering an SSH agent", () => {
+	it("opens options when the local provider cannot launch directly", async () => {
+		mocks.supports.mockReturnValue(false);
 		const openDialog = vi.fn();
 		const { result } = renderHook(() => useRepositoryQuickAdd(openDialog));
-		act(() =>
-			result.current.onAddRepositoryAgentWithOptions(
+		await act(() =>
+			result.current.onAddRepositoryAgent(
 				"space-1",
 				target,
 				"codex",

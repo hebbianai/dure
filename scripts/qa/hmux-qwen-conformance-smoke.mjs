@@ -1,3 +1,5 @@
+// Set DURE_QA_HMUX_RUNTIME, DURE_QA_HMUX_BIN and DURE_QA_QWEN_BIN to the
+// three programs. Set DURE_QA_QWEN_VERSION=0.24.0 for the compatibility run.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -5,7 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
-import { cargoArtifact, run } from "./managed-provider-fixture.mjs";
+import { cargoArtifact, checkSubmittedMessages, run } from "./managed-provider-fixture.mjs";
 import { prepareQwenExtension } from "../../crates/dure-app/resources/managed-qwen-extension.mjs";
 
 const execute = promisify(execFile);
@@ -70,6 +72,11 @@ let active;
 let releaseModel;
 const server = http.createServer(async (request, response) => {
   try {
+    // The CLI probes model discovery before trust. This fixture offers
+    // only chat completions, for the explicit model in the launch plan.
+    if (request.method === "GET" && ["/v1/models", "/props"].includes(request.url)) {
+      response.writeHead(404); response.end(); return;
+    }
     let bytes = "";
     for await (const chunk of request) bytes += chunk;
     const body = JSON.parse(bytes);
@@ -79,7 +86,7 @@ const server = http.createServer(async (request, response) => {
     await new Promise((resolve) => { releaseModel = resolve; });
     if (response.destroyed) return;
     const responses = (body.messages ?? []).filter((message) => message.role === "tool");
-    const permissionCase = ["default", "auto_edit", "yolo"].includes(active.name);
+    const permissionCase = !active.checkingMessages && ["default", "auto_edit", "yolo"].includes(active.name);
     let call;
     if (permissionCase && responses.length === 0) {
       call = { name: "write_file", arguments: JSON.stringify({ file_path: active.editPath, content: "fixture edit\n" }) };
@@ -145,9 +152,12 @@ try {
   const originalSettings = fs.readFileSync(path.join(profile, "settings.json"), "utf8");
   environment.DURE_QWEN_HOOK_PATH = prepareQwenExtension(control, environment);
   evidence.version = (await execute(qwen, ["--version"], { env: environment, cwd: workspace, timeout: 20_000 })).stdout.trim();
-  assert.equal(evidence.version, "0.24.0", "requalify explicitly when upgrading the fixture CLI");
+  const expectedVersion = process.env.DURE_QA_QWEN_VERSION ?? "0.33.1";
+  assert(["0.33.1", "0.24.0"].includes(expectedVersion), "unqualified Qwen version");
+  assert.equal(evidence.version, expectedVersion, "requalify explicitly when upgrading the fixture CLI");
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   environment.OPENAI_BASE_URL = `http://127.0.0.1:${server.address().port}/v1`;
+  const title = "Fix login bug";
   let original;
   let decoy;
   for (const name of ["initial", "default", "auto_edit", "yolo", "decoy", "resume",
@@ -161,7 +171,7 @@ try {
       editPath: path.join(workspace, `${name}-edit.txt`), shellPath: path.join(workspace, `${name}-shell.txt`),
       shellStartedPath: path.join(workspace, `${name}-shell-started`),
       shellReleasePath: path.join(workspace, `${name}-shell-release`),
-      arguments: plan.arguments.map((argument) => argument === "__DURE_RESUME__" ? original.session_id : argument),
+      arguments: plan.arguments.map((argument) => argument === "__DURE_RESUME__" ? original.conversation_id : argument),
     };
     evidence.cases.push(active);
     const request = Buffer.from(JSON.stringify({
@@ -174,9 +184,11 @@ try {
     }));
     const frame = Buffer.alloc(4 + request.length);
     frame.writeUInt32BE(request.length); request.copy(frame, 4);
+    // A Host started from another Qwen's shell must give its own editor a clean launch.
+    const launchEnv = name === "initial" ? { ...environment, QWEN_CODE: "1" } : environment;
     const created = await new Promise((resolve, reject) => {
       const child = execFile(runtime, ["--no-autostart", "internal-hmux-managed-create"],
-        { env: environment, cwd: workspace, encoding: "buffer", timeout: 20_000 },
+        { env: launchEnv, cwd: workspace, encoding: "buffer", timeout: 20_000 },
         (error, stdout) => error ? reject(error) : resolve(JSON.parse(stdout.subarray(4).toString())));
       child.stdin.end(frame);
     });
@@ -197,16 +209,17 @@ try {
     }, "provider executable");
     const events = () => readEvents().slice(active.eventOffset);
     const current = () => command(["session", "show", session.session_id]);
-    // Qwen goes on while its hook's report is still on the way to the Host.
-    const reported = (activity) => waitFor(async () => {
-      const state = (await current()).agentRuntimeState;
-      return state?.activity === activity && state;
-    }, `${name}: Host activity ${activity}`);
+    const waitForWork = (label) => waitFor(async () => {
+      const observed = (await current()).agentRuntimeState;
+      return observed?.activity === "working" && observed.source === "provider_event"
+        && observed.attention === "none" && observed;
+    }, name + ": " + label);
     const advanceModel = async () => {
       await waitFor(() => releaseModel, `${name}: model request started`);
-      const state = await reported("working");
+      const state = await waitForWork("model work must reach Host activity");
       (active.working ??= []).push(state);
-      assert.equal(state.source, "provider_event");
+      assert.equal(state?.activity, "working", "Qwen model work must reach Host activity");
+      assert.equal(state?.source, "provider_event");
       assert.equal(state.attention, "none");
       const release = releaseModel; releaseModel = undefined; release();
     };
@@ -216,8 +229,12 @@ try {
       "--expected-fence-json", JSON.stringify(fence), "--key", "Enter"]);
     const approve = async () => {
       await waitFor(async () => (await screen()).toLowerCase().includes("allow once"), `${name}: permission menu rendered`);
-      const blocked = await reported("waiting");
+      const blocked = await waitFor(async () => {
+        const observed = (await current()).agentRuntimeState;
+        return observed?.attention === "approval_required" && observed;
+      }, name + ": permission request must reach the Host");
       (active.blocked ??= []).push(blocked);
+      assert.equal(blocked.activity, "waiting");
       assert.equal(blocked.attention, "approval_required");
       await enter();
     };
@@ -252,9 +269,21 @@ try {
     } else {
       assert.equal(sent.receipt.state, "written_to_pty");
     }
-    const started = await waitFor(() => events().find((event) => event.hook_event_name === "SessionStart"), `${name}: session start`);
+    const restarted = name === "initial" && evidence.version === "0.33.1";
+    const starts = () => events().filter((event) => event.hook_event_name === "SessionStart");
+    const started = await waitFor(() => starts()[restarted ? 1 : 0], name + ": session start");
+    if (restarted) {
+      const first = starts()[0];
+      const end = events().find((event) => event.hook_event_name === "SessionEnd");
+      assert.equal(end?.session_id, first.session_id);
+      assert.equal(end.reason, "prompt_input_exit");
+      assert.equal(started.source, "startup");
+      assert.notEqual(started.session_id, first.session_id);
+    }
     active.sessionId = started.session_id;
     await advanceModel();
+    const submitted = await waitFor(() => events().find((event) => event.hook_event_name === "UserPromptSubmit"), name + ": submitted");
+    assert.equal(submitted.session_id, started.session_id);
     if (name === "default") {
       await waitFor(() => notifications().length === 1, "default: edit approval requested");
       assert(!fs.existsSync(active.editPath), "default must wait for edit approval");
@@ -270,7 +299,7 @@ try {
       }
       await waitFor(() => fs.existsSync(active.shellStartedPath), `${name}: shell started`);
       // Observe the held tool after the provider has accepted permission.
-      active.executingShell = (await current()).agentRuntimeState;
+      active.executingShell = await waitForWork("approved shell work must reach Host activity");
       fs.writeFileSync(active.shellReleasePath, "release");
       await waitFor(() => fs.existsSync(active.shellPath), `${name}: shell executed`);
       assert.equal(fs.readFileSync(active.editPath, "utf8"), "fixture edit\n");
@@ -294,6 +323,13 @@ try {
         (error, output) => error ? reject(error) : resolve(assert.equal(output, "{}")));
       child.stdin.end(JSON.stringify(input));
     });
+    if (restarted) {
+      await invokeHook(starts()[0]);
+      await invokeHook({ ...submitted, session_id: starts()[0].session_id });
+      const after = await current();
+      assert.deepEqual(after.agentRuntimeState, active.settled, "late reports cannot reopen the first turn");
+      assert.deepEqual(after.providerConversationIdentity, settled.providerConversationIdentity);
+    }
     await invokeHook(ended);
     assert.equal((await current()).agentRuntimeState.turn_completed_count, "1", "replayed completion must be idempotent");
     const subagentTranscript = path.join(workspace, `${name}-subagent.jsonl`);
@@ -320,11 +356,18 @@ try {
     const header = JSON.parse(active.transcript.split("\n")[0]);
     assert.equal(header.sessionId, started.session_id);
     active.startedAt = header.timestamp;
-    if (name === "initial") original = ended;
+    if (name === "initial") {
+      original = settled.providerConversationIdentity;
+      await command(["command-input", "--target", session.session_id,
+        "--expected-fence-json", JSON.stringify(fence), "--text", `/rename ${title}`]);
+      await waitFor(async () => (await screen()).includes(`> /rename ${title}`), "rename draft rendered");
+      await enter();
+      await waitFor(async () => (await screen()).includes(`─ ${title} ──`), "named editor rendered");
+    }
     if (name === "decoy") decoy = ended;
     if (name === "resume") {
-      assert.notEqual(original.session_id, decoy.session_id);
-      assert.equal(started.session_id, original.session_id, "resume must select the exact original, not the newer decoy");
+      assert.notEqual(original.conversation_id, decoy.session_id);
+      assert.equal(started.session_id, original.conversation_id, "resume must select the exact original, not the newer decoy");
       assert.equal(started.source, "resume");
       assert(Date.parse(evidence.cases.find((entry) => entry.name === "decoy").startedAt)
         > Date.parse(evidence.cases[0].startedAt), "the decoy must actually be newer");
@@ -346,6 +389,23 @@ try {
       active.repeated = (await current()).agentRuntimeState;
       assert.equal(active.repeated.activity, "waiting");
       assert.equal(active.repeated.attention, "none");
+    }
+    if (["auto_edit", "yolo", "resume", "repeat"].includes(name)) {
+      if (name === "resume") {
+        await waitFor(async () => (await screen()).includes(`─ ${title} ──`), "resumed editor retains its name");
+      }
+      active.checkingMessages = true;
+      await checkSubmittedMessages({
+        command, session, fence, waitFor, advanceModel, modelRequests: evidence.modelRequests,
+        duringWork: "DURE_DURING_WORK_".padEnd(3000, "x"),
+        largeOnly: name === "repeat" ? undefined : `DURE_LARGE_${name}_`,
+        prompt: ({ body }) => {
+          const content = body.messages.findLast((message) => message.role === "user").content;
+          const text = Array.isArray(content) ? content.map((part) => part.text).join("") : content;
+          // 0.33.1 encloses the expanded paste and appends its clipboard instructions.
+          return /^<clipboard-paste>\n([\s\S]*)\n<\/clipboard-paste>\nEach block delimited by (?:(?!DURE_)[\s\S])*$/u.exec(text)?.[1] ?? text;
+        },
+      });
     }
     await quit();
     active.passed = true;

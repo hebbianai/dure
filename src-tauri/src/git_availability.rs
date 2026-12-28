@@ -37,8 +37,11 @@ fn local_command() -> CommandSpec {
     };
     #[cfg(windows)]
     let mut command = {
-        let mut command = CommandSpec::new("cmd.exe");
-        command.args(["/D", "/C", "git --version"]);
+        let mut command = CommandSpec::new("git");
+        command.arg("--version");
+        if let Some(path) = hebbian_bounded_process::person_launch::search_path() {
+            command.env("PATH", path);
+        }
         command
     };
     command.capture_stderr(true).on_output_limit(OutputLimitAction::TerminateProcessTree);
@@ -47,15 +50,13 @@ fn local_command() -> CommandSpec {
 
 fn observe_local(command: &CommandSpec, timeout: Duration) -> GitAvailability {
     match hebbian_bounded_process::run(command, timeout, 8 * 1024) {
-        Ok(output) => {
-            let code = output.status.code().unwrap_or(-1);
-            // cmd.exe reserves 9009 for a command it could not find.
-            #[cfg(windows)]
-            if code == 9009 {
-                return GitAvailability::Missing;
-            }
-            observation(code, &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr))
-        }
+        Ok(output) => observation(
+            output.status.code().unwrap_or(-1),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        ),
+        #[cfg(windows)]
+        Err(hebbian_bounded_process::CommandFailure::ProgramNotFound) => GitAvailability::Missing,
         Err(error) => GitAvailability::Unknown {
             detail: format!("Git availability check failed: {}", error.stage()),
         },

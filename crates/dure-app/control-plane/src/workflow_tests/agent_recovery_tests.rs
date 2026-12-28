@@ -2,7 +2,9 @@ mod chat_limits;
 mod parent_account;
 mod passing_fault;
 mod provider_choice;
+mod provider_lookup;
 mod quota_group;
+mod recovery_group_identity;
 
 use super::*;
 use crate::agent_conversation::{
@@ -61,6 +63,7 @@ struct RecoveryRuntime {
     store: Arc<SqliteDomainStore>,
     registry: Arc<AgentConversationRuntimeRegistry>,
     commands: Arc<RecoveryCommands>,
+    login_probe: StdMutex<Option<provider_lookup::Probe>>,
     stops: AtomicUsize,
     opens: AtomicUsize,
     attaches: AtomicUsize,
@@ -95,9 +98,26 @@ impl StructuredProviderRuntime for RecoveryRuntime {
         &'a self,
         _: &'a ProviderIdV1,
         login: &'a AgentExecutionProfileV1,
-        _: std::time::Duration,
+        within: std::time::Duration,
     ) -> StructuredProviderRuntimeFuture<'a, bool> {
+        if let Some(probe) = self.login_probe.lock().unwrap().clone() {
+            return Box::pin(async move { probe.confirm(within).await });
+        }
         Box::pin(async move { Ok(login.reference_id() != Some("unconfirmed")) })
+    }
+
+    fn login_catalog<'a>(
+        &'a self,
+        _: &'a ProviderIdV1,
+        _: &'a AgentExecutionProfileV1,
+    ) -> StructuredProviderRuntimeFuture<'a, Option<Vec<Value>>> {
+        if matches!(
+            *self.login_probe.lock().unwrap(),
+            Some(provider_lookup::Probe::SignedOut)
+        ) {
+            return Box::pin(async { Err(crate::codex_structured_connection::signed_out()) });
+        }
+        Box::pin(async { Ok(None) })
     }
 
     fn open(
@@ -426,6 +446,7 @@ fn run_chat(
         store: Arc::clone(&state.store),
         registry: Arc::clone(&registry),
         commands: Arc::new(RecoveryCommands::default()),
+        login_probe: StdMutex::default(),
         stops: AtomicUsize::new(0),
         opens: AtomicUsize::new(0),
         attaches: AtomicUsize::new(0),
@@ -943,6 +964,33 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
         .and_then(AgentRecoveryAttemptV1::into_conversation)
         .unwrap();
     assert_eq!(receipt.continuation.unwrap().intent.input, record.input);
+}
+
+#[tokio::test]
+async fn schedule_prune_leaves_a_turn_held_by_recovery_and_a_chat_moved_to_another_account() {
+    use dispatch_stop_tests::schedule_prune::{cleanup, register_chat};
+    for by_recovery in [true, false] {
+        let (root, state, _, agent) = recovery_fixture(false).await;
+        register_chat(&root, &state, &agent).await;
+        let reason = if by_recovery {
+            state
+                .store
+                .prepare_agent_recovery(&agent, now_ms().unwrap(), None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                crate::agent_recovery::holds_turn(&state, &agent)
+                    .await
+                    .unwrap()
+            );
+            "working"
+        } else {
+            switch_to_first_account(&state, &agent, "switch").await;
+            "history"
+        };
+        assert_eq!(cleanup(&state).await["reason"], reason);
+    }
 }
 
 /// The failed turn stays a conversation's last one when its agent moves to
@@ -6626,4 +6674,23 @@ async fn first_setup_allows_chat_to_sleep_and_wake() {
     .await
     .unwrap();
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn schedule_prune_keeps_a_sleeping_blocked_chat_waiting_for_a_reset() {
+    use dispatch_stop_tests::schedule_prune::{cleanup, record_limit, register_chat};
+    let reset = now_ms().unwrap() + 60 * 60 * 1000;
+    let (root, state, _, agent) =
+        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset)).await;
+    register_chat(&root, &state, &agent).await;
+    record_limit(&state).await;
+    let hold = crate::agent_recovery::advance(&state, &agent)
+        .await
+        .unwrap();
+    assert!(matches!(
+        hold,
+        crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_)
+    ));
+    put_to_rest(&state, &agent, "sleep").await;
+    assert_eq!(cleanup(&state).await["reason"], "working");
 }

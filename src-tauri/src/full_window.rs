@@ -1,14 +1,16 @@
-//! The app's full workspace windows: `main`, and each window a Desktop tab is
-//! torn out into.
+//! The app's product windows: `main`, each full window a Desktop tab is torn
+//! out into, and each secondary window (popout, diff, session, source control,
+//! presentation) opened by typed role.
 //!
-//! Rust opens them itself and keeps a record of them until their windows are
-//! destroyed. It mints a torn-out window's label (`win-<unix ms>-<n>`, the
-//! shape `isFullDesktopWindowLabel` reads in the frontend). Capabilities grant
-//! commands by label pattern, and a page that may create windows can give one
-//! any label, `main` included once main is closed, so a command meant only for
-//! full windows is in [`FULL_WINDOW_COMMANDS`], or asks [`caller`] itself.
+//! Rust opens every product window itself and tracks it by label and typed role
+//! in [`OpenedWindows`] until its window is destroyed. It mints a torn-out
+//! window's label (`win-<unix ms>-<n>`, the shape `isFullDesktopWindowLabel`
+//! reads in the frontend). Commands meant only for full windows are in
+//! [`FULL_WINDOW_COMMANDS`] (or ask [`caller`] itself), and commands meant for
+//! windows that hold agent panes (`Main`, `Desktop`, `Popout`, `SessionWindow`)
+//! are in [`PANE_WINDOW_COMMANDS`]. Neither checks label prefixes.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::ipc::Invoke;
 use tauri::utils::config::{Config, WindowConfig};
 use tauri::{
-    AppHandle, Manager, Runtime, TitleBarStyle, Url, Webview, WebviewUrl, WebviewWindow,
+    AppHandle, Manager, Monitor, Runtime, TitleBarStyle, Url, Webview, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 
@@ -26,39 +28,96 @@ pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 pub(crate) const PRESENTATION_WINDOW_LABEL: &str = "win-presentation";
 const SOURCE_CONTROL_WINDOW_LABEL: &str = "win-source-control";
 const MAX_WINDOW_LABEL_BYTES: usize = 128;
+/// Share of the calling window's display work area a new presentation window
+/// covers when no saved frame overrides it.
+const PRESENTATION_WORK_AREA_SHARE: f64 = 0.9;
 
-/// The full windows Rust opened and whose windows still exist.
+/// Which product window role Rust opened for a label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenedWindowRole {
+    /// The primary full workspace window (`main`).
+    Main,
+    /// A torn-out full workspace window (`win-<unix ms>-<n>`).
+    Desktop,
+    /// One Space's panes without sidebar or Desktop bar (`win-popout-<id>`).
+    Popout,
+    /// One agent's diff review (`win-diff-<id>`).
+    Diff,
+    /// One agent's Terminal or Chat in a large window (`win-session-<id>`).
+    SessionWindow,
+    /// The single source control mirror window (`win-source-control`).
+    SourceControl,
+    /// The single file presentation window (`win-presentation`).
+    Presentation,
+}
+
+impl OpenedWindowRole {
+    pub(crate) const fn is_full(self) -> bool {
+        matches!(self, Self::Main | Self::Desktop)
+    }
+
+    pub(crate) const fn holds_panes(self) -> bool {
+        matches!(
+            self,
+            Self::Main | Self::Desktop | Self::Popout | Self::SessionWindow
+        )
+    }
+}
+
+/// Every product window Rust opened and whose window still exists, keyed by
+/// its label and typed role.
 #[derive(Default)]
-pub(crate) struct FullWindows {
-    opened: Mutex<HashSet<String>>,
+pub(crate) struct OpenedWindows {
+    opened: Mutex<HashMap<String, OpenedWindowRole>>,
+    /// Serializes secondary window open-or-reveal so concurrent requests for
+    /// the same role race cleanly without duplicating creation. Never acquired
+    /// by `forget_destroyed`, which runs on the main thread.
+    secondary_open: Mutex<()>,
     next: AtomicU64,
 }
 
-impl FullWindows {
-    /// Whether `label` names a full workspace window Rust opened and that has
-    /// not been destroyed.
-    pub(crate) fn admits(&self, label: &str) -> bool {
-        self.opened().contains(label)
+impl OpenedWindows {
+    /// The typed role Rust recorded for `label`, if that window still exists.
+    pub(crate) fn role(&self, label: &str) -> Option<OpenedWindowRole> {
+        self.opened().get(label).copied()
     }
 
-    /// Records the window Rust has just opened under `label`. One destroyed
-    /// before this stays out: Tauri lets a window go before its `Destroyed`
-    /// listeners run, so it is gone by the time this looks.
-    fn record<R: Runtime>(&self, app: &AppHandle<R>, label: &str) {
-        self.opened().insert(label.to_owned());
+    /// Whether `label` names a full workspace window (`Main` or `Desktop`) Rust
+    /// opened and that has not been destroyed.
+    pub(crate) fn admits(&self, label: &str) -> bool {
+        self.role(label).is_some_and(OpenedWindowRole::is_full)
+    }
+
+    /// Whether `label` names a product window Rust opened that shows agent
+    /// panes (`Main`, `Desktop`, `Popout`, or `SessionWindow`).
+    pub(crate) fn holds_panes(&self, label: &str) -> bool {
+        self.role(label).is_some_and(OpenedWindowRole::holds_panes)
+    }
+
+    /// Records the window Rust has just opened under `label` with `role`. One
+    /// destroyed before this stays out: Tauri lets a window go before its
+    /// `Destroyed` listeners run, so it is gone by the time this looks.
+    fn record<R: Runtime>(&self, app: &AppHandle<R>, label: &str, role: OpenedWindowRole) {
+        self.opened().insert(label.to_owned(), role);
         if app.get_webview_window(label).is_none() {
             self.forget(label);
         }
     }
 
     /// A full window open now: main while it is, otherwise one torn out of
-    /// it. A request every window hears needs only one to reach them.
+    /// it. Secondary windows are never returned. A request every window hears
+    /// needs only one full window to reach them.
     pub(crate) fn any_open(&self) -> Option<String> {
         let opened = self.opened();
-        if opened.contains(MAIN_WINDOW_LABEL) {
+        if opened.get(MAIN_WINDOW_LABEL) == Some(&OpenedWindowRole::Main) {
             return Some(MAIN_WINDOW_LABEL.to_owned());
         }
-        opened.iter().min().cloned()
+        opened
+            .iter()
+            .filter(|(_, role)| role.is_full())
+            .map(|(label, _)| label)
+            .min()
+            .cloned()
     }
 
     fn next_label(&self) -> String {
@@ -74,8 +133,14 @@ impl FullWindows {
         self.opened().remove(label);
     }
 
-    fn opened(&self) -> MutexGuard<'_, HashSet<String>> {
+    fn opened(&self) -> MutexGuard<'_, HashMap<String, OpenedWindowRole>> {
         self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn secondary_open(&self) -> MutexGuard<'_, ()> {
+        self.secondary_open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -85,8 +150,8 @@ fn minted_label(unix_ms: u128, count: u64) -> String {
 
 /// Rust has opened `main` from the app's configuration.
 pub(crate) fn main_opened<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(windows) = app.try_state::<FullWindows>() {
-        windows.record(app, MAIN_WINDOW_LABEL);
+    if let Some(windows) = app.try_state::<OpenedWindows>() {
+        windows.record(app, MAIN_WINDOW_LABEL, OpenedWindowRole::Main);
     }
 }
 
@@ -113,24 +178,19 @@ pub(crate) fn reopen_main<R: Runtime>(app: &AppHandle<R>) {
 pub(crate) fn caller<R: Runtime>(webview: &Webview<R>) -> Option<String> {
     let label = webview.label();
     let full_window = webview
-        .try_state::<FullWindows>()
+        .try_state::<OpenedWindows>()
         .is_some_and(|windows| windows.admits(label));
     (full_window && shows_own_page(webview)).then(|| label.to_owned())
 }
 
 /// Whether `webview` shows agents' panes: a full window, a popout, or a session
-/// window, which shows one agent large. The last two are known by their label
-/// alone; no other window can give a new window such a label because Rust opens
-/// secondary windows by typed role (`open_secondary_window`) and only `main`
-/// keeps `core:webview:allow-create-webview-window` (`capabilities/window-creation.json`).
+/// window opened by Rust and showing the app's own page.
 fn holds_panes<R: Runtime>(webview: &Webview<R>) -> bool {
-    let labelled = ["win-popout-", "win-session-"].iter().any(|prefix| {
-        webview
-            .label()
-            .strip_prefix(prefix)
-            .is_some_and(|rest| !rest.is_empty())
-    });
-    caller(webview).is_some() || (labelled && shows_own_page(webview))
+    let label = webview.label();
+    let pane_window = webview
+        .try_state::<OpenedWindows>()
+        .is_some_and(|windows| windows.holds_panes(label));
+    pane_window && shows_own_page(webview)
 }
 
 pub(crate) fn shows_own_page<R: Runtime>(webview: &Webview<R>) -> bool {
@@ -203,6 +263,10 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "dure_previous_backend_check",
     "dure_previous_backend_end",
     "telemetry_set_choice",
+    "dictation_models",
+    "dictation_model_select",
+    "dictation_model_remove",
+    "dictation_model_download_cancel",
     "notification_request_authorization",
     "notification_open_settings",
     "open_privacy_pane",
@@ -276,7 +340,7 @@ fn desktop_url(desktop_id: &str) -> WebviewUrl {
     app_url(&[("desktop", desktop_id)])
 }
 
-fn main_window_config<'a>(
+pub(crate) fn main_window_config<'a>(
     config: &'a Config,
     unavailable: &str,
 ) -> Result<&'a WindowConfig, String> {
@@ -333,8 +397,7 @@ pub(crate) enum SecondaryWindowRole {
     Presentation,
 }
 
-/// Optional size and placement for a secondary window (saved frame or
-/// display-relative presentation geometry).
+/// Optional saved size and placement for a secondary window.
 #[derive(Debug, Default, Clone, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SecondaryWindowFrame {
@@ -383,6 +446,7 @@ pub(crate) struct SecondaryWindowOpened {
 #[derive(Debug, Clone, PartialEq)]
 struct SecondaryWindowSpec {
     label: String,
+    role: OpenedWindowRole,
     url: WebviewUrl,
     width: f64,
     height: f64,
@@ -416,6 +480,7 @@ fn secondary_window_spec(role: SecondaryWindowRole) -> Result<SecondaryWindowSpe
     match role {
         SecondaryWindowRole::Popout { desktop_id } => Ok(SecondaryWindowSpec {
             label: secondary_label("win-popout-", &desktop_id)?,
+            role: OpenedWindowRole::Popout,
             url: app_url(&[("popout", &desktop_id)]),
             width: 1200.0,
             height: 820.0,
@@ -426,6 +491,7 @@ fn secondary_window_spec(role: SecondaryWindowRole) -> Result<SecondaryWindowSpe
         }),
         SecondaryWindowRole::Diff { agent_id } => Ok(SecondaryWindowSpec {
             label: secondary_label("win-diff-", &agent_id)?,
+            role: OpenedWindowRole::Diff,
             url: app_url(&[("diff", &agent_id)]),
             width: 1100.0,
             height: 860.0,
@@ -456,6 +522,7 @@ fn secondary_window_spec(role: SecondaryWindowRole) -> Result<SecondaryWindowSpe
             }
             Ok(SecondaryWindowSpec {
                 label,
+                role: OpenedWindowRole::SessionWindow,
                 url: app_url(&params),
                 width: 1180.0,
                 height: 880.0,
@@ -467,6 +534,7 @@ fn secondary_window_spec(role: SecondaryWindowRole) -> Result<SecondaryWindowSpe
         }
         SecondaryWindowRole::SourceControl => Ok(SecondaryWindowSpec {
             label: SOURCE_CONTROL_WINDOW_LABEL.to_owned(),
+            role: OpenedWindowRole::SourceControl,
             url: app_url(&[("panel", "source-control")]),
             width: 980.0,
             height: 720.0,
@@ -477,6 +545,7 @@ fn secondary_window_spec(role: SecondaryWindowRole) -> Result<SecondaryWindowSpe
         }),
         SecondaryWindowRole::Presentation => Ok(SecondaryWindowSpec {
             label: PRESENTATION_WINDOW_LABEL.to_owned(),
+            role: OpenedWindowRole::Presentation,
             url: app_url(&[("panel", "presentation")]),
             width: 1280.0,
             height: 860.0,
@@ -486,6 +555,69 @@ fn secondary_window_spec(role: SecondaryWindowRole) -> Result<SecondaryWindowSpe
             standard_title_bar: false,
         }),
     }
+}
+
+/// Physical work area and scale factor of a display, used to size a new
+/// presentation window in logical points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MonitorWorkArea {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale_factor: f64,
+}
+
+impl MonitorWorkArea {
+    fn from_monitor(monitor: &Monitor) -> Self {
+        let area = monitor.work_area();
+        Self {
+            x: area.position.x,
+            y: area.position.y,
+            width: area.size.width,
+            height: area.size.height,
+            scale_factor: monitor.scale_factor(),
+        }
+    }
+}
+
+/// Logical frame for a new presentation window: 90% of the calling window's
+/// display work area, centred on it, respecting the role's minimum size unless
+/// the display itself is smaller. Returns `None` without a usable display so
+/// the role's OS-centred fallback applies.
+fn presentation_window_frame(
+    monitor: Option<MonitorWorkArea>,
+    min_width: f64,
+    min_height: f64,
+) -> Option<SecondaryWindowFrame> {
+    let monitor = monitor?;
+    if !monitor.scale_factor.is_finite()
+        || monitor.scale_factor <= 0.0
+        || monitor.width == 0
+        || monitor.height == 0
+    {
+        return None;
+    }
+    let area_x = f64::from(monitor.x) / monitor.scale_factor;
+    let area_y = f64::from(monitor.y) / monitor.scale_factor;
+    let area_w = f64::from(monitor.width) / monitor.scale_factor;
+    let area_h = f64::from(monitor.height) / monitor.scale_factor;
+    let width = (area_w * PRESENTATION_WORK_AREA_SHARE)
+        .max(min_width.min(area_w))
+        .round();
+    let height = (area_h * PRESENTATION_WORK_AREA_SHARE)
+        .max(min_height.min(area_h))
+        .round();
+    let x = (area_x + (area_w - width) / 2.0).round();
+    let y = (area_y + (area_h - height) / 2.0).round();
+    Some(SecondaryWindowFrame {
+        width: Some(width),
+        height: Some(height),
+        x: Some(x),
+        y: Some(y),
+        center: false,
+        maximized: false,
+    })
 }
 
 fn positive_finite(value: Option<f64>) -> Option<f64> {
@@ -569,19 +701,42 @@ pub(crate) fn open_desktop_window<R: Runtime>(
         return Err("desktop_id_required".to_owned());
     }
     let app = window.app_handle();
-    let windows = app.state::<FullWindows>();
+    let windows = app.state::<OpenedWindows>();
     let label = windows.next_label();
     let config = full_window_config(app.config(), &label, desktop_url(&desktop_id), title)?;
     WebviewWindowBuilder::from_config(app, &config)
         .and_then(WebviewWindowBuilder::build)
         .map_err(|error| format!("full_window_unavailable: {error}"))?;
-    windows.record(app, &label);
+    windows.record(app, &label, OpenedWindowRole::Desktop);
     Ok(())
 }
 
-/// Opens a secondary window (popout, diff, session, source control or
-/// presentation) by typed role, or reports that its window already exists.
-/// Only windows that hold panes may ask.
+/// Whether a window with this config is to be maximized only once it is open;
+/// the config then no longer asks for it. On macOS tauri-runtime-wry 2.12
+/// places a window again after it has begun to maximize it, which leaves it at
+/// full size on the corner it had before, where macOS no longer takes it for
+/// maximized.
+fn maximize_once_open(config: &mut WindowConfig, places_again: bool) -> bool {
+    places_again && std::mem::take(&mut config.maximized)
+}
+
+/// Shows, unminimizes and focuses a secondary window in Rust so callers do not
+/// follow `open_secondary_window` with separate window-control round-trips.
+fn reveal_window<R: Runtime>(window: &WebviewWindow<R>) {
+    if let Err(error) = window.show() {
+        eprintln!("[window] {} was not shown: {error}", window.label());
+    }
+    if let Err(error) = window.unminimize() {
+        eprintln!("[window] {} was not unminimized: {error}", window.label());
+    }
+    if let Err(error) = window.set_focus() {
+        eprintln!("[window] {} was not focused: {error}", window.label());
+    }
+}
+
+/// Atomically opens a secondary window (popout, diff, session, source control
+/// or presentation) by typed role, or reveals its existing window when `focus`
+/// is true. Only windows that hold panes may ask.
 #[tauri::command(async)]
 pub(crate) fn open_secondary_window<R: Runtime>(
     window: WebviewWindow<R>,
@@ -593,31 +748,66 @@ pub(crate) fn open_secondary_window<R: Runtime>(
         return Err("pane_window_required".to_owned());
     }
     let spec = secondary_window_spec(role)?;
+    let mut options = options.unwrap_or_default();
     let app = window.app_handle();
-    if app.get_webview_window(&spec.label).is_some() {
+    let windows = app.state::<OpenedWindows>();
+    let _open = windows.secondary_open();
+    if let Some(existing) = app.get_webview_window(&spec.label) {
+        if options.focus {
+            reveal_window(&existing);
+        }
         return Ok(SecondaryWindowOpened {
             label: spec.label,
             created: false,
         });
     }
-    let config = secondary_window_config(app.config(), &spec, title, options.unwrap_or_default())?;
+    if spec.role == OpenedWindowRole::Presentation && options.frame.is_none() {
+        let monitor = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|monitor| MonitorWorkArea::from_monitor(&monitor));
+        options.frame = presentation_window_frame(monitor, spec.min_width, spec.min_height);
+    }
+    let focus = options.focus;
+    let mut config = secondary_window_config(app.config(), &spec, title, options)?;
+    let maximize = maximize_once_open(&mut config, cfg!(target_os = "macos"));
     match WebviewWindowBuilder::from_config(app, &config).and_then(WebviewWindowBuilder::build) {
-        Ok(_) => Ok(SecondaryWindowOpened {
-            label: spec.label,
-            created: true,
-        }),
-        Err(_) if app.get_webview_window(&spec.label).is_some() => Ok(SecondaryWindowOpened {
-            label: spec.label,
-            created: false,
-        }),
-        Err(error) => Err(format!("secondary_window_unavailable: {error}")),
+        Ok(opened) => {
+            windows.record(app, &spec.label, spec.role);
+            // The window is open, at the frame it goes back to, also when this
+            // fails.
+            if let Some(Err(error)) = maximize.then(|| opened.maximize()) {
+                eprintln!("[window] {} was not maximized: {error}", spec.label);
+            }
+            if focus {
+                reveal_window(&opened);
+            }
+            Ok(SecondaryWindowOpened {
+                label: spec.label,
+                created: true,
+            })
+        }
+        Err(error) => {
+            if let Some(existing) = app.get_webview_window(&spec.label) {
+                if focus {
+                    reveal_window(&existing);
+                }
+                Ok(SecondaryWindowOpened {
+                    label: spec.label,
+                    created: false,
+                })
+            } else {
+                Err(format!("secondary_window_unavailable: {error}"))
+            }
+        }
     }
 }
 
-/// Keeps the record of full windows for the app's commands.
+/// Keeps the record of opened product windows for the app's commands.
 pub(crate) fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
-        .manage(FullWindows::default())
+        .manage(OpenedWindows::default())
         .on_window_event(forget_destroyed)
 }
 
@@ -625,7 +815,7 @@ pub(crate) fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builde
 /// same name is not taken for it.
 fn forget_destroyed<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
     if matches!(event, WindowEvent::Destroyed) {
-        window.state::<FullWindows>().forget(window.label());
+        window.state::<OpenedWindows>().forget(window.label());
     }
 }
 

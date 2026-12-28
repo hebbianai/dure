@@ -46,7 +46,7 @@ use super::attached_pictures::AttachedPictures;
 use super::host::{InboxWakes, LocalBox, RecordedConversations};
 use super::permission::{self, PhonePermission};
 use super::record_images::{RecordImages, RecordKey};
-use super::session_route::{ROUTES_FILES, route_files};
+use super::session_route::{OFFERS_ROUTED_FILES, route_files};
 use super::watched_rows;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::paste::NotRouted;
@@ -189,7 +189,7 @@ pub fn offers_question_answer(
 
 /// Whether the catalog offers pictures with a prompt (`AgentPromptV2`): a
 /// chat this desktop serves, on a computer that routes a picture to where
-/// the session's program reads it (`session_route::ROUTES_FILES`). Its
+/// the session's program reads it (`session_route::OFFERS_ROUTED_FILES`). Its
 /// agents read a picture by path, as they read a paste into the desktop's
 /// composer (`prompt_images`).
 #[must_use]
@@ -198,7 +198,7 @@ pub fn offers_prompt_images(
     provider_id: &str,
     lifecycle: &SessionLifecycle,
 ) -> bool {
-    ROUTES_FILES && offers_conversation(session_class, provider_id, lifecycle)
+    OFFERS_ROUTED_FILES && offers_conversation(session_class, provider_id, lifecycle)
 }
 
 /// Whether the catalog offers a prompt during a turn: a chat this desktop
@@ -249,6 +249,7 @@ pub struct TranscriptRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PromptRequest {
+    pub keep_during_handover: bool,
     pub workspace_id: String,
     pub session_id: String,
     pub text: String,
@@ -1492,6 +1493,13 @@ impl ConversationSink for LocalConversations {
                 return refusal;
             }
         };
+        let _guard = match self.local.prompt_guard(&request, permission) {
+            Ok(guard) => guard,
+            Err(answer) => {
+                let _ = surface.detach();
+                return answer;
+            }
+        };
         // Where the session's program reads the pictures, once the prompt can
         // go: an SSH hop in its terminal gets its own copy.
         let text = match delivered_text(&catalog, &request, permission) {
@@ -2046,6 +2054,7 @@ mod tests {
             text: "Run the tests".into(),
             expected_terminal_epoch: "terminal-1".into(),
             expected_conversation_id: None,
+            keep_during_handover: false,
             attachments: Vec::new(),
         }
     }
