@@ -186,6 +186,7 @@ async fn team_chat_stays_when_the_last_phone_goes() {
 /// What was saved for phones goes with the last one, and the hub goes by none of
 /// it when the next backend starts. The open app's sidebar and choices are not
 /// asked for again: the next phone gets them.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_saved_for_phones_goes_with_the_last_one() {
     let dure_home = tempfile::tempdir().unwrap();
@@ -377,6 +378,7 @@ async fn a_note_that_a_phone_outdates_goes() {
 
 /// A home whose folder others may read is broken until that is put right. A
 /// phone that pairs meanwhile, over the link its code keeps up, is not cut off.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_that_pairs_while_the_home_is_broken_stays() {
     use std::os::unix::fs::PermissionsExt as _;

@@ -312,14 +312,12 @@ async fn recovery_pool_fixture_on(
         .parent()
         .unwrap()
         .join("accounts");
-    fs::create_dir_all(&accounts_root).unwrap();
-    fs::set_permissions(&accounts_root, fs::Permissions::from_mode(0o700)).unwrap();
+    dure_private_files::create_private_folders(&accounts_root).unwrap();
     let mut pool = Vec::new();
     for reference in accounts {
         let directory_name = format!("{provider}-{reference}");
         let profile_directory = accounts_root.join(&directory_name);
-        fs::create_dir(&profile_directory).unwrap();
-        fs::set_permissions(&profile_directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&profile_directory).unwrap();
         let profile = state
             .credential_profiles
             .register(
@@ -351,13 +349,11 @@ async fn recovery_pool_fixture_on(
     for reference in accounts {
         if provider == "antigravity" {
             let folder = accounts_root.join(format!("antigravity-{reference}"));
-            let [gemini, login] = dure_app::provider_account_invocation_v1(provider)
+            let [_, login] = dure_app::provider_account_invocation_v1(provider)
                 .unwrap()
                 .login_directories(&folder);
-            fs::create_dir_all(login.join("cache")).unwrap();
-            for directory in [&gemini, &login] {
-                fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-            }
+            dure_private_files::create_private_folders(&login).unwrap();
+            fs::create_dir(login.join("cache")).unwrap();
             fs::write(
                 login.join("cache/onboarding.json"),
                 json!({"onboardingComplete": *reference != "new"}).to_string(),
@@ -2664,8 +2660,7 @@ async fn recovery_skips_signed_out_full_and_same_logins_the_app_observed() {
         |_, home| {
             let write = |path: std::path::PathBuf, value: serde_json::Value| {
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(&path, value.to_string()).unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                crate::fixture_files::write_private(&path, value.to_string());
             };
             let limit = |used: f64| {
                 json!([{"limitId": "codex", "usedPercent": used, "resetsAt": now + 600,
@@ -2731,7 +2726,7 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
                 "resetsAt": now + hours * 3600})
         };
         let path = home.join("claude-usage-snapshots.json");
-        fs::write(
+        crate::fixture_files::write_private(
             &path,
             json!({"schemaVersion": 1, "snapshots": [
                 {"credentialId": "fable-full", "capturedAt": now - 10, "attemptedAt": now - 10,
@@ -2746,9 +2741,7 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
                 ]},
             ]})
             .to_string(),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        );
         // Every login answers signed in, without running Claude Code.
         state.credential_profiles = Arc::new(
             provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
@@ -2829,7 +2822,7 @@ async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
                         "error": null, "windows": windows})
                 };
                 let path = home.join("claude-usage-snapshots.json");
-                fs::write(
+                crate::fixture_files::write_private(
                     &path,
                     json!({"schemaVersion": 1, "snapshots": [
                         reading(None, 50.0, Some(100.0), 60),
@@ -2837,9 +2830,7 @@ async fn a_suggested_account_was_read_for_the_limit_the_agent_stopped_at() {
                         reading(Some("working"), 5.0, Some(0.0), 160),
                     ]})
                     .to_string(),
-                )
-                .unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                );
                 for id in ["first", "working"] {
                     let login = home.join(format!("accounts/claude-{id}/.credentials.json"));
                     fs::write(login, b"{}").unwrap();
@@ -3033,10 +3024,7 @@ async fn a_turn_claude_began_after_the_limit(
     ));
     let accounts = root.path().join("accounts");
     let account = accounts.join("claude-test");
-    fs::create_dir_all(&account).unwrap();
-    for directory in [&accounts, &account] {
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    dure_private_files::create_private_folders(&account).unwrap();
     let profile = state
         .credential_profiles
         .register(
@@ -5682,7 +5670,7 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
         |state, home| {
             logins_signed_in(state, home);
             let snapshot = home.join("claude-usage-snapshots.json");
-            fs::write(
+            crate::fixture_files::write_private(
                 &snapshot,
                 json!({"schemaVersion":1, "snapshots":[{
                     "credentialId":"home", "capturedAt":now/1000-10, "attemptedAt":now/1000-10,
@@ -5690,9 +5678,7 @@ async fn launch_account_cloud_reads_the_candidates_own_trust_without_preparing_i
                         "resetsAt":now/1000+600}]
                 }]})
                 .to_string(),
-            )
-            .unwrap();
-            fs::set_permissions(snapshot, fs::Permissions::from_mode(0o600)).unwrap();
+            );
             false
         },
         None,
@@ -5757,12 +5743,10 @@ async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
                 ),
                 snapshot("roomy", json!([window("week", "weekly", 40.0, 100)])),
             ]);
-            fs::write(
+            crate::fixture_files::write_private(
                 &path,
                 json!({"schemaVersion":1, "snapshots":snapshots}).to_string(),
-            )
-            .unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            );
             for id in accounts {
                 let account = home.join(format!("accounts/claude-{id}"));
                 fs::write(account.join(".credentials.json"), b"{}").unwrap();
@@ -5824,12 +5808,10 @@ async fn codex_cloud_takes_another_account_only_where_the_project_ran_before() {
         };
         let path = home.join("codex-usage-snapshots.json");
         let snapshots = [snapshot("fresh", 5.0, 1), snapshot("used-before", 40.0, 5)];
-        fs::write(
+        crate::fixture_files::write_private(
             &path,
             json!({"schemaVersion":1, "snapshots":snapshots}).to_string(),
-        )
-        .unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        );
         false
     })
     .await;
@@ -6136,13 +6118,14 @@ async fn a_late_start_after_an_account_move_keeps_the_goal_active() {
         .registry
         .retire(&binding.interaction_session_id, &binding.runtime)
         .unwrap();
-    let path = root.path().join("late.sock");
-    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let path = crate::fixture_stream::endpoint(root.path(), "late.sock");
+    let listener = dure_backend_client::local_stream::LocalListener::bind(&path).unwrap();
     let (release, released) = tokio::sync::oneshot::channel();
     let peer = tokio::spawn(async move {
-        let mut socket = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
-            .await
-            .unwrap();
+        let mut socket =
+            tokio_tungstenite::accept_async(crate::fixture_stream::accepted(&listener).await)
+                .await
+                .unwrap();
         let request: Value =
             serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(request["method"], "turn/start");
