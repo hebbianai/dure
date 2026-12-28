@@ -23,8 +23,12 @@ impl Speech {
     }
 
     pub(crate) fn from_prefix(captured: &Captured, end: usize) -> Self {
+        Self::from_frames(captured, &captured.samples[..end])
+    }
+
+    fn from_frames(captured: &Captured, frames: &[f32]) -> Self {
         let channels = usize::from(captured.channels.max(1));
-        let mono: Vec<f32> = captured.samples[..end]
+        let mono: Vec<f32> = frames
             .chunks_exact(channels)
             .map(|frame| frame.iter().sum::<f32>() / channels as f32)
             .collect();
@@ -96,7 +100,9 @@ impl Pause {
                     && self.scanned >= frame * FRAMES_PER_SECOND * 20;
                 self.waiting_for_voice = false;
                 self.quiet = 0;
-                if gap {
+                // A signal present on just one channel can fall below
+                // the voice threshold in mono. Keep it with the phrase.
+                if gap && audible(Speech::from_frames(sound, moment).samples()) {
                     return Some(self.scanned - frame);
                 }
                 continue;

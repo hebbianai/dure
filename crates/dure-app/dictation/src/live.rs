@@ -419,6 +419,21 @@ mod tests {
     }
 
     #[test]
+    fn a_brief_gap_needs_a_word_that_survives_the_mix_to_mono() {
+        let mut live = Live::default();
+        let mut input = audio(20_000, 40);
+        input.channels = 2;
+        input.samples = input.samples.into_iter().flat_map(|v| [v, v]).collect();
+        for _ in 0..200 * 16 {
+            input.samples.extend([0.0032, 0.0]);
+        }
+        let read = live.poll(|| Some(input)).unwrap();
+        assert_eq!(read.reading, Reading::Preview);
+        let rest = live.end(audio(0, 0), &Stop::default());
+        assert_eq!(rest.samples().len(), 20_240 * 16);
+    }
+
+    #[test]
     fn an_incomplete_frame_after_quiet_is_not_speech() {
         let mut input = audio(0, 320);
         input.samples.push(0.00225);
