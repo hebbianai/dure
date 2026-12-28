@@ -216,7 +216,7 @@ async fn all_settled(
     let check = |seqs, posted, deleted| {
         settled(state, opened, &row.conversation, &id, seqs, posted, deleted)
     };
-    let stands = opened.input_stands(row.conversation.clone(), newest.seq);
+    let stands = opened.message_stands(row.conversation.clone(), newest.seq);
     let deleted = !stands.await.map_err(personal_error)?;
     let mut since = check(vec![newest.seq], 0, deleted).await?;
     if since.unconfirmed {
@@ -1087,6 +1087,53 @@ pub(super) async fn posted(
                 .iter()
                 .filter_map(|(item, reason)| notice(&item.principal, reason)),
         );
+    }
+}
+
+/// A deleted message starts no later turn. What still waits of it in the
+/// queue of an agent's conversation is taken back, as the person's "take
+/// back" does, whatever its delivery says by now: the route may be handing
+/// it on. What a turn took, typed text and a Session's inbox are past
+/// taking back, and stay as they are. Where a take-back fails, the list's
+/// row goes on saying that the message waits.
+pub(super) async fn deleted(
+    state: &ServiceState,
+    opened: &Opened,
+    conversation: ResourceId,
+    seq: u64,
+) {
+    let Ok((withdraw, retractions)) = opened.deleted_deliveries(conversation, seq).await else {
+        return;
+    };
+    let mut touched = !withdraw.is_empty();
+    for delivery in &withdraw {
+        let Ok(agent) = AgentIdV1::new(delivery.agent.as_str()) else {
+            continue;
+        };
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids).await;
+    }
+    for mut retraction in retractions {
+        while matches!(
+            retracted_chat_input(state, opened, &retraction).await,
+            Ok(Some(crate::agent_inbox::Handed::Withdrawn))
+        ) {
+            if opened.unqueue(retraction.clone()).await.is_err() {
+                break;
+            }
+            touched = true;
+            let Ok(Some(next)) = opened.delivery_by_id(retraction.id.clone()).await else {
+                break;
+            };
+            if next.state != DeliveryState::Pending {
+                break;
+            }
+            retraction = next;
+        }
+    }
+    if touched {
+        // A row may have read its wait while the queue still held it.
+        state.phone_hub.personal_progress.invalidate();
     }
 }
 

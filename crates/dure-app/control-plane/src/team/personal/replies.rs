@@ -229,18 +229,16 @@ impl Opened {
         Ok(waiting)
     }
 
-    /// Whether the person's message `seq` is still there: they have not
-    /// deleted it.
-    pub(crate) async fn input_stands(
+    /// Whether the message `seq` is still there: nobody deleted it.
+    pub(crate) async fn message_stands(
         &self,
         conversation: ResourceId,
         seq: u64,
     ) -> Result<bool, PersonalError> {
-        let person = self.person.clone();
         self.look(move |facts| {
             facts
                 .message(&conversation, seq)
-                .is_some_and(|m| m.author == person && m.deleted_at_ms.is_none())
+                .is_some_and(|message| message.deleted_at_ms.is_none())
         })
         .await
     }

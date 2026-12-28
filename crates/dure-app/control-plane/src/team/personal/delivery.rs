@@ -1,9 +1,9 @@
 //! The existing delivery records behind a page the personal workspace
 //! authorized. Inbox progress and reply correlation share these identities.
 
-use dure_team::conversation::Delivery;
+use dure_team::conversation::{Delivery, DeliveryState};
 use dure_team::host::{Change, Served};
-use dure_team::id::ResourceId;
+use dure_team::id::{DeliveryId, ResourceId};
 
 use super::{Opened, PersonalError};
 
@@ -97,6 +97,50 @@ impl Opened {
             )
         });
         super::refused_as_unavailable(kept.await.map_err(PersonalError::Store)?)
+    }
+
+    pub(crate) async fn delivery_by_id(
+        &self,
+        id: DeliveryId,
+    ) -> Result<Option<Delivery>, PersonalError> {
+        self.look(move |facts| facts.delivery(&id)).await
+    }
+
+    /// Deliveries for a deleted message: prior versions whose queued Chat inputs
+    /// can be withdrawn, plus pending retraction notices that stay queued until
+    /// their prior input itself is withdrawn.
+    pub(crate) async fn deleted_deliveries(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<(Vec<Delivery>, Vec<Delivery>), PersonalError> {
+        self.look(move |facts| {
+            let mut withdraw = Vec::new();
+            let mut retractions = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for latest in facts.message_deliveries(&conversation, seq) {
+                let mut current = Some(latest);
+                while let Some(delivery) = current {
+                    if !seen.insert(delivery.id.clone()) {
+                        break;
+                    }
+                    let previous = delivery
+                        .update
+                        .as_ref()
+                        .and_then(|update| update.previous.clone());
+                    if delivery.retracted() && previous.is_some() {
+                        if delivery.state == DeliveryState::Pending {
+                            retractions.push(delivery);
+                        }
+                    } else {
+                        withdraw.push(delivery);
+                    }
+                    current = previous.and_then(|id| facts.delivery(&id));
+                }
+            }
+            (withdraw, retractions)
+        })
+        .await
     }
 
     pub(crate) async fn message_deliveries(

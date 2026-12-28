@@ -180,15 +180,15 @@ fn backend_for_build(_own_executable: &Path) -> Option<BackendProgram> {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    use dure_backend_client::local_stream::LocalListener;
     use serde_json::json;
-    use tokio::net::UnixListener;
 
     /// The descriptor of a backend this test process serves at `socket`,
     /// running the binary it runs.
     pub(crate) fn served_here(root: &Path, socket: &Path) -> ServiceDescriptor {
-        use std::os::unix::fs::MetadataExt as _;
         let executable = dunce::canonicalize(std::env::current_exe().unwrap()).unwrap();
-        let file = std::fs::metadata(&executable).unwrap();
+        let file = dure_private_files::Entry::at(&executable).unwrap();
+        let (device, inode) = file.node_id();
         serde_json::from_value(json!({
             "schemaVersion": crate::SERVICE_DESCRIPTOR_SCHEMA_VERSION,
             "backendId": crate::BACKEND_ID,
@@ -197,9 +197,9 @@ pub(crate) mod test_support {
             "databasePath": root.join("application-state.sqlite3"),
             "controlPlaneIdentity": {
                 "executablePath": executable,
-                "executableDevice": file.dev().to_string(),
-                "executableInode": file.ino().to_string(),
-                "executableSize": file.size().to_string(),
+                "executableDevice": device.to_string(),
+                "executableInode": inode.to_string(),
+                "executableSize": file.metadata().len().to_string(),
                 "executableModified": "0:0",
                 "executableSha256": "a".repeat(64)
             },
@@ -214,20 +214,23 @@ pub(crate) mod test_support {
     /// A stand-in for the backend being replaced: this process, answering
     /// each request at `socket` with `result` as a stopping backend does.
     pub(crate) fn answering(socket: &Path, result: Value) -> tokio::task::JoinHandle<()> {
-        serving(UnixListener::bind(socket).unwrap(), result, true)
+        serving(LocalListener::bind(socket).unwrap(), result, true)
     }
 
     /// One answering from `listener`, which closes each connection at once
     /// when `waits` is false.
     pub(crate) fn serving(
-        listener: UnixListener,
+        listener: LocalListener,
         result: Value,
         waits: bool,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else {
+                let Ok(peer) = listener.accept().await else {
                     return;
+                };
+                let Ok(mut stream) = peer.check().await else {
+                    continue;
                 };
                 let mut line = [0_u8; 1024];
                 let _ = stream.read(&mut line).await;
@@ -245,8 +248,11 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{answering, exact_peers, served_here, serving};
+    #[cfg(unix)]
+    use super::test_support::serving;
+    use super::test_support::{answering, exact_peers, served_here};
     use super::*;
+    use crate::fixture_stream::endpoint;
     use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
     use hmux_client::ProcessDescriptor;
     use serde_json::json;
@@ -272,6 +278,7 @@ mod tests {
     }
 
     /// The same pid, used by another process.
+    #[cfg(unix)]
     fn another_use_of(proven: &Proven) -> Proven {
         let mut other = proven.clone();
         other.process = other.process.another_generation();
@@ -286,7 +293,7 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("old.sock");
+        let socket = endpoint(root.path(), "old.sock");
         let served = answering(&socket, given_to_lead(&this_process()));
         let here = served_here(root.path(), &socket);
         assert_eq!(prove(&socket, &here, &own_executable()).await, None);
@@ -299,7 +306,7 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("old.sock");
+        let socket = endpoint(root.path(), "old.sock");
         let served = answering(&socket, given_to_lead(&this_process()));
 
         let proven = prove(
@@ -328,7 +335,7 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("old.sock");
+        let socket = endpoint(root.path(), "old.sock");
         let served = answering(&socket, json!({ "schemaVersion": 1, "status": "stopping" }));
 
         let proven = prove(
@@ -370,13 +377,14 @@ mod tests {
     /// A process that isn't the one the descriptor names, or isn't a Dure
     /// backend, or a socket bound at another path, is no proof; and an answer
     /// from another process than the proven one carries nothing.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_peer_that_was_not_proven_hands_over_nothing() {
         if !exact_peers() {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("old.sock");
+        let socket = endpoint(root.path(), "old.sock");
         let served = answering(&socket, given_to_lead(&this_process()));
         let here = served_here(root.path(), &socket);
         let proven = prove(&socket, &here, &own_executable()).await.unwrap();
@@ -414,14 +422,19 @@ mod tests {
             assert_eq!(prove_as(&socket, &here, &release).await, None);
         }
         assert_eq!(
-            prove(&root.path().join("nobody.sock"), &here, &own_executable()).await,
+            prove(
+                &endpoint(root.path(), "nobody.sock"),
+                &here,
+                &own_executable()
+            )
+            .await,
             None
         );
 
         // A socket bound elsewhere and moved to the path.
         let elsewhere = root.path().join("elsewhere.sock");
         let moved = root.path().join("moved.sock");
-        let listener = tokio::net::UnixListener::bind(&elsewhere).unwrap();
+        let listener = dure_backend_client::local_stream::LocalListener::bind(&elsewhere).unwrap();
         std::fs::rename(&elsewhere, &moved).unwrap();
         let moved_served = serving(listener, given_to_lead(&this_process()), true);
         assert_eq!(
@@ -439,7 +452,7 @@ mod tests {
         moved_served.abort();
 
         // The same process, at another path than the one it was proven at.
-        let other = root.path().join("other.sock");
+        let other = endpoint(root.path(), "other.sock");
         let other_served = answering(&other, given_to_lead(&this_process()));
         let (_, from_other) = exchange(&other, "{}\n", Some(&proven), 64 * 1024)
             .await
@@ -482,8 +495,8 @@ mod tests {
     #[tokio::test]
     async fn an_answer_whose_sender_had_gone_when_it_was_read_hands_over_nothing() {
         let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("old.sock");
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let socket = endpoint(root.path(), "old.sock");
+        let listener = dure_backend_client::local_stream::LocalListener::bind(&socket).unwrap();
         let served = serving(listener, given_to_lead(&this_process()), false);
         let proven = prove(
             &socket,
@@ -508,7 +521,7 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let first = root.path().join("first.sock");
+        let first = endpoint(root.path(), "first.sock");
         let served = answering(&first, given_to_lead(&this_process()));
         let proven = prove(&first, &served_here(root.path(), &first), &own_executable()).await;
         let (answer, _) = exchange(&first, "{}\n", proven.as_ref(), 64 * 1024)
@@ -518,7 +531,7 @@ mod tests {
         second_backend.take_carried(hosts_in(&answer));
         served.abort();
 
-        let second = root.path().join("second.sock");
+        let second = endpoint(root.path(), "second.sock");
         let served = answering(
             &second,
             json!({ "status": "stopping", "startedHosts": second_backend.to_carry() }),
@@ -575,7 +588,7 @@ mod tests {
             .parse::<SecRequirement>()
             .unwrap();
         let root = tempfile::tempdir().unwrap();
-        let socket = root.path().join("old.sock");
+        let socket = endpoint(root.path(), "old.sock");
         let served = answering(&socket, json!({}));
         let stream = connect_to_own(&socket).await.unwrap();
         assert!(BackendProgram::ThisBuild.prove(&stream, &socket).is_some());

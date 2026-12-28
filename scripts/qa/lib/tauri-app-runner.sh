@@ -89,6 +89,7 @@ process_group_runner="$repo_root/scripts/qa/lib/owned-process-group.mjs"
 launch_owner_guard_runner="$repo_root/scripts/qa/lib/launch-owner-guard.mjs"
 hmux_session_cleanup_runner="$repo_root/scripts/qa/lib/isolated-hmux-session-cleanup.mjs"
 root_retirement_runner="$repo_root/scripts/qa/lib/isolated-root-retirement.mjs"
+webkit_store_runner="$repo_root/scripts/qa/lib/webkit-stores.mjs"
 retirement_journal_root="$artifact_root/cleanup-transactions"
 hmux_cli=${DURE_QA_HMUX_CLI:-${HEBBIAN_QA_HMUX_CLI:-}}
 hmux_runtime=${DURE_QA_HMUX_RUNTIME:-${HEBBIAN_QA_HMUX_RUNTIME:-}}
@@ -581,6 +582,15 @@ cleanup() {
       cleanup_failed=1
     fi
   fi
+  # The storage smoke also launches native fixtures under the client owner.
+  # macOS can verify both exits even when root retirement is unsupported.
+  if [ "$dev_cleanup_observed" -eq 1 ] && [ -n "$dev_exit_receipt" ] &&
+    [ "$client_cleanup_observed" -eq 1 ]; then
+    # Give WebKit's separate networking process up to three seconds to release files.
+    if ! node "$webkit_store_runner" retire "$qa_webview_data_store_identifier" --wait-for-webkit; then
+      cleanup_failed=1
+    fi
+  fi
   if [ -n "$tee_pid" ]; then
     terminate_owned_pid "$tee_pid"
     if [ "$?" -ne 0 ]; then
@@ -790,6 +800,7 @@ config=$(
 )
 
 failure_class=app_execution
+node "$webkit_store_runner" record "$qa_webview_data_store_identifier"
 HOME="$qa_home" \
 DURE_HOME="$qa_home/.dure" \
 DURE_HMUX_BIN="$hmux_cli" \

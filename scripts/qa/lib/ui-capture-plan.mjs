@@ -350,6 +350,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["one", "few", "many", "one-ko", "few-ko"],
     about: "Bundled 3-day sign-in expiry corner notice with one, few, and many expiring logins",
   },
+  "account-folder-conflict": {
+    page: "scripts/qa/account-folder-conflict.fixture.html",
+    viewport: { width: 480, height: 640 },
+    scenes: ["menu", "empty", "few", "many", "few-ko"],
+    about: "Account switcher disclosing an occupied target folder (Folder in use) and offering an alternative account and separate sign-in",
+  },
   "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
   "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },
   "schedule-workspace": {

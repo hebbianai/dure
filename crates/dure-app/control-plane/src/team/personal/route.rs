@@ -161,6 +161,29 @@ impl Planned {
         self
     }
 
+    /// Drops one delivery whose queued input was withdrawn during hand-on, so
+    /// settlement never marks a withdrawn message as taken.
+    pub(crate) fn drop_delivery(&mut self, delivery: &DeliveryId) {
+        self.settled.retain(|(id, _)| id != delivery);
+        self.at_home.retain(|change| {
+            !matches!(
+                change,
+                HomeChange::Release {
+                    held: InboxRef::Delivery(id),
+                    ..
+                } if id == delivery
+            )
+        });
+        let has_release = self
+            .at_home
+            .iter()
+            .any(|change| matches!(change, HomeChange::Release { .. }));
+        if !has_release {
+            self.at_home
+                .retain(|change| !matches!(change, HomeChange::SetTurn { .. }));
+        }
+    }
+
     /// Whether anything but the inbox's share is to be kept.
     pub(crate) fn keeps(&self) -> bool {
         !(self.at_home.is_empty() && self.settled.is_empty())

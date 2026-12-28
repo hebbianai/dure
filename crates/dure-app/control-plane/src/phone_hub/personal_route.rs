@@ -930,23 +930,60 @@ async fn hand_on(
         return Ok(Handed::Nothing);
     }
     let _decision = opened.begin_work()?;
-    let _handoff = opened.handoff.lock().await;
-    if !current(state, opened, &planned).await? {
-        return Ok(Handed::Not);
+    {
+        let _handoff = opened.handoff.lock().await;
+        if !current(state, opened, &planned).await? {
+            return Ok(Handed::Not);
+        }
     }
+    let mut dropped = Vec::new();
     for mention in &planned.inbox {
-        if let Err(error) = give(state, opened, mention, &mut planned.at_home).await {
+        let given = give(state, opened, mention, &mut planned.at_home).await;
+        let _handoff = opened.handoff.lock().await;
+        // Deleted or edited while it was on its way to the inbox: withdraw any
+        // non-retraction input that landed in the queue, never a retraction.
+        if !mention.delivery.retracted() {
+            let (conversation, seq) = (mention.item.conversation.clone(), mention.seq);
+            let stands = opened.message_stands(conversation.clone(), seq).await;
+            let revised = if !stands.unwrap_or(true) {
+                super::personal_delivery::deleted(state, opened, conversation, seq).await;
+                true
+            } else {
+                !opened.current_delivery(&mention.delivery).await?
+            };
+            if revised && let Ok(agent) = AgentIdV1::new(mention.delivery.agent.as_str()) {
+                let ids = mention_ids(&opened.organization, &mention.delivery.id);
+                let _ = crate::agent_inbox::withdraw_all(state, &agent, &ids).await;
+                if matches!(
+                    crate::agent_inbox::queued_input(state, &agent, &ids, false).await,
+                    Ok(Some(crate::agent_inbox::Handed::Withdrawn))
+                ) {
+                    dropped.push(mention.delivery.id.clone());
+                }
+            }
+        }
+        if let Err(error) = given {
             if Away::of(&error).is_none() {
                 let agent = AgentIdV1::new(mention.item.agent.as_str()).ok();
                 record_work_failed(WorkStep::HandOn, agent.as_ref(), &error);
             }
-            let confirmed = planned.confirmed_releases();
+            let mut confirmed = planned.confirmed_releases();
+            for id in &dropped {
+                confirmed.drop_delivery(id);
+            }
             if !confirmed.keeps() {
                 return Ok(Handed::Not);
             }
             opened.keep(home, confirmed).await?;
             return Ok(Handed::Part);
         }
+    }
+    let _handoff = opened.handoff.lock().await;
+    for id in &dropped {
+        planned.drop_delivery(id);
+    }
+    if !planned.keeps() {
+        return Ok(Handed::Not);
     }
     opened.keep(home, planned).await?;
     Ok(Handed::Kept)
