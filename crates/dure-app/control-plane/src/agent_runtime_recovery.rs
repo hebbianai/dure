@@ -487,6 +487,13 @@ impl StableRuntimeRequests {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_pending(&self, agent: &AgentIdV1) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|requests| requests.asked.contains_key(agent))
+    }
+
     /// Agents with an ask due now. They stay listed until answered.
     fn due(&self) -> Vec<AgentIdV1> {
         let now = Instant::now();

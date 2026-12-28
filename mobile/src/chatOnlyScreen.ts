@@ -8,6 +8,8 @@
  * on one of the first two is `chat.opensChatOnly`.
  */
 
+import { isFailedDisplayState } from "@/lib/agents/agentStateModel";
+import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
@@ -15,6 +17,8 @@ import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import type { hubSessionOrigin } from "./allSessions";
 import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
+import { goesOn } from "./goesOn";
+import { faultWait } from "./homeProjection";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
 import { CHAT_TRANSCRIPT_LIMIT, chatForReading, restingAgentId, resumableAgentId } from "./chat";
@@ -52,7 +56,7 @@ type ChatOnlyScreen = SessionChat | TalkChat;
 interface ChatOnlyController {
   /** Follows what home lists: a resting transcript whether its computer is there, a
    * conversation what its agent asks, whether it works and what its last turn failed on,
-   * a Chat agent's chat when the limit that stopped it resets. */
+   * a Chat agent's chat when the limit that stopped it resets, or when it goes on by itself. */
   listed?(): void;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
@@ -128,16 +132,21 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
  * stopped it until that resets (#2170). */
 export function limitedPlace(place: string, presentation: HubProbeSession["presentation"], nowMs: number): string {
   const limit =
-    presentation?.displayState === "error"
+    presentation && isFailedDisplayState(presentedDisplayState(presentation))
       ? recoveryText({ limitResetsAtMs: presentation.limitResetsAtMs }, nowMs)
       : undefined;
   return limit ? `${limit} · ${place}` : place;
 }
 
+/** What home lists of a screen's computer. */
+const hubNow = ({ source }: SessionChat, deps: ChatOnlyDeps) =>
+  deps.asks?.listing().hubs.find(({ hubId }) => hubId === source.id);
+
 /** What the agent's computer says of it now; what its screen opened on, until
  * home lists that computer. */
-function presentationNow({ source, session }: SessionChat, deps: ChatOnlyDeps): HubProbeSession["presentation"] {
-  const hub = deps.asks?.listing().hubs.find(({ hubId }) => hubId === source.id);
+function presentationNow(screen: SessionChat, deps: ChatOnlyDeps): HubProbeSession["presentation"] {
+  const { source, session } = screen;
+  const hub = hubNow(screen, deps);
   if (!hub) return session.presentation;
   return hub.sessions.find((row) => row.session_id === session.session_id && row.box_id === source.boxId)?.presentation;
 }
@@ -185,7 +194,17 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
       ...(onRemove ? { onRemove } : {}),
       limitResetsAtMs: () => {
         const now = presentationNow(screen, deps);
-        return now?.displayState === "error" ? now.limitResetsAtMs : undefined;
+        return now && isFailedDisplayState(presentedDisplayState(now)) ? now.limitResetsAtMs : undefined;
+      },
+      repairs: () => {
+        const now = presentationNow(screen, deps);
+        // The listing can be behind the conversation, of the turn that failed.
+        if (now?.displayState !== "waiting" && now?.displayState !== "working") return undefined;
+        const nowMs = Date.now();
+        // A computer that is away vouches for no time and takes no choice.
+        const here = now.displayState === "waiting" && hubNow(screen, deps)?.reachable !== false;
+        const wait = here ? faultWait(now, nowMs) : undefined;
+        return wait ? { goesOn: goesOn(wait, nowMs, source.id, deps.asks?.faultChoices?.()) } : {};
       },
       ...(chatForReading(session)
         ? { closed: closedLine({ activityAt: offers.presentation?.activityAt }, Date.now()).line }

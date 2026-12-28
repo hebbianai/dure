@@ -5,6 +5,7 @@
  * or why a prompt came back).
  */
 
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { AttentionNotice, ChatFallback, ChatWait } from "./chat";
 import { compactDurationIn } from "@/lib/ui/compactDuration";
 import type { PromptProblem, Returned } from "./chatQueue";
@@ -111,6 +112,8 @@ export function attentionNoticeText(notice: AttentionNotice): string {
   switch (notice.kind) {
     case "error":
       return t("chat.attention.error");
+    case "limit":
+      return t(AGENT_STATUS_MARK.limit.labelKey);
     case "held_prompts":
       return notice.count === 1
         ? t("chat.attention.heldPrompts.one")

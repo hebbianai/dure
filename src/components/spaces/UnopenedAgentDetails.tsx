@@ -1,6 +1,9 @@
 import { Folder, GitBranch, Play } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
+import {
+	ActivityDot,
+	agentTurnStateLabel,
+} from "@/components/agents/StatusBits";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { SidebarInlineDetails } from "@/components/common/SidebarInlineDetails";
 import { ProviderConversationHistory } from "@/components/sessions/ProviderConversationHistory";
@@ -133,10 +136,11 @@ export function UnopenedAgentDetails({
 					<ActivityDot
 						activity={displayState}
 						unread={unread}
+						decorative
 						className="size-[5px]"
 					/>
 					<span className="shrink-0 text-sidebar-foreground/85">
-						{activityLabel(displayState)}
+						{agentTurnStateLabel(displayState)}
 					</span>
 					<span aria-hidden="true">·</span>
 					<ProviderGlyph

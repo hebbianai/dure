@@ -72,6 +72,12 @@ const working = (message: string): HmuxAgentRuntimeState => ({
 	programStatus: { state: "working", message },
 });
 
+/** The Host's reading of a turn that failed as the episode `attentionId`. */
+const failedAt = (attentionId: string): HmuxAgentRuntimeState => ({
+	terminalEpoch: "terminal-1", revision: "4", observedThroughOutputSeq: "9",
+	lifecycle: "running", activity: "waiting", attention: "error", attentionId, source: "provider_event",
+});
+
 describe("useHubSidebarLayout — mobile presentation", () => {
 	beforeEach(() => {
 		mocks.spaces = [];
@@ -800,8 +806,12 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		for (const gone of ["heldReason", "heldAccount", "recoveryPinned", "limitResetsAtMs"]) {
 			expect(wire).not.toContain(gone);
 		}
-		// Recovery off, model-group limit reached: carried to the phone.
-		act(() =>
+		// Recovery off, model-group limit reached: carried to the phone while
+		// the Host's reading stands at that same failed turn (#4708).
+		const resetsAtMs = Date.now() + 3_600_000;
+		act(() => {
+			useAgentAttention.setState({ displayStates: { [agent.id]: "error" } });
+			useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: failedAt("attention-1") } });
 			useAgentAttention.getState().setRecoveryFacts({
 				waits: {},
 				signedOutSwitches: {},
@@ -811,12 +821,63 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 						agentId: agent.id,
 						terminalEpoch: "terminal-1",
 						attentionId: "attention-1",
-						resetsAtMs: 1_700_000_900_000,
+						resetsAtMs,
 					},
 				},
-			}),
-		);
-		expect(presentation("hmux-1")?.limitResetsAtMs).toBe(1_700_000_900_000);
+			});
+		});
+		expect(presentation("hmux-1")?.limitResetsAtMs).toBe(resetsAtMs);
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		expect(presentation("hmux-1")).toMatchObject({ displayState: "error", atLimit: true, limitResetsAtMs: resetsAtMs });
+		act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: failedAt("attention-2") } }));
+		expect(presentation("hmux-1")?.limitResetsAtMs).toBeUndefined();
+	});
+
+	/** #4708: Claude's own limit dialog reaches the phone as a turn the limit
+	 * stopped, open or unopened; any other dialog stays a dialog. */
+	it("sends an agent at Claude's own limit dialog as stopped at its limit", () => {
+		const dialog = (attentionId: string, terminalEpoch = "terminal-1"): HmuxAgentRuntimeState => ({
+			...failedAt(attentionId), terminalEpoch, attention: "input_required", inputReason: "terminal_dialog",
+		});
+		const show = (runtime: HmuxAgentRuntimeState, displayState: "input" | "waiting" | "unknown" = "input") => act(() => {
+			useAgentAttention.setState({ displayStates: { [agent.id]: displayState } });
+			useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: runtime } });
+		});
+		const limit = (resetsAtMs: number) => act(() => useAgentAttention.getState().setRecoveryFacts({
+			waits: {},
+			signedOutSwitches: {},
+			unknown: {},
+			limitsReached: {
+				[agent.id]: { agentId: agent.id, terminalEpoch: "terminal-1", attentionId: "dialog-1", resetsAtMs },
+			},
+		}));
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const says = () => {
+			const { displayState, atLimit, limitResetsAtMs, terminalDialog } = lastSent(send).placements["hmux-1"].presentation ?? {};
+			return { displayState, atLimit, limitResetsAtMs, terminalDialog };
+		};
+		const plain = { displayState: "input", atLimit: undefined, limitResetsAtMs: undefined, terminalDialog: true };
+		show(dialog("dialog-1"));
+		expect(says()).toEqual(plain);
+		const resetsAtMs = Date.now() + 3_600_000;
+		limit(resetsAtMs);
+		const limited = { displayState: "error", atLimit: true, limitResetsAtMs: resetsAtMs, terminalDialog: undefined };
+		expect(says()).toEqual(limited);
+		show(dialog("dialog-2"));
+		expect(says()).toEqual(plain);
+		show(dialog("dialog-1", "terminal-2"));
+		expect(says()).toEqual(plain);
+		// It went on before its backend's lists were read again.
+		show({ ...dialog("dialog-1"), attention: "none", attentionId: undefined, inputReason: undefined }, "waiting");
+		expect(says()).toEqual({ ...plain, displayState: "waiting", terminalDialog: undefined });
+		// The desktop lost sight of the session; the last reading is still kept.
+		show(dialog("dialog-1"), "unknown");
+		expect(says()).toMatchObject({ displayState: "unknown", limitResetsAtMs: undefined });
+		show(dialog("dialog-1"));
+		expect(says()).toEqual(limited);
+		limit(Date.now() - 1);
+		expect(says()).toEqual(plain);
 	});
 
 	/** #4588: the phone's card of a Chat agent says when the limit that
@@ -827,17 +888,25 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const sent = () => lastSent(send).placements["hmux-1"].presentation?.limitResetsAtMs;
 		const facts = { waits: {}, signedOutSwitches: {}, unknown: {} };
 		const resetsAtMs = 1_700_000_900_000;
+		const limit = { agentId: agent.id, terminalEpoch: "interaction-1:timeline-1", attentionId: "failed-1", resetsAtMs };
 		act(() => {
 			useAgentAttention.setState({ displayStates: { [agent.id]: "error" } });
-			useAgentAttention.getState().setRecoveryFacts({ ...facts, chatLimits: { [agent.id]: resetsAtMs } });
+			useAgentAttention.getState().setRecoveryFacts({ ...facts, chatLimits: { [agent.id]: limit } });
 		});
 		expect(sent()).toBe(resetsAtMs);
 		expect(useAgentAttention.getState().recoveryLimits).toEqual({});
 		// It went on before its backend's lists were read again.
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
 		expect(sent()).toBeUndefined();
+		// The desktop's own name for a failure at a limit, such as a resting agent's.
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		expect(sent()).toBe(resetsAtMs);
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
 		expect(sent()).toBe(resetsAtMs);
+		// Resting or active limit-reached states still carry the Chat reset time and atLimit (#4724).
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		expect(sent()).toBe(resetsAtMs);
+		expect(lastSent(send).placements["hmux-1"].presentation?.atLimit).toBe(true);
 		act(() => useAgentAttention.getState().setRecoveryFacts(facts));
 		expect(sent()).toBeUndefined();
 	});
@@ -857,7 +926,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: stopped } }));
 		expect(sent()).toEqual(offer);
 		// The card says when that limit resets, for a Chat agent too.
-		act(() => useAgentAttention.setState({ chatLimits: { [agent.id]: 1_700_000_900_000 } }));
+		act(() => useAgentAttention.setState({ chatLimits: { [agent.id]: { agentId: agent.id, terminalEpoch: "interaction-1:timeline-1", attentionId: "failed-1", resetsAtMs: 1_700_000_900_000 } } }));
 		expect(lastSent(send).placements["hmux-1"].presentation?.limitResetsAtMs).toBe(1_700_000_900_000);
 		act(() => withdraw());
 		expect(sent()).toBeUndefined();

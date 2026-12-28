@@ -8,14 +8,20 @@ use crate::agent_start;
 use crate::refusal_record::AskedStart;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
-    ProviderLaunchPermissionOverrideV1,
+    AgentExecutionProfileV1, AgentIdV1, DomainStore, ProviderCredentialProfileStore,
+    ProviderCredentialProfileV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1,
+    ProviderRecoverySignedOutV1, ProviderRecoveryStore,
 };
 use dure_hub_protocol::HubCatalog;
 use dure_hub_protocol::agent_spawn::{Ask, CAPABILITY, Failure, MAX_ANSWER_BYTES, MAX_CHOICES};
 use dure_phone_hub::agent_spawn::AgentSpawnBackend;
 use dure_phone_hub::permission::{Asks, ENDED};
 use serde_json::{Value, json};
+
+/// Time limit for live provider sign-in checks when building the phone's
+/// New-agent account list; if a provider CLI stalls, the list falls back to
+/// what this host's stored records already say.
+const NEW_AGENT_LOGIN_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct NewAgents {
     phones: Arc<BackendChats>,
@@ -194,11 +200,26 @@ async fn offer(
             .provider_account_names(&provider)
             .await
             .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+        let signed_out_reports = state
+            .store
+            .provider_recovery_signed_out(&provider)
+            .await
+            .unwrap_or_default();
+        let chosen: Vec<_> = registered.iter().take(MAX_CHOICES).cloned().collect();
+        let observed_by_generation = observe_accounts_for_offer(
+            &state.credential_profiles,
+            &provider,
+            &chosen,
+            signed_out_reports,
+            crate::now_ms().unwrap_or_default(),
+            NEW_AGENT_LOGIN_OBSERVATION_TIMEOUT,
+        )
+        .await;
         let mut accounts = vec![
             json!({"label": "Provider default", "executionProfile": {"kind": "provider_default"}}),
         ];
         let mut seen_accounts = BTreeSet::new();
-        for profile in registered.iter().take(MAX_CHOICES) {
+        for profile in &chosen {
             if !seen_accounts.insert(&profile.credential_generation) {
                 continue;
             }
@@ -207,30 +228,28 @@ async fn offer(
                 &profile.reference_id,
                 Some(&profile.credential_generation),
             );
-            let execution = AgentExecutionProfileV1::CredentialReference {
-                reference_id: profile.reference_id.clone(),
-                credential_generation: None,
-            };
-            let observed = state
-                .credential_profiles
-                .observe_profile_login(&provider, &execution, crate::now_ms().unwrap_or_default())
-                .await;
+            let observed = observed_by_generation.get(&profile.credential_generation);
+            let is_signed_out = observed.is_some_and(|login| login.signed_in == Some(false));
+            let signed_out_detail = is_signed_out
+                .then(|| observed.and_then(|login| login.signed_out))
+                .flatten();
             let usage = observed
-                .as_ref()
-                .and_then(|login| login.limit_reading())
-                .and_then(|(used, _)| used);
-            let availability = if observed
-                .as_ref()
-                .is_some_and(|login| login.signed_in == Some(false))
-            {
+                .and_then(|login| login.usage.as_ref())
+                .and_then(|usage| usage.limiting_window())
+                .map(|window| window.used_percent);
+            let availability = if is_signed_out {
                 "signed_out"
             } else if usage.is_some_and(|used| used >= 100.0) {
                 "limit_reached"
             } else {
                 "unknown"
             };
-            accounts.push(json!({"label": label, "executionProfile": {"kind":"credential_reference", "reference_id":profile.reference_id},
-                "availability": availability, "usage":usage.map(|used|format!("{used:.0}%"))}));
+            let mut row = json!({"label": label, "executionProfile": {"kind":"credential_reference", "reference_id":profile.reference_id},
+                "availability": availability, "usage":usage.map(|used|format!("{used:.0}%"))});
+            if let Some(detail) = signed_out_detail {
+                row["signedOut"] = json!(detail);
+            }
+            accounts.push(row);
         }
         result["accounts"] = json!(accounts);
         if registered.len() > MAX_CHOICES {
@@ -417,9 +436,195 @@ fn bound_offer(offer: &mut Value) {
     }
 }
 
+/// Observes registered logins for the New-agent account list within `timeout`.
+/// If live provider sign-in checks do not answer in time, falls back to what
+/// this host's stored usage records and Agent sign-out reports already say.
+async fn observe_accounts_for_offer<S: ProviderCredentialProfileStore>(
+    profiles: &crate::provider_credential_profile::ProviderCredentialProfileRegistry<S>,
+    provider: &ProviderIdV1,
+    chosen: &[ProviderCredentialProfileV1],
+    signed_out_reports: Vec<ProviderRecoverySignedOutV1>,
+    now_ms: i64,
+    timeout: Duration,
+) -> BTreeMap<String, crate::provider_login_observation::RegisteredLoginObservationV1> {
+    if let Ok((observed_logins, _)) = tokio::time::timeout(
+        timeout,
+        profiles.observe_registered_logins_with_reports(
+            provider,
+            chosen,
+            signed_out_reports.clone(),
+            true,
+            now_ms,
+        ),
+    )
+    .await
+    {
+        return observed_logins
+            .into_iter()
+            .map(|login| (login.credential_generation.clone(), login))
+            .collect();
+    }
+    let mut fallback = BTreeMap::new();
+    for profile in chosen {
+        if fallback.contains_key(&profile.credential_generation) {
+            continue;
+        }
+        let execution = AgentExecutionProfileV1::CredentialReference {
+            reference_id: profile.reference_id.clone(),
+            credential_generation: None,
+        };
+        let observed = profiles
+            .observe_profile_login(provider, &execution, now_ms)
+            .await;
+        let mut entry = crate::provider_login_observation::RegisteredLoginObservationV1 {
+            first_setup_open: None,
+            credential_generation: profile.credential_generation.clone(),
+            signed_in: observed.as_ref().and_then(|login| login.signed_in),
+            signed_out: observed
+                .as_ref()
+                .filter(|login| login.signed_in == Some(false))
+                .and_then(|login| login.signed_out),
+            confirmed: false,
+            renewed_at_ms: observed
+                .as_ref()
+                .and_then(|login| login.usage.captured_at_ms),
+            usage: observed
+                .as_ref()
+                .map(|login| login.usage.clone())
+                .filter(|usage| !usage.is_unknown()),
+            organization: observed.and_then(|login| login.organization),
+        };
+        for report in &signed_out_reports {
+            entry.apply_signed_out_report(report);
+        }
+        fallback.insert(profile.credential_generation.clone(), entry);
+    }
+    fallback
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider_credential_profile::{
+        NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
+        ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
+        RegisterProviderCredentialProfileBodyV1,
+    };
+    use crate::provider_login_observation::{
+        LoginSignedOutV1, ProviderLoginObservationV1, SignedOutObservation, StoredLoginV1,
+    };
+    use dure_app_sqlite::SqliteDomainStore;
+    use hmux_client::ProviderStateEnvironment;
+    use std::path::Path;
+    use std::pin::Pin;
+
+    struct HangingSignInCheck {
+        native: NativeProviderCredentialProfileLaunchPreparer,
+    }
+
+    impl ProviderCredentialProfileLaunchPreparer for HangingSignInCheck {
+        fn prepare(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: &Path,
+        ) -> Result<
+            dure_provider_profile::PreparedProviderProfileLaunch,
+            ProviderCredentialLaunchFailureV1,
+        > {
+            self.native.prepare(provider_id, directory)
+        }
+
+        fn observe_login(
+            &self,
+            provider_id: &ProviderIdV1,
+            directory: Option<&Path>,
+            reference_ids: &[String],
+            observed_at_ms: i64,
+        ) -> ProviderLoginObservationV1 {
+            self.native
+                .observe_login(provider_id, directory, reference_ids, observed_at_ms)
+        }
+
+        fn stored_login<'a>(
+            &'a self,
+            _: &'a ProviderIdV1,
+            _: &'a ProviderStateEnvironment,
+        ) -> Pin<Box<dyn std::future::Future<Output = StoredLoginV1> + Send + 'a>> {
+            Box::pin(async {
+                StoredLoginV1 {
+                    present: Some(true),
+                    written_at_ms: None,
+                    covers_every_store: false,
+                }
+            })
+        }
+
+        fn login_signed_in<'a>(
+            &'a self,
+            _: &'a ProviderIdV1,
+            _: &'a ProviderStateEnvironment,
+            _: i64,
+        ) -> Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send + 'a>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn new_agent_account_observation_falls_back_to_records_when_provider_check_hangs() {
+        let root = tempfile::tempdir().unwrap();
+        let dure_home = root.path().to_path_buf();
+        dure_private_files::create_private_directory(&dure_home.join("accounts")).unwrap();
+        dure_private_files::create_private_directory(&dure_home.join("accounts/claude-work"))
+            .unwrap();
+        let store = Arc::new(
+            SqliteDomainStore::open(dure_home.join("store.sqlite"))
+                .await
+                .unwrap(),
+        );
+        let service = ProviderCredentialProfileRegistry::with_launch_preparer(
+            dure_home.clone(),
+            store,
+            Arc::new(HangingSignInCheck {
+                native: NativeProviderCredentialProfileLaunchPreparer::new(
+                    dure_home.clone(),
+                    Some(dure_home),
+                ),
+            }),
+        );
+        let provider = ProviderIdV1::new("claude").unwrap();
+        let profile = service
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "claude-work".into(),
+                profile_directory_name: "claude-work".into(),
+            })
+            .await
+            .unwrap();
+        let generation = profile.credential_generation.clone();
+        let reports = vec![ProviderRecoverySignedOutV1 {
+            profile: profile.clone(),
+            signed_out_at_ms: 1_700_000_000_000,
+        }];
+        let observed = observe_accounts_for_offer(
+            &service,
+            &provider,
+            &[profile],
+            reports,
+            1_700_000_060_000,
+            Duration::from_millis(50),
+        )
+        .await;
+        let work = observed.get(&generation).expect("work account");
+        assert_eq!(work.signed_in, Some(false));
+        assert_eq!(
+            work.signed_out,
+            Some(LoginSignedOutV1 {
+                since_ms: Some(1_700_000_000_000),
+                last_seen: Some(SignedOutObservation::LoginRefused),
+            })
+        );
+    }
 
     #[test]
     fn oversized_choice_lists_are_bounded_and_report_the_omission() {

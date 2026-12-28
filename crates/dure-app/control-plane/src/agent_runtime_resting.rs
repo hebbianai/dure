@@ -94,9 +94,13 @@ pub(crate) async fn listed_sessions(
         .into_iter()
         .filter(|agent| !agent.started_by_schedule)
         .filter_map(|agent| {
+            let failure = agent.observed.resting_failure();
             let rest = Rest {
                 since_ms: u64::try_from(agent.since_ms).ok()?,
-                after_failure: agent.observed.resting_failure().is_some(),
+                after_failure: failure.is_some(),
+                at_limit: failure
+                    .and_then(|failure| failure.reason)
+                    .is_some_and(crate::limit_stop::is_limit),
             };
             let AgentRuntimeObservedV1::Transitioning { transition, .. } = agent.observed else {
                 return None;

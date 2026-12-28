@@ -12,8 +12,8 @@ use hmux_client::{
     SessionDescriptor, SessionSelector, TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
 };
 use hmux_ssh_transport::{
-    attach_terminal_surface_over_ssh, connect_resizer_over_ssh, AttachError, SessionFence,
-    SshExecConfig,
+    connect_over_ssh, connect_resizer_over_ssh, AttachError,
+    SessionFence, SshExecConfig,
 };
 use tauri::{
     ipc::Response,
@@ -21,7 +21,7 @@ use tauri::{
 };
 
 use crate::structured_terminal_access::{
-    RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
+    AttachedStream, RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
 };
 use crate::AppState;
 
@@ -480,7 +480,7 @@ struct StructuredTerminalPull {
 
 struct StructuredTerminalPullState {
     initial_records: VecDeque<Vec<u8>>,
-    surface: Option<TerminalSurfaceAttachment>,
+    surface: Option<AttachedStream>,
 }
 
 #[derive(Debug)]
@@ -606,8 +606,10 @@ impl StructuredTerminalPull {
                     return Err(StructuredTerminalPullFailure::Retired);
                 }
                 self.ended.store(true, Ordering::Release);
-                if error.is_terminal_too_large_to_show() {
-                    let shown = surface.current_frame();
+                if let (true, AttachedStream::Viewport(view)) =
+                    (error.is_terminal_too_large_to_show(), surface)
+                {
+                    let shown = view.current_frame();
                     self.cell_limits.after_size_close(
                         shown.terminal_epoch(),
                         shown.viewport().canonical_columns * shown.viewport().viewport_rows,
@@ -894,11 +896,11 @@ impl HmuxManager {
             let mut unconfirmed = None;
             let surface = attach_surface(
                 access,
+                &session_descriptor.capabilities,
+                |options| session.connect_with_options(options),
                 || {
                     unconfirmed = None;
-                    let connection = session.connect_with_options(
-                        TerminalSurfaceAttachment::connection_options(access.surface_access(), None),
-                    )?;
+                    let connection = session.connect_with_options(access.surface_options())?;
                     TerminalSurfaceAttachment::from_connection(connection).inspect_err(|error| {
                         unconfirmed = Some(format!(
                             "hmux_structured_attach_negotiation_unconfirmed: {}: {error}",
@@ -934,6 +936,7 @@ impl HmuxManager {
         &self,
         reservation: StructuredTerminalReservation,
         fence: SessionFence,
+        capabilities: &[String],
         ssh: SshExecConfig,
         access: RequestedTerminalSurfaceAccess,
         on_host_attach: impl FnOnce() -> Result<(), String>,
@@ -963,12 +966,18 @@ impl HmuxManager {
             );
             let surface = attach_surface(
                 access,
+                capabilities,
+                |options| connect_over_ssh(ssh.clone(), fence.clone(), options),
                 || {
-                    attach_terminal_surface_over_ssh(
-                        ssh.clone(),
-                        fence.clone(),
-                        access.surface_access(),
-                    )
+                    let gateway = if access == RequestedTerminalSurfaceAccess::Writer {
+                        ssh.clone().with_controller_gateway()
+                    } else {
+                        ssh.clone()
+                    };
+                    let connection =
+                        connect_over_ssh(gateway, fence.clone(), access.surface_options())?;
+                    TerminalSurfaceAttachment::from_connection(connection)
+                        .map_err(AttachError::Session)
                 },
                 || connect_resizer_over_ssh(ssh.clone(), fence.clone()),
                 |error: &AttachError| match error {
@@ -984,7 +993,7 @@ impl HmuxManager {
                 StructuredTerminalAttachFailure::from(error)
             })?;
             if let Err(error) = on_host_attach() {
-                let error = detach_uncommitted_surface(&reservation, surface.surface, error);
+                let error = detach_uncommitted_surface(&reservation, surface.0, error);
                 return Err(StructuredTerminalAttachFailure::adapter(
                     "hmux_structured_remote_authority_failed",
                     error,
@@ -1010,25 +1019,25 @@ impl HmuxManager {
     fn attach_structured_terminal_surface(
         &self,
         reservation: &StructuredTerminalReservation,
-        fitted: FittedTerminalSurface,
+        fitted: (AttachedStream, Option<u32>),
         delivery: StructuredTerminalDelivery,
         pane_attachment: PaneAttachmentIdentity,
         generation_proof: Option<StructuredTerminalGenerationProof>,
         session: Option<SessionSummary>,
     ) -> Result<StructuredTerminalAttachReceipt, String> {
-        let FittedTerminalSurface {
-            surface,
-            cell_limit,
-        } = fitted;
+        let (surface, cell_limit) = fitted;
         // Kept first: the terminal is smaller now, whatever becomes of this pane.
-        let max_cells = self
-            .terminal_cell_limits
-            .after_attach(surface.current_frame().terminal_epoch(), cell_limit);
+        let max_cells = match &surface {
+            AttachedStream::Viewport(view) => self
+                .terminal_cell_limits
+                .after_attach(view.current_frame().terminal_epoch(), cell_limit),
+            AttachedStream::RuntimeState(_) => None,
+        };
         let prepared = (|| {
             reservation.webview.require_live(
                 "hmux_structured_webview_stale: structured terminal attach belongs to an inactive WebView generation",
             )?;
-            let initial = surface.current_frame().clone();
+            let initial = surface.position();
             let departure = surface.detach_handle();
             let selected_capabilities = surface.selected_capabilities().to_vec();
             let initial_records = encode_initial_records(&surface, &delivery, |identity| {
@@ -1055,7 +1064,7 @@ impl HmuxManager {
             ))
         })();
         let (
-            initial,
+            (terminal_epoch, through_output_seq, state_revision),
             departure,
             selected_capabilities,
             initial_records,
@@ -1115,9 +1124,9 @@ impl HmuxManager {
         self.commit_structured_terminal(reservation, task)?;
 
         Ok(StructuredTerminalAttachReceipt {
-            terminal_epoch: initial.terminal_epoch().to_string(),
-            through_output_seq: initial.through_output_seq().to_string(),
-            state_revision: initial.state_revision().to_string(),
+            terminal_epoch,
+            through_output_seq: through_output_seq.to_string(),
+            state_revision: state_revision.to_string(),
             initial_delivery_record_count,
             selected_capabilities,
             backend_command_us: None,
@@ -1326,22 +1335,34 @@ impl HmuxManager {
 /// other view leaves the size alone.
 fn attach_surface<E>(
     access: RequestedTerminalSurfaceAccess,
+    capabilities: &[String],
+    connect_state: impl FnOnce(hmux_client::ConnectionOptions) -> Result<LocalConnection, E>,
     mut attach: impl FnMut() -> Result<TerminalSurfaceAttachment, E>,
     connect_writer: impl FnMut() -> Result<LocalConnection, E>,
     client_error: impl Fn(&E) -> Option<&ClientError>,
-) -> Result<FittedTerminalSurface, E> {
-    if matches!(access, RequestedTerminalSurfaceAccess::Writer) {
-        return attach_fitted_terminal_surface(attach, connect_writer, client_error);
+) -> Result<(AttachedStream, Option<u32>), E> {
+    if let Some(connection) =
+        access.connect_runtime_state(capabilities, connect_state, &client_error)?
+    {
+        return Ok((AttachedStream::RuntimeState(Box::new(connection)), None));
     }
-    attach().map(|surface| FittedTerminalSurface {
-        surface,
-        cell_limit: None,
-    })
+    let fitted = if matches!(access, RequestedTerminalSurfaceAccess::Writer) {
+        attach_fitted_terminal_surface(attach, connect_writer, client_error)?
+    } else {
+        FittedTerminalSurface {
+            surface: attach()?,
+            cell_limit: None,
+        }
+    };
+    Ok((
+        AttachedStream::Viewport(Box::new(fitted.surface)),
+        fitted.cell_limit,
+    ))
 }
 
 fn detach_uncommitted_surface(
     reservation: &StructuredTerminalReservation,
-    surface: TerminalSurfaceAttachment,
+    surface: AttachedStream,
     error: String,
 ) -> String {
     match surface.detach_confirmed(STRUCTURED_TERMINAL_DETACH_TIMEOUT) {
@@ -1746,11 +1767,96 @@ mod tests {
     }
 
     #[test]
+    fn an_older_gateway_ack_falls_back_only_for_the_missing_delivery_mode() {
+        use hmux_client::transport::{AttachedTransport, FrameWriter, TransportInterrupt};
+        use hmux_session_protocol::{
+            transport::memory::MemoryEndpoint, AuthorizationPosture, FrameCodec, FrameLimits,
+            HelloAck, LifecycleState, ProcessProof, WireFrame, AGENT_RUNTIME_STATE_CAPABILITY,
+            AGENT_RUNTIME_STATE_ONLY_CAPABILITY, PROTOCOL_V1,
+        };
+        #[derive(Debug)]
+        struct Noop;
+        impl TransportInterrupt for Noop {
+            fn interrupt(&self) {}
+        }
+
+        for selected in [
+            AGENT_RUNTIME_STATE_CAPABILITY,
+            AGENT_RUNTIME_STATE_ONLY_CAPABILITY,
+        ] {
+            let fence = provider_conversation_identity_projection().fence;
+            let (reader, mut peer) = MemoryEndpoint::pair();
+            let ack = WireFrame {
+                protocol_version: PROTOCOL_V1,
+                frame_id: 1,
+                body: FrameBody::HelloAck(HelloAck {
+                    selected_version: PROTOCOL_V1,
+                    selected_capabilities: vec![selected.into()],
+                    actual_fence: fence.clone(),
+                    host_build_version: "test".into(),
+                    lifecycle: LifecycleState::Observing,
+                    host_process: ProcessProof {
+                        process_id: 10,
+                        start_marker: "host-start".into(),
+                    },
+                    provider_process: None,
+                    earliest_retained_output_seq: 1,
+                    current_output_seq: 1,
+                    controller_generation: 1,
+                    authorization_posture: AuthorizationPosture::StandaloneLocalOwner,
+                }),
+            };
+            let codec = FrameCodec::new(FrameLimits::default());
+            peer.write_frame(&codec.encode(&ack).unwrap()).unwrap();
+            let transport = AttachedTransport::relayed(
+                Box::new(reader),
+                Box::new(MemoryEndpoint::pair().0),
+                Arc::new(Noop),
+            );
+            let mut viewports = 0;
+            let result = attach_surface(
+                RequestedTerminalSurfaceAccess::Semantic,
+                &[AGENT_RUNTIME_STATE_ONLY_CAPABILITY.into()],
+                |options| {
+                    LocalConnection::attach_over_transport(transport, fence, "test".into(), options)
+                        .map_err(AttachError::Session)
+                },
+                || {
+                    viewports += 1;
+                    Err(AttachError::Session(ClientError::ProtocolVersionMismatch))
+                },
+                || panic!("semantic access never resizes"),
+                |error| match error {
+                    AttachError::Session(error) => Some(error),
+                    AttachError::Ssh(_) => None,
+                },
+            );
+            if selected == AGENT_RUNTIME_STATE_CAPABILITY {
+                assert_eq!(viewports, 1);
+                assert!(matches!(
+                    result,
+                    Err(AttachError::Session(ClientError::ProtocolVersionMismatch))
+                ));
+            } else {
+                assert_eq!(viewports, 0);
+                assert!(matches!(
+                    result,
+                    Err(AttachError::Session(ClientError::MissingCapability {
+                        capability: AGENT_RUNTIME_STATE_CAPABILITY,
+                    }))
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn only_a_pane_on_screen_makes_a_terminal_smaller() {
         let writers_for = |access| {
             let mut writers = 0;
             let attached = attach_surface(
                 access,
+                &[],
+                |_| panic!("an older Host must get the viewport request"),
                 || {
                     Err(ClientError::HostRefused {
                         code: hmux_client::HostErrorCode::TransportClosed,
@@ -1859,6 +1965,7 @@ mod tests {
                     host_instance_id: "host-1".into(),
                     terminal_epoch: "terminal-1".into(),
                 },
+                &[],
                 ssh,
                 RequestedTerminalSurfaceAccess::Writer,
                 || Ok(()),

@@ -6,6 +6,7 @@
 
 import { useTelemetryState } from "@/components/common/useTelemetryState";
 import { FlatRow } from "@/components/settings/FlatRow";
+import { KeptValuesSection } from "@/components/settings/KeptValuesSection";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { useGeneralPageState } from "@/components/settings/useGeneralPageState";
 import { Switch } from "@/components/ui/switch";
@@ -122,6 +123,8 @@ export function PrivacyPage() {
 						</StatePill>
 					</FlatRow>
 				</section>
+
+				<KeptValuesSection />
 
 				<section className="flex w-full flex-col border-t border-border py-6">
 					<FlatRow

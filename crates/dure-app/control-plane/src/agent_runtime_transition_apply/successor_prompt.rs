@@ -17,6 +17,10 @@
 //! ended, which no change records, is told what its own records say it may
 //! have missed ([`tell_restored_session`], #2954).
 //!
+//! Each of these but the one that starts without its messages ends with what
+//! still runs of the last session's background work, as far as Dure can know
+//! it ([`left_work`], #4681). Nothing is sent for that alone.
+//!
 //! A Chat takes it as Dure's own input, as it takes a child's result: queued
 //! input its conversation starts a turn with once its new runtime is idle,
 //! which a person sees as Dure's notice of the move, naming no account. It
@@ -48,6 +52,7 @@ use dure_provider_profile::background_work::{CutOffWorkflow, PendingWakeup};
 use sha2::{Digest, Sha256};
 
 use super::ServiceState;
+use super::left_work;
 use super::native::target_attempt_operation_id;
 use super::provider_handover;
 use super::session_settings::{provider_home, unwritten_before};
@@ -65,6 +70,7 @@ use crate::backend_log::{
     },
 };
 use crate::first_prompt::{FirstPrompt, HeldFor};
+use crate::limit_stop::is_limit;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 
 /// What the new session or Chat is told: one prompt, or one Message.
@@ -139,6 +145,8 @@ fn notice_of(
             (
                 if moved_account {
                     "Continue the turn your previous account stopped"
+                } else if is_limit(reason) {
+                    "Continue the turn your previous model's limit stopped"
                 } else {
                     "Continue the turn your previous sign-in stopped"
                 },
@@ -164,12 +172,17 @@ fn notice_of(
 }
 
 /// Why the source's turn had stopped and that it goes on here, with what
-/// the move or restart ended, in the words of automatic recovery's own moves.
+/// did not carry over, in the words of automatic recovery's own moves.
 fn stopped_turn_notice(reason: AgentTurnFailureReasonV1, moved_account: bool) -> String {
     let (action, ended) = if moved_account {
         (
             "Dure moved this conversation to another account",
             ACCOUNT_MOVE_ENDED,
+        )
+    } else if is_limit(reason) {
+        (
+            "Dure restarted this conversation with another model",
+            SESSION_RESTART_ENDED,
         )
     } else {
         (
@@ -308,7 +321,7 @@ pub(super) async fn tell_committed_target(
     let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
     // Without the time, a wakeup is covered as one the records don't name.
     let wakeup = now_unix_ms.and(wakeup);
-    let (Some(notice), Some(target)) = (
+    let (Some(mut notice), Some(target)) = (
         successor_notice(
             intent,
             recovery_continues,
@@ -321,6 +334,7 @@ pub(super) async fn tell_committed_target(
     ) else {
         return;
     };
+    notice.text += &left_work::look_again(state, committed).await.text();
     let operation_id = target_attempt_operation_id(committed);
     match target {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
@@ -351,6 +365,39 @@ pub(super) async fn tell_committed_target(
             }
         }
     }
+}
+
+/// Tells a Chat whose runtime took another model in place to go on from the
+/// limit it stands at, where its person asked for that (#4621). Its session
+/// is the one it was, so nothing ended with the change.
+pub(super) async fn tell_changed_in_place(
+    state: &ServiceState,
+    committed: &AgentRuntimeTransitionRecordV1,
+) {
+    let intent = &committed.intent;
+    let (Some(reason), AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) =
+        (intent.continues_turn_stopped_by, &intent.source_authority)
+    else {
+        return;
+    };
+    if recovery_continues(state, intent).await || !still_stopped(state, binding).await {
+        return;
+    }
+    let notice = SuccessorNotice {
+        title: "Continue the turn your previous model's limit stopped",
+        text: format!(
+            "{} Dure changed this conversation's model, as requested; continue where you left off.",
+            dure_app::turn_stopped_by(reason.account_recovery_cause()),
+        ),
+        chat_notice: None,
+    };
+    tell_conversation(
+        state,
+        binding,
+        notice,
+        target_attempt_operation_id(committed),
+    )
+    .await;
 }
 
 /// How long a restore's notice waits for the provider's start before the
@@ -411,7 +458,9 @@ pub(crate) async fn tell_restored_session(
             now_unix_ms.and(work.wakeup.as_ref()),
             &work.workflows,
             now_unix_ms.unwrap_or_default(),
-        ),
+        )
+            // Dure stopped no session here, so it noted nothing.
+            + left_work::NOT_KNOWN,
         chat_notice: None,
     };
     let session =
@@ -451,10 +500,12 @@ async fn tell_moved_target(state: &ServiceState, committed: &AgentRuntimeTransit
         return;
     };
     let rows = provider_handover::read(state, binding).await;
+    let mut notice = moved_target_notice(&committed.intent, rows.as_deref());
+    notice.text += &left_work::look_again(state, committed).await.text();
     tell_conversation(
         state,
         binding,
-        moved_target_notice(&committed.intent, rows.as_deref()),
+        notice,
         target_attempt_operation_id(committed),
     )
     .await;

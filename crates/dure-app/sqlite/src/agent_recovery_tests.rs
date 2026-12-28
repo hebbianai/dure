@@ -1549,7 +1549,7 @@ mod native {
         native: AgentNativeFailureObservationV1<'_>,
     ) -> Option<AgentNativeRecoveryRecordV1> {
         match store
-            .prepare_agent_recovery(&agent(), 300, Some(native))
+            .prepare_agent_recovery(&agent(), 300, Some(native.into()))
             .await
             .unwrap()
         {
@@ -2602,7 +2602,7 @@ mod native {
             );
             let listed = store.settled_passing_faults().await.unwrap();
             assert_eq!(listed.len(), 1, "left stopped in its living terminal");
-            assert_eq!(listed[0].attempt_id, fault.attempt_id);
+            assert_eq!(listed[0].attempt_id(), fault.attempt_id);
             if closes {
                 let source = selection(AgentInteractionProfileV1::NativeCli);
                 let close = admit_close(&store, &source, "stopped-close").await;
@@ -2709,6 +2709,7 @@ mod native {
             attempt_id: record.attempt_id.clone(),
             resume_at_ms,
             repairs_passing_fault: false,
+            fault_cause: None,
         };
         assert_eq!(store.agent_recovery_waits().await.unwrap(), vec![wait]);
         deliver(&store, &record.attempt_id).await;
@@ -3103,6 +3104,7 @@ mod native {
                 attempt_id: record.attempt_id.clone(),
                 resume_at_ms,
                 repairs_passing_fault: false,
+                fault_cause: None,
             }]
         );
 
@@ -3921,6 +3923,255 @@ async fn a_reported_reset_resends_once_on_the_same_account_and_never_waits_twice
     assert_eq!(again.stopped, Some(AgentRecoveryStopV1::Exhausted));
 }
 
+/// The end of the turn `input` began, cut off at `cut_at_ms` by an error
+/// with `status`.
+fn cut_off(
+    sequence: i64,
+    input: &str,
+    status: Option<u16>,
+    cut_at_ms: i64,
+) -> Vec<dure_app::AgentTimelineMutationV1> {
+    let row = |id: &str, body| dure_app::AgentTimelineMutationV1::Append {
+        item: dure_app::AgentTimelineItemDraftV1 {
+            item_id: dure_app::AgentTimelineItemIdV1::new(format!("{id}-{sequence}")).unwrap(),
+            turn_id: None,
+            client_message_id: Some(AgentClientMessageIdV1::new(input).unwrap()),
+            provider_message_id: None,
+            body,
+            created_at_ms: cut_at_ms,
+        },
+    };
+    let cause = dure_app::AgentTurnFailureCauseV1 {
+        error: Some("server_error".into()),
+        status,
+        required_runtime_version: None,
+    };
+    vec![
+        row("cause", cause.into_body("provider.claude")),
+        row(
+            "failure",
+            dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                state: dure_app::AgentTimelineLifecycleStateV1::TurnFailed,
+                detail: Some("provider_error".into()),
+            },
+        ),
+    ]
+}
+
+/// A Chat whose turn a lost connection cut off goes on by itself (#4529), with
+/// no recovery policy on: it is told to continue, in Dure's own words, and
+/// waits longer after each try in a row. After the last one it stops.
+#[tokio::test]
+async fn a_chat_goes_on_after_a_passing_fault_until_its_tries_are_over() {
+    let root = TempDir::new().unwrap();
+    let off = ProviderRecoveryPolicyPutV1 {
+        continue_after_reset: false,
+        ..continue_policy()
+    };
+    let store = started(&root.path().join("fault.sqlite"), off).await;
+    let agent = interaction_binding().agent_id;
+    let mut input = start_turn().client_message_id.as_str().to_owned();
+    let mut cut_at_ms = 1_000;
+    for (sequence, wait_ms) in (1..).zip([15_000, 60_000, 300_000, 900_000, 1_800_000]) {
+        store
+            .apply_agent_provider_event(&provider_event(
+                sequence,
+                cut_off(sequence, &input, None, cut_at_ms),
+            ))
+            .await
+            .unwrap();
+        let attempt = store
+            .prepare_agent_recovery(&agent, cut_at_ms, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(attempt.repairs_passing_fault());
+        assert_eq!(attempt.stopped(), None);
+        let due = attempt.resume_at_ms().unwrap();
+        assert!(
+            (wait_ms..=wait_ms + 10_000).contains(&(due - cut_at_ms)),
+            "{sequence}: {due}"
+        );
+        let waits = store.agent_recovery_waits().await.unwrap();
+        assert_eq!(
+            waits[0].fault_cause,
+            Some(dure_app::AgentPassingFaultCauseV1::ConnectionLost)
+        );
+        let id = attempt.attempt_id();
+        let early = store.prepare_agent_recovery_turn(id, due - 1).await;
+        assert!(early.unwrap().is_none());
+        let sent = store
+            .prepare_agent_recovery_turn(id, due)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent.intent.input, dure_app::CONTINUE_AFTER_FAULT_V1);
+        input = sent.intent.client_message_id.as_str().to_owned();
+        cut_at_ms = due + 1_000;
+    }
+    store
+        .apply_agent_provider_event(&provider_event(6, cut_off(6, &input, None, cut_at_ms)))
+        .await
+        .unwrap();
+    let last = store
+        .prepare_agent_recovery(&agent, cut_at_ms, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
+}
+
+/// The failed turn's row a page shows, and until when it is no news.
+async fn held_until_ms(store: &SqliteDomainStore) -> Option<i64> {
+    let page = read_page(store, AgentTimelineReadDirectionV1::Tail, None, 1).await;
+    page.latest_failure.unwrap().held_until_ms
+}
+
+/// A page says until when a cut-off turn is no error, however few rows it
+/// reads: while recovery gets to take it up, then while its attempt repairs
+/// it. Stopping ends that, and an error that lasts is one at once.
+#[tokio::test]
+async fn a_page_holds_a_passing_fault_while_recovery_repairs_it() {
+    let root = TempDir::new().unwrap();
+    let agent = interaction_binding().agent_id;
+    let input = start_turn().client_message_id;
+    let cut = async |name: &str, status| {
+        let failure = cut_off(1, input.as_str(), status, 1_000);
+        initialized_with(&root.path().join(name), continue_policy(), failure).await
+    };
+    assert_eq!(
+        held_until_ms(&cut("lasts.sqlite", Some(400)).await).await,
+        None
+    );
+    let store = cut("held.sqlite", None).await;
+    assert_eq!(held_until_ms(&store).await, Some(46_000));
+    let attempt = store
+        .prepare_agent_recovery(&agent, 1_000, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let due = attempt.resume_at_ms().unwrap();
+    assert_eq!(held_until_ms(&store).await, Some(due + 60 * 60_000));
+    let left = store.settle_passing_fault(&agent, attempt.attempt_id(), false, 2_000);
+    assert!(left.await.unwrap());
+    assert_eq!(held_until_ms(&store).await, None);
+}
+
+/// A wait after a passing fault is none for a reset: the limit the same work
+/// meets next still has its one wait, and a fault after that wait doesn't
+/// give it a second one.
+#[tokio::test]
+async fn a_chats_faults_neither_use_up_nor_renew_its_wait_for_a_reset() {
+    let root = TempDir::new().unwrap();
+    let agent = interaction_binding().agent_id;
+    let input = start_turn().client_message_id;
+    let store = initialized_with(
+        &root.path().join("mixed.sqlite"),
+        continue_policy(),
+        cut_off(1, input.as_str(), None, 1_000),
+    )
+    .await;
+    // Goes on after the attempt's wait, and is stopped again by `next`.
+    let mut now_ms = 1_000;
+    let mut sequence = 1;
+    let mut stopped_again = async |limited: bool| {
+        let attempt = store
+            .prepare_agent_recovery(&agent, now_ms, None)
+            .await
+            .unwrap()
+            .unwrap();
+        now_ms = attempt.resume_at_ms().unwrap();
+        let sent = store
+            .prepare_agent_recovery_turn(attempt.attempt_id(), now_ms)
+            .await
+            .unwrap()
+            .unwrap();
+        let input = sent.intent.client_message_id;
+        sequence += 1;
+        now_ms += 1_000;
+        let mut rows = cut_off(sequence, input.as_str(), None, now_ms);
+        if limited {
+            rows = vec![
+                reset_evidence(sequence * 10, input.as_str(), now_ms + 60_000),
+                limit_failure(sequence * 10, input.as_str()),
+            ];
+            for row in &mut rows {
+                let dure_app::AgentTimelineMutationV1::Append { item } = row else {
+                    unreachable!()
+                };
+                item.created_at_ms = now_ms;
+            }
+        }
+        store
+            .apply_agent_provider_event(&provider_event(sequence, rows))
+            .await
+            .unwrap();
+        store
+            .prepare_agent_recovery(&agent, now_ms, None)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let limit = stopped_again(true).await;
+    assert_eq!(limit.stopped(), None);
+    assert!(limit.resume_at_ms().is_some());
+    let fault = stopped_again(false).await;
+    assert!(fault.repairs_passing_fault());
+    assert_eq!(fault.stopped(), None);
+    let limit = stopped_again(true).await;
+    assert_eq!(limit.stopped(), Some(&AgentRecoveryStopV1::Exhausted));
+}
+
+/// The person's choice for a waiting Chat: go on now, once, or leave it
+/// stopped, which is listed until a newer attempt. An error that lasts, and
+/// a fault of long ago, make no attempt.
+#[tokio::test]
+async fn a_chats_wait_after_a_fault_is_the_persons_to_settle() {
+    let root = TempDir::new().unwrap();
+    let agent = interaction_binding().agent_id;
+    let input = start_turn().client_message_id;
+    let cut = async |name: &str, status, observed_at_ms| {
+        let store = initialized_with(
+            &root.path().join(name),
+            continue_policy(),
+            cut_off(1, input.as_str(), status, 1_000),
+        )
+        .await;
+        let attempt = store
+            .prepare_agent_recovery(&agent, observed_at_ms, None)
+            .await
+            .unwrap();
+        (store, attempt)
+    };
+    assert_eq!(cut("refused.sqlite", Some(400), 1_000).await.1, None);
+    assert_eq!(cut("old.sqlite", None, 3_700_000).await.1, None);
+    for go_on in [true, false] {
+        let (store, attempt) = cut(&format!("settled-{go_on}.sqlite"), Some(503), 1_000).await;
+        let attempt = attempt.unwrap();
+        let id = attempt.attempt_id();
+        assert!(
+            store
+                .settle_passing_fault(&agent, id, go_on, 2_000)
+                .await
+                .unwrap()
+        );
+        let sent = store.prepare_agent_recovery_turn(id, 2_000).await.unwrap();
+        assert_eq!(sent.is_some(), go_on);
+        assert!(
+            !store
+                .settle_passing_fault(&agent, id, false, 3_000)
+                .await
+                .unwrap()
+        );
+        let left = store.settled_passing_faults().await.unwrap();
+        let left: Vec<_> = left
+            .iter()
+            .map(AgentRecoveryAttemptV1::attempt_id)
+            .collect();
+        assert_eq!(left, if go_on { vec![] } else { vec![id] });
+    }
+}
+
 /// A Chat's pick of `effort`, committed in place on the runtime the
 /// record's wait holds (#2718).
 async fn pick_in_place(
@@ -4228,6 +4479,7 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
             attempt_id: record.attempt_id.clone(),
             resume_at_ms,
             repairs_passing_fault: false,
+            fault_cause: None,
         }]
     );
     // Once due, the same account resends the failed turn.

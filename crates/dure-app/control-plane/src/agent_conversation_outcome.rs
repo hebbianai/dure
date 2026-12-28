@@ -55,7 +55,7 @@ pub(crate) struct ConversationActivity {
     pub(crate) working: bool,
     pub(crate) attention: ConversationAttention,
     /// Nothing would continue the conversation on its own: no turn, queued
-    /// input, open question or active goal.
+    /// input, open question, active goal or wait after a passing fault.
     pub(crate) quiescent: bool,
     pub(crate) last_activity_ms: i64,
     /// The login or the person the error attention waits on
@@ -71,6 +71,12 @@ impl ConversationActivity {
         let working = page.active_turn.is_some()
             || !page.queued_inputs.inputs.is_empty()
             || lost_turn(&page.binding, &page.rows).is_some_and(|lost| lost.awaits_answer);
+        // Its failure is no error yet while Dure repairs it (#4529).
+        let repairing = page
+            .latest_failure
+            .as_ref()
+            .and_then(|failure| failure.held_until_ms)
+            .is_some_and(|until| crate::now_ms().is_ok_and(|now_ms| now_ms < until));
         let attention = if page
             .pending_requests
             .iter()
@@ -79,7 +85,7 @@ impl ConversationActivity {
             ConversationAttention::ApprovalRequired
         } else if !page.pending_requests.is_empty() {
             ConversationAttention::InputRequired
-        } else if !working && page.latest_failure.is_some() {
+        } else if !working && page.latest_failure.is_some() && !repairing {
             ConversationAttention::Error
         } else {
             ConversationAttention::None
@@ -101,7 +107,7 @@ impl ConversationActivity {
         Self {
             working,
             attention,
-            quiescent: !working && page.pending_requests.is_empty() && !goal_active,
+            quiescent: !working && page.pending_requests.is_empty() && !goal_active && !repairing,
             last_activity_ms,
             person_wait: None,
         }
@@ -1090,11 +1096,43 @@ mod tests {
             created_at_ms: 23,
             reason: AgentTurnFailureReasonV1::ProviderError,
             user_input: Some("Fix it".into()),
+            held_until_ms: None,
         });
         let outcome = ConversationOutcome::from_page(&failed);
         assert_eq!(outcome.activity.attention, ConversationAttention::Error);
         assert_eq!(outcome.latest_failure.unwrap().as_str(), "item-3");
         assert_eq!(outcome.turn_completed, None);
+    }
+
+    /// A turn that a passing fault cut off is no error while the store holds
+    /// its failure (#4529).
+    #[test]
+    fn a_turn_that_goes_on_after_a_passing_fault_is_no_error() {
+        let now_ms = crate::now_ms().unwrap();
+        for (held_until_ms, attention) in [
+            (Some(now_ms + 60_000), ConversationAttention::None),
+            (Some(now_ms), ConversationAttention::Error),
+            (None, ConversationAttention::Error),
+        ] {
+            let mut cut = page(vec![
+                message(AgentTimelineMessageRoleV1::User, "Fix it"),
+                lifecycle(AgentTimelineLifecycleStateV1::TurnStarted),
+                lifecycle(AgentTimelineLifecycleStateV1::TurnFailed),
+            ]);
+            cut.latest_failure = Some(AgentTimelineFailureV1 {
+                item_id: cut.rows[2].item.item_id.clone(),
+                created_at_ms: 23,
+                reason: AgentTurnFailureReasonV1::ProviderError,
+                user_input: Some("Fix it".into()),
+                held_until_ms,
+            });
+            let activity = ConversationActivity::from_page(&cut);
+            assert_eq!(activity.attention, attention);
+            assert_eq!(
+                activity.quiescent,
+                attention == ConversationAttention::Error
+            );
+        }
     }
 
     fn exited(detail: &str) -> AgentTimelineItemBodyV1 {

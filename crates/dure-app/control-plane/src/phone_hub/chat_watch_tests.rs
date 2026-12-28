@@ -13,6 +13,7 @@ pub(crate) fn activity(agent: &str, attention: Option<(&'static str, &str)>) -> 
         attention_id: attention.map(|(_, id)| id.to_owned()),
         attention_since_ms: None,
         compacting_since_ms: None,
+        held_until_ms: None,
         turn_failure: None,
         timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
         turn_completed_sequence: "0".to_owned(),
@@ -21,6 +22,7 @@ pub(crate) fn activity(agent: &str, attention: Option<(&'static str, &str)>) -> 
         reason_check: None,
         wait_kind: None,
         cloud_turn_unconfirmed: false,
+        at_limit: false,
     }
 }
 
@@ -70,6 +72,7 @@ fn a_chat_event_is_named_as_the_desktop_names_it() {
             attention_id: shown["attentionId"].as_str().map(str::to_owned),
             attention_since_ms: None,
             compacting_since_ms: None,
+            held_until_ms: None,
             turn_failure: None,
             timeline_epoch: AgentTimelineEpochV1::new(text("timelineEpoch")).unwrap(),
             turn_completed_sequence: text("turnCompletedSequence").to_owned(),
@@ -78,6 +81,7 @@ fn a_chat_event_is_named_as_the_desktop_names_it() {
             reason_check: None,
             wait_kind: None,
             cloud_turn_unconfirmed: false,
+            at_limit: false,
         };
         let (reading, _) = reading(&state);
         let (due, _) = attention::due(&reading, None);

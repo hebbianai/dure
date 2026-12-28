@@ -6,7 +6,7 @@ use hmux_client::{
     project_provider_conversation_identity as project_provider_conversation_identity_descriptor,
     project_working_directory_projection as project_working_directory_descriptor,
     AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, ClientError, FrameBody,
-    ProviderConversationIdentityDescriptor, RetryDirective, TerminalSurfaceAttachment,
+    ProviderConversationIdentityDescriptor, RetryDirective,
 };
 use serde::Serialize;
 
@@ -16,7 +16,7 @@ use super::observer::{
     ObserverProviderConversationIdentity, ObserverWorkingDirectory,
 };
 use super::session::SessionSummary;
-use crate::structured_terminal_access::StructuredTerminalDelivery;
+use crate::structured_terminal_access::{AttachedStream, StructuredTerminalDelivery};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -202,11 +202,15 @@ fn encode_json(record: &impl Serialize) -> Result<Vec<u8>, String> {
 /// identity, then the initial terminal-state records this delivery forwards.
 /// The caller observes the conversation identity before it is encoded.
 pub(crate) fn encode_initial_records(
-    surface: &TerminalSurfaceAttachment,
+    stream: &AttachedStream,
     delivery: &StructuredTerminalDelivery,
     observe_conversation_identity: impl FnOnce(&ProviderConversationIdentityDescriptor),
 ) -> Result<VecDeque<Vec<u8>>, String> {
     let mut records = VecDeque::new();
+    let AttachedStream::Viewport(surface) = stream else {
+        // The state seed follows the ack as ordinary control records.
+        return Ok(records);
+    };
     if let Some(identity) = surface.initial_agent_identity().cloned() {
         records.push_back(encode_json(&AdapterRecord::AgentIdentity {
             identity: project_agent_identity(identity),

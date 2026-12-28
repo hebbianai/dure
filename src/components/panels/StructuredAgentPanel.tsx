@@ -449,6 +449,7 @@ export function StructuredAgentPanel({
 	const launchModel = presentedModel(launchControls.launchSelection?.presentation);
 	const failedTurn = withChosenLogin(turnFailure, agent.provider, accountChoices.choiceOf);
 	const limit = useFailureLimit({
+		agentId: agent.id,
 		provider: agent.provider,
 		currentCredentialId: currentAccount?.id,
 		model: launchModel,
@@ -456,7 +457,7 @@ export function StructuredAgentPanel({
 		failure: failedTurn,
 	});
 	const goOnWithModel = useGoOnWithModel({
-		provider: agent.provider,
+		agent,
 		limit,
 		launch: launchSelection,
 		catalogSource,
@@ -616,6 +617,9 @@ export function StructuredAgentPanel({
 							goOnWithModel: {
 								name: goOnWithModel.name,
 								moving: goOnWithModel.moving,
+								...(goOnWithModel.waits !== undefined && {
+									waits: goOnWithModel.waits,
+								}),
 								...(goOnWithModel.failed !== undefined && {
 									failed: goOnWithModel.failed,
 								}),

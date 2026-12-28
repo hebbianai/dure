@@ -1192,7 +1192,7 @@ async fn unreadable_resting_turn_cannot_withhold_the_stop() {
 }
 
 #[tokio::test]
-async fn stopped_by_migrates_from_108_and_records_first_requester_on_admission() {
+async fn stopped_by_migrates_from_109_and_records_first_requester_on_admission() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("store.sqlite");
     let store = initialized_store(&path).await;
@@ -1202,7 +1202,7 @@ async fn stopped_by_migrates_from_108_and_records_first_requester_on_admission()
         .execute(&store.pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE store_metadata SET schema_version = 108 WHERE singleton = 1")
+    sqlx::query("UPDATE store_metadata SET schema_version = 109 WHERE singleton = 1")
         .execute(&store.pool)
         .await
         .unwrap();

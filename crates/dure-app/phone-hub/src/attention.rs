@@ -59,7 +59,8 @@ pub struct Reading {
     /// (`parseHeldPrompts`), so it never costs the reading.
     #[serde(default, deserialize_with = "readable")]
     pub held_prompts: Option<HeldPrompts>,
-    /// Why the turn failed, beside `error`. Presentation only (`row_state`).
+    /// Why the provider's last turn failed, beside `attention: error` (#4724).
+    /// Presentation only (`row_state`); unreadable or newer values read as absent.
     #[serde(default, deserialize_with = "readable")]
     pub turn_failure: Option<AgentTurnFailure>,
 }

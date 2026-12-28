@@ -2088,6 +2088,73 @@ fn preferred_width_failed_resize_retains_the_successful_proposal() {
 }
 
 #[test]
+fn exit_tail_reaches_only_opted_in_readers_and_writers_before_exit() {
+    let state = tempfile::tempdir().unwrap();
+    let fixture = IdleRetirementFixture::create(
+        &state,
+        "exit-tail",
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "i=0; while [ $i -lt 80 ]; do printf 'surface-%03d\\r\\n' \"$i\"; i=$((i+1)); done; printf 'SURFACE_READY'; read -r line; printf 'FINAL_OUTPUT'; exit 23".into(),
+        ],
+    );
+    wait_for_replay_snapshot(&fixture.session, b"SURFACE_READY");
+    use TerminalSurfaceAccess::{ReadOnly, Writer};
+    let mut surfaces = Vec::new();
+    for (access, requested, scroll) in [
+        (ReadOnly, true, true),
+        (ReadOnly, true, false),
+        (ReadOnly, false, true),
+        (Writer, true, true),
+        (Writer, false, true),
+    ] {
+        let mut options = TerminalSurfaceAttachment::connection_options(access, None);
+        if requested {
+            options = options.with_terminal_exit_tail();
+        }
+        let connection = fixture.session.connect_with_options(options).unwrap();
+        let mut surface = TerminalSurfaceAttachment::from_connection(connection).unwrap();
+        if scroll {
+            let pinned = surface
+                .scroll_rows_confirmed(5, Duration::from_secs(3))
+                .unwrap();
+            assert!(!pinned.viewport().follow_tail);
+        }
+        assert_eq!(surface.current_frame().viewport().exit_tail, None);
+        let before = surface.current_frame().text().to_owned();
+        surfaces.push((surface, requested, scroll, before));
+    }
+    fixture.session.send_input(b"done\n".to_vec()).unwrap();
+    for (mut surface, requested, scroll, before) in surfaces {
+        let deadline = Instant::now() + STATE_WAIT;
+        loop {
+            if let TerminalSurfaceEvent::Control(body) =
+                surface.read_event_before(deadline).unwrap()
+            {
+                match *body {
+                    FrameBody::Exit(exit) => {
+                        assert_eq!(exit.exit_code, Some(23));
+                        break;
+                    }
+                    FrameBody::Error(error) => panic!("surface failed: {error:?}"),
+                    _ => {}
+                }
+            }
+        }
+        let last = surface.current_frame();
+        assert_eq!(last.viewport().applied_intent_seq, u64::from(scroll));
+        assert_eq!(last.viewport().exit_tail, requested.then_some(true));
+        assert_eq!(last.viewport().follow_tail, requested);
+        if requested {
+            assert!(last.text().contains("FINAL_OUTPUT"));
+        } else {
+            assert_eq!(last.text(), before);
+        }
+    }
+}
+
+#[test]
 fn terminal_surface_attaches_scrolls_and_resizes_through_complete_frames() {
     let state = tempfile::tempdir().unwrap();
     let mut fixture = IdleRetirementFixture::create(
@@ -6264,6 +6331,28 @@ fn reattach_during_grace_cancels_armed_idle_retirement() {
 }
 
 #[test]
+fn state_observers_neither_prevent_nor_cancel_idle_retirement() {
+    let state = tempfile::tempdir().unwrap();
+    let mut fixture = IdleRetirementFixture::create_idle_shell(&state, "idle-retirement-state");
+    let mut departing = fixture.connect_for_retirement();
+    let observer = fixture
+        .session
+        .connect_with_options(ConnectionOptions::runtime_state_only())
+        .unwrap();
+    assert_eq!(
+        departing.depart_gracefully().unwrap().state,
+        SessionRetirementReceiptState::RetirementArmed
+    );
+    drop(departing);
+    let during_grace = fixture
+        .session
+        .connect_with_options(ConnectionOptions::runtime_state_only())
+        .unwrap();
+    fixture.wait_for_retirement();
+    drop((observer, during_grace));
+}
+
+#[test]
 fn dry_run_during_grace_does_not_cancel_armed_idle_retirement() {
     let state = tempfile::tempdir().unwrap();
     let mut fixture = IdleRetirementFixture::create_idle_shell(&state, "idle-retirement-dry-run");
@@ -8468,6 +8557,49 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
         .unwrap();
     assert_eq!(blocked, AgentStateReportOutcome::Applied);
     let projected = wait_for_provider_event_state(&mut observer);
+    assert!(
+        session
+            .descriptor()
+            .lists_capability("agent_runtime_state_only_v1")
+    );
+    let mut state_only = session
+        .connect_with_options(ConnectionOptions::runtime_state_only())
+        .unwrap();
+    state_only.set_read_timeout(Some(STATE_WAIT)).unwrap();
+    assert!(state_only.initial_snapshot().is_none());
+    assert!(state_only.initial_terminal_state().is_none());
+    let next_state = |connection: &mut LocalConnection| {
+        let FrameBody::AgentRuntimeState(state) = connection.read_body().unwrap() else {
+            panic!("expected runtime state without intervening terminal records");
+        };
+        state
+    };
+    let initial = next_state(&mut state_only);
+    assert_eq!(initial.revision.to_string(), projected.revision);
+    assert_eq!(initial.attention, projected.attention);
+    assert_eq!(initial.activity, projected.activity);
+    for request in [
+        FrameBody::Input(hmux_host::local_protocol::Input {
+            request_id: "type".into(),
+            controller_generation: 1,
+            bytes: b"x".to_vec(),
+        }),
+        FrameBody::Resize(hmux_host::local_protocol::Resize {
+            request_id: "resize".into(),
+            controller_generation: 1,
+            rows: 12,
+            columns: 40,
+        }),
+    ] {
+        state_only.writer().send(request).unwrap();
+        assert!(matches!(
+            state_only.read_body(),
+            Err(ClientError::HostRefused {
+                code: HostErrorCode::AuthorizationDenied,
+                ..
+            })
+        ));
+    }
     assert_eq!(
         projected.attention,
         hmux_client::AgentRuntimeAttention::ApprovalRequired
@@ -8512,6 +8644,9 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
     let counted = wait_for_provider_event_state(&mut observer);
     assert_eq!(counted.turn_completed_count, "1");
     assert_eq!(counted.attention_id, projected.attention_id);
+    let incremented = next_state(&mut state_only);
+    assert_eq!(incremented.revision.to_string(), counted.revision);
+    assert_eq!(incremented.turn_completed_count, 1);
 
     let duplicate_completion = session.report_agent_state(completion, None).unwrap();
     assert_eq!(duplicate_completion, AgentStateReportOutcome::NoOp);
@@ -8591,6 +8726,10 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
         AgentStateReportOutcome::Applied
     );
     let recovered = wait_for_provider_event_state(&mut observer);
+    let working = next_state(&mut state_only);
+    assert_eq!(working.revision.to_string(), recovered.revision);
+    assert_eq!(working.activity, hmux_client::AgentRuntimeActivity::Working);
+    assert_eq!(working.attention, hmux_client::AgentRuntimeAttention::None);
     assert_eq!(
         session
             .report_agent_state(
@@ -8672,12 +8811,23 @@ fn external_agent_state_reports_fold_into_broadcast_projections() {
         AgentStateReportOutcome::Applied
     );
     let actual_error = wait_for_provider_event_state(&mut observer);
+    let error = next_state(&mut state_only);
+    assert_eq!(error.revision.to_string(), actual_error.revision);
+    assert_eq!(error.attention, actual_error.attention);
     assert_eq!(
         actual_error.attention,
         hmux_client::AgentRuntimeAttention::Error
     );
 
     session.terminate_standalone(&catalog, STATE_WAIT).unwrap();
+    assert_eq!(
+        next_state(&mut state_only).lifecycle,
+        hmux_client::AgentRuntimeLifecycle::Exited
+    );
+    assert!(matches!(
+        state_only.read_body().unwrap(),
+        FrameBody::Exit(_)
+    ));
 }
 
 #[test]

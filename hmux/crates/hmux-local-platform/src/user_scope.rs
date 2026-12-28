@@ -23,7 +23,8 @@
 //!
 //! Windows has jobs instead of scopes: a program that starts another in a job
 //! can end everything in it, also what that one left running. A rerun leaves
-//! the job there, where its owner allows that, and gets a new process ID.
+//! the job there, where its owner allows that, and gets a new process ID. It also
+//! gets a console without a window where the first run had none.
 
 use std::ffi::OsStr;
 use std::io;
@@ -301,16 +302,18 @@ mod platform {
     use std::io;
     use std::os::windows::process::CommandExt;
     use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
     use windows_sys::Win32::System::JobObjects::IsProcessInJob;
     use windows_sys::Win32::System::Threading::{
         CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetCurrentProcess,
     };
 
-    /// Set for the run that left the job, which removes it: it moves once.
+    /// Set for the second run, which removes it: a program moves once. It holds
+    /// the error for which the second run is still in the job, or nothing.
     const RERUN_MARK: &str = "HMUX_USER_SCOPE_RERUN";
     /// How long the run that stayed passes on how the other one ended. Whoever
     /// starts a backend waits 15 seconds for its first answer.
@@ -332,29 +335,56 @@ mod platform {
         Ok(inside != 0)
     }
 
+    /// Whether this process has a console, with a window or without one. What it
+    /// starts shares that. Without one, Windows opens a console window for each
+    /// console program it starts, and closing that window ends the program.
+    fn has_a_console() -> bool {
+        let mut first = 0;
+        // SAFETY: `first` is writable for the one entry named.
+        unsafe { GetConsoleProcessList(&raw mut first, 1) != 0 }
+    }
+
+    fn second_run(refused: Option<i32>, flags: u32) -> io::Result<Child> {
+        Command::new(std::env::current_exe()?)
+            .args(std::env::args_os().skip(1))
+            .env(
+                RERUN_MARK,
+                refused.map(|code| code.to_string()).unwrap_or_default(),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .creation_flags(flags | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+            .spawn()
+    }
+
     /// # Safety
     ///
     /// No other thread may run in this process yet.
     pub(super) unsafe fn rerun() -> io::Result<()> {
-        if std::env::var_os(RERUN_MARK).is_some() {
+        if let Some(mark) = std::env::var_os(RERUN_MARK) {
             // SAFETY: no other thread runs yet, by this function's contract.
             unsafe { std::env::remove_var(RERUN_MARK) };
-            return Ok(());
+            return match mark.to_str().and_then(|code| code.parse().ok()) {
+                Some(code) => Err(io::Error::from_raw_os_error(code)),
+                None => Ok(()),
+            };
         }
-        if !in_a_job()? {
+        let (in_a_job, has_a_console) = (in_a_job()?, has_a_console());
+        if !in_a_job && has_a_console {
             return Ok(());
         }
         // Whoever reads this program's output must not wait for the run that
         // stays. Standard error is still passed on, since a start that fails
         // says why there.
         crate::standard_handles::keep_from_children()?;
-        let mut moved = Command::new(std::env::current_exe()?)
-            .args(std::env::args_os().skip(1))
-            .env(RERUN_MARK, "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .creation_flags(CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
-            .spawn()?;
+        let mut moved = if in_a_job {
+            match second_run(None, CREATE_BREAKAWAY_FROM_JOB) {
+                Err(refused) if !has_a_console => second_run(refused.raw_os_error(), 0)?,
+                moved => moved?,
+            }
+        } else {
+            second_run(None, 0)?
+        };
         let deadline = Instant::now() + PASSED_ON;
         // From here on this run only ever ends: the other one is the program now.
         while Instant::now() < deadline {

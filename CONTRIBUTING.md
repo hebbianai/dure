@@ -56,7 +56,7 @@ What to install depends on what you change:
 | --- | --- |
 | Documentation | Nothing. To run CI's link check locally, install [lychee](https://github.com/lycheeverse/lychee); [docs/public/](docs/public/) has [its own checks](docs/public/README.md). |
 | Frontend, scripts, CLI, mobile web | Git, the Node version in [.node-version](.node-version), and Corepack, which selects the pnpm version pinned in [package.json](package.json). The script tests also need `zsh` and `python3`; macOS includes both, and on Linux install the `zsh` and `python3` packages. |
-| Rust crates | [rustup](https://rustup.rs/). [rust-toolchain.toml](rust-toolchain.toml) pins Rust, its components and targets; `rustup show active-toolchain` in the checkout installs them. |
+| Rust crates | [rustup](https://rustup.rs/). [rust-toolchain.toml](rust-toolchain.toml) pins Rust, its components and targets; `rustup show active-toolchain` in the checkout installs them. Only the terminal core and the terminal-state protocol, below, also need Rust 1.85.0. |
 | The terminal-state protocol | Rust 1.85.0 next to the pinned toolchain, with rustfmt and clippy: `pnpm terminal-state-protocol:provision` installs it. |
 | Hmux, the desktop app | An Apple Silicon Mac with Xcode Command Line Tools, and Rust 1.85.0, which builds the pinned terminal core: `rustup toolchain install 1.85.0 --profile minimal`. |
 | The desktop app on Windows or Linux | The [Windows and Linux section](#windows-and-linux-desktop). |
@@ -70,8 +70,8 @@ Then follow the [development installation](#development-installation) and
 ## Development installation
 
 Start with Git, Node 24 (24.15.0 or a later 24 release installs the
-dependencies and runs the checks; the development app, CI and app packaging use
-exactly the version in [.node-version](.node-version)), and
+dependencies and runs most checks; `pnpm app:driver:test`, the development app,
+CI and app packaging use exactly the version in [.node-version](.node-version)), and
 [rustup](https://rustup.rs/). Use the host prerequisites in the
 [platform sections below](#platforms) before launching a native app.
 [package.json](package.json) pins pnpm; Corepack selects that version.
@@ -211,6 +211,14 @@ cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane --pr
 ```
 
 The second starts real backends, so it [builds them optimized](#checks-and-review).
+
+`rust-version` in a package's `Cargo.toml` is the oldest Rust that builds the
+package with its locked dependencies, and clippy leaves out lints for newer
+versions. Some lines are still lower than their code needs, because raising them
+turns on lints that the code doesn't pass yet
+([#4772](https://github.com/hebbianai/dure/issues/4772)). Whatever the line says,
+the checks use the pinned toolchain; only `verify:push:terminal-state-protocol`
+and the build of the terminal core use Rust 1.85.0.
 
 `pnpm verify:push:desktop` needs an Apple Silicon Mac. The Hmux tests that link
 the terminal core run there and [on Linux x86_64](#hmux-tests-on-linux).

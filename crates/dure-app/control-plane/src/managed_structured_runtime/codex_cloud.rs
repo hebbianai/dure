@@ -278,7 +278,10 @@ impl CodexCloud {
                 };
                 // Preserve the refusal even if recording it fails, as finish does.
                 let _ = failure.record(&journal, &turn).await;
-                return Err(failure.error);
+                return Err(match begins {
+                    true => failure.error.never_sent(),
+                    false => failure.error,
+                });
             }
             command => command?,
         };
@@ -348,6 +351,8 @@ impl CodexCloud {
             active: active.clone(),
             admission: self.admission.clone(),
             committed,
+            begins,
+            never_sent: false,
             cwd: self.cwd.clone(),
             branch,
             added,
@@ -390,6 +395,7 @@ impl CodexCloud {
             let status = match timeout(Duration::from_secs(3), running.child.wait()).await {
                 Ok(Ok(status)) if silent && status.code().is_some_and(|code| code != 0) => {
                     clients.unsent = Some(inputs);
+                    stream.never_sent = begins;
                     format!("Codex CLI ended with {status}.")
                 }
                 Ok(Ok(status)) => format!("Codex CLI ended with {status}."),
@@ -461,7 +467,15 @@ impl CodexCloud {
                 .ok_or_else(|| protocol_error("Codex CLI has exited."))?;
             // SAFETY: the slot owns this unreaped child and excludes wait until
             // the signal is sent. Never signal a process discovered by name.
-            if unsafe { libc::kill(pid, libc::SIGINT) } != 0 {
+            #[cfg(unix)]
+            let interrupted = unsafe { libc::kill(pid, libc::SIGINT) } == 0;
+            // Windows can only end it, which would lose the turn's answer.
+            #[cfg(windows)]
+            let interrupted = {
+                let _ = pid;
+                false
+            };
+            if !interrupted {
                 return Err(protocol_error("Codex CLI did not receive the interrupt."));
             }
             running.interrupted = true;
@@ -485,11 +499,17 @@ enum End {
     Unrecorded,
 }
 
+type Output = tokio::io::Lines<BufReader<tokio::process::ChildStdout>>;
+
 struct Turn {
     journal: Arc<Journal>,
     active: Arc<Mutex<Clients>>,
     admission: Arc<Admission>,
     committed: Option<oneshot::Receiver<()>>,
+    /// This message begins the thread.
+    begins: bool,
+    /// Codex surely has nothing of the message that would begin the thread.
+    never_sent: bool,
     turn: AgentTimelineActiveTurnV1,
     thread: Option<String>,
     ack: Option<Acknowledgment>,
@@ -628,10 +648,7 @@ impl Failure {
 
     fn rows(&self) -> Vec<AgentTimelineItemBodyV1> {
         let boundary = TurnBoundary::Failed(self.reason).body();
-        let code = match self.error.code.as_str() {
-            // Local providers use the bare limit codes for their own words.
-            "usage_limit" => "cloud_usage_limit",
-            "rate_limit" => "cloud_rate_limit",
+        let code = match cloud::named(&self.error.code) {
             code if code.starts_with("cloud_") => code,
             // Internal errors before acknowledgment can carry private paths.
             _ => return vec![boundary],
@@ -740,7 +757,10 @@ impl Turn {
             failure.record(&self.journal, &self.turn).await
         };
         if let Some(ack) = self.ack.take() {
-            let _ = ack.send(Err(failure.error));
+            let _ = ack.send(Err(match self.never_sent {
+                true => failure.error.never_sent(),
+                false => failure.error,
+            }));
         }
         result
     }
@@ -848,6 +868,31 @@ impl Turn {
         client.awaiting_start = false;
         clients.running = Some(client);
         Ok(())
+    }
+
+    /// Whether a failure that Codex reported before the turn began is its last
+    /// word, about a message it never took. It says the thread before it
+    /// submits the message, and only a limit is an answer to the submission.
+    async fn turned_away(&self, failure: &Failure, lines: &mut Output) -> bool {
+        let refused = match failure.error.code.as_str() {
+            "cloud_turn_failed" => false,
+            "usage_limit" => true,
+            _ => self.thread.is_none(),
+        };
+        if !refused || !self.begins || self.committed.is_some() || self.ack.is_none() {
+            return false;
+        }
+        let ends = async {
+            while let Ok(line) = lines.next_line().await {
+                let Some(line) = line else { return true };
+                let value: Value = serde_json::from_str(&line).unwrap_or_default();
+                if !matches!(value["type"].as_str(), Some("error" | "turn.failed")) {
+                    return false;
+                }
+            }
+            false
+        };
+        timeout(Duration::from_secs(3), ends).await.unwrap_or(false)
     }
 
     async fn read(
@@ -968,6 +1013,7 @@ impl Turn {
                         // for a start, even across reconnects.
                         reconnecting = true;
                     } else {
+                        self.never_sent = self.turned_away(&failure, &mut lines).await;
                         return Ok(End::Failed(self.or_wait(failure)));
                     }
                 }
@@ -975,6 +1021,7 @@ impl Turn {
                     if reconnecting && self.ack.is_some() {
                         return Err(unconfirmed());
                     }
+                    self.never_sent = self.turned_away(&failure, &mut lines).await;
                     return Ok(End::Failed(if failure.error.code == "cloud_turn_failed" {
                         reported.unwrap_or(failure)
                     } else {

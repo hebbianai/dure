@@ -23,6 +23,8 @@ const PROJECT_TRUST: &str = "folder_trust.projects.v1";
 /// Tells before a project move is offered that none can work. Without it the
 /// move is offered and its preview says so (#3893).
 const MOVE_AVAILABILITY: &str = "agent_runtime.project_move.availability.v1";
+/// Older hosts keep the manual list and the existing launch path.
+pub(super) const SUGGEST_PROVIDER: &str = "agent_spawn.suggest_provider.v1";
 const AGENT_LOAD: &str = "agent_runtime.load.v1";
 /// Which agent holds a conversation chosen from a history (#4193). Without it
 /// the choice goes by the app's own records, as before.
@@ -48,6 +50,12 @@ fn enabled_in_build(capability: &str) -> bool {
 
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
+    // Only the app's native side sends these (#4625).
+    BodyCapability {
+        operations: &["team.personal_secret"],
+        applies: |body| body.get("kept").is_some() || body.get("endKept").is_some(),
+        capability: "agent_secret.kept.v1",
+    },
     BodyCapability {
         operations: &["team.personal_secret"],
         applies: |body| {
@@ -204,6 +212,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["sessions.list"],
         applies: |body| body.get("prioritized").is_some(),
         capability: "sessions.list.bounded_catalog_v1",
+    },
+    // A waiting change that tells its agent to go on once it applied (#4621).
+    // A backend that takes the field also keeps a change for its agent's
+    // rest. Before `atRest`, which holds it: the first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| body.pointer("/atRest/goesOn").is_some(),
+        capability: "agent_runtime.transition.at_rest.goes_on.v1",
     },
     // A change that waits for its agent's rest instead of being refused
     // while the agent is busy (#3902); an older backend refuses the field.
@@ -409,6 +425,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
                     | FOLDER_QUESTIONS
                     | PROJECT_TRUST
                     | MOVE_AVAILABILITY
+                    | SUGGEST_PROVIDER
                     | AGENT_LOAD
                     | CONVERSATION_HOLDER
                     | FAULT_CHOICE
@@ -510,6 +527,18 @@ mod tests {
     #[test]
     fn only_the_single_card_read_requires_release_once() {
         let operation = "team.personal_secret";
+        // A backend from before kept values is never sent one, nor asked to end it.
+        for body in [
+            serde_json::json!({"preview":{},"kept":{}}),
+            serde_json::json!({"give":{"deadlineMs":7},"kept":{"project":"p"}}),
+            serde_json::json!({"sendFirst":{},"kept":{"project":"p"}}),
+            serde_json::json!({"endKept":"e"}),
+        ] {
+            assert_eq!(
+                super::operation_body_capability(operation, &body),
+                Some("agent_secret.kept.v1")
+            );
+        }
         for body in [
             serde_json::json!({"sendFirst":{"deadlineMs":7}}),
             serde_json::json!({"offer":{"seq":1,"until":true}}),
@@ -718,6 +747,7 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_spawn.child_result_policy.put",
                 "agent_spawn.choose_place",
                 "agent_spawn.cloud_environments",
                 "client_link.consent.ask",
@@ -749,6 +779,7 @@ mod tests {
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
+            "agent_secret.kept.v1",
             "agent_secret.release_once.v1",
             "agent_secret.send_first.v1",
             "agent_secret.until.v1",
@@ -759,6 +790,7 @@ mod tests {
             super::FOLDER_QUESTIONS,
             super::PROJECT_TRUST,
             super::MOVE_AVAILABILITY,
+            super::SUGGEST_PROVIDER,
             super::AGENT_LOAD,
             super::CONVERSATION_HOLDER,
             super::FAULT_CHOICE,
@@ -893,6 +925,13 @@ mod tests {
     #[test]
     fn a_change_that_waits_for_rest_needs_the_backend_that_keeps_it() {
         let operation = "agent_runtime.transition";
+        assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({"agentId": "agent-1", "atRest": {"goesOn": true}})
+            ),
+            Some("agent_runtime.transition.at_rest.goes_on.v1")
+        );
         // Whatever else the body carries: the first match decides.
         for body in [
             serde_json::json!({"agentId": "agent-1", "atRest": {}}),
@@ -946,6 +985,41 @@ mod tests {
             ),
             super::operation_capability(operation)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provider_suggestion_and_start_require_their_own_capabilities() {
+        use super::super::{ProfileEndpoint, SupportedOperation};
+        use dure_backend_client::test_support::ssh_selected;
+        use serde_json::json;
+
+        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let start = "agent_spawn.start.v1";
+        let choice = "agent_spawn.provider_choice.v1";
+        selected.profile.expected.capabilities.push(start.into());
+        let query = json!({"schemaVersion":1});
+        let read = SupportedOperation::parse("agent_spawn.suggest_provider", &query).unwrap();
+        assert!(read.required(&selected, &query).is_err());
+        selected
+            .profile
+            .expected
+            .capabilities
+            .push(super::SUGGEST_PROVIDER.into());
+        assert!(read
+            .required(&selected, &query)
+            .unwrap()
+            .contains(&super::SUGGEST_PROVIDER));
+        let body = json!({"prepareOnly":true,"providerId":"auto"});
+        let plan = SupportedOperation::parse("agent_spawn.start", &body).unwrap();
+        let error = plan.required(&selected, &body).unwrap_err();
+        assert_eq!(error.details, Some(json!({"capability":choice})));
+        selected.profile.expected.capabilities.push(choice.into());
+        let required = plan.required(&selected, &body).unwrap();
+        assert!(required.contains(&start) && required.contains(&choice));
     }
 
     #[cfg(unix)]

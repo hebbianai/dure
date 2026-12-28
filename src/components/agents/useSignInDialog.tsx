@@ -65,7 +65,7 @@ export function useSignInDialog(): {
 						onCloseAutoFocus={restoreFocus}
 					>
 						<DialogHeader>
-							<DialogTitle className="pr-6 leading-snug">{panel.title}</DialogTitle>
+							<DialogTitle className="pr-6 leading-snug wrap-anywhere">{panel.title}</DialogTitle>
 						</DialogHeader>
 						<div ref={terminal} className="flex h-[min(24rem,60vh)] flex-col overflow-hidden rounded-md">
 							<SignInTerminal
@@ -76,6 +76,7 @@ export function useSignInDialog(): {
 							/>
 						</div>
 						<SignInTerminalFooter
+							setup={panel.setup}
 							failed={panel.failed}
 							onRetry={() => void retry()}
 							onClose={close}

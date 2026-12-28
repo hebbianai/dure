@@ -564,6 +564,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         attention_id: failure.map(str::to_owned),
         attention_since_ms: None,
         compacting_since_ms: None,
+        held_until_ms: None,
         turn_failure: None,
         timeline_epoch: chat.binding.timeline_epoch.clone(),
         turn_completed_sequence: "0".to_owned(),
@@ -572,6 +573,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         reason_check: None,
         wait_kind: None,
         cloud_turn_unconfirmed: false,
+        at_limit: false,
     };
     let starting = shows(ActivityLifecycle::Starting, None);
     let old = shows(ActivityLifecycle::Running, Some("h-1"));

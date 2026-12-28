@@ -439,12 +439,12 @@ impl Places {
     /// None where the home folders can't be read: then nothing says what is
     /// in them.
     fn of(allowed: &Allowed) -> Option<Self> {
-        let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+        let home = crate::person_home::folder()?;
         let temporary = [std::env::temp_dir(), PathBuf::from("/tmp")];
         Self::among(
             allowed.working.as_deref(),
             &temporary,
-            Path::new(&home),
+            &home,
             &allowed.dure_home,
         )
     }

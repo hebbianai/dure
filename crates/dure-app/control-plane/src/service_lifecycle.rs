@@ -1,7 +1,5 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -9,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use dure_app::ProviderIdV1;
 use dure_app_sqlite::SqliteDomainStore;
+use fs2::FileExt as _;
 use hebbian_bounded_process::launch_umask;
 use tokio::sync::{Mutex, Notify, Semaphore, oneshot};
 use tokio::task::JoinSet;
@@ -82,9 +81,7 @@ pub(crate) fn with_descriptor_transition<T>(
     transition: impl FnOnce(&Path) -> Result<T, ControlPlaneError>,
 ) -> Result<T, ControlPlaneError> {
     let lock = owner_file(&root.join("descriptor.transition.lock"))?;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
+    lock.lock_exclusive()?;
     under_descriptor_transition(root, lock, transition)
 }
 
@@ -99,9 +96,8 @@ pub(crate) fn with_descriptor_transition_within<T>(
 ) -> Result<T, ControlPlaneError> {
     let lock = owner_file(&root.join("descriptor.transition.lock"))?;
     let deadline = Instant::now() + timeout;
-    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::WouldBlock {
+    while let Err(error) = lock.try_lock_exclusive() {
+        if error.raw_os_error() != fs2::lock_contended_error().raw_os_error() {
             return Err(error.into());
         }
         if Instant::now() >= deadline {
@@ -149,7 +145,7 @@ pub fn activate_staged(
                     "control-plane descriptor generation conflicts",
                 ));
             }
-            File::open(&root)?.sync_all()?;
+            private_record::sync_directory(&root)?;
             return Ok(ControlPlaneEndpoint::from(&current));
         }
         if current.generation != options.source_generation {
@@ -195,8 +191,8 @@ pub fn activate_staged(
             &replacement::kept_descriptor_path(&root, &options.source_generation),
             &current,
         )?;
-        fs::rename(&candidate_path, canonical_path)?;
-        File::open(&root)?.sync_all()?;
+        dure_private_files::replace_file(&candidate_path, canonical_path)?;
+        private_record::sync_directory(&root)?;
         Ok(ControlPlaneEndpoint::from(&candidate))
     });
     match switched {
@@ -414,7 +410,7 @@ impl PreparedControlPlane {
             };
             tokio::select! {
                 accepted = runtime.socket.listener().accept() => {
-                    let (stream, _) = match accepted {
+                    let stream = match accepted {
                         Ok(accepted) => accepted,
                         Err(error) => {
                             listener_error = Some(error);
@@ -478,8 +474,10 @@ impl PreparedControlPlane {
 /// a file it has already unlinked (`local-backend-service-wait.mjs`). Nobody
 /// reads that file once the backend is published, so nothing more may go there.
 /// Any other stderr stays.
+#[cfg(unix)]
 fn let_go_of_start_report() {
     use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::fs::MetadataExt as _;
     let stderr = std::io::stderr();
     let unlinked = stderr
         .as_fd()
@@ -489,11 +487,16 @@ fn let_go_of_start_report() {
     if !unlinked {
         return;
     }
-    if let Ok(nowhere) = OpenOptions::new().write(true).open("/dev/null") {
+    if let Ok(nowhere) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
         // SAFETY: both descriptors are open; `dup2` replaces stderr's alone.
         unsafe { libc::dup2(nowhere.as_raw_fd(), stderr.as_raw_fd()) };
     }
 }
+
+/// The CLI removes the report by its name once the backend answers. What is
+/// written to it after that goes nowhere, as to `/dev/null` elsewhere.
+#[cfg(windows)]
+fn let_go_of_start_report() {}
 
 /// Serves this process as the hub and keeps its durable run record.
 pub fn serve(options: ServeOptions, launch: HubLaunch) -> ServiceFuture<()> {
@@ -774,7 +777,7 @@ async fn prepare_control_plane(
         agent_conversation::AgentConversationService::new(Arc::clone(&store))
             .with_backend_home(options.home.clone()),
     );
-    let platform_home = std::env::var_os("HOME")
+    let platform_home = std::env::var_os(crate::person_home::VARIABLE)
         .filter(|home| !home.is_empty())
         .map(PathBuf::from);
     let credential_profiles = Arc::new(
@@ -965,7 +968,7 @@ async fn prepare_control_plane(
         agent_start_names: tokio::sync::Mutex::new(()),
         provider_suggestions: Default::default(),
         schedule_review: Default::default(),
-        agent_directory_root: std::env::var_os("HOME")
+        agent_directory_root: std::env::var_os(crate::person_home::VARIABLE)
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
             .ok_or(ControlPlaneError::Invalid(
@@ -985,6 +988,7 @@ async fn prepare_control_plane(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        left_work: Default::default(),
         turn_models: Default::default(),
         compactions: Default::default(),
         limit_moves: Default::default(),

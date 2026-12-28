@@ -381,6 +381,11 @@ struct LinkedChild {
     /// The last reading of the child's chat conversation, kept until the
     /// conversation changes, unless background work held back its turn.
     conversation: Option<ConversationReading>,
+    /// Dure repairs the child's conversation after a passing fault, or is
+    /// about to (#4529). Until its parent heard of the failure, the conversation
+    /// is read at each pass, since nothing announces that a repair takes too
+    /// long.
+    repairs: bool,
     /// The last exact inspection of the child's terminal Host, kept until the
     /// Host pass reads that Host showing another outcome or cannot read it.
     terminal: Option<TerminalReading>,
@@ -771,6 +776,7 @@ async fn refresh_children(
             settled: false,
             finished: false,
             conversation: None,
+            repairs: false,
             terminal: None,
         });
         if let Some(part) = part {
@@ -953,7 +959,11 @@ async fn deliver_outcome(
             Some(host) => passing_fault::is_repaired(state, &child.agent_id, host, since, now)
                 .await
                 .map_err(|_| BackendDispatchError::from("child_result_limit_unavailable"))?,
-            None => false,
+            // A computer that just woke asks the provider first.
+            None => {
+                child.repairs
+                    && now.saturating_sub(since) < dure_app::PASSING_FAULT_DECIDED_WITHIN_MS
+            }
         };
         if repaired || limit.is_some_and(|stop| stop.is_settling(since, now)) {
             return Ok(nothing(child));
@@ -1464,7 +1474,13 @@ async fn observe_chat_child(
         }
         Observation::Outcome(observed)
     });
-    child.conversation = (!held).then(|| ConversationReading {
+    child.repairs = page
+        .latest_failure
+        .as_ref()
+        .is_some_and(|failure| failure.held_until_ms.is_some());
+    let heard = matches!(&observation, Observation::Outcome(outcome)
+        if child.delivered.as_ref() == Some(&outcome.marker));
+    child.conversation = (!held && (!child.repairs || heard)).then(|| ConversationReading {
         interaction_session_id: binding.interaction_session_id.clone(),
         observation: observation.clone(),
     });
@@ -2111,6 +2127,9 @@ pub(crate) fn result_message(
                     // hears where to see it.
                     LimitRecovery::ContinuesAt(_) => format!(
                         "Input sent before then takes over and ends that wait. `dure ls` shows the wait under CONTINUES; if it is gone before then, continue the child with `dure send {name} <text>` once the limit has reset."
+                    ),
+                    LimitRecovery::AwaitsReading => format!(
+                        "Input sent before then takes over from it. If the child is still stopped well after the limit has reset, continue it with `dure send {name} <text>`."
                     ),
                     _ => format!(
                         "Once the limit has reset, continue it with `dure send {name} <text>`."
@@ -2950,6 +2969,10 @@ mod tests {
         assert!(body.contains("Input sent before then takes over and ends that wait."));
         assert!(body.contains("`dure ls` shows the wait under CONTINUES"));
         assert!(!body.contains("does not continue it"));
+        let (_, body) = message(reset, LimitRecovery::AwaitsReading);
+        assert!(body.contains("continues it by itself once a usage reading says so."));
+        assert!(body.contains("If the child is still stopped well after the limit has reset"));
+        assert!(!body.contains("Once the limit has reset, continue it"));
         // The old account's limit holds nobody back on another one.
         let (_, body) = message(None, LimitRecovery::OnAnotherAccount);
         assert!(body.contains("It runs on another account since, and waits for work there.\n"));
@@ -3454,6 +3477,7 @@ mod tests {
                 interaction_session_id: session(id),
                 observation: Observation::Working,
             }),
+            repairs: false,
             terminal: None,
         };
         let (sender, changes) = broadcast::channel(2);

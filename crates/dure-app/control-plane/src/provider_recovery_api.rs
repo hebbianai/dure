@@ -182,33 +182,27 @@ pub(crate) async fn invoke(
                 .map_err(store_error)?;
             // Logins an Agent found signed out since their last usage
             // reading, so an account picker can skip them as recovery does.
-            let mut signed_out = state
+            let signed_out = state
                 .store
                 .provider_recovery_signed_out(&request.provider_id)
                 .await
                 .map_err(store_error)?;
-            let logins = match request.observed(&profiles) {
-                Some(observed) => Some(
-                    state
+            let (logins, signed_out) = match request.observed(&profiles) {
+                Some(observed) => {
+                    let (logins, standing) = state
                         .credential_profiles
-                        .observe_registered_logins(
+                        .observe_registered_logins_with_reports(
                             &request.provider_id,
                             &observed,
-                            request.observe_logins.then_some(signed_out.as_slice()),
+                            signed_out,
+                            request.observe_logins,
                             now_ms().map_err(|_| "provider_recovery_clock_unavailable")?,
                         )
-                        .await,
-                ),
-                None => None,
+                        .await;
+                    (Some(logins), standing)
+                }
+                None => (None, signed_out),
             };
-            // The store learns of a new sign-in only from recovery's own
-            // usage readings; an observed login shows it now.
-            signed_out.retain(|report| {
-                !logins
-                    .iter()
-                    .flatten()
-                    .any(|login| login.supersedes(report))
-            });
             // Logins Dure ran an Agent on. Clients say which one no Agent ran
             // on yet: it may open on its provider's one-time notices.
             let agent_ran = state
@@ -247,6 +241,14 @@ pub(crate) async fn invoke(
                 "names": names,
             });
             if request.observe_logins {
+                // The default login has no registered credential generation.
+                if let Some(open) = state
+                    .credential_profiles
+                    .first_setup_at(&request.provider_id, None)
+                    .await
+                {
+                    result["defaultFirstSetupOpen"] = json!(open);
+                }
                 let mut agents = std::collections::BTreeMap::<String, Vec<Value>>::new();
                 for (account, agent_id, name) in state
                     .store
@@ -472,7 +474,9 @@ pub(crate) async fn invoke(
                     json!({
                         "agentId": wait.agent_id,
                         "attemptId": wait.attempt_id,
-                        "cause": fault.as_ref().and_then(|fault| fault.cause),
+                        "cause": wait
+                            .fault_cause
+                            .or(fault.as_ref().and_then(|fault| fault.cause)),
                         "unreached": fault.is_some_and(|fault| fault.unreached),
                     })
                 })
@@ -498,8 +502,8 @@ pub(crate) async fn invoke(
             if !offers.is_empty() {
                 response["limitMoves"] = json!(offers);
             }
-            // The Chat agents a limit stopped, for a phone's rows alone: the
-            // desktop draws its rows of terminal Agents from `limitsReached`.
+            // The Chat agents a limit stopped, for a phone's rows and the
+            // desktop's card: terminal Agents are in `limitsReached`.
             let chat_limits = crate::chat_limits::reached(state, observed_at_ms).await;
             if !chat_limits.is_empty() {
                 response["chatLimitsReached"] = json!(chat_limits);

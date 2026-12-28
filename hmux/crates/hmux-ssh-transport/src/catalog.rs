@@ -61,6 +61,18 @@ pub const FAILURE_LISTING_REQUEST_VERSION: u16 = 17;
 /// The catalog that answers [`FAILURE_LISTING_REQUEST_VERSION`]: v4 plus each
 /// session's `failure`.
 pub const FAILURE_CATALOG_VERSION: u16 = 5;
+/// Ask whether this saved shell has a current or archived exit record.
+pub const SESSION_PRESENCE_REQUEST_VERSION: u16 = 18;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPresence {
+    pub session: hmux_client::SessionCatalogIdentity,
+    /// True only for this session's own exit record. False means no such
+    /// record was found, not that the session still runs.
+    pub ended: bool,
+}
+
 const MAX_CATALOG_SESSIONS: usize = 1_024;
 pub const MAX_REMOTE_SESSION_INPUT_BYTES: usize = 48 * 1024;
 const LENGTH_PREFIX_BYTES: usize = 4;
@@ -329,6 +341,7 @@ struct GatewayRequestDocument {
 #[serde(rename_all = "snake_case")]
 enum GatewayRequest {
     ListSessions,
+    SessionPresence(hmux_client::SessionCatalogIdentity),
     CreateStandalone(RemoteStandaloneCreateRequest),
     AbandonUnpresentedCreation(RemoteUnpresentedCreationAbandonRequest),
     WriteSessionInput(RemoteSessionInputRequest),
@@ -505,6 +518,61 @@ pub fn list_sessions_with_facts_over_ssh(
         }
     }
     list_sessions_from_top(ssh, limit, Some((transport, connection, deadline)), None)
+}
+
+/// Only a listing miss can hide an archived exit. Use the remaining listing
+/// deadline for that exact lookup.
+pub fn list_sessions_with_standalone_exit_over_ssh(
+    ssh: SshExecConfig,
+    standalone: Option<&hmux_client::SessionCatalogIdentity>,
+    timeout: Duration,
+) -> Result<(Vec<RemoteCatalogSession>, bool), CatalogError> {
+    let started = std::time::Instant::now();
+    let sessions = list_sessions_with_facts_over_ssh(ssh.clone(), timeout)?;
+    if let Some(key) = standalone {
+        let listed = sessions.iter().any(|row| {
+            row.session_id == key.session_id() && row.workspace_id == key.workspace_id()
+        });
+        if !listed && session_ended_over_ssh(ssh, key, timeout.saturating_sub(started.elapsed()))? {
+            return Ok((Vec::new(), true));
+        }
+    }
+    Ok((sessions, false))
+}
+
+/// An older gateway leaves the original listing unconfirmed.
+pub fn session_ended_over_ssh(
+    ssh: SshExecConfig,
+    session: &hmux_client::SessionCatalogIdentity,
+    timeout: Duration,
+) -> Result<bool, CatalogError> {
+    let request = encode_request(GatewayRequest::SessionPresence(session.clone()))?;
+    let (payload, answered) = exchange::ask::<CatalogError>(
+        ssh,
+        &request,
+        Limit::total(timeout)?,
+        FrameLimits::default().max_frame_bytes,
+    )?;
+    let ended = match decode_presence(payload.as_deref(), session) {
+        Err(error) if error.is_unsupported_protocol_version() => return Ok(false),
+        result => result?,
+    };
+    answered.finish::<CatalogError>()?;
+    Ok(ended)
+}
+
+fn decode_presence(
+    payload: Option<&[u8]>,
+    session: &hmux_client::SessionCatalogIdentity,
+) -> Result<bool, CatalogError> {
+    let answer: SessionPresence =
+        decode_answer(payload, FirstReading::Refusal, "session presence")?;
+    if &answer.session != session {
+        return Err(CatalogError::Response(
+            "session presence identity mismatch".into(),
+        ));
+    }
+    Ok(answer.ended)
 }
 
 fn listing_for_request_version(request_version: u16) -> Option<Listing> {
@@ -946,6 +1014,7 @@ fn encode_request_with_listing_version(
     listing_version: u16,
 ) -> Result<Vec<u8>, CatalogError> {
     let gateway_request_version = match &request {
+        GatewayRequest::SessionPresence(_) => SESSION_PRESENCE_REQUEST_VERSION,
         GatewayRequest::ListSessions => listing_version,
         // The version comes from the shape, not from this build's ceiling: one
         // version admits exactly one shape on the far side.
@@ -1492,6 +1561,26 @@ mod tests {
                 "request": "list_sessions"
             })
         );
+    }
+
+    #[test]
+    fn exit_requires_an_exact_affirmative_answer() {
+        let session = hmux_client::SessionCatalogIdentity::new("work", "shell").unwrap();
+        let other = hmux_client::SessionCatalogIdentity::new("another", "shell").unwrap();
+        for ended in [false, true] {
+            let payload = serde_json::to_vec(&SessionPresence {
+                session: session.clone(),
+                ended,
+            })
+            .unwrap();
+            assert_eq!(decode_presence(Some(&payload), &session).unwrap(), ended);
+            assert!(decode_presence(Some(&payload), &other).is_err());
+        }
+        let old =
+            serde_json::to_vec(&serde_json::json!({"session": session, "absent": true})).unwrap();
+        assert!(decode_presence(Some(&old), &session).is_err());
+        assert!(decode_presence(None, &session).is_err());
+        assert!(decode_presence(Some(b"{}"), &session).is_err());
     }
 
     #[test]

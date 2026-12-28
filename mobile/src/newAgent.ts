@@ -97,6 +97,7 @@ export interface NewOffer {
 		executionProfile: ExecutionProfile;
 		availability?: string;
 		usage?: string;
+		signedOut?: { sinceMs?: number | null; lastSeen?: string | null };
 	}[];
 	models: { id: string; label: string }[];
 	efforts: string[];

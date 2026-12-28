@@ -9,6 +9,12 @@
 
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
+import {
+	type SignedOutDetail,
+	mergeSignedOutDetails,
+	parseSignedOutDetail,
+	signedOutFromCheckError,
+} from "@/lib/usage/signedOutDetail";
 
 /** One limit window that had not reset when the host looked. */
 export interface LoginUsageWindow {
@@ -75,6 +81,8 @@ export interface RegisteredLoginUsage {
 	/** How many usage resets the provider offers the account. */
 	usageResetsAvailable: number | null;
 	lastCheck: LoginUsageCheck | null;
+	/** Signed-out timestamp and observation recorded by the usage check. */
+	signedOut?: SignedOutDetail | null;
 }
 
 /** One registered login as its backend observed it on its host. */
@@ -83,6 +91,10 @@ export interface RegisteredLoginReading {
 	 * agent that found it signed out since its last reading outranks a
 	 * stored login that still looks valid. */
 	signedIn: boolean | null;
+	/** Absent when the host could not tell or does not report setup. */
+	firstSetupOpen?: boolean;
+	/** When and how this login was observed signed out, when signed out. */
+	signedOut?: SignedOutDetail | null;
 	/** Null when nothing describes the login's use. */
 	usage: RegisteredLoginUsage | null;
 }
@@ -185,8 +197,17 @@ export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 	const usage = asRecord(value);
 	if (!usage) return null;
 	const resets = usage.usageResetsAvailable;
+	const parsedCheck = lastCheck(usage.lastCheck);
+	const capturedAtMs = epochMs(usage.capturedAtMs);
+	const parsedSignedOut = parseSignedOutDetail(usage.signedOut);
+	const fallbackSignedOut =
+		parsedCheck &&
+		(capturedAtMs === null || parsedCheck.checkedAtMs >= capturedAtMs)
+			? signedOutFromCheckError(parsedCheck.error, parsedCheck.checkedAtMs)
+			: null;
+	const signedOut = mergeSignedOutDetails(parsedSignedOut, fallbackSignedOut);
 	return {
-		capturedAtMs: epochMs(usage.capturedAtMs),
+		capturedAtMs,
 		source:
 			usage.source === "check" || usage.source === "statusLine"
 				? usage.source
@@ -212,20 +233,31 @@ export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 			Number.isSafeInteger(resets) && (resets as number) >= 0
 				? (resets as number)
 				: null,
-		lastCheck: lastCheck(usage.lastCheck),
+		lastCheck: parsedCheck,
+		...(signedOut ? { signedOut } : {}),
 	};
 }
 
-/** Credential generations of the logins an agent found signed out since
- * their last usage reading (`signedOut`). */
-function signedOutGenerations(value: unknown): Set<string> {
-	return new Set(
-		(Array.isArray(value) ? value : []).flatMap((report) => {
-			const generation = asRecord(asRecord(report)?.profile)
-				?.credentialGeneration;
-			return isDureDomainIdV1(generation) ? [generation] : [];
-		}),
-	);
+/** Standing Agent sign-out reports by credential generation (`signedOut`),
+ * preserving when an agent first saw the provider refuse the sign-in. */
+function signedOutReports(value: unknown): Map<string, SignedOutDetail> {
+	const reports = new Map<string, SignedOutDetail>();
+	for (const report of Array.isArray(value) ? value : []) {
+		const record = asRecord(report);
+		const generation = asRecord(record?.profile)?.credentialGeneration;
+		if (!isDureDomainIdV1(generation)) continue;
+		const sinceMs = epochMs(record?.signedOutAtMs);
+		const detail: SignedOutDetail = {
+			sinceMs,
+			lastSeen: sinceMs !== null ? "login_refused" : null,
+		};
+		const existing = reports.get(generation);
+		reports.set(
+			generation,
+			mergeSignedOutDetails(existing, detail) ?? detail,
+		);
+	}
+	return reports;
 }
 
 /** Each observed login's reading by credential generation, from a
@@ -235,19 +267,39 @@ export function registeredLoginReadings(
 	result: Record<string, unknown>,
 ): Map<string, RegisteredLoginReading> | null {
 	if (!Array.isArray(result.logins)) return null;
-	const signedOut = signedOutGenerations(result.signedOut);
+	const reports = signedOutReports(result.signedOut);
 	const readings = new Map<string, RegisteredLoginReading>();
 	for (const entry of result.logins) {
 		const login = asRecord(entry);
 		const generation = login?.credentialGeneration;
 		if (!isDureDomainIdV1(generation)) continue;
-		readings.set(generation, {
-			signedIn: signedOut.has(generation)
+		const usage = parseLoginUsage(login?.usage);
+		const report = reports.get(generation);
+		const signedIn =
+			report !== undefined
 				? false
 				: typeof login?.signedIn === "boolean"
 					? login.signedIn
-					: null,
-			usage: parseLoginUsage(login?.usage),
+					: null;
+		const backendSignedOut = parseSignedOutDetail(login?.signedOut);
+		const signedOut =
+			signedIn === false
+				? mergeSignedOutDetails(
+						report,
+						backendSignedOut,
+						// Only fall back to usage.signedOut for backends that predate
+						// login.signedOut so a superseded usage check never overrides a
+						// newer stretch after re-sign-in.
+						backendSignedOut === null && report === undefined
+							? usage?.signedOut
+							: null,
+					)
+				: null;
+		readings.set(generation, {
+			signedIn,
+			...(signedOut ? { signedOut } : {}),
+			...(typeof login?.firstSetupOpen === "boolean" ? { firstSetupOpen: login.firstSetupOpen } : {}),
+			usage,
 		});
 	}
 	return readings;
