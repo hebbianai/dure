@@ -803,16 +803,28 @@ pub(super) enum Editor {
     Draft {
         width: usize,
         lines: Vec<Vec<RowCell>>,
+        paste_hint: bool,
     },
 }
 
 impl Editor {
     pub(super) fn line(&self, expected: Option<&ExpectedPaste>) -> MessageLine {
-        let Self::Draft { width, lines } = self else {
+        let Self::Draft {
+            width,
+            lines,
+            paste_hint,
+        } = self
+        else {
             return MessageLine::Empty;
         };
         let matches = match expected {
-            Some(ExpectedPaste::Exact(text)) => editor_rows_match(text, *width, lines),
+            Some(ExpectedPaste::Hermes { text, label }) => {
+                // A token that lost its payload during session startup still
+                // looks like a label. Only a live token has the Ctrl+P row.
+                let expected = if *paste_hint { label } else { text };
+                editor_rows_match(expected, *width, lines, true)
+            }
+            Some(ExpectedPaste::Exact(text)) => editor_rows_match(text, *width, lines, false),
             Some(ExpectedPaste::OpenClaudeLabel { breaks }) if lines.len() == 1 => {
                 let row = super::approval_dialog::text_of(&lines[0]);
                 let suffix = if *breaks == 0 {
@@ -856,6 +868,8 @@ impl PasteEditor {
             Self::Gemini => replay.gemini_editor(),
             Self::OpenClaude => replay.openclaude_editor(),
             Self::Qwen => replay.qwen_editor(),
+            Self::Hermes => replay.hermes_editor(),
+            Self::Goose => replay.goose_editor(),
         }
     }
 }
@@ -865,6 +879,130 @@ impl super::TerminalReplay {
         Some(super::approval_dialog::text_of(
             &self.terminal.row_cells(row).ok()?,
         ))
+    }
+
+    // Goose 1.64.0 returns the terminal to canonical mode between
+    // readline calls. Its idle report can precede the next raw prompt.
+    // Never infer readiness from an echoed "> " or a transcript row.
+    fn goose_editor(&self) -> Option<Editor> {
+        let (row, column) = self.terminal.cursor_position();
+        if !self.terminal.bracketed_paste() || !self.terminal.cursor_visible() || column != 2 {
+            return None;
+        }
+        let cells = self.terminal.row_cells(row).ok()?;
+        // Readline prints the suggestion in SGR 2. Identical text typed
+        // into the line and followed by Home is a draft.
+        if !cells
+            .get(2..)?
+            .iter()
+            .all(|cell| cell.is_blank() || cell.is_faint_text())
+        {
+            return None;
+        }
+        let line = super::approval_dialog::text_of(&cells);
+        let key = line
+            .trim_end()
+            .strip_prefix("> Enter to send · Ctrl+")?
+            .strip_suffix(" newline")?;
+        if !matches!(key.as_bytes(), [b'A'..=b'Z']) {
+            return None;
+        }
+        let usage = self.editor_row(row.checked_sub(1)?)?;
+        let bar = usage.strip_prefix("  ")?.split_whitespace().next()?;
+        (bar.chars().count() == 20 && bar.chars().all(|c| matches!(c, '╌' | '━')))
+            .then_some(Editor::Empty)
+    }
+
+    // Hermes v1.1.2 anchors the composer to the bottom of the viewport.
+    // A hidden cursor at column zero belongs to its idle/busy suggestion.
+    // With a draft, the hardware cursor follows the last character and
+    // only the live paste's expansion hint may follow the cursor row.
+    fn hermes_editor(&self) -> Option<Editor> {
+        use RowCell::{Blank, Text};
+        if !self.terminal.bracketed_paste() {
+            return None;
+        }
+        let (rows, cols) = self.terminal.size();
+        let (cursor, column) = self.terminal.cursor_position();
+        let width = usize::from(cols).checked_sub(6)?;
+        let bottom = rows.checked_sub(1)?;
+        let paste_hint = cursor != bottom;
+        if paste_hint
+            && (cursor.checked_add(1)? != bottom
+                || self.editor_row(bottom)?.trim_end() != "   Ctrl+P expand paste to read / edit")
+        {
+            return None;
+        }
+        let mut row = cursor;
+        let mut lines = Vec::new();
+        loop {
+            let mut cells = self.terminal.row_cells(row).ok()?;
+            let first =
+                matches!(cells.get(..3)?, [Blank, Text{text, faint:false}, Blank] if text=="❯");
+            if !first && cells[..3] != [Blank, Blank, Blank] {
+                return None;
+            }
+            let mut body = cells.split_off(3);
+            if row == cursor && self.terminal.cursor_visible() {
+                let end = usize::from(column).checked_sub(3)?;
+                if body.get(end..)?.iter().any(|cell| *cell != Blank) {
+                    return None;
+                }
+                body.truncate(end);
+            } else {
+                while body.last() == Some(&Blank) {
+                    body.pop();
+                }
+            }
+            lines.push(body);
+            row = row.checked_sub(1)?;
+            if first {
+                break;
+            }
+        }
+        let status = self.editor_row(row)?;
+        let ready = status.starts_with(" ─ ready │ ");
+        let working = status
+            .strip_prefix(" ─ ")
+            .and_then(|s| s.split_once(" │ "))
+            .and_then(|(activity, _)| activity.rsplit_once(" · "))
+            .is_some_and(|(verb, elapsed)| {
+                verb.trim_end().ends_with('…') && elapsed.starts_with(|c: char| c.is_ascii_digit())
+            });
+        if !ready && !working {
+            return None;
+        }
+        if !self.terminal.cursor_visible() {
+            if column != 0 || lines.len() != 1 || paste_hint {
+                return None;
+            }
+            let hint = super::approval_dialog::text_of(&lines[0]);
+            // The English launch hint is selected once, at random.
+            let suggestion = matches!(
+                hint.as_str(),
+                "Ask me anything…"
+                    | "Try \"explain this codebase\""
+                    | "Try \"write a test for…\""
+                    | "Try \"refactor the auth module\""
+                    | "Try \"/help\" for commands"
+                    | "Try \"fix the lint errors\""
+                    | "Try \"how does the config loader work?\""
+            );
+            // In 40 columns the single-row hint drops the last word.
+            let clipped = hint == "Try \"how does the config loader"
+                && (hint.len().."Try \"how does the config loader work?\"".len()).contains(&width);
+            return ((ready && (hint.is_empty() || suggestion || clipped))
+                || (working && hint == "Ctrl+C to interrupt…"))
+                .then_some(Editor::Empty);
+        }
+        if lines.len() == 1 && lines[0].is_empty() {
+            return (ready && !paste_hint).then_some(Editor::Empty);
+        }
+        Some(Editor::Draft {
+            width,
+            lines,
+            paste_hint,
+        })
     }
 
     // OpenClaude draws a nonbreaking space after the marker, a two-cell
@@ -931,13 +1069,48 @@ impl super::TerminalReplay {
         } else if column == 0 {
             None
         } else {
-            Some(Editor::Draft { width, lines })
+            Some(Editor::Draft {
+                width,
+                lines,
+                paste_hint: false,
+            })
         }
     }
 
-    /// The same empty editor admits the first brief and a deferred paste.
     pub(crate) fn at_empty_qwen_editor(&self) -> bool {
         matches!(PasteEditor::Qwen.read(self), Some(Editor::Empty))
+    }
+
+    /// The same empty editor admits the first brief and a deferred paste.
+    pub(crate) fn at_empty_paste_editor(&self) -> bool {
+        matches!(
+            self.paste_editor().and_then(|editor| editor.read(self)),
+            Some(Editor::Empty)
+        )
+    }
+
+    /// Waiting for an editor is a sender restriction, never evidence of
+    /// a person's unsent text or a reason to display a held prompt.
+    pub(super) fn sender_editor_pending(&self) -> bool {
+        if !self.needs_sender_editor() {
+            return false;
+        }
+        // Check the same gate as the eventual Enter. A provider error
+        // can only stay open across this paste at its original revision.
+        let open = match self.agent_runtime_state() {
+            Some(state) => self.enter_reaches_agents_line(Some(state.revision)),
+            None => {
+                self.launch_editor.is_some() && self.keys_reach_line_editor() && !self.start_held()
+            }
+        };
+        !open || !self.at_empty_paste_editor()
+    }
+
+    pub(crate) fn needs_sender_editor(&self) -> bool {
+        matches!(
+            self.paste_editor(),
+            Some(PasteEditor::Goose | PasteEditor::Hermes)
+        )
     }
 
     // 0.24 frames the entire width. 0.33 can inset both rules two cells.
@@ -1064,7 +1237,11 @@ impl super::TerminalReplay {
             }
             row.drain(..start);
         }
-        Some(Editor::Draft { width, lines: rows })
+        Some(Editor::Draft {
+            width,
+            lines: rows,
+            paste_hint: false,
+        })
     }
 }
 
@@ -1348,7 +1525,11 @@ impl super::TerminalReplay {
         if !rule(&cells, "▄") {
             return None;
         }
-        Some(Editor::Draft { width, lines })
+        Some(Editor::Draft {
+            width,
+            lines,
+            paste_hint: false,
+        })
     }
 
     /// Gemini merges everything in this queue into one model request. The
@@ -1396,7 +1577,12 @@ impl super::TerminalReplay {
 // Keep hard newlines and interior spaces. Gemini wraps before the space
 // separating words, or inside a long word at the last column that fits.
 // Count the cells Gemini actually drew, including both halves of wide text.
-fn editor_rows_match(mut text: &str, width: usize, bottom_up: &[Vec<RowCell>]) -> bool {
+fn editor_rows_match(
+    mut text: &str,
+    width: usize,
+    bottom_up: &[Vec<RowCell>],
+    hard_wrap: bool,
+) -> bool {
     if width == 0 || text.trim().is_empty() {
         return false;
     }
@@ -1413,6 +1599,13 @@ fn editor_rows_match(mut text: &str, width: usize, bottom_up: &[Vec<RowCell>]) -
         };
         text = if let Some(line) = rest.strip_prefix('\n') {
             line
+        } else if hard_wrap
+            && (row.len() == width
+                || (row.len() + 1 == width && next.get(1) == Some(&RowCell::WideTail)))
+        {
+            // Hermes preserves the leading space after a full row, even
+            // in the middle of a paste label (wrap-ansi, trim: false).
+            rest
         } else if let Some(word) = rest.strip_prefix(' ') {
             let first_word = next
                 .iter()

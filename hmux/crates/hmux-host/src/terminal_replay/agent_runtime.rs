@@ -1200,7 +1200,8 @@ impl TerminalReplay {
         match scope {
             // --ignore-draft may join a draft only where the same write's
             // Enter submits both. Gemini and OpenClaude need an empty line
-            // for recovery. Qwen accepts short messages, while a collapsed
+            // for recovery. Hermes needs its paste token and Goose needs
+            // a live readline prompt. Qwen accepts short messages, while a collapsed
             // paste still requires its own empty editor before the first byte.
             DraftGuardScope::OverDraft
                 if matches!(self.paste_editor(), None | Some(PasteEditor::Qwen)) =>
@@ -1208,7 +1209,7 @@ impl TerminalReplay {
                 self.keys_held_for_person_at(now)
             }
             DraftGuardScope::Whole | DraftGuardScope::OverDraft => {
-                self.input_reserved_for_person_at(now)
+                self.sender_editor_pending() || self.input_reserved_for_person_at(now)
             }
             // The key is for the last message itself, so it doesn't wait until
             // the program has taken that.
@@ -1930,10 +1931,12 @@ impl TerminalReplay {
                     || !self.line_view.gemini_editor_settled(Instant::now())
                     || self.editor_holds_input());
         }
-        self.provider_conversation_identity
-            .as_ref()
-            .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
-            && !self.at_empty_qwen_editor()
+        self.sender_editor_pending()
+            || (self
+                .provider_conversation_identity
+                .as_ref()
+                .is_some_and(|identity| identity.provider_id == AgentProvider::QwenCode.as_str())
+                && !self.at_empty_qwen_editor())
     }
 
     pub(super) fn follow_startup_editor(&mut self, now: Instant) {

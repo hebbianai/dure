@@ -97,7 +97,6 @@ pub(super) trait TerminalCore: Send {
     #[cfg(test)]
     fn application_cursor(&self) -> bool;
 
-    #[cfg(test)]
     fn bracketed_paste(&self) -> bool;
 
     #[cfg(test)]

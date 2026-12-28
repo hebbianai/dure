@@ -150,20 +150,27 @@ pub(super) enum PasteEditor {
     Gemini,
     OpenClaude,
     Qwen,
+    Hermes,
+    Goose,
 }
 
 pub(super) enum ExpectedPaste {
     Exact(Box<str>),
+    Hermes { text: Box<str>, label: Box<str> },
     OpenClaudeLabel { breaks: usize },
 }
 
-/// Only the label crosses the gap between planning and writing a large paste.
-pub struct DeferredPaste(Box<str>);
+/// The editor evidence reserved for the original writer's Enter.
+pub struct DeferredPaste(ExpectedPaste);
 
 impl PasteEditor {
     fn settle(self) -> Duration {
         match self {
             Self::Gemini => GEMINI_SETTLE,
+            // Hermes v1.1.2 resolves pastes asynchronously. Count from the
+            // matching redraw, including the expansion hint for a token.
+            Self::Hermes => Duration::from_millis(150),
+            Self::Goose => LEFT_MESSAGE_SETTLE,
             // 0.32–0.40 finish the 100 ms paste timer before drawing the
             // text (115–288 ms in a Linux PTY). Allow another full window.
             Self::OpenClaude => Duration::from_millis(150),
@@ -194,21 +201,34 @@ impl PasteEditor {
             }
             // Qwen takes a short message in the original write. A collapsed
             // paste is followed only by the writer that reserved it below.
-            Self::Qwen => return None,
+            // Hermes submits only through the deferred writer. Goose takes
+            // its Enter in the original write and needs no recovery Enter.
+            Self::Qwen | Self::Hermes | Self::Goose => return None,
             _ => text.replace("\r\n", "\n").replace('\r', "\n"),
         };
         Some(ExpectedPaste::Exact(expected.into_boxed_str()))
     }
 
     fn deferred(self, text: &str) -> Option<DeferredPaste> {
+        if self == Self::Hermes {
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            let text = text.trim_end_matches('\n');
+            return Some(DeferredPaste(ExpectedPaste::Hermes {
+                label: hermes_label(text).into_boxed_str(),
+                text: text.into(),
+            }));
+        }
         if self != Self::Qwen {
             return None;
         }
         // Qwen Code 0.24.0 and 0.33.1 use [...content].length and
         // content.split("\n").length. The label always counts code points.
         let chars = text.chars().count();
-        (chars > 1000 || text.split('\n').count() > 10)
-            .then(|| DeferredPaste(format!("[Pasted Content {chars} chars]").into_boxed_str()))
+        (chars > 1000 || text.split('\n').count() > 10).then(|| {
+            DeferredPaste(ExpectedPaste::Exact(
+                format!("[Pasted Content {chars} chars]").into_boxed_str(),
+            ))
+        })
     }
 
     /// Only Gemini needs the launch editor's separate startup grace.
@@ -218,6 +238,49 @@ impl PasteEditor {
 
     pub(super) fn queued(self, replay: &TerminalReplay) -> bool {
         self == Self::Gemini && replay.gemini_queued()
+    }
+}
+
+// Hermes ui-tui/src/lib/text.ts (edgePreview and pasteTokenLabel).
+// The head and tail are JavaScript string slices, measured in UTF-16
+// units. The English line chip uses the same compact counts as the TUI.
+fn hermes_label(text: &str) -> String {
+    let lines = text.split('\n').count();
+    let count = if lines < 1000 {
+        lines.to_string()
+    } else {
+        let (scale, suffix) = if lines < 999_950 {
+            (1000, 'k')
+        } else {
+            (1_000_000, 'M')
+        };
+        let value = format!("{:.1}", lines as f64 / f64::from(scale));
+        format!("{}{suffix}", value.strip_suffix(".0").unwrap_or(&value))
+    };
+    let chip = format!("[{count} lines]");
+    let one = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("]]", "] ]");
+    let units: Vec<_> = one.encode_utf16().collect();
+    let preview = if units.len() <= 48 {
+        one
+    } else {
+        let head = String::from_utf16_lossy(&units[..16]);
+        let tail = String::from_utf16_lossy(&units[units.len() - 28..]);
+        format!("{}.. {}", head.trim_end(), tail.trim_start())
+    };
+    let mut parts = preview.split(".. ");
+    let head = parts.next().unwrap_or_default();
+    match parts.next() {
+        Some(tail) if !tail.is_empty() => format!(
+            "[[ {}.. {chip} .. {} ]]",
+            head.trim_end(),
+            tail.trim_start()
+        ),
+        _ if preview.is_empty() => format!("[[ {chip} ]]"),
+        _ => format!("[[ {preview} {chip} ]]"),
     }
 }
 
@@ -234,12 +297,15 @@ impl TerminalReplay {
             Some(identity) => AgentProvider::from_id(&identity.provider_id),
             None => self
                 .current_agent_provider()
-                .or_else(|| self.start_hold.provider()),
+                .or_else(|| self.start_hold.provider())
+                .or(self.launch_editor),
         };
         match provider? {
             AgentProvider::Gemini => Some(PasteEditor::Gemini),
             AgentProvider::Openclaude => Some(PasteEditor::OpenClaude),
             AgentProvider::QwenCode => Some(PasteEditor::Qwen),
+            AgentProvider::Hermes => Some(PasteEditor::Hermes),
+            AgentProvider::Goose => Some(PasteEditor::Goose),
             _ => None,
         }
     }
@@ -264,7 +330,7 @@ impl TerminalReplay {
                 .filter(|state| state.attention == AgentRuntimeAttention::Error)
                 .map(|state| state.revision),
         };
-        sent.expected = Some(ExpectedPaste::Exact(paste.0));
+        sent.expected = Some(paste.0);
         sent.sent_at
     }
 
@@ -389,6 +455,13 @@ impl TerminalReplay {
             return;
         };
         let provider = self.paste_editor();
+        // Goose closes readline after taking Enter. It never shows the
+        // submitted line as a draft. The next raw prompt can take a new
+        // message without waiting out the unseen-message timeout.
+        if provider == Some(PasteEditor::Goose) && !self.terminal.bracketed_paste() {
+            self.sent_message = None;
+            return;
+        }
         let mut label = None;
         let line = if let Some(provider) = provider {
             provider.read(self).map(|editor| {
@@ -613,8 +686,18 @@ impl TerminalReplay {
             HostEnter::Deferred { admitted_error } => admitted_error,
             _ => None,
         };
+        // A Python entry point need not be visible as an agent to process
+        // inspection. Only the original writer may finish such a launch's
+        // paste, with the same live editor and no intervening dialog.
+        let launched_hermes = self.launch_editor == Some(AgentProvider::Hermes)
+            && !self.has_agent_runtime_state()
+            && matches!(sent.enter, HostEnter::Deferred { .. })
+            && matches!(sent.expected, Some(ExpectedPaste::Hermes { .. }))
+            && self.paste_editor() == Some(PasteEditor::Hermes)
+            && self.keys_reach_line_editor()
+            && !self.start_held();
         sent.line == message
-            && self.enter_reaches_agents_line(admitted_error)
+            && (launched_hermes || self.enter_reaches_agents_line(admitted_error))
             && if let Some(provider) = self.paste_editor() {
                 provider
                     .read(self)

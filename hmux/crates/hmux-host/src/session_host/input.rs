@@ -249,6 +249,31 @@ impl SessionHost {
         Ok(())
     }
 
+    /// Use the launch only to guard senders before process inspection can
+    /// identify the editor. It grants no runtime or prompt authority.
+    pub fn expect_sender_editor(
+        &mut self,
+        expected_fence: &SessionFence,
+        provider_id: &str,
+    ) -> Result<(), SessionHostError> {
+        use crate::local_protocol::AgentProvider;
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.launch_editor = AgentProvider::from_id(provider_id)
+            .filter(|p| matches!(p, AgentProvider::Hermes | AgentProvider::Goose));
+        Ok(())
+    }
+
+    /// For these providers an already encoded plain submit cannot be used,
+    /// even if bracketed paste came back on while the writer was waiting.
+    pub fn needs_sender_editor(&self) -> bool {
+        matches!(&self.current, ProviderEpoch::Running { replay, .. } if replay.needs_sender_editor())
+    }
+
     /// The encoded sender paste whose Enter must wait for its redraw.
     pub fn deferred_paste(&self, text: &str) -> Option<DeferredPaste> {
         match &self.current {
@@ -260,7 +285,7 @@ impl SessionHost {
     /// Check the frame under the same lock as the first PTY byte.
     pub fn deferred_paste_ready(&self) -> bool {
         matches!(&self.current, ProviderEpoch::Running { replay, .. }
-            if replay.at_empty_qwen_editor() && !replay.has_unsubmitted_controller_draft())
+            if replay.at_empty_paste_editor() && !replay.has_unsubmitted_controller_draft())
     }
 
     /// Reserve the line at the first written byte of a deferred submit.

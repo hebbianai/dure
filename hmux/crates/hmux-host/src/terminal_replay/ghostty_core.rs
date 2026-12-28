@@ -2029,12 +2029,8 @@ impl TerminalCore for GhosttyCoreAdapter {
             .application_cursor
     }
 
-    #[cfg(test)]
     fn bracketed_paste(&self) -> bool {
-        self.core
-            .observe()
-            .expect("observe Ghostty mode")
-            .bracketed_paste
+        self.core.observe().is_ok_and(|mode| mode.bracketed_paste)
     }
 
     #[cfg(test)]

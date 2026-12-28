@@ -109,20 +109,16 @@ impl<'a> PreparedInput<'a> {
         matches!(self.submit, SubmitTiming::Deferred(_)) && self.written + 1 == self.encoded.len()
     }
 
-    fn deferred_paste(
-        &self,
-        host: &SessionHost,
-    ) -> Option<hmux_host::terminal_replay::DeferredPaste> {
-        if self.written != 0
-            || !matches!(
+    fn sender_before_first_byte(&self) -> bool {
+        self.written == 0
+            && matches!(
                 self.admission,
                 InputAdmission::DraftGuarded { .. } | InputAdmission::AgentPrompt(_)
             )
-        {
-            return None;
-        }
-        let text = WrittenPrefix::submitted_paste(&self.encoded)?;
-        host.deferred_paste(text)
+    }
+
+    pub(crate) fn needs_sender_editor(&self, host: &SessionHost) -> bool {
+        self.sender_before_first_byte() && host.needs_sender_editor()
     }
 
     pub(crate) fn advance(
@@ -179,8 +175,21 @@ impl<'a> PreparedInput<'a> {
         // The same admission applies to personal and automated prompts.
         // A collapsed paste cannot be submitted safely without an empty
         // frame. Refuse while the sender can still retry the entire text.
-        let paste = self.deferred_paste(host);
-        if paste.is_some() && (scanner.is_in_paste() || !host.deferred_paste_ready()) {
+        let framed = self
+            .sender_before_first_byte()
+            .then(|| WrittenPrefix::submitted_paste(&self.encoded))
+            .flatten();
+        let paste = framed.and_then(|text| host.deferred_paste(text));
+        let needs_editor = self.needs_sender_editor(host);
+        let invalid_submit = needs_editor
+            && self.encoded.len() > 1
+            && self.encoded.ends_with(b"\r")
+            && framed.is_none();
+        if invalid_submit
+            || (needs_editor && read == ProgramStatusRead::Unsettled)
+            || ((needs_editor || paste.is_some())
+                && (scanner.is_in_paste() || !host.deferred_paste_ready()))
+        {
             // The guarded CLI retries UnsubmittedDraft. Chat reads that
             // reason as proof that a person typed. Use its existing runtime
             // recheck. An unreadable editor alone needs no action by the person.

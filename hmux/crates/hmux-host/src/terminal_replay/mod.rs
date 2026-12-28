@@ -784,6 +784,9 @@ pub struct TerminalReplay {
     // not on the wire: once due, the published projection raises it as the
     // person's wait. See `start_hold`.
     start_hold: StartHold,
+    // Admission only. The launch can precede process inspection and does
+    // not establish an observed agent or a conversation identity.
+    pub(crate) launch_editor: Option<AgentProvider>,
     limits: TerminalReplayLimits,
 }
 
@@ -1112,6 +1115,7 @@ impl TerminalReplay {
             may_have_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
             start_hold: StartHold::default(),
+            launch_editor: None,
             limits,
         })
     }
@@ -1637,8 +1641,9 @@ impl TerminalReplay {
         // attempt. Nor does a prompt go in before the program has taken the
         // message sent before it (`left_message`).
         if admission == AgentPromptAdmission::Eligible
-            && !target.is_fresh()
-            && (self.fresh_prompt_on_its_way(now) || self.sent_message_untaken(now))
+            && (self.sender_editor_pending()
+                || (!target.is_fresh()
+                    && (self.fresh_prompt_on_its_way(now) || self.sent_message_untaken(now))))
         {
             return AgentPromptAdmission::Pending;
         }

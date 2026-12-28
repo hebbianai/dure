@@ -2584,6 +2584,7 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     {
         session_host.observe_managed_shell_launch(&fence, provider)?;
     }
+    session_host.expect_sender_editor(&fence, &packet.provider_id)?;
     session_host.read_program_status_with(
         &fence,
         hmux_host::terminal_replay::ProgramStatusAdapter {
