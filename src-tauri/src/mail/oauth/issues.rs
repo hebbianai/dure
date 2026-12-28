@@ -58,12 +58,14 @@ pub(in crate::mail) fn refresh_issues(
     api.refresh(api.load(bytes)?, force)
 }
 
-pub(in crate::mail) fn revoke_issues(bytes: &[u8]) -> Result<(), Error> {
+// False means local removal can finish but the person needs to check
+// the grant at the service, just as for a missing credential.
+pub(in crate::mail) fn revoke_issues(bytes: &[u8]) -> Result<bool, Error> {
     let api = Tracker::open()?;
     match api.load(bytes) {
-        Ok(saved) => api.revoke(&saved),
+        Ok(saved) => api.revoke(&saved).map(|()| true),
         // A corrupt record cannot identify a grant. It must still be removable.
-        Err(Error::Reconnect) => Ok(()),
+        Err(Error::Reconnect) => Ok(false),
         Err(error) => Err(error),
     }
 }

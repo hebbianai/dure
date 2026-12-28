@@ -296,7 +296,7 @@ fn sign_in(api: &Tracker) -> Saved {
 
 #[test]
 fn only_a_forgotten_grant_or_unreadable_record_allows_disconnect_without_success() {
-    assert_eq!(revoke_issues(b"broken record"), Ok(()));
+    assert_eq!(revoke_issues(b"broken record"), Ok(false));
     let responses = [
         (400, "invalid_client", Ok(())),
         (401, "invalid_client", Ok(())),

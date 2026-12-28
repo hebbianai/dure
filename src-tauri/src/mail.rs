@@ -95,6 +95,7 @@ fn read(app: &AppHandle, query: Query) -> Answer {
     let id = &query.connection_id;
     let service = query.action.service();
     let mut revision = None;
+    let mut load_failure = Answer::Retry;
     let prepare = |force| {
         let _guard = match service {
             Service::Mail => None,
@@ -110,7 +111,12 @@ fn read(app: &AppHandle, query: Query) -> Answer {
                 book.for_read(id, service, &query.project)
             },
         )
-        .map_err(|_| oauth::Error::Unavailable)?;
+        .map_err(|cause| {
+            if cause == "unavailable" {
+                load_failure = Answer::Unavailable;
+            }
+            oauth::Error::Unavailable
+        })?;
         revision = Some(before);
         if service.is_mail() {
             return Ok(token);
@@ -147,7 +153,7 @@ fn read(app: &AppHandle, query: Query) -> Answer {
         },
     );
     let Some(revision) = revision else {
-        return Answer::Unavailable;
+        return load_failure;
     };
     finish(app, id, revision, answer)
 }
@@ -439,16 +445,18 @@ fn persist_restriction(app: &AppHandle, id: &ConnectionIdV1) -> Result<()> {
     let Ok(Some((revoked, token))) = ready else {
         return Ok(());
     };
-    let missing = !revoked && token.is_none();
-    let revoke = match service {
-        Service::Mail => oauth::revoke,
-        Service::Issues => oauth::revoke_issues,
+    let confirmed = match token {
+        None => Ok(revoked),
+        Some(bytes) => match service {
+            Service::Mail => oauth::revoke(&bytes).map(|()| true),
+            Service::Issues => oauth::revoke_issues(&bytes),
+        },
     };
-    if token.is_some_and(|bytes| revoke(&bytes).is_err()) {
+    let Ok(confirmed) = confirmed else {
         return Ok(());
-    }
+    };
     let _ = with_accounts(app, |book| book.finish_removal(id));
-    if missing {
+    if !confirmed {
         return Err("missing_sign_in");
     }
     Ok(())
