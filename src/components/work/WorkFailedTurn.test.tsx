@@ -20,7 +20,7 @@ import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { answerHubAgentSetting } from "@/lib/hub/agentSettingBridge";
 import type { HubModelOffer } from "@/lib/hub/agentSettingWire";
-import { pressModelOffer, useModelOffers } from "@/lib/hub/modelOffers";
+import { pressModelOffer, useModelOffers, useUntoldAgents } from "@/lib/hub/modelOffers";
 import { currentLang, t } from "@/lib/i18n";
 import { noticeText } from "@/lib/team/teamNotices";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
@@ -1012,7 +1012,7 @@ it.each(["terminal", "chat"])("offers a phone the same press for a %s agent, and
 	expect(calls.tell).toHaveBeenCalledTimes(2);
 });
 
-it("says on the desktop that a restarted terminal agent wasn't told, where a phone pressed (#4621)", async () => {
+it("says on the desktop and on the phone's row that a restarted terminal agent wasn't told (#4621)", async () => {
 	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
 	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
 	groupLimit(2);
@@ -1027,6 +1027,32 @@ it("says on the desktop that a restarted terminal agent wasn't told, where a pho
 	act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
 	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
 	expect(calls.toast).toHaveBeenCalledWith(expect.stringContaining(t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" })));
+	// The phone's row says it too, until the agent works again.
+	const untold = () => useUntoldAgents.getState().chatty;
+	expect(untold()).toBe(true);
+	act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" } }));
+	expect(untold()).toBeDefined();
+	act(() => useAgentAttention.setState({ displayStates: { chatty: "working" } }));
+	expect(untold()).toBeUndefined();
+});
+
+it.each([
+	["works", ["working"], 14_038],
+	["worked and rests again", ["working", "waiting"], 14_039],
+] as const)("keeps nothing for the phone where the agent %s by the time its message is refused (#4621)", async (_, states, at) => {
+	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
+	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+	groupLimit(2);
+	const card = stoppedAtGroup(at);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	expect(calls.tell).toHaveBeenCalledOnce();
+	card.unmount();
+	// Someone told it in its terminal meanwhile.
+	for (const state of states) act(() => useAgentAttention.setState({ displayStates: { chatty: state } }));
+	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
+	expect(calls.toast).toHaveBeenCalled();
+	expect(useUntoldAgents.getState().chatty).toBeUndefined();
 });
 
 it("offers a phone no model, and a desktop no press, while the agent's account changes (#4621)", async () => {
