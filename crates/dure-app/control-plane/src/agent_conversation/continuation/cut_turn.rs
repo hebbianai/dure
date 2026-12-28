@@ -44,8 +44,8 @@
 //! ([`dure_app::cut_turn_only_messages`]). A message its sender deleted
 //! while the turn held it is no message of the turn any more (#4937): the
 //! notice leaves it out, takes the second ID of the first that is left, and
-//! is not given where none is. One deleted while the notice still waits
-//! leaves it then ([`leave_out_withdrawn`], #5005). A second ID has none of its own,
+//! is not given where none is. One deleted while the notice waits leaves it
+//! in the store's write of the delete (#5005). A second ID has none of its own,
 //! so the store does not queue this notice again, and when the turn it began
 //! or joined is cut too, the agent is told of that cut in the plain words,
 //! once.
@@ -144,7 +144,8 @@ pub(super) async fn tell(
     // Given with the messages of the turn, it shows as those.
     let plain = cut.input_id.clone();
     let (input_id, markdown) = cut.input();
-    let chat_notice = (input_id == plain).then(AgentNoticeV1::cut_turn);
+    let with_messages = input_id != plain;
+    let chat_notice = (!with_messages).then(AgentNoticeV1::cut_turn);
     AgentInbox::Conversation(binding.clone())
         .deliver(
             state,
@@ -162,6 +163,20 @@ pub(super) async fn tell(
         )
         .await
         .map_err(|_| Stalled::owed("agent_cut_turn_tell_failed"))?;
+    // A message its sender deleted while the notice was put together is
+    // withdrawn by now: the notice that waits goes on without it (#5005).
+    if with_messages {
+        let session = &binding.interaction_session_id;
+        let left_out = state
+            .store
+            .leave_withdrawn_out_of_waiting_notices(session, now);
+        if left_out.await.unwrap_or(false) {
+            state
+                .agent_conversations
+                .announce_queue_change(session)
+                .await;
+        }
+    }
     Ok(true)
 }
 
@@ -323,90 +338,6 @@ pub(crate) async fn cut_to_tell(
         .map(|(agent, admitted, moved)| (agent, *admitted, *moved))
         .collect();
     Ok((!transitioned(&transitions, partial, &binding.agent_id, cut.since_ms)).then_some(cut))
-}
-
-/// The notice of a cut turn that waits as `waiting` with the words `read`
-/// goes on without the messages that are withdrawn since it was queued, and
-/// without those `gone` names: a message its sender deletes while the notice
-/// waits under that message's own second ID (#5005). The notice is one input,
-/// so it is put together again from the conversation's rows with the
-/// messages that are left, and takes the second ID of the first of them, in
-/// the place the notice had in the queue.
-///
-/// True where none is left: the caller takes the notice back, as any input.
-/// Nothing changes where the rows read no longer show that turn, or show a
-/// message that is left and not one of the notice's.
-pub(crate) async fn leave_out_withdrawn(
-    state: &ServiceState,
-    session: &AgentInteractionSessionIdV1,
-    waiting: &AgentClientMessageIdV1,
-    read: &str,
-    gone: impl Fn(&str) -> bool,
-) -> Result<bool, &'static str> {
-    let store = &state.store;
-    let Some(first) = dure_app::refused_steer_original_id(waiting.as_str()) else {
-        return Ok(false);
-    };
-    let tail = store.read_agent_timeline(&AgentTimelineReadRequestV1 {
-        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-        interaction_session_id: session.clone(),
-        direction: AgentTimelineReadDirectionV1::Tail,
-        cursor: None,
-        limit: TAIL_ROWS,
-    });
-    let Ok(AgentTimelineReadV1::Page { page }) = tail.await else {
-        return Err("agent_conversation_store_failed");
-    };
-    // The cut it tells of: the newest whose turn held the notice's first
-    // message. What its provider wrote since is no text of that turn.
-    let cuts = page.rows.iter().rev().filter(|row| {
-        matches!(
-            &row.item.body,
-            AgentTimelineItemBodyV1::Lifecycle {
-                state: AgentTimelineLifecycleStateV1::TurnFailed,
-                detail: Some(detail),
-            } if AgentTurnFailureReasonV1::from_token(detail)
-                == Some(AgentTurnFailureReasonV1::RuntimeReplaced)
-        )
-    });
-    let Some(turn) = cuts
-        .map(|cut| dure_app::cut_turn_only_messages(&page.rows, &[], &cut.item.item_id))
-        .find(|turn| turn.iter().any(|(id, _)| id.as_str() == first))
-    else {
-        return Ok(false);
-    };
-    let mut left = Vec::with_capacity(turn.len());
-    for (id, text) in turn {
-        let taken_back = withdrawn(store, session, id).await;
-        if !gone(id.as_str()) && !taken_back.map_err(|stalled| stalled.code)? {
-            left.push((id, text));
-        }
-    }
-    // Each that is left is one the notice holds, in the notice's order.
-    let held = dure_app::cut_notice_messages(read);
-    let mut rest = held.iter();
-    let known = |(_, text): &(_, &str)| rest.any(|message| message == text);
-    if left.len() >= held.len() || !left.iter().all(known) {
-        return Ok(false);
-    }
-    let Some((next, _)) = left.first() else {
-        return Ok(true);
-    };
-    let texts: Vec<&str> = left.iter().map(|(_, text)| *text).collect();
-    let again = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(next.as_str()));
-    let (Ok(again), Some(text)) = (again, text_with_messages(&texts)) else {
-        return Ok(false);
-    };
-    let now = now_ms().map_err(|_| "agent_conversation_clock_unavailable")?;
-    let left = (&again, text.as_str());
-    let reworded = store.reword_waiting_agent_input(session, waiting, read, left, now);
-    if reworded.await.map_err(|_| "agent_queue_store_failed")? {
-        state
-            .agent_conversations
-            .announce_queue_change(session)
-            .await;
-    }
-    Ok(false)
 }
 
 /// Whether the input that would wait again for `message` is withdrawn.

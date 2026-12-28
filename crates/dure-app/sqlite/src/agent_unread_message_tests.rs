@@ -335,7 +335,7 @@ async fn a_message_deleted_while_its_turn_held_it_does_not_wait_again() {
         // Asked twice, as by a delete and the route that reads it.
         for _ in 0..2 {
             store
-                .withdraw_held_agent_input(&session(), &id(deleted))
+                .withdraw_held_agent_input(&session(), &id(deleted), 130)
                 .await
                 .unwrap();
         }
@@ -359,7 +359,7 @@ async fn a_message_deleted_while_its_turn_held_it_does_not_wait_again() {
         assert_eq!(waiting(&store).await, again, "{deleted}");
 
         store
-            .withdraw_held_agent_input(&session(), &id(stands))
+            .withdraw_held_agent_input(&session(), &id(stands), 165)
             .await
             .unwrap();
         assert_eq!(waiting(&store).await, again, "{stands} still waits");
@@ -370,6 +370,130 @@ async fn a_message_deleted_while_its_turn_held_it_does_not_wait_again() {
             .unwrap()
             .expect("the new runtime starts the first message that is left");
         assert_eq!(first.intent.client_message_id, id(again[0]));
+    }
+}
+
+/// Dure only lost the provider of a turn that held three messages: no exit
+/// status says that they went unread, so the store queues none again, and
+/// the control plane gives them in one notice, under the second ID of the
+/// first. That notice still waits when the sender of one of them deletes it
+/// (#5005). The write that withdraws the message takes it out of the notice:
+/// the same input in the same place while its first message is left, with no
+/// row that says so, and the input of the next one's second ID in that place
+/// once the first is gone, which leaves the ID it had withdrawn. A message's
+/// edit leaves with it. Where none is left the notice is withdrawn. Asked
+/// again, nothing changes, and a notice its provider is being given is past
+/// this.
+#[tokio::test]
+async fn the_notice_of_a_cut_that_waits_goes_on_without_a_message_deleted_since() {
+    let first = start_turn();
+    let (steered, edited) = ("and run clippy", "run the tests and fmt");
+    let notice = |messages: &[&str]| dure_app::cut_notice_with_messages(messages);
+    for (deleted, left) in [
+        (
+            vec!["client-message-steered"],
+            Some((
+                "client-message-1-queued",
+                vec![first.input.as_str(), edited],
+            )),
+        ),
+        (
+            vec!["client-message-1"],
+            Some(("client-message-steered-queued", vec![steered])),
+        ),
+        (vec!["client-message-steered", "client-message-1"], None),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("waiting-notice.sqlite")).await;
+        store.record_agent_turn_intent(&first, None).await.unwrap();
+        for (message, input, at) in [
+            ("client-message-steered", steered, 112),
+            ("client-message-1-edited-1", edited, 113),
+        ] {
+            let steer = AgentStartTurnIntentV1 {
+                client_message_id: id(message),
+                input: input.into(),
+                requested_at_ms: at,
+                ..start_turn()
+            };
+            store.record_agent_steer_intent(&steer, None).await.unwrap();
+            acknowledge(&store, 1, message).await;
+        }
+        acknowledge(&store, 1, "client-message-1").await;
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+            .await
+            .unwrap();
+        assert!(
+            waiting(&store).await.is_empty(),
+            "nothing says they went unread"
+        );
+        // The notice as the control plane queues it, and input behind it.
+        let whole = AgentStartTurnIntentV1 {
+            turn_id: AgentTurnIdV1::new("client-message-1-queued").unwrap(),
+            client_message_id: id("client-message-1-queued"),
+            input: notice(&[first.input.as_str(), steered, edited]),
+            runtime: runtime(2),
+            requested_at_ms: 165,
+            ..start_turn()
+        };
+        store.enqueue_agent_turn(&whole, None).await.unwrap();
+        let behind = AgentStartTurnIntentV1 {
+            runtime: runtime(2),
+            requested_at_ms: 166,
+            ..later()
+        };
+        store.enqueue_agent_turn(&behind, None).await.unwrap();
+        let rows = tail(&store).await.rows;
+
+        for (nth, message) in deleted.iter().enumerate() {
+            let changed =
+                store.withdraw_held_agent_input(&session(), &id(message), 170 + nth as i64);
+            assert!(changed.await.unwrap(), "{message}");
+            let again = store.withdraw_held_agent_input(&session(), &id(message), 180 + nth as i64);
+            assert!(!again.await.unwrap(), "{message}, asked again");
+        }
+        let mut waits = Vec::new();
+        for input in tail(&store).await.queued_inputs.inputs {
+            let kept = store.inspect_agent_input(&session(), &input.client_message_id);
+            let kept = kept.await.unwrap().unwrap();
+            waits.push((
+                input.client_message_id.to_string(),
+                kept.intent().input.clone(),
+            ));
+        }
+        let behind = (behind.client_message_id.to_string(), behind.input.clone());
+        let expected: Vec<_> = left
+            .iter()
+            .map(|(id, messages)| (id.to_string(), notice(messages)))
+            .chain([behind])
+            .collect();
+        assert_eq!(waits, expected, "{deleted:?}");
+        let moved = left
+            .as_ref()
+            .is_none_or(|(id, _)| *id != "client-message-1-queued");
+        let old = store.inspect_agent_input(&session(), &whole.client_message_id);
+        let old = old.await.unwrap();
+        assert_eq!(
+            matches!(&old, Some(dure_app::AgentInputReceiptV1::Queued { receipt })
+                if receipt.state == AgentQueuedTurnStateV1::Canceled),
+            moved,
+            "{deleted:?}: {old:?}"
+        );
+        if moved {
+            continue;
+        }
+        assert_eq!(tail(&store).await.rows, rows, "the same input: no row");
+        // Its provider is being given it: past changing.
+        provider_is_up(&store, 2, 1).await;
+        let held = store
+            .prepare_queued_agent_turn_with_admission(&session(), &runtime(2), 190, true, None)
+            .await;
+        held.unwrap().expect("the provider is given the notice");
+        let late = store.withdraw_held_agent_input(&session(), &id("client-message-1"), 191);
+        assert!(!late.await.unwrap());
+        let kept = store.inspect_agent_input(&session(), &whole.client_message_id);
+        assert_eq!(kept.await.unwrap().unwrap().intent().input, expected[0].1);
     }
 }
 
