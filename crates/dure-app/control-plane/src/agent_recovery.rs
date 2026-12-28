@@ -44,8 +44,9 @@ use dure_app::{
     AgentRuntimeSourceStopPolicyV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
     AgentRuntimeTransitionStore, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
     AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectStateV1, AgentTurnFailureReasonV1,
-    OperationIdV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1,
-    WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
+    OperationIdV1, ProviderCredentialProfileStore, ProviderIdV1, ProviderOrganizationV1,
+    ProviderRecoveryStore, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
+    WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
 
 use dure_provider_profile::transcript::writes_api_errors;
@@ -230,37 +231,221 @@ async fn moved_account(
     })
 }
 
+/// The human-readable name for `login` on `provider_id`: the stored account
+/// name, else the policy name, else its reference ID or `"default"`, sanitized
+/// for one-line display.
+pub(crate) async fn display_account_name(
+    state: &ServiceState,
+    provider_id: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+) -> String {
+    let raw = account_name(&state.store, provider_id, login)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| login.reference_id().unwrap_or("default").to_owned());
+    shown_name(&raw)
+}
+
+/// Read-only explanation of why a recovery group stopped or held `attempt_id`:
+/// which targets the group refused (`"{C} isn't in a group with {A}."`), and
+/// which accounts in the Agent's own group it could use and what each needs.
+/// Returns `None` when the attempt chose a target or no recovery group applies.
+pub(crate) async fn agent_recovery_held_detail(
+    state: &ServiceState,
+    attempt_id: &str,
+) -> Result<Option<dure_app::AgentRecoveryHeldDetailV1>, &'static str> {
+    let Some(attempt) = state
+        .store
+        .agent_recovery(attempt_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+    else {
+        return Ok(None);
+    };
+    if attempt.target().is_some()
+        || matches!(attempt.stopped(), Some(AgentRecoveryStopV1::Superseded))
+    {
+        return Ok(None);
+    }
+    let held_now = state
+        .store
+        .agent_recovery_held(attempt_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    if matches!(
+        held_now,
+        Some(dure_app::AgentRecoveryHoldV1::Pinned | dure_app::AgentRecoveryHoldV1::Unlisted)
+    ) {
+        return Ok(None);
+    }
+    let provider_id = attempt.provider_id();
+    let Some(policy) = state
+        .store
+        .provider_recovery_policy(provider_id)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?
+        .filter(|policy| policy.enabled && !policy.groups.is_empty())
+    else {
+        return Ok(None);
+    };
+    let registered = state
+        .store
+        .provider_credential_profiles(provider_id)
+        .await
+        .unwrap_or_default();
+    let source = attempt.source_login();
+    let source_name = display_account_name(state, provider_id, &source).await;
+    let mut refused = Vec::new();
+    for profile in attempt.other_organization_targets() {
+        let target = profile.execution_profile();
+        if !policy.group_allows(&registered, &source, &target) {
+            let target_name = display_account_name(state, provider_id, &target).await;
+            refused.push(dure_app::AgentRecoveryRefusedTargetV1 {
+                reason: dure_app::outside_group_refusal(&target_name, &source_name),
+                account: target_name,
+            });
+        }
+    }
+    let mates = policy.group_mates(&source, &registered);
+    let mut group_accounts = Vec::with_capacity(mates.len());
+    if !mates.is_empty() {
+        let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
+        let model = state
+            .store
+            .agent_runtime_selection(attempt.agent_id())
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+            .and_then(|selection| selection.model);
+        let model = model.as_ref().map(|m| m.as_str());
+        let signed_out_reports = state
+            .store
+            .provider_recovery_signed_out(provider_id)
+            .await
+            .unwrap_or_default();
+        let exhausted_reports = state
+            .store
+            .provider_recovery_exhausted(provider_id, observed_at_ms)
+            .await
+            .unwrap_or_default();
+        let source_obs = state
+            .credential_profiles
+            .observe_profile_login(provider_id, &source, observed_at_ms)
+            .await
+            .unwrap_or_default();
+        let target_signed_out_stop = matches!(
+            attempt.stopped(),
+            Some(AgentRecoveryStopV1::Failed { code })
+                if code == "agent_recovery_target_signed_out"
+        );
+        for mate_id in mates {
+            let mate_login = if mate_id == dure_app::PROVIDER_DEFAULT_ACCOUNT_ID_V1 {
+                AgentExecutionProfileV1::ProviderDefault
+            } else {
+                let generation = registered
+                    .iter()
+                    .find(|profile| profile.reference_id == mate_id)
+                    .map(|profile| profile.credential_generation.clone());
+                AgentExecutionProfileV1::CredentialReference {
+                    reference_id: mate_id.clone(),
+                    credential_generation: generation,
+                }
+            };
+            let mate_name = display_account_name(state, provider_id, &mate_login).await;
+            let needs = if !policy.is_account_listed(&mate_id, &registered) {
+                dure_app::AgentRecoveryGroupAccountNeedV1::NotListed
+            } else {
+                let mate_obs = state
+                    .credential_profiles
+                    .observe_profile_login(provider_id, &mate_login, observed_at_ms)
+                    .await;
+                let latest_reading_ms = mate_obs
+                    .as_ref()
+                    .and_then(|obs| obs.limit_reading().map(|(_, at)| at));
+                let reported_signed_out = signed_out_reports.iter().any(|report| {
+                    report.profile.is_login(&mate_login)
+                        && latest_reading_ms.is_none_or(|at| report.signed_out_at_ms >= at)
+                });
+                let reported_exhausted = exhausted_reports
+                    .iter()
+                    .any(|profile| profile.is_login(&mate_login));
+                let claude_missing_login = provider_id.as_str() == "claude"
+                    && mate_obs.as_ref().is_some_and(|obs| obs.account.is_none());
+                let unusable = attempt
+                    .unusable_targets()
+                    .iter()
+                    .any(|profile| profile.is_login(&mate_login));
+                if mate_obs
+                    .as_ref()
+                    .is_some_and(|obs| obs.signed_in == Some(false))
+                    || reported_signed_out
+                    || claude_missing_login
+                {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::SignedOut
+                } else if mate_obs
+                    .as_ref()
+                    .is_some_and(|obs| obs.account.is_some() && obs.account == source_obs.account)
+                {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::SameLogin
+                } else if reported_exhausted
+                    || mate_obs.as_ref().is_some_and(|obs| {
+                        obs.exhausted_for_model(model)
+                            || obs.launch_limit(model, observed_at_ms).is_some()
+                    })
+                {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::Full
+                } else if unusable && target_signed_out_stop {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::SignedOut
+                } else if unusable {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::Full
+                } else {
+                    dure_app::AgentRecoveryGroupAccountNeedV1::Available
+                }
+            };
+            group_accounts.push(dure_app::AgentRecoveryGroupAccountStatusV1 {
+                account_id: mate_id,
+                account: mate_name,
+                needs,
+            });
+        }
+    }
+    if refused.is_empty() && group_accounts.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(dure_app::AgentRecoveryHeldDetailV1 {
+        account: source_name,
+        refused,
+        group_accounts,
+    }))
+}
+
 pub(crate) async fn account_name(
     store: &dure_app_sqlite::SqliteDomainStore,
     provider_id: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
 ) -> Result<Option<String>, &'static str> {
-    if let AgentExecutionProfileV1::CredentialReference {
-        credential_generation: Some(generation),
-        ..
-    } = login
-        && let Some(named) = store
+    let names = match login {
+        AgentExecutionProfileV1::CredentialReference {
+            credential_generation: Some(_),
+            ..
+        } => store
             .provider_account_names(provider_id)
             .await
-            .map_err(|_| "agent_recovery_store_failed")?
-            .into_iter()
-            .find(|entry| &entry.credential_generation == generation)
-    {
-        return Ok(Some(named.name));
+            .map_err(|_| "agent_recovery_store_failed")?,
+        _ => Vec::new(),
+    };
+    if let Some(found) = dure_app::resolve_account_name(&names, None, login) {
+        return Ok(Some(found));
     }
     let policy = store
         .provider_recovery_policy(provider_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let name = match login {
-        AgentExecutionProfileV1::ProviderDefault => None,
-        AgentExecutionProfileV1::CredentialReference { reference_id, .. } => policy
-            .iter()
-            .flat_map(|policy| &policy.accounts)
-            .find(|account| &account.profile.reference_id == reference_id)
-            .map(|account| account.name.clone()),
-    };
-    Ok(name)
+    Ok(dure_app::resolve_account_name(
+        &names,
+        policy.as_ref(),
+        login,
+    ))
 }
 
 /// What a move or restart on a new sign-in doesn't carry over, so the resumed
@@ -427,7 +612,7 @@ pub(crate) async fn observe_pool(
     let pool = state
         .credential_profiles
         .observe_recovery_pool(source, model, None, policy, observed_at_ms, terminal)
-        .await;
+        .await?;
     for usage in &pool.usage {
         state
             .store

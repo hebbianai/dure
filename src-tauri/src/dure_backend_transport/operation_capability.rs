@@ -187,6 +187,17 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("stopBackgroundWork").is_some(),
         capability: "agent_runtime.hibernate.wake_after_stop.stop_background.v1",
     },
+    // The agent that ordered a stop or removal, so delivery does not wake it
+    // when the child rested (#4626); an older backend refuses the field.
+    BodyCapability {
+        operations: &[
+            "agent_runtime.stop",
+            "agent_runtime.remove",
+            "dispatch.stop.apply",
+        ],
+        applies: |body| body.get("caller").is_some() || body.get("callerClient").is_some(),
+        capability: "agent_runtime.stop.caller.v1",
+    },
     // A restart once the stop is recorded, the one request "Update agents"
     // sends per agent (#2694); an older backend would only stop the agent.
     BodyCapability {
@@ -1450,6 +1461,38 @@ mod tests {
             ),
             Some("schedule.interaction_preference_v1")
         );
+    }
+
+    #[test]
+    fn a_stop_with_a_caller_requires_its_capability_while_a_plain_stop_stays_compatible() {
+        use super::operation_body_capability;
+        for operation in [
+            "agent_runtime.stop",
+            "agent_runtime.remove",
+            "dispatch.stop.apply",
+        ] {
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({"schemaVersion": 1, "caller": {"agentId": "agent-lead"}})
+                ),
+                Some("agent_runtime.stop.caller.v1")
+            );
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({
+                        "schemaVersion": 1,
+                        "callerClient": {"clientId": "client-1", "agentId": "agent-lead"}
+                    })
+                ),
+                Some("agent_runtime.stop.caller.v1")
+            );
+            assert_eq!(
+                operation_body_capability(operation, &serde_json::json!({"schemaVersion": 1})),
+                Some(operation)
+            );
+        }
     }
 
     #[test]

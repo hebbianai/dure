@@ -261,6 +261,26 @@ impl ProviderRecoveryStore for SqliteDomainStore {
         })
     }
 
+    fn provider_recovery_exhausted<'a>(
+        &'a self,
+        provider_id: &'a dure_app::ProviderIdV1,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Vec<dure_app::ProviderCredentialProfileV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|error| map_sqlx("read_provider_recovery_exhausted", error))?;
+            crate::provider_recovery_usage::exhausted_on(
+                &mut connection,
+                provider_id,
+                observed_at_ms,
+            )
+            .await
+        })
+    }
+
     fn provider_recovery_agent_ran<'a>(
         &'a self,
         provider_id: &'a dure_app::ProviderIdV1,

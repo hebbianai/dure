@@ -3,11 +3,13 @@ import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentNamedBackend, agentPlacement, matchingAgents } from "./client-registry.mjs";
+import { callerAsClient, identifyCaller } from "./client-introduction.mjs";
 import {
   canonicalAgentStopApplyRevisionV1,
   parseCanonicalAgentStopResultV1,
   projectCanonicalAgentStopV1,
 } from "./contracts/agent-dispatch-stop.mjs";
+import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { listedNow, namesChanged, staleListMatches, unconfirmedNameBackend } from "./listed-agent-names.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
@@ -15,7 +17,28 @@ import {
   checkedChoice, listRunRecords, listedAgentsAmbiguity, runMatchedByName, selectRunRecord, uncheckedName, wholeAgentId,
 } from "./run-agent-selection.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
+import { localBackend } from "./run-parent.mjs";
 import { shortForm } from "./short-id.mjs";
+
+const STOP_CALLER_CAPABILITY = "agent_runtime.stop.caller.v1";
+
+/** The optional caller fields and required capability for a backend stop or
+ * removal when this process runs inside an agent and `backend` understands
+ * them: `caller` on the local backend, `callerClient` on an SSH backend with
+ * a client outbox. */
+export async function stopCallerFields(backend, { environment = process.env, identify } = {}) {
+  const supported = (backend?.profile?.expected?.capabilities ?? []).includes(STOP_CALLER_CAPABILITY);
+  if (!supported) return { body: {}, capabilities: [] };
+  if (localBackend(backend)) {
+    const caller = callerClaim(environment);
+    return caller ? { body: { caller }, capabilities: [STOP_CALLER_CAPABILITY] } : { body: {}, capabilities: [] };
+  }
+  const callerClient = await callerAsClient(backend, { environment, ...(identify ? { identify } : {}) })
+    .catch(() => undefined);
+  return callerClient
+    ? { body: { callerClient }, capabilities: [STOP_CALLER_CAPABILITY] }
+    : { body: {}, capabilities: [] };
+}
 
 export const AGENT_REMOVE_HELP = `Usage:
   dure remove <agent-name-or-id> [--target-panel-id ID] [--backend ID] --yes [--json]
@@ -116,7 +139,7 @@ export function removesRunRecord(receipt, { targetPanelId }) {
 
 /** The app's stop receipt. The app owns an Agent it presents: it stops it and
  * removes its panes. */
-async function requestAppStop(appServer, { selector, targetPanelId, agentId, backendId }, requestApp) {
+async function requestAppStop(appServer, { selector, targetPanelId, agentId, backendId, caller, callerClient }, requestApp) {
   let response;
   try {
     response = await requestApp(`http://127.0.0.1:${appServer.port}/hmux/stop`, {
@@ -124,8 +147,12 @@ async function requestAppStop(appServer, { selector, targetPanelId, agentId, bac
       headers: { Authorization: `Bearer ${appServer.token}`, "Content-Type": "application/json" },
       // Older apps require a name and refuse this exact-ID form. Never let
       // one interpret a missing ID as another Agent's name.
-      body: JSON.stringify(agentId ? { agentId, backendProfileId: backendId, confirm: true }
-        : { name: selector, ...(targetPanelId ? { targetPanelId } : {}), confirm: true }),
+      body: JSON.stringify({
+        ...(agentId ? { agentId, backendProfileId: backendId, confirm: true }
+          : { name: selector, ...(targetPanelId ? { targetPanelId } : {}), confirm: true }),
+        ...(caller ? { caller } : {}),
+        ...(callerClient ? { callerClient } : {}),
+      }),
     });
   } catch (error) {
     return { httpOk: false, receipt: { ok: false, error: { code: "app_server_request_failed",
@@ -179,9 +206,16 @@ export async function collectAgentRemoval(options) {
   // Another Agent's exact ID, where the app knows only the Agent named that.
   if (choice && !choice.agent) {
     return agentStopReport(await collectRunRecordRemoval({ selector: typed, appReceipt: appServerMissingReceipt(),
-      resolveBackend: () => backendOf(named[0]), requestBackend, command }), true);
+      resolveBackend: () => backendOf(named[0]), requestBackend, command,
+      environment: options.environment, identify: options.identify }), true);
   }
-  const runFallback = { registry: now, strict: !targetPanelId && !whole.agentId, scopedBackend: backendId !== undefined };
+  const runFallback = {
+    registry: now,
+    strict: !targetPanelId && !whole.agentId,
+    scopedBackend: backendId !== undefined,
+    environment: options.environment,
+    identify: options.identify,
+  };
   // An old name that the stale list still holds, whose Agent was renamed away
   // on its backend, must never reach the app (which could still find the
   // renamed Agent by it); check only backend Run records for an unlisted match.
@@ -196,18 +230,36 @@ export async function collectAgentRemoval(options) {
   // When any listed name changed, pass the selected Agent's exact ID so the
   // app cannot interpret the word for another Agent.
   const selector = choice?.agent && namesChanged(now) ? choice.agent.id : whole.agentId ?? typed;
-  return removeSelectedAgent({ ...options, resolveBackend, selector, ...runFallback });
+  const targetKnownLocal = options.targetKnownLocal
+    ?? knownLocalTarget({ backendId, choice, registry: now, selector });
+  return removeSelectedAgent({ ...options, resolveBackend, selector, targetKnownLocal, ...runFallback });
+}
+
+/** Whether the stop target is known to run on this computer's local backend.
+ * Only then can `/hmux/stop` skip looking up `callerClient`; any remote or
+ * unlisted target fetches `callerClient` when running inside an agent, and the
+ * app selects `caller` or `callerClient` from its exact route authority. */
+function knownLocalTarget({ backendId, choice, registry, selector, agentId }) {
+  if (backendId !== undefined) return backendId === "local";
+  const agent = choice?.agent
+    ?? (registry?.state === "available" && (agentId || selector)
+      ? matchingAgents(registry, agentId ?? selector).find((entry) => !agentId || entry.id === agentId)
+      : undefined);
+  return agent ? (agentPlacement(agent) ?? "local") === "local" : false;
 }
 
 async function removeSelectedAgent(request) {
   const { appServer, requestApp = loopbackFetch, selector, agentId, resolveBackend, requestBackend, command,
-    registry, strict, scopedBackend } = request;
+    registry, strict, scopedBackend, environment = process.env, identify = identifyCaller } = request;
+  const caller = appServer ? callerClaim(environment) : null;
+  const local = request.targetKnownLocal ?? knownLocalTarget({ backendId: request.backendId, registry, selector, agentId });
+  const callerClient = caller && !local ? await identify({ caller }).catch(() => undefined) : undefined;
   const { receipt, httpOk } = appServer
-    ? await requestAppStop(appServer, request, requestApp)
+    ? await requestAppStop(appServer, { ...request, caller: caller ?? undefined, callerClient }, requestApp)
     : { receipt: appServerMissingReceipt(), httpOk: false };
   if (!removesRunRecord(receipt, request)) return agentStopReport(receipt, httpOk);
   return agentStopReport(await collectRunRecordRemoval({ selector, agentId, appReceipt: receipt, resolveBackend,
-    requestBackend, command, registry, strict, scopedBackend }), true);
+    requestBackend, command, registry, strict, scopedBackend, environment, identify }), true);
 }
 
 class RunRecordStopError extends Error {
@@ -290,7 +342,7 @@ function noRunRecord(appReceipt, backendId, selector) {
  * selector. */
 export async function collectRunRecordRemoval({
   agentId, selector = agentId, appReceipt, resolveBackend, requestBackend = performBackendProfileRequest, command = "remove",
-  registry, strict = false, scopedBackend = false,
+  registry, strict = false, scopedBackend = false, environment = process.env, identify,
 }) {
   let backend;
   let agent;
@@ -320,9 +372,10 @@ export async function collectRunRecordRemoval({
     const { discarded, ...left } = await discardRun(run, backend, requestBackend);
     if (discarded) return { ok: true, discarded, agent };
     undiscarded = left;
-    const request = async (operation, body) => {
+    const stopCaller = await stopCallerFields(backend, { environment, identify });
+    const request = async (operation, body, extraCapabilities = []) => {
       const response = await requestBackend(backend.profile, {
-        requestId: randomUUID(), operation, requiredCapabilities: [operation], body,
+        requestId: randomUUID(), operation, requiredCapabilities: [operation, ...extraCapabilities], body,
       }, backend.transportOptions);
       const parsed = parseCanonicalAgentStopResultV1(response.result, run.operationId);
       if (parsed === undefined || (parsed && parsed.agentId !== run.agentId)) throw invalidStopReceipt();
@@ -343,7 +396,8 @@ export async function collectRunRecordRemoval({
       const applied = await request("dispatch.stop.apply", {
         schemaVersion: 1, operationId: planned.operationId, planToken: planned.planToken,
         expectedJournalRevision: canonicalAgentStopApplyRevisionV1(planned),
-      });
+        ...stopCaller.body,
+      }, stopCaller.capabilities);
       return applied ?? planned;
     };
 
