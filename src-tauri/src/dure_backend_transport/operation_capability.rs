@@ -144,6 +144,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         },
         capability: "browser.profile_recovery.v1",
     },
+    // Accounts of other providers an agent goes on with at a limit (#2857);
+    // such a backend has the two below too. The first match wins.
+    BodyCapability {
+        operations: &["provider_recovery.put"],
+        applies: |body| body.get("goOnWith").is_some(),
+        capability: "account_recovery.go_on_with.v1",
+    },
     // A backend with recovery groups also has account recovery and
     // continuing after a reset.
     BodyCapability {
@@ -245,6 +252,19 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["agent_runtime.transition"],
         applies: |body| body.get("expectedJournalRevision").is_some(),
         capability: "agent_runtime.transition.keep_current_login.v1",
+    },
+    // The same from a terminal to the other provider's terminal: a backend
+    // with only the entry below refuses it. The first match wins.
+    BodyCapability {
+        operations: &["agent_runtime.transition"],
+        applies: |body| {
+            body.get("targetProviderId").is_some()
+                && body
+                    .get("targetInteractionProfile")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("native_cli")
+        },
+        capability: "agent_runtime.transition.provider_move.terminal.v1",
     },
     // A move to another provider's Chat, which stays the same agent (#2857);
     // an older backend refuses the field.
@@ -1042,6 +1062,17 @@ mod tests {
             Some("agent_runtime.transition.provider_move.v1")
         );
         assert_eq!(
+            super::operation_body_capability(
+                operation,
+                &serde_json::json!({
+                    "agentId": "agent-1",
+                    "targetProviderId": "codex",
+                    "targetInteractionProfile": "native_cli"
+                })
+            ),
+            Some("agent_runtime.transition.provider_move.terminal.v1")
+        );
+        assert_eq!(
             super::operation_body_capability(operation, &serde_json::json!({"agentId": "agent-1"})),
             super::operation_capability(operation)
         );
@@ -1446,6 +1477,14 @@ mod tests {
                 &serde_json::json!({"continueAfterReset": true, "groups": []})
             ),
             Some("account_recovery.boundary.v1")
+        );
+        // Going on with another provider is newer than both.
+        assert_eq!(
+            operation_body_capability(
+                "provider_recovery.put",
+                &serde_json::json!({"continueAfterReset": true, "groups": [], "goOnWith": []})
+            ),
+            Some("account_recovery.go_on_with.v1")
         );
         // Keeping one agent on its account is part of the same boundary.
         for operation in ["agent_recovery.pin.get", "agent_recovery.pin.put"] {

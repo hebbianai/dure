@@ -79,6 +79,7 @@ mod child_limit_stop_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
+mod client_link_budget_tests;
 mod client_link_delivery_tests;
 mod client_link_tests;
 mod client_outbox_tests;
@@ -93,9 +94,12 @@ mod first_prompt_tests;
 mod gateway_relay_tests;
 pub(crate) mod goal_provider_smoke;
 mod graph_runtime_tests;
+mod heavy_turn_tests;
 pub(super) mod hmux_query;
 mod inbox_digest_tests;
 mod kept_notice_tests;
+mod lead_limit_notice_tests;
+mod mail_tests;
 mod managed_create_reconcile_tests;
 mod managed_rehost_sweep_tests;
 mod message_sender_tests;
@@ -362,20 +366,24 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
     }
 }
 
-/// Puts the Agent, which runs in its terminal, to rest in the records alone:
-/// it hibernated and nothing has woken it.
+/// Records that the Agent hibernated and nothing has woken it.
 async fn put_to_rest(
     state: &ServiceState,
     agent: &AgentIdV1,
     operation: &str,
 ) -> AgentRuntimeTransitionRecordV1 {
-    let source = state.store.agent_runtime_selection(agent).await;
-    let source = source.unwrap().unwrap();
-    let authority = state.store.agent_checkpoint_binding_authority(agent).await;
-    let requested_at_ms = source.updated_at_ms.max(20);
-    let source_authority = AgentRuntimeBindingAuthorityV1::NativeCli {
-        authority: authority.unwrap().unwrap(),
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = crate::agent_runtime_projection::read_from(&state.store, agent)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a stable agent before rest");
     };
+    let source = *selection;
+    let source_authority = *authority;
+    let requested_at_ms = source.updated_at_ms.max(20);
     let conversation = source_authority
         .provider_conversation_ref()
         .map(str::to_owned);
@@ -384,6 +392,7 @@ async fn put_to_rest(
         schema_version: 1,
         operation_id: operation_id.clone(),
         idempotency_key: format!("{operation}-key"),
+        target_interaction_profile: source.interaction_profile,
         target_execution_profile: source.execution_profile.clone(),
         source,
         source_authority,
@@ -392,7 +401,6 @@ async fn put_to_rest(
             conversation,
         )
         .unwrap(),
-        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
         target_launch_selection: None,
         workspace_move: None,
         requested_at_ms,
@@ -1728,6 +1736,7 @@ async fn fixture_with_source_launch_authority(
             &descriptor.generation,
             root.path(),
         ),
+        mail: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             root.path(),
             hmux_identity.clone(),
@@ -1811,7 +1820,9 @@ async fn fixture_with_source_launch_authority(
         request_slots: Arc::new(Semaphore::new(1)),
         stop_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),
+        turn_slots: Arc::new(Semaphore::new(16)),
         connection_slots: Arc::new(Semaphore::new(1)),
+        heavy_turns: Arc::new(crate::heavy_turn::HeavyTurns::default()),
         storage_inspection: Default::default(),
         replacement: Default::default(),
         stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
@@ -2050,6 +2061,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
             &state.descriptor.generation,
             database_path.parent().unwrap(),
         ),
+        mail: Default::default(),
         phone_hub: crate::phone_hub::PhoneHubService::new(
             database_path.parent().unwrap(),
             state.hmux_identity.clone(),
@@ -2121,7 +2133,9 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         request_slots: Arc::new(Semaphore::new(1)),
         stop_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),
+        turn_slots: Arc::new(Semaphore::new(16)),
         connection_slots: Arc::new(Semaphore::new(1)),
+        heavy_turns: Arc::new(crate::heavy_turn::HeavyTurns::default()),
         storage_inspection: Default::default(),
         replacement: Default::default(),
         stop_patience: crate::managed_stop::OUTCOME_TIMEOUT,
@@ -10510,3 +10524,4 @@ pub(super) async fn known_agent(state: &ServiceState, agent: &str, project: &str
         .unwrap();
     agent_id
 }
+mod pr_review;

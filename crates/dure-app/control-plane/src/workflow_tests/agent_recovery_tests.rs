@@ -23,7 +23,7 @@ use dure_app::{
 use std::path::Path;
 
 #[derive(Default)]
-struct RecoveryCommands {
+pub(super) struct RecoveryCommands {
     inputs: StdMutex<Vec<AgentStartTurnIntentV1>>,
     observed: Notify,
 }
@@ -392,6 +392,7 @@ async fn recovery_pool_fixture_on(
                 } else {
                     Vec::new()
                 },
+                go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -444,7 +445,7 @@ fn run_chat(
     runtime
 }
 
-async fn fail_chat(
+pub(super) async fn fail_chat(
     state: &ServiceState,
     binding: AgentInteractionBindingV1,
     reset_at_ms: Option<i64>,
@@ -942,6 +943,33 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
         .and_then(AgentRecoveryAttemptV1::into_conversation)
         .unwrap();
     assert_eq!(receipt.continuation.unwrap().intent.input, record.input);
+}
+
+#[tokio::test]
+async fn schedule_prune_leaves_a_turn_held_by_recovery_and_a_chat_moved_to_another_account() {
+    use dispatch_stop_tests::schedule_prune::{cleanup, register_chat};
+    for by_recovery in [true, false] {
+        let (root, state, _, agent) = recovery_fixture(false).await;
+        register_chat(&root, &state, &agent).await;
+        let reason = if by_recovery {
+            state
+                .store
+                .prepare_agent_recovery(&agent, now_ms().unwrap(), None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                crate::agent_recovery::holds_turn(&state, &agent)
+                    .await
+                    .unwrap()
+            );
+            "working"
+        } else {
+            switch_to_first_account(&state, &agent, "switch").await;
+            "history"
+        };
+        assert_eq!(cleanup(&state).await["reason"], reason);
+    }
 }
 
 /// The failed turn stays a conversation's last one when its agent moves to
@@ -3076,6 +3104,7 @@ async fn a_turn_claude_began_after_the_limit(
                 accounts: Vec::new(),
                 continue_after_reset: true,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             failed_at_ms - 1,
         )
@@ -3883,6 +3912,7 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
                             name: "Both companies".into(),
                             accounts: vec!["default".into(), "other".into()],
                         }],
+                        go_on_with: None,
                     },
                     policy.updated_at_ms,
                 )
@@ -4186,6 +4216,7 @@ async fn recovery_group_boundary_table_for_limit_and_signed_out() {
                                 accounts: policy.accounts,
                                 continue_after_reset: false,
                                 groups,
+                                go_on_with: None,
                             },
                             policy.updated_at_ms,
                         )
@@ -4479,6 +4510,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
                     name: "Org X".into(),
                     accounts: vec!["default".into(), "acc-b".into()],
                 }],
+                go_on_with: None,
             },
             policy.updated_at_ms,
         )
@@ -4541,7 +4573,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
         crate::agent_recovery::observe_pool(
             &state,
             &policy_now,
-            &AgentExecutionProfileV1::ProviderDefault,
+            (&policy_now, &AgentExecutionProfileV1::ProviderDefault),
             None,
             now,
             false,
@@ -4660,6 +4692,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
                     name: "Org X".into(),
                     accounts: vec!["default".into(), "acc-b".into()],
                 }],
+                go_on_with: None,
             },
             chat_policy.updated_at_ms,
         )
@@ -5006,6 +5039,7 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
                         .collect(),
                     continue_after_reset: false,
                     groups: vec![],
+                    go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -5189,6 +5223,7 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
                 accounts: policy.accounts[..1].to_vec(),
                 continue_after_reset: false,
                 groups: vec![],
+                go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -5244,6 +5279,7 @@ async fn limit_move_consumes_the_offer_and_only_reoffers_the_busy_agent() {
                 accounts: policy.accounts[..1].to_vec(),
                 continue_after_reset: false,
                 groups: vec![],
+                go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -5628,6 +5664,7 @@ async fn a_phone_start_keeps_a_default_login_whose_plan_is_unknown() {
                     name: "Both".into(),
                     accounts: vec!["default".into(), "home".into()],
                 }],
+                go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -6408,7 +6445,7 @@ async fn first_setup_keeps_chat_when_moving_to_a_terminal() {
     let pool = crate::agent_recovery::observe_pool(
         &state,
         &policy,
-        &AgentExecutionProfileV1::ProviderDefault,
+        (&policy, &AgentExecutionProfileV1::ProviderDefault),
         None,
         now_ms().unwrap(),
         true,
@@ -6463,7 +6500,7 @@ async fn first_setup_allows_chat_recovery_on_an_unfinished_login() {
     let pool = crate::agent_recovery::observe_pool(
         &state,
         &policy,
-        &AgentExecutionProfileV1::ProviderDefault,
+        (&policy, &AgentExecutionProfileV1::ProviderDefault),
         None,
         now_ms().unwrap(),
         false,
@@ -6616,4 +6653,23 @@ async fn first_setup_allows_chat_to_sleep_and_wake() {
     .await
     .unwrap();
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn schedule_prune_keeps_a_sleeping_blocked_chat_waiting_for_a_reset() {
+    use dispatch_stop_tests::schedule_prune::{cleanup, record_limit, register_chat};
+    let reset = now_ms().unwrap() + 60 * 60 * 1000;
+    let (root, state, _, agent) =
+        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset)).await;
+    register_chat(&root, &state, &agent).await;
+    record_limit(&state).await;
+    let hold = crate::agent_recovery::advance(&state, &agent)
+        .await
+        .unwrap();
+    assert!(matches!(
+        hold,
+        crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_)
+    ));
+    put_to_rest(&state, &agent, "sleep").await;
+    assert_eq!(cleanup(&state).await["reason"], "working");
 }

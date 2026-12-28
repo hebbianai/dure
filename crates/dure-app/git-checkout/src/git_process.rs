@@ -25,7 +25,8 @@ fn git_arguments(repository: &Path) -> [&OsStr; 5] {
 }
 
 fn git_environment() -> impl Iterator<Item = (OsString, OsString)> {
-    std::env::vars_os().filter(|(key, _)| !key.to_string_lossy().starts_with("GIT_"))
+    hebbian_bounded_process::person_launch::environment()
+        .filter(|(key, _)| !key.to_string_lossy().starts_with("GIT_"))
 }
 
 #[cfg(test)]
@@ -33,7 +34,7 @@ pub(super) fn scrub_git_environment(command: &mut Command) {
     command.env_clear().envs(git_environment());
 }
 
-fn git_command(repository: &Path) -> CommandSpec {
+pub(super) fn git_command(repository: &Path) -> CommandSpec {
     let mut command = CommandSpec::new("git");
     command
         .args(git_arguments(repository))

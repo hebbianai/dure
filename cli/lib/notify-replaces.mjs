@@ -66,17 +66,16 @@ export function notReplacedWords(refusal, replaces) {
   return NOT_REPLACED[refusal.why] ?? `Dure did not take it as a newer version (${refusal.why}).`;
 }
 
-/** What a receipt says of a message with files, `kept`: its number, what it
- *  replaced, and, of a file sent before under the same name, the command that
- *  replaces that one next time. */
-export function versionLines(kept, files) {
-  if (!Number.isSafeInteger(kept?.seq) || files.length === 0) return [];
+/** The kept message's number and, for files, what it replaced and how to
+ *  send a newer version. */
+export function messageNumberLines(kept, files) {
+  if (!Number.isSafeInteger(kept?.seq)) return [];
   if (Number.isSafeInteger(kept.replaced)) {
     return [`This is message ${kept.seq}; it replaces message ${kept.replaced}, which is folded under it.`];
   }
   const lines = [`This is message ${kept.seq}.`];
   const same = kept.sameName;
-  if (Number.isSafeInteger(same?.seq) && typeof same.name === "string") {
+  if (files.length > 0 && Number.isSafeInteger(same?.seq) && typeof same.name === "string") {
     const command = dureCommandLine(["notify", "--replaces", String(kept.seq), ...files.flatMap((path) => ["--file", path])]);
     lines.push(`You sent ${same.name} before, in message ${same.seq}. If the next one is a newer version of it: ${command} -- "what changed"`);
   }

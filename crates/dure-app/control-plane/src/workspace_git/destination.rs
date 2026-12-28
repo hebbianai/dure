@@ -28,7 +28,7 @@ pub(super) fn resolve_workspace_destination(
     }
 }
 
-pub(super) fn dedicated_path(project_root: &Path, directory_name: &str) -> PathBuf {
+pub(crate) fn dedicated_path(project_root: &Path, directory_name: &str) -> PathBuf {
     project_root.join(WORKTREE_ROOT).join(directory_name)
 }
 
@@ -55,7 +55,7 @@ fn canonical_destination(target: &Path) -> Result<PathBuf, WorkspaceFailure> {
         .map_err(|_| WorkspaceFailure::new("workspace_root_unavailable"))
 }
 
-pub(super) fn ensure_worktree_root(project_root: &Path) -> Result<(), WorkspaceFailure> {
+pub(crate) fn ensure_worktree_root(project_root: &Path) -> Result<(), WorkspaceFailure> {
     let root = project_root.join(WORKTREE_ROOT);
     match std::fs::symlink_metadata(&root) {
         Ok(_) if is_exact_directory(&root) => Ok(()),

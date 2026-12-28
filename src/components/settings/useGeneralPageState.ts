@@ -5,10 +5,6 @@
 // the previous inline wiring exactly.
 import { DEFAULT_UI_PREFS, type UiPrefs, useStore } from "@/store";
 
-// Re-exported so the component can reference store defaults (e.g. the
-// auto-save delay fallback) without a runtime import of "@/store".
-export { DEFAULT_UI_PREFS };
-
 export function useGeneralPageState() {
   const language = useStore((s) => s.language);
   const setLanguage = useStore((s) => s.setLanguage);

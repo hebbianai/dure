@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DiffPanel } from "@/components/scm/DiffPanel";
+import { DiffPanel, DiffReview } from "@/components/scm/DiffPanel";
 import type { DiffReviewPanelParams } from "@/lib/scm/review/diffReviewTarget";
 import type { ReviewSnapshotV1, ReviewTargetRecordV1 } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
-import { useStore } from "@/store";
+import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+import { focusByKeyboard } from "@/test/keyboardFocus";
 import type { SshHostConfig } from "@/types";
 
 const {
@@ -112,7 +113,130 @@ beforeEach(() => {
   });
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useStore.setState({ uiPrefs: { ...DEFAULT_UI_PREFS } });
+});
+
+it.each([false, true])("opens the next diff with the last layout and tree (saved split: %s)", async (split) => {
+  if (split) useStore.getState().setUiPrefs({ defaultDiffView: "split", defaultDiffFileTree: "hidden" });
+  const view = render(<DiffPanel {...panelProps({ reviewId: target.reviewId, cwd: "/repo" })} />);
+  const layout = (side: boolean) => screen.getByRole("button", {
+    name: t(side ? "panels.diff.inlineView" : "panels.diff.sideBySideView"),
+  });
+  const tree = (hidden: boolean) => screen.getByRole("button", {
+    name: t(hidden ? "panels.diff.fileList.show" : "panels.diff.fileList.hide"),
+  });
+  fireEvent.click(layout(split));
+  fireEvent.click(tree(split));
+  expect(useStore.getState().uiPrefs).toMatchObject({
+    defaultDiffView: split ? "inline" : "split",
+    defaultDiffFileTree: split ? "shown" : "hidden",
+  });
+  view.unmount();
+  render(<DiffPanel {...panelProps({ reviewId: "next", cwd: "/repo" })} />);
+  expect(layout(!split)).toBeTruthy();
+  expect(tree(!split)).toBeTruthy();
+  await waitFor(() => expect(diffReviewSnapshot).toHaveBeenCalled());
+});
+
+it.each([false, true])("keeps Work line reviews inline with a local file list (wide split: %s)", async (split) => {
+  const wide = {
+    defaultDiffView: split ? "split" : "inline",
+    defaultDiffFileTree: split ? "hidden" : "shown",
+  } as const;
+  useStore.getState().setUiPrefs(wide);
+  const work = render(<DiffReview params={{ cwd: "/repo" }} reviewId="work" paneId="work" lineAction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: t("panels.diff.sideBySideView") }));
+  fireEvent.click(screen.getByRole("button", { name: t("panels.diff.fileList.hide") }));
+  expect(screen.getByRole("button", { name: t("panels.diff.inlineView") })).toBeTruthy();
+  expect(screen.getByRole("button", { name: t("panels.diff.fileList.show") })).toBeTruthy();
+  expect(useStore.getState().uiPrefs).toMatchObject(wide);
+  work.unmount();
+  render(<DiffPanel {...panelProps({ reviewId: target.reviewId, cwd: "/repo" })} />);
+  expect(screen.getByRole("button", { name: t(split ? "panels.diff.inlineView" : "panels.diff.sideBySideView") })).toBeTruthy();
+  expect(screen.getByRole("button", { name: t(split ? "panels.diff.fileList.show" : "panels.diff.fileList.hide") })).toBeTruthy();
+  await waitFor(() => expect(diffReviewSnapshot).toHaveBeenCalled());
+});
+
+describe("DiffPanel file list", () => {
+  const longName = "ProviderCredentialSettingsPage.test.tsx";
+  const paths = [
+    "src/reset.ts", "src/reset.test.ts", `src/components/settings/${longName}`,
+    "src/client/index.ts", "src/server/index.ts", "README.md",
+    "src/components/settings/providers/claude/panel.ts",
+  ];
+
+  function showFiles() {
+    diffReviewSnapshot.mockResolvedValue({
+      target,
+      review: {
+        worktreePath: target.worktreePath,
+        baseRef: target.baseRef,
+        mergeBase: target.baseCommitSha,
+        files: paths.map((path) => ({ path, status: "M", added: 2, deleted: 1 })),
+        diff: paths.map((path) => `diff --git a/${path} b/${path}\n@@ -1 +1 @@\n-old\n+${path}`).join("\n"),
+      },
+    });
+    render(<DiffPanel {...panelProps({ reviewId: target.reviewId, cwd: "/repo" })} />);
+  }
+
+  it("wraps the whole name separately from its folder, status and counts", async () => {
+    showFiles();
+    const row = await screen.findByRole("button", { name: `src/components/settings/${longName}` });
+    const name = within(row).getByText(longName);
+    expect(name.className).toContain("wrap-anywhere");
+    expect(name.querySelector("wbr")).toBeTruthy();
+    expect(within(row).getByText("src/components/settings").className).toContain("text-muted-foreground");
+    expect(within(row).getByText("M")).toBeTruthy();
+    expect(within(row).getByText("+2 −1")).toBeTruthy();
+    for (const file of ["reset.ts", "reset.test.ts"]) {
+      expect(within(screen.getByRole("button", { name: `src/${file}` })).getByText(file)).toBeTruthy();
+    }
+  });
+
+  it("distinguishes equal names by folder and selects the matching patch", async () => {
+    showFiles();
+    await screen.findByTestId("diff-editor");
+    for (const folder of ["src/client", "src/server"]) {
+      const path = `${folder}/index.ts`;
+      const row = screen.getByRole("button", { name: path });
+      expect(within(row).getByText("index.ts")).toBeTruthy();
+      expect(within(row).getByText(folder)).toBeTruthy();
+      fireEvent.click(row);
+      expect(screen.getByTestId("diff-editor").textContent).toContain(`+${path}`);
+    }
+  });
+
+  it("shortens a long folder from the front, where paths are alike", async () => {
+    showFiles();
+    const row = await screen.findByRole("button", { name: "src/components/settings/providers/claude/panel.ts" });
+    expect(within(row).getByText("…/settings/providers/claude")).toBeTruthy();
+  });
+
+  it("leaves a root file without a folder or a slash", async () => {
+    showFiles();
+    const row = await screen.findByRole("button", { name: "README.md" });
+    const name = within(row).getByText("README.md", { selector: ".wrap-anywhere" });
+    expect(name.parentElement?.textContent).toBe("README.md");
+    expect(within(row).getByText("M")).toBeTruthy();
+    expect(within(row).getByText("+2 −1")).toBeTruthy();
+  });
+
+  it("keeps the resizable wide list before the diff and the full worktree on hover", async ({ onTestFinished }) => {
+    const room = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1100);
+    onTestFinished(() => room.mockRestore());
+    showFiles();
+    const row = await screen.findByRole("button", { name: "src/reset.ts" });
+    const divider = screen.getByRole("separator", { name: t("panels.diff.fileList.resize") });
+    expect(divider.getAttribute("aria-valuemax")).toBe("550");
+    expect(within(row).getByText("reset.ts")).toBeTruthy();
+    expect(row.compareDocumentPosition(screen.getByTestId("diff-editor")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const folder = screen.getByLabelText(target.worktreePath);
+    fireEvent.pointerMove(folder, { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toBe(target.worktreePath);
+  });
+});
 
 describe("DiffPanel durable target", () => {
   it.each(["report.ts", "report.ts "])("selects the exact patch for filename %j", async (selectedPath) => {
@@ -182,7 +306,12 @@ describe("DiffPanel durable target", () => {
       diff: "diff --git a/old.ts b/b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to b/new.ts",
     } });
     render(<DiffPanel {...panelProps({ reviewId: target.reviewId, cwd: "/repo" })} />);
-    fireEvent.click(await screen.findByRole("button", { name: /b\/new\.ts/ }));
+    const row = await screen.findByRole("button", { name: /b\/new\.ts/ });
+    expect(within(row).getByText("new.ts")).toBeTruthy();
+    expect(within(row).getByText("b")).toBeTruthy();
+    focusByKeyboard(row);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("old.ts → b/new.ts");
+    fireEvent.click(row);
     expect(screen.getByTestId("diff-editor").textContent).toContain("rename to b/new.ts");
   });
   it("keeps one complete latest snapshot across overlapping refreshes, and never a stale one", async () => {

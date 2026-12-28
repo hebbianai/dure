@@ -11,6 +11,9 @@ import { isPermissionOverride } from "./permission-override.mjs";
 /** The actions of `dure runs` that take one agent, or none for `list`. */
 export const RUNS_ACTIONS = Object.freeze(["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery",
   "keep-awake", "follow-pr", "follow-checks", "lifecycle", "response", "rename", "handover", "compact"]);
+/** The actions run-review.mjs reads, with the options each takes besides --backend and --json. */
+const REVIEW_OPTIONS = Object.freeze({ review: ["reader"], answer: [] });
+const EVERY_ACTION = Object.freeze([...RUNS_ACTIONS, ...Object.keys(REVIEW_OPTIONS), "parent"]);
 
 /** How long --when-idle waits by default, and at most, in seconds. */
 export const WHEN_IDLE_MAX_SECONDS = 86_400;
@@ -98,6 +101,15 @@ function parentProblem(given, values, words) {
   ]);
 }
 
+/** What is wrong with `dure runs review` or `answer`: an option of another
+ * action, named from the options as typed, which have no `rest`. */
+function reviewProblem(given, values, action) {
+  const taken = new Set([...REVIEW_OPTIONS[action], "backend", "json"]);
+  const other = values.rest === undefined && Object.keys(values).find((option) => given(option) && !taken.has(option));
+  const own = action === "review" ? "only --reader READER, with --backend and --json" : "only --backend and --json";
+  return other ? `dure runs ${action} takes no --${other}: ${own}.` : undefined;
+}
+
 /** What is wrong with an action that takes one agent, or with `list`. */
 function actionProblem(given, read, words, switchValues) {
   const [action, agent] = words;
@@ -106,6 +118,7 @@ function actionProblem(given, read, words, switchValues) {
   const onlyForConversation = CONVERSATION_ONLY.find(given);
   return first([
     () => PARENT_CHOICES.some(given) && "--parent, --no-parent and --run-parent go with dure runs parent.",
+    () => given("reader") && "--reader goes with dure runs review.",
     () => given("anyway") && action !== "switch-account" && "--anyway goes with dure runs switch-account.",
     () => (given("agent") || given("new-agent")) && "--agent and --new-agent go with dure runs resume --conversation ID --provider ID.",
     () => onlyForConversation && `--${onlyForConversation} goes with dure runs resume --conversation ID --provider ID.`,
@@ -178,13 +191,14 @@ export function runsUsage(values, words, help, switchValues = {}) {
   const read = (name) => values[name] ?? values[asRead(name)];
   const given = (name) => read(name) !== undefined && read(name) !== false;
   const [action] = words;
-  const known = action === "parent" || RUNS_ACTIONS.includes(action);
+  const known = EVERY_ACTION.includes(action);
   const problem = first([
-    () => action === undefined && `dure runs needs an action: ${[...RUNS_ACTIONS, "parent"].join(", ")}.`,
+    () => action === undefined && `dure runs needs an action: ${EVERY_ACTION.join(", ")}.`,
     () => stayProblem(given, read, action),
     () => given("conversation") && (conversationProblem(given, read, words) ?? "This dure runs resume --conversation can't be read."),
-    () => !known && `dure runs has no ${action}. ${Object.hasOwn(ELSEWHERE, action) ? ELSEWHERE[action] : `Its actions: ${[...RUNS_ACTIONS, "parent"].join(", ")}.`}`,
+    () => !known && `dure runs has no ${action}. ${Object.hasOwn(ELSEWHERE, action) ? ELSEWHERE[action] : `Its actions: ${EVERY_ACTION.join(", ")}.`}`,
     () => action === "parent" && (parentProblem(given, values, words) ?? "The agents or the parent of this dure runs parent can't be read."),
+    () => Object.hasOwn(REVIEW_OPTIONS, action) && (reviewProblem(given, values, action) ?? `This dure runs ${action} can't be read.`),
     () => actionProblem(given, read, words, switchValues),
   ]) ?? `This dure runs ${action} can't be read.`;
   const forms = known || given("conversation") ? formsOf(help, given("conversation") ? "resume" : action) : [];

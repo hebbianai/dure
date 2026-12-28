@@ -1758,6 +1758,7 @@ async fn a_sign_in_on_an_unlisted_account_is_a_wait_at_once() {
                 accounts: policy.accounts,
                 continue_after_reset: policy.continue_after_reset,
                 groups: policy.groups,
+                go_on_with: None,
             },
             150,
         )
@@ -2922,6 +2923,265 @@ async fn grouped_limit_reaches_a_desktop_without_a_hosted_hub() {
         }
         assert!(events.try_recv().is_err());
     }
+}
+
+async fn host_limits(
+    msgs: bool,
+    dlgs: &[(&str, &str)],
+    fail: Option<(&str, &str)>,
+) -> (Watched, String, Vec<AgentIdV1>) {
+    let mut w = Watched::hosting().await;
+    let phone = w.phone("aa", PushPreference::All);
+    w.alerting()
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: msgs,
+        });
+    w.hosts.state.phone_hub.notices = crate::phone_hub::notices::Notices::new(w.home.path(), true);
+    let mut ids = vec![];
+    for (n, p) in dlgs
+        .iter()
+        .map(|(n, _)| (*n, "claude"))
+        .chain(fail.map(|(n, _)| (n, "gemini")))
+    {
+        ids.push(w.hosts.add(n, p).await);
+        w.hosts.converse(n).await;
+        let s = working(&format!("{n}-terminal"), 0);
+        w.hosts.inspect(n, p, &s);
+        w.hosts.show(n, s);
+    }
+    assert_eq!(w.pass().await, []);
+    for (n, a) in dlgs {
+        let mut d = state(&format!("{n}-terminal"), 0, Some(("input_required", a)));
+        d["input_reason"] = "terminal_dialog".into();
+        w.hosts.inspect(n, "claude", &d);
+        w.hosts.show(n, d);
+    }
+    if let Some((n, a)) = fail {
+        let mut f = crate::host_pass::tests::usage_limit(a);
+        f["terminal_epoch"] = format!("{n}-terminal").into();
+        w.hosts.inspect(n, "gemini", &f);
+        w.hosts.show(n, f);
+    }
+    (w, phone, ids)
+}
+
+struct LimitWatch {
+    st: Arc<ServiceState>,
+    pass: HostPass,
+    watch: AlertWatch,
+    evs: tokio::sync::mpsc::Receiver<crate::phone_hub::notices::FeedEvent>,
+}
+
+impl LimitWatch {
+    fn new(clock: &Arc<AtomicU64>, st: ServiceState) -> Self {
+        let st = Arc::new(st);
+        let c = Arc::clone(clock);
+        let watch = AlertWatch::start(
+            &st,
+            Arc::downgrade(&st),
+            Arc::new(move || c.load(Ordering::SeqCst)),
+        );
+        let evs = st.phone_hub.notices.join().unwrap().1;
+        Self {
+            st,
+            pass: HostPass::default(),
+            watch,
+            evs,
+        }
+    }
+    fn dec(&self, a: &AgentIdV1, d: &str, v: crate::agent_recovery::LimitDecisionV1) {
+        self.st
+            .native_limits
+            .decide(a, &format!("{}-terminal", a.as_str()), d, v, None);
+    }
+    async fn pass(&mut self) {
+        self.pass
+            .read(&self.st, &mut [&mut self.watch as &mut dyn HostReader])
+            .await
+            .unwrap();
+        self.watch.settled().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
+    use crate::agent_recovery::{LimitDecisionV1 as D, ReachedRefreshV1::UntilEpisodeEnds};
+
+    let (w, phone, ids) = host_limits(true, &[("r", "d1"), ("nr", "d2"), ("p", "d3")], None).await;
+    let [r, nr, p] = &ids[..] else { unreachable!() };
+    let now = w.clock.load(Ordering::SeqCst) as i64;
+    let mut c = LimitWatch::new(&w.clock, w.hosts.state);
+    let reached = |at| D::Reached {
+        models: None,
+        resets_at_ms: at,
+        refresh: UntilEpisodeEnds,
+    };
+    for (a, d, v, owns) in [
+        (r, "d1", reached(now + 3_600_000), true),
+        (nr, "d2", D::Undecided { read_at_ms: None }, true),
+        (
+            p,
+            "d3",
+            D::Unread {
+                first_looked_at_ms: now,
+            },
+            false,
+        ),
+    ] {
+        c.dec(a, d, v);
+        let n = a.as_str();
+        assert_eq!(
+            owns_limit(
+                &c.st,
+                a,
+                &format!("hmux:{n}-session:{n}-terminal:attention:{d}"),
+                now
+            )
+            .await,
+            owns
+        );
+    }
+    c.pass().await;
+    let noticed: Vec<_> = std::iter::from_fn(|| c.evs.try_recv().ok()).collect();
+    assert_eq!(noticed.len(), 2);
+    for (k, sub) in [
+        ("r-session", "It resets in "),
+        (
+            "nr-session",
+            "It stopped. This account is at its usage limit.",
+        ),
+    ] {
+        let t = &noticed
+            .iter()
+            .find(|e| e.sender.as_ref().map(|s| s.key.as_str()) == Some(k))
+            .unwrap()
+            .text;
+        assert!(t.contains("It stopped.") && t.contains("at its usage limit.") && t.contains(sub));
+    }
+    let mut sent = vec![];
+    for _ in 0..50 {
+        sent.extend(w.pushes.take());
+        if sent.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(sent.len() == 2 && sent.iter().all(|(_, k, _)| k == "message"));
+    let t0 = std::time::Instant::now();
+    assert!(noticed.iter().all(|e| {
+        c.st.phone_hub
+            .notices
+            .store
+            .answer(&e.id, &phone, t0)
+            .limit_count
+            .is_none()
+    }));
+    assert!(
+        owns_limit_for_session(
+            &c.st,
+            "r-session",
+            "hmux:r-session:r-terminal:attention:d1",
+            now
+        )
+        .await
+    );
+    c.st.native_limits.forget(r);
+    w.clock.fetch_add(50_000, Ordering::SeqCst);
+    c.dec(p, "d3", D::NeverALimit);
+    c.pass().await;
+    assert_eq!(
+        w.pushes.take(),
+        [alert("input", "p", "p-terminal:attention:d3")]
+    );
+
+    let (w, _, ids) = host_limits(
+        false,
+        &[("s", "d1"), ("m", "d2"), ("u", "d3")],
+        Some(("f", "l1")),
+    )
+    .await;
+    let [s, m, u, _] = &ids[..] else {
+        unreachable!()
+    };
+    let now = w.clock.load(Ordering::SeqCst) as i64;
+    let mut c = LimitWatch::new(&w.clock, w.hosts.state);
+    let pid = ProviderIdV1::new("claude").unwrap();
+    let mut pol =
+        c.st.store
+            .provider_recovery_policy(&ProviderIdV1::new(RECOVERING).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+    pol.accounts
+        .iter_mut()
+        .for_each(|a| a.profile.provider_id = pid.clone());
+    c.st.store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: pid,
+                expected_revision: 0,
+                idempotency_key: "pool".into(),
+                enabled: true,
+                accounts: pol.accounts,
+                continue_after_reset: false,
+                groups: vec![],
+                go_on_with: None,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    let mut aids = vec![];
+    for (a, d) in [(s, "d1"), (m, "d2")] {
+        let f = AgentNativeTurnFailureV1 {
+            terminal_epoch: format!("{}-terminal", a.as_str()),
+            attention_id: d.into(),
+            reason: AgentTurnFailureReasonV1::UsageLimit,
+            observed_at_ms: now,
+            turn_completed_count: None,
+            limit_resets_at_ms: None,
+            source_credential_generation: None,
+        };
+        aids.push(
+            c.st.store
+                .prepare_agent_recovery(a, now, Some((&f).into()))
+                .await
+                .unwrap()
+                .unwrap()
+                .attempt_id()
+                .to_owned(),
+        );
+    }
+    c.st.store
+        .stop_agent_recovery(&aids[0], &AgentRecoveryStopV1::Exhausted)
+        .await
+        .unwrap();
+    c.dec(s, "d1", reached(now + 3_600_000));
+    c.dec(u, "d3", D::Undecided { read_at_ms: None });
+    c.pass().await;
+    assert_eq!(
+        w.pushes.take(),
+        [
+            alert("failure", "f", "f-terminal:attention:l1"),
+            alert("input", "s", "s-terminal:attention:d1")
+        ]
+    );
+    assert_eq!(std::iter::from_fn(|| c.evs.try_recv().ok()).count(), 2);
+    w.clock.fetch_add(35_000, Ordering::SeqCst);
+    c.pass().await;
+    assert_eq!(w.pushes.take(), []);
+    assert!(c.evs.try_recv().is_err());
+    c.st.store
+        .stop_agent_recovery(&aids[1], &AgentRecoveryStopV1::Exhausted)
+        .await
+        .unwrap();
+    c.pass().await;
+    assert_eq!(
+        w.pushes.take(),
+        [alert("input", "m", "m-terminal:attention:d2")]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

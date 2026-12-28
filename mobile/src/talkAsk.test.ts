@@ -4,6 +4,7 @@ import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import type { AgentChatLastFailure } from "./agentChat";
 import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
@@ -146,7 +147,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		expect(buttons("error")).toEqual([t("agents.chat.recovery.goOnWithModel", { model: "Gemini 4 Neon" })]);
 	});
 
-	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices, listedAs?: (hub: HubSessions) => HubSessions[]) => {
+	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices, listedAs?: (hub: HubSessions) => HubSessions[], run: () => void = vi.fn()) => {
 		const hub: HubSessions = {
 			hubId: "qa-hub",
 			hubLabel: "QA Mac",
@@ -161,11 +162,58 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 				open: vi.fn(),
 				answer: vi.fn(),
 				faultChoices: () => faultChoices,
-				modelOffer: ({ view }) => view.goOnWithModel && { moving: false, run: vi.fn() },
+				modelOffer: ({ view }) => view.goOnWithModel && { moving: false, run },
 			},
 			{ key: talkKey("cut") },
 		);
 	};
+
+	it("offers the model to an agent that goes on by itself after its limit's reset, with one time (#4621)", () => {
+		const goOnWithModel = { group: "Claude and GPT models", stop: "turn-5", model: "gemini-4-neon", name: "Gemini 4 Neon" };
+		const waits = { continuesAtMs: now + 3_600_000, limitResetsAtMs: now + 3_480_000 };
+		const read = (presentation: object, state = "waiting") => {
+			const node = card(state, presentation);
+			return {
+				node,
+				says: [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent),
+				buttons: [...(node?.querySelectorAll("button") ?? [])],
+			};
+		};
+		const offered = read({ ...waits, goOnWithModel });
+		// Quiet: it doesn't stand still for the person.
+		expect(offered.node?.classList).toContain("talk-ask--goes-on");
+		expect(offered.node?.classList).not.toContain("talk-ask--limit");
+		expect(offered.says).toEqual([
+			t("agents.chat.turnFailure.groupLimit", { model: goOnWithModel.group }),
+			t("agents.chat.recovery.continuesAt", { time: clockTimeLabel(waits.continuesAtMs, "en", now) }),
+		]);
+		expect(offered.buttons.map((each) => each.textContent)).toEqual([t("agents.chat.recovery.goOnWithModel", { model: goOnWithModel.name })]);
+		// A card that just came takes no press yet, nor does one with another offer.
+		expect(offered.buttons[0]?.disabled).toBe(true);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		expect(offered.buttons[0]?.disabled).toBe(false);
+		expect(read({ ...waits, goOnWithModel }).buttons[0]?.disabled).toBe(false);
+		const run = vi.fn();
+		const drawn = (stop: string) => card("waiting", { ...waits, goOnWithModel: { ...goOnWithModel, stop } }, undefined, undefined, run)?.querySelector("button");
+		const click = () => new MouseEvent("click", { detail: 1 });
+		drawn("turn-5")?.dispatchEvent(new Event("pointerdown"));
+		const next = drawn("turn-6");
+		expect(next?.disabled).toBe(true);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		// The press began on the offer before.
+		next?.dispatchEvent(click());
+		expect(run).not.toHaveBeenCalled();
+		next?.dispatchEvent(new Event("pointerdown"));
+		next?.dispatchEvent(click());
+		expect(run).toHaveBeenCalledOnce();
+
+		const modelChangeWaits = { group: goOnWithModel.group, name: goOnWithModel.name, after: "work", told: true };
+		expect(read({ ...waits, modelChangeWaits }).says[2]).toContain(t("agents.chat.recovery.goOnWithModelThenTold"));
+		// Without a model it needs nobody, and one that waits for no reset has no card.
+		expect(read(waits).node).toBeUndefined();
+		expect(read({ goOnWithModel }).node).toBeUndefined();
+		expect(read({ ...waits, goOnWithModel }, "working").node).toBeUndefined();
+	});
 
 	it("says that an agent with another model wasn't told to go on, and nothing beside another card (#4621)", () => {
 		const goOnUntold = true;

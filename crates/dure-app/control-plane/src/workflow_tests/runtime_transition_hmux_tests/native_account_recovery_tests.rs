@@ -215,6 +215,7 @@ async fn native_recovery_running(key: &str, adopted: Adopted, provider: &str) ->
                 accounts: accounts.clone(),
                 continue_after_reset: false,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             // An hour ago, so a test can stage a failure seen before now.
             now_ms().unwrap() - 60 * 60 * 1000,
@@ -341,6 +342,7 @@ pub(super) async fn continue_after_reset_only(state: &ServiceState, key: &str) {
                 accounts: Vec::new(),
                 continue_after_reset: true,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             now_ms().unwrap(),
         )
@@ -2147,6 +2149,7 @@ impl ClaudeAtALimit {
                     accounts,
                     continue_after_reset: true,
                     groups: Vec::new(),
+                    go_on_with: None,
                 },
                 now_ms().unwrap(),
             )
@@ -2244,6 +2247,7 @@ pub(super) async fn claude_at_a_limit(key: &str, resets_in_ms: i64) -> ClaudeAtA
                 accounts: Vec::new(),
                 continue_after_reset: true,
                 groups: Vec::new(),
+                go_on_with: None,
             },
             now - 60 * 60 * 1000,
         )
@@ -2772,4 +2776,373 @@ fn told(prompts: &FakePromptDeliverer, session: &WorkflowSessionGenerationV1, ti
         "{}",
         last.handoff
     );
+}
+
+/// Lets the fixture's Agent go on with a Codex login, and the request by which
+/// its person asks for that (#2857).
+async fn codex_to_go_on_with(
+    fixture: &mut ClaudeAtALimit,
+) -> impl Fn() -> agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 + use<> {
+    let accounts = fixture.account.parent().unwrap();
+    let root = accounts.parent().unwrap().to_owned();
+    let executable = root.join("codex-move-fixture");
+    write_fixture_executable(&executable, "#!/bin/sh\nexec sleep 300\n");
+    let executable = executable.to_str().unwrap();
+    fixture.state.agent_providers =
+        Arc::new(provider_extension::test_terminal_provider_registry(&[
+            ("dure.test.claude", "claude", executable),
+            ("dure.test.codex", "codex", executable),
+        ]));
+    super::super::provider_move_tests::use_personal_logins(&mut fixture.state, &root);
+    let folder = fixture.account.with_file_name("codex-work");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let login = fixture
+        .state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "codex".into(),
+                reference_id: "codex-work".into(),
+                profile_directory_name: "codex-work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let agent_id = fixture.agent_id.clone();
+    move || agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(1),
+        expected_operation_id: None,
+        expected_journal_revision: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        share_conversations: false,
+        target_execution_profile: Some(AgentExecutionProfileV1::CredentialReference {
+            reference_id: login.reference_id.clone(),
+            credential_generation: Some(login.credential_generation.clone()),
+        }),
+        target_launch_selection: None,
+        target_provider_id: Some(ProviderIdV1::new("codex").unwrap()),
+    }
+}
+
+/// What the Agent was asked last.
+fn asked_for_semicolons() -> serde_json::Value {
+    json!({ "type": "user", "sessionId": CONVERSATION,
+        "message": { "role": "user", "content": "Export as CSV with semicolons." } })
+}
+
+/// A Claude terminal at its limit goes on in a Codex terminal by its person's
+/// own act (#2857): refused, with nothing stopped, while its conversation
+/// can't be read, and else handed over once from the transcript.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminal_at_its_limit_goes_on_in_codexs_terminal_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("provider-move", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
+    let state = &fixture.state;
+    let original = fixture.hmux.session(&fixture.source);
+
+    let unread = agent_runtime_transition_apply::apply(state, "move-unread", ask())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unread.code,
+        "agent_runtime_provider_conversation_unavailable"
+    );
+    assert!(
+        fixture
+            .hmux
+            .session(&fixture.source)
+            .same_generation(&original)
+    );
+    assert_eq!(fixture.hmux.requests().len(), 1);
+
+    fixture.write_records(&[
+        asked_for_semicolons(),
+        json!({ "type": "assistant", "sessionId": CONVERSATION, "timestamp": iso_now(),
+            "message": { "role": "assistant", "stop_reason": "tool_use", "content": [
+                { "type": "tool_use", "id": "wakeup-1", "name": "ScheduleWakeup", "input": {
+                    "delaySeconds": 900, "reason": "Watch it", "prompt": "Check the deploy" } }
+            ] } }),
+        json!({ "type": "user", "sessionId": CONVERSATION, "timestamp": iso_now(),
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "wakeup-1", "content": "ok" }] },
+            "toolUseResult": { "scheduledFor": now_ms().unwrap() + 900_000,
+                "clampedDelaySeconds": 900, "wasClamped": false, "endsTurnWhenAlone": false } }),
+        json!({ "type": "assistant", "sessionId": CONVERSATION,
+            "message": { "role": "assistant", "stop_reason": "tool_use", "content": [
+                { "type": "tool_use", "id": "call-1", "name": "Bash",
+                  "input": { "command": "cargo test" } }] } }),
+        json!({ "type": "assistant", "sessionId": CONVERSATION, "isApiErrorMessage": true,
+            "error": "rate_limit",
+            "message": { "role": "assistant", "stop_reason": "stop_sequence", "content": [
+                { "type": "text", "text": "You've hit your session limit · resets 4pm" }] } }),
+    ]);
+    // Unsent text keeps the terminal. Once it is cleared, as the refusal asks,
+    // the keys that did so no longer do.
+    let controller = hmux_client::LocalSessionCatalog::new(&fixture.hmux.discovery)
+        .open(&hmux_client::SessionSelector::new(
+            &fixture.source.session_id,
+            Some(fixture.source.workspace_id.clone()),
+        ))
+        .unwrap();
+    controller.send_input(b"ab".to_vec()).unwrap();
+    let unsent = agent_runtime_transition_apply::apply(state, "move-unsent", ask())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unsent.details.as_ref().unwrap()["reasonCode"],
+        "controller_input_pending",
+        "{unsent:?}"
+    );
+    assert!(
+        fixture
+            .hmux
+            .session(&fixture.source)
+            .same_generation(&original)
+    );
+    controller.send_input(b"\x7f\x7f".to_vec()).unwrap();
+    agent_runtime_transition_apply::apply(state, "move-to-codex", ask())
+        .await
+        .unwrap();
+    RealHmux::assert_exited(&original).await;
+    let selection = state
+        .store
+        .agent_runtime_selection(&fixture.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(selection.provider_id.as_str(), "codex");
+    assert_eq!(
+        selection.interaction_profile,
+        AgentInteractionProfileV1::NativeCli
+    );
+    let requests = fixture.hmux.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].provider_id.as_str(), "codex");
+    assert_eq!(requests[1].provider_conversation_ref, None);
+    let typed = fixture.prompts.requests();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].session.provider_id.as_str(), "codex");
+    assert_eq!(
+        typed[0].intent,
+        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    );
+    for told in [
+        "Until now it ran on Claude Code; the person moved it to Codex.",
+        "Export as CSV with semicolons.",
+        "- [no result] Bash: cargo test",
+        "to do this: \"Check the deploy\", ended with the earlier session.",
+        "Go on from where the last turn stopped.",
+    ] {
+        assert!(typed[0].handoff.contains(told), "{}", typed[0].handoff);
+    }
+    assert!(!typed[0].handoff.contains("You've hit your session limit"));
+    assert!(inspect(state, &fixture.agent_id).await["receipt"]["scheduleNotice"].is_null());
+
+    // The same request again moves nothing and tells nothing twice.
+    agent_runtime_transition_apply::apply(state, "move-to-codex", ask())
+        .await
+        .unwrap();
+    assert_eq!(fixture.hmux.requests().len(), 2);
+    assert_eq!(fixture.prompts.requests().len(), 1);
+    fixture.close("provider-move").await;
+}
+
+/// After a change whose new session didn't start, a move to Codex (#2857) is
+/// refused while the conversation can't be read, and goes on once it can.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminals_move_after_a_failed_change_needs_its_conversation_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("parked-move", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
+    let state = &fixture.state;
+    let original = fixture.hmux.session(&fixture.source);
+    fixture
+        .hmux
+        .refuse_next_launch("initial_prompt_launch_unsupported");
+    let failed = agent_runtime_transition_apply::apply(
+        state,
+        "failed-change",
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            target_execution_profile: None,
+            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(
+                    dure_app::AgentSpawnModelSelectionV1::parse("claude-opus-5-5").unwrap(),
+                ),
+                effort: None,
+                permission_mode: None,
+            }),
+            target_provider_id: None,
+            ..ask()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failed.code, "agent_runtime_repair_required", "{failed:?}");
+    RealHmux::assert_exited(&original).await;
+    let parked = async || {
+        state
+            .store
+            .active_agent_runtime_transition(&fixture.agent_id)
+            .await
+            .unwrap()
+    };
+    let waiting = parked().await.unwrap();
+    let launches = fixture.hmux.requests().len();
+    let after = || agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        expected_operation_id: Some(waiting.intent.operation_id.clone()),
+        ..ask()
+    };
+
+    let unread = agent_runtime_transition_apply::apply(state, "parked-unread", after())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unread.code,
+        "agent_runtime_provider_conversation_unavailable"
+    );
+    assert_eq!(
+        parked().await.unwrap().intent.operation_id,
+        waiting.intent.operation_id
+    );
+    assert_eq!(fixture.hmux.requests().len(), launches);
+
+    fixture.write_records(&[asked_for_semicolons()]);
+    agent_runtime_transition_apply::apply(state, "parked-move", after())
+        .await
+        .unwrap();
+    let requests = fixture.hmux.requests();
+    assert_eq!(requests.last().unwrap().provider_id.as_str(), "codex");
+    let typed = fixture.prompts.requests();
+    assert!(
+        typed
+            .last()
+            .unwrap()
+            .handoff
+            .contains("Export as CSV with semicolons.")
+    );
+    fixture.close("parked-move").await;
+}
+
+/// A backend that quits between the source's stop and the target's start
+/// (#2857) finishes the move once one is back: in Codex's terminal, told once,
+/// and the source never starts again. Where the new terminal's Host still
+/// holds what it is told as that backend quits too, the next one says that it
+/// may not have arrived.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_terminals_move_cut_off_after_its_stop_finishes_in_codexs_terminal_uses_real_hmux() {
+    let mut fixture = claude_at_a_limit("cut-move", 3 * 60 * 60 * 1000).await;
+    let ask = codex_to_go_on_with(&mut fixture).await;
+    // More than a terminal takes as one prompt, with keys it refuses.
+    let long = |n: usize| {
+        let text = format!("{n}번 \u{1b}[31m빨강\r\n{}", "가".repeat(4000));
+        json!({ "type": "user", "sessionId": CONVERSATION,
+            "message": { "role": "user", "content": text } })
+    };
+    let mut records: Vec<_> = (1..=8).map(long).collect();
+    records.push(asked_for_semicolons());
+    fixture.write_records(&records);
+    let ClaudeAtALimit {
+        hmux,
+        mut state,
+        agent_id,
+        source,
+        ..
+    } = fixture;
+    let prompts = FakePromptDeliverer::new(vec![
+        DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+        DeliveryOutcome::Fail("hmux_agent_prompt_uncertain", true),
+    ]);
+    state.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    let original = hmux.session(&source);
+    hmux.defer_next_launch("qa_target_launch_deferred");
+    let cut = agent_runtime_transition_apply::apply(&state, "cut-move", ask())
+        .await
+        .unwrap_err();
+    assert_eq!(cut.code, "qa_target_launch_deferred", "{cut:?}");
+    RealHmux::assert_exited(&original).await;
+    assert!(prompts.requests().is_empty());
+
+    // Another backend opens the same store.
+    state.store = Arc::new(
+        SqliteDomainStore::open(hmux.root.join("domain.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let mut state = Arc::new(state);
+    let recovery = tokio::spawn(crate::agent_runtime_recovery::run(Arc::clone(&state)));
+    let told = eventually(async || {
+        inspect(&state, &agent_id).await["state"] == "stable" && !prompts.requests().is_empty()
+    })
+    .await;
+    recovery.abort();
+    let _ = recovery.await;
+    told.expect("recovery finishes the move and tells the Agent");
+
+    let providers = hmux
+        .requests()
+        .iter()
+        .map(|request| request.provider_id.as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(providers, ["claude", "codex", "codex"]);
+    let typed = prompts.requests();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].session.provider_id.as_str(), "codex");
+    assert!(typed[0].handoff.contains("Export as CSV with semicolons."));
+    typed[0].validate().unwrap();
+    assert!(typed[0].handoff.contains("8번 [31m빨강\n가"));
+    let notice = async |state: &ServiceState| {
+        inspect(state, &agent_id).await["receipt"]["scheduleNotice"].clone()
+    };
+    assert!(notice(&state).await.is_null(), "it is on its way");
+    Arc::get_mut(&mut state)
+        .expect("recovery let go of the state")
+        .first_prompts = Default::default();
+    assert_eq!(
+        notice(&state).await,
+        json!({ "state": "uncertain", "revision": 1, "handover": true })
+    );
+    // Told again, it is as short.
+    let selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    agent_runtime_transition_apply::schedule_notice::retry(&state, &selection, &authority, 1)
+        .await
+        .unwrap_err();
+    let again = prompts.requests();
+    assert_eq!(again.len(), 2);
+    again[1].validate().unwrap();
+    assert!(again[1].handoff.contains("Export as CSV with semicolons."));
+    assert_eq!(notice(&state).await["state"], "uncertain");
+    // The Host typed it after that backend had ended.
+    state
+        .first_prompts
+        .answered(&typed[0].session, crate::first_prompt::FirstPrompt::Written);
+    assert!(notice(&state).await.is_null());
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-cut-move-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
 }

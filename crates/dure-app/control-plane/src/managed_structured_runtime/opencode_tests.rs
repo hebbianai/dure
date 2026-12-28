@@ -4,7 +4,9 @@ use serde_json::json;
 use tokio::time::{Duration, timeout};
 
 use super::conformance_support::*;
+use crate::acp_connection_driver::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
 use crate::hmux_session_inspection::AgentBusyReason;
+use crate::json_rpc_socket_client::JsonRpcSocketClient;
 use crate::timeline_bridge_test_support::{told_failure, turn_ends};
 
 #[test]
@@ -26,44 +28,35 @@ fn live_opencode_keeps_the_exact_conversation_across_settings_and_reconnect() {
         .build()
         .unwrap();
     observer.block_on(async {
-        use crate::opencode_session_client::{OpenCodeSessionClient, SessionId};
         reqwest::get(std::env::var("DURE_QA_OPENCODE_OFFLINE_RELEASE").unwrap())
             .await
             .unwrap()
             .error_for_status()
             .unwrap();
-        let client = OpenCodeSessionClient::connect(&endpoint, &root.join("workspace-0"))
+        let (driver, _incoming) = JsonRpcSocketClient::connect(&endpoint, Default::default())
             .await
             .unwrap();
-        let session =
-            SessionId::parse(first.provider_conversation_ref.as_deref().unwrap()).unwrap();
-        let user = format!("msg_dure_{}", digest("client-automatic-permission"));
-        timeout(Duration::from_secs(20), async {
+        timeout(Duration::from_secs(120), async {
             loop {
-                let messages = client.messages(&session).await.unwrap();
-                if messages.iter().any(|message| {
-                    message
-                        .pointer("/info/parentID")
-                        .and_then(serde_json::Value::as_str)
-                        == Some(user.as_str())
-                        && message
-                            .pointer("/info/finish")
-                            .and_then(serde_json::Value::as_str)
-                            == Some("stop")
-                }) {
+                let message = json!({"clientMessageId": "client-automatic-permission"});
+                let status = driver.request(PROMPT_STATUS_METHOD, message).await.unwrap();
+                if status["status"] == "answered" {
+                    assert_eq!(status["answer"]["result"]["stopReason"], "end_turn");
                     break;
                 }
+                assert_eq!(status["status"], "pending");
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
         .await
         .expect("automatic permission must finish without a connected control plane");
-        assert!(client.pending(&session).await.unwrap().is_empty());
-        client
-            .create(&SessionId::parse("ses_dure_newer_decoy").unwrap())
-            .await
-            .unwrap();
+        let open = driver.request(OPEN_REQUESTS_METHOD, json!({})).await;
+        assert_eq!(open.unwrap()["requests"], json!([]));
+        let decoy = json!({"cwd": root.join("workspace-0"), "mcpServers": []});
+        driver.request("session/new", decoy).await.unwrap();
     });
+    // The driver serves one connection, which ends with its runtime.
+    drop(observer);
     let (reconnected, observed, _) = run(true);
     assert_eq!(first, reconnected);
     assert_eq!(descriptor.host_instance_id, observed.host_instance_id);
@@ -110,10 +103,6 @@ async fn exercise(
             .await
             .unwrap()
     };
-    let conversation = binding
-        .provider_conversation_ref
-        .clone()
-        .expect("fresh allocation must be durable");
     if !reconnect {
         for (index, (model, effort, permission)) in [
             (
@@ -145,6 +134,13 @@ async fn exercise(
                 .start_turn(bridge.as_ref(), &intent, None)
                 .await
                 .unwrap();
+            // The first turn makes a new conversation durable.
+            binding = service
+                .binding(&binding.interaction_session_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let conversation = binding.provider_conversation_ref.clone().unwrap();
             let pending = timeout(Duration::from_secs(20), async {
                 loop {
                     let page = page(&service, &binding).await;
@@ -297,7 +293,8 @@ async fn exercise(
             .count();
         assert_eq!(
             users, 5,
-            "reattach must not duplicate or replace user messages"
+            "reattach must not duplicate or replace user messages: {:#?}",
+            page.rows
         );
     }
     let slot = manager
@@ -315,8 +312,7 @@ async fn exercise(
     (binding, descriptor, endpoint)
 }
 
-/// A Terminal Agent's OpenCode conversation moved into Chat, longer than one
-/// answer of the session client and than the window Chat seeds: 199 prompts
+/// A long Terminal Agent's OpenCode conversation moved into Chat: 199 prompts
 /// of about 400 KB each and an answered last turn, recorded by OpenCode itself
 /// in the same disposable home before the managed runtime attaches to the
 /// conversation.
@@ -331,7 +327,6 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        use crate::opencode_session_client::SessionId;
         let (store, service, manager) = fixture(
             &root,
             false,
@@ -339,75 +334,23 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
             env_path("DURE_QA_OPENCODE_BIN"),
         )
         .await;
-        let session = SessionId::parse("ses_dure_terminal_history").unwrap();
-        record_terminal_conversation(&root.join("workspace-0"), &session, 200).await;
+        let session = record_terminal_conversation(&root.join("workspace-0"), 200).await;
         let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
         let settings = fixture_settings();
         select_chat(&store, ManagedProviderKind::OpenCode, &agent_id, &settings).await;
 
         let binding = manager
-            .open_runtime(open_request(
-                &agent_id,
-                Some(session.as_str().into()),
-                &settings,
-            ))
+            .open_runtime(open_request(&agent_id, Some(session.clone()), &settings))
             .await
             .expect("a long Terminal conversation opens in Chat");
 
         let shown = conversation(&service, &binding).await;
-        assert_eq!(shown[0], "boundary:provider_transcript_window");
-        let first = shown[1]
-            .strip_prefix("Terminal prompt ")
-            .and_then(|index| index.parse::<usize>().ok())
-            .unwrap();
-        let newest = (first..200)
+        let all: Vec<_> = (0..200)
             .map(|index| format!("Terminal prompt {index}"))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            shown[1..],
-            newest,
-            "the newest prompts, each once, in order"
-        );
-        // The window holds the newest 64 MiB of the about 80 MB conversation.
-        assert!((1..=40).contains(&first), "window starts at prompt {first}");
-        assert!(
-            !binding.history_complete,
-            "the window leaves the older history out"
-        );
-        println!("Chat opened with Terminal prompts {first} to 199 behind a history boundary");
-
-        // "Show earlier history" pages back from the boundary through the
-        // OpenCode server Chat is attached to, until the session's start.
+            .collect();
+        assert_eq!(shown, all, "every prompt once, in order");
+        assert!(binding.history_complete);
         let bridge = bridge(&manager, &binding).await;
-        let mut before = timeline_rows(&service, &binding)
-            .await
-            .iter()
-            .find_map(|row| row.item.body.transcript_history_start())
-            .and_then(|place| u64::try_from(place).ok());
-        let mut earlier = Vec::new();
-        let mut pages = 0;
-        while let Some(cursor) = before {
-            let page = bridge.read_history(&binding, cursor, 0).await.unwrap();
-            let mut prompts = page["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|entry| prompt_words(entry["text"].as_str().unwrap()))
-                .collect::<Vec<_>>();
-            prompts.extend(earlier);
-            earlier = prompts;
-            before = page.get("olderCursor").and_then(serde_json::Value::as_u64);
-            assert!(before.is_none_or(|older| older < cursor));
-            pages += 1;
-        }
-        assert_eq!(
-            earlier,
-            (0..first)
-                .map(|index| format!("Terminal prompt {index}"))
-                .collect::<Vec<_>>(),
-            "the earlier prompts, each once, in order, up to the window"
-        );
-        println!("Show earlier history read Terminal prompts 0 to {first} in {pages} pages");
 
         let intent = turn_intent(
             &binding,
@@ -432,9 +375,8 @@ fn live_opencode_opens_a_long_terminal_conversation_in_chat() {
 }
 
 /// The PDF the fixture model asks OpenCode to read. OpenCode attaches the
-/// whole file, encoded, to the message, so the message and the event that
-/// updates its tool part are each over the bound of one record, unless the
-/// session client cuts the encoded file.
+/// whole file, encoded, to the message, which is then larger than the driver
+/// carries.
 /// `scripts/qa/opencode-provider-conformance.mjs` asks for the same file.
 const LARGE_READ_BYTES: usize = 52_000_000;
 
@@ -454,7 +396,6 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        use crate::opencode_session_client::SessionId;
         let (store, service, manager) = fixture(
             &root,
             false,
@@ -465,25 +406,15 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
         let agent = AgentIdV1::new("agent-opencode-scale-0").unwrap();
         let chat = fixture_settings();
         select_chat(&store, ManagedProviderKind::OpenCode, &agent, &chat).await;
-        let session = SessionId::parse("ses_dure_turn_ends").unwrap();
-        let (mut server, _, client) = terminal_server(&root.join("workspace-0")).await;
-        client.create(&session).await.unwrap();
-        server.kill().await.unwrap();
-        let binding = manager
-            .open_runtime(open_request(&agent, Some(session.as_str().into()), &chat))
+        let mut binding = manager
+            .open_runtime(open_request(&agent, None, &chat))
             .await
             .unwrap();
         for (prompt, stop_after, end, told) in [
-            (
-                "DURE_QA_REFUSED",
-                None,
-                "TurnFailed authentication_failed",
-                true,
-            ),
+            // OpenCode names no HTTP status, so the reason stays general.
+            ("DURE_QA_REFUSED", None, "TurnFailed provider_error", true),
             ("DURE_QA_RETRIED", None, "TurnCompleted", false),
             ("DURE_QA_OVERFLOW", None, "TurnCompleted", false),
-            // Last, since OpenCode can still be ending a stopped turn when it
-            // takes the next prompt, and then ends that one too.
             (
                 "DURE_QA_STOPPED",
                 Some(Duration::ZERO),
@@ -492,6 +423,8 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
             ),
         ] {
             let page = end_turn(&manager, &service, &binding, prompt, stop_after).await;
+            // The first turn makes a new conversation durable.
+            binding = page.binding.clone();
             assert_eq!(
                 turn_ends(&page).last().map(String::as_str),
                 Some(end),
@@ -510,20 +443,22 @@ fn live_opencode_tells_only_a_turn_it_gave_up_on_as_a_failure() {
                 AgentTimelineItemBodyV1::Message {
                     role: AgentTimelineMessageRoleV1::Assistant,
                     markdown,
-                } => Some((None, markdown.clone())),
-                body => AgentConversationSummaryV1::read(body)
-                    .map(|summary| (summary.trigger, summary.markdown)),
+                } => Some(markdown.as_str()),
+                _ => None,
             })
             .collect();
-        let answer = |compaction| (compaction, "Dure OpenCode fixture answer.".to_owned());
+        // OpenCode marks no compaction over ACP, so its summary is a reply.
         assert_eq!(
-            answers,
-            [
-                answer(None),
-                answer(Some(AgentCompactionTriggerV1::Auto)),
-                answer(None)
-            ],
+            answers, ["Dure OpenCode fixture answer."; 3],
             "the retry, the compaction's summary and what follows it"
+        );
+        assert!(
+            page.rows.iter().any(|row| matches!(
+                &row.item.body,
+                AgentTimelineItemBodyV1::Error { message, .. }
+                    if message == "The fixture key is invalid."
+            )),
+            "the refusal in the provider's own words"
         );
         manager.stop_binding(&binding, false).await.unwrap();
     });
@@ -542,7 +477,6 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        use crate::opencode_session_client::SessionId;
         let (store, service, manager) = fixture(
             &root,
             false,
@@ -554,42 +488,32 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
         let mut pdf = b"%PDF-1.4\n".to_vec();
         pdf.resize(LARGE_READ_BYTES, b'A');
         std::fs::write(workspace.join("large-read.pdf"), pdf).unwrap();
-        let session = SessionId::parse("ses_dure_terminal_large_read").unwrap();
-        let (mut server, _, client) = terminal_server(&workspace).await;
-        client.create(&session).await.unwrap();
-        answer_terminal_prompt(
-            &client,
-            &session,
-            "msg_terminal_large_read",
-            "DURE_QA_LARGE_READ in the Terminal",
-        )
-        .await;
-        server.kill().await.unwrap();
+        let terminal = Terminal::open(&workspace).await;
+        terminal
+            .prompt("DURE_QA_LARGE_READ in the Terminal", true)
+            .await;
+        let session = terminal.close().await;
         let agent_id = AgentIdV1::new("agent-opencode-scale-0").unwrap();
         let settings = fixture_settings();
         select_chat(&store, ManagedProviderKind::OpenCode, &agent_id, &settings).await;
-        let reads = |page: &AgentTimelinePageV1| {
-            page.rows
-                .iter()
-                .filter(|row| {
-                    matches!(
-                        &row.item.body,
-                        AgentTimelineItemBodyV1::Tool {
-                            name,
-                            state: AgentTimelineToolStateV1::Completed,
-                            ..
-                        } if name == "read"
-                    )
-                })
-                .count()
+        // Each read's newest state: its result is too long for the driver.
+        let reads = |page: &AgentTimelinePageV1| -> Vec<AgentTimelineToolStateV1> {
+            let mut reads = std::collections::BTreeMap::new();
+            for row in &page.rows {
+                if let AgentTimelineItemBodyV1::Tool {
+                    tool_call_id,
+                    state,
+                    ..
+                } = &row.item.body
+                {
+                    reads.insert(tool_call_id.clone(), state.clone());
+                }
+            }
+            reads.into_values().collect()
         };
 
         let binding = manager
-            .open_runtime(open_request(
-                &agent_id,
-                Some(session.as_str().into()),
-                &settings,
-            ))
+            .open_runtime(open_request(&agent_id, Some(session.clone()), &settings))
             .await
             .expect("the Terminal conversation opens in Chat");
 
@@ -598,7 +522,10 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
             ["DURE_QA_LARGE_READ in the Terminal"],
             "no boundary row stands in for the message that read the file"
         );
-        assert_eq!(reads(&page(&service, &binding).await), 1);
+        assert_eq!(
+            reads(&page(&service, &binding).await),
+            [AgentTimelineToolStateV1::Completed]
+        );
         assert!(binding.history_complete);
         let commands = bridge(&manager, &binding).await;
         let intent = turn_intent(&binding, "large-read", "DURE_QA_LARGE_READ in Chat");
@@ -611,167 +538,104 @@ fn live_opencode_reads_a_large_file_in_the_terminal_and_in_chat() {
             commands.is_connected(),
             "the turn completes on the same live connection"
         );
-        assert_eq!(reads(&page(&service, &binding).await), 2);
+        assert_eq!(
+            reads(&page(&service, &binding).await),
+            [
+                AgentTimelineToolStateV1::Completed,
+                AgentTimelineToolStateV1::Completed
+            ]
+        );
         println!("Chat showed the Terminal's large read and completed its own on one connection");
         manager.stop_binding(&binding, false).await.unwrap();
     });
 }
 
-/// Records `count` large prompts in `session` through a separate OpenCode
-/// server, as a person's Terminal session of the same conversation would.
-async fn record_terminal_conversation(
-    workspace: &Path,
-    session: &crate::opencode_session_client::SessionId,
-    count: usize,
-) {
-    let (mut server, _, client) = terminal_server(workspace).await;
-    client.create(session).await.unwrap();
+/// Records `count` large prompts through a separate OpenCode server, as a
+/// person's Terminal session would, and returns its conversation.
+async fn record_terminal_conversation(workspace: &Path, count: usize) -> String {
+    let terminal = Terminal::open(workspace).await;
     // The fixture model answers only the newest prompt, which ends the
     // Terminal's last turn; asking it about each prompt would send it the
     // whole growing conversation every time.
     for index in 0..count - 1 {
-        let message = format!("msg_terminal{index:04}");
         let input = format!("Terminal prompt {index} {}", "T".repeat(400_000));
-        client
-            .record_without_reply(session, &message, &input)
-            .await
-            .unwrap();
-        timeout(Duration::from_secs(20), async {
-            while client.message(session, &message).await.unwrap().is_none() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
+        terminal.prompt(&input, false).await;
     }
-    let message = format!("msg_terminal{:04}", count - 1);
-    answer_terminal_prompt(
-        &client,
-        session,
-        &message,
-        &format!("Terminal prompt {}", count - 1),
-    )
-    .await;
-    server.kill().await.unwrap();
+    let newest = format!("Terminal prompt {}", count - 1);
+    terminal.prompt(&newest, true).await;
+    terminal.close().await
 }
 
-/// Sends `input` in `session` and waits until the fixture model answered
-/// it, as a person's Terminal session of the same conversation would.
-async fn answer_terminal_prompt(
-    client: &crate::opencode_session_client::OpenCodeSessionClient,
-    session: &crate::opencode_session_client::SessionId,
-    message: &str,
-    input: &str,
-) {
-    client
-        .prompt(session, message, input, None, None)
-        .await
-        .unwrap();
-    timeout(Duration::from_secs(60), async {
-        loop {
-            // A session the prompt just started may hold no message yet.
-            let newest = client.message_pages(session).next().await.unwrap();
-            let info = newest
-                .and_then(|mut page| page.messages.pop())
-                .map(|mut message| message["info"].take());
-            if info.is_some_and(|info| info["parentID"] == message && info["finish"] == "stop") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("the fixture model answers the Terminal's newest prompt");
+/// A separate OpenCode server, as a person's Terminal session runs one beside
+/// Chat's, with one conversation.
+struct Terminal {
+    server: tokio::process::Child,
+    address: String,
+    session: String,
 }
 
-#[tokio::test]
-#[ignore = "requires isolated OpenCode and fake LLM"]
-async fn live_opencode_exact_session_settings_and_reconnect() {
-    use crate::opencode_session_client::{OpenCodeSessionClient, SessionId};
-    let workspace = env_path("DURE_QA_OPENCODE_RUNTIME_ROOT").join("client");
-    std::fs::create_dir(&workspace).unwrap();
-    let (_server, port, client) = terminal_server(&workspace).await;
-    assert_eq!(client.health().await.unwrap(), "1.18.29");
-    let session = SessionId::parse("ses_dure_rust_conformance").unwrap();
-    let created = client.create(&session).await.unwrap();
-    assert_eq!(client.create(&session).await.unwrap(), created);
-    client.session(&session).await.unwrap();
-    for (message, model, effort) in [
-        ("msg_dure_first", "fixture-model", "low"),
-        ("msg_dure_second", "fixture-alternate", "high"),
-    ] {
-        assert!(client.message(&session, message).await.unwrap().is_none());
-        client
-            .prompt(
-                &session,
-                message,
-                "한글 입력을 유지하고 같은 대화에서 답해 줘.",
-                Some(&AgentSpawnModelSelectionV1::parse(&format!("fixture/{model}")).unwrap()),
-                Some(&AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
-            )
-            .await
+impl Terminal {
+    const PASSWORD: &str = "terminal-fixture-only";
+
+    async fn open(workspace: &Path) -> Self {
+        use tokio::io::AsyncBufReadExt;
+        let mut server = tokio::process::Command::new(env_path("DURE_QA_OPENCODE_BIN"))
+            .args(["serve", "--port", "0", "--hostname", "127.0.0.1"])
+            .current_dir(workspace)
+            .env("OPENCODE_SERVER_PASSWORD", Self::PASSWORD)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
+        let mut lines = tokio::io::BufReader::new(server.stdout.take().unwrap()).lines();
+        let address = timeout(Duration::from_secs(15), async {
             loop {
-                let history = client.messages(&session).await.unwrap();
-                if let Some(answer) = history.iter().find(|item| {
-                    item["info"]["parentID"] == message
-                        && item.pointer("/info/time/completed").is_some()
-                }) {
-                    assert_eq!(answer["info"]["modelID"], model);
-                    assert_eq!(answer["info"]["variant"], effort);
-                    break;
+                let line = lines.next_line().await.unwrap().unwrap();
+                if let Some(address) = line.trim().strip_prefix("opencode server listening on ") {
+                    break address.to_owned();
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
         .await
         .unwrap();
-        assert!(client.message(&session, message).await.unwrap().is_some());
+        // The server keeps writing to its output, which stays open and read.
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        let mut terminal = Self {
+            server,
+            address,
+            session: String::new(),
+        };
+        let created = terminal.post("/session", json!({})).await;
+        terminal.session = created["id"].as_str().unwrap().into();
+        terminal
     }
-    let reconnected =
-        OpenCodeSessionClient::new(port, TERMINAL_PASSWORD.into(), &workspace).unwrap();
-    assert_eq!(reconnected.messages(&session).await.unwrap().len(), 4);
-    assert!(!reconnected.is_busy(&session).await.unwrap());
-    reconnected.abort(&session).await.unwrap();
-}
 
-const TERMINAL_PASSWORD: &str = "terminal-fixture-only";
-
-/// A separate OpenCode server on `workspace`, as a person's Terminal session
-/// runs one beside Chat's, its port, and a client of it.
-async fn terminal_server(
-    workspace: &Path,
-) -> (
-    tokio::process::Child,
-    u16,
-    crate::opencode_session_client::OpenCodeSessionClient,
-) {
-    use crate::opencode_session_client::OpenCodeSessionClient;
-    use tokio::io::AsyncBufReadExt;
-    let mut server = tokio::process::Command::new(env_path("DURE_QA_OPENCODE_BIN"))
-        .args(["serve", "--port", "0", "--hostname", "127.0.0.1"])
-        .current_dir(workspace)
-        .env("OPENCODE_SERVER_USERNAME", "opencode")
-        .env("OPENCODE_SERVER_PASSWORD", TERMINAL_PASSWORD)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut lines = tokio::io::BufReader::new(server.stdout.take().unwrap()).lines();
-    let port = timeout(Duration::from_secs(15), async {
-        loop {
-            let line = lines.next_line().await.unwrap().unwrap();
-            if let Some(port) = crate::opencode_connection_driver::ready_port(line.trim()) {
-                break port;
-            }
+    /// Sends `input`, and waits for the fixture model's answer if it gets one.
+    async fn prompt(&self, input: &str, answered: bool) {
+        let path = format!("/session/{}/message", self.session);
+        let parts = json!([{"type": "text", "text": input}]);
+        let body = json!({"parts": parts, "noReply": !answered});
+        let message = self.post(&path, body).await;
+        if answered {
+            assert_eq!(message["info"]["finish"], "stop");
         }
-    })
-    .await
-    .unwrap();
-    // The server keeps writing to its output, which stays open and read.
-    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    let client = OpenCodeSessionClient::new(port, TERMINAL_PASSWORD.into(), workspace).unwrap();
-    (server, port, client)
+    }
+
+    async fn post(&self, path: &str, body: serde_json::Value) -> serde_json::Value {
+        let request = reqwest::Client::new()
+            .post(format!("{}{path}", self.address))
+            .basic_auth("opencode", Some(Self::PASSWORD))
+            .header("content-type", "application/json")
+            .body(body.to_string());
+        let answer = timeout(Duration::from_secs(120), request.send()).await;
+        let answer = answer.unwrap().unwrap().error_for_status().unwrap();
+        serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap()
+    }
+
+    /// Ends the server, and returns the conversation it recorded.
+    async fn close(mut self) -> String {
+        self.server.kill().await.unwrap();
+        self.session
+    }
 }

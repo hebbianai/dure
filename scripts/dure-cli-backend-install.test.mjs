@@ -445,6 +445,7 @@ function installOutput({ running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dur
 
 function readinessOutput({
   releases = [],
+  dependencies = [],
   boot = ["system=running", "Linger=yes", "UnitFileState=enabled", "ActiveState=active"],
 } = {}) {
   return [
@@ -472,6 +473,7 @@ function readinessOutput({
       {
         schemaVersion: 1,
         dependencies: [
+          ...dependencies,
           {
             id: "terminal-launch-integration",
             label: "terminal-session launch\u001b[2J integration",
@@ -707,6 +709,40 @@ describe("dure backend install", () => {
     // With the instance and release it pinned, for an automatic re-pin.
     expect(hostLinks()).toEqual([{ profileId: "vm-1", hostId: HOST.id, generation: GENERATION, instanceId: INSTANCE, release: VERSION }]);
     expect(readdirSync(temporaryRoot)).toEqual([]);
+  });
+
+  it("names the missing inbox integration separately from sign-in, only for the provider that needs it", async () => {
+    const dependencies = [{
+      id: "orchestration-integration", label: "durable orchestration integration", ok: false,
+      fixCommand: "dure integration install --global --approve-global-config",
+      details: [
+        { provider: "codex", status: "current" },
+        { provider: "claude", status: "missing", installRoot: "/private", fixCommand: "untrusted" },
+      ],
+    }];
+    const host = linuxHost({ readiness: () => success(readinessOutput({ dependencies })) });
+    const report = await machine(host).run();
+    const text = formatBackendInstallReport(report);
+    expect(text).toContain("dure send --backend");
+    expect(text).toContain("dure integration install --global --provider claude --approve-global-config");
+    expect(text).not.toContain("--provider codex");
+    expect(JSON.stringify(report.readiness)).not.toMatch(/private|untrusted/);
+  });
+
+  it("keeps other provider findings alongside a missing inbox and ignores unknown providers", async () => {
+    const dependencies = [{
+      id: "orchestration-integration", label: "durable orchestration integration", ok: false,
+      details: [{ provider: "codex", status: "outdated" }, { provider: "claude", status: "missing" },
+        null, { provider: "untrusted", status: "missing" }],
+    }];
+    const host = linuxHost({ readiness: () => success(readinessOutput({ dependencies })) });
+    const report = await machine(host).run();
+    const text = formatBackendInstallReport(report);
+    expect(text).toContain("running terminal agent");
+    expect(text).toContain("claude (missing): dure integration install --global --provider claude --approve-global-config");
+    expect(text).toContain("codex (outdated): dure integration status --global --provider codex");
+    expect(text).not.toContain("untrusted");
+    expect(report.readiness.missing[0].fixCommand).toBeNull();
   });
 
   it("says which older releases the host removed, and why another stays", async () => {
@@ -1121,6 +1157,14 @@ describe("dure backend install", () => {
       incomplete: "backend_profiles_add_host_key_unknown",
     });
     expect(profiles()).toEqual(["other", "vm-1"]);
+  });
+
+  it("explains a refused Auto login instead of asking for the same install again", async () => {
+    const sshExchange = async () => ({ kind: "nonzero", code: 255, loginDenied: true });
+    const error = await refusal(machine({ sshExchange }).run());
+    expect(error.code).toBe("backend_install_ssh_failed");
+    expect(error.message).toMatch(/default keys in ~\/.ssh.*Key file.*ssh-add/);
+    expect(error.message).not.toContain("run the command again");
   });
 
   it("reports a connection that ended during the install without rolling back", async () => {

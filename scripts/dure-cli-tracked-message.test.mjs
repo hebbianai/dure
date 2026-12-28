@@ -8,6 +8,8 @@ import { formatDelivery } from "../cli/lib/send-command.mjs";
 import { deferredWake, inboxReadWakeNotice } from "../cli/lib/deferred-wake.mjs";
 import { BACKEND_TRANSPORT_API_VERSION, BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { parseBackendProfiles } from "../cli/lib/backend-profiles.mjs";
+import { runAnswer } from "../cli/lib/run-answer.mjs";
+import { succeededNativeReceipt, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { ORCHESTRATION_API_VERSION } from "../cli/lib/contracts/orchestration-envelope.mjs";
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -201,9 +203,54 @@ test("a context lookup failure reports typed codes as unsent, without backend te
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+function noInbox() {
+  throw new BackendTransportError("backend_transport_remote_error", {
+    details: { code: "orchestration_generation_conflict", reasonCode: "session_dispatch_unassigned", disposition: "terminal" },
+  });
+}
+
+const ssh = { profile: { id: "remote-a", transport: { kind: "ssh" },
+  expected: { capabilities: ["orchestration.invoke", "orchestration.interaction.progress_v1"] } } };
+
+test("a remote launch checks the actual terminal inbox once and reports a missing one without failing the Run", async () => {
+  const receipt = succeededNativeReceipt({ sessionId: "session-replaced", launchIdempotencyKey: "restart-1" });
+  const session = receipt.completed.find(({ stage }) => stage === "runtime_launch").evidence.session;
+  const requestContext = vi.fn(noInbox);
+  const report = { kind: "dure.agent_spawn.apply", found: true, receipt };
+  const options = { backend: ssh, requestContext };
+  const answer = JSON.parse(await runAnswer(report, { ...options, json: true }));
+  expect(requestContext).toHaveBeenCalledExactlyOnceWith(ssh, "dispatch.context.get.exact-session",
+    { schemaVersion: 1, session }, { deadlineMs: 2500 });
+  expect(answer.summary.state).toBe("succeeded");
+  expect(answer.hostWarnings[0].message).toContain("dure integration status --global --provider codex --remote --backend remote-a");
+  expect(await runAnswer(report, options)).toContain(answer.hostWarnings[0].message);
+});
+
+test("no missing inbox warning for local, Chat, older backends, an open inbox or an inconclusive read", async () => {
+  const requestContext = vi.fn().mockResolvedValueOnce(context).mockRejectedValueOnce(new Error("private"));
+  const report = { kind: "dure.agent_spawn.apply", found: true, receipt: succeededNativeReceipt() };
+  for (const [selected, receipt] of [[backend, report.receipt], [ssh, succeededStructuredReceipt()],
+    [{ profile: { ...ssh.profile, expected: { capabilities: [] } } }, report.receipt], [ssh, report.receipt], [ssh, report.receipt]]) {
+    const answer = await runAnswer({ ...report, receipt }, { backend: selected, requestContext, json: true });
+    expect(answer).not.toMatch(/hostWarnings|secret-capability|private/);
+  }
+  expect(requestContext).toHaveBeenCalledTimes(2);
+});
+
+test("a remote send without an inbox shows the server check and conditional setup, never a local fallback", async () => {
+  const options = fixture();
+  const request = vi.fn(noInbox);
+  const error = await sendTrackedMessage({}, "hello", { ...options, backend: ssh, request }).catch((caught) => caught);
+  expect(error.deliveryState).toBe("not_sent");
+  expect(error.message).toContain("dure integration status --global --provider codex --remote --backend remote-a");
+  expect(error.message).toContain("dure integration install --global --provider codex --approve-global-config --remote --backend remote-a");
+  expect(error.message).not.toContain("without --track");
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
 test("a destination without an inbox names its Session and how to reach it", async () => {
   const options = fixture();
-  const request = vi.fn(async () => { throw new BackendTransportError("backend_transport_remote_error", { details: { code: "orchestration_generation_conflict", reasonCode: "session_dispatch_unassigned", disposition: "terminal" } }); });
+  const request = vi.fn(noInbox);
   const error = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...options, request }).catch((caught) => caught);
   expect(error.code).toBe("dure_send_context_unavailable");
   expect(error.deliveryState).toBe("not_sent");

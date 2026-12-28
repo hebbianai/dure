@@ -62,7 +62,7 @@ import { workPromptRecord, workPromptShown } from "@/lib/work/workRowBox";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
-type FirstMessage = { profile: string; name: string };
+type FirstMessage = { profile: string; name: string; reviewAction?: ReactNode };
 
 /** The agent's conversation in a Work column with the composer each agent
  * has elsewhere: a Chat Agent's committed timeline, goal and composer
@@ -130,6 +130,7 @@ export function WorkConversation({
 					<WorkChatConversation
 						agent={agent}
 						profile={target.profile}
+						reviewAction={firstMessage?.reviewAction}
 						composerPlaceholder={composerPlaceholder}
 						composerLabel={composerLabel}
 						composerHint={composerHint}
@@ -159,6 +160,7 @@ export function WorkConversation({
 function WorkChatConversation({
 	agent,
 	profile,
+	reviewAction,
 	composerPlaceholder,
 	composerLabel,
 	composerHint,
@@ -166,6 +168,7 @@ function WorkChatConversation({
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
+	reviewAction?: ReactNode;
 	composerPlaceholder?: string;
 	composerLabel?: string;
 	composerHint?: string;
@@ -278,6 +281,7 @@ function WorkChatConversation({
 				key={`${identity.backendProfileId}:${identity.agentId}:${identity.interactionSessionId}`}
 				session={session}
 			/>
+			{reviewAction}
 			<ChatComposer
 				session={session}
 				disabled={lostThread}
@@ -393,6 +397,7 @@ function WorkNativeConversation({
 				/>
 			)}
 			<WorkContinuedNote agent={agent} />
+			{state !== "exited" && firstMessage?.reviewAction}
 			{held}
 		</>
 	);
@@ -480,6 +485,7 @@ function WorkNativeTranscript({
 						focusedToken={focusedToken}
 					/>
 					<WorkContinuedNote agent={agent} />
+					{firstMessage?.reviewAction}
 					{held}
 				</>
 			);
@@ -499,6 +505,7 @@ function WorkNativeTranscript({
 		<>
 			<WorkContinuedNote agent={agent} />
 			{composer && firstMessage && <WorkFirstDraftOnWake agent={agent} {...firstMessage} />}
+			{firstMessage?.reviewAction}
 			{held ??
 				(composer && (
 					<NativeAgentChatComposer
@@ -658,7 +665,7 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 			{t("work.conversation.resting", { time: momentLabel(restingSinceMs, Date.now()) })}
 		</span>
 	);
-	return (
+	const status = (
 		<StructuredTerminalRecoveryStatus
 			error="session_exited"
 			attachRecovery={recovery}
@@ -685,6 +692,7 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 			))}
 		/>
 	);
+	return restingSinceMs === undefined ? <>{firstMessage?.reviewAction}{status}</> : status;
 }
 
 /** The pane's renderer, with a separate surface and no pane ownership. Never

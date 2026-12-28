@@ -148,6 +148,8 @@ export interface AgentAccountMoveNoticeV1 {
 	kind: "account_move";
 	stoppedBy?: TurnFailureReason;
 	provider?: Provider;
+	/** The provider that move left; none in a notice an older Dure wrote. */
+	fromProvider?: Provider;
 	revision: string;
 }
 

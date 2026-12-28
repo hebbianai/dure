@@ -99,9 +99,9 @@ interface Watching {
 	/** Counts the gaps: a read asked before the latest gap has nothing to
 	 * replay over it, since what is shown is read again. */
 	epoch: number;
-	/** Roots whose reply count to read again, and whether the list and the
+	/** Messages whose reply count or delivery facts to read again, and whether the list and the
 	 * people are due. */
-	due: { roots: Map<string, { conversation: ConversationId; seq: number }>; list: boolean; people: boolean };
+	due: { roots: Map<string, FollowUps["roots"][number]>; list: boolean; people: boolean };
 	flushing: boolean;
 	/** The whole re-read under way, with its waits, and whether something
 	 * since it last began (a gap, a reset) asks for another. */
@@ -496,10 +496,13 @@ export function createTeamClientStore(
 				const mine = generation;
 				void people.changed(organization, () => mine === generation && !watch.stopped);
 			}
-			for (const { conversation, seq } of roots.values()) {
+			for (const { conversation, seq, threadRoot } of roots.values()) {
+				const range = { after: seq - 1 };
 				void read(
 					organization,
-					{ read: "timeline", conversation, range: { after: seq - 1 }, limit: 1 },
+					threadRoot === undefined
+						? { read: "timeline", conversation, range, limit: 1 }
+						: { read: "thread", conversation, root: threadRoot, range, limit: 1 },
 					{ read: "refresh", conversation },
 				);
 			}

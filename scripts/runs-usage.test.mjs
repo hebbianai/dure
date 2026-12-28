@@ -21,7 +21,7 @@ async function said(args) {
 describe("a dure runs command that can't be read", () => {
   it.each([
     [["--json"], "dure runs needs an action: list, show, open, resume, switch-account, move, notify, recovery, keep-awake, "
-      + "follow-pr, follow-checks, lifecycle, response, rename, handover, compact, parent."],
+      + "follow-pr, follow-checks, lifecycle, response, rename, handover, compact, review, answer, parent."],
     [["restart", "worker"], "dure runs has no restart. To start an agent again with its conversation: "
       + "dure runs resume AGENT previews, and --confirm-restart does it."],
     // A plain `dure stop` removes the agent, so the advice names the form that keeps it.
@@ -31,9 +31,9 @@ describe("a dure runs command that can't be read", () => {
     [["switch", "worker", "chat"], "dure runs has no switch. To change an agent's account: "
       + "dure runs switch-account AGENT --account ACCOUNT. Between Chat and terminal: dure runtime switch AGENT_ID chat|terminal."],
     [["toString", "worker"], "dure runs has no toString. Its actions: list, show, open, resume, switch-account, move, notify, "
-      + "recovery, keep-awake, follow-pr, follow-checks, lifecycle, response, rename, handover, compact, parent."],
+      + "recovery, keep-awake, follow-pr, follow-checks, lifecycle, response, rename, handover, compact, review, answer, parent."],
     [["frobnicate", "worker"], "dure runs has no frobnicate. Its actions: list, show, open, resume, switch-account, move, notify, "
-      + "recovery, keep-awake, follow-pr, follow-checks, lifecycle, response, rename, handover, compact, parent."],
+      + "recovery, keep-awake, follow-pr, follow-checks, lifecycle, response, rename, handover, compact, review, answer, parent."],
     [["show"], "dure runs show needs an agent: its name, project/name or ID."],
     [["show", "worker", "other"], "dure runs show takes one agent, not 2."],
     [["show", "work\ner"], "An agent's name or ID is 1 to 512 characters and has no control character."],
@@ -88,6 +88,10 @@ describe("a dure runs command that can't be read", () => {
     [["parent", "worker", "--parent", "lead", "--space", "desk"],
       "dure runs parent takes no --space: only --parent AGENT, --no-parent or --run-parent, with --backend and --json."],
     [["show", "worker", "--parent", "lead"], "--parent, --no-parent and --run-parent go with dure runs parent."],
+    [["review", "worker", "42", "--reader", "finch", "--anyway"],
+      "dure runs review takes no --anyway: only --reader READER, with --backend and --json."],
+    [["answer", "17", "yes", "--reader", "finch"], "dure runs answer takes no --reader: only --backend and --json."],
+    [["show", "worker", "--reader", "finch"], "--reader goes with dure runs review."],
   ])("names what is wrong with dure runs %j", async (args, problem) => {
     expect((await said(args)).split("\n")[0]).toBe(problem);
   });

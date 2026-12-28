@@ -1,4 +1,6 @@
 import { formatAgentRun } from "./agent-run.mjs";
+import { completedRuntimeSession } from "./agent-spawn-query.mjs";
+import { checkRemoteInbox } from "./tracked-message.mjs";
 import { runReceiptSummary } from "./run-presentation.mjs";
 import { withReceiptStartWait } from "./start-wait.mjs";
 
@@ -23,8 +25,12 @@ async function cloudAnswer({ receipt }, backend) {
 export async function runAnswer(report, { presentation, registration, json, ...watch }) {
   const watched = await withReceiptStartWait(report, watch);
   const cloud = await cloudAnswer(watched, watch.backend);
+  const inbox = watched.receipt?.state === "succeeded" && !watched.startWait
+    ? await checkRemoteInbox(watch.backend, completedRuntimeSession(watched.receipt.completed), watch.requestContext)
+    : undefined;
   if (!json) {
-    const added = cloud?.pushRequest ? `${cloud.pushRequest.message}\n` : "";
+    const note = inbox ?? cloud?.pushRequest;
+    const added = note ? `${note.message}\n` : "";
     return `${formatAgentRun(watched, { presentation, registration })}\n${added}`;
   }
   const summary = runReceiptSummary(watched, presentation);
@@ -33,6 +39,7 @@ export async function runAnswer(report, { presentation, registration, json, ...w
   return `${JSON.stringify({
     summary: { ...summary, ...(cloud ? { cloud: { ...summary.cloud, ...cloud } } : {}) },
     ...watched,
+    ...(inbox ? { hostWarnings: [...(watched.hostWarnings ?? []), inbox] } : {}),
     presentation,
     ...(registration ? { registration } : {}),
   })}\n`;

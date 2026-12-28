@@ -16,6 +16,7 @@ import {
 	notificationRequestAuthorization,
 	notificationStatus,
 } from "@/lib/ipc/notifications";
+import { notificationEventRows } from "@/lib/settings/notificationEventRows";
 import { systemNotify } from "@/lib/settings/notify";
 import {
 	NOTIFICATION_SOUND_NONE,
@@ -26,14 +27,6 @@ import { showErrorToast, showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs, useStore } from "@/store";
-
-const eventRows = [
-	["approvalRequired", "approvalRequired"],
-	["agentExited", "sessionExited"],
-	["agentMessage", "agentMessage"],
-	["teamMessages", "teamMessages"],
-	["terminalBell", "terminalBell"],
-] as const;
 
 const SOUNDS = [
 	"Ping",
@@ -240,18 +233,15 @@ export function NotificationsPage() {
 				/>
 
 				<div className="flex w-full flex-col gap-6 border-t border-border py-6">
-					{eventRows.map(
-						([key, event]) =>
-							(key !== "teamMessages" || teamShown) && (
-								<SwitchRow
-									key={key}
-									title={t(`settings.notifications.event.${event}.title`)}
-									desc={t(`settings.notifications.event.${event}.desc`)}
-									checked={np[key]}
-									onCheckedChange={(value) => set({ [key]: value })}
-								/>
-							),
-					)}
+					{notificationEventRows(np, teamShown).map((row) => (
+						<SwitchRow
+							key={row.title}
+							title={t(row.title)}
+							desc={t(row.desc)}
+							checked={row.checked}
+							onCheckedChange={(value) => set(row.patch(value))}
+						/>
+					))}
 				</div>
 
 				<div className="flex w-full flex-col gap-3 border-t border-border py-6">
@@ -269,7 +259,7 @@ export function NotificationsPage() {
 						aria-label={t("settings.notifications.sound.title")}
 						value={normalizedNotificationSoundPreference(np.sound)}
 						onValueChange={(sound) => set({ sound })}
-						className="w-[420px]"
+						className="w-[420px] max-w-full"
 					>
 						<SelectOption value={NOTIFICATION_SOUND_SYSTEM}>
 							{t("common.systemDefault")}

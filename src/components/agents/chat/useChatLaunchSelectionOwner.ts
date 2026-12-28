@@ -1,7 +1,10 @@
 import { useMemo, useState } from "react";
 import { useAgentLaunchSelectionOwner } from "@/components/agents/AgentLaunchSelectionControls";
 import { useAgentChatDraftMoving } from "@/components/agents/chat/useAgentChatDraft";
-import { useObservedTurnSettings } from "@/components/agents/chat/useObservedTurnSettings";
+import {
+	useKeptObservation,
+	useObservedTurnSettings,
+} from "@/components/agents/chat/useObservedTurnSettings";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -10,6 +13,7 @@ import {
 	observedSessionInit,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
+import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 
 /** What a Chat Agent's launch selection gives the composer beside it. */
@@ -51,19 +55,23 @@ export function useChatLaunchSelectionOwner(
 	const draftMoving = useAgentChatDraftMoving(agentId);
 	const rows = session.page?.rows;
 	const binding = session.page?.binding;
-	const observed = useMemo(() => {
-		const page = rows ? { rows } : undefined;
-		return {
-			model: observedSessionInit(page).model,
-			catalog: observedProviderCatalog(page),
-		};
-	}, [rows]);
-	const turnSettings = useObservedTurnSettings(
-		rows,
-		binding
-			? `${binding.interactionSessionId}:${binding.runtime.runtimeGeneration}:${binding.runtime.providerEpoch}`
-			: null,
+	const runtimeKey = binding
+		? `${binding.interactionSessionId}:${binding.runtime.runtimeGeneration}:${binding.runtime.providerEpoch}`
+		: null;
+	const observedModel = useMemo(
+		() => observedSessionInit(rows ? { rows } : undefined).model,
+		[rows],
 	);
+	const observedCatalog =
+		useKeptObservation<readonly ObservedProviderModelV1[] | null>(
+			runtimeKey,
+			[rows],
+			(previous) => {
+				const current = observedProviderCatalog(rows ? { rows } : undefined);
+				return current ?? previous;
+			},
+		) ?? null;
+	const turnSettings = useObservedTurnSettings(rows, runtimeKey);
 	const provider = binding
 		? (PROVIDER_IDS.find((candidate) => candidate === binding.providerId) ??
 			null)
@@ -74,8 +82,8 @@ export function useChatLaunchSelectionOwner(
 		provider: provider ?? PROVIDER_IDS[0],
 		runtime: "chat",
 		launch: provider ? launch : undefined,
-		observedModel: observed.model,
-		catalog: observed.catalog,
+		observedModel,
+		catalog: observedCatalog,
 		catalogSource,
 		busy: busy || launch?.switching === true || draftMoving,
 		turnRunning: submitting || session.sending || Boolean(session.activeTurn),

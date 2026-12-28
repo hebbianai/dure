@@ -1,4 +1,5 @@
 export const common: Record<string, string> = {
+	"common.gitForWindowsMissing": "O Git for Windows não foi encontrado, instale-o para executar este comando.",
 	"common.backend.thisComputer": "Este computador",
 
 	"common.closePane": "Fechar painel",
@@ -53,7 +54,6 @@ export const common: Record<string, string> = {
 	"common.fileExplorer": "Explorador de arquivos",
 	"common.folderOpenFailed": "Falha ao abrir a pasta: {e}",
 	"common.forkFailed": "Falha no fork: {e}",
-	"common.hidden": "Oculto",
 	"common.hideDetails": "Ocultar detalhes",
 	"common.hideFromList": "Ocultar da lista",
 	"common.hmuxSwitch.failed": "Falha na conversão da sessão: {error}",

@@ -41,18 +41,24 @@
 //! other was not told that it was delivered, and the store never sends such
 //! a message again by itself. A turn that held a notice of Dure's own, or a
 //! prompt its provider dropped, is told of in the plain words
-//! ([`dure_app::cut_turn_only_messages`]). A second ID has none of its own,
+//! ([`dure_app::cut_turn_only_messages`]). A message its sender deleted
+//! while the turn held it is no message of the turn any more (#4937): the
+//! notice leaves it out, takes the second ID of the first that is left, and
+//! is not given where none is. One deleted once the notice is put together
+//! leaves it in the store's own writes (#5005). A second ID has none of its own,
 //! so the store does not queue this notice again, and when the turn it began
 //! or joined is cut too, the agent is told of that cut in the plain words,
 //! once.
 
+use dure_agent_transcripts::handover::newest_step;
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1,
     AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentNoticeV1, AgentQueuedInputRouteV1,
-    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
-    AgentTurnEffectStateV1, AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
+    AgentQueuedTurnStateV1, AgentQueuedTurnStore as _, AgentTimelineItemBodyV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _, AgentTurnEffectStateV1,
+    AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
@@ -62,7 +68,6 @@ use super::Stalled;
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_conversation_outcome::lost_turn;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, input_intent};
-use crate::agent_runtime_transition_apply::newest_step;
 use crate::{ServiceState, now_ms};
 
 /// The newest rows read for the cut: its end, what came after, and the steps
@@ -93,7 +98,7 @@ pub(crate) struct Cut {
 
 /// The messages of a cut turn which held nothing else, oldest first and each
 /// with its ID, and the second ID they are given again under: that of the
-/// first, which began the turn.
+/// first, which began the turn unless its sender deleted that one.
 #[derive(Debug, Eq, PartialEq)]
 struct GivenAgain {
     again: String,
@@ -266,6 +271,29 @@ pub(crate) async fn cut_to_tell(
     ) else {
         return Ok(None);
     };
+    // A message its sender deleted while the turn held it, or took back
+    // since the store queued it again, is withdrawn under its second ID. No
+    // later input holds it: the notice is given with the others, and not at
+    // all for a turn that held no other (#4937).
+    if let Some(given) = cut.given_again.take() {
+        let mut left = Vec::with_capacity(given.messages.len());
+        for (id, text) in given.messages {
+            if !withdrawn(store, &binding.interaction_session_id, &id).await? {
+                left.push((id, text));
+            }
+        }
+        let Some((first, _)) = left.first() else {
+            return Ok(None);
+        };
+        // An ID may be too long to make a second ID of.
+        let again = dure_app::refused_steer_queue_id(first.as_str());
+        cut.given_again = AgentClientMessageIdV1::new(again.clone())
+            .is_ok()
+            .then_some(GivenAgain {
+                again,
+                messages: left,
+            });
+    }
     // A message its provider never acknowledged read as undelivered to its
     // sender, who decides whether to send it again: the notice leaves the
     // turn's messages out, as the store never queues such a message again by
@@ -295,6 +323,26 @@ pub(crate) async fn cut_to_tell(
         .map(|(agent, admitted, moved)| (agent, *admitted, *moved))
         .collect();
     Ok((!transitioned(&transitions, partial, &binding.agent_id, cut.since_ms)).then_some(cut))
+}
+
+/// Whether the input that would wait again for `message` is withdrawn.
+async fn withdrawn(
+    store: &SqliteDomainStore,
+    session: &AgentInteractionSessionIdV1,
+    message: &AgentClientMessageIdV1,
+) -> Result<bool, Stalled> {
+    let again = dure_app::refused_steer_queue_id(message.as_str());
+    let Ok(again) = AgentClientMessageIdV1::new(again) else {
+        return Ok(false);
+    };
+    let kept = store.inspect_agent_input(session, &again).await;
+    let kept = kept.map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
+    Ok(match kept {
+        Some(dure_app::AgentInputReceiptV1::Queued { receipt }) => {
+            receipt.state == AgentQueuedTurnStateV1::Canceled
+        }
+        _ => false,
+    })
 }
 
 /// The newest `limit` rows of the conversation, while no turn runs and
@@ -447,15 +495,39 @@ fn untold_cut(
     }
     // Its replacement gave the message that began it again, under its second
     // ID (#3633): the agent hears that message, or nothing once its sender
-    // withdrew it, and not that the turn was cut.
-    let again = dure_app::refused_steer_queue_id(message);
+    // withdrew it, and not that the turn was cut. Where that message was
+    // deleted while the turn held it, one that joined the turn was given
+    // again in its place (#4937), by the replacement or in this notice:
+    // queued after the cut. A steer its provider refused was queued again
+    // before it, and what became of that copy since says nothing of the cut.
+    let joined = |first: &str| {
+        rows[..end]
+            .iter()
+            .rev()
+            .take_while(|row| !turn_boundary(&row.item.body))
+            .any(|row| {
+                matches!(
+                    row.item.body,
+                    AgentTimelineItemBodyV1::Message {
+                        role: AgentTimelineMessageRoleV1::User,
+                        ..
+                    } | AgentTimelineItemBodyV1::Notice { .. }
+                ) && row
+                    .item
+                    .client_message_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == first)
+            })
+    };
     if rows[end + 1..].iter().any(|row| {
-        matches!(row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
-            && row
-                .item
-                .client_message_id
-                .as_ref()
-                .is_some_and(|id| id.as_str() == again)
+        let AgentTimelineItemBodyV1::QueuedInput { state } = &row.item.body else {
+            return false;
+        };
+        let of = row.item.client_message_id.as_ref();
+        of.and_then(|id| dure_app::refused_steer_original_id(id.as_str()))
+            .is_some_and(|first| {
+                first == message || (*state == AgentQueuedTurnStateV1::Queued && joined(first))
+            })
     }) {
         return None;
     }
@@ -569,12 +641,12 @@ fn text_with_messages(messages: &[&str]) -> Option<String> {
 }
 
 /// What the agent is told in place of a message that does not fit.
-const MESSAGE_TOO_LONG: &str = "Your last turn was cut off before it finished: Dure restarted \
-    this conversation's runtime. Nothing shows that you began on the message that started it, \
-    and it is too long to give again here. It is the last message before this one in this \
-    conversation: `dure transcript <your agent name> --json` prints the conversation with every \
-    message whole, and `dure whoami` prints your name. If you had begun on it, check what \
-    already happened before you repeat a step that changes something.";
+const MESSAGE_TOO_LONG: &str = "Your last turn was cut off before it finished: Dure restarted this \
+    conversation's runtime. Nothing shows that you began on the message of that turn, and it is \
+    too long to give again here. It is the last message before this one in this conversation: \
+    `dure transcript <your agent name> --json` prints the conversation with every message whole, \
+    and `dure whoami` prints your name. If you had begun on it, check what already happened before \
+    you repeat a step that changes something.";
 
 /// The same of a turn that held more than one message.
 const MESSAGES_TOO_LONG: &str = "Your last turn was cut off before it finished: Dure restarted \
@@ -899,9 +971,9 @@ mod tests {
         assert_eq!(
             text,
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime. Nothing shows that you began on the message that started it, so here it is \
-             again:\n\nrun the tests\n\nIf you had begun on it, check what already happened \
-             before you repeat a step that changes something."
+             runtime. Nothing shows that you began on this message, so here it is again:\n\nrun \
+             the tests\n\nIf you had begun on it, check what already happened before you repeat a \
+             step that changes something."
         );
     }
 
@@ -1015,10 +1087,10 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "Your last turn was cut off before it finished: Dure restarted this \
-                 conversation's runtime. Nothing shows that you began on the message that \
-                 started it, so here it is again:\n\n{message}\n\nIf you had begun on it, check \
-                 what already happened before you repeat a step that changes something."
+                "Your last turn was cut off before it finished: Dure restarted this conversation's \
+                 runtime. Nothing shows that you began on this message, so here it is \
+                 again:\n\n{message}\n\nIf you had begun on it, check what already happened before \
+                 you repeat a step that changes something."
             )
         );
     }
@@ -1045,11 +1117,11 @@ mod tests {
         assert_eq!(
             text,
             "Your last turn was cut off before it finished: Dure restarted this conversation's \
-             runtime. Nothing shows that you began on the message that started it, and it is too \
-             long to give again here. It is the last message before this one in this \
-             conversation: `dure transcript <your agent name> --json` prints the conversation \
-             with every message whole, and `dure whoami` prints your name. If you had begun on \
-             it, check what already happened before you repeat a step that changes something."
+             runtime. Nothing shows that you began on the message of that turn, and it is too long \
+             to give again here. It is the last message before this one in this conversation: \
+             `dure transcript <your agent name> --json` prints the conversation with every message \
+             whole, and `dure whoami` prints your name. If you had begun on it, check what already \
+             happened before you repeat a step that changes something."
         );
     }
 
@@ -1138,12 +1210,27 @@ mod tests {
         rows.push(row(10, Some("message-1-queued"), queued(withdrawn)));
         assert_eq!(untold_cut(&rows, &[], &session(), NOW), None);
 
-        // Other input that was queued and withdrawn since leaves the cut to
-        // tell.
-        let mut rows = cut_turn("message-1", Vec::new());
-        rows.push(row(9, Some("message-2"), queued(waiting)));
-        rows.push(row(10, Some("message-2"), queued(withdrawn)));
+        // Where the message that began the turn was deleted while the turn
+        // held it, the next one was given again in its place (#4937).
+        let mut rows = cut_turn_of_messages(&["and the linter"]);
+        rows.push(row(9, Some("message-2-queued"), queued(waiting)));
+        rows.push(row(10, Some("message-2-queued"), queued(withdrawn)));
+        assert_eq!(untold_cut(&rows, &[], &session(), NOW), None);
+
+        // A steer its provider refused was queued again before the cut: its
+        // sender's withdrawal since leaves the cut to tell.
+        let mut rows = cut_turn_of_messages(&["and the linter"]);
+        rows.push(row(9, Some("message-2-queued"), queued(withdrawn)));
         assert!(untold_cut(&rows, &[], &session(), NOW).is_some());
+
+        // Other input that was queued and withdrawn since leaves the cut to
+        // tell, also as the copy that waited after a cloud thread was busy.
+        for other in ["message-2", "message-2-queued"] {
+            let mut rows = cut_turn("message-1", Vec::new());
+            rows.push(row(9, Some(other), queued(waiting)));
+            rows.push(row(10, Some(other), queued(withdrawn)));
+            assert!(untold_cut(&rows, &[], &session(), NOW).is_some());
+        }
     }
 
     #[test]
