@@ -250,7 +250,7 @@ describe("dure schedule", () => {
       .toBe("run — Blocked: Waiting for approval; awaiting report");
   });
 
-  it.each(["help", "README.md", "skills/dure/GUIDE.md"])("explains automatic pauses in %s", (source) => {
+  it.each(["help", "README.md", "skills/dure/topics/schedules.md"])("explains automatic pauses in %s", (source) => {
     const text = (source === "help"
       ? spawnSync(process.execPath, [cliPath, "schedule", "--help"], { encoding: "utf8" }).stdout
       : readFileSync(new URL(`../cli/${source}`, import.meta.url), "utf8")).replace(/\s+/gu, " ");

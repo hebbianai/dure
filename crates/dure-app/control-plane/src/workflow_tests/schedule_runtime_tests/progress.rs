@@ -1044,6 +1044,28 @@ async fn two_frozen_hosts_cannot_keep_the_third_run_out_of_the_review() {
     assert_eq!(shown(&state, "daily").await["enabled"], true);
 }
 
+#[tokio::test]
+async fn a_due_schedule_beyond_the_first_list_page_starts_once() {
+    let (root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    prepare_schedule(&root, &state).await;
+    for index in 0..128 {
+        let mut earlier = schedule(&format!("daily-{index}"));
+        earlier.expression = "0 9 * * *".into();
+        state.store.put_schedule(&earlier, 60_000).await.unwrap();
+    }
+    let (page, complete) = state.store.schedules(128).await.unwrap();
+    assert_eq!(page.len(), 128);
+    assert!(!complete);
+    assert!(
+        page.iter()
+            .all(|s| s.schedule_id.as_str() != "every-minute")
+    );
+
+    tick(&state, 120_000).await.unwrap();
+    tick(&state, 150_000).await.unwrap();
+    assert_eq!(launcher.requests().len(), 1);
+}
+
 async fn independent_schedules(fault: &'static str) {
     let (_root, state, _, _) = fixture(vec![]).await;
     three_failures(&state, "bad").await;

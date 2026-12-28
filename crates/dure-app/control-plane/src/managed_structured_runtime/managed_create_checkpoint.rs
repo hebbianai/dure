@@ -400,6 +400,8 @@ mod tests {
 
     fn runtime_files_fixture(root: &std::path::Path) -> RuntimeFiles {
         RuntimeFiles {
+            #[cfg(windows)]
+            launch: super::super::launch_name::of(&root.join("runtime-files")).unwrap(),
             directory: root.join("runtime-files"),
             endpoint: root.join("runtime-files/app.sock"),
             upstream: root.join("runtime-files/provider.sock"),

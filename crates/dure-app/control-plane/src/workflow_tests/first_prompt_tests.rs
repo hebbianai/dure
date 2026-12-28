@@ -511,10 +511,9 @@ async fn an_unread_worker_does_not_end_a_first_prompt_wait() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_first_prompt_query_only_reports_a_proven_absence() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
     let tool = &state.hmux_identity;
     write_fixture_executable(&tool.executable_path, "#!/bin/sh\nexit 1\n");
@@ -536,7 +535,7 @@ async fn a_failed_first_prompt_query_only_reports_a_proven_absence() {
     // Discovery refuses a folder others can read, so nothing proves that the
     // Session is gone.
     let folder = &state.hmux_identity.discovery_root;
-    fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::fixture_files::share_directory(folder);
     assert_eq!(
         show_session(&state, &body).await.unwrap_err(),
         "hmux_session_query_failed"

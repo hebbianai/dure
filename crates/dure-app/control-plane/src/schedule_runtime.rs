@@ -337,7 +337,7 @@ pub(crate) async fn tick(
     let minute_ms = observed_at_ms - observed_at_ms.rem_euclid(60_000);
     let schedules = state
         .store
-        .enabled_schedules(MAX_SCHEDULE_ITEMS)
+        .enabled_schedules()
         .await
         .map_err(schedule_store_error)?;
     let pauses = progress::review(state, &schedules, observed_at_ms).await;

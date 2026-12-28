@@ -70,6 +70,7 @@ mod hmux_exact_termination;
 mod hmux_input_contract;
 mod hub;
 mod hmux_diagnostics;
+mod dictation_diagnostics;
 mod pane_recovery_diagnostics;
 mod webview_diagnostics;
 mod webview_recovery;
@@ -232,6 +233,7 @@ const APP_FEATURES: &[&str] = &[
     "folder-trust.answers-v1",
     "cloud-push.allowed-v1",
     "cloud-use.allowed-v1",
+    "cloud-use.declined-v1",
     "folder-trust.server-answers-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
@@ -2452,6 +2454,7 @@ pub fn run() {
             durable_writes::durable_write_newest,
             durable_writes::durable_write_unseen,
             full_window::open_desktop_window,
+            full_window::open_secondary_window,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
             dure_backend_transport::dure_backend_route_assert,
@@ -2662,6 +2665,7 @@ pub fn run() {
             cloud_push::cloud_push_grants,
             cloud_push::cloud_push_take_back,
             cloud_use::cloud_use_allow,
+            cloud_use::cloud_use_decline,
             cloud_use::cloud_use_grants,
             cloud_use::cloud_use_take_back,
             folder_trust::folder_trust_give,
@@ -2721,6 +2725,7 @@ pub fn run() {
             webview_diagnostics::read_webview_diagnostics,
             pane_recovery_diagnostics::append_pane_recovery_diagnostic,
             pane_recovery_diagnostics::read_pane_recovery_diagnostics,
+            dictation_diagnostics::read_dictation_diagnostics,
             error_report::save_error_report_bundle,
             agent_pull_request,
             agent_pull_request_create,

@@ -4,8 +4,8 @@
 //! others knowing: an [`Engine`] turns speech into words, an [`AudioSource`]
 //! says where the speech comes from, and a [`Fetch`] brings a model's file.
 //! [`Dictation`] ties one of each into the only flow the app needs: start,
-//! then stop and read what was said. Another engine is another [`Engine`] that
-//! the app hands over.
+//! follow the words with [`Dictation::progress`], then stop. Another engine
+//! is another [`Engine`] that the app hands over.
 
 mod audio;
 mod engine;
@@ -14,6 +14,7 @@ mod error;
 mod heard;
 #[cfg(all(unix, feature = "helper"))]
 pub mod helper;
+mod live;
 #[cfg(feature = "microphone")]
 mod microphone;
 mod model;
@@ -23,10 +24,11 @@ mod source;
 mod whisper;
 
 pub use audio::{SPEECH_RATE, Speech};
-pub use engine::{Engine, Transcriber, Transcript};
-pub use error::DictationError;
+pub use engine::{Engine, Reading, Transcriber, Transcript};
+pub use error::{DictationError, DictationFault};
 #[cfg(any(feature = "microphone", all(unix, feature = "helper")))]
-pub use heard::{Format, Listener};
+pub use heard::{FaultSink, Format, Listener};
+pub use live::LiveText;
 #[cfg(feature = "microphone")]
 pub use microphone::Microphone;
 pub use model::{Fetch, ModelDescriptor, ModelStore};
