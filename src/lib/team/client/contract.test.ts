@@ -48,6 +48,15 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 		expect(result).not.toHaveProperty("messages.0.receipt");
 	});
 
+it.each([true, false])("keeps the server's retraction status when taken is %s", (retractionTaken) => {
+	const agentDelivery = { previouslyTaken: true, retractionTaken };
+	const result = readHostAnswer({ answer: "messages", with: {
+		messages: [{ id: "m", conversation: "c", seq: 1, author: "p", body: "", mentions: [], clientId: "q", createdAtMs: 1, deletedAtMs: 2, replies: 0 }],
+		more: false, agentDeliveries: [{ seq: 1, ...agentDelivery }],
+	} }, () => "local");
+	expect(result).toMatchObject({ messages: [{ agentDelivery }] });
+});
+
 it("reads optional quiet interim progress on a personal message page and ignores malformed fields", () => {
 	const result = readHostAnswer({
 		answer: "messages",

@@ -5,7 +5,7 @@ import { count, each, record, text } from "@/lib/team/client/wireReaders";
 import type { TeamConversationProgress, TeamMessage } from "@/lib/team/teamModel";
 
 /** `messages` with the receipt the page's `receipts` holds for each. */
-function withReceipts(messages: readonly TeamMessage[], receipts: unknown): TeamMessage[] {
+function withReceipts(messages: readonly TeamMessage[], receipts: unknown, deliveries: unknown): TeamMessage[] {
 	const bySeq = new Map(each(receipts, (item) => {
 		const receipt = record(item);
 		if (!receipt || !count(receipt.seq)) return undefined;
@@ -13,9 +13,16 @@ function withReceipts(messages: readonly TeamMessage[], receipts: unknown): Team
 		if (status !== "sent" && status !== "read" && status !== "answered") return undefined;
 		return { seq: receipt.seq, status } as const;
 	}).map(({ seq, status }) => [seq, status] as const));
+	const agents = new Map(each(deliveries, (item) => {
+		const row = record(item);
+		if (!row || !count(row.seq) || typeof row.previouslyTaken !== "boolean") return undefined;
+		const { seq, previouslyTaken, retractionTaken } = row;
+		return { seq, delivery: { previouslyTaken, ...(typeof retractionTaken === "boolean" ? { retractionTaken } : {}) } };
+	}).map(({ seq, delivery }) => [seq, delivery] as const));
 	return messages.map((message) => {
 		const receipt = bySeq.get(message.seq);
-		return receipt ? { ...message, receipt } : message;
+		const agentDelivery = agents.get(message.seq);
+		return { ...message, ...(receipt ? { receipt } : {}), ...(agentDelivery ? { agentDelivery } : {}) };
 	});
 }
 
@@ -47,7 +54,7 @@ export function readPersonalMessagePage<Checked>(
 	const progress = readConversationProgress(body.progress);
 	return {
 		answer: "messages" as const,
-		messages: withReceipts(each(body.messages, readOne), body.receipts),
+		messages: withReceipts(each(body.messages, readOne), body.receipts, body.agentDeliveries),
 		...(progress ? { progress } : {}),
 		more: body.more === true,
 		...(count(body.missing) ? { missing: body.missing } : {}),
