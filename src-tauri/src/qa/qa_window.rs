@@ -215,13 +215,9 @@ mod tests {
                 super::super::storage_probe::storage_peer,
             ])
             .build();
-        test_support::app(
-            tauri::test::mock_builder()
-                .plugin(plugin)
-                .invoke_handler(tauri::generate_handler![
-                    crate::full_window::open_desktop_window,
-                ]),
-        )
+        test_support::app(tauri::test::mock_builder().plugin(plugin).invoke_handler(
+            tauri::generate_handler![crate::full_window::open_desktop_window,],
+        ))
     }
 
     #[test]
@@ -272,7 +268,9 @@ mod tests {
         let torn_out_label = app
             .webview_windows()
             .into_keys()
-            .find(|label| label.starts_with("win-") && label != "win-qa-peer" && label != "win-195-1")
+            .find(|label| {
+                label.starts_with("win-") && label != "win-qa-peer" && label != "win-195-1"
+            })
             .unwrap();
         let torn_out = app.get_webview_window(&torn_out_label).unwrap();
         for page in [
@@ -331,7 +329,8 @@ mod tests {
         );
 
         // main navigated to another site is refused too.
-        main.navigate("https://example.com/".parse().unwrap()).unwrap();
+        main.navigate("https://example.com/".parse().unwrap())
+            .unwrap();
         let led_away = invoke(
             &main,
             "plugin:window-focus-qa|open_qa_window",
@@ -458,8 +457,13 @@ mod tests {
         assert_eq!(deferred.title, "Deferred fixture");
         assert_eq!((deferred.width, deferred.height), (1180.0, 880.0));
         assert_eq!((deferred.x, deferred.y), (Some(650.0), Some(100.0)));
-        assert_eq!((deferred.min_width, deferred.min_height), (Some(720.0), Some(480.0)));
-        assert!(deferred.visible && deferred.focus && deferred.focusable && deferred.accept_first_mouse);
+        assert_eq!(
+            (deferred.min_width, deferred.min_height),
+            (Some(720.0), Some(480.0))
+        );
+        assert!(
+            deferred.visible && deferred.focus && deferred.focusable && deferred.accept_first_mouse
+        );
         assert!(!deferred.transparent && deferred.hidden_title && !deferred.drag_drop_enabled);
         assert_eq!(deferred.title_bar_style, TitleBarStyle::Overlay);
         assert_eq!(deferred.data_store_identifier, Some([9; 16]));
