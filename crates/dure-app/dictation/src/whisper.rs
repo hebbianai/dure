@@ -2,7 +2,9 @@ use std::ffi::c_void;
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
-use crate::{DictationError, Engine, ModelDescriptor, Speech, Stop, Transcriber, Transcript};
+use crate::{
+    DictationError, Engine, ModelDescriptor, Reading, Speech, Stop, Transcriber, Transcript,
+};
 
 /// OpenAI's Whisper run by whisper.cpp: one multilingual model that hears
 /// which language is spoken, so Korean and English need no switch.
@@ -65,16 +67,49 @@ struct WhisperTranscriber {
 }
 
 impl Transcriber for WhisperTranscriber {
-    fn transcribe(&mut self, speech: &Speech, stop: &Stop) -> Result<Transcript, DictationError> {
+    fn transcribe(
+        &mut self,
+        speech: &Speech,
+        reading: Reading,
+        stop: &Stop,
+    ) -> Result<Transcript, DictationError> {
         let failed =
             |error: whisper_rs::WhisperError| DictationError::EngineFailed(error.to_string());
         let mut state = self.context.create_state().map_err(failed)?;
-        let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: 5,
-            patience: -1.0,
-        });
-        // The language is heard, not told: this is the whole point.
-        params.set_language(Some("auto"));
+        let threads = std::thread::available_parallelism()
+            .map_or(4, usize::from)
+            .min(MOST_THREADS);
+        let mut params = match reading {
+            Reading::Preview => {
+                let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+                params.set_temperature_inc(0.0);
+                params.set_single_segment(true);
+                params
+            }
+            Reading::Phrase { .. } => FullParams::new(SamplingStrategy::BeamSearch {
+                beam_size: 5,
+                patience: -1.0,
+            }),
+        };
+        // For short, ambiguous speech only, use the last language as a tie-breaker.
+        let language = if let Reading::Phrase {
+            previous_language: Some(ref last),
+        } = reading
+            && speech.samples().len() < 3 * crate::SPEECH_RATE as usize
+        {
+            state
+                .pcm_to_mel(speech.samples(), threads)
+                .map_err(failed)?;
+            let (best, scores) = state.lang_detect(0, threads).map_err(failed)?;
+            if scores[best as usize] < 0.5 {
+                last.as_str()
+            } else {
+                whisper_rs::get_lang_str(best).unwrap_or("auto")
+            }
+        } else {
+            "auto"
+        };
+        params.set_language(Some(language));
         params.set_translate(false);
         // Each dictation stands alone; what was said before is not a hint.
         params.set_no_context(true);
@@ -84,9 +119,6 @@ impl Transcriber for WhisperTranscriber {
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
-        let threads = std::thread::available_parallelism()
-            .map_or(4, usize::from)
-            .min(MOST_THREADS);
         params.set_n_threads(threads as i32);
         // SAFETY: `stop` outlives `state`, the only one that asks it.
         unsafe {

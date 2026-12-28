@@ -870,3 +870,50 @@ async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
         assert_eq!(agy.attempts().await.len(), 1);
     }
 }
+
+/// A model picked inside agy counts from the next prompt on, though that turn
+/// ran out of quota before a reply: the group of the picked model is judged,
+/// not that of the model Dure started the agent with.
+#[tokio::test]
+async fn the_group_of_a_model_picked_inside_the_terminal_is_judged() {
+    let (now_s, resets_s) = now_and_an_hour();
+    let mut agy = agy("claude-sonnet-5-6").await;
+    agy.hosts.converse("g").await;
+    let logs = agy
+        .home
+        .join("accounts/antigravity-account-a/.gemini/antigravity-cli/brain")
+        .join("g-conversation/.system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let prompt = json!({"source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+        "created_at": "2026-12-28T02:01:00Z",
+        "content": "<USER_REQUEST>\ngo\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user \
+            changed setting `Model Selection` from Claude Sonnet 5.6 to Gemini 4 Neon (High). \
+            No need to comment on this change.\n</USER_SETTINGS_CHANGE>"});
+    fs::write(logs.join("transcript_full.jsonl"), format!("{prompt}\n")).unwrap();
+    let used = |gemini, other| {
+        [
+            ("Gemini Models", "5h", gemini, Some(resets_s)),
+            ("Claude and GPT models", "5h", other, Some(resets_s)),
+        ]
+    };
+    agy.show(error_without_a_reason("attention-3"));
+    agy.recover(false, true).await;
+
+    // Only the group Dure started the agent in is full: not its limit.
+    agy.read_usage(now_s - 60, &used(40.0, 100.0));
+    assert_eq!(agy.limit().await, None);
+    agy.advance().await.unwrap();
+    assert!(agy.attempts().await.is_empty());
+
+    agy.read_usage(now_s - 30, &used(100.0, 40.0));
+    assert_eq!(
+        agy.limit().await.unwrap().resets_at_ms,
+        Some(resets_s * 1000)
+    );
+    agy.advance().await.unwrap();
+    let attempts = agy.attempts().await;
+    assert_eq!(
+        attempts[0].native_failure.limit_resets_at_ms,
+        Some(resets_s * 1000)
+    );
+}

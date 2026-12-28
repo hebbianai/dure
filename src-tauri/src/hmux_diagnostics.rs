@@ -279,6 +279,8 @@ fn append_events_json(
         "webviewEvents": crate::webview_diagnostics::retained_events(journal.as_ref()),
         crate::pane_recovery_diagnostics::JOURNAL_KEY:
             crate::pane_recovery_diagnostics::retained_events(journal.as_ref()),
+        crate::dictation_diagnostics::JOURNAL_KEY:
+            crate::dictation_diagnostics::retained_events(journal.as_ref()),
     }))
     .map(|content| format!("{content}\n"))
     .map_err(|error| error.to_string())
@@ -385,6 +387,25 @@ mod tests {
         .unwrap();
         let journal: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(journal["paneRecoveryEvents"], serde_json::json!([row]));
+    }
+
+    #[test]
+    fn hmux_writes_preserve_dictation_records() {
+        let row = serde_json::json!({
+            "fault": "xrun", "firstSeenMs": 1, "lastSeenMs": 2, "count": 2,
+        });
+        let seed = serde_json::json!({
+            "schemaVersion": 2, "events": [], "incidents": [], "dictationEvents": [row],
+        })
+        .to_string();
+        let raw = append_events_json(
+            &seed,
+            vec![serde_json::json!({ "code": "hmux_transport_closed" })],
+            "now",
+        )
+        .unwrap();
+        let journal: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(journal["dictationEvents"], serde_json::json!([row]));
     }
 
     #[test]

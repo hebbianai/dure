@@ -6,8 +6,8 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{sleep, timeout};
 
 use crate::{
-    account_usage, agent_conversation_api, agent_spawn_discard, agent_start, client_link,
-    client_outbox, folder_questions, signed_folder_trust, storage_api,
+    account_usage, agent_compaction, agent_conversation_api, agent_spawn_discard, agent_start,
+    client_link, client_outbox, folder_questions, signed_folder_trust, storage_api,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,7 +96,7 @@ pub(super) fn policy_for(
         },
         // Where a start may run is asked of Git, GitHub and the provider, and
         // is answered as unknown after that long.
-        agent_start::CHOOSE_PLACE => RequestExecutionPolicy {
+        agent_start::CHOOSE_PLACE | agent_start::CLOUD_OFFER => RequestExecutionPolicy {
             response_deadline: request_deadline.saturating_add(agent_start::CHOOSE_PLACE_CHECKS),
             action: ResponseDeadlineAction::CancelOperation,
         },
@@ -118,6 +118,7 @@ pub(super) fn policy_for(
         | "agent_runtime.wake"
         | "agent_runtime.stop"
         | "agent_runtime.remove"
+        | agent_compaction::handover::OPERATION
         | agent_conversation_api::RECOVER_OPERATION
         | agent_conversation_api::START_TURN_OPERATION
         | agent_conversation_api::CONTINUE_TURN_OPERATION
@@ -231,9 +232,11 @@ mod tests {
     fn choosing_a_place_answers_before_its_request_ends() {
         let request = Duration::from_secs(20);
         let workflow = Duration::from_secs(180);
-        let choose = policy_for(agent_start::CHOOSE_PLACE, request, workflow);
-        assert!(choose.response_deadline > agent_start::CHOOSE_PLACE_CHECKS);
-        assert!(choose.response_deadline <= longest_response_deadline(request, workflow));
+        for operation in [agent_start::CHOOSE_PLACE, agent_start::CLOUD_OFFER] {
+            let choose = policy_for(operation, request, workflow);
+            assert!(choose.response_deadline > agent_start::CHOOSE_PLACE_CHECKS);
+            assert!(choose.response_deadline <= longest_response_deadline(request, workflow));
+        }
     }
 
     #[test]
@@ -345,6 +348,7 @@ mod tests {
             "agent_runtime.wake",
             "agent_runtime.stop",
             "agent_runtime.remove",
+            agent_compaction::handover::OPERATION,
             agent_conversation_api::RECOVER_OPERATION,
             agent_conversation_api::START_TURN_OPERATION,
             agent_conversation_api::CONTINUE_TURN_OPERATION,

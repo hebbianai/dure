@@ -19,9 +19,12 @@ impl Speech {
     /// Mixes the channels down, resamples to [`SPEECH_RATE`] and leaves out the
     /// quiet before and after the voice.
     pub fn from_captured(captured: &Captured) -> Self {
+        Self::from_prefix(captured, captured.samples.len())
+    }
+
+    pub(crate) fn from_prefix(captured: &Captured, end: usize) -> Self {
         let channels = usize::from(captured.channels.max(1));
-        let mono: Vec<f32> = captured
-            .samples
+        let mono: Vec<f32> = captured.samples[..end]
             .chunks_exact(channels)
             .map(|frame| frame.iter().sum::<f32>() / channels as f32)
             .collect();
@@ -30,6 +33,15 @@ impl Speech {
             captured.sample_rate,
             SPEECH_RATE,
         )))
+    }
+
+    // A short word after a pause belongs to a longer recording.
+    // Restore enough quiet for the click filter and the engine's minimum input.
+    pub(crate) fn after_pause(mut self) -> Self {
+        if !self.0.is_empty() && self.0.len() < SHORTEST_SPEECH_SAMPLES {
+            self.0.resize(SHORTEST_SPEECH_SAMPLES, 0.0);
+        }
+        self
     }
 
     pub fn samples(&self) -> &[f32] {
@@ -48,9 +60,50 @@ impl Speech {
 
 /// How loud each moment is, a moment being as long as the shortest word.
 fn loudness(samples: &[f32]) -> impl DoubleEndedIterator<Item = f32> + ExactSizeIterator + '_ {
-    samples
-        .chunks(SHORTEST_SPEECH_SAMPLES)
-        .map(|moment| (moment.iter().map(|s| s * s).sum::<f32>() / moment.len() as f32).sqrt())
+    samples.chunks(SHORTEST_SPEECH_SAMPLES).map(rms)
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+/// Scan complete 20 ms frames once, even if a device splits a frame across
+/// callbacks. A continuous speaker may only leave short gaps between words.
+#[derive(Default)]
+pub(crate) struct Pause {
+    scanned: usize,
+    quiet: usize,
+    waiting_for_voice: bool,
+}
+
+impl Pause {
+    // Leave the reader free for a pause instead of starting a guess in quiet.
+    pub fn quiet(&self) -> bool {
+        self.waiting_for_voice || self.quiet >= 8
+    }
+
+    pub fn boundary(&mut self, sound: &Captured) -> Option<usize> {
+        let frame = (sound.sample_rate as usize / 50).max(1) * usize::from(sound.channels.max(1));
+        for moment in sound.samples[self.scanned..].chunks_exact(frame) {
+            self.scanned += frame;
+            if rms(moment) >= SILENCE_RMS {
+                self.waiting_for_voice = false;
+                self.quiet = 0;
+                continue;
+            }
+            if self.waiting_for_voice {
+                continue;
+            }
+            self.quiet += 1;
+            // Prefer a 600 ms pause. After ten seconds accept a shorter
+            // 80 ms gap, without ever cutting through continuous voice.
+            if self.quiet >= 30 || (self.scanned >= frame * 500 && self.quiet >= 4) {
+                self.waiting_for_voice = true;
+                return Some(self.scanned);
+            }
+        }
+        None
+    }
 }
 
 /// An engine fills a long quiet with words nobody said. One quiet moment stays
