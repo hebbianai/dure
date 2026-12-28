@@ -454,6 +454,65 @@ describe("quick-dispatch intent journal", () => {
 		expect(readQuickDispatchIntents()).toEqual([old, fresh]);
 	});
 
+	it("only the first window can replace the unsent message on the same sign-in failure", async () => {
+		const { intentId } = await beginQuickDispatchIntent(input);
+		await claimQuickDispatchStart(intentId, "app");
+		await pinQuickDispatchIntentResolution(intentId, {
+			resolvedName: "agent",
+			resolvedBaseSha: "a".repeat(40),
+			resolvedSetupCommand: "setup",
+		});
+		const fail = () =>
+			failQuickDispatchIntent(intentId, {
+				code: "account_server_sign_in_needed",
+				message: "Sign in",
+				atMs: 123,
+			});
+		await fail();
+		const [expected] = readQuickDispatchIntents();
+		const edit = (promptText: string) =>
+			reopenQuickDispatchIntent(intentId, undefined, {
+				expected,
+				promptText,
+				attachmentPaths: ["/uploaded"],
+				stillCurrent: () => true,
+			});
+		const first = edit("new words");
+		const second = edit("stale words");
+		const saved = await first;
+		await expect(second).rejects.toThrow();
+		expect(saved).toMatchObject({
+			intentId,
+			state: "pending",
+			startedBy: "app",
+			resolvedName: "agent",
+			resolvedBaseSha: "a".repeat(40),
+			resolvedSetupCommand: "setup",
+			promptText: "new words",
+			attachmentPaths: ["/uploaded"],
+		});
+		expect(readQuickDispatchIntents()).toEqual([saved]);
+		await fail();
+		await expect(edit("stale again")).rejects.toThrow();
+		expect(readQuickDispatchIntents()[0].promptText).toBe("new words");
+	});
+
+	it("never replaces another kind of failure with an edited message", async () => {
+		const { intentId } = await beginQuickDispatchIntent(input);
+		await claimQuickDispatchStart(intentId, "app");
+		await failQuickDispatchIntent(intentId, { code: "other", message: "Other", atMs: 123 });
+		const [expected] = readQuickDispatchIntents();
+		await expect(
+			reopenQuickDispatchIntent(intentId, undefined, {
+				expected,
+				promptText: "changed",
+				attachmentPaths: [],
+				stillCurrent: () => true,
+			}),
+		).rejects.toThrow();
+		expect(readQuickDispatchIntents()).toEqual([expected]);
+	});
+
 	it("refuses to reopen a start whose message might already be there", async () => {
 		const { intentId } = await beginQuickDispatchIntent(input);
 		await failQuickDispatchIntent(intentId, {

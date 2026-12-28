@@ -259,6 +259,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.backendWindows": "Dure on Windows can't set up a backend on {host} yet.",
 	"work.new.startInTerminal": "Start in a terminal",
 	"work.new.terminalCheckout": "Choose the folder itself or a new worktree from the current commit to start in a terminal.",
+	"work.new.serverSignInRetry": "Then try again to send your message.",
+	"work.new.terminalPinned": "Restore the original settings to send to this agent, or close this request to start another agent.",
 	"work.new.terminalSetting": "Choose a different {setting} setting to start in a terminal.",
 	"work.new.terminalReportsTo": "An agent started in a terminal can’t report to another agent.",
 	"work.new.limit": "This account is at its limit",

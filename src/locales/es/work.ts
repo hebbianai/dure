@@ -260,6 +260,8 @@ export const work: Record<string, string> = {
 	"work.new.backendWindows": "Dure para Windows aún no puede configurar un backend en {host}.",
 	"work.new.startInTerminal": "Iniciar en una terminal",
 	"work.new.terminalCheckout": "Para iniciar en una terminal, elige la propia carpeta o un worktree nuevo a partir del commit actual.",
+	"work.new.serverSignInRetry": "Después, vuelve a intentarlo para enviar tu mensaje.",
+	"work.new.terminalPinned": "Restablece la configuración original para enviar el mensaje a este agente o cierra esta solicitud para iniciar otro.",
 	"work.new.terminalSetting": "Para iniciar en una terminal, cambia la configuración de {setting}.",
 	"work.new.terminalReportsTo": "Un agente que se inicia en una terminal no puede reportar a otro agente.",
 	"work.new.limit": "Esta cuenta ha alcanzado su límite",

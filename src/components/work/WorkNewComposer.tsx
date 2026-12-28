@@ -59,7 +59,7 @@ import {
 } from "@/lib/team/composerDrafts";
 import { conversationKey, type TeamDraftFile } from "@/lib/team/teamModel";
 import { NEW_AGENT_DRAFT, appendNewAgentDraft } from "@/lib/work/newAgentDraft";
-import { startWorkNewTerminal } from "@/lib/work/startWorkNewTerminal";
+import { useWorkNewTerminal } from "./useWorkNewTerminal";
 import { usesIsolatedWorktree } from "@/lib/work/newAgentCheckout";
 import {
 	NewAgentNotStarted,
@@ -340,8 +340,16 @@ function NewComposer({
 	});
 	// Keep the meter’s warning even on a backend without account previews.
 	const blocked = state.offline || (state.limited && !state.choices.accountChoice);
-	const cannotStart = Boolean(state.backendSetup) ||
-		(!state.attempt && (state.checkingBackend || Boolean(problem) || blocked || state.environments?.loading));
+	const terminal = useWorkNewTerminal(state, draft, attachments.pending, openFolderPicker, (message) => {
+		setCause(undefined);
+		setFailedFor(undefined);
+		setError(message);
+		setInstalled(undefined);
+	});
+	const cannotStart = terminal.waiting
+		? terminal.disabled
+		: Boolean(state.backendSetup) ||
+			(!state.attempt && (state.checkingBackend || Boolean(problem) || blocked || state.environments?.loading));
 	const submit = async () => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
@@ -353,6 +361,7 @@ function NewComposer({
 			(!state.attempt && attachments.deferSubmit())
 		)
 			return;
+		if (terminal.waiting) return terminal.start();
 		const attempt = state.attempt ?? {
 			...state.choices,
 			// What the menu doesn't offer here isn't sent either.
@@ -510,14 +519,8 @@ function NewComposer({
 							<WorkNewBackendLine
 								key={state.backendSetup.host.id}
 								{...state.backendSetup}
-								disabled={draft.sending || Boolean(state.attempt) || attachments.pending ||
-									(!draft.body.trim() && !draft.files.length)}
-								onStart={() => void startWorkNewTerminal(state.isRepo, openFolderPicker, (message) => {
-									setCause(undefined);
-									setFailedFor(undefined);
-									setError(message);
-									setInstalled(undefined);
-								})}
+								disabled={terminal.disabled}
+								onStart={terminal.start}
 							/>
 						)}
 						{showMissingLocalProviderBanner && (
@@ -606,6 +609,7 @@ function NewComposer({
 							</p>
 						)}
 						<WorkNewRecovery
+							terminal={terminal}
 							state={state}
 							cause={cause}
 							failure={failureDetails && error ? { text: error, details: failureDetails } : undefined}

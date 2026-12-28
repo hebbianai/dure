@@ -4,9 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	completeQuickDispatchIntent,
 	readQuickDispatchIntents,
+	reopenQuickDispatchIntent,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import { followQuickDispatchIntents, runQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchRun";
-import { setLang, t } from "@/lib/i18n";
+import { buildQuickDispatchPrompt } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
+import { ensureRemoteManagedAgentRuntime } from "@/lib/sessions/launch/remoteManagedAgentRuntime";
+import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
 import { draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { NEW_AGENT_DRAFT, type NewAgentChoices } from "@/lib/work/newAgentDraft";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -23,6 +26,8 @@ import { anotherWindowsTurn } from "@/test/anotherWindowsTurn";
 import { WorkNewComposer } from "./WorkNewComposer";
 
 const edge = vi.hoisted(() => ({
+	overlay: vi.fn(),
+	copy: vi.fn(),
 	browse: vi.fn(),
 	inspect: vi.fn(),
 	save: vi.fn(),
@@ -64,12 +69,8 @@ vi.mock("@/lib/ipc", async (original) => ({
 	remoteHmuxManagedCreateAdvance: edge.create,
 	remoteHmuxInitialAgentPrompt: edge.prompt,
 	remoteHmuxCatalog: edge.catalog,
-	sshPrepareAccountOverlay: async () => {
-		throw new Error("remote_credential_unavailable");
-	},
-	sshCopyAccount: async () => {
-		throw new Error("remote_credential_copy_needs_choice");
-	},
+	sshPrepareAccountOverlay: edge.overlay,
+	sshCopyAccount: edge.copy,
 }));
 vi.mock("@/lib/workspace/dock", async (original) => ({
 	...(await original<typeof import("@/lib/workspace/dock")>()),
@@ -154,6 +155,8 @@ beforeEach(async () => {
 	setLang("en");
 	localStorage.removeItem(journal);
 	vi.resetAllMocks();
+	edge.overlay.mockRejectedValue(new Error("remote_credential_unavailable"));
+	edge.copy.mockRejectedValue(new Error("remote_credential_copy_needs_choice"));
 	edge.defaults.mockResolvedValue({
 		backend: { id: "local", generation: "one" },
 		result: {
@@ -174,6 +177,7 @@ beforeEach(async () => {
 	edge.provision.mockImplementation(async ({ worktreePath }) => ["make worktree", worktreePath]);
 	edge.save.mockResolvedValue(["/saved/log.txt"]);
 	edge.create.mockImplementation(async (request) => created(request));
+	edge.prompt.mockResolvedValue({});
 	await durableAppStorage.transact(DURABLE_APP_STORE_NAME, () => ({
 		value: {
 			version: PERSIST_VERSION,
@@ -202,7 +206,7 @@ async function show(patch: Partial<NewAgentChoices> = {}) {
 	useWorkNewStore.setState({ choices: { ...choices, ...patch } });
 	render(<WorkNewComposer />);
 	await act(async () => {});
-	return button();
+	return button(t("work.new.startInTerminal"));
 }
 async function press(start = button()) {
 	await act(async () => void fireEvent.click(start));
@@ -473,6 +477,10 @@ it("opens the registered agent's pane for server sign-in and keeps showing the u
 	expect(useWorkNewStore.getState().open).toBe(true);
 	expect(document.body.textContent).toContain("“Work” isn't signed in on");
 	expect(button(t("common.retry")).disabled).toBe(false);
+	expect(draft()).toMatchObject(note);
+	expect(box().value).toBe(note.body);
+	expect(send().hasAttribute("aria-disabled")).toBe(false);
+	expect(button().disabled).toBe(false);
 	expect(edge.signInPane).toHaveBeenCalledWith(
 		"space",
 		expect.objectContaining({ credentialId: "acc-work" }),
@@ -483,6 +491,346 @@ it("opens the registered agent's pane for server sign-in and keeps showing the u
 		failure: { code: "account_server_sign_in_needed" },
 	});
 });
+
+const login = { id: "acc-work", name: "Work", provider: "codex" as const, dir: "/accounts/codex-work" };
+const send = () => button(t("agents.chat.send"));
+const box = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: t("agents.chat.composerLabel") });
+const retry = () => button(t("common.retry"));
+const extra = { ...note.files[0], fileName: "extra.txt", dataB64: "Yg==" };
+async function waiting(patch: Partial<NewAgentChoices> = {}) {
+	useStore.setState({ accounts: [login] });
+	await press(await show({ accountId: login.id, ...patch }));
+	expect(edge.create).not.toHaveBeenCalled();
+	expect(useStore.getState().agents).toHaveLength(1);
+	return intents()[0];
+}
+
+it("keeps the message visible while the server checks the account", async () => {
+	useStore.setState({ accounts: [login] });
+	const checking = deferred<void>();
+	edge.overlay.mockImplementationOnce(async () => {
+		await checking.promise;
+		throw new Error("remote_credential_unavailable");
+	});
+	fireEvent.click(await show({ accountId: login.id }));
+	await waitFor(() => expect(edge.overlay).toHaveBeenCalledOnce());
+	const visible = { body: box().value, files: draft().files };
+	await act(async () => checking.resolve());
+	await waitFor(() => expect(draft().sending).toBe(false));
+	expect(visible).toEqual(note);
+	expect(draft()).toMatchObject(note);
+	expect(useStore.getState().agents).toHaveLength(1);
+	expect(edge.create).not.toHaveBeenCalled();
+});
+
+it.each(["en", "ko"] as const)("explains both refusals only in New (%s)", async (lang) => {
+	await ensureLangLoaded(lang);
+	setLang(lang);
+	useStore.setState({ accounts: [login] });
+	await show({ accountId: login.id });
+	const suffix =
+		lang === "ko" ? "그런 다음 다시 시도하면 메시지를 보냅니다." : "Then try again to send your message.";
+	for (const canCopy of [true, false]) {
+		if (!canCopy) edge.copy.mockRejectedValueOnce(new Error("credential_transfer_unavailable"));
+		await press(button(t("work.new.startInTerminal")));
+		const plain = t(canCopy ? "agents.serverSignIn.refused" : "agents.serverSignIn.refusedNothingToCopy", {
+			account: login.name,
+			host: host.name,
+		});
+		expect(intents()[0].failure?.message).toBe(plain);
+		expect(document.body.textContent).toContain(`${plain} ${suffix}`);
+		expect(box().value).toBe(note.body);
+		expect(useStore.getState().agents).toHaveLength(1);
+	}
+});
+
+it("shows the whole sign-in request in the window's language without rewriting it", async () => {
+	const original = await waiting();
+	cleanup();
+	await ensureLangLoaded("ko");
+	setLang("ko");
+	render(<WorkNewComposer />);
+	await act(async () => {});
+	const plain = t("agents.serverSignIn.refused", { account: login.name, host: host.name });
+	expect(document.body.textContent).toContain(`${plain} 그런 다음 다시 시도하면 메시지를 보냅니다.`);
+	expect(intents()).toEqual([original]);
+});
+
+it.each(["Send", "Enter", "terminal", "retry"])(
+	"sends the visible draft once after sign-in via %s",
+	async (action) => {
+		const original = await waiting({ checkouts: undefined });
+		const edited = action !== "Send";
+		const body = edited ? "These are the new words" : note.body;
+		if (edited) fireEvent.change(box(), { target: { value: body } });
+		if (action === "Enter") act(() => change({ files: [] }));
+		if (action === "terminal" || action === "retry") {
+			act(() => change({ files: action === "terminal" ? [...draft().files, extra] : [extra] }));
+			edge.save.mockResolvedValueOnce(["/more/extra.txt"]);
+		}
+		edge.overlay.mockResolvedValue({});
+		const release = deferred<void>();
+		edge.create.mockImplementationOnce(async (request) => {
+			await release.promise;
+			return created(request);
+		});
+		const submit =
+			action === "Enter"
+				? () => fireEvent.keyDown(box(), { key: "Enter" })
+				: () => fireEvent.click(action === "retry" ? retry() : action === "terminal" ? button() : send());
+		submit();
+		fireEvent.click(button());
+		await waitFor(() => expect(edge.create).toHaveBeenCalledOnce());
+		const paths =
+			action === "Enter"
+				? []
+				: action === "terminal"
+					? ["/saved/log.txt", "/more/extra.txt"]
+					: action === "retry"
+						? ["/more/extra.txt"]
+						: ["/saved/log.txt"];
+		const { failure: _failure, ...pinned } = original;
+		expect(intents()).toEqual([
+			{
+				...pinned,
+				state: "pending",
+				createdAtMs: expect.any(Number),
+				promptText: body,
+				attachmentPaths: paths,
+			},
+		]);
+		expect(box().value).toBe(body);
+		expect(edge.provision).toHaveBeenCalledOnce();
+		expect(edge.save).toHaveBeenCalledTimes(paths.includes("/more/extra.txt") ? 2 : 1);
+		if (paths.includes("/more/extra.txt"))
+			expect(edge.save.mock.calls[1][1]).toEqual([{ fileName: "extra.txt", dataB64: "Yg==" }]);
+		const [request] = edge.create.mock.calls[0];
+		expect(request.initialPrompt).toBe(buildQuickDispatchPrompt(body, paths));
+		expect(request.sessionId).toBe(`agent-${original.intentId}`);
+		await act(async () => release.resolve());
+		await waitFor(() => expect(draft().sending).toBe(false));
+		expect(started().id).toBe(request.sessionId);
+		expect(edge.prompt).not.toHaveBeenCalled();
+	},
+);
+
+it("recovers the last saved edit and server files once on restart and keeps later edits", async () => {
+	const original = await waiting();
+	act(() => change({ body: "Saved edit", files: [extra] }));
+	edge.save.mockResolvedValueOnce(["/more/extra.txt"]);
+	await press(retry());
+	expect(intents()[0]).toMatchObject({
+		intentId: original.intentId,
+		promptText: "Saved edit",
+		attachmentPaths: ["/more/extra.txt"],
+	});
+	cleanup();
+	await durableAppStorage.flush();
+	await rehydrateAppStoreFromDurableStorage();
+	useStore.setState({ accounts: [login] });
+	useComposerDrafts.setState({ drafts: new Map() });
+	useWorkNewStore.setState({ open: false, choices: null });
+	render(<WorkNewComposer />);
+	await waitFor(() => expect(box().value).toBe("Saved edit"));
+	expect(draft().files.map((file) => file.fileName)).toEqual(["extra.txt"]);
+	expect(useWorkNewStore.getState().choices).toMatchObject({
+		...choices,
+		accountId: login.id,
+		accountChoice: "fixed",
+	});
+	act(() => change({ body: "Typed after restart" }));
+	cleanup();
+	render(<WorkNewComposer />);
+	await act(async () => {});
+	expect(box().value).toBe("Typed after restart");
+	expect(draft().files).toHaveLength(1);
+	edge.overlay.mockResolvedValue({});
+	await press(send());
+	expect(edge.save).toHaveBeenCalledTimes(2);
+	expect(edge.create).toHaveBeenCalledOnce();
+	expect(edge.create.mock.calls[0][0].initialPrompt).toBe(
+		buildQuickDispatchPrompt("Typed after restart", ["/more/extra.txt"]),
+	);
+	expect(started().id).toBe(`agent-${original.intentId}`);
+});
+
+it.each([false, true])(
+	"retires a sent copy in another window without clearing newer text (edited %s)",
+	async (edited) => {
+		const expected = await waiting();
+		edge.overlay.mockResolvedValue({});
+		const release = deferred<void>();
+		edge.create.mockImplementationOnce(async (request) => {
+			await release.promise;
+			return created(request);
+		});
+		let run!: ReturnType<typeof runQuickDispatch>;
+		await act(async () => {
+			const claimed = await reopenQuickDispatchIntent(expected.intentId, undefined, {
+				expected,
+				promptText: "Edited in the other window",
+				attachmentPaths: [],
+				stillCurrent: () => true,
+			});
+			run = runQuickDispatch(claimed);
+		});
+		await waitFor(() => expect(edge.create).toHaveBeenCalledOnce());
+		expect(button().disabled).toBe(true);
+		if (edited) act(() => change({ body: "New words" }));
+		fireEvent.click(button());
+		await act(async () => {
+			release.resolve();
+			await run;
+		});
+		expect(draft().body).toBe(edited ? "New words" : "");
+		if (!edited) {
+			expect(draft().files).toHaveLength(0);
+			expect(button().disabled).toBe(true);
+		}
+		expect(edge.create).toHaveBeenCalledOnce();
+		expect(edge.create.mock.calls[0][0].initialPrompt).toBe("Edited in the other window");
+		expect(useStore.getState().agents.map((a) => a.id)).toEqual([`agent-${expected.intentId}`]);
+	},
+);
+
+it("keeps the same request when a new upload fails or the edited message is too long", async () => {
+	const entry = await waiting();
+	act(() => change({ files: [extra] }));
+	edge.save.mockResolvedValueOnce([]);
+	await press(retry());
+	expect(draft().files).toEqual([extra]);
+	expect(intents()).toEqual([entry]);
+	act(() => change({ body: "a".repeat(16385) }));
+	await press(send());
+	expect(document.body.textContent).toContain(t("agents.quickDispatch.promptTooLong"));
+	expect(intents()).toEqual([entry]);
+	expect(edge.create).not.toHaveBeenCalled();
+	expect(useStore.getState().agents).toHaveLength(1);
+});
+
+it("does not replace a draft written before recovery", async () => {
+	await waiting();
+	cleanup();
+	change({ body: "Other words", files: [extra] });
+	render(<WorkNewComposer />);
+	await act(async () => {});
+	expect(draft()).toMatchObject({ body: "Other words", files: [extra] });
+	expect(edge.create).not.toHaveBeenCalled();
+});
+
+it("Close leaves the edited text, files and agent and restores the usual Send guard", async () => {
+	const original = await waiting();
+	act(() => change({ body: "Keep this" }));
+	await press(button(t("common.close")));
+	expect(intents()).toEqual([]);
+	expect(draft()).toMatchObject({ ...note, body: "Keep this" });
+	expect(useStore.getState().agents.map((a) => a.id)).toEqual([`agent-${original.intentId}`]);
+	expect(send().getAttribute("aria-disabled")).toBe("true");
+	fireEvent.keyDown(box(), { key: "Enter" });
+	expect(edge.create).not.toHaveBeenCalled();
+});
+
+it.each([
+	{ model: "other" },
+	{ effort: "low" },
+	{ permission: "inherit" as const },
+	{ name: "Another name" },
+])("explains a changed agent setting %j without sending or starting", async (patch) => {
+	const original = await waiting();
+	act(() => useWorkNewStore.getState().change(patch));
+	edge.overlay.mockResolvedValue({});
+	await press(send());
+	expect(document.body.textContent).toContain("Restore the original settings");
+	expect(intents()).toEqual([original]);
+	expect(draft()).toMatchObject(note);
+	expect(edge.create).not.toHaveBeenCalled();
+	expect(useStore.getState().agents).toHaveLength(1);
+});
+
+it.each([
+	{ hostId: other.id },
+	{ projectId: null, folderPath: "/other" },
+	{ provider: "claude" as const },
+	{ accountId: null },
+	{ checkouts: { repo: { kind: "new" as const } } },
+])("never sends a different destination %j to the waiting agent", async (patch) => {
+	const original = await waiting();
+	act(() => useWorkNewStore.getState().change(patch));
+	expect(send().getAttribute("aria-disabled")).toBe("true");
+	fireEvent.keyDown(box(), { key: "Enter" });
+	if ("hostId" in patch) expect(screen.queryByText(t("common.retry"))).toBeNull();
+	else expect(retry().disabled).toBe(true);
+	expect(edge.create).not.toHaveBeenCalled();
+	expect(intents()).toEqual([original]);
+	expect(draft()).toMatchObject(note);
+});
+
+it("respects Close in another window while uploading an edit", async () => {
+	const original = await waiting();
+	const saved = deferred<string[]>();
+	edge.save.mockReturnValueOnce(saved.promise);
+	act(() => change({ body: "Do not send", files: [extra] }));
+	fireEvent.click(retry());
+	await waitFor(() => expect(edge.save).toHaveBeenCalledTimes(2));
+	await act(async () => {
+		await completeQuickDispatchIntent(original.intentId, undefined, original);
+		saved.resolve(["/more/extra.txt"]);
+	});
+	await waitFor(() => expect(draft().sending).toBe(false));
+	expect(intents()).toEqual([]);
+	expect(edge.create).not.toHaveBeenCalled();
+	expect(draft()).toMatchObject({ body: "Do not send", files: [extra] });
+	expect(document.body.textContent).not.toContain(t("work.new.recoverySaveFailed"));
+});
+
+it("keeps a retry that is uploading a new file on its own server", async () => {
+	const original = await waiting();
+	const saved = deferred<string[]>();
+	edge.save.mockReturnValueOnce(saved.promise);
+	act(() => change({ files: [extra] }));
+	fireEvent.click(retry());
+	await waitFor(() => expect(edge.save).toHaveBeenCalledTimes(2));
+	await act(async () => {
+		useWorkNewStore.getState().change({ hostId: other.id });
+		change({ body: "Lab note" });
+		saved.resolve(["/more/extra.txt"]);
+	});
+	await waitFor(() => expect(draft().sending).toBe(false));
+	expect(intents()).toEqual([original]);
+	expect(edge.create).not.toHaveBeenCalled();
+	expect(box().value).toBe("Lab note");
+});
+
+it.each([true, false])(
+	"writes once to an already running agent after sign-in (confirmed %s)",
+	async (confirmed) => {
+		const original = await waiting();
+		edge.overlay.mockResolvedValue({});
+		await act(async () => {
+			await ensureRemoteManagedAgentRuntime(useStore.getState().agents[0], { columns: 120, rows: 30 });
+		});
+		expect(edge.create.mock.calls[0][0].initialPrompt).toBeUndefined();
+		act(() => change({ body: "Now running", files: [] }));
+		if (!confirmed)
+			edge.prompt.mockRejectedValueOnce({
+				code: "lost_reply",
+				deliveryState: "unknown",
+				message: "lost reply",
+			});
+		await press(retry());
+		expect(edge.create).toHaveBeenCalledOnce();
+		expect(edge.prompt).toHaveBeenCalledOnce();
+		expect(edge.prompt.mock.calls[0][0].prompt).toBe("Now running");
+		expect(draft()).toMatchObject({ body: "", files: [] });
+		if (confirmed) expect(started().id).toBe(`agent-${original.intentId}`);
+		else {
+			expect(intents()[0].failure?.doNotReplay).toBe(true);
+			expect(document.body.textContent).toContain(t("work.new.promptUncertain"));
+			expect(screen.queryByText(t("common.retry"))).toBeNull();
+			expect(send().getAttribute("aria-disabled")).toBe("true");
+		}
+	},
+);
 
 it("keeps the pane and offers no replay after an unknown first message delivery", async () => {
 	edge.create.mockImplementationOnce(async (request) => created(request, false));

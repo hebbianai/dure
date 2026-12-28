@@ -260,6 +260,8 @@ export const work: Record<string, string> = {
 	"work.new.backendWindows": "Windows 版 Dure では、まだ {host} にバックエンドを設定できません。",
 	"work.new.startInTerminal": "ターミナルで開始",
 	"work.new.terminalCheckout": "ターミナルで開始するには、フォルダ自体か、現在のコミットから作成する新しいワークツリーを選んでください。",
+	"work.new.serverSignInRetry": "その後、もう一度試すとメッセージが送信されます。",
+	"work.new.terminalPinned": "このエージェントに送信するには元の設定に戻し、別のエージェントを開始するにはこのリクエストを閉じてください。",
 	"work.new.terminalSetting": "ターミナルで開始するには、{setting}の設定を変更してください。",
 	"work.new.terminalReportsTo": "ターミナルで開始するエージェントには、別のエージェントを報告先に指定できません。",
 	"work.new.limit": "このアカウントは上限に達しています",

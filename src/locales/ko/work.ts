@@ -260,6 +260,8 @@ export const work: Record<string, string> = {
 	"work.new.backendWindows": "Windows용 Dure는 아직 {host}에 백엔드를 설정할 수 없습니다.",
 	"work.new.startInTerminal": "터미널에서 시작",
 	"work.new.terminalCheckout": "터미널에서 시작하려면 폴더 자체를 사용하거나 현재 커밋에서 새 워크트리를 만드세요.",
+	"work.new.serverSignInRetry": "그런 다음 다시 시도하면 메시지를 보냅니다.",
+	"work.new.terminalPinned": "이 에이전트에게 메시지를 보내려면 원래 설정으로 되돌리고, 새 에이전트를 시작하려면 이 요청을 닫으세요.",
 	"work.new.terminalSetting": "터미널에서 시작하려면 {setting} 설정을 변경하세요.",
 	"work.new.terminalReportsTo": "터미널에서 시작하는 에이전트는 다른 에이전트에게 보고할 수 없습니다.",
 	"work.new.limit": "이 계정이 사용 한도에 도달했습니다",

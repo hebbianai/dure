@@ -14,6 +14,7 @@ import {
 // quickDispatchNaming.ts precedent), so no t() catalog entries are needed.
 
 import type { DureAgentRunPermissionOverrideV1 } from "@/lib/ipc/dureAgentRun";
+import { serverSignInRefusalKey } from "@/lib/agents/serverSignIn";
 import { supportsCanonicalAgentName } from "@/lib/agents/agentName";
 import { isAgentCredentialReferenceV1 } from "@/lib/agents/chat/agentConversationContract";
 import { nonNegativeInteger, asRecord as record } from "@/lib/payloadGuards";
@@ -489,8 +490,10 @@ export const beginQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
 export const completeQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
 	intentId: string,
 	storage: QuickDispatchIntentStorage | undefined = browserStorage(),
+	expected?: QuickDispatchIntentV1,
 ): void => {
 	const intents = loadIntents(storage);
+	if (expected && !sameFailure(intents.find((one) => one.intentId === intentId), expected)) return;
 	saveIntents(
 		intents.filter((intent) => intent.intentId !== intentId),
 		storage,
@@ -547,20 +550,62 @@ export const takeFailedQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
 	restore(current.failure);
 });
 
+/** Only this refusal leaves an editable message for a registered agent. */
+export function waitingForServerSignIn(intent: QuickDispatchIntentV1): boolean {
+	return (
+		intent.state === "failed" &&
+		intent.startedBy === "app" &&
+		serverSignInRefusalKey(intent.failure?.code) !== undefined &&
+		canRetryQuickDispatchFailure(intent.failure)
+	);
+}
+
+function sameFailure(current: QuickDispatchIntentV1 | undefined, expected: QuickDispatchIntentV1): boolean {
+	return (
+		current?.state === "failed" &&
+		current.intentId === expected.intentId &&
+		current.createdAtMs === expected.createdAtMs &&
+		current.failure?.atMs === expected.failure?.atMs &&
+		current.failure?.code === expected.failure?.code
+	);
+}
+
+/** The failure the editor showed has already been taken up or dismissed. */
+export class QuickDispatchIntentChanged extends Error {}
+
+interface SignInMessage {
+	expected: QuickDispatchIntentV1;
+	promptText: string;
+	attachmentPaths: readonly string[];
+	stillCurrent(): boolean;
+}
+
 /** Takes a failed start up again: it is under way from now on, for every
  *  window. One that is under way stays as it is. */
 export const reopenQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
 	intentId: string,
 	storage: QuickDispatchIntentStorage | undefined = browserStorage(),
+	edit?: SignInMessage,
 ): QuickDispatchIntentV1 => {
 	const intents = loadIntents(storage);
 	const current = intents.find((intent) => intent.intentId === intentId);
+	// Compare and replace under the journal lock. An upload may have taken
+	// long enough for another window to retry (and even fail again).
+	if (edit && (!sameFailure(current, edit.expected) || !edit.stillCurrent()))
+		throw new QuickDispatchIntentChanged("quick_dispatch_intent_changed");
 	if (!current) throw new Error("quick_dispatch_intent_not_found");
+	if (Boolean(edit) !== waitingForServerSignIn(current)) throw new Error("quick_dispatch_intent_invalid_input");
 	if (current.state === "pending") return current;
 	if (!canRetryQuickDispatchFailure(current.failure))
 		throw new Error("quick_dispatch_intent_not_replayable");
 	const { failure: _failure, ...request } = current;
-	const reopened: QuickDispatchIntentV1 = { ...request, createdAtMs: Date.now(), state: "pending" };
+	const reopened: QuickDispatchIntentV1 = {
+		...request,
+		...(edit && { promptText: edit.promptText, attachmentPaths: edit.attachmentPaths }),
+		createdAtMs: Math.max(current.createdAtMs + 1, Date.now()),
+		state: "pending",
+	};
+	if (!validIntent(reopened)) throw new Error("quick_dispatch_intent_invalid_input");
 	saveIntents(
 		intents.map((intent) => (intent.intentId === intentId ? reopened : intent)),
 		storage,

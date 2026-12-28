@@ -260,6 +260,8 @@ export const work: Record<string, string> = {
 	"work.new.backendWindows": "Windows 版 Dure 暂时无法在 {host} 上设置后端。",
 	"work.new.startInTerminal": "在终端中启动",
 	"work.new.terminalCheckout": "要在终端中启动，请选择当前文件夹或基于当前提交新建的工作树。",
+	"work.new.serverSignInRetry": "然后重试即可发送消息。",
+	"work.new.terminalPinned": "要向此智能体发送消息，请恢复原来的设置；要启动另一个智能体，请关闭此请求。",
 	"work.new.terminalSetting": "要在终端中启动，请更改“{setting}”设置。",
 	"work.new.terminalReportsTo": "在终端中启动的智能体无法向其他智能体汇报。",
 	"work.new.limit": "此账户已达到使用上限",

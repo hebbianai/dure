@@ -5,11 +5,19 @@ import {
 import { resolveAgentLaunchCredential } from "@/lib/agents/agentLaunchCredential";
 import { remoteAccountDir } from "@/lib/agents/providers";
 import { providerLaunchPermissionOverrides } from "@/lib/agents/providerPermissions";
-import { quickDispatchRemoteTarget } from "@/lib/agents/quickDispatch/quickDispatchDefaults";
+import {
+	quickDispatchRemoteTarget,
+	sameQuickDispatchRemoteTarget,
+} from "@/lib/agents/quickDispatch/quickDispatchDefaults";
 import {
 	beginQuickDispatchIntent,
 	canRetryQuickDispatchFailure,
+	QuickDispatchIntentChanged,
+	type QuickDispatchIntentV1,
+	type QuickDispatchRemoteTarget,
 	readQuickDispatchIntents,
+	reopenQuickDispatchIntent,
+	waitingForServerSignIn,
 	takeFailedQuickDispatchIntent,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import {
@@ -34,6 +42,12 @@ import { chosenCheckout, newAgentFolder, usesIsolatedWorktree } from "./newAgent
 import { NEW_AGENT_DRAFT, type NewAgentChoices } from "./newAgentDraft";
 import { useWorkConversationStore } from "./workConversationStore";
 import { useWorkNewStore } from "./workNewStore";
+import {
+	rememberSignInFiles,
+	sameTerminalDestination,
+	sameTerminalSettings,
+	uploadedPath,
+} from "./workNewSignIn";
 
 function unsupported(choices: NewAgentChoices): string | undefined {
 	const { provider, accountId, permission, model, effort } = choices;
@@ -111,6 +125,22 @@ export async function retryWorkTerminal(intentId: string) {
 	}
 }
 
+async function saveTerminalFiles(
+	files: ComposerDraft["files"],
+	target: QuickDispatchRemoteTarget,
+	intentId?: string,
+) {
+	const existing = files.map((file) => uploadedPath(file, target, intentId));
+	const added = files.flatMap(({ fileName, dataB64 }, index) => {
+		if (existing[index]) return [];
+		if (dataB64 === undefined) throw new Error(t("agents.chat.attachmentUnavailable"));
+		return [{ fileName, dataB64 }];
+	});
+	const saved = added.length ? await saveSessionFiles(target.hostId, added) : [];
+	let next = 0;
+	return existing.map((path) => path ?? saved[next++]);
+}
+
 // An unchanged draft handed back before registration can use its original ID.
 // Editing the draft or its choices ends that association.
 const returned = new WeakMap<ComposerDraft, { choices: NewAgentChoices; id: string }>();
@@ -121,6 +151,7 @@ export async function startWorkNewTerminal(
 	isRepo: boolean,
 	pickFolder: () => void,
 	report: (message?: string) => void,
+	waiting?: QuickDispatchIntentV1,
 ): Promise<void> {
 	const { choices, attempt } = useWorkNewStore.getState();
 	const draft = currentDraft();
@@ -138,6 +169,10 @@ export async function startWorkNewTerminal(
 	const host = state.sshHosts.find(({ id }) => id === choices.hostId);
 	const folder = newAgentFolder(choices, state.projects);
 	if (!host || !folder || folder.sshHostId !== host.id) return report(t("agents.quickDispatch.projectGone"));
+	if (waiting) {
+		if (!sameTerminalDestination(waiting, choices, isRepo)) return;
+		if (!sameTerminalSettings(waiting, choices)) return report(t("work.new.terminalPinned"));
+	}
 	const reason = unsupported(choices);
 	if (reason) return report(reason);
 
@@ -151,71 +186,92 @@ export async function startWorkNewTerminal(
 	};
 	try {
 		checkSize(draft.body);
-		const files = draft.files.map(({ fileName, dataB64 }) => {
-			if (dataB64 === undefined) throw new Error(t("agents.chat.attachmentUnavailable"));
-			return { fileName, dataB64 };
-		});
-		const project = await state.ensureProjectForPath(folder.path, host.id);
+		const project = waiting
+			? state.projects.find((one) => one.id === waiting.projectId)
+			: await state.ensureProjectForPath(folder.path, host.id);
 		if (!unchanged()) return;
 		checkHost();
 		if (
-			project.kind !== "ssh" ||
+			project?.kind !== "ssh" ||
 			project.sshHostId !== host.id ||
 			(choices.projectId && project.id !== choices.projectId)
 		)
 			throw new Error(t("agents.quickDispatch.projectGone"));
 		const remoteTarget = quickDispatchRemoteTarget(project, state.sshHosts);
+		if (!remoteTarget || (waiting && !sameQuickDispatchRemoteTarget(waiting.remoteTarget, remoteTarget)))
+			throw new Error(t("agents.quickDispatch.targetChanged"));
 		const useWorktree = usesIsolatedWorktree(isRepo, chosenCheckout(choices), false);
-		if (useWorktree && !project.isRepo) throw new Error(t("agents.startFailure.notRepository"));
-		const resolvedBaseSha = useWorktree
-			? await resolveBaseCommit(project, "HEAD").catch((cause: unknown) => {
-					if (cause instanceof Error && cause.message === WORKTREE_BASE_INVALID)
-						throw new Error(t("agents.quickDispatch.noCommit"));
-					throw cause;
-				})
-			: undefined;
+		if (!waiting && useWorktree && !project.isRepo) throw new Error(t("agents.startFailure.notRepository"));
+		const resolvedBaseSha =
+			!waiting && useWorktree
+				? await resolveBaseCommit(project, "HEAD").catch((cause: unknown) => {
+						if (cause instanceof Error && cause.message === WORKTREE_BASE_INVALID)
+							throw new Error(t("agents.quickDispatch.noCommit"));
+						throw cause;
+					})
+				: undefined;
 		if (!unchanged()) return;
 		checkHost();
-		const attachmentPaths = files.length ? await saveSessionFiles(host.id, files) : [];
+		const attachmentPaths = await saveTerminalFiles(draft.files, remoteTarget, waiting?.intentId);
 		if (!unchanged()) return;
 		checkHost();
 		checkSize(buildQuickDispatchPrompt(draft.body, attachmentPaths));
 		const typedName = choices.name?.trim() || null;
 		const previous = returned.get(draft);
-		const intent = await beginQuickDispatchIntent(
-			{
-				promptText: draft.body,
-				attachmentPaths,
-				projectId: project.id,
-				remoteTarget,
-				providerId: choices.provider,
-				accountId: choices.accountId,
-				model: choices.model,
-				effort: choices.effort,
-				permissionOverride: choices.permission === "inherit" ? undefined : choices.permission,
-				typedName,
-				resolvedBaseSha,
-				useWorktree,
-				runSetup: false,
-			},
-			previous?.choices === choices ? previous.id : undefined,
-			undefined,
-			unchanged,
-		).catch(() => {
+		const intent = await (waiting
+			? reopenQuickDispatchIntent(waiting.intentId, undefined, {
+					expected: waiting,
+					promptText: draft.body,
+					attachmentPaths,
+					stillCurrent: unchanged,
+				})
+			: beginQuickDispatchIntent(
+					{
+						promptText: draft.body,
+						attachmentPaths,
+						projectId: project.id,
+						remoteTarget,
+						providerId: choices.provider,
+						accountId: choices.accountId,
+						model: choices.model,
+						effort: choices.effort,
+						permissionOverride: choices.permission === "inherit" ? undefined : choices.permission,
+						typedName,
+						resolvedBaseSha,
+						useWorktree,
+						runSetup: false,
+					},
+					previous?.choices === choices ? previous.id : undefined,
+					undefined,
+					unchanged,
+				)
+		).catch((cause: unknown) => {
+			if (cause instanceof QuickDispatchIntentChanged) return;
 			throw new Error(t("work.new.recoverySaveFailed"));
 		});
-		if (unchanged()) {
+		if (!intent) return;
+		// An account may still need sign-in. Keep the editor visible while the
+		// server checks it, including on the very first attempt.
+		const keepUntilReply = Boolean(waiting || intent.accountId);
+		if (keepUntilReply) rememberSignInFiles(intent, draft.files);
+		if (!keepUntilReply && unchanged()) {
 			changeDraft({ body: "", files: [] });
 			owned = currentDraft();
 		}
 		const id = await runQuickDispatch(intent);
 		if (!unchanged()) return;
+		const entry = readQuickDispatchIntents().find((one) => one.intentId === intent.intentId);
+		if (entry && waitingForServerSignIn(entry)) return;
+		if (keepUntilReply) {
+			changeDraft({ body: "", files: [] });
+			owned = currentDraft();
+		}
 		if (id) return showAgent(id);
 		const agentId = quickDispatchAgentId(intent.intentId);
 		const registered = () => useStore.getState().agents.some((agent) => agent.id === agentId);
 		if (registered()) {
 			// Another window may have finished it during our turn.
-			if (!readQuickDispatchIntents().some((one) => one.intentId === intent.intentId)) showAgent(agentId);
+			if (!entry) showAgent(agentId);
 			return;
 		}
 		await takeFailedQuickDispatchIntent(

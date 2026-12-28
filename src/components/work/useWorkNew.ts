@@ -277,6 +277,7 @@ export function useWorkNew(observe = true) {
 		providers,
 		installed,
 		installedDetected,
+		accounts,
 		accountChoices,
 		models,
 		efforts,
