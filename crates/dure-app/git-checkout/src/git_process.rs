@@ -25,7 +25,8 @@ fn git_arguments(repository: &Path) -> [&OsStr; 5] {
 }
 
 fn git_environment() -> impl Iterator<Item = (OsString, OsString)> {
-    std::env::vars_os().filter(|(key, _)| !key.to_string_lossy().starts_with("GIT_"))
+    hebbian_bounded_process::person_launch::environment()
+        .filter(|(key, _)| !key.to_string_lossy().starts_with("GIT_"))
 }
 
 #[cfg(test)]

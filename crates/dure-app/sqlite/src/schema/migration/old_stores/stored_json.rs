@@ -160,6 +160,10 @@ const READS: &[(&str, Read)] = &[
         read::<AgentRuntimeRequestOutcomeV1>,
     ),
     (
+        "agent_runtime_transition_requests.restart_outcomes_json",
+        read::<crate::RestartOutcomes>,
+    ),
+    (
         "agent_runtime_transitions.record_json",
         read::<AgentRuntimeTransitionRecordV1>,
     ),

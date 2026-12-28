@@ -9,6 +9,7 @@ import { type RecentListRow, type RecentSource, recentList } from "@/lib/team/re
 import { hubSessionOrigin, sourceOpenable, type UnifiedRow, type UnifiedSource } from "./allSessions";
 import { opensChatOnly } from "./chat";
 import { element } from "./dom";
+import { HOLD_SLOP } from "./holdDrag";
 import { t } from "./i18n";
 import { holdsConversation, type LastConversation } from "./lastConversation";
 import { type RemoteSession, sessionTitle } from "./sessions";
@@ -100,27 +101,6 @@ export function waitingElsewhere(list: WorkList, open: LastConversation | undefi
 	return workItems(list).filter((item) => item.waits && !list.others.includes(item) && !holdsConversation(item, open)).length;
 }
 
-/** The conversation under the list, inert, and the edge of it that opens it.
- * `page` is the conversation's own screen; `name` is what it is called. */
-export function drawerParts(
-	page: HTMLElement,
-	name: string,
-	open: SwipeAction,
-): { readonly behind: HTMLElement; readonly peek: HTMLElement } {
-	const behind = element("div", "workspace__behind");
-	behind.inert = true;
-	behind.setAttribute("aria-hidden", "true");
-	behind.append(page);
-	const peek = element("button", "workspace__peek");
-	peek.type = "button";
-	peek.setAttribute("aria-label", t("work.peek", { name }));
-	peek.append(element("span", "workspace__peek-grip"));
-	peek.addEventListener("click", () => {
-		if (!peek.closest(".workspace--sliding")) void open();
-	});
-	return { behind, peek };
-}
-
 // Match the two-column @media (min-width: 840px) in styles.css. The hidden
 // sidebar has a box on phones too, and jsdom doesn't lay out the stylesheet.
 const WIDE_WORKSPACE_PX = 840;
@@ -129,69 +109,34 @@ export function wideWorkspace(): boolean {
 	return window.innerWidth >= WIDE_WORKSPACE_PX;
 }
 
-/** A redraw while a terminal detaches must keep the same endpoint. */
-function holdDrawer(workspace: HTMLElement, closing: boolean): void {
-	workspace.classList.add("workspace--sliding");
-	workspace.style.setProperty("--work-offset", closing ? "-100%" : "100%");
-}
-
-/** Both screens translate the same detail layer. CSS adds the drawer's
- * starting position and limits travel to the width of the list. */
-export function swipeDrawer<E extends HTMLElement>(
-	surface: E,
-	change: SwipeAction | undefined,
-	{ closing = false, available, lock, restore }: {
-		closing?: boolean;
-		available?: () => boolean;
-		lock?: () => void;
-		restore?: () => void;
-	} = {},
-): E {
-	let workspace: HTMLElement;
-	let active = false;
-	return swipeOpensList(surface, change, {
-		closing,
-		enabled() {
-			return !wideWorkspace() && (active || !surface.closest(".workspace--sliding, .workspace--settling")) && (available?.() ?? true);
+/** A swipe or a press needs its original row. The listing itself stays current,
+ * so a menu or navigation that redraws the list also consumes the update. */
+export function createListingRedraw(sliding: () => boolean, redraw: (scope: "list" | "screen") => void) {
+	let pressing = false;
+	let deferred: "list" | "screen" | undefined;
+	const busy = () => pressing || sliding();
+	const restore = () => {
+		if (!deferred || busy()) return;
+		const scope = deferred;
+		deferred = undefined;
+		redraw(scope);
+	};
+	return {
+		pressing(active: boolean) {
+			pressing = active;
+			// Let a tap's click or the hold's menu run before replacing the row.
+			if (!active && deferred) setTimeout(restore, 0);
 		},
-		lock() {
-			const host = surface.closest<HTMLElement>(".workspace");
-			if (!host || host.classList.contains("workspace--sliding")) return false;
-			workspace = host;
-			active = true;
-			workspace.classList.add("workspace--sliding");
-			lock?.();
+		defer(scope: "list" | "screen") {
+			if (!busy()) return false;
+			// A background poll cannot replace a manual refresh or its notices.
+			if (deferred !== "screen") deferred = scope;
 			return true;
 		},
-		move(dx) {
-			workspace.style.setProperty("--work-offset", `${dx}px`);
-		},
-		settle(commit) {
-			active = false;
-			const detail = workspace.querySelector<HTMLElement>(".workspace__detail")!;
-			// Flush the last move even if the lift arrived in the same frame.
-			void getComputedStyle(detail).transform;
-			workspace.classList.add("workspace--settling");
-			workspace.style.setProperty("--work-offset", commit ? (closing ? "-100%" : "100%") : "0px");
-			const done = async (complete: boolean) => {
-				// The touch shield lasts only as long as the slide itself.
-				workspace.classList.remove("workspace--settling");
-				try {
-					// A live terminal can keep this very screen mounted until detach resolves.
-					if (complete && commit && workspace.isConnected && !wideWorkspace()) await commit();
-				} finally {
-					workspace.style.removeProperty("--work-offset");
-					workspace.classList.remove("workspace--sliding");
-					if (workspace.isConnected) restore?.();
-				}
-			};
-			// No transition when already at the endpoint or motion is reduced.
-			const slide = detail.getAnimations?.().find((animation) =>
-				"transitionProperty" in animation && animation.transitionProperty === "transform");
-			if (slide) void slide.finished.then(() => done(true), () => done(false));
-			else void done(true);
-		},
-	});
+		pending: () => deferred !== undefined,
+		drawn() { deferred = undefined; },
+		restore,
+	};
 }
 
 /** Token-fenced drawer slide tracker so stale async navigations cannot clear a newer swipe. */
@@ -225,52 +170,159 @@ export function mountComposer(
 	if (composer) composer.inert = off;
 }
 
-/** Build the two columns once, whether side by side or stacked. */
-function renderWorkspace(
-	list: HTMLElement, home: boolean, under: ConversationBehind | undefined, page: HTMLElement | undefined,
-): { workspace: HTMLElement; sidebar: HTMLElement; detail: HTMLDivElement } {
-	const workspace = element("div", `workspace${home ? (under ? " workspace--drawer" : "") : " workspace--detail"}`);
-	const sidebar = element("aside", "workspace__list");
-	sidebar.setAttribute("aria-label", t("workspace.sessions"));
-	sidebar.append(list);
-	const detail = element("div", "workspace__detail");
-	workspace.append(sidebar, detail);
-	if (home) {
-		const empty = element("section", "workspace__empty");
-		empty.append(element("h1", undefined, t("workspace.selectSession")),
-			element("p", undefined, t("workspace.selectSessionHint")));
-		detail.append(empty);
-	}
-	if (under && page) {
-		const parts = drawerParts(page, under.title, under.open);
-		detail.append(parts.behind);
-		workspace.append(parts.peek);
-	}
-	return { workspace, sidebar, detail };
+/** What a swipe on the screen that stands leads to; none where it leads nowhere. */
+interface Swipes {
+	/** Right, from a conversation: opens the list. */
+	readonly open?: SwipeAction;
+	/** Left, on the list: closes it onto the conversation under it. */
+	readonly close?: SwipeAction;
+	readonly available?: () => boolean;
+	/** The drag begins, before its first frame. */
+	readonly lock?: () => void;
+	/** It was taken back, or led nowhere: the same screen stands. */
+	readonly restore?: () => void;
 }
 
-/** Mount the workspace columns with drawer swipe and connecting-terminal cancellation wired. */
-export function mountWorkspace(options: {
-	readonly list: HTMLElement;
-	readonly home: boolean;
-	readonly under: ConversationBehind | undefined;
-	readonly page: HTMLElement | undefined;
-	readonly connecting: boolean;
-	readonly holdOpen: boolean;
-	readonly canClose: () => boolean;
-	readonly close: SwipeAction;
-	readonly cancel: () => void;
-	readonly restore: () => void;
-}): { workspace: HTMLElement; sidebar: HTMLElement; detail: HTMLDivElement } {
-	const { list, home, under, page, connecting, holdOpen, canClose, close, cancel, restore } = options;
-	if (connecting && page) {
-		page.classList.add("session--connecting");
-		const columns = renderWorkspace(list, false, undefined, undefined);
-		columns.detail.append(swipeDrawer(page, cancel, { restore }));
-		return columns;
+/**
+ * The list and the open conversation, side by side or one over the other. The
+ * one node stands through every render, so a slide ends in the very nodes it
+ * moved. Both ways it is one number, `--work-progress`: 0 is the
+ * conversation, 1 the list, and `workList.css` draws the page's place, its dim
+ * and the grip from it.
+ */
+export function createWorkspace() {
+	const node = element("div", "workspace");
+	const sidebar = element("aside", "workspace__list");
+	const detail = element("div", "workspace__detail");
+	node.append(sidebar, detail);
+	const peek = element("button", "workspace__peek");
+	peek.type = "button";
+	peek.append(element("span", "workspace__peek-grip"));
+	let under: ConversationBehind | undefined;
+	let swipes: Swipes = {};
+	/** Names the slide that is on. What stands anew ends it, so its late
+	 * navigation can't touch a newer one. */
+	let turn = 0;
+	/** The slide a finger holds. */
+	let dragging: number | undefined;
+	const sliding = () => node.classList.contains("workspace--sliding");
+	const follow = (progress: number) => node.style.setProperty("--work-progress", String(progress));
+
+	function rest(): void {
+		node.classList.remove("workspace--sliding", "workspace--settling");
+		node.style.removeProperty("--work-progress");
+		if (!under) peek.remove();
 	}
-	const columns = renderWorkspace(list, home, under, page);
-	if (holdOpen) holdDrawer(columns.workspace, false);
-	if (under) swipeDrawer(columns.workspace, close, { closing: true, available: canClose, restore });
-	return columns;
+
+	peek.addEventListener("click", () => {
+		if (!sliding()) void under?.open();
+	});
+
+	for (const closing of [false, true]) {
+		const way = () => (closing ? swipes.close : swipes.open);
+		swipeOpensList(node, () => way()?.(), {
+			closing,
+			enabled: () =>
+				!wideWorkspace() && (dragging === undefined ? !sliding() : dragging === turn) && way() !== undefined && (swipes.available?.() ?? true),
+			lock() {
+				if (sliding()) return false;
+				dragging = ++turn;
+				node.classList.add("workspace--sliding");
+				follow(closing ? 1 : 0);
+				node.append(peek);
+				swipes.lock?.();
+				return true;
+			},
+			move(dx) {
+				// The list is as wide as the page travels. The slop the finger spent
+				// before the drag began is not travel, or the page would jump by it.
+				const travelled = (Math.abs(dx) - HOLD_SLOP) * Math.sign(dx) / (sidebar.offsetWidth || window.innerWidth);
+				follow(Math.min(1, Math.max(0, (closing ? 1 : 0) + travelled)));
+			},
+			settle(commit) {
+				const mine = dragging;
+				dragging = undefined;
+				if (mine !== turn) return;
+				// Flush the last move even if the lift arrived in the same frame.
+				void getComputedStyle(detail).transform;
+				node.classList.add("workspace--settling");
+				follow(Boolean(commit) !== closing ? 1 : 0);
+				const done = async (complete: boolean) => {
+					if (mine !== turn) return;
+					// The touch shield lasts only as long as the slide itself.
+					node.classList.remove("workspace--settling");
+					try {
+						// A live terminal can keep this very screen mounted until detach resolves.
+						if (complete && commit && node.isConnected && !wideWorkspace()) await commit();
+					} finally {
+						if (mine === turn) {
+							rest();
+							swipes.restore?.();
+						}
+					}
+				};
+				// No transition when already at the endpoint or motion is reduced.
+				const slide = detail.getAnimations?.().find((animation) =>
+					"transitionProperty" in animation && animation.transitionProperty === "transform");
+				if (slide) void slide.finished.then(() => done(true), () => done(false));
+				else void done(true);
+			},
+		});
+	}
+
+	/** Puts `screens` into the detail; one that stands there already is not moved. */
+	function put(...screens: HTMLElement[]): void {
+		for (const child of [...detail.children]) if (!screens.includes(child as HTMLElement)) child.remove();
+		for (const screen of screens) if (screen.parentElement !== detail) detail.append(screen);
+	}
+
+	/** A conversation under the list is drawn but inert. */
+	function cover(page: HTMLElement, covered: boolean): void {
+		const focused = document.activeElement;
+		// The keyboard goes down with the page it types into.
+		if (covered && focused instanceof HTMLElement && page.contains(focused)) focused.blur();
+		page.classList.toggle("workspace__behind", covered);
+		page.inert = covered;
+		if (covered) page.setAttribute("aria-hidden", "true");
+		else page.removeAttribute("aria-hidden");
+	}
+
+	return {
+		node,
+		sidebar,
+		sliding,
+		/** The list stands, over `page` where a conversation is `behind` it. */
+		showList(behind?: ConversationBehind, page?: HTMLElement): void {
+			turn += 1;
+			under = behind;
+			sidebar.setAttribute("aria-label", t("workspace.sessions"));
+			node.className = `workspace${behind ? " workspace--drawer" : ""}`;
+			rest();
+			const empty = element("section", "workspace__empty");
+			empty.append(element("h1", undefined, t("workspace.selectSession")),
+				element("p", undefined, t("workspace.selectSessionHint")));
+			if (page) cover(page, true);
+			put(...(page ? [page, empty] : [empty]));
+			if (!behind) return;
+			peek.setAttribute("aria-label", t("work.peek", { name: behind.title }));
+			if (peek.parentElement !== node) node.append(peek);
+		},
+		/** `screens` stand, the first the conversation's own. `held`: the slide that
+		 * leaves them has ended, and the list stays in sight until they are left. */
+		showScreen(screens: readonly HTMLElement[], held = false): void {
+			under = undefined;
+			sidebar.setAttribute("aria-label", t("workspace.sessions"));
+			if (!held) {
+				turn += 1;
+				node.className = "workspace workspace--detail";
+				rest();
+			}
+			for (const screen of screens) cover(screen, false);
+			put(...screens);
+		},
+		/** What a swipe does from here on. */
+		swipe(next: Swipes): void {
+			swipes = next;
+		},
+	};
 }

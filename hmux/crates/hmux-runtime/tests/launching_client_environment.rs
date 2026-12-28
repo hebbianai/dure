@@ -18,7 +18,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MARKERS: [&str; 9] = [
+const MARKERS: [&str; 10] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_CHILD_SESSION",
@@ -29,6 +29,7 @@ const MARKERS: [&str; 9] = [
     "CLAUDE_CODE_MESSAGING_TOKEN",
     "CODEX_SESSION_ID",
     "CODEX_THREAD_ID",
+    "QWEN_CODE",
 ];
 
 #[test]
