@@ -33,18 +33,45 @@ use tokio::sync::Notify;
 
 use crate::ServiceState;
 
+/// How often the observer asks, and how it backs off.
+///
+/// | State | Next ask |
+/// |---|---|
+/// | Active (Run started, PR opened/reopened or still-running checks observed in 24 h) | 60 s |
+/// | Otherwise | 10 min |
+/// | Failed or timed out | doubles from 1 min up to 30 min |
+/// | No GitHub remote | 6 h |
+/// | `gh` missing or signed out | one probe every 5 min, for every repository |
+/// | Rate limited | the host's reset time (15 min if unknown), for every repository |
+/// | Under 10% of the hourly budget left | 10 min until the reset |
 mod cadence;
 mod claims;
+/// The events one answer from the host shows for one watched branch.
+///
+/// What counts is a pull request whose head is in the same repository and
+/// that was still open at or after the branch's first Run started, so an old
+/// pull request on a reused branch name produces nothing. Lifecycle events carry
+/// the host's own time, so one first seen late, after the backend was down,
+/// is still recorded with when it happened. A fact belongs to the newest Run
+/// that had started by then, or to the first Run when it happened earlier.
 mod derive;
 pub(crate) mod follow;
+/// Where the observer asks the code host: `gh` in production, a script in
+/// tests.
 mod forge;
 pub(crate) mod review;
 mod status;
 mod store;
 #[cfg(test)]
 pub(crate) mod tests;
+/// Which repositories and branches the observer asks about.
+///
+/// The newest Run's pull requests keep a branch watched after its worktree
+/// is gone. Its merge ends the watch. The pace also accounts for pull
+/// requests still open when the newest Run took over the branch.
 mod watch;
 
+use cadence::host_time;
 use forge::{GhPullRequestForge, PullRequestForge};
 use status::Notice;
 pub(crate) use status::PullRequestObservations;
@@ -640,12 +667,4 @@ pub(crate) async fn attach_to_runs(
 pub(crate) fn observation_json(observations: &PullRequestObservations) -> Option<Value> {
     let notices = observations.to_json();
     (!notices.is_empty()).then_some(Value::Array(notices))
-}
-
-/// An RFC 3339 time from the host, in milliseconds.
-fn host_time(value: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|time| time.timestamp_millis())
-        .filter(|ms| *ms >= 0)
 }

@@ -29,7 +29,13 @@ async function createInteractionWindow({
     options,
     scenarioId,
   });
-  if (await WebviewWindow.getByLabel(identity.label)) {
+  const existing = await WebviewWindow.getByLabel(identity.label);
+  if (existing) {
+    if (options?.focus !== false) {
+      await existing.show();
+      await existing.unminimize();
+      await existing.setFocus();
+    }
     return { label: identity.label, created: false, state: "existing" };
   }
   const declared = nativeWindowPlan({ proof, scenarioId }).find(
@@ -50,6 +56,14 @@ async function createInteractionWindow({
       visible: true,
     },
   });
+  if (options?.focus !== false) {
+    const created = await WebviewWindow.getByLabel(identity.label);
+    if (created) {
+      await created.show();
+      await created.unminimize();
+      await created.setFocus();
+    }
+  }
   return {
     label: identity.label,
     created: true,
