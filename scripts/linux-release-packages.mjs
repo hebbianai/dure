@@ -31,9 +31,9 @@
 //   collect <bundle-root> <x86_64|aarch64> <new-output-directory>
 //     On the packaging host: take exactly the AppImage, Debian package and
 //     backend payload written for this version and architecture.
-//   take <directory> | manifests <directory> <output>
-//     Download the two staged programs and manifests, then in a separate
-//     protected step check their bytes and sign only the two manifests.
+//   take <directory> <arch> | manifest <directory> <output> <arch>
+//     Download one staged program and its manifest, then in a separate
+//     protected step check their bytes and sign only the manifest.
 //   check <package-directory>
 //     Check the three packaged copies of each signed backend before signing.
 //   sign <package-directory> <new-output-directory>
@@ -53,7 +53,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LINUX_UPDATER_PACKAGES } from "./lib/release-feed.mjs";
 import { debDataBytes, extractAppImageFiles } from "./lib/linux-package-files.mjs";
-import { takeBackends } from "./lib/linux-manifest-artifacts.mjs";
+import { takeBackend } from "./lib/linux-manifest-artifacts.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
 import {
   LINUX_BACKEND_PAYLOAD_ROOT,
@@ -589,20 +589,19 @@ function backendManifest(file, program, version, arch) {
   return manifest;
 }
 
-export function signLinuxManifests({ root = process.cwd(), input, output, sign = tauriSign }) {
+export function signLinuxManifest({ root = process.cwd(), input, output, arch, sign = tauriSign }) {
+  assertArchitecture(arch);
   const { version, plugins } = readConfig(root);
   fs.mkdirSync(output);
-  for (const { arch } of LINUX_BACKEND_PAYLOADS) {
-    const request = path.join(input, arch);
-    const file = path.join(request, "install.json");
-    backendManifest(file, path.join(request, "dure-control-plane"), version, arch);
-    // Give the signer a file of our own, never a path in the download.
-    const copy = path.join(output, "install.json");
-    fs.copyFileSync(file, copy, fs.constants.COPYFILE_EXCL);
-    signAndCheck(root, copy, sign, plugins.updater.pubkey);
-    fs.renameSync(`${copy}.sig`, path.join(output, `${arch}.sig`));
-    fs.unlinkSync(copy);
-  }
+  const request = path.join(input, arch);
+  const file = path.join(request, "install.json");
+  backendManifest(file, path.join(request, "dure-control-plane"), version, arch);
+  // Give the signer a file of our own, never a path in the download.
+  const copy = path.join(output, "install.json");
+  fs.copyFileSync(file, copy, fs.constants.COPYFILE_EXCL);
+  signAndCheck(root, copy, sign, plugins.updater.pubkey);
+  fs.renameSync(`${copy}.sig`, path.join(output, `${arch}.sig`));
+  fs.unlinkSync(copy);
 }
 
 // This runs without signing credentials. Read just the selected files and
@@ -693,10 +692,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     } else if (command === "collect" && rest.length === 3) {
       const [bundleRoot, arch, output] = rest;
       console.log(collectLinuxPackages({ bundleRoot: path.resolve(bundleRoot), arch, output: path.resolve(output) }));
-    } else if (command === "take" && rest.length === 1) {
-      await takeBackends(rest[0], readConfig(process.cwd()).version, LINUX_BACKEND_PAYLOADS);
-    } else if (command === "manifests" && rest.length === 2) {
-      signLinuxManifests({ input: rest[0], output: rest[1] });
+    } else if (command === "take" && rest.length === 2) {
+      assertArchitecture(rest[1]);
+      await takeBackend(rest[0], readConfig(process.cwd()).version, rest[1]);
+    } else if (command === "manifest" && rest.length === 3) {
+      signLinuxManifest({ input: rest[0], output: rest[1], arch: rest[2] });
     } else if (command === "check" && rest.length === 1) {
       checkLinuxManifests({ input: rest[0] });
     } else if (command === "sign" && rest.length === 2) {
@@ -704,7 +704,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.log(signLinuxPackages({ input: path.resolve(input), output: path.resolve(output) }));
     } else {
       throw new Error(
-        "usage: linux-release-packages.mjs finish <bundle-root> <x86_64|aarch64> | collect <bundle-root> <x86_64|aarch64> <output> | take <directory> | manifests <directory> <output> | check <packages> | sign <packages> <output>",
+        "usage: linux-release-packages.mjs finish <bundle-root> <x86_64|aarch64> | collect <bundle-root> <x86_64|aarch64> <output> | take <directory> <arch> | manifest <directory> <output> <arch> | check <packages> | sign <packages> <output>",
       );
     }
   } catch (error) {

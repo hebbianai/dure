@@ -631,9 +631,9 @@ How the packages are made:
 
    For a source whose launcher accepts `install.json.sig`, the builders send
    the staged `install.json` and backend program to `linux-manifests` before
-   compiling the desktop. This protected job checks the version, architecture
-   and program digest and signs each architecture’s manifest once. Only the
-   signatures go back. Each builder places its signature beside the manifest
+   compiling the desktop. Each architecture has an independent protected job
+   that checks the version, architecture and program digest and signs the
+   manifest once. Only the signature goes back. Each builder places its signature beside the manifest
    in the staged CLI before `linux-release-packages.mjs finish` adds it to both packages at
    `usr/lib/Dure/resources/dure-cli`. It also writes that payload alone as
    the backend payload `Dure_backend_X.Y.Z_linux_<arch>.tar.gz`, which
@@ -686,7 +686,7 @@ Linux needs two repository variables, both set since v0.2.63:
 
 Approve `linux-manifests` in `macos-release` alongside the macOS build so
 signatures are ready when the desktop builds finish. The builders wait up to
-20 minutes for them. The final `linux-sign` job still needs its own approval.
+20 minutes for their own signature, independently of the other builder. The final `linux-sign` job still needs its own approval.
 If a Linux job fails after the tag exists, the draft does not
 run; fix the cause and use **Re-run failed jobs**, which repeats only the failed
 Linux jobs and the draft. The four macOS files stay in their own

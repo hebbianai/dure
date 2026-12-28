@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { artifactDigest } from "../cli/lib/dure-cli-channel-launcher.mjs";
-import { stageSignature } from "./lib/linux-manifest-artifacts.mjs";
+import { stageSignature, takeBackend, takeSignature } from "./lib/linux-manifest-artifacts.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
 import { verifyUpdaterSignature } from "./lib/public-release-contract.mjs";
 import {
@@ -14,7 +14,7 @@ import {
   finishAppImage,
   finishBackendPayload,
   finishDeb,
-  signLinuxManifests,
+  signLinuxManifest,
   signLinuxPackages,
   stagedDureCli,
 } from "./linux-release-packages.mjs";
@@ -141,7 +141,7 @@ case "$2" in
 esac
 `, { mode: 0o755 });
   const tool = path.resolve("scripts/linux-release-packages.mjs");
-  execFileSync(process.execPath, [tool, "take", root], {
+  for (const [arch] of targets) execFileSync(process.execPath, [tool, "take", root, arch], {
     cwd: root, timeout: 10000,
     env: { ...process.env, PATH: root + path.delimiter + process.env.PATH,
       GITHUB_RUN_ATTEMPT: "2", GITHUB_REPOSITORY: "org/project", GITHUB_RUN_ID: "1" },
@@ -176,12 +176,63 @@ function stagedBackends(root) {
   return root;
 }
 
+test("x86_64 finishes with its own signature when the ARM builder arrives 30 minutes late", async () => {
+  const key = updaterKey();
+  const root = stagedBackends(checkout(key.pubkey));
+  const input = path.join(root, "requests");
+  fs.mkdirSync(input);
+  vi.stubEnv("ARTIFACT_PREFIX", "linux-packages-v0.2.63");
+  vi.stubEnv("GITHUB_RUN_ATTEMPT", "2");
+  const late = 30 * 60_000;
+  try {
+    for (const arch of ["x86_64", "aarch64"]) {
+      let clock = 0;
+      const prefix = "linux-packages-v0.2.63";
+      const request = `${prefix}-backend-${arch}-2`;
+      const answer = `${prefix}-signature-${arch}`;
+      const output = path.join(root, arch, "signed");
+      const options = {
+        environment: { GITHUB_REPOSITORY: "owner/project", GITHUB_RUN_ID: "1" },
+        now: () => clock,
+        wait: async (ms) => { clock += ms; },
+        api(route) {
+          if (route.includes("/jobs?")) return { jobs: targets.map(([target]) => ({
+            name: `linux-manifests (${target})`,
+            status: fs.existsSync(path.join(root, target, "signed")) ? "completed" : "in_progress",
+            conclusion: "success",
+          })) };
+          const artifacts = [];
+          if (arch === "x86_64" || clock >= late) artifacts.push({ name: request });
+          if (fs.existsSync(output)) artifacts.push({ name: answer });
+          return { artifacts };
+        },
+        download({ name, directory }) {
+          const files = name === request ? ["install.json", "dure-control-plane"] : [`${arch}.sig`];
+          const from = name === request ? path.join(root, arch) : output;
+          for (const file of files) fs.copyFileSync(path.join(from, file), path.join(directory, file));
+        },
+      };
+      await takeBackend(input, "0.2.63", arch, options);
+      signLinuxManifest({ root, input, arch, output, sign: key.signFile });
+      vi.stubEnv("RUNNER_TEMP", path.join(root, arch));
+      const version = path.join(root, arch, "dure-cli/current");
+      await takeSignature(arch, version, options);
+      const file = path.join(version, "install.json");
+      verifyUpdaterSignature(file, key.pubkey, fs.readFileSync(`${file}.sig`, "utf8"));
+      expect(clock).toBe(arch === "x86_64" ? 0 : late);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 async function backendArchives(root, sign) {
   const input = packages(root);
-  const output = path.join(root, "signatures");
-  signLinuxManifests({ root, input: stagedBackends(root), output, sign });
-  expect(fs.readdirSync(output).sort()).toEqual(["aarch64.sig", "x86_64.sig"]);
+  stagedBackends(root);
   for (const [arch] of targets) {
+    const output = path.join(root, arch, "signatures");
+    signLinuxManifest({ root, input: root, output, arch, sign });
+    expect(fs.readdirSync(output)).toEqual([`${arch}.sig`]);
     const name = `Dure_backend_0.2.63_linux_${arch}.tar.gz`;
     const directory = path.join(root, arch);
     stageSignature(path.join(output, `${arch}.sig`), path.join(directory, "dure-cli/current"));
@@ -231,8 +282,8 @@ test("refuses a backend manifest signed by a different key before signing the ar
   const input = stagedBackends(root);
   const other = updaterKey();
   const signed = [];
-  expect(() => signLinuxManifests({
-    root, input, output: path.join(root, "signed"),
+  expect(() => signLinuxManifest({
+    root, input, arch: "aarch64", output: path.join(root, "signed"),
     sign(repository, file) {
       signed.push(path.basename(file));
       (file.endsWith("/install.json") ? other : key).signFile(repository, file);
@@ -257,7 +308,7 @@ test.each(["program", "architecture", "version"])("refuses a mismatched %s befor
     fs.writeFileSync(file, fs.readFileSync(file, "utf8").replaceAll("0.2.63", "0.2.64"));
   }
   const sign = vi.fn();
-  expect(() => signLinuxManifests({ root, input: root, output: path.join(root, "out"), sign })).toThrow("does not match");
+  expect(() => signLinuxManifest({ root, input: root, arch: "aarch64", output: path.join(root, "out"), sign })).toThrow("does not match");
   expect(sign).not.toHaveBeenCalled();
 });
 
@@ -300,7 +351,7 @@ test.skipIf(!squashfs || process.platform !== "linux")("checks the same signed p
   write();
   expect(check).toThrow("does not match");
   fs.copyFileSync(path.join(root, "x86_64/dure-control-plane"), program);
-  fs.copyFileSync(path.join(root, "signatures/aarch64.sig"), `${file}.sig`);
+  fs.copyFileSync(path.join(root, "aarch64/signatures/aarch64.sig"), `${file}.sig`);
   write();
   expect(check).toThrow("release_updater_signature_invalid");
   fs.unlinkSync(`${file}.sig`);

@@ -615,6 +615,10 @@ jobs:
   # and manifest before compiling the app and take back only signatures.
   linux-manifests:
     needs: [source, version]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
     if: >-
       always() && !cancelled() && needs.version.result == 'success' &&
       vars.DURE_RELEASE_LINUX == 'true' && needs.version.outputs.linux_manifests == 'true'
@@ -660,18 +664,18 @@ jobs:
       - &linux-cli
         name: Install the pinned Tauri CLI
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
-      - name: Take the staged Linux backends from this run
+      - name: Take this architecture’s staged Linux backend
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node ../scripts/linux-release-packages.mjs take "$RUNNER_TEMP"
+        run: node ../scripts/linux-release-packages.mjs take "$RUNNER_TEMP" "${{ matrix.arch }}"
       - name: Sign the Linux install manifests
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: node ../scripts/linux-release-packages.mjs manifests "$RUNNER_TEMP" "$RUNNER_TEMP/signatures"
+        run: node ../scripts/linux-release-packages.mjs manifest "$RUNNER_TEMP" "$RUNNER_TEMP/signatures" "${{ matrix.arch }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-packages-${{ needs.version.outputs.tag }}-signatures
+          name: linux-packages-${{ needs.version.outputs.tag }}-signature-${{ matrix.arch }}
           path: ${{ runner.temp }}/signatures
           if-no-files-found: error
           overwrite: true

@@ -850,15 +850,18 @@ test("only the protected manifest signer takes the key while the desktop compile
   const job = workflow.jobs["linux-manifests"];
   expect(job.needs).toEqual(["source", "version"]);
   expect(job.permissions).toEqual({ contents: "read", actions: "read" });
+  expect(job.strategy).toEqual({ "fail-fast": false, matrix: { arch: ["x86_64", "aarch64"] } });
+  for (const arch of job.strategy.matrix.arch) expect(isReleaseRunJob(`linux-manifests (${arch})`)).toBe(true);
+  expect(isReleaseRunJob("linux-manifests (other)")).toBe(false);
   expect(job.if).toContain("needs.version.outputs.linux_manifests == 'true'");
   const signer = job.steps.find((step) => step.name === "Sign the Linux install manifests");
   expect(signer.env).toEqual({
     TAURI_SIGNING_PRIVATE_KEY: "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}",
     TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}",
   });
-  expect(signer.run).toBe('node ../scripts/linux-release-packages.mjs manifests "$RUNNER_TEMP" "$RUNNER_TEMP/signatures"');
+  expect(signer.run).toBe('node ../scripts/linux-release-packages.mjs manifest "$RUNNER_TEMP" "$RUNNER_TEMP/signatures" "${{ matrix.arch }}"');
   expect(job.steps.at(-1).with).toMatchObject({
-    name: "linux-packages-${{ needs.version.outputs.tag }}-signatures", path: "${{ runner.temp }}/signatures",
+    name: "linux-packages-${{ needs.version.outputs.tag }}-signature-${{ matrix.arch }}", path: "${{ runner.temp }}/signatures",
   });
   const steps = linuxWorkflow.jobs.package.steps;
   const upload = steps.findIndex((step) => step.with?.name === "${{ env.ARTIFACT_PREFIX }}-backend-${{ matrix.arch }}-${{ github.run_attempt }}");

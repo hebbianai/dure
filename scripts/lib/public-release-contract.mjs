@@ -77,6 +77,7 @@ export const RETIRED_RELEASE_RUN_JOBS = Object.freeze(["release-host"]);
 
 export function isReleaseRunJob(name) {
   return RELEASE_RUN_JOBS.includes(name) || RETIRED_RELEASE_RUN_JOBS.includes(name) ||
+    LINUX_BACKEND_PAYLOADS.some(({ arch }) => name === `linux-manifests (${arch})`) ||
     CALLED_JOB_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
