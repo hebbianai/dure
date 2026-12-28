@@ -1,8 +1,7 @@
 import { pathKey } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
-import { createRunRequester } from "@/lib/ipc/dureAgentRun";
-import { type DureBackendRequester, dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
-import { isDureDomainIdV1, LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { createDureBackendRequester, type DureBackendRequester, dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
+import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { isDureSlugV1 } from "../../../cli/lib/contracts/protocol-identity.mjs";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { asRecord, nonNegativeInteger } from "@/lib/payloadGuards";
@@ -56,10 +55,21 @@ function invalidReader(): never {
 	throw new Error(t("ipc.dureRun.invalidResponse"));
 }
 
+/** The reader belongs to a folder of this computer. */
+const localRequest = (): DureBackendRequester => createDureBackendRequester({
+	profileId: "local",
+	invalidResponseCode: "project_reader_response_invalid",
+	invalidResponseMessage: t("ipc.dureRun.invalidResponse"),
+	backendChangedCode: "project_reader_backend_changed",
+	backendChangedMessage: t("ipc.dureBackend.generationChanged"),
+	requestFailedCode: "project_reader_transport_failed",
+	requestFailedMessage: t("ipc.dureRun.requestFailed"),
+});
+
 async function projectReader(target: ReaderTarget, readerId?: string): Promise<ProjectReader> {
 	const { projectId, authority } = target;
 	const change = readerId === undefined ? {} : readerId ? { readerId, backend: authority.profileId } : { off: true };
-	const { result } = await createRunRequester(undefined, LOCAL_BACKEND_PROFILE)(
+	const { result } = await localRequest()(
 		"projects.reader",
 		{ schemaVersion: 1, projectId, ...change },
 		{ kind: "exact", authority },
@@ -86,7 +96,7 @@ async function projectReader(target: ReaderTarget, readerId?: string): Promise<P
  * computer, then keep every read and write on the generation that answered. */
 export async function readProjectReader(path: string): Promise<ProjectReader | undefined> {
 	try {
-		const { result, routeAuthority } = await createRunRequester(undefined, LOCAL_BACKEND_PROFILE)(
+		const { result, routeAuthority } = await localRequest()(
 			"projects.resolve", { schemaVersion: 1, path }, { kind: "complete_selected_snapshot" },
 		);
 		// No agent has worked in a folder the backend doesn't know, and the

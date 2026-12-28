@@ -11,9 +11,9 @@ import type { Agent } from "@/types";
 import { ProjectReaderSection } from "./ProjectReaderSection";
 
 const request = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/ipc/dureAgentRun", async (original) => ({
+vi.mock("@/lib/ipc/dureBackend", async (original) => ({
 	...(await original<object>()),
-	createRunRequester: () => request,
+	createDureBackendRequester: () => request,
 }));
 
 const authority = testDureBackendRouteAuthority("dure-local", "generation");
