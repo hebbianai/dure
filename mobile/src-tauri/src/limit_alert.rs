@@ -145,7 +145,9 @@ mod wording {
         /// title says how many stopped. Once the reset has passed no time is
         /// said, nor that anyone goes on at it: only that the account reached
         /// its limit, and that agents with nothing to go on with still wait.
-        /// None when the time can't be told: the text says it then.
+        /// A limit of one model is left out then, since the account may have
+        /// room for others. None when the time can't be told or nothing is
+        /// left to say: the text says it then.
         pub(crate) fn body(
             &self,
             facts: &LimitFacts,
@@ -156,7 +158,8 @@ mod wording {
             let account = facts.account.as_deref().unwrap_or(&self.this_account);
             let ahead = facts.resets_at_ms.filter(|at| *at > now_ms);
             let limited = match ahead {
-                None => fill(&self.unknown_reset, &[("account", account)])?,
+                None if facts.scope.is_some() => None,
+                None => Some(fill(&self.unknown_reset, &[("account", account)])?),
                 Some(at) => {
                     let limit = match facts.window {
                         LimitWindow::FiveHours => &self.five_hour_limit,
@@ -168,7 +171,7 @@ mod wording {
                         .scope
                         .as_ref()
                         .map(|scope| scope.name.as_deref().unwrap_or(&self.this_model));
-                    fill(
+                    Some(fill(
                         model.map_or(&self.account_limited, |_| &self.model_limited),
                         &[
                             ("selected", account),
@@ -176,7 +179,7 @@ mod wording {
                             ("scope", model.unwrap_or_default()),
                             ("reset", &reset),
                         ],
-                    )?
+                    )?)
                 }
             };
             let after = match facts.waiting {
@@ -186,9 +189,8 @@ mod wording {
                 _ => None,
             };
             let stopped = (count == 1).then(|| self.stopped_one.clone());
-            let sentences: Vec<String> =
-                stopped.into_iter().chain([limited]).chain(after).collect();
-            Some(sentences.join(" "))
+            let sentences: Vec<String> = stopped.into_iter().chain(limited).chain(after).collect();
+            (!sentences.is_empty()).then(|| sentences.join(" "))
         }
 
         fn after_reset(&self, count: u16, waiting: u16) -> Option<String> {
@@ -301,8 +303,7 @@ pub(crate) mod tests {
     #[test]
     fn an_alert_read_after_the_reset_names_no_time() {
         let reset = table().now_ms;
-        let facts =
-            |waiting| LimitFacts::new("Work", "weekly", Some("Fable"), Some(reset), waiting);
+        let facts = |waiting| LimitFacts::new("Work", "weekly", None, Some(reset), waiting);
         for (language, count, waiting, said) in [
             (
                 "en",
@@ -341,6 +342,22 @@ pub(crate) mod tests {
             assert_eq!(at(reset).as_deref(), Some(said));
             assert_eq!(at(reset + 86_400_000).as_deref(), Some(said));
             assert_ne!(at(reset - 1).as_deref(), Some(said));
+        }
+
+        // One model's limit is not the account's.
+        for (count, waiting, said) in [
+            (1, None, Some("It stopped.")),
+            (
+                1,
+                Some(0),
+                Some("It stopped. It waits until you give it work."),
+            ),
+            (5, Some(0), Some("They wait until you give them work.")),
+            (5, Some(2), None),
+        ] {
+            let facts = LimitFacts::new("Work", "weekly", Some("Fable"), Some(reset), waiting);
+            let body = copy("en").body(&facts.unwrap(), count, reset, in_table_zone);
+            assert_eq!(body.as_deref(), said);
         }
     }
 
