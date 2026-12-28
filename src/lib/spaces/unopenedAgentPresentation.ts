@@ -4,7 +4,6 @@ import {
 	providerConversationTargetForAgent,
 	providerConversationTargetKey,
 } from "@/lib/agents/providerConversationTarget";
-import type { RecentAgentActivity } from "@/lib/spaces/spacesDisplay";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import {
 	observedTitle,
@@ -12,7 +11,12 @@ import {
 } from "@/lib/workspace/pane/paneTitle";
 import { type Agent, PROVIDERS } from "@/types";
 
-export type UnopenedAgentConversationIndex = ReadonlyMap<
+interface RecentAgentActivity {
+	text: string;
+	at?: number;
+}
+
+type UnopenedAgentConversationIndex = ReadonlyMap<
 	string,
 	ProviderConversationRecord
 >;
@@ -78,21 +82,17 @@ export function agentRowPrompt(
 /** One presentation decision for every unopened-agent consumer. Explicit user
  * names retain authority; replaceable runtime observations then precede the
  * provider-owned history snapshot and stable directory fallback. */
-export function resolveUnopenedAgentPresentation({
+export function resolveUnopenedAgentTitle({
 	agent,
 	liveConversationTitle,
 	liveSessionTitle,
 	conversation,
-	promptActivity,
-	conversationActivityAt,
 }: {
 	agent: Agent;
 	liveConversationTitle?: string;
 	liveSessionTitle?: string;
 	conversation?: ProviderConversationRecord;
-	promptActivity?: RecentAgentActivity;
-	conversationActivityAt?: number;
-}): { title: string; activityAt?: number } {
+}): string {
 	const conversationId = managedConversationId(agent);
 	const runtimeTitle = [
 		liveConversationTitle,
@@ -103,15 +103,10 @@ export function resolveUnopenedAgentPresentation({
 	]
 		.map((candidate) => observedTitle(candidate, conversationId))
 		.find((candidate): candidate is string => Boolean(candidate));
-	const activityAt = agentRowActivityAt(promptActivity, conversationActivityAt);
-
-	return {
-		title: resolveAgentPaneTitle({
-			agent,
-			runtimeTitle,
-			opaqueConversationId: conversationId,
-			directoryCandidates: [conversation?.cwd, agent.worktreePath],
-		}),
-		...(activityAt === undefined ? {} : { activityAt }),
-	};
+	return resolveAgentPaneTitle({
+		agent,
+		runtimeTitle,
+		opaqueConversationId: conversationId,
+		directoryCandidates: [conversation?.cwd, agent.worktreePath],
+	});
 }

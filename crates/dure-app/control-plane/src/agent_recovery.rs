@@ -250,59 +250,117 @@ pub(crate) async fn display_account_name(
     shown_name(&raw)
 }
 
-/// Read-only explanation of why a recovery group stopped or held `attempt_id`:
-/// which targets the group refused (`"{C} isn't in a group with {A}."`), and
-/// which accounts in the Agent's own group it could use and what each needs.
-/// Returns `None` when the attempt chose a target or no recovery group applies.
-pub(crate) async fn agent_recovery_held_detail(
+/// Observes provider account identities for every provider whose recovery
+/// policy currently names recovery groups. Providers without groups perform
+/// no filesystem reads.
+pub(crate) async fn observe_grouped_provider_identities(
+    state: &ServiceState,
+    observed_at_ms: i64,
+) -> std::collections::HashMap<ProviderIdV1, dure_app::ProviderRecoveryAccountIdentitiesV1> {
+    let mut by_provider = std::collections::HashMap::new();
+    for provider_id in state.agent_providers.provider_ids() {
+        let Ok(Some(policy)) = state.store.provider_recovery_policy(provider_id).await else {
+            continue;
+        };
+        if policy.groups.is_empty() {
+            continue;
+        }
+        let Ok(registered) = state.store.provider_credential_profiles(provider_id).await else {
+            continue;
+        };
+        let identities = state
+            .credential_profiles
+            .observe_group_identities(provider_id, &registered, &policy, observed_at_ms)
+            .await;
+        by_provider.insert(provider_id.clone(), identities);
+    }
+    by_provider
+}
+
+/// Reads both `held` and `heldDetail` for `attempt_id`, observing provider
+/// account identities at most once and only for the attempt's own provider.
+pub(crate) async fn agent_recovery_held_and_detail(
     state: &ServiceState,
     attempt_id: &str,
-) -> Result<Option<dure_app::AgentRecoveryHeldDetailV1>, &'static str> {
+    observed_at_ms: i64,
+) -> Result<
+    (
+        Option<dure_app::AgentRecoveryHoldV1>,
+        Option<dure_app::AgentRecoveryHeldDetailV1>,
+    ),
+    &'static str,
+> {
     let Some(attempt) = state
         .store
         .agent_recovery(attempt_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?
     else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    if attempt.target().is_some()
-        || matches!(attempt.stopped(), Some(AgentRecoveryStopV1::Superseded))
-    {
-        return Ok(None);
-    }
-    let held_now = state
-        .store
-        .agent_recovery_held(attempt_id)
-        .await
-        .map_err(|_| "agent_recovery_store_failed")?;
-    if matches!(
-        held_now,
-        Some(dure_app::AgentRecoveryHoldV1::Pinned | dure_app::AgentRecoveryHoldV1::Unlisted)
-    ) {
-        return Ok(None);
-    }
     let provider_id = attempt.provider_id();
-    let Some(policy) = state
+    let policy = state
         .store
         .provider_recovery_policy(provider_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?
-        .filter(|policy| policy.enabled && !policy.groups.is_empty())
-    else {
-        return Ok(None);
+        .filter(|policy| policy.enabled && !policy.groups.is_empty());
+    let registered = if policy.is_some() {
+        state
+            .store
+            .provider_credential_profiles(provider_id)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
     };
-    let registered = state
-        .store
-        .provider_credential_profiles(provider_id)
-        .await
-        .unwrap_or_default();
     let source = attempt.source_login();
+    let source_obs = if policy.is_some() {
+        state
+            .credential_profiles
+            .observe_profile_login(provider_id, &source, observed_at_ms)
+            .await
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let identities = match &policy {
+        Some(policy) => {
+            let mut identities = state
+                .credential_profiles
+                .observe_group_identities(provider_id, &registered, policy, observed_at_ms)
+                .await;
+            identities.insert_login(&source, source_obs.group_identity.as_deref());
+            identities
+        }
+        None => dure_app::ProviderRecoveryAccountIdentitiesV1::default(),
+    };
+    let mut by_provider = std::collections::HashMap::new();
+    if policy.is_some() {
+        by_provider.insert(provider_id.clone(), identities.clone());
+    }
+    let held = state
+        .store
+        .agent_recovery_held_with(attempt_id, &by_provider)
+        .await
+        .map_err(|_| "agent_recovery_store_failed")?;
+    if attempt.target().is_some()
+        || matches!(attempt.stopped(), Some(AgentRecoveryStopV1::Superseded))
+        || matches!(
+            held,
+            Some(dure_app::AgentRecoveryHoldV1::Pinned | dure_app::AgentRecoveryHoldV1::Unlisted)
+        )
+    {
+        return Ok((held, None));
+    }
+    let Some(policy) = policy else {
+        return Ok((held, None));
+    };
     let source_name = display_account_name(state, provider_id, &source).await;
     let mut refused = Vec::new();
     for profile in attempt.other_organization_targets() {
         let target = profile.execution_profile();
-        if !policy.group_allows(&registered, &source, &target) {
+        if !policy.group_allows(&registered, &identities, &source, &target) {
             let target_name = display_account_name(state, provider_id, &target).await;
             refused.push(dure_app::AgentRecoveryRefusedTargetV1 {
                 reason: dure_app::outside_group_refusal(&target_name, &source_name),
@@ -310,10 +368,9 @@ pub(crate) async fn agent_recovery_held_detail(
             });
         }
     }
-    let mates = policy.group_mates(&source, &registered);
+    let mates = policy.group_mates(&source, &registered, &identities);
     let mut group_accounts = Vec::with_capacity(mates.len());
     if !mates.is_empty() {
-        let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
         let model = target_model(state, attempt.agent_id()).await?;
         let model = model.as_deref();
         let signed_out_reports = state
@@ -324,11 +381,6 @@ pub(crate) async fn agent_recovery_held_detail(
         let exhausted_reports = state
             .store
             .provider_recovery_exhausted(provider_id, observed_at_ms)
-            .await
-            .unwrap_or_default();
-        let source_obs = state
-            .credential_profiles
-            .observe_profile_login(provider_id, &source, observed_at_ms)
             .await
             .unwrap_or_default();
         let target_signed_out_stop = matches!(
@@ -350,7 +402,7 @@ pub(crate) async fn agent_recovery_held_detail(
                 }
             };
             let mate_name = display_account_name(state, provider_id, &mate_login).await;
-            let needs = if !policy.is_account_listed(&mate_id, &registered) {
+            let needs = if !policy.is_account_listed(&mate_id, &registered, &identities) {
                 dure_app::AgentRecoveryGroupAccountNeedV1::NotListed
             } else {
                 let mate_obs = state
@@ -408,13 +460,16 @@ pub(crate) async fn agent_recovery_held_detail(
         }
     }
     if refused.is_empty() && group_accounts.is_empty() {
-        return Ok(None);
+        return Ok((held, None));
     }
-    Ok(Some(dure_app::AgentRecoveryHeldDetailV1 {
-        account: source_name,
-        refused,
-        group_accounts,
-    }))
+    Ok((
+        held,
+        Some(dure_app::AgentRecoveryHeldDetailV1 {
+            account: source_name,
+            refused,
+            group_accounts,
+        }),
+    ))
 }
 
 pub(crate) async fn account_name(
@@ -1916,6 +1971,18 @@ async fn observe_native_failure(
                     false,
                 ),
                 Err(decision) => {
+                    // The next scheduled reading may be minutes away.
+                    if matches!(decision, LimitDecisionV1::Undecided { .. })
+                        && state.native_limits.is_new(
+                            agent_id,
+                            &inspection.terminal_epoch,
+                            attention_id,
+                        )
+                    {
+                        state
+                            .account_usage
+                            .check_after_error(selection.provider_id.as_str());
+                    }
                     state.native_limits.decide(
                         agent_id,
                         &inspection.terminal_epoch,

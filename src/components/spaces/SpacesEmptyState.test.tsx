@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { currentLang, setLang } from "@/lib/i18n";
-import * as onboardingEntry from "@/lib/onboarding/onboardingEntry";
+import { t } from "@/lib/i18n";
 import { SpacesEmptyState } from "@/components/spaces/SpacesEmptyState";
 
 afterEach(() => {
 	cleanup();
-	vi.restoreAllMocks();
 });
 
 describe("SpacesEmptyState", () => {
@@ -26,29 +24,13 @@ describe("SpacesEmptyState", () => {
 		expect(screen.queryByText(/\+ 버튼으로/)).toBeNull();
 	});
 
-	it("labels the secondary no-locations action as Start a new agent and opens the onboarding panel", () => {
-		const previousLang = currentLang();
-		setLang("en");
-		const openSpy = vi
-			.spyOn(onboardingEntry, "openOnboardingPanel")
-			.mockImplementation(() => {});
-		try {
-			render(
-				<SpacesEmptyState
-					kind="no_locations"
-					onAddFolder={vi.fn()}
-					desktopId="space-1"
-				/>,
-			);
-			const button = screen.getByRole("button", { name: "Start a new agent" });
-			fireEvent.click(button);
-			expect(openSpy).toHaveBeenCalledExactlyOnceWith("space-1");
-		} finally {
-			setLang(previousLang);
-		}
+	it("offers only the folder picker without projects", () => {
+		render(<SpacesEmptyState kind="no_locations" onAddFolder={vi.fn()} />);
+		expect(screen.getAllByRole("button")).toHaveLength(1);
+		expect(screen.queryByRole("button", { name: t("common.openGettingStarted") })).toBeNull();
 	});
 
-	it("위치가 있고 세션만 없으면 추가 메뉴를 가리킨다", () => {
+	it("shows the empty session state without suggesting an agent start", () => {
 		render(
 			<SpacesEmptyState
 				kind="no_sessions"
@@ -56,7 +38,7 @@ describe("SpacesEmptyState", () => {
 			/>,
 		);
 		expect(screen.getByText(/열린 세션이 없습니다/)).toBeTruthy();
-		expect(screen.getByText(/\+ 버튼으로/)).toBeTruthy();
+		expect(screen.queryByText(/\+ 버튼으로/)).toBeNull();
 		expect(screen.queryByRole("button")).toBeNull();
 	});
 

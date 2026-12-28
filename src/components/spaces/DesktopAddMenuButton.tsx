@@ -1,35 +1,104 @@
-import { CirclePlus, Globe, Plus, Smartphone, Sparkles } from "lucide-react";
-import { TerminalGlyph } from "@/components/agents/ProviderLogo";
-import { memo, useRef } from "react";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { CirclePlus, Globe, Plus, Smartphone } from "lucide-react";
+import { ProviderGlyph, TerminalGlyph } from "@/components/agents/ProviderLogo";
+import { memo, useEffect, useRef, useState } from "react";
+import {
+	DropdownMenuItem,
+	DropdownMenuLabel,
+	DropdownMenuSub,
+	DropdownMenuSubContent,
+	DropdownMenuSubTrigger,
+} from "@/components/ui/dropdown-menu";
 import { HoverMenuButton } from "@/components/ui/hover-menu-button";
-import { Kbd } from "@/components/ui/kbd";
-import { requestQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchActivation";
-import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
+import { useAvailableProviders } from "@/lib/agents/agentInstalls";
+import {
+	type DureBackendProfileSummary,
+	hostBackend,
+	listDureBackendProfilesIfAny,
+} from "@/lib/ipc/dureBackendProfiles";
+import type { RepositoryQuickAddTarget } from "@/lib/spaces/repositoryQuickAdd";
+import { useSpaceSshHosts } from "./useSpacesPaneState";
+import { PROVIDERS, type Provider } from "@/types";
 import { t } from "@/lib/i18n";
 import { MENU_WIDTH_FITS_ITEMS_CLASS } from "@/lib/ui/menuSurface";
 import { openMobileSimulatorPanelOnDesktop } from "@/lib/workspace/dock/openMobileSimulatorPanel";
 import { openBrowserPanelOnDesktop } from "@/lib/workspace/dock/openBrowserPanel";
 
-/** Shared menu for agent requests, agents, terminals, and the desktop browser.
- *
- *  Opens on hover (HoverMenuButton) — the same rule as the repository head
- *  row's quick add. Picking an item is already one deliberate choice, so a
- *  click just to reveal the menu made the action two steps deep. The click and
- *  keyboard paths are untouched. */
+export interface SpaceAgentStart {
+	sshFolder?: { hostId: string; path: string };
+	onAddAgent(
+		desktopId: string,
+		target: RepositoryQuickAddTarget,
+		provider: Provider,
+	): Promise<void>;
+}
+
+/** Mounted only while the menu is open. Only a readable profile catalog
+ * can say the server has no backend. Its current health cannot. */
+function ServerAgentMenu({
+	folder,
+	start,
+	busy,
+}: {
+	folder: NonNullable<SpaceAgentStart["sshFolder"]>;
+	start(provider: Provider): void;
+	busy: boolean;
+}) {
+	const hosts = useSpaceSshHosts();
+	const host = hosts.find(({ id }) => id === folder.hostId);
+	const providers = useAvailableProviders();
+	const [profiles, setProfiles] = useState<DureBackendProfileSummary[]>();
+	useEffect(() => {
+		let current = true;
+		void listDureBackendProfilesIfAny()
+			.then((catalog) => {
+				if (current) setProfiles(catalog);
+			})
+			.catch(() => {});
+		return () => {
+			current = false;
+		};
+	}, []);
+	if (
+		!host ||
+		!profiles ||
+		profiles.some((profile) => profile.hostLinkUnread) ||
+		hostBackend(host.id, profiles, hosts).kind !== "none"
+	)
+		return null;
+	return (
+		<DropdownMenuSub>
+			<DropdownMenuSubTrigger disabled={busy}>
+				<CirclePlus />
+				<span className="text-xs">{t("common.startNewAgent")}</span>
+			</DropdownMenuSubTrigger>
+			<DropdownMenuSubContent className={MENU_WIDTH_FITS_ITEMS_CLASS}>
+				<DropdownMenuLabel>
+					{host.name} · {folder.path}
+				</DropdownMenuLabel>
+				{providers.map((provider) => (
+					<DropdownMenuItem key={provider} onSelect={() => start(provider)}>
+						<ProviderGlyph provider={provider} />
+						{PROVIDERS[provider].label}
+					</DropdownMenuItem>
+				))}
+			</DropdownMenuSubContent>
+		</DropdownMenuSub>
+	);
+}
+
 export const DesktopAddMenuButton = memo(function DesktopAddMenuButton({
 	desktop,
+	sshFolder,
 	onAddAgent,
 	onAddTerminal,
 	triggerClassName = "opacity-0 transition-opacity group-hover/desktop:opacity-100 data-[state=open]:opacity-100",
-}: {
+}: SpaceAgentStart & {
 	desktop: { readonly id: string; readonly name: string };
-	onAddAgent: (desktopId: string) => void;
 	onAddTerminal: (desktopId: string) => void;
 	/** 그룹 헤더는 hover에서, Spaces 상단은 항상 트리거를 노출한다. */
 	triggerClassName?: string;
 }) {
-	const quickDispatchKeys = useShortcutKeys("quick-dispatch");
+	const [starting, setStarting] = useState(false);
 	const openingTerminal = useRef(false);
 	return (
 		<HoverMenuButton
@@ -43,32 +112,12 @@ export const DesktopAddMenuButton = memo(function DesktopAddMenuButton({
 				openingTerminal.current = false;
 			}}
 		>
-			{/* ⌘N's compose surface, reachable by pointer too (사용자 요청
-			    2026-08-31). Same name the shortcut list and the overlay use — a
-			    request, not a third word for the same thing.
-			    The chord is a keycap in its own right-aligned slot, not text in
-			    the label: parenthesised inside the label it crowded the panel's
-			    right edge, and it is read from the binding so a rebound shortcut
-			    cannot be advertised wrongly. */}
-			<DropdownMenuItem onSelect={() => requestQuickDispatch()}>
-				<Sparkles />
-				<span className="text-xs">{t("spaces.desktop.newAgentRequest")}</span>
-				<span className="ml-auto flex shrink-0 items-center gap-0.5 pl-3">
-					{quickDispatchKeys.map((key) => (
-						<Kbd key={key} size="sm">
-							{key}
-						</Kbd>
-					))}
-				</span>
-			</DropdownMenuItem>
-			<DropdownMenuItem onSelect={() => onAddAgent(desktop.id)}>
-				<CirclePlus />
-				<span className="text-xs">{t("common.startNewAgent")}</span>
-			</DropdownMenuItem>
-			<DropdownMenuItem onSelect={() => {
-				openingTerminal.current = true;
-				onAddTerminal(desktop.id);
-			}}>
+			<DropdownMenuItem
+				onSelect={() => {
+					openingTerminal.current = true;
+					onAddTerminal(desktop.id);
+				}}
+			>
 				<TerminalGlyph className="size-3.5" />
 				<span className="text-xs">{t("common.openTerminal")}</span>
 			</DropdownMenuItem>
@@ -82,6 +131,21 @@ export const DesktopAddMenuButton = memo(function DesktopAddMenuButton({
 				<Smartphone />
 				<span className="text-xs">{t("panels.mobile.title")}</span>
 			</DropdownMenuItem>
+			{/* Last: it appears once the profile catalog is read, and must not
+			    move the items above it from under the pointer. */}
+			{sshFolder && (
+				<ServerAgentMenu
+					folder={sshFolder}
+					busy={starting}
+					start={(provider) => {
+						if (starting) return;
+						setStarting(true);
+						void onAddAgent(desktop.id, sshFolder, provider).finally(() =>
+							setStarting(false),
+						);
+					}}
+				/>
+			)}
 		</HoverMenuButton>
 	);
 });

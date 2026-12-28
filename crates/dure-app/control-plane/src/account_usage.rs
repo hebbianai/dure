@@ -106,6 +106,15 @@ impl AccountUsage {
         self.calls.lock().await
     }
 
+    pub(crate) fn person_home(&self) -> Option<&Path> {
+        self.person_home.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_person_home(&mut self, person_home: Option<PathBuf>) {
+        self.person_home = person_home;
+    }
+
     pub(crate) fn new(home: &Path, person_home: Option<PathBuf>) -> Self {
         let home = Arc::new(BackendHome {
             root: home.to_path_buf(),
@@ -134,6 +143,17 @@ impl AccountUsage {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// Checks `provider`'s accounts soon, for an agent that stopped on an
+    /// error with no reason ([`ProviderAccounts::check_after_error`]). Where
+    /// the app beside this backend checks them, it sees that error itself.
+    pub(crate) fn check_after_error(&self, provider: &str) {
+        if provider == AntigravityUsage::PROVIDER
+            && let Some(accounts) = &self.antigravity
+        {
+            accounts.check_after_error();
+        }
     }
 
     /// Runs a round of `provider`'s accounts now ([`refresh_now`]).
@@ -245,11 +265,13 @@ async fn read_catalog<R: AccountUsageReader>(
 ) -> Option<Catalog> {
     let registered = if R::READS_REGISTERED_LOGINS {
         let provider = ProviderIdV1::new(R::PROVIDER).ok()?;
-        state
+        let registered = state
             .credential_profiles
             .registered_folders(&provider)
             .await
-            .ok()?
+            .ok()?;
+        crate::agent_spawn_preview::lookup::on_catalog(&state, &provider).await;
+        registered
     } else {
         Vec::new()
     };

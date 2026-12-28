@@ -154,6 +154,28 @@ it.each([
   expect(JSON.stringify(report)).not.toContain("/Users/someone");
 });
 
+it("says that a setup command needs Git for Windows", async () => {
+  const report = await collectAgentSpawnQuery({
+    action: "preview",
+    projectId: "dure",
+    providerId: "codex",
+    agentName: "codex-1",
+    idempotencyKey: "spawn-request-1",
+    worktree: { kind: "dedicated", branch: "agent/codex-1" },
+    setupCommand: "npm ci",
+    backend: backend(),
+    requestBackend: async () => {
+      throw new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "agent_spawn_setup_git_for_windows_missing", disposition: "terminal" },
+      });
+    },
+  });
+  expect(report.error.message).toBe(
+    "Git for Windows is missing, so install it to run this command. Nothing was started.",
+  );
+  expect(agentSpawnQueryExitCode(report)).toBe(2);
+});
+
 it("says a Run's branch already exists instead of leaving the refusal bare", async () => {
   const report = await collectAgentSpawnQuery({
     action: "preview",

@@ -179,10 +179,7 @@ pub(crate) enum NotificationTarget {
     Work(NotificationWorkTarget),
 }
 
-#[cfg_attr(
-    all(not(target_os = "macos"), not(test)),
-    expect(dead_code, reason = "only macOS routes a click on a notification")
-)]
+#[cfg(any(target_os = "macos", windows, test))]
 impl NotificationTarget {
     /// The window that opens it; none is the main window's.
     pub(crate) fn window_label(&self) -> Option<&str> {
@@ -540,8 +537,7 @@ fn send(
     }
 }
 
-/// Hands one notification to the system, as this app sends it there. Only
-/// macOS routes a click on it, so the target goes nowhere here.
+/// Only the Windows adapter handles clicks on these desktops.
 #[cfg(not(target_os = "macos"))]
 fn send(
     _sender: NotificationSender,
@@ -549,14 +545,15 @@ fn send(
     body: &str,
     sound: Option<&str>,
     event_id: Option<&str>,
-    _target: Option<&NotificationTarget>,
+    target: Option<&NotificationTarget>,
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        crate::windows_notifications::dispatch(title, body, sound, event_id)
+        crate::windows_notifications::dispatch(title, body, sound, event_id, target)
     }
     #[cfg(not(windows))]
     {
+        let _ = target;
         crate::freedesktop_notifications::dispatch(title, body, sound, event_id)
     }
 }
@@ -644,16 +641,16 @@ pub async fn notification_dispatch(
 }
 
 #[tauri::command]
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 pub fn notification_activation_take(
     window: tauri::WebviewWindow,
 ) -> Option<NotificationActivation> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
-        crate::macos_notification_center::take_activation(window.label())
+        crate::notification_activation::take_activation(window.label())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
+        let _ = window;
         None
     }
 }

@@ -134,9 +134,22 @@ describe("LocationManagerDialog", () => {
 
 	afterEach(cleanup);
 
+	it("opens a local folder in a terminal without offering provider shortcuts", () => {
+		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		const location = within(document.querySelector<HTMLElement>('[data-location-id="project-local"]')!);
+		expect(location.queryByRole("button", { name: /Claude|Codex/ })).toBeNull();
+		expect(location.queryByRole("button", { expanded: false })).toBeNull();
+		fireEvent.click(location.getByRole("button", { name: t("common.openTerminal") }));
+		expect(mocks.openTerminal).toHaveBeenCalledWith("desktop-main", {
+			kind: "local", cwd: "/work/hebbian",
+		});
+	});
+
 	it("opens a terminal on the selected host and exposes project info and copy path without panes", async () => {
 		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
 		const location = within(document.querySelector<HTMLElement>('[data-location-id="project-remote"]')!);
+		expect(location.queryByRole("button", { name: /Claude|Codex/ })).toBeNull();
+		expect(location.queryByRole("button", { expanded: false })).toBeNull();
 		fireEvent.click(location.getByRole("button", { name: t("common.openTerminal") }));
 		expect(mocks.openTerminal).toHaveBeenCalledWith("desktop-main", expect.objectContaining({
 			kind: "ssh", hostId: "host-pixel", cwd: "/srv/runtime",

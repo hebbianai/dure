@@ -56,7 +56,8 @@ export function pullRequestLines(run, nowMs) {
     ].filter(([, at]) => Number.isSafeInteger(at))
       .sort(([, left], [, right]) => right - left)
       .map(([fact, at]) => `${fact} ${ageAgo(nowMs - at)}`);
-    const line = `Pull request #${entry.number}: ${facts.join(", ") || "observed"} (${entry.url})`;
+    const source = entry.source === "claim" ? " from a claimed branch" : "";
+    const line = `Pull request #${entry.number}: ${facts.join(", ") || "observed"} (${entry.url})${source}`;
     const checks = checksOf(entry);
     if (!checks) return line;
     const link = checks.state === "failed" ? ` (${entry.url}/checks)` : "";
@@ -78,7 +79,7 @@ export function pullRequestObservationLines(notices, nowMs) {
 
 /** What `dure runs --help` says about following. */
 export const FOLLOW_PR_HELP = `Follow-pr shows the agent's branch and open pull requests. It is off by default.
-On the agent's own branch, turn it on to tell the agent about failed checks and
+On a Run's branch or one the agent claimed, turn it on to report failed checks and
 reviews by people who can push to the repository. Dure skips reviews by the
 pull request author and the GitHub account Dure uses. It includes failures
 and requests for changes that still stand. Use show to check other reviews
@@ -107,25 +108,38 @@ export async function requestFollowChecks({ backend, requestBackend, agentId, ch
     }, backend.transportOptions));
   } catch (refusal) {
     if (backendRefusalCode(refusal) !== NO_BRANCH) throw refusal;
+    if (choice === "on") {
+      // Only the status response names a newer claimant. Keep the original
+      // refusal if the backend cannot answer this read.
+      const status = await requestFollowChecks({ backend, requestBackend, agentId }).catch(() => null);
+      if (status?.canFollow === false && status.claimedBy) {
+        return { error: { code: NO_BRANCH, message: status.claimedBy + " now claims the branch." } };
+      }
+    }
     return { error: { code: NO_BRANCH, message: "This agent has no branch of its own to follow. " +
-      "It works on the default branch or in the project folder." } };
+      "The agent can use dure claim to name its working branch." } };
   }
   if (result?.schemaVersion !== 1 || result.agentId !== agentId || typeof result.followChecks !== "boolean" ||
       (choice && result.followChecks !== (choice === "on"))) {
     return { error: { code: "runs_response_invalid", message: "The backend did not confirm the follow-checks setting." } };
   }
   const reviewsSupported = supportsReviews(backend);
-  return { followChecks: result.followChecks, reviewsSupported };
+  return { followChecks: result.followChecks, reviewsSupported,
+    ...(typeof result.canFollow === "boolean" && { canFollow: result.canFollow }),
+    ...(typeof result.claimedBy === "string" && { claimedBy: result.claimedBy }) };
 }
 
-export function formatFollowChecks({ run, followChecks, reviewsSupported }, name) {
+export function formatFollowChecks({ run, followChecks, reviewsSupported, canFollow, claimedBy }, name) {
   const open = pullRequestsOf(run).filter((pr) => ["opened", "reopened"].includes(stateOf(pr)));
   const links = open.map((pr) => `#${pr.number} (${pr.url})`).join(", ");
   const branch = run?.followChecks?.branch;
   const where = branch && branch !== "(detached)" ? `branch ${branch}` : "no branch of its own";
   const what = reviewsSupported ? "checks and reviews" : "checks";
   const limit = reviewsSupported ? "" : ". This backend follows checks only.";
-  return `${name}: follow ${what} ${followChecks ? "on" : "off"}, ${where}, ${links || "no open pull request"}${limit}`;
+  const state = canFollow === false
+    ? "but no branch right now" + (claimedBy ? " (" + claimedBy + " now claims the branch)" : "")
+    : where;
+  return `${name}: follow ${what} ${followChecks ? "on" : "off"}, ${state}, ${links || "no open pull request"}${limit}`;
 }
 
 const DELIVERY = Object.freeze({

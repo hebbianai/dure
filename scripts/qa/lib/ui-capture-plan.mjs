@@ -126,6 +126,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["list", "list-ko", "left", "left-ko", "forgotten", "forgotten-ko"],
     about: "Settings › Kept passwords and keys: two values, one that couldn't be removed, and after Forget",
   },
+  "conversation-storage": {
+    page: "scripts/qa/conversation-storage.fixture.html",
+    viewport: { width: 760, height: 560 },
+    scenes: ["empty", "few", "many", "stopped", "many-ko"],
+    about: "Settings › Storage › Agent conversations: empty, few, many projects with helpers and Other folders, stopped early, and Korean",
+  },
   "markdown-svg": {
     ...markdownSvg,
     viewport: { width: 960, height: 840 },
@@ -446,8 +452,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-goes-on": {
     page: "scripts/qa/work-goes-on.fixture.html",
     viewport: { width: 900, height: 520 },
-    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko"],
-    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up",
+    scenes: ["lost", "overloaded", "server", "unknown", "unreached", "gave-up", "many", "narrow", "lost-ko", "unreached-ko", "many-ko", "narrow-ko", "unheard", "unheard-narrow", "unheard-ko", "unheard-narrow-ko"],
+    about: "A terminal agent that goes on by itself after a passing fault: its row and the line with its two buttons, by cause, while the provider is out of reach, and once Dure gave up; and one that restarted and never got the message to go on",
   },
   "work-goes-on-with": {
     page: "scripts/qa/work-goes-on.fixture.html",

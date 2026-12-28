@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { SpacesRepositoryActions } from "@/components/spaces/SpacesRepositoryActions";
+import { PaneLaunchChoices } from "@/components/workspace/PaneLaunchChoices";
+import { usePaneLaunchState } from "@/components/workspace/usePaneLaunchState";
 import { useRepositoryQuickAdd } from "@/components/spaces/useRepositoryQuickAdd";
 import { Toaster } from "@/components/Toaster";
 import { Workspace } from "@/components/workspace/Workspace";
@@ -12,7 +13,7 @@ import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openSplitLauncherPanel } from "@/lib/workspace/pane/paneSplit";
 import { buttonDisabled } from "@/qa/buttonDisabled";
 import { durableAppStorage, useStore } from "@/store";
-import { PROVIDERS } from "@/types";
+import type { Provider } from "@/types";
 import { observeQuickStartPresentation } from "./repositoryQuickStartPresentation";
 
 const proof = new URLSearchParams(location.search).get(
@@ -22,12 +23,15 @@ const invalidProfile =
 	new URLSearchParams(location.search).get("scenario") === "invalid-profile";
 const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 50));
 
-/** Disposable offscreen WebView: real rail, native preparation, canonical Run
+/** Disposable offscreen WebView: real launcher choices, native preparation, canonical Run
  * and provider presentation. Only native modal acknowledgement is intercepted;
  * the window cannot take OS focus and no provider input is injected. */
 export function RepositoryQuickStartQaRoot() {
 	const [fixture, setFixture] = useState<{ path: string; spaceId: string }>();
 	const settled = useRef(0);
+	const { rows } = usePaneLaunchState();
+	const [opening, setOpening] = useState<Provider | null>(null);
+	const choices = useRef<HTMLDivElement>(null);
 	const handlers = useRepositoryQuickAdd(() => {
 		qaLog("repository-quick-start-options", { proof });
 	});
@@ -133,17 +137,13 @@ export function RepositoryQuickStartQaRoot() {
 			try {
 				setFixture({ path, spaceId });
 				const deadline = performance.now() + (invalidProfile ? 5_000 : 60_000);
+				const choice = (label: string) => [...(choices.current?.querySelectorAll<HTMLButtonElement>("[data-launcher-row]") ?? [])]
+					.find((item) => item.textContent?.trim().split(" ")[0] === label);
 				let button: HTMLButtonElement | undefined;
 				while (!button || !getDockview(spaceId)) {
 					if (performance.now() > deadline)
-						throw new Error("QA rail or desktop did not mount");
-					button = [...document.querySelectorAll("button")].find(
-						(item) =>
-							item.getAttribute("aria-label") ===
-							t("spaces.repository.startWith", {
-								label: PROVIDERS.claude.label,
-							}),
-					);
+						throw new Error("QA launcher or desktop did not mount");
+					button = choice("claude");
 					await delay();
 				}
 				button.click();
@@ -201,35 +201,16 @@ export function RepositoryQuickStartQaRoot() {
 						],
 						activeAccounts: { codex: "qa-invalid-codex" },
 					});
-					const menu = [...document.querySelectorAll("button")].find(
-						(item) =>
-							item.getAttribute("aria-label") ===
-							t("spaces.repository.addTo", { name: "Quick-start QA" }),
-					);
-					if (!menu) throw new Error("Quick-start QA menu missing");
-					menu.dispatchEvent(
-						new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-					);
-					const menuEntry = () =>
-						[...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find(
-							(item) =>
-								item.textContent?.trim() ===
-								t("spaces.repository.startWith", {
-									label: PROVIDERS.codex.label,
-								}),
-						);
-					await wait("provider menu did not open", () => Boolean(menuEntry()));
-					menuEntry()!.click();
+					const codex = choice("codex");
+					if (!codex) throw new Error("Quick-start QA Codex action missing");
+					codex.click();
 					await wait(
-						"menu failure did not settle",
+						"Codex failure did not settle",
 						() => settled.current === 3,
 					);
 					const api = getDockview(spaceId)!;
 					const before = new Set(api.panels.map((panel) => panel.id));
-					const terminal = [...document.querySelectorAll("button")].find(
-						(item) =>
-							item.getAttribute("aria-label") === t("common.openTerminal"),
-					);
+					const terminal = choice(t("common.terminal"));
 					if (!terminal)
 						throw new Error("Quick-start QA terminal action missing");
 					terminal.click();
@@ -258,9 +239,8 @@ export function RepositoryQuickStartQaRoot() {
 						),
 					);
 					const selector = api.activePanel!;
-					const launch = document.querySelector<HTMLButtonElement>(
-						"[data-launcher-row]",
-					);
+					const launch = [...document.querySelectorAll<HTMLButtonElement>("[data-launcher-row]")]
+						.find((item) => !choices.current?.contains(item));
 					if (!launch || selector.api.component !== "launcher")
 						throw new Error("Quick-start QA launcher did not mount");
 					const launchStarted = performance.now();
@@ -324,7 +304,7 @@ export function RepositoryQuickStartQaRoot() {
 						throw new Error("Corrected launch did not create exactly one pane");
 					recovery = {
 						retry: true,
-						menu: true,
+						secondProvider: true,
 						terminal: true,
 						correctedLaunch: true,
 					};
@@ -383,26 +363,24 @@ export function RepositoryQuickStartQaRoot() {
 		};
 	}, []);
 	if (!fixture) return null;
-	const target = { label: "Quick-start QA", path: fixture.path };
+	const target = { path: fixture.path };
 	return (
 		<div style={{ width: 1000, height: 700 }}>
-			<SpacesRepositoryActions
-				targets={[target]}
-				sshHosts={[]}
-				onAddTerminal={(target) =>
-					handlers.onAddRepositoryTerminal(fixture.spaceId, target)
-				}
-				onAddAgent={(target, provider) =>
-					handlers
-						.onAddRepositoryAgent(fixture.spaceId, target, provider)
-						.finally(() => {
-							settled.current += 1;
-						})
-				}
-				onAddAgentWithOptions={(target) =>
-					handlers.onAddRepositoryAgentWithOptions(fixture.spaceId, target)
-				}
-			/>
+			<div ref={choices}>
+				<PaneLaunchChoices
+					rows={rows}
+					opening={opening}
+					onTerminal={() => handlers.onAddRepositoryTerminal(fixture.spaceId, target)}
+					onAgent={(provider) => {
+						setOpening(provider);
+						void handlers.onAddRepositoryAgent(fixture.spaceId, target, provider)
+							.finally(() => {
+								setOpening(null);
+								settled.current += 1;
+							});
+					}}
+				/>
+			</div>
 			<Workspace desktopId={fixture.spaceId} active />
 			<Toaster />
 		</div>

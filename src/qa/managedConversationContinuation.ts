@@ -1,10 +1,6 @@
 import { emit, emitTo } from "@tauri-apps/api/event";
-import {
-	getCurrentWebviewWindow,
-	WebviewWindow,
-} from "@tauri-apps/api/webviewWindow";
-import type { BackgroundThrottlingPolicy } from "@tauri-apps/api/window";
-import { webviewStorageOptions } from "@/lib/ipc/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { openQaWindow } from "@/lib/ipc/windowFocusQa";
 import { DURABLE_STORE_REHYDRATED_EVENT } from "@/lib/persistence/durableStoreRehydration";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { qaLog } from "@/lib/qa/qaLog";
@@ -101,13 +97,9 @@ export async function runManagedConversationContinuationProbe(proof: string) {
 			agents: [...applyProjectedConversationIdentity([agent], original)],
 		});
 		await durableAppStorage.flush();
-		new WebviewWindow(peerLabel, {
-			...(await webviewStorageOptions()),
+		await openQaWindow({
+			label: peerLabel,
 			url: `index.html?qaWindowSmokeController=1&qaManagedRehostSync=${proof}&conversationOnly=1&peer=1`,
-			visible: false,
-			focus: false,
-			focusable: false,
-			backgroundThrottling: "disabled" as BackgroundThrottlingPolicy,
 		});
 		await wait(
 			"initial peer identity",
