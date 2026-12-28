@@ -119,6 +119,7 @@ fn hold_counted(
         .hold_agent_prompt(
             HeldAgentPrompt {
                 key: AgentPromptKey::of(text),
+                awaiting_editor: false,
                 messages: Some(HeldMessages {
                     count,
                     senders: vec![lead],
@@ -321,4 +322,40 @@ fn a_provider_attention_replaces_the_held_prompts_wait_and_a_new_one_follows_it(
         ended.attention_id, raised.attention_id,
         "a wait raised after another attention is a new one"
     );
+}
+
+#[test]
+fn waiting_for_qwens_editor_counts_messages_without_raising_a_person_wait() {
+    let mut replay = super::paste_submit::ready("qwen-code", 100, false);
+    let start = Instant::now();
+    for n in 1..=HELD_PROMPTS_DUE_COUNT {
+        let held = replay
+            .hold_agent_prompt_at(
+                HeldAgentPrompt {
+                    key: AgentPromptKey::of(&n.to_be_bytes()),
+                    messages: None,
+                    awaiting_editor: true,
+                },
+                1000,
+                start,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(wait_of(&held), NO_WAIT);
+        assert_eq!(held.held_prompts.unwrap().count, n);
+    }
+    replay
+        .expire_agent_runtime_state(start + HELD_PROMPTS_GRACE)
+        .unwrap();
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(wait_of(state), NO_WAIT);
+    // A refusal unrelated to the editor must not inherit the paste's hold.
+    assert!(
+        replay
+            .hold_agent_prompt(AgentPromptKey::of(b"unrelated"), 2000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!replay.input_reserved_for_person());
+    assert!(!replay.unsent_text_holds_prompts());
 }
