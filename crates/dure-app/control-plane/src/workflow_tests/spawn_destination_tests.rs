@@ -606,11 +606,9 @@ async fn blocked_profile_refuses_both_launch_modes_before_a_run_is_recorded() {
     )
     .unwrap();
     let account = root.path().join("accounts/codex-work");
-    fs::create_dir_all(account.join("sessions")).unwrap();
+    dure_private_files::create_private_folders(&account).unwrap();
+    fs::create_dir(account.join("sessions")).unwrap();
     fs::write(account.join("sessions/own"), b"keep").unwrap();
-    for folder in [account.parent().unwrap(), &account] {
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
-    }
     let registered = state
         .credential_profiles
         .register(
@@ -826,8 +824,7 @@ async fn agent_spawn_first_setup_refuses_before_checkout_and_retries_the_same_st
         "cache",
     ] {
         folder.push(name);
-        fs::create_dir(&folder).unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&folder).unwrap();
     }
     let registered = state
         .credential_profiles
