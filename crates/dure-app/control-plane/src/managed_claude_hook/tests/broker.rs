@@ -60,6 +60,7 @@ async fn report_in(
         17,
         Some(4242),
         serde_json::to_vec(event).unwrap(),
+        Instant::now() + Duration::from_secs(30),
     )
     .await
     .map(drop)
@@ -259,50 +260,13 @@ async fn a_runtime_that_cannot_run_is_unavailable() {
     );
 }
 
-#[cfg(unix)]
-fn unix_process_alive(pid: u32) -> bool {
-    let Ok(raw) = i32::try_from(pid) else {
-        return false;
-    };
-    if raw <= 0 {
-        return false;
-    }
-    // SAFETY: kill with signal 0 only checks process existence.
-    if unsafe { libc::kill(raw, 0) } != 0 {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
-        && let Some(end) = stat.rfind(')')
-        && stat.as_bytes().get(end + 2) == Some(&b'Z')
-    {
-        return false;
-    }
-    true
-}
-
-#[cfg(unix)]
-struct KillOnDrop(u32);
-
-#[cfg(unix)]
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        if let Ok(raw) = i32::try_from(self.0)
-            && raw > 0
-        {
-            // SAFETY: best-effort cleanup of the fixture process we spawned.
-            unsafe {
-                libc::kill(raw, libc::SIGKILL);
-            }
-        }
-    }
-}
-
 /// When the hook's budget expires while waiting on `hmux-runtime`, the runtime
 /// child must be terminated rather than left orphaned under PID 1 (#4912).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_timed_out_broker_report_kills_the_runtime_child() {
+    use crate::workflow_tests::hmux_query::{KillOnDrop, unix_process_alive};
+
     let directory = tempfile::tempdir().unwrap();
     let runtime = directory.path().join("hmux-runtime");
     let pid_file = directory.path().join("runtime.pid");
@@ -324,28 +288,27 @@ time.sleep(30)
         ),
     );
     let event = serde_json::json!({ "hook_event_name": "Stop", "session_id": "c1" });
-    let deadline = Instant::now() + Duration::from_millis(800);
-    let result = tokio::time::timeout_at(
-        tokio::time::Instant::from_std(deadline),
-        report_to_broker(
-            runtime,
-            None,
-            session_fence(&environment()).unwrap(),
-            17,
-            Some(4242),
-            serde_json::to_vec(&event).unwrap(),
-        ),
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let result = report_to_broker(
+        runtime,
+        None,
+        session_fence(&environment()).unwrap(),
+        17,
+        Some(4242),
+        serde_json::to_vec(&event).unwrap(),
+        deadline,
     )
     .await;
-    assert!(
-        matches!(result, Err(_) | Ok(Err(HookFailure::Timeout))),
-        "expected timeout, got {result:?}"
-    );
+    assert_eq!(result, Err(HookFailure::Timeout));
     let wait_until = Instant::now() + Duration::from_secs(2);
     while !pid_file.exists() && Instant::now() < wait_until {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let pid: u32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     let _guard = KillOnDrop(pid);
     let exit_deadline = Instant::now() + Duration::from_secs(2);
     while unix_process_alive(pid) && Instant::now() < exit_deadline {

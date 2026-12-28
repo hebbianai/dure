@@ -163,3 +163,103 @@ fn exact_session_id_worker_refuses_cross_workspace_ambiguity() {
     .unwrap_err();
     assert_eq!(error.code(), "hmux_session_ambiguous");
 }
+
+/// An internal discovery worker must exit on its own if its parent dies even
+/// when stdin stays open, preventing orphaned workers under PID 1 (#4912).
+#[cfg(unix)]
+#[test]
+fn discovery_census_worker_exits_when_parent_dies() {
+    use std::fs;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    fn unix_process_alive(pid: u32) -> bool {
+        let Ok(raw) = i32::try_from(pid) else {
+            return false;
+        };
+        if raw <= 0 {
+            return false;
+        }
+        // SAFETY: signal 0 only checks process existence.
+        if unsafe { libc::kill(raw, 0) } != 0 {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+            && let Some(end) = stat.rfind(')')
+            && stat.as_bytes().get(end + 2) == Some(&b'Z')
+        {
+            return false;
+        }
+        true
+    }
+
+    struct KillOnDrop(u32);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Ok(raw) = i32::try_from(self.0)
+                && raw > 0
+            {
+                // SAFETY: best-effort cleanup of fixture worker.
+                unsafe {
+                    libc::kill(raw, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    let fixture = tempfile::tempdir().unwrap();
+    let pid_file = fixture.path().join("worker.pid");
+    let pid_tmp = fixture.path().join("worker.pid.tmp");
+    let runtime_bin = env!("CARGO_BIN_EXE_hmux-runtime");
+    // Hold the write end of stdin open in the test process while the direct
+    // parent (python3) spawns the worker, lets it register parent_process::exit_with,
+    // and then exits without closing stdin.
+    let mut parent = Command::new("python3")
+        .arg("-c")
+        .arg(format!(
+            r#"
+import os, subprocess, time
+child = subprocess.Popen(
+    [{bin}, {subcmd}],
+    stdin=0,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+with open({tmp}, "w") as f:
+    f.write(str(child.pid))
+os.replace({tmp}, {pid})
+time.sleep(0.3)
+os._exit(0)
+"#,
+            bin = serde_json::to_string(runtime_bin).unwrap(),
+            subcmd = serde_json::to_string(hmux_client::CATALOG_CENSUS_WORKER_SUBCOMMAND).unwrap(),
+            tmp = serde_json::to_string(&pid_tmp).unwrap(),
+            pid = serde_json::to_string(&pid_file).unwrap(),
+        ))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _keep_stdin_open = parent.stdin.take().unwrap();
+    let status = parent.wait().unwrap();
+    assert!(status.success());
+
+    let worker_pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _guard = KillOnDrop(worker_pid);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while unix_process_alive(worker_pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !unix_process_alive(worker_pid),
+        "discovery worker pid {worker_pid} outlived its dead parent"
+    );
+}

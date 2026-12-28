@@ -12,6 +12,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// Resolve one managed session across the catalog's canonical and bounded
 /// read-only roots while keeping its capability token inside hmux-client.
@@ -19,6 +20,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub fn prepare_managed_attach_receipt(
     catalog: &LocalSessionCatalog,
     request: &ManagedAttachRequest,
+) -> Result<ManagedAttachReceipt, ClientError> {
+    prepare_managed_attach_receipt_with_deadline(catalog, request, None)
+}
+
+/// Bounded variant of [`prepare_managed_attach_receipt`].
+#[doc(hidden)]
+pub fn prepare_managed_attach_receipt_before(
+    catalog: &LocalSessionCatalog,
+    request: &ManagedAttachRequest,
+    deadline: Instant,
+) -> Result<ManagedAttachReceipt, ClientError> {
+    prepare_managed_attach_receipt_with_deadline(catalog, request, Some(deadline))
+}
+
+fn prepare_managed_attach_receipt_with_deadline(
+    catalog: &LocalSessionCatalog,
+    request: &ManagedAttachRequest,
+    deadline: Option<Instant>,
 ) -> Result<ManagedAttachReceipt, ClientError> {
     request.validate().map_err(protocol_error)?;
     let session = catalog.open(&SessionSelector::new(
@@ -31,7 +50,10 @@ pub fn prepare_managed_attach_receipt(
     {
         return Err(protocol_error("managed session is not ready"));
     }
-    let authorization_proof_reference = session.managed_attach_authorization_proof()?;
+    let authorization_proof_reference = match deadline {
+        Some(limit) => session.managed_attach_authorization_proof_before(limit)?,
+        None => session.managed_attach_authorization_proof()?,
+    };
     static TRANSACTION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
     ManagedAttachReceipt::new(
         format!(

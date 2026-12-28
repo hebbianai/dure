@@ -19,6 +19,11 @@ use hmux_runtime_contract::{
 };
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// Small reap floor after a valid response has already arrived so a report the
+/// Host applied right at the deadline is not falsely discarded as a timeout.
+const FINALIZE_REAP_FLOOR: Duration = Duration::from_millis(100);
 
 /// Reports Claude hook events through one `hmux-runtime`.
 #[derive(Clone, Debug)]
@@ -66,6 +71,51 @@ impl ManagedClaudeHookReporter {
         source_sequence: u64,
         announced_by_process: Option<u32>,
     ) -> Result<ClaudeHookReceipt, ClientError> {
+        self.report_with_deadline(
+            expected_fence,
+            event,
+            source_sequence,
+            announced_by_process,
+            None,
+        )
+    }
+
+    /// Bounded variant of [`Self::report`]: kills and reaps the `hmux-runtime`
+    /// broker child if it does not answer and exit before `deadline`.
+    pub fn report_before(
+        &self,
+        expected_fence: SessionFence,
+        event: serde_json::Value,
+        source_sequence: u64,
+        announced_by_process: Option<u32>,
+        deadline: Instant,
+    ) -> Result<ClaudeHookReceipt, ClientError> {
+        self.report_with_deadline(
+            expected_fence,
+            event,
+            source_sequence,
+            announced_by_process,
+            Some(deadline),
+        )
+    }
+
+    fn report_with_deadline(
+        &self,
+        expected_fence: SessionFence,
+        event: serde_json::Value,
+        source_sequence: u64,
+        announced_by_process: Option<u32>,
+        deadline: Option<Instant>,
+    ) -> Result<ClaudeHookReceipt, ClientError> {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(ClientError::Io {
+                operation: "runtime broker",
+                source: std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "managed Claude hook report deadline expired before starting runtime",
+                ),
+            });
+        }
         let mut command = self.broker(MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND)?;
         let request = ManagedAgentStateReportRequest::claude_hook(
             expected_fence,
@@ -83,10 +133,21 @@ impl ManagedClaudeHookReporter {
             "managed Claude hook report",
             "hmux_managed_runtime_failed",
         )?;
-        broker.write(&request)?;
-        broker.close_input();
-        let response = broker.read_response()?;
-        broker.finish()?;
+        match deadline {
+            Some(limit) => broker.write_and_close_before(&request, limit)?,
+            None => {
+                broker.write(&request)?;
+                broker.close_input();
+            }
+        }
+        let response = match deadline {
+            Some(limit) => broker.read_response_before(limit)?,
+            None => broker.read_response()?,
+        };
+        match deadline {
+            Some(limit) => broker.finish_before(limit.max(Instant::now() + FINALIZE_REAP_FLOOR))?,
+            None => broker.finish()?,
+        }
         match response.outcome() {
             Ok(outcome) => Ok(ClaudeHookReceipt {
                 outcome: outcome.into(),
@@ -226,4 +287,141 @@ fn held_input(request: &ManagedQuestionWaitRequest) -> std::io::Result<std::proc
 
 fn runtime_error(message: &str) -> ClientError {
     ClientError::transport("hmux_managed_runtime_failed", message.to_string())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::Duration;
+
+    fn unix_process_alive(pid: u32) -> bool {
+        let Ok(raw) = i32::try_from(pid) else {
+            return false;
+        };
+        if raw <= 0 {
+            return false;
+        }
+        // SAFETY: signal 0 only probes process existence.
+        if unsafe { libc::kill(raw, 0) } != 0 {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+            && let Some(end) = stat.rfind(')')
+            && stat.as_bytes().get(end + 2) == Some(&b'Z')
+        {
+            return false;
+        }
+        true
+    }
+
+    struct KillOnDrop(u32);
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Ok(raw) = i32::try_from(self.0)
+                && raw > 0
+            {
+                // SAFETY: best-effort cleanup of fixture process.
+                unsafe {
+                    libc::kill(raw, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn report_before_kills_silent_runtime_child_at_deadline() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("fake-hmux-runtime");
+        let pid_file = temp.path().join("runtime.pid");
+        let pid_tmp = temp.path().join("runtime.pid.tmp");
+        crate::fixture_executable::write_fixture_executable(
+            &runtime,
+            format!(
+                r#"#!/usr/bin/env python3
+import os, sys, time
+size = int.from_bytes(sys.stdin.buffer.read(4), "big")
+sys.stdin.buffer.read(size)
+with open({tmp}, "w") as f:
+    f.write(str(os.getpid()))
+os.replace({tmp}, {pid})
+time.sleep(30)
+"#,
+                tmp = serde_json::to_string(&pid_tmp).unwrap(),
+                pid = serde_json::to_string(&pid_file).unwrap(),
+            ),
+        );
+        let fence = SessionFence {
+            workspace_id: "w1".into(),
+            session_id: "s1".into(),
+            runner_principal: "p1".into(),
+            runner_instance: "i1".into(),
+            channel_epoch: 1,
+            host_instance_id: "h1".into(),
+            terminal_epoch: "t1".into(),
+        };
+        let reporter = ManagedClaudeHookReporter::new(&runtime, temp.path());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let err = reporter
+            .report_before(
+                fence,
+                serde_json::json!({ "hook_event_name": "Stop", "session_id": "c1" }),
+                1,
+                None,
+                deadline,
+            )
+            .unwrap_err();
+        assert!(err.missed_deadline(), "{err:?}");
+        let wait_until = Instant::now() + Duration::from_secs(2);
+        while !pid_file.exists() && Instant::now() < wait_until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid: u32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _guard = KillOnDrop(pid);
+        assert!(
+            !unix_process_alive(pid),
+            "report_before returned while runtime pid {pid} was still alive"
+        );
+    }
+
+    #[test]
+    fn report_before_with_expired_deadline_spawns_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join("spawned");
+        let runtime = temp.path().join("fake-hmux-runtime");
+        crate::fixture_executable::write_fixture_executable(
+            &runtime,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        );
+        let fence = SessionFence {
+            workspace_id: "w1".into(),
+            session_id: "s1".into(),
+            runner_principal: "p1".into(),
+            runner_instance: "i1".into(),
+            channel_epoch: 1,
+            host_instance_id: "h1".into(),
+            terminal_epoch: "t1".into(),
+        };
+        let reporter = ManagedClaudeHookReporter::new(&runtime, temp.path());
+        let err = reporter
+            .report_before(
+                fence,
+                serde_json::json!({ "hook_event_name": "Stop", "session_id": "c1" }),
+                1,
+                None,
+                Instant::now(),
+            )
+            .unwrap_err();
+        assert!(err.missed_deadline(), "{err:?}");
+        assert!(
+            !marker.exists(),
+            "expired deadline should not spawn runtime"
+        );
+    }
 }

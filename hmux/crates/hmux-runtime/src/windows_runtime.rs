@@ -351,6 +351,7 @@ fn run() -> Result<()> {
             managed_stop_reconcile_broker()
         }
         [command] if command == hmux_client::CATALOG_CENSUS_WORKER_SUBCOMMAND => {
+            let _ = hmux_local_platform::parent_process::exit_with();
             serve_catalog_census(io::stdin().lock(), io::stdout().lock())?;
             Ok(())
         }
@@ -358,6 +359,7 @@ fn run() -> Result<()> {
             if discovery_flag == "--discovery-root"
                 && command == EXACT_DISCOVERY_WORKER_SUBCOMMAND =>
         {
+            let _ = hmux_local_platform::parent_process::exit_with();
             let catalog = LocalSessionCatalog::new(PathBuf::from(discovery_root));
             serve_exact_discovery_lookup(&catalog, io::stdin().lock(), io::stdout().lock())?;
             Ok(())

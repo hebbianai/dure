@@ -3,7 +3,7 @@ use hmux_client::{
     AgentStateReportOutcome as ClientOutcome, ClientError, HOST_START_TIMEOUT,
     LocalProcessGenerationStatus, LocalSession, LocalSessionCatalog, ManagedAttachRequest,
     ProcessDescriptor, ProviderConversationIdentity, SessionDescriptor, inspect_local_session,
-    prepare_managed_attach_receipt, probe_local_process_generation,
+    prepare_managed_attach_receipt_before, probe_local_process_generation,
 };
 use hmux_host::local_protocol::{AgentStateReport, AgentStateReportOutcome};
 use hmux_runtime_contract::{
@@ -19,6 +19,14 @@ use std::time::{Duration, Instant};
 
 /// Between two attempts at a Host that did not answer.
 const RESEND_PAUSE: Duration = Duration::from_millis(200);
+/// Per-attempt budget for delivering a report once the Host is ready, matching
+/// `hmux-client`'s receipt timeout so ordered reports can retry missed receipts
+/// within the overall `HOST_START_TIMEOUT` window.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Hard wall-clock ceiling for the whole broker process (including stdin read,
+/// host-start wait, and delivery retries) so a fire-and-forget PreCompact or a
+/// SIGKILLed caller can never leave `hmux-runtime` running indefinitely (#4912).
+const BROKER_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(HOST_START_TIMEOUT.as_secs() + 5);
 
 /// Private runtime ingress for provider lifecycle adapters. It resolves one
 /// exact managed generation, mints the one-use Host authorization grant, and
@@ -26,6 +34,12 @@ const RESEND_PAUSE: Duration = Duration::from_millis(200);
 /// decides it from a Claude hook event, without routing through the desktop
 /// backend.
 pub(crate) fn broker() -> crate::Result<()> {
+    let _ = thread::Builder::new()
+        .name("state-report-watchdog".into())
+        .spawn(|| {
+            thread::sleep(BROKER_WATCHDOG_TIMEOUT);
+            std::process::exit(1);
+        });
     let response = match read_managed_agent_state_report_request(&mut io::stdin()) {
         Ok(request) => match deliver(request) {
             Ok((outcome, reported_conversation_id)) => {
@@ -69,6 +83,9 @@ fn deliver(
     catalog
         .wait_for_host_start(&expected_fence)
         .map_err(client_failure)?;
+    // A Host that took almost all of HOST_START_TIMEOUT to become ready still
+    // gets one attempt's window before the overall watchdog ceiling.
+    let deadline = deadline.max(Instant::now() + ATTEMPT_TIMEOUT);
     // The Host drops an ordered report it already has, so one it did not
     // answer in time is sent again: Claude does not repeat its session start,
     // and a resumed conversation takes no prompt before it (#3458).
@@ -81,6 +98,7 @@ fn deliver(
             announced_by_process,
             transcript.as_deref(),
             report.clone(),
+            deadline,
         ) {
             Err(error) if ordered && error.host_did_not_answer() && Instant::now() < deadline => {
                 thread::sleep(RESEND_PAUSE);
@@ -103,8 +121,9 @@ fn deliver_once(
     announced_by_process: Option<u32>,
     transcript: Option<&Path>,
     mut report: AgentStateReport,
+    deadline: Instant,
 ) -> Result<AgentStateReportOutcome, ClientError> {
-    let receipt = prepare_managed_attach_receipt(catalog, attach)?;
+    let receipt = prepare_managed_attach_receipt_before(catalog, attach, deadline)?;
     let authorization_proof_reference = receipt.authorization_proof_reference().to_string();
     let session = LocalSession::from_manifest(receipt.manifest().clone())?;
     if !session.descriptor().matches_fence(expected_fence) {
@@ -113,17 +132,24 @@ fn deliver_once(
             message: "managed agent state report source generation changed".to_string(),
         });
     }
-    continue_conversation(
-        catalog,
-        session.descriptor(),
-        announced_by_process,
-        transcript,
-        &mut report,
-    );
+    if Instant::now() < deadline {
+        continue_conversation(
+            catalog,
+            session.descriptor(),
+            announced_by_process,
+            transcript,
+            &mut report,
+        );
+    }
 
     let report = into_client_report(report, expected_fence);
+    let attempt_deadline = deadline.min(Instant::now() + ATTEMPT_TIMEOUT);
     session
-        .report_agent_state(report, Some(authorization_proof_reference))
+        .report_agent_state_before(
+            report,
+            Some(authorization_proof_reference),
+            attempt_deadline,
+        )
         .map(map_outcome)
 }
 

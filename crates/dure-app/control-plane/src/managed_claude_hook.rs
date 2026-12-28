@@ -378,6 +378,7 @@ impl ReportedQuestion {
 /// provider-owned rules and delivers it to the exact Host generation. `root`,
 /// when there is one, keeps the coalescing stamps (`coalesce`). Returns the
 /// question the event asks, when the hook can wait for answers to it.
+/// Kills and reaps the broker child before returning if `deadline` expires.
 async fn report_to_broker(
     runtime: PathBuf,
     root: Option<PathBuf>,
@@ -385,6 +386,7 @@ async fn report_to_broker(
     sequence: u64,
     parent_process: Option<u32>,
     raw: Vec<u8>,
+    deadline: Instant,
 ) -> Result<Option<ReportedQuestion>, HookFailure> {
     let input = bounded_body(raw)?;
     let Ok(stamp) = coalesce(root.as_deref(), &input, &fence) else {
@@ -410,7 +412,7 @@ async fn report_to_broker(
             sequence,
         });
     let reported = tokio::task::spawn_blocking(move || {
-        reporter.report(fence, event, sequence, parent_process)
+        reporter.report_before(fence, event, sequence, parent_process, deadline)
     })
     .await
     .map_err(|_| HookFailure::Unavailable)?;
@@ -422,6 +424,11 @@ async fn report_to_broker(
             // A report sent again, because its answer was lost, is no news to
             // the Host. The wait names that report, so the Host decides.
             Ok(question.filter(|_| receipt.outcome != AgentStateReportOutcome::DroppedExited))
+        }
+        Err(hmux_client::ClientError::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::TimedOut =>
+        {
+            Err(HookFailure::Timeout)
         }
         Err(error) if error.code() == "hmux_claude_hook_report_refused" => {
             Err(HookFailure::NotApplied)
@@ -569,9 +576,12 @@ pub async fn run(runtime: Option<PathBuf>) -> Result<(), HookFailure> {
         let mut stdout = std::io::stdout().lock();
         let _ = writeln!(stdout, "{output}").and_then(|()| stdout.flush());
     }
+    // `report_before` kills and reaps `hmux-runtime` at `deadline`; keep a
+    // brief outer grace window within `EXIT_MARGIN` so teardown completes
+    // before the process exits.
     let delivered = match runtime {
         Some(runtime) => tokio::time::timeout_at(
-            tokio::time::Instant::from_std(deadline),
+            tokio::time::Instant::from_std(deadline + Duration::from_millis(400)),
             report_to_broker(
                 runtime,
                 coalescing::stamp_root(),
@@ -579,6 +589,7 @@ pub async fn run(runtime: Option<PathBuf>) -> Result<(), HookFailure> {
                 sequence,
                 parent_process,
                 raw,
+                deadline,
             ),
         )
         .await
