@@ -227,7 +227,8 @@ stty raw -echo
 cat \"$1.menu\"
 dd bs=3 count=1 2>/dev/null > \"$1.person_key\"
 mv \"$1.person_key\" \"$1.person_seen\"
-dd bs=1 count=1 2>/dev/null > \"$1.after_person\"
+dd bs=1 count=1 2>/dev/null > \"$1.after_tmp\"
+mv \"$1.after_tmp\" \"$1.after_person\"
 exec sleep 60
 ";
 
@@ -326,6 +327,7 @@ exec sleep 60
         assert!(Instant::now() < deadline, "person key did not reach menu");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    assert_eq!(std::fs::read(file("person_seen")).unwrap(), b"\x1b[B");
 
     let deliverer = HmuxWorkflowPromptDeliverer::new(
         discovery_root.clone(),
