@@ -8,7 +8,7 @@ const HOUR = 3_600_000;
 const item = { kind: "message", message: { seq: 1 } } as unknown as TimelineRow;
 const say = (place: PlaceNotice, notice?: LaunchNotice, providerId = "codex") => {
 	const launch = { seq: 1, notice, place: { notice: place, providerId, computer: "Studio" } };
-	return (launchRow(item, launch, 0)?.draw() as HTMLElement).textContent;
+	return launchRow(item, launch, 0)?.draw().textContent;
 };
 const here = (why: PlaceNotice["why"]): PlaceNotice => ({ kind: "here", why });
 

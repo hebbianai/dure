@@ -86,7 +86,7 @@ const captureOffer =
 // default (fresh), names no provider (no-default) or offers none (no-provider).
 // The project's tasks use Codex Cloud when possible (#4429).
 const inCloud = scene.startsWith("cloud");
-const longName = query.has("long") ? "design-review-workstation-2" : "Studio";
+const longName = query.has("long") ? "design-review-workstation-second-floor" : "Studio";
 const cloudFailed = newFailed("structured_prompt_delivery", scene === "cloud-refused" ? "cloud_usage_limit" : "cloud_turn_failed");
 const cloudResult = {
 	...cloudFailed,

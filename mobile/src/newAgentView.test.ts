@@ -920,7 +920,7 @@ describe("New where the project's tasks use a cloud when possible (#4429)", () =
 		await settle();
 		return view;
 	}
-	const input = ({ ports }: { ports: NewAgentPorts }) => vi.mocked(ports.start).mock.calls.at(-1)?.[1];
+	const input = ({ ports }: { ports: NewAgentPorts }) => vi.mocked(ports.start).mock.lastCall?.[1];
 	const openPlaces = (root: HTMLElement) => {
 		runLine(root).click();
 		choose(root, t("new.computer"));
