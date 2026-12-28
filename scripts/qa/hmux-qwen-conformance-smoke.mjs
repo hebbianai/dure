@@ -7,7 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
-import { cargoArtifact, run } from "./managed-provider-fixture.mjs";
+import { cargoArtifact, checkSubmittedMessages, run } from "./managed-provider-fixture.mjs";
 import { prepareQwenExtension } from "../../crates/dure-app/resources/managed-qwen-extension.mjs";
 
 const execute = promisify(execFile);
@@ -86,7 +86,7 @@ const server = http.createServer(async (request, response) => {
     await new Promise((resolve) => { releaseModel = resolve; });
     if (response.destroyed) return;
     const responses = (body.messages ?? []).filter((message) => message.role === "tool");
-    const permissionCase = ["default", "auto_edit", "yolo"].includes(active.name);
+    const permissionCase = !active.checkingMessages && ["default", "auto_edit", "yolo"].includes(active.name);
     let call;
     if (permissionCase && responses.length === 0) {
       call = { name: "write_file", arguments: JSON.stringify({ file_path: active.editPath, content: "fixture edit\n" }) };
@@ -157,6 +157,7 @@ try {
   assert.equal(evidence.version, expectedVersion, "requalify explicitly when upgrading the fixture CLI");
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   environment.OPENAI_BASE_URL = `http://127.0.0.1:${server.address().port}/v1`;
+  const title = "Fix login bug";
   let original;
   let decoy;
   for (const name of ["initial", "default", "auto_edit", "yolo", "decoy", "resume",
@@ -355,7 +356,14 @@ try {
     const header = JSON.parse(active.transcript.split("\n")[0]);
     assert.equal(header.sessionId, started.session_id);
     active.startedAt = header.timestamp;
-    if (name === "initial") original = settled.providerConversationIdentity;
+    if (name === "initial") {
+      original = settled.providerConversationIdentity;
+      await command(["command-input", "--target", session.session_id,
+        "--expected-fence-json", JSON.stringify(fence), "--text", `/rename ${title}`]);
+      await waitFor(async () => (await screen()).includes(`> /rename ${title}`), "rename draft rendered");
+      await enter();
+      await waitFor(async () => (await screen()).includes(`─ ${title} ──`), "named editor rendered");
+    }
     if (name === "decoy") decoy = ended;
     if (name === "resume") {
       assert.notEqual(original.conversation_id, decoy.session_id);
@@ -381,6 +389,23 @@ try {
       active.repeated = (await current()).agentRuntimeState;
       assert.equal(active.repeated.activity, "waiting");
       assert.equal(active.repeated.attention, "none");
+    }
+    if (["auto_edit", "yolo", "resume", "repeat"].includes(name)) {
+      if (name === "resume") {
+        await waitFor(async () => (await screen()).includes(`─ ${title} ──`), "resumed editor retains its name");
+      }
+      active.checkingMessages = true;
+      await checkSubmittedMessages({
+        command, session, fence, waitFor, advanceModel, modelRequests: evidence.modelRequests,
+        duringWork: "DURE_DURING_WORK_".padEnd(3000, "x"),
+        largeOnly: name === "repeat" ? undefined : `DURE_LARGE_${name}_`,
+        prompt: ({ body }) => {
+          const content = body.messages.findLast((message) => message.role === "user").content;
+          const text = Array.isArray(content) ? content.map((part) => part.text).join("") : content;
+          // 0.33.1 encloses the expanded paste and appends its clipboard instructions.
+          return /^<clipboard-paste>\n([\s\S]*)\n<\/clipboard-paste>\nEach block delimited by (?:(?!DURE_)[\s\S])*$/u.exec(text)?.[1] ?? text;
+        },
+      });
     }
     await quit();
     active.passed = true;

@@ -262,6 +262,11 @@ fn provider_fresh_prompt_target(
     launch: NativeProviderLaunch,
     provider_id: &str,
 ) -> AgentProviderPromptTargetV1 {
+    // A resumed Gemini leaves its brief for the Host even though a new
+    // conversation accepts an argument. Wait for the editor in that case.
+    if dure_provider_hooks::start::provider_reports_start(provider_id) {
+        return AgentProviderPromptTargetV1::ProviderEvent;
+    }
     ProviderIdV1::new(provider_id)
         .ok()
         .and_then(|provider_id| launch.prompt_target(&provider_id, None))
@@ -327,6 +332,16 @@ mod tests {
                     AgentProviderPromptTargetV1::ProviderEvent
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_deferred_gemini_brief_waits_for_the_editor() {
+        for launch in [NativeProviderLaunch::Managed, NativeProviderLaunch::Direct] {
+            assert_eq!(
+                provider_fresh_prompt_target(launch, "gemini"),
+                AgentProviderPromptTargetV1::ProviderEvent
+            );
         }
     }
 

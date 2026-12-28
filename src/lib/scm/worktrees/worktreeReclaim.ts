@@ -267,6 +267,83 @@ const LOW_DISK_FREE_BYTES = 20 * GIB;
 /** On a small disk, a tenth of it is the line instead. */
 const LOW_DISK_FREE_FRACTION = 0.1;
 
+/** Offer automatic removal once, in place, when a project has more than 20
+ *  removable finished worktrees or more than 10 GiB in them (#4806). */
+export const AUTO_REMOVE_OFFER_MIN_COUNT = 20;
+export const AUTO_REMOVE_OFFER_MIN_BYTES = 10 * GIB;
+
+interface WorktreeAutoRemoveHistory {
+	removedCount: number;
+	freedBytes: number;
+	removedAtMs: number;
+}
+
+export interface WorktreeAutoRemoveProjectState {
+	enabled: boolean;
+	offerDismissed: boolean;
+	lastRemoved?: WorktreeAutoRemoveHistory;
+}
+
+export function shouldOfferWorktreeAutoRemove(
+	scan: WorktreeReclaimScan,
+): boolean {
+	const removable = removableWorktrees(scan);
+	return (
+		removable.length > AUTO_REMOVE_OFFER_MIN_COUNT ||
+		removableBytes(scan) > AUTO_REMOVE_OFFER_MIN_BYTES
+	);
+}
+
+export function parseWorktreeAutoRemoveState(
+	value: unknown,
+): WorktreeAutoRemoveProjectState {
+	const entry = record(value);
+	if (
+		!entry ||
+		typeof entry.enabled !== "boolean" ||
+		typeof entry.offerDismissed !== "boolean"
+	) {
+		throw new Error("Invalid worktree auto-remove state");
+	}
+	let lastRemoved: WorktreeAutoRemoveHistory | undefined;
+	if (entry.lastRemoved !== undefined && entry.lastRemoved !== null) {
+		const history = record(entry.lastRemoved);
+		if (
+			!history ||
+			!isByteCount(history.removedCount) ||
+			!isByteCount(history.freedBytes) ||
+			typeof history.removedAtMs !== "number" ||
+			!Number.isSafeInteger(history.removedAtMs)
+		) {
+			throw new Error("Invalid worktree auto-remove history");
+		}
+		lastRemoved = {
+			removedCount: history.removedCount,
+			freedBytes: history.freedBytes,
+			removedAtMs: history.removedAtMs,
+		};
+	}
+	return {
+		enabled: entry.enabled,
+		offerDismissed: entry.offerDismissed,
+		...(lastRemoved ? { lastRemoved } : {}),
+	};
+}
+
+export function parseWorktreeAutoRemoveMap(
+	value: unknown,
+): Record<string, WorktreeAutoRemoveProjectState> {
+	const map = record(value);
+	if (!map) {
+		throw new Error("Invalid worktree auto-remove response");
+	}
+	const result: Record<string, WorktreeAutoRemoveProjectState> = {};
+	for (const [path, entry] of Object.entries(map)) {
+		result[path] = parseWorktreeAutoRemoveState(entry);
+	}
+	return result;
+}
+
 export interface VolumeSpace {
 	freeBytes: number;
 	totalBytes: number;

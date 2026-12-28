@@ -1365,6 +1365,7 @@ mod permission_tests {
         assert_eq!(managed.presentation_predecessor(), Some(&predecessor));
     }
 
+    #[cfg(unix)]
     #[test]
     fn setup_runs_before_the_provider_in_the_same_managed_session() {
         assert_eq!(
@@ -1385,6 +1386,31 @@ mod permission_tests {
     }
 
     #[test]
+    fn dures_launcher_on_windows_runs_the_setup_itself() {
+        use dure_provider_adapter::managed_environment::{
+            WindowsLaunch, windows_managed_launch_prefix,
+        };
+
+        let setup = "npm ci\nprintf '%s' \"$HOME\"";
+        let mut request = launch_request(Some(setup));
+        let mut command = windows_managed_launch_prefix(
+            r"C:\Dure\dure-control-plane.exe",
+            "stable",
+            Some(r"C:\Dure\bin"),
+        );
+        request.provider_executable = command.remove(0);
+        command.push(r"C:\tools\codex.exe".into());
+        request.provider_arguments = command;
+        request.initial_prompt = Some("continue here".into());
+        let command = managed_launch_command(&request, None).unwrap();
+        let launch = WindowsLaunch::from_command(&command[0], &command[1..]).unwrap();
+        assert_eq!(launch.setup, Some(setup));
+        assert_eq!(launch.command_directory, Some(r"C:\Dure\bin"));
+        assert_eq!(launch.program, r"C:\tools\codex.exe");
+        assert_eq!(launch.arguments, ["--", "continue here"]);
+    }
+
+    #[test]
     fn a_launch_without_setup_executes_the_provider_directly() {
         assert_eq!(
             managed_launch_command(&launch_request(None), None).unwrap(),
@@ -1394,7 +1420,8 @@ mod permission_tests {
 
     #[test]
     fn launch_prompt_is_the_final_provider_argument_with_or_without_setup() {
-        for setup in [None, Some("pnpm install")] {
+        // On Windows a setup needs Dure's launcher, which the test above has.
+        for setup in [None, cfg!(unix).then_some("pnpm install")] {
             let mut request = launch_request(setup);
             request.provider_arguments = vec!["resume".into(), "conversation-1".into()];
             request.initial_prompt = Some("continue here".into());
@@ -1550,6 +1577,21 @@ mod permission_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_deferred_gemini_brief_waits_for_the_editor() {
+        let registry = crate::provider_extension::test_local_agent_provider_registry();
+        let gemini = dure_app::ProviderIdV1::new("gemini").unwrap();
+        assert_eq!(
+            first_prompt_target(&registry, &gemini),
+            AgentProviderPromptTargetV1::ProviderEvent
+        );
+        let codex = dure_app::ProviderIdV1::new("codex").unwrap();
+        assert_eq!(
+            first_prompt_target(&registry, &codex),
+            AgentProviderPromptTargetV1::LaunchArgument
+        );
     }
 
     #[test]
@@ -1793,6 +1835,20 @@ impl WorkflowPromptActivityObserver for HmuxWorkflowPromptActivityObserver {
     }
 }
 
+fn first_prompt_target(
+    agent_providers: &AgentProviderRegistry,
+    provider: &dure_app::ProviderIdV1,
+) -> AgentProviderPromptTargetV1 {
+    // A brief left for the Host can belong to a resume. A provider that
+    // reports its start must settle even if a fresh launch accepts an argument.
+    if dure_provider_hooks::start::provider_reports_start(provider.as_str()) {
+        return AgentProviderPromptTargetV1::ProviderEvent;
+    }
+    agent_providers
+        .prompt_target(provider, None)
+        .unwrap_or_default()
+}
+
 fn connect_agent_prompt(
     catalog: &LocalSessionCatalog,
     fence: &SessionFence,
@@ -1815,14 +1871,12 @@ fn deliver_agent_prompt(
     {
         surface = limit_menu::past(surface, &catalog, &fence, provider_conversation_id)?;
     }
+    let brief_target = || first_prompt_target(agent_providers, &request.session.provider_id);
     let delivery = match &request.intent {
         // A brief whose agent is not ready within the wait stays with the
         // Host, which types it once the agent can take it; it is never sent
         // again, so it reads as a write that may have happened.
-        WorkflowPromptDeliveryIntentV1::FreshAgent => match agent_providers
-            .prompt_target(&request.session.provider_id, None)
-            .unwrap_or_default()
-        {
+        WorkflowPromptDeliveryIntentV1::FreshAgent => match brief_target() {
             AgentProviderPromptTargetV1::ProviderEvent => {
                 let delivered = match request.start_wait {
                     Some(start_wait) => surface.send_or_hold_fresh_agent_prompt_within(

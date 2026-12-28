@@ -101,6 +101,7 @@ async fn timeline(phone: &Phone, agent_id: &str) -> HubAgentChatTimelineResult {
             agent_id: agent_id.into(),
             before: None,
             limit: None,
+            person_views: None,
         })
         .await
 }

@@ -1,4 +1,5 @@
 import type { AgentNow } from "@/lib/work/agentNow";
+import type { HeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
@@ -32,6 +33,7 @@ export interface WorkingTurn {
 	readonly compactingSinceMs?: number;
 	readonly progressUnconfirmed?: true;
 	readonly programReport?: string;
+	readonly heavyTurnWait?: HeavyTurnWait;
 }
 
 /** Desktop-owned row presentation carried by the live catalog, never the
@@ -275,6 +277,9 @@ export function sessionPresentation(
 		...catalogDisplayState(atLimit ? "limit" : row.displayState),
 		...(row.now?.kind === "responding" && row.now.compactingSinceMs !== undefined && {
 			compactingSinceMs: row.now.compactingSinceMs,
+		}),
+		...(row.now?.kind === "responding" && row.now.heavyTurnWait !== undefined && {
+			heavyTurnWait: row.now.heavyTurnWait,
 		}),
 		...(row.displayState === "working" && row.now?.kind === "responding" && {
 			...(row.now.sinceMs !== undefined && { workingSinceMs: row.now.sinceMs }),
