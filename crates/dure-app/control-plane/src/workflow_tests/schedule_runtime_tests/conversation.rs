@@ -170,6 +170,7 @@ async fn conversation_state_names_work_questions_failures_and_idle() {
         created_at_ms: 50,
         reason: AgentTurnFailureReasonV1::ProviderError,
         user_input: None,
+        held_until_ms: None,
     });
     let activity = ConversationActivity::from_page(&failed);
     assert_eq!(
