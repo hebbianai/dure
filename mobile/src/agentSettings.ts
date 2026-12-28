@@ -97,7 +97,7 @@ const KINDS: { readonly [Kind in HubAgentSettingKind]: KindRule<Kind> } = {
 
 /**
  * The setting items for one session row: from the first reachable computer
- * whose row names the agent, one per kind it offers and this phone knows.
+ * whose row names the agent and offers a setting this phone knows.
  */
 export function agentSettingActions(
   hubs: readonly HubSessions[],
@@ -109,7 +109,9 @@ export function agentSettingActions(
     const agentId = presentation?.agentId;
     if (!presentation || !agentId) continue;
     const offered = presentation.agentSettings ?? [];
-    return HUB_AGENT_SETTING_KINDS.filter((kind) => offered.includes(kind)).map((kind) => ({
+    const known = HUB_AGENT_SETTING_KINDS.filter((kind) => offered.includes(kind));
+    if (!known.length) continue;
+    return known.map((kind) => ({
       id: `setting-${kind}`,
       hubId: hub.hubId,
       agentId,

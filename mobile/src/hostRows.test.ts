@@ -601,7 +601,7 @@ describe("a computer's rows on a full Host's account", () => {
   });
 
   it("keeps menu actions on an SSH row when only the older computer offers them", () => {
-    const computer = laptop([onBox("s-1")]);
+    const computer = laptop([onBox("s-1", { presentation: { agentId: "agent", agentSettings: ["unknown"] } })]);
     const older = { ...laptop([onBox("s-1", { presentation: offers("agent") })]), hubId: "SHA256:older" };
     for (const hubs of [[computer, older], [older, computer]]) {
       const input = { census: [server("s-1")], hubs, held, layout };
