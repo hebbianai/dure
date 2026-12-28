@@ -42,6 +42,7 @@ import {
 
 interface StructuredTerminalRecoveryStatusProps {
 	readonly paneId?: string;
+	readonly ended?: boolean;
 	readonly connectionPending?: boolean;
 	readonly error?: string;
 	readonly errorMessageId?: TerminalFailureMessageId;
@@ -64,6 +65,7 @@ interface StructuredTerminalRecoveryStatusProps {
 /** Owns the user-visible recovery lifecycle without participating in transport. */
 export function StructuredTerminalRecoveryStatus({
 	paneId,
+	ended = false,
 	connectionPending = false,
 	error,
 	errorMessageId,
@@ -285,7 +287,7 @@ export function StructuredTerminalRecoveryStatus({
 		JSON.stringify([attachRecovery?.ownerKey, attachRecovery?.intent, worktreePath, worktreeBranch]),
 		paneId ? {
 			paneId,
-			status: error ? "attach_failed" : connectionPending ? "connecting" : "attached",
+			status: error ? "attach_failed" : ended ? "ended" : connectionPending ? "connecting" : "attached",
 			...(error ? { error } : {}),
 			...(attachRecovery?.context ? { context: attachRecovery.context } : {}),
 			actions:

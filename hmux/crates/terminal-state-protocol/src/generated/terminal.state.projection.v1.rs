@@ -72,6 +72,10 @@ pub struct ViewportFrame {
     /// a later frame without it is whole. An older Host never sends it.
     #[prost(bool, tag = "24")]
     pub content_reduced: bool,
+    /// True only on the final viewport before Exit for an attachment that
+    /// selected terminal_exit_tail_v1. Absent on every ordinary viewport.
+    #[prost(bool, optional, tag = "25")]
+    pub exit_tail: ::core::option::Option<bool>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]
