@@ -11,7 +11,8 @@ use std::collections::HashMap;
 
 use dure_team::conversation::{check_called, Conversation, ConversationKind, Message, Range};
 use dure_team::host::{
-    Answer, ChannelMember, ChannelMembersPage, Event, Listed, MessagePage, Query, MAX_PAGE_ITEMS,
+    AgentDelivery, Answer, ChannelMember, ChannelMembersPage, Event, Listed, MessagePage, Query,
+    MAX_PAGE_ITEMS,
 };
 use dure_team::id::{Action, PrincipalId, ResourceId};
 use dure_team::resource::ResourceRef;
@@ -202,6 +203,26 @@ fn shown_message(shown: &Shown) -> &Message {
     }
 }
 
+/// The host may report delivery only for the reader's own checked messages.
+/// Keep at most one row per message, including when the host overfills a page.
+fn shown_deliveries(
+    kept: &Kept,
+    checked: &Checked,
+    rows: Vec<AgentDelivery>,
+) -> Vec<AgentDelivery> {
+    let mut by_seq: HashMap<_, _> = rows.into_iter().map(|row| (row.seq, row)).collect();
+    checked
+        .shown
+        .iter()
+        .filter_map(|shown| match shown {
+            Shown::Signed { message, .. } if message.author == kept.joined().principal => {
+                by_seq.remove(&message.seq)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// A page of messages, as the person may see it.
 #[derive(Debug, PartialEq)]
 pub struct MessagesRead {
@@ -211,6 +232,7 @@ pub struct MessagesRead {
     /// checked itself. A window draws the replies under this one.
     pub root: Option<RootShown>,
     pub checked: Checked,
+    pub agent_deliveries: Vec<AgentDelivery>,
     /// More messages lie beyond the page, in the direction asked.
     pub more: bool,
     /// For a thread: whether the person follows it.
@@ -635,7 +657,10 @@ impl DeviceClient {
         let page = self.messages(kept, &[MESSAGES, SIGNATURES], &query)?;
         let said = page.key_use;
         let MessagePage {
-            mut messages, more, ..
+            mut messages,
+            more,
+            agent_deliveries,
+            ..
         } = page.document;
         let past = cut(&mut messages, limit, Keep::from(range));
         let mut checked = self
@@ -645,6 +670,7 @@ impl DeviceClient {
         Ok(Answered {
             key_use: most_telling(said, checked.key_use),
             document: MessagesRead {
+                agent_deliveries: shown_deliveries(kept, &checked, agent_deliveries),
                 place,
                 root: None,
                 checked,
@@ -1139,6 +1165,7 @@ impl DeviceClient {
         let MessagePage {
             mut messages,
             more,
+            agent_deliveries,
             following,
             ..
         } = page.document;
@@ -1174,6 +1201,7 @@ impl DeviceClient {
         let key_use = most_telling(page.key_use, checked.key_use);
         Ok(Answered {
             document: MessagesRead {
+                agent_deliveries: shown_deliveries(kept, &checked, agent_deliveries),
                 place: conversation,
                 root,
                 checked,

@@ -21,7 +21,7 @@ use dure_app::{
 use dure_provider_profile::codex_base_url;
 use dure_provider_profile::transcript::{ApiError, writes_api_errors};
 
-use super::limit_episodes::{AgentFaultOutcomeV1, AgentFaultOverV1};
+use super::limit_episodes::{AgentFaultOutcomeV1, AgentFaultOverV1, DialogDecisionV1};
 use super::{LimitDecisionV1, NativeObservationV1, unread};
 use crate::ServiceState;
 use crate::account_usage::BackendHttp;
@@ -249,6 +249,40 @@ pub(crate) async fn calls_person(
             FaultCallV1::Now
         } else {
             FaultCallV1::NotYet
+        },
+    )
+}
+
+/// Whether an open `terminal_dialog` calls the person as a question (#4724).
+pub(crate) async fn dialog_calls_person(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    terminal_epoch: &str,
+    attention_id: &str,
+    age_ms: u64,
+    now_ms: i64,
+) -> Result<FaultCallV1, DomainStoreErrorV1> {
+    if !state
+        .store
+        .agent(agent_id)
+        .await?
+        .is_some_and(|agent| writes_api_errors(agent.provider_id.as_str()))
+    {
+        return Ok(FaultCallV1::Now);
+    }
+    Ok(
+        match state
+            .native_limits
+            .dialog_decision(agent_id, terminal_epoch, attention_id, now_ms)
+        {
+            DialogDecisionV1::NotALimit => FaultCallV1::Now,
+            DialogDecisionV1::Confirmed { .. } => FaultCallV1::Never,
+            DialogDecisionV1::Pending
+                if age_ms >= PASSING_FAULT_DECIDED_WITHIN_MS.unsigned_abs() =>
+            {
+                FaultCallV1::Now
+            }
+            DialogDecisionV1::Pending => FaultCallV1::NotYet,
         },
     )
 }

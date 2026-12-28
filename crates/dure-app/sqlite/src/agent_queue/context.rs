@@ -421,9 +421,9 @@ impl SqliteDomainStore {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(error)?;
-        let deleted=sqlx::query("DELETE FROM agent_context_actions WHERE agent_id=?1 AND active AND input_id=?2 AND CASE WHEN json_valid(record_json) THEN json_extract(record_json,'$.step')='Waiting' END")
+        let ended=sqlx::query("UPDATE agent_context_actions SET active=0,chat=NULL,terminal=NULL,record_json='{}' WHERE agent_id=?1 AND active AND input_id=?2 AND CASE WHEN json_valid(record_json) THEN json_extract(record_json,'$.step')='Waiting' END")
             .bind(action.agent.as_str()).bind(&action.key).execute(&mut *tx).await.map_err(error)?;
-        if deleted.rows_affected() == 0 {
+        if ended.rows_affected() == 0 {
             return Ok(false);
         }
         if let Some(session) = &action.chat
@@ -572,12 +572,32 @@ impl SqliteDomainStore {
         tx.commit().await.map_err(error)
     }
 
+    /// Leaves the row without a session, as one that was set aside, so that no
+    /// reader takes it up. Only its key stays, never the summary or a message.
     pub async fn finish_context_action(&self, id: &AgentIdV1) -> Result<(), DomainStoreErrorV1> {
-        sqlx::query("DELETE FROM agent_context_actions WHERE agent_id=?1")
-            .bind(id.as_str())
-            .execute(&self.pool)
-            .await
-            .map_err(error)?;
+        sqlx::query(
+            "UPDATE agent_context_actions SET active=0,chat=NULL,terminal=NULL,record_json='{}'
+            WHERE agent_id=?1",
+        )
+        .bind(id.as_str())
+        .execute(&self.pool)
+        .await
+        .map_err(error)?;
         Ok(())
+    }
+
+    /// The key of the agent's latest action, also after it ended, so that a
+    /// request repeated after a backend restart starts nothing again.
+    pub async fn latest_context_key(
+        &self,
+        id: &AgentIdV1,
+    ) -> Result<Option<String>, DomainStoreErrorV1> {
+        let input: Option<String> =
+            sqlx::query_scalar("SELECT input_id FROM agent_context_actions WHERE agent_id=?1")
+                .bind(id.as_str())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(error)?;
+        Ok(input.map(|input| input.strip_suffix("-first").unwrap_or(&input).to_owned()))
     }
 }

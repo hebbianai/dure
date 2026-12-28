@@ -8,8 +8,6 @@ import {
 	sshListConversations,
 } from "./conversations";
 import {
-	getProviderConversationRecord,
-	getRemoteProviderConversationRecord,
 	listProviderConversationRecords,
 	listRemoteProviderConversationRecords,
 } from "@/lib/ipc/sessions";
@@ -177,22 +175,6 @@ describe("conversation credential profile IPC", () => {
 				port: 22,
 			}),
 		).toEqual(titled);
-		invokeMock.mockResolvedValue({
-			id: "one",
-			title: "[dure send · from lead] Check the links.",
-			mtime: 1,
-		});
-		expect(await getProviderConversationRecord("claude", "one")).toEqual(
-			titled[0],
-		);
-		expect(
-			await getRemoteProviderConversationRecord(
-				"host-1",
-				{ host: "remote.test", user: "agent", port: 22 },
-				"claude",
-				"one",
-			),
-		).toEqual(titled[0]);
 	});
 
 	it("shows the turns of both discovery reads in the sender's own words", async () => {

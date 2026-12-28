@@ -213,7 +213,7 @@ describe("split pane launcher", () => {
 		);
 		expect(mocks.quickAgent).toHaveBeenCalledWith(
 			"desk-1",
-			{ label: "chosen folder", path: "/chosen folder" },
+			{ path: "/chosen folder" },
 			"codex",
 		);
 		fireEvent.click(
@@ -237,7 +237,7 @@ describe("split pane launcher", () => {
 		fireEvent.click(screen.getByRole("button", { name: "claude" }));
 		expect(mocks.quickAgent).toHaveBeenCalledWith(
 			"desk-1",
-			{ label: "chosen", path: "/chosen" },
+			{ path: "/chosen" },
 			"claude",
 		);
 	});
@@ -302,7 +302,7 @@ describe("split pane launcher", () => {
 		fireEvent.click(row);
 		expect(mocks.quickAgent).toHaveBeenCalledWith(
 			"desk-1",
-			{ label: "repo", path: "/repo" },
+			{ path: "/repo" },
 			"codex",
 		);
 		expect(mocks.quickAdd).toHaveBeenLastCalledWith(
@@ -369,7 +369,7 @@ describe("split pane launcher", () => {
 		fireEvent.click(screen.getByRole("button", { name: "claude" }));
 		expect(mocks.quickAgent).toHaveBeenCalledWith(
 			"desk-1",
-			{ label: "repo", path: "/srv/repo", hostId: "ssh-1" },
+			{ path: "/srv/repo", hostId: "ssh-1" },
 			"claude",
 		);
 	});

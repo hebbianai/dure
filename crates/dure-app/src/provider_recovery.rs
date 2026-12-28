@@ -1,6 +1,6 @@
 //! Backend-owned permission to use registered profiles for automatic recovery.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +54,113 @@ pub enum ProviderOrganizationKindV1 {
 /// The account ID that names the provider's own login in a recovery group.
 pub const PROVIDER_DEFAULT_ACCOUNT_ID_V1: &str = "default";
 
+/// Observed provider account identities for the logins of one provider
+/// (Claude's `accountUuid`, Codex's ChatGPT `account_id`), keyed both by
+/// account ID (`"default"` for the provider's own login) and by exact
+/// `credential_generation`.
+///
+/// Only logins whose provider account could be read are present: when a
+/// login's provider account cannot be known — or when an Agent holds an
+/// unclaimed reference ID or a stale `credential_generation` — it is absent
+/// and never counts as inside a recovery group by provider account identity.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProviderRecoveryAccountIdentitiesV1 {
+    by_account_id: BTreeMap<String, String>,
+    by_generation: BTreeMap<String, String>,
+}
+
+impl ProviderRecoveryAccountIdentitiesV1 {
+    /// Records the observed provider account identity for `account_id` (for
+    /// example `"default"`), ignoring empty or whitespace-only values.
+    pub fn insert(&mut self, account_id: impl Into<String>, provider_account: impl Into<String>) {
+        let provider_account = provider_account.into();
+        let trimmed = provider_account.trim();
+        if !trimmed.is_empty() {
+            self.by_account_id
+                .insert(account_id.into(), trimmed.to_owned());
+        }
+    }
+
+    /// Records the observed provider account identity for a registered
+    /// profile under both its account ID and its exact credential generation.
+    pub fn insert_profile(
+        &mut self,
+        reference_id: impl Into<String>,
+        credential_generation: impl Into<String>,
+        provider_account: impl Into<String>,
+    ) {
+        let provider_account = provider_account.into();
+        let trimmed = provider_account.trim();
+        if !trimmed.is_empty() {
+            self.by_account_id
+                .insert(reference_id.into(), trimmed.to_owned());
+            self.by_generation
+                .insert(credential_generation.into(), trimmed.to_owned());
+        }
+    }
+
+    /// Records `provider_account` for `login` when `login` is claimed (either
+    /// `ProviderDefault` or a `CredentialReference` with a generation).
+    pub fn insert_login(
+        &mut self,
+        login: &AgentExecutionProfileV1,
+        provider_account: Option<&str>,
+    ) {
+        let Some(trimmed) = provider_account.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        match login {
+            AgentExecutionProfileV1::ProviderDefault => {
+                self.by_account_id.insert(
+                    PROVIDER_DEFAULT_ACCOUNT_ID_V1.to_owned(),
+                    trimmed.to_owned(),
+                );
+            }
+            AgentExecutionProfileV1::CredentialReference {
+                credential_generation: Some(generation),
+                ..
+            } => {
+                self.by_generation
+                    .insert(generation.clone(), trimmed.to_owned());
+            }
+            AgentExecutionProfileV1::CredentialReference {
+                credential_generation: None,
+                ..
+            } => {}
+        }
+    }
+
+    #[must_use]
+    pub fn account_of(&self, account_id: &str) -> Option<&str> {
+        self.by_account_id.get(account_id).map(String::as_str)
+    }
+
+    /// Observed provider account identity for `login`, if known. An unclaimed
+    /// reference ID (without a credential generation) or a stale generation
+    /// whose login could not be observed is never matched by provider account
+    /// identity.
+    #[must_use]
+    pub fn account_for_login(
+        &self,
+        login: &AgentExecutionProfileV1,
+        _registered: &[ProviderCredentialProfileV1],
+    ) -> Option<&str> {
+        match login {
+            AgentExecutionProfileV1::ProviderDefault => {
+                self.account_of(PROVIDER_DEFAULT_ACCOUNT_ID_V1)
+            }
+            AgentExecutionProfileV1::CredentialReference {
+                credential_generation: Some(generation),
+                ..
+            } => self.by_generation.get(generation).map(String::as_str),
+            AgentExecutionProfileV1::CredentialReference {
+                credential_generation: None,
+                ..
+            } => None,
+        }
+    }
+}
+
 /// Accounts a person allows to share agents as a closed boundary: any
 /// account named in a group shares agents only with accounts it stands in a
 /// group with, whatever their organizations or plans.
@@ -67,14 +174,18 @@ pub struct ProviderRecoveryGroupV1 {
 
 impl ProviderRecoveryGroupV1 {
     /// Whether this group names `login`, directly by its account ID (or
-    /// `default`) or through another registered ID of the same login.
+    /// `default`), through another registered ID of the same folder, or
+    /// through a known observed provider account identity shared with an
+    /// account named in the group. When `login`'s provider account cannot be
+    /// known, it does not count as inside the group.
     #[must_use]
     pub fn names_login(
         &self,
         login: &AgentExecutionProfileV1,
         registered: &[ProviderCredentialProfileV1],
+        identities: &ProviderRecoveryAccountIdentitiesV1,
     ) -> bool {
-        match login {
+        let named_directly = match login {
             AgentExecutionProfileV1::ProviderDefault => self
                 .accounts
                 .iter()
@@ -87,7 +198,16 @@ impl ProviderRecoveryGroupV1 {
                         })
                 })
             }
+        };
+        if named_directly {
+            return true;
         }
+        let Some(login_account) = identities.account_for_login(login, registered) else {
+            return false;
+        };
+        self.accounts
+            .iter()
+            .any(|account| identities.account_of(account) == Some(login_account))
     }
 }
 
@@ -121,25 +241,32 @@ pub fn outside_group_refusal(target_name: &str, source_name: &str) -> String {
     format!("{target_name} isn't in a group with {source_name}.")
 }
 
+/// One side (source or target) of a cross-provider move boundary check.
+#[derive(Clone, Copy, Debug)]
+pub struct CrossProviderMoveSideV1<'a> {
+    pub policy: Option<&'a ProviderRecoveryPolicyV1>,
+    pub registered: &'a [ProviderCredentialProfileV1],
+    pub identities: &'a ProviderRecoveryAccountIdentitiesV1,
+    pub login: ProviderRecoveryLoginV1<'a>,
+}
+
 /// Whether an automatic move across two providers is allowed: a login named
 /// in a recovery group of its own provider shares agents only within that
 /// group (which never spans providers); otherwise `organizations_share`
 /// decides.
 #[must_use]
 pub fn cross_provider_move_boundary(
-    source_policy: Option<&ProviderRecoveryPolicyV1>,
-    source_registered: &[ProviderCredentialProfileV1],
-    source: ProviderRecoveryLoginV1<'_>,
-    target_policy: Option<&ProviderRecoveryPolicyV1>,
-    target_registered: &[ProviderCredentialProfileV1],
-    target: ProviderRecoveryLoginV1<'_>,
+    source: CrossProviderMoveSideV1<'_>,
+    target: CrossProviderMoveSideV1<'_>,
 ) -> RecoveryMoveBoundaryV1 {
-    if source_policy.is_some_and(|policy| policy.in_group(source.login, source_registered))
-        || target_policy.is_some_and(|policy| policy.in_group(target.login, target_registered))
-    {
+    if source.policy.is_some_and(|policy| {
+        policy.in_group(source.login.login, source.registered, source.identities)
+    }) || target.policy.is_some_and(|policy| {
+        policy.in_group(target.login.login, target.registered, target.identities)
+    }) {
         return RecoveryMoveBoundaryV1::OutsideGroup;
     }
-    if organizations_share(source.organization, target.organization) {
+    if organizations_share(source.login.organization, target.login.organization) {
         RecoveryMoveBoundaryV1::Allowed
     } else {
         RecoveryMoveBoundaryV1::OtherOrganization
@@ -298,10 +425,11 @@ impl ProviderRecoveryPolicyV1 {
         &self,
         login: &AgentExecutionProfileV1,
         registered: &[ProviderCredentialProfileV1],
+        identities: &ProviderRecoveryAccountIdentitiesV1,
     ) -> bool {
         self.groups
             .iter()
-            .any(|group| group.names_login(login, registered))
+            .any(|group| group.names_login(login, registered, identities))
     }
 
     /// Whether recovery groups permit moving between `source` and `target`:
@@ -312,12 +440,16 @@ impl ProviderRecoveryPolicyV1 {
     pub fn group_allows(
         &self,
         registered: &[ProviderCredentialProfileV1],
+        identities: &ProviderRecoveryAccountIdentitiesV1,
         source: &AgentExecutionProfileV1,
         target: &AgentExecutionProfileV1,
     ) -> bool {
-        if self.in_group(source, registered) || self.in_group(target, registered) {
+        if self.in_group(source, registered, identities)
+            || self.in_group(target, registered, identities)
+        {
             self.groups.iter().any(|group| {
-                group.names_login(source, registered) && group.names_login(target, registered)
+                group.names_login(source, registered, identities)
+                    && group.names_login(target, registered, identities)
             })
         } else {
             true
@@ -325,19 +457,22 @@ impl ProviderRecoveryPolicyV1 {
     }
 
     /// Ordered, deduplicated account IDs that stand in at least one recovery
-    /// group with `login`, excluding `login` itself (and any other ID
-    /// registered for the same login).
+    /// group with `login`, excluding `login` itself (any other ID registered
+    /// for the same folder or observed to sign in to the same provider
+    /// account).
     #[must_use]
     pub fn group_mates(
         &self,
         login: &AgentExecutionProfileV1,
         registered: &[ProviderCredentialProfileV1],
+        identities: &ProviderRecoveryAccountIdentitiesV1,
     ) -> Vec<String> {
+        let login_account = identities.account_for_login(login, registered);
         let mut seen_ids = BTreeSet::new();
         let mut seen_generations = BTreeSet::new();
         let mut mates = Vec::new();
         for group in &self.groups {
-            if !group.names_login(login, registered) {
+            if !group.names_login(login, registered, identities) {
                 continue;
             }
             for account in &group.accounts {
@@ -351,7 +486,8 @@ impl ProviderRecoveryPolicyV1 {
                                 &profile.reference_id == account && profile.is_login(login)
                             })
                     }
-                };
+                } || login_account
+                    .is_some_and(|same| identities.account_of(account) == Some(same));
                 if is_self || !seen_ids.insert(account.clone()) {
                     continue;
                 }
@@ -369,14 +505,17 @@ impl ProviderRecoveryPolicyV1 {
         mates
     }
 
-    /// Whether `account_id` is on this policy's recovery list (matching by ID
-    /// or another registered ID of the same login via `registered`). The
-    /// provider's own login (`default`) is never on the recovery list.
+    /// Whether `account_id` is on this policy's recovery list (matching by ID,
+    /// another registered ID of the same folder via `registered`, or another
+    /// listed folder observed to sign in to the same provider account via
+    /// `identities`). The provider's own login (`default`) is never on the
+    /// recovery list.
     #[must_use]
     pub fn is_account_listed(
         &self,
         account_id: &str,
         registered: &[ProviderCredentialProfileV1],
+        identities: &ProviderRecoveryAccountIdentitiesV1,
     ) -> bool {
         if account_id == PROVIDER_DEFAULT_ACCOUNT_ID_V1 {
             return false;
@@ -389,9 +528,20 @@ impl ProviderRecoveryPolicyV1 {
             reference_id: account_id.to_owned(),
             credential_generation: generation,
         };
-        self.accounts
+        if self
+            .accounts
             .iter()
             .any(|listed| listed.profile.is_login(&candidate))
+        {
+            return true;
+        }
+        let Some(target_account) = identities.account_of(account_id) else {
+            return false;
+        };
+        self.accounts.iter().any(|listed| {
+            identities.account_for_login(&listed.execution_profile(), registered)
+                == Some(target_account)
+        })
     }
 
     /// Account IDs named in this policy's groups that are not on its recovery
@@ -402,11 +552,12 @@ impl ProviderRecoveryPolicyV1 {
         &self,
         registered: &[ProviderCredentialProfileV1],
     ) -> Vec<UnlistedGroupAccountV1> {
+        let no_identities = ProviderRecoveryAccountIdentitiesV1::default();
         let mut out: Vec<UnlistedGroupAccountV1> = Vec::new();
         for group in &self.groups {
             for account in &group.accounts {
                 if account == PROVIDER_DEFAULT_ACCOUNT_ID_V1
-                    || self.is_account_listed(account, registered)
+                    || self.is_account_listed(account, registered, &no_identities)
                 {
                     continue;
                 }
@@ -434,13 +585,16 @@ impl ProviderRecoveryPolicyV1 {
     pub fn move_boundary_with(
         &self,
         registered: &[ProviderCredentialProfileV1],
+        identities: &ProviderRecoveryAccountIdentitiesV1,
         source: ProviderRecoveryLoginV1<'_>,
         target: ProviderRecoveryLoginV1<'_>,
     ) -> RecoveryMoveBoundaryV1 {
-        if self.in_group(source.login, registered) || self.in_group(target.login, registered) {
+        if self.in_group(source.login, registered, identities)
+            || self.in_group(target.login, registered, identities)
+        {
             if self.groups.iter().any(|group| {
-                group.names_login(source.login, registered)
-                    && group.names_login(target.login, registered)
+                group.names_login(source.login, registered, identities)
+                    && group.names_login(target.login, registered, identities)
             }) {
                 RecoveryMoveBoundaryV1::Allowed
             } else {
@@ -453,26 +607,35 @@ impl ProviderRecoveryPolicyV1 {
         }
     }
 
-    /// See [`Self::move_boundary_with`], without login-alias resolution.
+    /// See [`Self::move_boundary_with`], without login-alias or provider
+    /// account identity resolution.
     #[must_use]
     pub fn move_boundary(
         &self,
         source: ProviderRecoveryLoginV1<'_>,
         target: ProviderRecoveryLoginV1<'_>,
     ) -> RecoveryMoveBoundaryV1 {
-        self.move_boundary_with(&[], source, target)
+        self.move_boundary_with(
+            &[],
+            &ProviderRecoveryAccountIdentitiesV1::default(),
+            source,
+            target,
+        )
     }
 
     /// Whether recovery may move an agent from `source` to `target`,
-    /// resolving login aliases through `registered`.
+    /// resolving login aliases through `registered` and provider account
+    /// identities through `identities`.
     #[must_use]
     pub fn may_move_with(
         &self,
         registered: &[ProviderCredentialProfileV1],
+        identities: &ProviderRecoveryAccountIdentitiesV1,
         source: ProviderRecoveryLoginV1<'_>,
         target: ProviderRecoveryLoginV1<'_>,
     ) -> bool {
-        self.move_boundary_with(registered, source, target) == RecoveryMoveBoundaryV1::Allowed
+        self.move_boundary_with(registered, identities, source, target)
+            == RecoveryMoveBoundaryV1::Allowed
     }
 
     /// Whether recovery may move an agent from `source` to `target`: a
@@ -1019,9 +1182,11 @@ mod tests {
             reference_id: "acc-c".into(),
             credential_generation: Some("gen-c".into()),
         };
+        let no_identities = ProviderRecoveryAccountIdentitiesV1::default();
         assert_eq!(
             grouped.move_boundary_with(
                 &registered,
+                &no_identities,
                 ProviderRecoveryLoginV1 {
                     login: &alias_a,
                     organization: Some(&personal_a),
@@ -1036,6 +1201,7 @@ mod tests {
         assert_eq!(
             grouped.move_boundary_with(
                 &registered,
+                &no_identities,
                 ProviderRecoveryLoginV1 {
                     login: &alias_a,
                     organization: Some(&personal_a),
@@ -1047,56 +1213,77 @@ mod tests {
             ),
             Allowed
         );
-        assert_eq!(grouped.group_mates(&alias_a, &registered), vec!["acc-b"]);
+        assert_eq!(
+            grouped.group_mates(&alias_a, &registered, &no_identities),
+            vec!["acc-b"]
+        );
 
         // Cross-provider moves refuse whenever either side is in a group.
         assert_eq!(
             cross_provider_move_boundary(
-                Some(&grouped),
-                &registered,
-                ProviderRecoveryLoginV1 {
-                    login: &alias_a,
-                    organization: Some(&personal_a),
+                CrossProviderMoveSideV1 {
+                    policy: Some(&grouped),
+                    registered: &registered,
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &alias_a,
+                        organization: Some(&personal_a),
+                    },
                 },
-                None,
-                &[],
-                ProviderRecoveryLoginV1 {
-                    login: &login_c,
-                    organization: Some(&personal_b),
-                },
-            ),
-            OutsideGroup
-        );
-        assert_eq!(
-            cross_provider_move_boundary(
-                None,
-                &[],
-                ProviderRecoveryLoginV1 {
-                    login: &login_c,
-                    organization: Some(&personal_b),
-                },
-                Some(&grouped),
-                &registered,
-                ProviderRecoveryLoginV1 {
-                    login: &alias_a,
-                    organization: Some(&personal_a),
+                CrossProviderMoveSideV1 {
+                    policy: None,
+                    registered: &[],
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &login_c,
+                        organization: Some(&personal_b),
+                    },
                 },
             ),
             OutsideGroup
         );
         assert_eq!(
             cross_provider_move_boundary(
-                None,
-                &[],
-                ProviderRecoveryLoginV1 {
-                    login: &login_c,
-                    organization: Some(&personal_a),
+                CrossProviderMoveSideV1 {
+                    policy: None,
+                    registered: &[],
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &login_c,
+                        organization: Some(&personal_b),
+                    },
                 },
-                None,
-                &[],
-                ProviderRecoveryLoginV1 {
-                    login: &login_b,
-                    organization: Some(&personal_b),
+                CrossProviderMoveSideV1 {
+                    policy: Some(&grouped),
+                    registered: &registered,
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &alias_a,
+                        organization: Some(&personal_a),
+                    },
+                },
+            ),
+            OutsideGroup
+        );
+        assert_eq!(
+            cross_provider_move_boundary(
+                CrossProviderMoveSideV1 {
+                    policy: None,
+                    registered: &[],
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &login_c,
+                        organization: Some(&personal_a),
+                    },
+                },
+                CrossProviderMoveSideV1 {
+                    policy: None,
+                    registered: &[],
+                    identities: &no_identities,
+                    login: ProviderRecoveryLoginV1 {
+                        login: &login_b,
+                        organization: Some(&personal_b),
+                    },
                 },
             ),
             Allowed
@@ -1104,6 +1291,160 @@ mod tests {
         assert_eq!(
             outside_group_refusal("Account C", "Account A"),
             "Account C isn't in a group with Account A."
+        );
+
+        // Provider account identity: `default` and a separate registered
+        // folder signed in to the same provider account as `acc-a` both count
+        // as `acc-a` inside the group; when a login's account cannot be known,
+        // it does not count as inside the group (#4643).
+        let login_a2 = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-a2".into(),
+            credential_generation: Some("gen-a2".into()),
+        };
+        let mut registered_with_a2 = registered.clone();
+        registered_with_a2.push(ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            reference_id: "acc-a2".into(),
+            credential_generation: "gen-a2".into(),
+        });
+        let mut identities = ProviderRecoveryAccountIdentitiesV1::default();
+        identities.insert("default", "provider-acct-a");
+        identities.insert_profile("acc-a", "gen-a", "provider-acct-a");
+        identities.insert_profile("acc-a2", "gen-a2", "provider-acct-a");
+        identities.insert_profile("acc-b", "gen-b", "provider-acct-b");
+        identities.insert_profile("acc-c", "gen-c", "provider-acct-c");
+        for same_as_a in [&AgentExecutionProfileV1::ProviderDefault, &login_a2] {
+            assert_eq!(
+                grouped.move_boundary_with(
+                    &registered_with_a2,
+                    &identities,
+                    ProviderRecoveryLoginV1 {
+                        login: same_as_a,
+                        organization: Some(&personal_a),
+                    },
+                    ProviderRecoveryLoginV1 {
+                        login: &login_b,
+                        organization: Some(&team_a),
+                    },
+                ),
+                Allowed
+            );
+            assert_eq!(
+                grouped.move_boundary_with(
+                    &registered_with_a2,
+                    &identities,
+                    ProviderRecoveryLoginV1 {
+                        login: same_as_a,
+                        organization: Some(&personal_a),
+                    },
+                    ProviderRecoveryLoginV1 {
+                        login: &login_c,
+                        organization: Some(&personal_b),
+                    },
+                ),
+                OutsideGroup
+            );
+            assert_eq!(
+                grouped.move_boundary_with(
+                    &registered_with_a2,
+                    &identities,
+                    ProviderRecoveryLoginV1 {
+                        login: &login_c,
+                        organization: Some(&personal_b),
+                    },
+                    ProviderRecoveryLoginV1 {
+                        login: same_as_a,
+                        organization: Some(&personal_a),
+                    },
+                ),
+                OutsideGroup
+            );
+            assert_eq!(
+                cross_provider_move_boundary(
+                    CrossProviderMoveSideV1 {
+                        policy: Some(&grouped),
+                        registered: &registered_with_a2,
+                        identities: &identities,
+                        login: ProviderRecoveryLoginV1 {
+                            login: same_as_a,
+                            organization: Some(&personal_a),
+                        },
+                    },
+                    CrossProviderMoveSideV1 {
+                        policy: None,
+                        registered: &[],
+                        identities: &no_identities,
+                        login: ProviderRecoveryLoginV1 {
+                            login: &login_c,
+                            organization: Some(&personal_b),
+                        },
+                    },
+                ),
+                OutsideGroup
+            );
+            assert_eq!(
+                grouped.group_mates(same_as_a, &registered_with_a2, &identities),
+                vec!["acc-b"]
+            );
+        }
+        // A stale credential_generation or unclaimed reference_id must not
+        // inherit the newly registered generation's provider account identity.
+        let stale_a2 = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-a2".into(),
+            credential_generation: Some("gen-old".into()),
+        };
+        let unclaimed_a2 = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-a2".into(),
+            credential_generation: None,
+        };
+        assert!(!grouped.in_group(&stale_a2, &registered_with_a2, &identities));
+        assert!(!grouped.in_group(&unclaimed_a2, &registered_with_a2, &identities));
+        // `is_account_listed` recognizes a separate folder signed in to the
+        // same provider account as a group mate.
+        let mut listed_b2 = grouped.clone();
+        listed_b2.accounts = vec![ProviderRecoveryAccountV1 {
+            profile: ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                reference_id: "acc-b2".into(),
+                credential_generation: "gen-b2".into(),
+            },
+            name: "Account B2".into(),
+        }];
+        let mut with_b2 = identities.clone();
+        with_b2.insert_profile("acc-b2", "gen-b2", "provider-acct-b");
+        assert!(listed_b2.is_account_listed("acc-b", &registered_with_a2, &with_b2));
+        assert!(!listed_b2.is_account_listed("acc-b", &registered_with_a2, &no_identities));
+
+        // Unknown provider account identity never counts as inside the group.
+        let mut without_default = ProviderRecoveryAccountIdentitiesV1::default();
+        without_default.insert_profile("acc-a", "gen-a", "provider-acct-a");
+        without_default.insert_profile("acc-b", "gen-b", "provider-acct-b");
+        assert!(!grouped.in_group(
+            &AgentExecutionProfileV1::ProviderDefault,
+            &registered_with_a2,
+            &without_default,
+        ));
+        assert!(!grouped.in_group(
+            &AgentExecutionProfileV1::ProviderDefault,
+            &registered_with_a2,
+            &no_identities,
+        ));
+        assert_eq!(
+            grouped.move_boundary_with(
+                &registered_with_a2,
+                &without_default,
+                ProviderRecoveryLoginV1 {
+                    login: &AgentExecutionProfileV1::ProviderDefault,
+                    organization: Some(&personal_a),
+                },
+                ProviderRecoveryLoginV1 {
+                    login: &login_b,
+                    organization: Some(&personal_b),
+                },
+            ),
+            OutsideGroup
         );
 
         // Unlisted group accounts exclude `default` and accounts listed under

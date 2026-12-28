@@ -185,6 +185,17 @@ Var DureProcesses
   ClearErrors
 !macroend
 
+; Windows tells a running program of a click on its notification in the
+; notification centre only when the program is registered here. The name on the
+; Start menu entry alone gets it only clicks on the banner (#4885). With this
+; entry it takes the name and the picture from here, both or none.
+!define DURE_NOTIFIES "Software\Classes\AppUserModelId\${BUNDLEID}"
+
+!macro NSIS_HOOK_POSTINSTALL
+  WriteRegStr SHCTX "${DURE_NOTIFIES}" "DisplayName" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "${DURE_NOTIFIES}" "IconUri" "$INSTDIR\resources\icon.png"
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   ; As in Tauri's uninstaller, /UPDATE keeps what the next version goes on with.
@@ -236,11 +247,13 @@ Var DureProcesses
 ; a folder with things of their own, so "resources", "plugins" and the install
 ; folder go only when they are empty.
 !macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegKey SHCTX "${DURE_NOTIFIES}"
   RMDir /r "$INSTDIR\plugins\beads"
   RMDir /r "$INSTDIR\resources\dure-cli"
   RMDir /r "$INSTDIR\resources\hmux-remote"
   RMDir /r "$INSTDIR\resources\mobile-simulator"
   RMDir /r "$INSTDIR\resources\remote-git-checkout-helper"
+  Delete "$INSTDIR\resources\icon.png"
   Delete "$INSTDIR\resources\install-hmux.sh"
   RMDir "$INSTDIR\plugins"
   RMDir "$INSTDIR\resources"

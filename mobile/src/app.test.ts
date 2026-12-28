@@ -6278,7 +6278,10 @@ describe("페어링한 컴퓨터", () => {
       action.click();
       await settle();
       expect(root.querySelector(".terminal")).not.toBeNull();
-      pick(root, ".session__header .session__back").click();
+      // Back returns to the conversation, not the Work list, so wide-window CSS keeps it visible.
+      const back = pick(root, ".session__header .session__back");
+      expect(back.classList.contains("list-back")).toBe(false);
+      back.click();
       await settle();
       expect(root.querySelector(".workspace--drawer")).toBeNull();
       expect(root.querySelector(".talk")).toBe(talk);
@@ -6340,7 +6343,9 @@ describe("페어링한 컴퓨터", () => {
       pick(root, ".talk .chat__meta .needs-you__action--primary").click();
       await settle();
       expect(pick(root, ".session .banner").textContent).toContain(t("terminal.attach.unreachable"));
-      pick(root, ".session__back").click();
+      const back = pick(root, ".session__back");
+      expect(back.classList.contains("list-back")).toBe(false);
+      back.click();
       await settle();
       expect(root.querySelector(".talk")).toBe(talk);
       expect(pick(root, ".talk .chat__scroll").scrollTop).toBe(120);

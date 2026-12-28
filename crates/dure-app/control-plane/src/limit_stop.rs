@@ -16,6 +16,7 @@ use dure_app::{
 };
 
 use crate::agent_conversation_outcome::read_tail;
+use crate::agent_recovery::DialogDecisionV1;
 use crate::agent_runtime_transition_apply::{native::waiting_limit, terminal_conversation};
 use crate::hmux_session_inspection::{AgentRuntimeState, HmuxSessionInspection};
 use crate::provider_login_observation::LaunchLimit;
@@ -278,20 +279,50 @@ pub(crate) async fn terminal_reading(
             }
             _ => None,
         });
+    let dialog_limit = shown
+        .terminal_dialog()
+        .filter(|_| {
+            dure_provider_profile::transcript::writes_api_errors(selection.provider_id.as_str())
+        })
+        .and_then(|att| {
+            match state
+                .native_limits
+                .dialog_decision(&selection.agent_id, epoch, att, now_ms)
+            {
+                DialogDecisionV1::Confirmed {
+                    models,
+                    resets_at_ms,
+                } => Some((models, resets_at_ms)),
+                DialogDecisionV1::NotALimit | DialogDecisionV1::Pending => None,
+            }
+        });
     let login = state
         .credential_profiles
         .observe_profile_login(&selection.provider_id, &selection.execution_profile, now_ms)
         .await;
     let window = match &login {
         Some(login) => {
-            let conversation = terminal_conversation(state, selection).await;
-            waiting_limit(state, login, selection, conversation.as_deref(), now_ms).await
+            // Prefer `limit_dialog`'s model; otherwise resolve the running model.
+            if let Some(model) = dialog_limit
+                .as_ref()
+                .and_then(|(models, _)| models.as_deref())
+            {
+                login.launch_limit(Some(model), now_ms)
+            } else {
+                let conversation = terminal_conversation(state, selection).await;
+                waiting_limit(state, login, selection, conversation.as_deref(), now_ms).await
+            }
         }
         None => None,
     };
     if !shown
         .turn_failure()
         .or_else(|| Some(attempt.as_ref()?.native_failure.reason))
+        .or_else(|| {
+            dialog_limit
+                .as_ref()
+                .map(|_| AgentTurnFailureReasonV1::UsageLimit)
+        })
         .or_else(|| {
             shown.settled_untyped_error()?;
             window
@@ -311,19 +342,27 @@ pub(crate) async fn terminal_reading(
             attempt.resume_at_ms,
         ),
         None => {
-            unattempted(state, &selection.provider_id, now_ms, |policy, at| {
+            let unattempted = unattempted(state, &selection.provider_id, now_ms, |policy, at| {
                 policy.active_at(at) || policy.goes_on_at(AgentInteractionProfileV1::NativeCli, at)
             })
-            .await?
+            .await?;
+            // Recovery active + Claude dialog confirmed without usage reading yet.
+            if unattempted == LimitRecovery::Undecided
+                && matches!(dialog_limit, Some((_, None)))
+                && window.is_none()
+            {
+                LimitRecovery::AwaitsReading
+            } else {
+                unattempted
+            }
         }
     };
-    // The reset recovery waits for may be that of a window that is not used
-    // up, so without that wait only a used-up one is named.
+    // The reset recovery waits for, or what `limit_dialog` read for a Claude dialog.
     let awaited = match recovery {
         LimitRecovery::ContinuesAt(_) => {
             attempt.and_then(|attempt| attempt.native_failure.limit_resets_at_ms)
         }
-        _ => None,
+        _ => dialog_limit.and_then(|(_, resets_at_ms)| resets_at_ms),
     };
     Ok(Some(LimitReading::new(
         &selection.provider_id,
