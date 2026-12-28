@@ -1518,33 +1518,24 @@ async function cmdSessions(opts) {
 }
 
 async function cmdProjects(_sub, opts) {
-  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "accounts"], opts.literalStart);
+  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register", "reader", "accounts"], opts.literalStart);
   if (action === undefined) return;
   const projectId = opts.rest[1];
   const registering = action === "register";
-  if (
-    (action === "list" && opts.rest.length !== 1) ||
-    (["register", "show", "accounts"].includes(action) &&
-      (opts.rest.length !== 2 || !projectId)) ||
-    (registering &&
-      ((opts.pathSpecified && !opts.path) ||
-        (opts.nameSpecified && !opts.name))) ||
-    (!registering && (opts.pathSpecified || opts.nameSpecified))
-  ) {
-    fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
-  }
-  const { collectProjectCommand, formatProjectCommand, projectCommandExitCode, projectErrorReport } =
+  const { collectProjectCommand, formatProjectCommand, projectCommandExitCode, projectErrorReport, validProjectArguments } =
     await import("./lib/project-client.mjs");
+  if (!validProjectArguments(action, opts)) fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
   const backend = await backendProfileQueryContext(opts);
-  if (action === "accounts") {
-    const { runProjectAccountsCommand } = await import("./lib/project-accounts-client.mjs");
-    return await runProjectAccountsCommand({ projectId, backend, opts, wholeProjectId, projectErrorReport });
-  }
+  if (action === "accounts") return (await import("./lib/project-accounts-client.mjs")).runProjectAccountsCommand({ projectId, backend, opts, wholeProjectId, projectErrorReport });
   const shown = action === "show" ? await wholeProjectId(projectId, { backend }) : { projectId };
   const report = shown.error ? projectErrorReport(action, shown.error.code, Date.now(), 0, shown.error) : await collectProjectCommand({
     action,
     projectId: shown.projectId,
-    projectPath: registering ? backendProjectPathSelector(opts, backend, true) : undefined,
+    reader: opts.rest[2],
+    loadRegistry: loadClientProjection,
+    projectPath: registering
+      ? backendProjectPathSelector(opts, backend, true)
+      : undefined,
     displayName: registering ? opts.name || projectId : undefined,
     backend,
     deadlineMs: opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
@@ -3569,7 +3560,7 @@ async function main() {
   if (cmd === "accounts" || (cmd === "help" && rest[0] === "accounts")) {
     const { runAccountsCommand } = await import("./lib/accounts-command.mjs");
     try {
-      process.exitCode = await runAccountsCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext }) ? 0 : 2;
+      process.exitCode = await runAccountsCommand(cmd === "help" ? ["--help"] : rest, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection }) ? 0 : 2;
     } catch (error) {
       fail(error.message);
     }

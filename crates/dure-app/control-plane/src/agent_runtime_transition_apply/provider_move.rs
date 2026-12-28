@@ -180,13 +180,9 @@ pub(super) async fn admit(
     }) {
         dure_app::AccountMoveBoundaryV1::Allowed => {}
         dure_app::AccountMoveBoundaryV1::OutsideProjectSet => {
-            return Err(crate::BackendDispatchError::terminal(
-                dure_app::PROJECT_ACCOUNTS_NOT_ALLOWED_CODE_V1,
-            )
-            .with_message(
-                "That account is not in this project's allowed account set (or its provider \
-                 account could not be identified). Only the person in the Dure app can widen \
-                 a project's allowed accounts. Nothing was stopped or changed.",
+            return Err(crate::project_accounts::not_allowed_for_set(
+                &project_set,
+                false,
             ));
         }
         dure_app::AccountMoveBoundaryV1::OutsideGroup => {

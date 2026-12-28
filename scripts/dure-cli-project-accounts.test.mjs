@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { collectAgentProjectMove } from "../cli/lib/agent-project-move-command.mjs";
+import { BackendTransportError } from "../cli/lib/backend-transport-error.mjs";
 import {
   collectProjectAccounts,
   formatProjectAccounts,
@@ -8,6 +9,11 @@ import {
 } from "../cli/lib/project-accounts-client.mjs";
 import { PROJECTS_COMMANDS } from "../cli/lib/projects-commands-help.mjs";
 import { collectRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
+
+const remoteError = (code, remoteMessage, extra = {}) =>
+  new BackendTransportError("backend_transport_remote_error", {
+    details: { code, remoteMessage, ...extra },
+  });
 
 const BACKEND_PROFILE = {
   id: "local",
@@ -112,10 +118,8 @@ describe("dure projects accounts (read-only)", () => {
 
   it("reports unreadable project account records cleanly", async () => {
     const requestBackend = async () => {
-      throw Object.assign(new Error("record corrupt"), {
-        code: "backend_transport_remote_error",
-        remoteCode: "project_accounts_unreadable",
-        retryable: true,
+      throw remoteError("project_accounts_unreadable", "record corrupt", {
+        disposition: "retry_same",
       });
     };
     const report = await collectProjectAccounts({
@@ -166,10 +170,7 @@ describe("CLI switch and project move refusals under project account sets", () =
         };
       }
       if (request.operation === "agent_runtime.transition") {
-        throw Object.assign(new Error("not allowed"), {
-          code: "backend_transport_remote_error",
-          remoteCode: "project_accounts_not_allowed",
-        });
+        throw remoteError("project_accounts_not_allowed", "not allowed");
       }
       throw new Error(`unexpected operation ${request.operation}`);
     };
@@ -207,10 +208,7 @@ describe("CLI switch and project move refusals under project account sets", () =
   it("refuses project move when target widens the project's account set", async () => {
     const requestBackend = async (_profile, request) => {
       if (request.operation === "agent_runtime.project_move.preview.v1") {
-        throw Object.assign(new Error("widens"), {
-          code: "backend_transport_remote_error",
-          remoteCode: "project_accounts_move_widens",
-        });
+        throw remoteError("project_accounts_move_widens", "widens");
       }
       throw new Error(`unexpected operation ${request.operation}`);
     };

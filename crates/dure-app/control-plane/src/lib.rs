@@ -171,6 +171,7 @@ mod private_driver_socket;
 #[cfg(windows)]
 #[path = "private_driver_socket_windows.rs"]
 mod private_driver_socket;
+/// Bounded owner-only records shared by descriptors and backend policy.
 mod private_record;
 mod project_catalog;
 mod project_resolve;
@@ -2527,6 +2528,7 @@ async fn agent_spawn_preview_failure(
     // repository changes.
     if code == "agent_spawn_project_not_found"
         || code == workspace_git::AGENT_SPAWN_WORKTREE_BRANCH_EXISTS
+        || code == agent_spawn_preview::SETUP_NEEDS_GIT_FOR_WINDOWS
     {
         return BackendDispatchError::terminal(&code);
     }
@@ -4590,7 +4592,9 @@ async fn dispatch_authorized(
 ) -> Result<Value, BackendDispatchError> {
     if matches!(
         request.operation.as_str(),
-        pull_requests::review::REVIEW | pull_requests::review::ANSWER
+        pull_requests::review::REVIEW
+            | pull_requests::review::ANSWER
+            | pull_requests::review::READER
     ) {
         return boxed_operation(|| pull_requests::review::dispatch(state, request, None)).await;
     }

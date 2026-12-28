@@ -735,6 +735,60 @@ fn same_account_slot(left: &str, right: &str, registered: &[ProviderCredentialPr
     matches!((gen_of(left), gen_of(right)), (Some(a), Some(b)) if a == b)
 }
 
+/// Canonical refusal copy shared across backend operations and boundaries.
+#[must_use]
+pub fn project_accounts_not_allowed_message(
+    set: &EffectiveAccountSetV1,
+    cross_project_helper: bool,
+) -> &'static str {
+    if cross_project_helper {
+        "No shared account is allowed by both the parent agent's project and the \
+         target project (or the chosen account is outside their shared set). Only the \
+         person in the Dure app can change a project's allowed accounts. Nothing was \
+         started."
+    } else if set.has_empty_restriction() {
+        "This project's allowed account set is empty, so no account can run agents \
+         for it. Only the person in the Dure app can change a project's allowed \
+         accounts. Nothing was started or changed."
+    } else {
+        "That account is not in this project's allowed account set (or its provider \
+         account could not be identified). Only the person in the Dure app can widen \
+         a project's allowed accounts. Nothing was started or changed."
+    }
+}
+
+#[must_use]
+pub fn project_accounts_unreadable_message(
+    project_id: &ProjectIdV1,
+    error: &impl std::fmt::Display,
+) -> String {
+    format!(
+        "Could not read the allowed account set for project \"{}\": {error}. Nothing was \
+         stopped or changed; automatic account choices for this project are held until the \
+         record can be read.",
+        project_id.as_str()
+    )
+}
+
+#[must_use]
+pub fn project_accounts_move_widens_message(source: &ProjectIdV1, target: &ProjectIdV1) -> String {
+    format!(
+        "Project \"{}\" allows accounts that project \"{}\" does not allow. Only the person \
+         in the Dure app can move an agent to a wider account set. Nothing was stopped or moved.",
+        target.as_str(),
+        source.as_str()
+    )
+}
+
+#[must_use]
+pub fn project_accounts_move_current_not_allowed_message(target: &ProjectIdV1) -> String {
+    format!(
+        "This agent's current account is not allowed for project \"{}\". Only the person in \
+         the Dure app can change a project's allowed accounts. Nothing was stopped or moved.",
+        target.as_str()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,7 @@
 use super::rejected_failure;
 use dure_app::{WorkflowSessionLaunchFailureV1, WorkflowSessionLaunchRequestV1};
 use dure_provider_adapter::ManagedInput;
+use dure_provider_adapter::managed_environment::WindowsLaunch;
 use hmux_client::{
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION, ManagedCreateRequest, ManagedRehostRecipe,
     PresentationCheckpointPredecessor, ProviderConversationIdentitySeed, ProviderStateEnvironment,
@@ -36,6 +37,19 @@ pub(super) fn managed_launch_command(
     let Some(prelaunch_command) = request.prelaunch_command.as_ref() else {
         return Ok(provider_command);
     };
+    // Dure's launcher on Windows runs the setup itself, in the same console.
+    if let Some((launcher, arguments)) = provider_command.split_first()
+        && let Some(launch) = WindowsLaunch::from_command(launcher, arguments)
+    {
+        return Ok(WindowsLaunch {
+            setup: Some(prelaunch_command.as_str()),
+            ..launch
+        }
+        .to_command(launcher));
+    }
+    if cfg!(windows) {
+        return Err(rejected_failure("hmux_managed_create_request_invalid"));
+    }
     let mut command = vec![
         "/bin/sh".into(),
         "-c".into(),

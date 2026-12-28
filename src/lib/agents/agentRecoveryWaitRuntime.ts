@@ -30,6 +30,8 @@ import {
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import { createAccountRecoveryClient, type RecoverySnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { type RestingAgents, readRestingAgents } from "@/lib/ipc/dureAgentResting";
+import { readHeavyTurns } from "@/lib/ipc/dureHeavyTurns";
+import type { HeavyTurnWait } from "@/lib/work/heavyTurnWait";
 import { noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -59,6 +61,7 @@ export const RECOVERY_FAILED_READS_KEPT = 2;
  * its Agents rests (#3928), absent where the backend can't say. */
 export interface BackendAgentLists extends RecoverySnapshot {
 	readonly resting?: RestingAgents;
+	readonly heavyTurnWaits?: Readonly<Record<string, HeavyTurnWait>>;
 }
 
 /** What this window last heard from one backend. */
@@ -140,13 +143,21 @@ const defaultDependencies: AgentRecoveryWaitRuntimeDependencies = {
 			}
 		}),
 	readWaits: async (backendProfileId) => {
-		const [lists, resting] = await Promise.all([
+		const [lists, resting, heavyTurns] = await Promise.all([
 			createAccountRecoveryClient(backendProfileId).waits(),
 			// A failed read fails both, so who rests is kept as long as the
 			// waits are, and no resting Agent reads as ended meanwhile.
 			readRestingAgents(backendProfileId),
+			// Advisory turn waits stay isolated so a non-durable heavy_turn.list
+			// refusal (e.g. `recovering` during handoff) never clears recovery or
+			// resting state.
+			readHeavyTurns(backendProfileId).catch(() => undefined),
 		]);
-		return { ...lists, ...(resting ? { resting } : {}) };
+		return {
+			...lists,
+			...(resting ? { resting } : {}),
+			...(heavyTurns ? { heavyTurnWaits: heavyTurns.waitingByAgent } : {}),
+		};
 	},
 	awaited: isLocalBackendAwaited,
 	publish: (facts) => useAgentAttention.getState().setRecoveryFacts(facts),
@@ -221,6 +232,7 @@ export function mergeRecoveryWaits(
 	const faultsOver: Record<string, RecoveryFaultOver | null> = {};
 	const restingSince: Record<string, number> = {};
 	const restingAfterFailure: Record<string, RestingAfterFailure> = {};
+	const heavyTurnWaits: Record<string, HeavyTurnWait> = {};
 	const profiles = agentProfiles(state);
 	// Keep the existing single owner for consumers indexed by id alone.
 	const rowOwners = new Map(profiles.map(([agent, profile]) => [agent.id, profile]));
@@ -250,6 +262,8 @@ export function mergeRecoveryWaits(
 		if (since !== undefined) restingSince[agentId] = since;
 		const failed = report.lists.resting?.afterFailure[agentId];
 		if (failed) restingAfterFailure[agentId] = failed;
+		const heavyWait = report.lists.heavyTurnWaits?.[agentId];
+		if (heavyWait) heavyTurnWaits[agentId] = heavyWait;
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
 		if (wait && fault) faults[agentId] = fault;
 		const hold = report.lists.held?.find((entry) => entry.agentId === agentId);
@@ -296,6 +310,7 @@ export function mergeRecoveryWaits(
 		...(Object.keys(faultsOver).length ? { faultsOver } : {}),
 		...(Object.keys(restingSince).length ? { restingSince } : {}),
 		...(Object.keys(restingAfterFailure).length ? { restingAfterFailure } : {}),
+		...(Object.keys(heavyTurnWaits).length ? { heavyTurnWaits } : {}),
 	};
 }
 

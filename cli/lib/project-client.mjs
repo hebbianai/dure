@@ -1,7 +1,7 @@
-import { backendCommandErrorReports } from "./backend-request-failure.mjs";
+import { backendCommandErrorReports, backendCapabilityUnsupported, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { DURE_SLUG_RULE, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
+import { DURE_SLUG_RULE, isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
@@ -37,6 +37,20 @@ function project(value) {
 function backendPayload(value, action, projectId) {
   if (!record(value) || value.schemaVersion !== PROJECT_CLIENT_SCHEMA_VERSION) {
     return { error: "backend_projects_payload_invalid" };
+  }
+  if (action === "reader") {
+    const { readerId, reader, ended, paths, question, unavailable } = value;
+    if (value.projectId !== projectId || typeof ended !== "boolean" ||
+      !(readerId === null && reader === null && !ended || isDureDomainIdV1(readerId) && boundedText(reader, 256)) ||
+      (unavailable != null && (!readerId || !boundedText(unavailable, 1024))) ||
+      (question != null && (!readerId || !record(question) ||
+        !Number.isSafeInteger(question.number) || question.number < 1 ||
+        !Number.isSafeInteger(question.sinceMs) || question.sinceMs < 0 || question.sinceMs > 8.64e15 ||
+        !Number.isSafeInteger(question.waiting) || question.waiting < 0)) ||
+      !Array.isArray(paths) || !paths.length || !paths.every(path => boundedText(path, MAX_PROJECT_COMMAND_OUTPUT_BYTES))) {
+      return { error: "backend_projects_payload_invalid" };
+    }
+    return { projectId, readerId, reader, ended, paths, question, unavailable };
   }
   if (action === "list") {
     if (
@@ -83,10 +97,24 @@ function withRootRefusal(detail) {
   return { ...detail, ...projectRootRefusal(detail.remoteCode) };
 }
 
+export function validProjectArguments(action, opts) {
+  const [, project, reader] = opts.rest;
+  if (action === "register") {
+    return opts.rest.length === 2 && !!project && (!opts.pathSpecified || !!opts.path) && (!opts.nameSpecified || !!opts.name);
+  }
+  if (opts.pathSpecified || opts.nameSpecified) return false;
+  if (action === "list") return opts.rest.length === 1;
+  if (action === "show" || action === "accounts") return opts.rest.length === 2 && !!project;
+  return action === "reader" && !!project && !project.startsWith("-") &&
+    (opts.rest.length === 2 || (opts.rest.length === 3 && !!reader && (reader === "--off" || !reader.startsWith("-"))));
+}
+
 export async function collectProjectCommand({
   action,
   projectId,
   projectPath,
+  reader,
+  loadRegistry = () => undefined,
   displayName,
   backend,
   deadlineMs = DEFAULT_PROJECT_COMMAND_DEADLINE_MS,
@@ -96,11 +124,22 @@ export async function collectProjectCommand({
 } = {}) {
   const startedAt = Date.now();
   const maxDeadlineMs = action === "list" ? maxListDeadlineMs : MAX_PROJECT_COMMAND_DEADLINE_MS;
+  const profile = backend?.profile;
+  const refusal = message => errorReport(action, "backend_projects_request_invalid", Date.now(), 0,
+    { deadlineMs, profileId: profile?.id, message });
+  const update = "This Dure backend can't set a project reader yet. Update it.";
+  if (action === "reader" && profile && !backend.error) {
+    if (backendCapabilityUnsupported(backend, "projects.reader", "set a project reader")) return refusal(update);
+    const { wholeProjectId } = await import("./project-selector.mjs");
+    const selected = await wholeProjectId(projectId, { backend, requestBackend });
+    if (selected.error) return refusal(selected.error.message);
+    projectId = selected.projectId;
+  }
   // What is wrong with the command's own input, so that the next try is right.
   // A name that selected no project reaches `show` as typed.
-  const problem = !["list", "register", "show"].includes(action) ? "Unknown project command."
+  const problem = !["list", "register", "show", "reader"].includes(action) ? "Unknown project command."
     : action === "register" && !isDureSlugV1(projectId) ? `A project ID is ${DURE_SLUG_RULE}.`
-    : action === "show" && !isDureSlugV1(projectId)
+    : ["show", "reader"].includes(action) && !isDureSlugV1(projectId)
       ? `${JSON.stringify(projectId ?? "")} is not a project ID, and no project of that name was found. dure projects list shows the projects there are.`
     : action === "register" && !validProjectPath(projectPath)
       ? "The project's folder (--path, or the current directory) must be an absolute path on the selected backend: at most 4,096 bytes, without control characters."
@@ -112,12 +151,23 @@ export async function collectProjectCommand({
     return errorReport(action, "backend_projects_request_invalid", Date.now(), 0,
       { deadlineMs: DEFAULT_PROJECT_COMMAND_DEADLINE_MS, message: problem });
   }
-  const profile = backend?.profile;
   if (backend?.error || !profile) {
     return backendErrorReport(action, backend?.error, profile, startedAt, deadlineMs, withRootRefusal);
   }
   let response;
   try {
+    const setting = {};
+    if (action === "reader") {
+      if (reader === "--off") setting.off = true;
+      else if (reader !== undefined) {
+        const { resolveRunAgent } = await import("./run-agent-selection.mjs");
+        const selected = await resolveRunAgent({ selector: reader, registry: loadRegistry(), backend, requestBackend,
+          strict: true, retry: id => ["projects", "reader", projectId, id, "--backend", profile.id] });
+        if (selected.error) return refusal(selected.error.message);
+        setting.readerId = (selected.run ?? selected.agent).agentId;
+        if (profile.transport.kind === "local" && !profile.default) setting.backend = profile.id;
+      }
+    }
     response = await requestBackend(
       profile,
       {
@@ -137,6 +187,7 @@ export async function collectProjectCommand({
               : {
                   schemaVersion: PROJECT_CLIENT_SCHEMA_VERSION,
                   projectId,
+                  ...setting,
                 },
         operation: `projects.${action}`,
         requiredCapabilities: [`projects.${action}`],
@@ -148,9 +199,12 @@ export async function collectProjectCommand({
       },
     );
   } catch (error) {
+    if (action === "reader" && CAPABILITY_MISSING.has(error?.code)) return refusal(update);
     return backendErrorReport(action, error, profile, startedAt, deadlineMs, withRootRefusal);
   }
-  const parsed = backendPayload(response.result, action, projectId);
+  if (action === "reader" && response?.result?.schemaVersion === 1 && response.result.state === "refused" &&
+      boundedText(response.result.message, 1024)) return refusal(response.result.message);
+  const parsed = backendPayload(response?.result, action, projectId);
   const observedAtMs = Date.now();
   const durationMs = Math.max(0, observedAtMs - startedAt);
   if (parsed.error) {
@@ -183,7 +237,7 @@ export async function collectProjectCommand({
   const report =
     action === "list"
       ? { ...base, projects: parsed.projects }
-      : { ...base, project: parsed.projects[0] };
+      : action === "reader" ? { ...base, ...parsed } : { ...base, project: parsed.projects[0] };
   if (
     Buffer.byteLength(JSON.stringify(report), "utf8") >
     MAX_PROJECT_COMMAND_OUTPUT_BYTES
@@ -210,6 +264,19 @@ export function formatProjectCommand(report) {
     if (report.error.code === "backend_projects_request_invalid" && report.error.message) return report.error.message;
     return `Dure projects unavailable: ${report.error.remoteCode ?? report.error.code}` +
       (report.error.message ? `\n${report.error.message}` : "");
+  }
+  if (report.kind === "dure.projects.reader") {
+    const name = report.ended ? `${report.reader} has ended. Choose another reader.` : report.reader ?? "Off";
+    const lines = [];
+    if (report.unavailable) lines.push(report.unavailable);
+    if (report.question && !report.ended) {
+      const { number, sinceMs, waiting } = report.question;
+      const time = new Date(sinceMs).toTimeString().slice(0, 5);
+      const more = waiting === 0 ? "" : waiting === 1 ? " 1 more waits." : ` ${waiting} more wait.`;
+      lines.push(`${name} has PR #${number} since ${time}.${more}`);
+    }
+    if (!lines.length) lines.push(name);
+    return [...lines, ...report.paths].join("\n");
   }
   const projects =
     report.kind === "dure.projects.list" ? report.projects : [report.project];

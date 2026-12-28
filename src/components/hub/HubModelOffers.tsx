@@ -18,6 +18,7 @@ import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agen
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { forgetToldAgents, offerModel } from "@/lib/hub/modelOffers";
+import { watchToldNotices } from "@/lib/work/scheduleNotice";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
@@ -25,6 +26,7 @@ import type { Agent } from "@/types";
 export function HubModelOffers() {
 	const limited = useAgentsAtGroupLimit();
 	useEffect(() => useAgentAttention.subscribe(({ displayStates }) => forgetToldAgents(displayStates)), []);
+	useEffect(watchToldNotices, []);
 	if (!isMainWindow()) return null;
 	return limited.map(({ agent, target }) =>
 		target.kind === "chat" ? (

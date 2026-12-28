@@ -120,6 +120,7 @@ pub(super) fn policy_for(
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
+        | crate::pull_requests::review::READER
         | crate::pull_requests::review::REVIEW
         | crate::pull_requests::review::ANSWER
         | crate::agent_compaction::hand_off::OPERATION
@@ -342,6 +343,7 @@ mod tests {
             "agent_runtime.native_resume.publish",
             "agent_runtime.project_move.apply.v1",
             "agent_runtime.transition",
+            crate::pull_requests::review::READER,
             crate::pull_requests::review::REVIEW,
             crate::pull_requests::review::ANSWER,
             "agent_runtime.hibernate",

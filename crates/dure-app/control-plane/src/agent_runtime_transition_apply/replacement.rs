@@ -124,26 +124,16 @@ pub(super) async fn admit_replacement(
         target_provider,
     )
     .await?;
-    let switching_account = successor_intent.moves_provider()
-        || successor_intent.target_execution_profile != current.intent.source.execution_profile;
-    if switching_account {
-        let project_set = crate::project_accounts::effective_set_for_agent(
+    if successor_intent.moves_provider()
+        || successor_intent.target_execution_profile != current.intent.source.execution_profile
+    {
+        crate::project_accounts::check_agent_account_switch(
             state,
             &current.intent.source.agent_id,
+            successor_intent.target_provider_id(),
+            &successor_intent.target_execution_profile,
         )
         .await?;
-        if project_set.is_restricted() {
-            let observed_at_ms = now_ms().map_err(|_| "agent_runtime_clock_unavailable")?;
-            crate::project_accounts::check_account_start(
-                state,
-                &project_set,
-                successor_intent.target_provider_id(),
-                &successor_intent.target_execution_profile,
-                observed_at_ms,
-                false,
-            )
-            .await?;
-        }
     }
     if let Some(error) = state
         .first_setup_on_resume(&successor_intent, false)

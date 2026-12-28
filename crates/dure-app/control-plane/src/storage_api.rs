@@ -63,7 +63,7 @@ impl Default for InspectionWalk {
 
 impl InspectionWalk {
     /// The turn to walk, or `None` while another inspection keeps it.
-    async fn turn(&self) -> Option<OwnedSemaphorePermit> {
+    pub(crate) async fn turn(&self) -> Option<OwnedSemaphorePermit> {
         tokio::time::timeout(WALK_WAIT, Arc::clone(&self.0).acquire_owned())
             .await
             .ok()?
@@ -75,7 +75,7 @@ impl InspectionWalk {
 const MAX_HOLDERS: usize = 8;
 
 /// Stops the walk once its request is dropped.
-struct CancelOnDrop(Arc<AtomicBool>);
+pub(crate) struct CancelOnDrop(pub(crate) Arc<AtomicBool>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -159,7 +159,7 @@ fn supported(schema_version: u16) -> Result<(), BackendDispatchError> {
 /// so a repository registered more than once (its root, a folder inside it, a
 /// linked worktree) is measured once. A root whose repository cannot be told
 /// is kept on its own.
-fn by_repository<T>(
+pub(crate) fn by_repository<T>(
     projects: Vec<(T, PathBuf)>,
     identity: impl Fn(&Path) -> Option<PathBuf>,
 ) -> Vec<(Vec<T>, PathBuf)> {
@@ -579,48 +579,5 @@ pub(crate) async fn invoke(
         RECLAIM_OPERATION => reclaim(state, body).await,
         CONVERSATIONS_INSPECT_OPERATION => inspect_conversations(state, body).await,
         _ => Err("backend_operation_unsupported".into()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_dropped_request_cancels_its_walk() {
-        let cancel = Arc::new(AtomicBool::new(false));
-        drop(CancelOnDrop(Arc::clone(&cancel)));
-        assert!(cancel.load(Ordering::Relaxed));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn one_backend_inspects_one_at_a_time_and_waits_for_no_other_backend() {
-        let walks = InspectionWalk::default();
-        let walking = walks.turn().await.expect("nothing walks yet");
-        assert!(walks.turn().await.is_none(), "the walk before it goes on");
-        assert!(InspectionWalk::default().turn().await.is_some());
-        drop(walking);
-        assert!(walks.turn().await.is_some());
-    }
-
-    #[test]
-    fn a_repository_registered_twice_is_measured_once_in_catalog_order() {
-        let projects = ["app", "tools", "app-docs", "plain", "loose"]
-            .map(|id| (id, PathBuf::from(format!("/projects/{id}"))));
-        let grouped = by_repository(projects.into(), |root| match root.to_str() {
-            Some("/projects/app" | "/projects/app-docs") => Some("/repos/a.git".into()),
-            Some("/projects/tools") => Some("/repos/b.git".into()),
-            _ => None,
-        });
-        assert_eq!(
-            grouped,
-            vec![
-                (vec!["app", "app-docs"], PathBuf::from("/projects/app")),
-                (vec!["tools"], PathBuf::from("/projects/tools")),
-                (vec!["plain"], PathBuf::from("/projects/plain")),
-                (vec!["loose"], PathBuf::from("/projects/loose")),
-            ],
-            "a folder outside any repository is never merged with another"
-        );
     }
 }
