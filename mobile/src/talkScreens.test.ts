@@ -665,6 +665,28 @@ describe("the Work list over the last conversation", () => {
 		expect(root.querySelector(".work-row--current")).toBeNull();
 	});
 
+	it("clears the Work unread mark when a second message arrives before the first read reply", async () => {
+		const kept = await open();
+		const invoke = native.invoke.getMockImplementation()!;
+		let confirm!: () => void;
+		const pending = new Promise<void>((resolve) => { confirm = resolve; });
+		native.invoke.mockImplementation(async (command, args) => {
+			const reply = await invoke(command, args);
+			if (command === "hub_personal_command") await pending;
+			return reply;
+		});
+		root.querySelector<HTMLButtonElement>(".work-row__open")!.click();
+		await vi.waitFor(() => expect(kept.read).toBe(1));
+		kept.messages.push({ ...kept.messages[0], id: "m-2", seq: 2, body: "I took B." });
+		kept.notify!("changed");
+		await vi.waitFor(() => expect(root.querySelector(".talk")?.textContent).toContain("I took B."));
+		confirm();
+		await settled();
+		root.querySelector<HTMLButtonElement>(".list-back")!.click();
+		await vi.waitFor(() => expect(root.querySelector(".work-row__words")?.textContent).toBe("I took B."));
+		expect(root.querySelector(".work-row__unread")).toBeNull();
+	});
+
 	it("keeps the conversation it opens as the last one, and stands over it on the way back", async () => {
 		await open();
 		root.querySelector<HTMLButtonElement>(".work-row__open")?.click();

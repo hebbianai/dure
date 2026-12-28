@@ -594,8 +594,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const seq = newestSaid();
 		if (!visible || marking || stale || document.visibilityState === "hidden" || seq <= readThrough) return;
 		marking = true;
-		if ((await told({ do: "mark_read", conversation: row.conversation, seq })) === "done") readThrough = seq;
+		if ((await told({ do: "mark_read", conversation: row.conversation, seq })) === "done") readThrough = Math.max(readThrough, seq);
 		marking = false;
+		if (!disposed && newestSaid() > seq) void markRead();
 	}
 
 	/** What became of a command: done, or why not (no reason: not sent). */
