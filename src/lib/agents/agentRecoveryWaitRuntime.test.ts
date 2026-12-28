@@ -295,7 +295,10 @@ describe("recovery waits", () => {
 		});
 	});
 
-	it("keeps a Chat Agent's limit apart, only from the Agent's own backend", () => {
+	it.each([
+		["chatLimitsReached", "chatLimits"],
+		["waitedLimits", "waitedLimits"],
+	] as const)("keeps %s apart, only from the Agent's own backend", (list, fact) => {
 		const limit = (agentId: string, resetsAtMs: number) => ({
 			agentId,
 			terminalEpoch: `timeline-${agentId}`,
@@ -303,14 +306,14 @@ describe("recovery waits", () => {
 			resetsAtMs,
 		});
 		const state = { agents: [chat("a", "local"), chat("b", "team")], projects: [project] };
-		const chatLimitsReached = [limit("a", 50), limit("b", 60)];
+		const listed = [limit("a", 50), limit("b", 60)];
 		const reports = new Map([
-			["local", report({ ...lists([]), chatLimitsReached }, ["a"])],
+			["local", report({ ...lists([]), [list]: listed }, ["a"])],
 			["team", report(lists([]), ["b"])],
 		]);
 		const facts = mergeRecoveryWaits(state, reports);
 		// With the failure it is of, which alone may say its time (#4740).
-		expect(facts.chatLimits).toEqual({ a: limit("a", 50) });
+		expect(facts[fact]).toEqual({ a: limit("a", 50) });
 		expect(facts).not.toHaveProperty("limitsReached");
 	});
 
