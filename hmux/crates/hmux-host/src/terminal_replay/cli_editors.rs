@@ -113,6 +113,49 @@ impl CliEditor {
         })
     }
 
+    pub(super) fn shows_dialog(self, replay: &TerminalReplay) -> bool {
+        if replay.terminal.cursor_visible() {
+            return false;
+        }
+        let (row, column) = replay.terminal.cursor_position();
+        match self {
+            Self::Cline
+                if column == 2
+                    && replay.terminal.alternate_screen()
+                    && replay.terminal.bracketed_paste() =>
+            {
+                cline_dialog(replay, row).is_some()
+            }
+            Self::Continue
+                if column == 0
+                    && row + 1 == replay.terminal.size().0
+                    && !replay.terminal.alternate_screen()
+                    && !replay.terminal.bracketed_paste() =>
+            {
+                continue_dialog(replay, row).is_some()
+            }
+            Self::CommandCode
+                if column == 0
+                    && row + 1 == replay.terminal.size().0
+                    && !replay.terminal.alternate_screen()
+                    && replay.terminal.bracketed_paste() =>
+            {
+                command_code_dialog(replay, row).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    // Ink writes the status line last. Before that even a complete
+    // line break can be in the middle of a repaint of the same box.
+    pub(super) fn repainting_dialog(self, replay: &TerminalReplay) -> bool {
+        let (row, column) = replay.terminal.cursor_position();
+        self == Self::Continue
+            && !replay.terminal.cursor_visible()
+            && (row, column) != (0, 0)
+            && (column != 0 || !continue_footer(replay, row))
+    }
+
     pub(super) fn read(self, replay: &TerminalReplay) -> Option<Editor> {
         let (row, column) = replay.terminal.cursor_position();
         let visible = replay.terminal.cursor_visible();
@@ -139,6 +182,45 @@ fn cells(replay: &TerminalReplay, row: u16) -> Option<Vec<RowCell>> {
 
 fn row_text(replay: &TerminalReplay, row: u16) -> Option<String> {
     Some(text_of(&cells(replay, row)?))
+}
+
+// Cline 3.0.77 parks the hidden cursor just after the spinner. The
+// controls replace the composer immediately above its mode and project
+// rows. At narrow widths the meter gets its own row.
+fn cline_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+    let progress = row_text(replay, cursor)?;
+    let spinner = progress.strip_prefix(' ')?.chars().next()?;
+    if !('\u{2800}'..='\u{28ff}').contains(&spinner) {
+        return None;
+    }
+    let mut rows = (cursor + 1..replay.terminal.size().0)
+        .rev()
+        .map(|r| row_text(replay, r));
+    rows.next()??.strip_suffix(" (Shift+Tab)")?;
+    rows.next()??.strip_prefix(' ')?;
+    let mut mode = rows.next()??;
+    if mode.starts_with(" █") {
+        mode = rows.next()??;
+    }
+    mode.strip_suffix(" (Tab)")?.split_once(" ● ")?;
+    let mut controls = rows
+        .take(10)
+        .filter_map(|line| line.filter(|s| !s.is_empty()));
+    let last = controls.next()?;
+    if progress
+        .strip_prefix(' ')?
+        .strip_prefix(spinner)?
+        .starts_with(" ask_question(")
+    {
+        last.strip_suffix("...")?;
+        let options = std::iter::once(last)
+            .chain(controls)
+            .take_while(|line| line.starts_with("  "));
+        return (options.filter(|line| line.starts_with("  > ")).count() == 1).then_some(());
+    }
+    last.strip_prefix("  [y] ")?.split_once("   [n] ")?;
+    controls.next()?.strip_prefix("   ")?;
+    Some(())
 }
 
 fn rule(row: &[RowCell]) -> bool {
@@ -371,6 +453,62 @@ fn ink_bottom(
     None
 }
 
+fn continue_footer(replay: &TerminalReplay, cursor: u16) -> bool {
+    // Ink puts the project and context on the left. Only the local
+    // badge on the right identifies the footer. It can wrap at the space
+    // before CLI, keeping both parts in the same column.
+    let width = usize::from(replay.terminal.size().1);
+    let ends = |above, label: &str, padding| {
+        cursor
+            .checked_sub(above)
+            .and_then(|row| cells(replay, row))
+            .is_some_and(|line| line.len() + padding == width && text_of(&line).ends_with(label))
+    };
+    ends(1, " ◉ Continue CLI", 2) || (ends(2, " ◉ Continue", 3) && ends(1, " CLI", 10))
+}
+
+// Continue 1.5.47 replaces the input box with the choices. Ink can
+// clip the top, so read up from the local status line. A narrow box
+// wraps labels and puts some shortcut hints on a continuation row.
+fn continue_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+    let width = usize::from(replay.terminal.size().1);
+    if !continue_footer(replay, cursor) || !row_text(replay, cursor)?.is_empty() {
+        return None;
+    }
+    let (bottom, edge) = ink_bottom(replay, cursor, CliEditor::Continue)?;
+    if text_of(&edge) != format!("╰{}╯", "─".repeat(width.checked_sub(2)?)) {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for row in (0..bottom).rev() {
+        let line = row_text(replay, row)?;
+        let Some(body) = line.strip_prefix("│  ").and_then(|s| s.strip_suffix("  │")) else {
+            break;
+        };
+        lines.push(body.trim_end().to_owned());
+    }
+    // Both controls have an empty row above the lower border.
+    if !lines.first()?.is_empty() {
+        return None;
+    }
+    lines.reverse();
+    let mut choices = lines.iter().filter(|s| !s.is_empty());
+    if lines.iter().rev().nth(1)?.starts_with("↑/↓ ") {
+        choices.find(|s| s.starts_with("? "))?;
+        return (choices.filter(|s| s.starts_with("  ❯ ")).count() == 1).then_some(());
+    }
+    let options = lines.iter().rposition(|s| s.ends_with("(tab)"))?;
+    let controls = &lines[options..];
+    let keys = controls.iter().filter_map(|line| {
+        line.split_whitespace()
+            .last()
+            .filter(|s| s.starts_with('('))
+    });
+    (keys.eq(["(tab)", "(shift+tab)", "(esc)"])
+        && controls.iter().filter(|s| s.starts_with("> ")).count() == 1)
+        .then_some(())
+}
+
 // Only the local chat bullet qualifies. Shell and remote modes have
 // different markers.
 fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
@@ -482,6 +620,98 @@ fn continue_editor(replay: &TerminalReplay, cursor: u16, width: usize) -> Option
         cursor: lines.first()?.len(),
         lines,
     })
+}
+
+// Command Code 1.100.3 leaves the cursor on an empty row under its
+// numbered menu. Questions have a progress strip above the choices,
+// and a sequence adds a wrapping shortcut line below them.
+fn command_code_dialog(replay: &TerminalReplay, cursor: u16) -> Option<()> {
+    if !row_text(replay, cursor)?.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for row in (0..cursor).rev() {
+        let line = row_text(replay, row)?;
+        if line.starts_with('─') {
+            break;
+        }
+        lines.push(line);
+    }
+    lines.reverse();
+    let rows = lines.as_slice();
+    let rows = if rows.last()?.is_empty() {
+        &rows[..rows.len() - 1]
+    } else {
+        rows
+    };
+    let start = rows
+        .iter()
+        .rposition(|s| s.starts_with("❯ 1. ") || s.starts_with("  1. "))?;
+    let (head, options) = rows.split_at(start);
+    if !head.last()?.is_empty() {
+        return None;
+    }
+    let end = options
+        .iter()
+        .position(String::is_empty)
+        .unwrap_or(options.len());
+    let (choices, footer) = options.split_at(end);
+    let mut number = 0;
+    let mut selected = 0;
+    for line in choices {
+        let label = line.trim_start_matches([' ', '❯']);
+        if let Some((digit, _)) = label.split_once(". ")
+            && digit.len() == 1
+            && digit.as_bytes()[0].is_ascii_digit()
+        {
+            number += 1;
+            if digit.as_bytes()[0] != b'0' + number {
+                return None;
+            }
+            selected += usize::from(line.starts_with("❯ "));
+        }
+    }
+    if selected != 1 {
+        return None;
+    }
+    if let [_, nav, ..] = footer
+        && number == 3
+        && nav.starts_with("↑/↓ ")
+        && nav.contains(" · enter ")
+        && footer.len() <= 3
+    {
+        let shell = nav.contains(" · ctrl+e") && head.iter().any(|line| line.contains("[ctrl+e]"));
+        return (shell || choices.iter().any(|line| line.ends_with("[shift+tab]"))).then_some(());
+    }
+
+    // The rule and its blank row may both have scrolled off. Completed
+    // steps precede exactly one current step. Review is always last.
+    let strip = if head.first()?.is_empty() {
+        head.get(1)?
+    } else {
+        head.first()?
+    };
+    let mut steps = strip.split(" | ").skip_while(|step| step.starts_with("✔ "));
+    steps.next()?.strip_prefix("● ")?;
+    let Some(next) = steps.next() else {
+        return (strip.starts_with("✔ ")
+            && number == 2
+            && matches!(footer, [_, back] if back.starts_with("← ")))
+        .then_some(());
+    };
+    next.strip_prefix("◯ ")?;
+    if !steps.all(|step| step.starts_with("◯ ")) || number < 3 || !choices.last()?.ends_with("...")
+    {
+        return None;
+    }
+    if !footer.is_empty() {
+        let hints = footer[1..].join(" ");
+        let mut keys = hints.split('|').map(str::trim);
+        keys.next()?.strip_prefix("Enter ")?;
+        keys.nth(1)?.strip_prefix("1-9 ")?;
+        keys.next_back()?.strip_prefix("Esc ")?;
+    }
+    Some(())
 }
 
 fn command_code(replay: &TerminalReplay, cursor: u16, width: usize) -> Option<Editor> {
