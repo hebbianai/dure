@@ -1,4 +1,5 @@
 import { FOLLOW_PR_HELP } from "./run-pull-requests.mjs";
+import { REVIEW_HELP, REVIEW_USAGE } from "./run-review.mjs";
 
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
@@ -22,6 +23,7 @@ export const RUNS_HELP = `Usage:
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
+${REVIEW_USAGE}
   dure runs follow-pr <agent> [on|off] [--backend ID] [--json]  (also follow-checks)
   dure runs handover <agent> [--backend ID] [--json]   Start fresh from the agent's written handover
   dure runs compact <agent> [--backend ID] [--json]    Compact with a short summary
@@ -55,6 +57,8 @@ List and show add the pull requests the backend observed on each Run's own branc
 The pullRequests field in --json keeps the last known checks even after a close or merge.
 List names any repository the backend cannot ask.
 ${FOLLOW_PR_HELP}
+
+${REVIEW_HELP}
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 It says when the agent was last started and what started it, where its backend records

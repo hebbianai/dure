@@ -2589,6 +2589,30 @@ CREATE INDEX IF NOT EXISTS workflow_interaction_events_opened_interaction_idx ON
 CREATE INDEX IF NOT EXISTS workflow_interaction_deliveries_event_cursor_idx ON workflow_interaction_deliveries (authority_key, event_cursor);
 
 -- step 117 -> 118 (oldest reader 53, oldest writer 53)
+CREATE TABLE IF NOT EXISTS pull_request_questions (
+    slot INTEGER PRIMARY KEY,
+    opening TEXT NOT NULL REFERENCES pull_request_events(event_id) ON DELETE CASCADE,
+    head TEXT NOT NULL,
+    request_id INTEGER UNIQUE,
+    revision INTEGER,
+    reader TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('waiting','yes','not-yet')),
+    review_json TEXT NOT NULL CHECK (json_valid(review_json)),
+    UNIQUE (opening, head)
+);
+CREATE TABLE IF NOT EXISTS pull_request_review_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot INTEGER NOT NULL REFERENCES pull_request_questions(slot) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    speaker TEXT NOT NULL,
+    reason TEXT,
+    delivery TEXT NOT NULL DEFAULT 'waiting',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    due_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS pull_request_questions_pending ON pull_request_review_messages(due_ms, id) WHERE delivery IN ('waiting','retry');
+
+-- step 118 -> 119 (oldest reader 53, oldest writer 53)
 CREATE TABLE IF NOT EXISTS agent_start_queue (
     queue_id TEXT PRIMARY KEY NOT NULL,
     idempotency_key TEXT NOT NULL UNIQUE,

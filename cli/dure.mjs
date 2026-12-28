@@ -2562,11 +2562,7 @@ async function cmdOrch(args) {
 
 async function cmdSchedule(args, opts) {
   const { runScheduleCli } = await import("./lib/schedule-cli.mjs");
-  const removeAgent = async (selector, backend) => {
-    const { collectAgentRemoval } = await import("./lib/agent-remove-command.mjs");
-    return collectAgentRemoval({ selector, appServer: loadServer(), resolveBackend: async () => backend });
-  };
-  await runScheduleCli(args, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry: loadClientProjection, removeAgent });
+  await runScheduleCli(args, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, loadRegistry: loadClientProjection, loadServer });
 }
 
 // ---------- hooks (retired SessionStart hook removal) ----------

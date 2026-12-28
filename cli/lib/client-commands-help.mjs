@@ -184,8 +184,8 @@ Without --space it uses the invoking pane's Space; outside a Dure pane, name the
 PATH is local to the CLI and connected app host; relative paths resolve from CLI cwd.
 URLs, --host and --backend are not supported; no SSH file is copied or opened as local.
 Markdown and HTML render in the viewer, which can switch to the source. HTML previews do not run
-scripts or follow links to other pages; relative images load from beside the file.
-Design mockup HTML opens the mockup preview.
+scripts, submit forms or follow links to other pages; relative images load from beside the file.
+design/mockups/<cluster>/<Name>/<state>.html opens the mockup preview, with the app's design tokens.
 Use it to show a person a page, report or image you produced: it needs no sign-in or hosted link.
 The receipt confirms pane placement, not file loading; missing/unreadable files show the GUI's read error.`,
     },

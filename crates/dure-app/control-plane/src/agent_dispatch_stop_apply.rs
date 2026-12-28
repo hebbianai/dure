@@ -54,6 +54,7 @@ pub(super) struct DispatchStopApplyBodyV1 {
     operation_id: OperationIdV1,
     plan_token: AgentDispatchStopPlanTokenV1,
     expected_journal_revision: i64,
+    cleanup: Option<String>,
     #[serde(default)]
     caller: Option<CallerAgentClaimV1>,
     #[serde(default)]
@@ -201,6 +202,23 @@ pub(super) async fn apply(
         }
         return stop_receipt_response(Some(&current));
     }
+    let mut manager_guard = None;
+    let cleanup_cursor = if let Some(revision) = body.cleanup.as_deref() {
+        if !matches!(current.state(), AgentDispatchStopStateV1::Planned)
+            || !matches!(
+                current.plan().workspace_plan(),
+                AgentDispatchStopWorkspacePlanV1::Preserve
+            )
+        {
+            return Err(conflict("agent_dispatch_stop_conflict"));
+        }
+        manager_guard = Some(state.agent_manager_lock.lock().await);
+        let operation = &current.plan().spawn().operation_id;
+        let cursor = crate::schedule_runtime::cleanup::confirm(state, operation, revision).await;
+        cursor.ok_or_else(|| conflict("agent_dispatch_stop_conflict"))?
+    } else {
+        None
+    };
     if matches!(current.state(), AgentDispatchStopStateV1::Authorized { .. }) {
         if body.expected_journal_revision.checked_add(1) != Some(current.journal_revision()) {
             return Err(conflict("agent_dispatch_stop_conflict"));
@@ -214,10 +232,11 @@ pub(super) async fn apply(
         resolve_stop_requester(state, body.caller.as_ref(), body.caller_client.as_ref()).await;
     let (authorized, _) = state
         .store
-        .authorize_agent_dispatch_stop_by(&request, stopped_by.as_ref())
+        .authorize_agent_dispatch_stop_by(&request, stopped_by.as_ref(), cleanup_cursor.as_ref())
         .await
         .map_err(store_error)?;
     state.agent_runtime_recovery_wake.notify_one();
+    drop(manager_guard);
     let terminal = drive_locked(state, &authorized, agent_guard).await?;
     stop_receipt_response(Some(&terminal))
 }

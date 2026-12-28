@@ -3,11 +3,13 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -703,6 +705,31 @@ describe("Dure backend profiles", () => {
     const configPath = writeCatalog(temporaryRoot());
     chmodSync(configPath, 0o644);
     expectCode(() => loadBackendProfiles({ configPath }), "backend_profiles_config_unsafe");
+  });
+
+  function linkedCatalog(age = 120_000) {
+    const root = temporaryRoot();
+    const configPath = writeCatalog(root, catalog([remoteProfile(), sshBackendProfile({ id: "other" })]));
+    const staged = join(root, ".backend-profiles-12345678-1234-4abc-8123-123456789abc.tmp");
+    linkSync(configPath, staged);
+    const written = new Date(Date.now() - age);
+    utimesSync(staged, written, written);
+    return { configPath, staged };
+  }
+
+  it("recovers the Windows catalog after the publisher left its staging name", () => {
+    const { configPath, staged } = linkedCatalog();
+    expect(loadBackendProfiles({ configPath, platform: "win32" }).profiles).toHaveLength(2);
+    expect(existsSync(staged)).toBe(false);
+  });
+
+  it.skipIf(windows)("reads a Linux catalog with two names without unlinking either", () => {
+    for (const age of [0, 120_000]) {
+      const { configPath, staged } = linkedCatalog(age);
+      expect(loadBackendProfiles({ configPath, platform: "linux" }).profiles).toHaveLength(2);
+      expect(existsSync(staged)).toBe(true);
+      expect(existsSync(configPath)).toBe(true);
+    }
   });
 
   it("rejects missing, linked and oversized files", () => {

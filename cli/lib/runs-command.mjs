@@ -13,7 +13,7 @@ import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } 
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "./run-account-switch.mjs";
 import { formatAccountSwitchWaiting, parseStopProcesses, validWorkIds } from "./account-switch-wait.mjs";
-import { switchAccountArgs } from "./run-account-target.mjs";
+import { collectReview, formatReview, invalidReviewOptions } from "./run-review.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
 import { createPreviewWait, previewTimeoutText } from "./agent-spawn-preview.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -39,7 +39,7 @@ import { formatWaitingMessages, readWaitingMessages } from "./agent-waiting-mess
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
-import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
+import { exactRunRetry, namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 import { restingFor } from "./resting-agents.mjs";
 import { shortIds } from "./short-id.mjs";
 import { isPermissionOverride } from "./permission-override.mjs";
@@ -51,7 +51,7 @@ export { RUNS_HELP };
 
 export function parseRunsOptions(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, strict: true,
-    options: { backend: { type: "string" }, cursor: { type: "string" }, space: { type: "string" }, account: { type: "string" },
+    options: { reader: { type: "string" }, backend: { type: "string" }, cursor: { type: "string" }, space: { type: "string" }, account: { type: "string" },
       project: { type: "string", short: "p" }, path: { type: "string" }, cwd: { type: "string" },
       conversation: { type: "string" }, provider: { type: "string" }, name: { type: "string" }, worktree: { type: "string" },
       agent: { type: "string" }, "new-agent": { type: "boolean" }, "permission-override": { type: "string" },
@@ -61,7 +61,7 @@ export function parseRunsOptions(args) {
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
       "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
-  if (values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) {
+  if (invalidReviewOptions(positionals[0], values) || values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) {
     throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
   }
   let stay;
@@ -108,17 +108,6 @@ const NO_RUNTIME_CODES = Object.freeze({
   "switch-account": "account_switch_source_unavailable",
 });
 
-/** Retry the same action with one exact Agent ID. Execution flags are left
- * out so the retry previews first and returns its own exact Apply command. */
-function exactRunRetry({ action, agentId, opts, backendId }) {
-  return ["runs", action, agentId,
-    ...(["notify", "recovery", "keep-awake", "follow-pr", "follow-checks", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
-    ...(action === "switch-account" ? switchAccountArgs(opts.account, opts.anyway) : []),
-    ...(action === "open" ? ["--space", opts.space] : []),
-    ...(opts.permissionOverride === undefined ? [] : ["--permission-override", opts.permissionOverride]),
-    ...(action === "move" ? ["--project", opts.project] : []),
-    "--backend", backendId];
-}
 // Actions whose optional third word sets a value.
 const SWITCH_VALUES = Object.freeze({ notify: CHILD_RESULT_NOTIFY_MODES, recovery: RECOVERY_SWITCHES,
   "keep-awake": KEEP_AWAKE_SWITCHES, "follow-pr": ["on", "off"], "follow-checks": ["on", "off"], lifecycle: AGENT_LIFECYCLE_MODES });
@@ -158,6 +147,7 @@ export async function collectRunsCommand({
   const asked = { selector, ...chosenBackend };
   const failure = (error, details = {}) => ({ ...base, ok: false, ...details, error: typedRunsError(error) });
   // A resume that started its Agent also says what that start waits on.
+  if (action === "review" || action === "answer") return collectReview({ opts, resolveBackend, requestBackend, loadRegistry, failure, base: { ...base, ...chosenBackend } });
   const withStartWait = async (report, { agentId, providerId }, backend) => {
     const startWait = report.ok ? await watch({ agentId, providerId, backend, requestBackend, hmuxCommand: command, now, pause }) : null;
     return startWait ? { ...report, startWait } : report;
@@ -532,6 +522,7 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
 }
 
 function runsReportText(report, nowMs) {
+  if (report.action === "review" || report.action === "answer") return formatReview(report);
   const timeout = previewTimeoutText(report.error);
   if (timeout) return timeout;
   if (report.conversationResume) return report.conversationResume.keepsAgent

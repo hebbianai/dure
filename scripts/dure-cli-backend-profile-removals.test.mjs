@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,6 +69,49 @@ describe("the record of removed backend profiles", () => {
     const entry = join(directoryOf(root), profileRemovalFileName({ profileId: "gpu-box", removedAtMs: 6 }));
     expect(statSync(entry).mode & 0o077).toBe(0);
     expect(readdirSync(root).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
+  const stagingName = ".backend-profile-removal-12345678-1234-4abc-8123-123456789abc.tmp";
+  function linkedRemoval({ name = stagingName, elsewhere = false, age = 120_000 } = {}) {
+    const root = home();
+    recordProfileRemoval(root, "build-box", 1);
+    const path = join(directoryOf(root), "build-box-1.json");
+    const staged = join(elsewhere ? home() : root, name);
+    linkSync(path, staged);
+    const written = new Date(Date.now() - age);
+    utimesSync(staged, written, written);
+    return { root, path, staged };
+  }
+
+  it("recovers a Windows removal staged in Dure home before recording another", () => {
+    const { root, path } = linkedRemoval();
+    recordProfileRemoval(root, "gpu-box", 2, { platform: "win32" });
+    expect(readdirSync(root)).not.toContain(stagingName);
+    expect(statSync(path).nlink).toBe(1);
+    expect(recorded(root)).toEqual([
+      { profileId: "build-box", removedAtMs: 1 },
+      { profileId: "gpu-box", removedAtMs: 2 },
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")("reads a Linux removal with two names without unlinking either", () => {
+    for (const age of [0, 120_000]) {
+      const { root, staged } = linkedRemoval({ age });
+      recordProfileRemoval(root, "gpu-box", 2, { platform: "linux" });
+      expect(statSync(staged).nlink).toBe(2);
+      expect(recorded(root)).toHaveLength(2);
+    }
+  });
+
+  it.each([
+    ["a different folder", { elsewhere: true }],
+    ["a different publisher", { name: stagingName.replace("profile-removal", "profiles") }],
+    ["a recent file", { age: 0 }],
+  ])("refuses a Windows removal with a second name from %s", (_, options) => {
+    const { root, staged } = linkedRemoval(options);
+    expect(() => recordProfileRemoval(root, "gpu-box", 2, { platform: "win32" })).toThrow(unreadable);
+    expect(statSync(staged).nlink).toBe(2);
+    expect(recorded(root)).toHaveLength(1);
   });
 
   it("refuses to record into a record it can't read or that is full, and leaves it as it was", () => {
