@@ -1,8 +1,4 @@
 //! Durable FIFO waiting line for new-agent starts (#4858).
-//!
-//! One line per backend, owned alongside `agent_start::start` and driven by
-//! `schedule_runtime::run_loop` (no second background loop). Starts go through
-//! `agent_start::start` unchanged once computer and login room open.
 
 mod room;
 
@@ -12,18 +8,18 @@ use std::sync::{Arc, Mutex};
 
 use dure_app::{
     AGENT_START_QUEUE_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
-    AgentExecutionProfileV1, AgentIdV1, AgentLifecycleModeV1, AgentLifecycleStore,
-    AgentRecoveryStore, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
-    AgentSpawnJournalStore, AgentSpawnRecoveryDirectiveV1, ChildResultNotifyV1,
-    ChildResultPolicyV1, DomainStore, DomainStoreErrorV1, ProviderIdV1,
-    ProviderLaunchPermissionOverrideV1, QueueItemIdV1, QueuedStartRecordV1, QueuedStartRequestV1,
-    QueuedStartSourceV1, QueuedStartWaitReasonV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentLifecycleModeV1,
+    AgentLifecycleStore, AgentRecoveryStore, AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1,
+    AgentSpawnJournalStore, AgentSpawnRecoveryDirectiveV1, ChildResultPolicyV1, DomainStore,
+    DomainStoreErrorV1, ProviderIdV1, ProviderLaunchPermissionOverrideV1, QueueItemIdV1,
+    QueuedStartRecordV1, QueuedStartRequestV1, QueuedStartSourceV1, QueuedStartWaitReasonV1,
+    classify_queued_start_error, combine_queue_wait_reason, parse_child_result_notify,
+    project_queued_start_detail, project_queued_start_summary, queue_id_for_key,
 };
 use dure_app_sqlite::NativeTerminalAgentV1;
 use hmux_local_platform::processor_load::ProcessorLoad;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
 use crate::agent_start::place;
@@ -40,8 +36,6 @@ pub(crate) const REMOVE_OPERATION: &str = "agent_spawn.queue.remove";
 pub(crate) const LIMIT_GET_OPERATION: &str = "agent_spawn.queue.limit.get";
 pub(crate) const LIMIT_SET_OPERATION: &str = "agent_spawn.queue.limit.set";
 
-const NOTE_PREVIEW_CHARS: usize = 240;
-
 pub(crate) fn takes(operation: &str) -> bool {
     matches!(
         operation,
@@ -56,16 +50,12 @@ pub(crate) fn takes(operation: &str) -> bool {
     )
 }
 
-/// Shared runtime state for the waiting line on one backend.
 pub(crate) struct StartQueue {
     wake: Notify,
     /// Bit 0 = waiting items may exist; upper 63 bits = monotonic enqueue epoch.
-    /// Starts at `1` so a restarted backend checks any persisted rows once.
     wait_state: AtomicU64,
     host_pass_gen: AtomicU64,
     working_terminals: Mutex<BTreeSet<AgentIdV1>>,
-    /// Terminal agents launched by the queue, held in the working count until
-    /// two subsequent `HostPass` snapshots have observed them.
     recent_starts: Mutex<BTreeMap<AgentIdV1, u64>>,
     starting: Mutex<BTreeSet<QueueItemIdV1>>,
     #[cfg(test)]
@@ -88,8 +78,6 @@ impl Default for StartQueue {
 }
 
 impl StartQueue {
-    /// Atomically bumps the epoch and marks the queue as having waiting items,
-    /// preventing any concurrent empty-queue `tick` from clearing the bit.
     pub(crate) fn mark_waiting_and_wake(&self) {
         let mut current = self.wait_state.load(Ordering::Acquire);
         loop {
@@ -104,10 +92,6 @@ impl StartQueue {
                 Err(actual) => current = actual,
             }
         }
-        self.wake.notify_one();
-    }
-
-    pub(crate) fn wake(&self) {
         self.wake.notify_one();
     }
 
@@ -139,9 +123,13 @@ impl StartQueue {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let pass = self.host_pass_gen.load(Ordering::Acquire);
-        let recent = self.recent_starts.lock().unwrap_or_else(|e| e.into_inner());
-        for (agent_id, expires_pass) in recent.iter() {
-            if pass < *expires_pass {
+        for (agent_id, expires) in self
+            .recent_starts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            if pass < *expires {
                 working.insert(agent_id.clone());
             }
         }
@@ -149,11 +137,11 @@ impl StartQueue {
     }
 
     pub(crate) fn note_started_terminal(&self, agent_id: AgentIdV1) {
-        let expires_pass = self.host_pass_gen.load(Ordering::Acquire).saturating_add(2);
+        let expires = self.host_pass_gen.load(Ordering::Acquire).saturating_add(2);
         self.recent_starts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(agent_id, expires_pass);
+            .insert(agent_id, expires);
     }
 
     fn replace_working_terminals(&self, next: BTreeSet<AgentIdV1>) {
@@ -161,8 +149,7 @@ impl StartQueue {
         let expired_recent = {
             let mut recent = self.recent_starts.lock().unwrap_or_else(|e| e.into_inner());
             let before = recent.len();
-            recent
-                .retain(|agent_id, expires_pass| pass < *expires_pass && !next.contains(agent_id));
+            recent.retain(|id, expires| pass < *expires && !next.contains(id));
             recent.len() < before
         };
         let mut guard = self
@@ -173,7 +160,7 @@ impl StartQueue {
         *guard = next;
         drop(guard);
         if (dropped || expired_recent) && self.has_waiting() {
-            self.wake();
+            self.wake.notify_one();
         }
     }
 
@@ -186,10 +173,7 @@ impl StartQueue {
 
     fn try_claim(self: &Arc<Self>, queue_id: &QueueItemIdV1) -> Option<StartClaim> {
         let mut guard = self.starting.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard.insert(queue_id.clone()) {
-            return None;
-        }
-        Some(StartClaim {
+        guard.insert(queue_id.clone()).then(|| StartClaim {
             queue: Arc::clone(self),
             queue_id: queue_id.clone(),
         })
@@ -213,8 +197,6 @@ impl StartQueue {
         self.replace_working_terminals(agents);
     }
 
-    /// HostPass reader that records which native terminal agents are currently
-    /// working without issuing any extra probes.
     pub(crate) fn reader(self: &Arc<Self>) -> QueueTerminalReader {
         QueueTerminalReader {
             queue: Arc::clone(self),
@@ -339,19 +321,6 @@ fn store_error(error: DomainStoreErrorV1) -> BackendDispatchError {
     }
 }
 
-fn queue_id_for(
-    backend_id: &str,
-    idempotency_key: &str,
-) -> Result<QueueItemIdV1, BackendDispatchError> {
-    let mut hash = Sha256::new();
-    hash.update(b"dure.agent-start-queue.v1\0");
-    hash.update(backend_id.as_bytes());
-    hash.update(b"\0");
-    hash.update(idempotency_key.as_bytes());
-    let hex = format!("{:x}", hash.finalize());
-    QueueItemIdV1::new(format!("queue-{}", &hex[..12])).map_err(|_| invalid())
-}
-
 fn start_source(source: QueuedStartSourceV1) -> agent_start::Source {
     match source {
         QueuedStartSourceV1::DesktopOrCli => agent_start::Source::DesktopOrCli,
@@ -397,28 +366,28 @@ async fn enqueue(
         return Err(invalid());
     }
     if let Some(notify) = &incoming.notify {
-        parse_notify_mode(notify)?;
+        parse_child_result_notify(notify).map_err(|_| invalid())?;
     }
-
     let parsed = room::QueuedStartBody::parse(&incoming.start)?;
     parsed.validate(state, incoming.source)?;
     let request = build_queued_request(state, &incoming, &parsed).await?;
 
     let now = now_ms().map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
-    let queue_id = queue_id_for(&authority.backend_id, &incoming.idempotency_key)?;
+    let queue_id = queue_id_for_key(&authority.backend_id, &incoming.idempotency_key)
+        .map_err(|_| invalid())?;
 
-    if let Some(existing_spawn) = state
+    if let Some(existing) = state
         .store
         .agent_spawn_receipt_by_idempotency_key(&incoming.idempotency_key)
         .await
         .map_err(store_error)?
     {
         let same_provider = parsed.provider_id.as_str() == "auto"
-            || existing_spawn.plan.request.provider_id == parsed.provider_id;
+            || existing.plan.request.provider_id == parsed.provider_id;
         let same_prompt = agent_start::prompt_matches_receipt(
             &parsed.note,
             &parsed.attachments,
-            existing_spawn.plan.request.prompt_digest.as_ref(),
+            existing.plan.request.prompt_digest.as_ref(),
         );
         if !same_provider || !same_prompt {
             return Err(BackendDispatchError::terminal(
@@ -426,20 +395,20 @@ async fn enqueue(
             ));
         }
         if matches!(
-            existing_spawn.state,
+            existing.state,
             AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain
         ) {
             return Ok(json!({
                 "schemaVersion": 1,
                 "alreadyStarted": true,
                 "queueId": queue_id,
-                "agentId": existing_spawn.plan.agent_id,
-                "operationId": existing_spawn.operation_id,
+                "agentId": existing.plan.agent_id,
+                "operationId": existing.operation_id,
             }));
         }
     }
 
-    let preview_record = QueuedStartRecordV1 {
+    let preview = QueuedStartRecordV1 {
         queue_id: queue_id.clone(),
         idempotency_key: incoming.idempotency_key.clone(),
         position: 0,
@@ -449,9 +418,11 @@ async fn enqueue(
         wait_reason: None,
     };
     let current_room = room::computer_room(state).await;
-    let eligibility = room::check_item_eligibility(state, &preview_record, now, None).await;
-    let initial_wait = room::combine_wait_reason(eligibility, &current_room, None);
-
+    let initial_wait = combine_queue_wait_reason(
+        room::check_item_eligibility(state, &preview, now, None).await,
+        &current_room,
+        None,
+    );
     let (record, ordinal) = state
         .store
         .enqueue_agent_start(
@@ -467,7 +438,7 @@ async fn enqueue(
 
     Ok(json!({
         "schemaVersion": 1,
-        "item": project_summary(&record, ordinal, record.wait_reason.as_ref()),
+        "item": project_queued_start_summary(&record, ordinal, record.wait_reason.as_ref()),
         "room": current_room,
     }))
 }
@@ -477,16 +448,13 @@ async fn build_queued_request(
     incoming: &EnqueueBody,
     parsed: &room::QueuedStartBody,
 ) -> Result<QueuedStartRequestV1, BackendDispatchError> {
-    let resolved_place = place::lookup(state, &parsed.place).await?;
-    let project_name = resolved_place
-        .as_ref()
+    let project_name = place::lookup(state, &parsed.place)
+        .await?
         .map(|resolved| resolved.project.projection().display_name.clone());
-
     let mut start_obj = incoming.start.as_object().cloned().ok_or_else(invalid)?;
     start_obj.insert("idempotencyKey".into(), json!(incoming.idempotency_key));
     start_obj.remove("prepareOnly");
 
-    // Snapshot concrete permissions at enqueue time so nothing is loosened later.
     let permission_inherited = if parsed.permission_override.is_some() {
         false
     } else if parsed.provider_id.as_str() == "auto" {
@@ -499,11 +467,12 @@ async fn build_queued_request(
             .await
             .map_err(store_error)?;
         let concrete = defaults.resolve_permission_mode(&parsed.provider_id, None);
-        let override_val = ProviderLaunchPermissionOverrideV1::from_concrete(&concrete);
-        start_obj.insert("permissionOverride".into(), json!(override_val));
+        start_obj.insert(
+            "permissionOverride".into(),
+            json!(ProviderLaunchPermissionOverrideV1::from_concrete(&concrete)),
+        );
         true
     };
-
     let account_name = resolve_account_name(
         state,
         &parsed.provider_id,
@@ -526,8 +495,6 @@ async fn build_queued_request(
     })
 }
 
-/// Strictly read-only observation: computes live wait reasons in memory without
-/// writing to SQLite so non-authority readers can safely inspect the queue.
 async fn list(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
     let incoming: ListBody = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
     if incoming.schema_version != AGENT_START_QUEUE_SCHEMA_VERSION_V1 {
@@ -543,20 +510,20 @@ async fn list(state: &ServiceState, body: &Value) -> Result<Value, BackendDispat
     let mut auto_cache = room::AutoRoomCache::default();
     let mut projected = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
-        let eligibility =
-            room::check_item_eligibility(state, item, now, Some(&mut auto_cache)).await;
-        let live_reason =
-            room::combine_wait_reason(eligibility, &current_room, item.wait_reason.as_ref());
-        projected.push(project_summary(item, index + 1, live_reason.as_ref()));
+        let live_reason = combine_queue_wait_reason(
+            room::check_item_eligibility(state, item, now, Some(&mut auto_cache)).await,
+            &current_room,
+            item.wait_reason.as_ref(),
+        );
+        projected.push(project_queued_start_summary(
+            item,
+            index + 1,
+            live_reason.as_ref(),
+        ));
     }
-    Ok(json!({
-        "schemaVersion": 1,
-        "items": projected,
-        "room": current_room,
-    }))
+    Ok(json!({ "schemaVersion": 1, "items": projected, "room": current_room }))
 }
 
-/// Strictly read-only detail lookup for one queued item (includes full `note`).
 async fn get(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
     let incoming: ItemIdBody = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
     if incoming.schema_version != AGENT_START_QUEUE_SCHEMA_VERSION_V1 {
@@ -570,21 +537,20 @@ async fn get(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatc
     let Some((index, item)) = items
         .iter()
         .enumerate()
-        .find(|(_, entry)| entry.queue_id == incoming.queue_id)
+        .find(|(_, e)| e.queue_id == incoming.queue_id)
     else {
-        return Err(
-            BackendDispatchError::terminal("agent_start_queue_not_found")
-                .with_message("That queued item is no longer waiting in line."),
-        );
+        return Err(not_found_error());
     };
     let current_room = room::computer_room(state).await;
     let now = now_ms().unwrap_or(0);
-    let eligibility = room::check_item_eligibility(state, item, now, None).await;
-    let live_reason =
-        room::combine_wait_reason(eligibility, &current_room, item.wait_reason.as_ref());
+    let live_reason = combine_queue_wait_reason(
+        room::check_item_eligibility(state, item, now, None).await,
+        &current_room,
+        item.wait_reason.as_ref(),
+    );
     Ok(json!({
         "schemaVersion": 1,
-        "item": project_detail(item, index + 1, live_reason.as_ref()),
+        "item": project_queued_start_detail(item, index + 1, live_reason.as_ref()),
         "room": current_room,
     }))
 }
@@ -598,13 +564,8 @@ async fn start_now(
     if incoming.schema_version != AGENT_START_QUEUE_SCHEMA_VERSION_V1 {
         return Err(invalid());
     }
-    // Acquire the per-item claim before reading SQLite so a concurrent remove
-    // can never race with start_now and launch an explicitly deleted item.
     let Some(_claim) = state.start_queue.try_claim(&incoming.queue_id) else {
-        return Err(BackendDispatchError::retry_same(
-            "agent_start_queue_starting",
-            "That queued item is already starting.",
-        ));
+        return Err(already_starting_error());
     };
     let Some(item) = state
         .store
@@ -612,14 +573,9 @@ async fn start_now(
         .await
         .map_err(store_error)?
     else {
-        return Err(
-            BackendDispatchError::terminal("agent_start_queue_not_found")
-                .with_message("That queued item is no longer waiting in line."),
-        );
+        return Err(not_found_error());
     };
     let now = now_ms().map_err(|_| BackendDispatchError::from("agent_spawn_clock_unavailable"))?;
-    // Start now bypasses computer room only; login, account, model and
-    // permissions are still checked and never loosened.
     if let Err(reason) = room::check_item_eligibility(state, &item, now, None).await {
         let _ = state
             .store
@@ -637,19 +593,11 @@ async fn start_now(
                 state.start_queue.note_started_terminal(agent_id);
             }
             let _ = state.store.remove_queued_agent_start(&item.queue_id).await;
-            Ok(json!({
-                "schemaVersion": 1,
-                "queueId": item.queue_id,
-                "started": payload,
-            }))
+            Ok(json!({ "schemaVersion": 1, "queueId": item.queue_id, "started": payload }))
         }
         Ok(QueuedStartOutcome::ParkedFolderTrust { payload }) => {
             let _ = state.store.remove_queued_agent_start(&item.queue_id).await;
-            Ok(json!({
-                "schemaVersion": 1,
-                "queueId": item.queue_id,
-                "started": payload,
-            }))
+            Ok(json!({ "schemaVersion": 1, "queueId": item.queue_id, "started": payload }))
         }
         Ok(QueuedStartOutcome::StageFailed { code }) => {
             let reason = record_start_failure_code(state, &item, &code, None, now).await;
@@ -662,6 +610,18 @@ async fn start_now(
             Err(start_blocked_error(&item.queue_id, &reason))
         }
     }
+}
+
+fn not_found_error() -> BackendDispatchError {
+    BackendDispatchError::terminal("agent_start_queue_not_found")
+        .with_message("That queued item is no longer waiting in line.")
+}
+
+fn already_starting_error() -> BackendDispatchError {
+    BackendDispatchError::retry_same(
+        "agent_start_queue_starting",
+        "That queued item is already starting.",
+    )
 }
 
 fn start_blocked_error(
@@ -693,19 +653,16 @@ async fn reorder(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     state.start_queue.mark_waiting_and_wake();
     let position = items
         .iter()
-        .position(|item| item.queue_id == incoming.queue_id)
+        .position(|i| i.queue_id == incoming.queue_id)
         .map_or(1, |i| i + 1);
     let projected: Vec<_> = items
         .iter()
         .enumerate()
-        .map(|(i, item)| project_summary(item, i + 1, item.wait_reason.as_ref()))
+        .map(|(i, item)| project_queued_start_summary(item, i + 1, item.wait_reason.as_ref()))
         .collect();
-    Ok(json!({
-        "schemaVersion": 1,
-        "queueId": incoming.queue_id,
-        "position": position,
-        "items": projected,
-    }))
+    Ok(
+        json!({ "schemaVersion": 1, "queueId": incoming.queue_id, "position": position, "items": projected }),
+    )
 }
 
 async fn remove(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
@@ -714,10 +671,7 @@ async fn remove(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
         return Err(invalid());
     }
     let Some(_claim) = state.start_queue.try_claim(&incoming.queue_id) else {
-        return Err(BackendDispatchError::retry_same(
-            "agent_start_queue_starting",
-            "That queued item is already starting.",
-        ));
+        return Err(already_starting_error());
     };
     let Some(removed) = state
         .store
@@ -725,15 +679,12 @@ async fn remove(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
         .await
         .map_err(store_error)?
     else {
-        return Err(
-            BackendDispatchError::terminal("agent_start_queue_not_found")
-                .with_message("That queued item is no longer waiting in line."),
-        );
+        return Err(not_found_error());
     };
     Ok(json!({
         "schemaVersion": 1,
         "queueId": removed.queue_id,
-        "removed": project_summary(&removed, 0, removed.wait_reason.as_ref()),
+        "removed": project_queued_start_summary(&removed, 0, removed.wait_reason.as_ref()),
     }))
 }
 
@@ -742,10 +693,7 @@ async fn limit_get(state: &ServiceState, body: &Value) -> Result<Value, BackendD
     if incoming.schema_version != AGENT_START_QUEUE_SCHEMA_VERSION_V1 {
         return Err(invalid());
     }
-    Ok(json!({
-        "schemaVersion": 1,
-        "room": room::computer_room(state).await,
-    }))
+    Ok(json!({ "schemaVersion": 1, "room": room::computer_room(state).await }))
 }
 
 async fn limit_set(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
@@ -760,14 +708,9 @@ async fn limit_set(state: &ServiceState, body: &Value) -> Result<Value, BackendD
         .await
         .map_err(store_error)?;
     state.start_queue.mark_waiting_and_wake();
-    Ok(json!({
-        "schemaVersion": 1,
-        "room": room::computer_room(state).await,
-    }))
+    Ok(json!({ "schemaVersion": 1, "room": room::computer_room(state).await }))
 }
 
-/// Evaluates the waiting line in FIFO order and starts ready items while room
-/// permits. Called by `schedule_runtime::run_loop` on ticks and wakeups.
 pub(crate) async fn tick(
     state: &ServiceState,
     observed_at_ms: i64,
@@ -794,17 +737,12 @@ pub(crate) async fn tick(
     };
     let mut current_room = room::computer_room(state).await;
     for listed in items {
-        // Acquire the claim first and re-read SQLite so an item removed right
-        // before this iteration can never be launched.
         let Some(_claim) = state.start_queue.try_claim(&listed.queue_id) else {
             continue;
         };
         let Ok(Some(item)) = state.store.queued_agent_start(&listed.queue_id).await else {
             continue;
         };
-
-        // Reconcile crash recovery: if this start already launched before
-        // restart, remove its queue row without starting a duplicate.
         if let Ok(Some(existing)) = state
             .store
             .agent_spawn_receipt_by_idempotency_key(&item.idempotency_key)
@@ -818,18 +756,14 @@ pub(crate) async fn tick(
             let _ = state.store.remove_queued_agent_start(&item.queue_id).await;
             continue;
         }
-
-        // Do not spin in a 30s failure loop on an item whose launch previously
-        // failed with a non-transient error; the person can take it out or retry.
         if matches!(
             item.wait_reason,
             Some(QueuedStartWaitReasonV1::StartBlocked { .. })
         ) {
             continue;
         }
-
-        let eligibility = room::check_item_eligibility(state, &item, observed_at_ms, None).await;
-        if let Err(reason) = eligibility {
+        if let Err(reason) = room::check_item_eligibility(state, &item, observed_at_ms, None).await
+        {
             if item.wait_reason.as_ref() != Some(&reason) {
                 let _ = state
                     .store
@@ -848,7 +782,6 @@ pub(crate) async fn tick(
             }
             continue;
         }
-
         match execute_queued_start(state, &authority, &item).await {
             Ok(QueuedStartOutcome::Launched {
                 agent_id,
@@ -896,8 +829,6 @@ enum QueuedStartOutcome {
     },
 }
 
-/// Starts one queued item through `agent_start::start` (prepare -> optional
-/// run policies -> apply), keeping one start path for Auto, accounts and notes.
 async fn execute_queued_start(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
@@ -915,7 +846,7 @@ async fn execute_queued_start(
 
     let now = now_ms().unwrap_or(item.updated_at_ms);
     if let Some(notify) = &item.request.notify {
-        let mode = parse_notify_mode(notify)?;
+        let mode = parse_child_result_notify(notify).map_err(|_| invalid())?;
         let policy = ChildResultPolicyV1 {
             schema_version: 1,
             operation_id: receipt.operation_id.clone(),
@@ -948,8 +879,6 @@ async fn execute_queued_start(
             .map_err(store_error)?;
     }
 
-    // Keep the original `worktree` wire shape intact (`AgentSpawnPreviewWorktree`);
-    // only fill in the concrete provider, executionProfile and model chosen in prepare.
     let mut apply_body = item.request.start_body.clone();
     if let Some(obj) = apply_body.as_object_mut() {
         obj.insert("prepareOnly".into(), json!(false));
@@ -979,8 +908,8 @@ async fn execute_queued_start(
         serde_json::from_value(applied["receipt"].clone())
             .map_err(|_| BackendDispatchError::from("agent_spawn_plan_invalid"))?;
 
-    let is_terminal = applied_receipt.plan.launch.interaction_profile()
-        == dure_app::AgentInteractionProfileV1::NativeCli;
+    let is_terminal =
+        applied_receipt.plan.launch.interaction_profile() == AgentInteractionProfileV1::NativeCli;
     match applied_receipt.state {
         AgentSpawnJournalStateV1::Succeeded | AgentSpawnJournalStateV1::PromptDeliveryUncertain => {
             Ok(QueuedStartOutcome::Launched {
@@ -989,12 +918,7 @@ async fn execute_queued_start(
                 is_terminal,
             })
         }
-        AgentSpawnJournalStateV1::RetryRequired
-        | AgentSpawnJournalStateV1::Failed
-        | AgentSpawnJournalStateV1::ManualInterventionRequired
-        | AgentSpawnJournalStateV1::InspectBeforeRetry
-        | AgentSpawnJournalStateV1::Applying
-        | AgentSpawnJournalStateV1::ReadyToSucceed => {
+        _ => {
             let code = match &applied_receipt.recovery {
                 AgentSpawnRecoveryDirectiveV1::RetryRequired { error_code, .. } => {
                     error_code.clone()
@@ -1009,9 +933,10 @@ async fn execute_queued_start(
                     .unwrap_or_else(|| "agent_spawn_failed".into()),
             };
             if code == crate::folder_questions::WAITING {
-                return Ok(QueuedStartOutcome::ParkedFolderTrust { payload: applied });
+                Ok(QueuedStartOutcome::ParkedFolderTrust { payload: applied })
+            } else {
+                Ok(QueuedStartOutcome::StageFailed { code })
             }
-            Ok(QueuedStartOutcome::StageFailed { code })
         }
     }
 }
@@ -1027,27 +952,20 @@ async fn record_start_failure_code(
         .as_str()
         .unwrap_or("unknown");
     let model = item.request.start_body["model"].as_str().map(str::to_owned);
-    let reason = room::classify_start_error(
+    let reason = classify_queued_start_error(
         provider,
         item.request.account_name.clone(),
         model,
         code,
         details,
+        crate::runtime_login_failures::wire_reason_code(code),
+        crate::folder_questions::DECLINED,
     );
     let _ = state
         .store
         .update_queued_agent_start_wait(&item.queue_id, Some(&reason), observed_at_ms)
         .await;
     reason
-}
-
-fn parse_notify_mode(value: &str) -> Result<ChildResultNotifyV1, BackendDispatchError> {
-    match value {
-        "all" => Ok(ChildResultNotifyV1::All),
-        "attention" => Ok(ChildResultNotifyV1::Attention),
-        "none" => Ok(ChildResultNotifyV1::None),
-        _ => Err(invalid()),
-    }
 }
 
 async fn resolve_account_name(
@@ -1071,54 +989,4 @@ async fn resolve_account_name(
         agent_start::account_label(&names, reference_id, credential_generation.as_deref())
             .to_owned(),
     )
-}
-
-fn note_preview(note: &str) -> String {
-    let trimmed = note.trim();
-    let mut chars = trimmed.chars();
-    let preview: String = chars.by_ref().take(NOTE_PREVIEW_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{preview}…")
-    } else {
-        preview
-    }
-}
-
-fn project_summary(
-    record: &QueuedStartRecordV1,
-    ordinal: usize,
-    wait_reason: Option<&QueuedStartWaitReasonV1>,
-) -> Value {
-    let start = &record.request.start_body;
-    let can_start_now = wait_reason.is_none_or(QueuedStartWaitReasonV1::allows_start_now);
-    let note = start["note"].as_str().unwrap_or("");
-    json!({
-        "queueId": record.queue_id,
-        "idempotencyKey": record.idempotency_key,
-        "position": ordinal,
-        "title": record.request.title,
-        "projectName": record.request.project_name,
-        "providerId": start["providerId"],
-        "accountName": record.request.account_name,
-        "model": start.get("model").cloned().unwrap_or(Value::Null),
-        "effort": start.get("effort").cloned().unwrap_or(Value::Null),
-        "permissionMode": start.get("permissionOverride").cloned().unwrap_or(Value::Null),
-        "notePreview": note_preview(note),
-        "createdAtMs": record.created_at_ms,
-        "updatedAtMs": record.updated_at_ms,
-        "waitReason": wait_reason,
-        "canStartNow": can_start_now,
-    })
-}
-
-fn project_detail(
-    record: &QueuedStartRecordV1,
-    ordinal: usize,
-    wait_reason: Option<&QueuedStartWaitReasonV1>,
-) -> Value {
-    let mut value = project_summary(record, ordinal, wait_reason);
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert("note".into(), record.request.start_body["note"].clone());
-    }
-    value
 }

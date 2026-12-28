@@ -1,6 +1,10 @@
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::ChildResultNotifyV1;
 
 pub const AGENT_START_QUEUE_SCHEMA_VERSION_V1: u16 = 1;
 pub const MAX_QUEUED_AGENT_STARTS: usize = 128;
@@ -8,6 +12,7 @@ pub const MAX_WORKING_AGENTS_LIMIT: u32 = 32;
 
 const MAX_QUEUE_ID_BYTES: usize = 160;
 const MAX_TITLE_BYTES: usize = 256;
+const NOTE_PREVIEW_CHARS: usize = 240;
 
 fn is_false(value: &bool) -> bool {
     !value
@@ -200,6 +205,183 @@ pub fn default_max_working_agents(
         }
         None => by_cores.clamp(2, 4),
     }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerRoomV1 {
+    pub working_agents: u32,
+    pub max_working: u32,
+    pub configured_max_working: Option<u32>,
+    pub auto_max_working: u32,
+    pub load_level: &'static str,
+}
+
+impl ComputerRoomV1 {
+    #[must_use]
+    pub fn load_critical(&self) -> bool {
+        self.load_level == "critical"
+    }
+
+    #[must_use]
+    pub fn has_room(&self) -> bool {
+        !self.load_critical() && self.working_agents < self.max_working
+    }
+
+    #[must_use]
+    pub fn busy_reason(&self) -> QueuedStartWaitReasonV1 {
+        QueuedStartWaitReasonV1::ComputerBusy {
+            working_agents: self.working_agents,
+            max_working: self.max_working,
+            load_critical: self.load_critical(),
+        }
+    }
+}
+
+#[must_use]
+pub fn queue_id_for_key(
+    backend_id: &str,
+    idempotency_key: &str,
+) -> Result<QueueItemIdV1, &'static str> {
+    let mut hash = Sha256::new();
+    hash.update(b"dure.agent-start-queue.v1\0");
+    hash.update(backend_id.as_bytes());
+    hash.update(b"\0");
+    hash.update(idempotency_key.as_bytes());
+    let hex = format!("{:x}", hash.finalize());
+    QueueItemIdV1::new(format!("queue-{}", &hex[..12]))
+}
+
+pub fn parse_child_result_notify(value: &str) -> Result<ChildResultNotifyV1, &'static str> {
+    match value {
+        "all" => Ok(ChildResultNotifyV1::All),
+        "attention" => Ok(ChildResultNotifyV1::Attention),
+        "none" => Ok(ChildResultNotifyV1::None),
+        _ => Err("invalid_notify_mode"),
+    }
+}
+
+#[must_use]
+pub fn combine_queue_wait_reason(
+    eligibility: Result<(), QueuedStartWaitReasonV1>,
+    current_room: &ComputerRoomV1,
+    existing: Option<&QueuedStartWaitReasonV1>,
+) -> Option<QueuedStartWaitReasonV1> {
+    match eligibility {
+        Err(reason) => Some(reason),
+        Ok(()) if matches!(existing, Some(QueuedStartWaitReasonV1::StartBlocked { .. })) => {
+            existing.cloned()
+        }
+        Ok(()) if !current_room.has_room() => Some(current_room.busy_reason()),
+        Ok(()) => None,
+    }
+}
+
+#[must_use]
+pub fn classify_queued_start_error(
+    provider_id: &str,
+    account_name: Option<String>,
+    model: Option<String>,
+    code: &str,
+    details: Option<&Value>,
+    is_login_failure: bool,
+    folder_declined_code: &str,
+) -> QueuedStartWaitReasonV1 {
+    if code == "agent_spawn_no_provider_room"
+        && let Some(resets_at_ms) = details.and_then(|d| d["nextRoomAtMs"].as_i64())
+    {
+        return QueuedStartWaitReasonV1::UsageLimit {
+            provider_id: (provider_id != "auto").then(|| provider_id.to_owned()),
+            account_name: None,
+            resets_at_ms: Some(resets_at_ms),
+        };
+    }
+    if is_login_failure
+        || matches!(
+            code,
+            "codex_app_server_credential_unavailable" | "codex_app_server_credential_stale"
+        )
+    {
+        return QueuedStartWaitReasonV1::SignInRequired {
+            provider_id: (provider_id != "auto").then(|| provider_id.to_owned()),
+            account_name,
+        };
+    }
+    if code.starts_with("provider_credential_profile_") || code.starts_with("credential_overlay_") {
+        return QueuedStartWaitReasonV1::AccountRemoved {
+            provider_id: provider_id.to_owned(),
+            account_name,
+        };
+    }
+    if matches!(
+        code,
+        "agent_spawn_project_not_found" | "backend_project_root_unavailable"
+    ) {
+        return QueuedStartWaitReasonV1::FolderUnavailable {
+            trust_required: false,
+        };
+    }
+    if code == "schedule_claude_project_trust_required" || code == folder_declined_code {
+        return QueuedStartWaitReasonV1::FolderUnavailable {
+            trust_required: true,
+        };
+    }
+    if code.contains("model") || code.contains("effort") {
+        return QueuedStartWaitReasonV1::ModelUnavailable {
+            provider_id: provider_id.to_owned(),
+            model,
+        };
+    }
+    QueuedStartWaitReasonV1::StartBlocked {
+        code: code.to_owned(),
+    }
+}
+
+#[must_use]
+pub fn project_queued_start_summary(
+    record: &QueuedStartRecordV1,
+    ordinal: usize,
+    wait_reason: Option<&QueuedStartWaitReasonV1>,
+) -> Value {
+    let start = &record.request.start_body;
+    let can_start_now = wait_reason.is_none_or(QueuedStartWaitReasonV1::allows_start_now);
+    let note = start["note"].as_str().unwrap_or("");
+    let trimmed = note.trim();
+    let mut chars = trimmed.chars();
+    let mut preview: String = chars.by_ref().take(NOTE_PREVIEW_CHARS).collect();
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    json!({
+        "queueId": record.queue_id,
+        "idempotencyKey": record.idempotency_key,
+        "position": ordinal,
+        "title": record.request.title,
+        "projectName": record.request.project_name,
+        "providerId": start["providerId"],
+        "accountName": record.request.account_name,
+        "model": start.get("model").cloned().unwrap_or(Value::Null),
+        "effort": start.get("effort").cloned().unwrap_or(Value::Null),
+        "permissionMode": start.get("permissionOverride").cloned().unwrap_or(Value::Null),
+        "notePreview": preview,
+        "createdAtMs": record.created_at_ms,
+        "updatedAtMs": record.updated_at_ms,
+        "waitReason": wait_reason,
+        "canStartNow": can_start_now,
+    })
+}
+
+#[must_use]
+pub fn project_queued_start_detail(
+    record: &QueuedStartRecordV1,
+    ordinal: usize,
+    wait_reason: Option<&QueuedStartWaitReasonV1>,
+) -> Value {
+    let mut value = project_queued_start_summary(record, ordinal, wait_reason);
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("note".into(), record.request.start_body["note"].clone());
+    }
+    value
 }
 
 #[cfg(test)]
