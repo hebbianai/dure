@@ -3,14 +3,14 @@ import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import { listBack } from "./listBack";
 
-interface AgentChatHeader {
+export interface AgentChatHeader {
   readonly title: string;
   readonly machine: string;
   /** What waits on the Work list its back opens (`waitingElsewhere`). */
   readonly waiting?: number;
 }
 
-interface AgentChatHeaderActions {
+export interface AgentChatHeaderActions {
   readonly back: () => void;
   /** Opens the agent's own session, from a conversation with it. */
   readonly work?: () => void;
@@ -63,11 +63,4 @@ export function createAgentChatPage(chat: (container: HTMLElement) => void) {
       return screen;
     },
   };
-}
-
-export function renderAgentChatScreen(
-  model: AgentChatHeader,
-  { chat, ...actions }: AgentChatHeaderActions & { readonly chat: (container: HTMLElement) => void },
-): HTMLElement {
-  return createAgentChatPage(chat).show(model, actions);
 }

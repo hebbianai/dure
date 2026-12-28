@@ -1,7 +1,7 @@
 /** New uses the same persistent chat frame as every phone conversation. */
 import "./newAgentView.css";
 import { newActionId } from "./actionId";
-import { renderAgentChatScreen } from "./agentChatScreen";
+import { renderAgentChatScreen } from "./agentChatView";
 import { createChatFrame } from "./chatFrame";
 import { element, glyph, sheetShell } from "./dom";
 import iconChevronRight from "./assets/icon-chevron-right.svg";

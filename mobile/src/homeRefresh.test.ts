@@ -255,6 +255,34 @@ it("finishes a manual Search refresh when a press turns into a scroll", async ()
   expect(root.querySelector(".row-menu")).toBeNull();
 });
 
+it.each(["list", "Search field"])("keeps the %s as it is for a listing that lands during a swipe, taken back", async (part) => {
+  localStorage.setItem("dure.work.lastConversation", JSON.stringify({ hubId: hub.id, sessionId: "existing" }));
+  await launch();
+  const release = holdHub();
+  await vi.advanceTimersByTimeAsync(2_000);
+  // Search asks for no listing; one asked before it opened still lands.
+  if (part !== "list") button(".work-search").click();
+  const kept = root.querySelector<HTMLElement>(part === "list" ? ".work-row__open" : ".workspace__list input")!;
+  kept.focus();
+  const touch = (type: string, clientX: number, timeStamp: number) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperties(event, { touches: { value: [{ clientX, clientY: 100 }] }, timeStamp: { value: timeStamp } });
+    root.querySelector(".work-row__open")!.dispatchEvent(event);
+  };
+  touch("touchstart", 300, 0);
+  touch("touchmove", 240, 200);
+  expect(root.querySelector(".workspace--sliding")).not.toBeNull();
+  release();
+  await settle();
+  expect(kept.isConnected).toBe(true);
+  expect(root.textContent).not.toContain("desktop-created");
+  touch("touchcancel", 240, 300);
+  await settle();
+  expect(root.querySelector(".workspace--sliding")).toBeNull();
+  if (part === "list") expect(root.textContent).toContain("desktop-created");
+  else expect(document.activeElement).toBe(kept);
+});
+
 it("keeps unchanged Home nodes and focus, and preserves row identity when another row is inserted", async () => {
   await launch();
   const row = button(".work-row__open");

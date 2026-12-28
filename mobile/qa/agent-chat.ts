@@ -60,8 +60,7 @@
  */
 import "../src/styles.css";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
-import { renderAgentChatScreen } from "../src/agentChatScreen";
-import { createAgentChatView } from "../src/agentChatView";
+import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
 import type { AgentChatItem } from "../src/agentChatItemWire";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";

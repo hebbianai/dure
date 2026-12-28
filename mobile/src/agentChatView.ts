@@ -75,6 +75,7 @@ import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
 import { skippedHooksRow } from "./chatSkippedHooksRow";
+import { type AgentChatHeader, type AgentChatHeaderActions, createAgentChatPage } from "./agentChatScreen";
 import { summaryRow } from "./chatSummaryRow";
 import { gatherToolRuns, isToolRun } from "./chatTools";
 import { toolRunRow } from "./chatToolRun";
@@ -848,4 +849,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       holdWatch();
     },
   };
+}
+
+/** One page of a chat, for a screen that is drawn anew. */
+export function renderAgentChatScreen(
+  model: AgentChatHeader,
+  { chat, ...actions }: AgentChatHeaderActions & { readonly chat: (container: HTMLElement) => void },
+): HTMLElement {
+  return createAgentChatPage(chat).show(model, actions);
 }

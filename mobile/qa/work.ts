@@ -33,7 +33,7 @@ import { noChoices } from "@/lib/work/workSections";
 import { keepWorkChoices, keptWorkChoices } from "../src/personalKept";
 import { renderRemoveAgentConfirm } from "../src/agentRemove";
 import { renderFailedStart } from "../src/workFailedStart";
-import { renderAgentChatScreen } from "../src/agentChatScreen";
+import { renderAgentChatScreen } from "../src/agentChatView";
 import { endLine } from "../src/secretEnds";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
 import { footComputers, renderComputersSheet, sheetComputers } from "../src/computersSheetView";

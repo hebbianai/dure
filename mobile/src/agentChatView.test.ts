@@ -6,8 +6,8 @@ import {
   type AgentChatController,
   type AgentChatViewOptions,
   createAgentChatView,
+  renderAgentChatScreen,
 } from "./agentChatView";
-import { renderAgentChatScreen } from "./agentChatScreen";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import workMessages from "../../crates/dure-app/testdata/work-message-v1.json";
 import { allowRefusals } from "./allowRefusals";

@@ -140,7 +140,7 @@ import { answerHomeApproval, type HomeAnswer, type HomeApprovalAnswers } from ".
 import { type NeedsYouCard, sessionLimitResetMs } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
-import { renderAgentChatScreen } from "./agentChatScreen";
+import { renderAgentChatScreen } from "./agentChatView";
 import { createTerminalPicture } from "./terminalPicture";
 import { behindKey, conversationBehind, createDrawerSlide, createListingRedraw, createWorkspace, mountComposer, waitingElsewhere, wideWorkspace } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
@@ -804,7 +804,7 @@ export function startApp(root: HTMLElement): () => void {
   const workspace = createWorkspace();
   const terminalPicture = createTerminalPicture();
   const listingRedraw = createListingRedraw(workspace.sliding,
-    (scope) => { if (disposed) return; if (scope === "screen") setState({}); else publishHome({}, true, true); });
+    (scope) => { if (disposed) return; if (scope === "screen") setState({}); else publishHome({}, true, homeVisible() || !toList(state.screen)); });
   root.replaceChildren(view);
 
   function setState(next: Partial<State>): void {
@@ -835,9 +835,9 @@ export function startApp(root: HTMLElement): () => void {
    */
   function writeState(next: Partial<State>): void {
     const prior = state.screen;
-    // An empty change says something the list shows changed outside the state.
+    // An empty change says something the list shows changed outside the state, and an open Search closes with it.
     const changed = Object.keys(next);
-    if (workspace.sliding() && (!changed.length || changed.some((key) => !OFF_THE_LIST.has(key) && next[key as keyof State] !== state[key as keyof State])))
+    if (workspace.sliding() && (!changed.length || (next.screen && state.workSearch) || changed.some((key) => !OFF_THE_LIST.has(key) && next[key as keyof State] !== state[key as keyof State])))
       listingRedraw.defer("list");
     if (next.screen && next.screen !== prior && pendingHubAttach === sessionOpenGeneration) void leaveTerminal();
     const nextStage = prior.kind === "pair" && next.screen?.kind === "pair" && next.screen.stage.kind !== prior.stage.kind;
@@ -4142,6 +4142,7 @@ export function startApp(root: HTMLElement): () => void {
         onUnavailable: (detail, connectionLost, unconfirmed) => {
           if (transcriptAttachment !== terminal.attachment_id ||
             liveAttachment(state.screen) !== terminal.attachment_id) return;
+          terminalPicture.lift();
           gate.reset();
           chat?.observe(undefined);
           setState({ terminalUnavailable: { attachmentId: terminal.attachment_id, detail, connectionLost, unconfirmed } });

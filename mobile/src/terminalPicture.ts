@@ -75,6 +75,8 @@ export function createTerminalPicture() {
 			lay(stage);
 			drawn.observe(host, { childList: true, subtree: true });
 		},
+		/** The terminal says why it draws none. */
+		lift,
 		/** The screen was drawn again before that: the picture lies in its new `stage`. */
 		stay: lay,
 	};

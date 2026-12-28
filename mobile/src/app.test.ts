@@ -5996,6 +5996,26 @@ describe("페어링한 컴퓨터", () => {
     expect(pick(root, ".view").textContent).toContain("this session is gone");
   });
 
+  it("lifts the picture when the terminal swiped back to fails before it draws a row", async () => {
+    const { ipc } = await import("./ipc");
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, '.work-row__open[data-session-id="hub-live"]').click();
+    await settle();
+    const swipe = sessionSwipe(root);
+    swipe(".session__stage", 20, 190, true);
+    await settle();
+    let fail!: (reason: Error) => void;
+    vi.spyOn(ipc, "nextTerminalRecord").mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+    swipe(".workspace__peek", 370, 110, true);
+    await settle();
+    // Its stage was drawn twice by now: as it attached, and as opening ended.
+    expect(root.querySelector(".workspace--detail .session__terminal--picture")).not.toBeNull();
+    fail(new Error("Connection lost"));
+    await vi.waitFor(() => expect(root.querySelector(".session__terminal--picture")).toBeNull());
+    expect(root.querySelector(".workspace--detail .session__stage")).not.toBeNull();
+  });
+
   it("slides the same session chat back from Work and yields to terminal controls and an open tray", async () => {
     const root = await openConversation();
     const field = root.querySelector<HTMLTextAreaElement>(".chat__input")!;
