@@ -605,12 +605,17 @@ describe("dure turn end-to-end", () => {
     }
   });
 
-  it("documents when to use dure turn in the Dure skill and guide", () => {
+  it("documents when to use dure turn in the Dure skill, guide, and turn topic", () => {
     const skill = readFileSync(new URL("../cli/skills/dure/SKILL.md", import.meta.url), "utf8");
     const guide = readFileSync(new URL("../cli/skills/dure/GUIDE.md", import.meta.url), "utf8");
-    expect(skill).toContain("dure turn --");
-    expect(guide).toContain("dure turn -- pnpm test");
+    const topic = readFileSync(new URL("../cli/skills/dure/topics/turn.md", import.meta.url), "utf8");
+    expect(skill).toContain("heavy builds and tests");
+    expect(guide).toContain("dure turn --");
     expect(guide).toContain("dure turn --list");
+    expect(guide).toContain("→ turn");
+    expect(topic).toContain("dure turn -- pnpm test");
+    expect(topic).toContain("dure turn --list");
+    expect(topic).toContain("dure turn --limit");
   });
 
   it("formats --list and --limit errors cleanly in human and --json mode and passes takesChanges as second arg", async () => {
