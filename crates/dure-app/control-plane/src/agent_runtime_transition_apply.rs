@@ -64,7 +64,7 @@ pub(crate) use session_settings::{
 };
 pub(super) mod source_background_work;
 mod successor_prompt;
-pub(crate) use provider_move::takes_agent;
+pub(crate) use provider_move::{conversation_refusal, takes_agent};
 pub(crate) use successor_prompt::HeldNotice;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
@@ -187,6 +187,10 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     /// automatic recovery's own prompt does for its moves.
     #[serde(skip_serializing_if = "Option::is_none")]
     continues_turn_stopped_by: Option<dure_app::AgentTurnFailureReasonV1>,
+    /// The provider this transition moved the Agent from (#2857): a terminal
+    /// has no timeline whose notice says so, as a Chat has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved_from_provider: Option<ProviderIdV1>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -630,6 +634,9 @@ fn runtime_receipt(
             .and_then(|record| record.intent.pending_scheduled_prompts.clone()),
         continues_turn_stopped_by: transition
             .and_then(|record| record.intent.continues_turn_stopped_by),
+        moved_from_provider: transition
+            .filter(|record| record.intent.moves_provider())
+            .map(|record| record.intent.source.provider_id.clone()),
     })
 }
 

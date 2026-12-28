@@ -2049,6 +2049,8 @@ impl TerminalCore for GhosttyCoreAdapter {
     }
 }
 
+/// The projection's style flag for bold text (`SGR 1`).
+const BOLD: u16 = 1 << 0;
 /// The projection's style flag for faint text (`SGR 2`).
 const FAINT: u16 = 1 << 1;
 
@@ -2056,10 +2058,14 @@ fn row_cell(tables: &ProjectedTables, cell: &ProjectedCell) -> RowCell {
     match (cell.width, tables.text(cell)) {
         (0, _) => RowCell::WideTail,
         (_, "" | " ") => RowCell::Blank,
-        (_, text) => RowCell::Text {
-            text: text.to_owned(),
-            faint: tables.style(cell).flags & FAINT != 0,
-        },
+        (_, text) => {
+            let flags = tables.style(cell).flags;
+            RowCell::Text {
+                text: text.to_owned(),
+                bold: flags & BOLD != 0,
+                faint: flags & FAINT != 0,
+            }
+        }
     }
 }
 

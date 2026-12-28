@@ -756,6 +756,18 @@ it("offers Codex too while the agent waits for the reset, and keeps its line wit
 	expect(screen.getByText("the line")).toBeTruthy();
 });
 
+it("says that Codex takes over once the unsent text is gone, in place of the button (#2857)", async () => {
+	const waits = t("agents.chat.recovery.goOnWithAfterInput", { provider: "Codex" });
+	codexHasRoom();
+	failedInTerminal("usage_limit", true, 13_107);
+	await screen.findByRole("button", { name: toCodex });
+	act(() => useAgentAttention.setState({ movesHeldForText: { chatty: true } }));
+	expect(screen.getByText(waits)).toBeTruthy();
+	expect(screen.queryByRole("button", { name: toCodex })).toBeNull();
+	act(() => useAgentAttention.setState({ movesHeldForText: {} }));
+	expect(screen.queryByText(waits)).toBeNull();
+});
+
 it("says what keeps the agent on Claude, once, and offers the press again (#2857)", async () => {
 	const refusal = new DureBackendRequestError("agent_runtime_source_busy", "busy", { kind: "operation", disposition: "retry_same" });
 	calls.move.mockRejectedValue(new AccountSwitchFailure("account_move_unsent_text", "Unsent text.", refusal));

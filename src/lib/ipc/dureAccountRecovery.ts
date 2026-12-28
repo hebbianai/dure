@@ -149,6 +149,8 @@ export interface RecoverySettingsSnapshot {
 	/** Accounts of other providers its Chat agents go on with by themselves
 	 * at a limit (#2857); null from a backend that can't. */
 	goOnWith?: RecoveryAccount[] | null;
+	/** The same for its terminal agents, allowed apart from the Chats. */
+	terminalsGoOnWith?: RecoveryAccount[] | null;
 	routeAuthority: DureBackendRouteAuthorityV1;
 }
 
@@ -292,10 +294,10 @@ export function createAccountRecoveryClient(
 					? null
 					: blockedProfiles(response.result.blockedProfiles, providerId);
 			const names = loginNames(response.result.names);
-			const goOnWith =
-				response.result.goOnWith === undefined
-					? null
-					: parseGoOnAccounts(response.result.goOnWith, providerId);
+			const goOn = (accounts: unknown) =>
+				accounts === undefined ? null : parseGoOnAccounts(accounts, providerId);
+			const goOnWith = goOn(response.result.goOnWith);
+			const terminalsGoOnWith = goOn(response.result.terminalsGoOnWith);
 			if (
 				policy === undefined ||
 				(policy && policy.providerId !== providerId) ||
@@ -304,7 +306,8 @@ export function createAccountRecoveryClient(
 				own === undefined ||
 				blocked === undefined ||
 				names === undefined ||
-				goOnWith === undefined
+				goOnWith === undefined ||
+				terminalsGoOnWith === undefined
 			)
 				invalid();
 			return {
@@ -320,6 +323,7 @@ export function createAccountRecoveryClient(
 					: {}),
 				names,
 				goOnWith,
+				terminalsGoOnWith,
 				routeAuthority: response.routeAuthority,
 			};
 		},
@@ -335,10 +339,11 @@ export function createAccountRecoveryClient(
 				groups?: RecoveryGroup[];
 				/** Only to change them: absent, the backend keeps them. */
 				goOnWith?: RecoveryAccount[];
+				terminalsGoOnWith?: RecoveryAccount[];
 			},
 			routeAuthority: DureBackendRouteAuthorityV1,
 		): Promise<RecoveryPolicy> {
-			const { continueAfterReset, groups, goOnWith, ...policyBody } = body;
+			const { continueAfterReset, groups, goOnWith, terminalsGoOnWith, ...policyBody } = body;
 			const response = await request(
 				"provider_recovery.put",
 				{
@@ -349,6 +354,7 @@ export function createAccountRecoveryClient(
 					...(continueAfterReset ? { continueAfterReset } : {}),
 					...(groups?.length ? { groups } : {}),
 					...(goOnWith ? { goOnWith } : {}),
+					...(terminalsGoOnWith ? { terminalsGoOnWith } : {}),
 				},
 				{ kind: "exact", authority: routeAuthority },
 			);

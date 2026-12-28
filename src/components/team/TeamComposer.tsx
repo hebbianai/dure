@@ -88,13 +88,14 @@ interface ComposerProps {
 
 /** The same box holds the first draft before it has a conversation to post to. */
 export function MessageComposer({
-	here, channel, controls, send, placeholder, to, extraControl, focusRequested, onFocusRequestHandled, fileContext, layout = "start",
+	here, channel, controls, send, placeholder, to, extraControl, focusRequested, onFocusRequestHandled, fileContext, layout = "start", focusOnSubmit,
 }: ComposerProps & {
 	here: DraftPlace;
 	layout?: ChatColumnLayout;
 	channel?: ReturnType<typeof useComposerConversation>;
 	controls: ReturnType<typeof composerControls>;
 	send: () => Promise<unknown>;
+	focusOnSubmit?: boolean;
 }) {
 	const { snapshot, actions, conversation, threadRoot, organization, place, replies } = channel ?? {};
 	const { body: draft, chosen, files, answers, notice, sending } = useComposerDrafts((state) => draftAt(state, here));
@@ -211,6 +212,7 @@ export function MessageComposer({
 		if (sending) return;
 		// A file still being read goes with it: this comes back once it is in.
 		if (attachments.deferSubmit()) return;
+		if (focusOnSubmit) inputRef.current?.focus({ preventScroll: true });
 		await send();
 	};
 	// Why a file was not taken, where it was brought.

@@ -403,8 +403,13 @@ describe("the dure guide", () => {
 		for (const topic of topics) expect(topicNames("dure")).toContain(topic);
 	});
 
-	it("keeps each topic under 6,000 characters", () => {
-		for (const topic of topicNames("dure")) expect(readTopic("dure", topic).length, topic).toBeLessThan(6_000);
+	// A topic page is read whole by the agent that needs it, so it stays a page
+	// too. What doesn't fit there is said by the command: in its --help, or
+	// where it refuses.
+	it("has topic pages of at most 6,000 characters, as every skill", () => {
+		const pages = skills.flatMap((name) => topicNames(name).map((topic) => [`${name} ${topic}`, readTopic(name, topic).length]));
+		expect(pages.length).toBeGreaterThan(0);
+		expect(pages.filter(([, length]) => length > 6_000)).toEqual([]);
 	});
 
 	it("names every topic page, and no page that isn't there", () => {

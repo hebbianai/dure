@@ -1,9 +1,10 @@
-import type {
-	RecoveryAccount,
-	RecoveryPolicy,
-} from "@/lib/agents/accountRecoveryContract";
+import type { RecoveryPolicy } from "@/lib/agents/accountRecoveryContract";
 import { recoveryProviders } from "@/lib/agents/accountRecoveryOverview";
 import { forgetAccountName } from "@/lib/agents/accountRename";
+import {
+	changedGoOnLists,
+	type GoOnLists,
+} from "@/lib/agents/goOnByItself";
 import { providerAccountRemoval } from "@/lib/agents/providerSignIn";
 import {
 	loginLeavesWithAccount,
@@ -18,7 +19,7 @@ import type { AccountProfile } from "@/types";
 
 type Snapshots = readonly Pick<
 	RecoverySettingsSnapshot,
-	"providerId" | "profiles" | "policy" | "goOnWith"
+	"providerId" | "profiles" | "policy" | keyof GoOnLists
 >[];
 
 /** The policy's accounts and groups without the login of `ids`, or null
@@ -50,21 +51,26 @@ function policyWithoutLogin(
  * groups, another's among the logins its agents go on with (#2857). */
 function settingsWithoutLogin(
 	account: Pick<AccountProfile, "provider">,
-	{ providerId, policy, goOnWith }: Snapshots[number],
+	{ providerId, policy, ...lists }: Snapshots[number],
 	ids: ReadonlySet<string>,
 ):
-	| (Pick<RecoveryPolicy, "accounts" | "groups"> & {
-			goOnWith?: RecoveryAccount[];
-	  })
+	| (Pick<RecoveryPolicy, "accounts" | "groups"> &
+			Partial<ReturnType<typeof changedGoOnLists>>)
 	| null {
 	if (!policy) return null;
 	if (providerId === account.provider) return policyWithoutLogin(policy, ids);
-	const left = goOnWith?.filter(
-		({ profile }) =>
-			profile.providerId !== account.provider || !ids.has(profile.referenceId),
+	let named = false;
+	const left = changedGoOnLists(lists, (accounts) =>
+		accounts.filter(({ profile }) => {
+			const its =
+				profile.providerId === account.provider && ids.has(profile.referenceId);
+			named ||= its;
+			return !its;
+		}),
 	);
-	if (!left || left.length === goOnWith?.length) return null;
-	return { accounts: policy.accounts, groups: policy.groups, goOnWith: left };
+	return named
+		? { accounts: policy.accounts, groups: policy.groups, ...left }
+		: null;
 }
 
 /**
