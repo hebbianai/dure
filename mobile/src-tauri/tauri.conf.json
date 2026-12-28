@@ -33,7 +33,7 @@
       "icons/icon.ico"
     ],
     "iOS": {
-      "bundleVersion": "22",
+      "bundleVersion": "23",
       "developmentTeam": "8L5WFHS4F9",
       "minimumSystemVersion": "15.0"
     }
