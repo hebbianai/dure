@@ -252,7 +252,7 @@ impl HeavyTurns {
     /// Once this backend holds mutation authority, reload the persisted policy
     /// once so a staged backend picks up any `--limit` change made before
     /// activation.
-    fn sync_policy_if_authority(&self, service: &ServiceState) {
+    pub(crate) fn sync_policy_if_authority(&self, service: &ServiceState) {
         let Some(root) = self.policy_root.as_deref() else {
             return;
         };
@@ -291,6 +291,7 @@ impl HeavyTurns {
         info.turn_id = make_turn_id(state.next_seq);
         let turn_id = info.turn_id.clone();
         let limit = state.effective_limit(self.default_limit, host_busy);
+        state.promote_waiting(limit, info.enqueued_at_ms);
         let guard = TurnGuard {
             turns: Arc::clone(self),
             turn_id: turn_id.clone(),
@@ -748,6 +749,52 @@ mod tests {
         busy.store(false, Ordering::Relaxed);
         turns.poll_busy_promotion();
         assert!(grant_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn entering_turn_promotes_waiters_immediately_once_critical_load_clears() {
+        let hardware = HardwareProfile {
+            logical_cores: Some(18),
+            physical_memory_bytes: Some(36 * GIB),
+        };
+        assert_eq!(default_limit_for(hardware), 3);
+        let busy = Arc::new(AtomicBool::new(true));
+        let reader_flag = Arc::clone(&busy);
+        let turns = Arc::new(HeavyTurns::with_hardware_and_load_for_test(
+            hardware,
+            None,
+            Arc::new(move || {
+                Some(if reader_flag.load(Ordering::Relaxed) {
+                    45.0
+                } else {
+                    6.0
+                })
+            }),
+        ));
+        let info = |cmd: &str, now: i64| TurnInfo {
+            turn_id: String::new(),
+            agent_id: None,
+            holder: None,
+            command: cmd.into(),
+            cwd: None,
+            enqueued_at_ms: now,
+            started_at_ms: None,
+            position: None,
+        };
+        let (first, _first_session) = turns.enter(info("build-1", 100), None);
+        assert_eq!(first["state"], "granted");
+        let (second, second_session) = turns.enter(info("build-2", 101), None);
+        assert_eq!(second["state"], "waiting");
+        let Some(TurnSession::Waiting { mut grant_rx, .. }) = second_session else {
+            panic!("second turn must wait under critical load");
+        };
+
+        // Load clears before any 5s recheck tick: T3 entering promotes T2 and starts T3 too.
+        busy.store(false, Ordering::Relaxed);
+        let (third, _third_session) = turns.enter(info("build-3", 102), None);
+        assert!(grant_rx.try_recv().is_ok());
+        assert_eq!(third["state"], "granted");
+        assert_eq!(third["limit"], 3);
     }
 
     #[test]

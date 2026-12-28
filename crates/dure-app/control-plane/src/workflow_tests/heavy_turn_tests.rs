@@ -390,7 +390,8 @@ async fn inherited_turns_bypass_turn_slots_and_staged_backend_reloads_policy_on_
     )
     .unwrap();
 
-    // Before authority, sync does not run yet.
+    // Before authority, backend admission rejects heavy_turn.list with `recovering`,
+    // and HeavyTurns itself does not sync persisted policy until mutation authority holds.
     let staged_ref = Arc::new(staged);
     let before = turn_request(
         &staged_ref,
@@ -398,13 +399,20 @@ async fn inherited_turns_bypass_turn_slots_and_staged_backend_reloads_policy_on_
         json!({ "schemaVersion": 1 }),
     )
     .await;
-    assert_eq!(before["result"]["configuredLimit"], Value::Null);
+    assert_eq!(before["kind"], BACKEND_ERROR_KIND, "{before}");
+    assert_eq!(before["error"]["code"], "recovering");
+    staged_ref.heavy_turns.sync_policy_if_authority(&staged_ref);
+    assert_eq!(
+        staged_ref.heavy_turns.snapshot()["configuredLimit"],
+        Value::Null
+    );
     let mut staged = Arc::try_unwrap(staged_ref).ok().expect("sole Arc owner");
 
     // Once activated as mutation authority, the persisted limit is loaded on first use.
     make_fixture_mutation_authority(&mut staged);
     let activated = Arc::new(staged);
     let after = turn_request(&activated, "heavy_turn.list", json!({ "schemaVersion": 1 })).await;
+    assert_eq!(after["kind"], BACKEND_RESPONSE_KIND, "{after}");
     assert_eq!(after["result"]["configuredLimit"], 5);
     assert_eq!(after["result"]["limit"], 5);
 }

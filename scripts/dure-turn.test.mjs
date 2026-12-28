@@ -622,7 +622,7 @@ describe("dure turn end-to-end", () => {
       stdout: (t) => { jsonOut.stdout += t; },
       stderr: (t) => { jsonOut.stderr += t; },
     })).toBe(2);
-    expect(calls[1]).toEqual([{ backendSpecified: false, backend: undefined }, { takesChanges: true }]);
+    expect(calls[1]).toEqual([{ backendSpecified: true, backend: "local" }, { takesChanges: true }]);
     const parsed = JSON.parse(jsonOut.stdout);
     expect(parsed.kind).toBe("dure.turn.error");
     expect(parsed.error.code).toBe("backend_profile_not_found");
@@ -768,5 +768,61 @@ describe("dure turn end-to-end", () => {
     // Non-TTY everywhere (agent tool shell / cron): forward SIGINT explicitly.
     await runWithStreams([{ isTTY: false }, { isTTY: false }, { isTTY: false }]);
     expect(killed).toEqual(["SIGINT"]);
+  });
+
+  it("aborts immediately on SIGINT during a backend_busy admission retry pause", async () => {
+    const fixture = await startFixtureTurnServer({ limit: 1 });
+    try {
+      const fakeSignals = new EventEmitter();
+      let attempts = 0;
+      let pauseStarted;
+      const pauseReached = new Promise((resolve) => { pauseStarted = resolve; });
+      const runPromise = runTurnCommand(["--", "retry-cancel"], {
+        loadBackend: async () => fixture.backend,
+        signals: fakeSignals,
+        pause: () => {
+          pauseStarted();
+          return new Promise(() => {}); // would block forever if not abort-aware
+        },
+        openStream: (profile, input) => {
+          attempts += 1;
+          const req = JSON.parse(input.toString("utf8"));
+          const busyFrame = Buffer.from(JSON.stringify({
+            schemaVersion: 1,
+            apiVersion: "dure.backend-transport/v1",
+            kind: "dure.backend.error",
+            requestId: req.requestId,
+            backend: {
+              id: profile.expected.backendId,
+              generation: profile.expected.generation,
+              protocol: { major: 1, minor: 0 },
+              capabilities: profile.expected.capabilities,
+              observedAtMs: Date.now(),
+            },
+            error: {
+              code: "backend_busy",
+              message: "backend request capacity is exhausted",
+              details: { disposition: "retry_same" },
+            },
+          }));
+          let sent = false;
+          return {
+            async nextFrame() {
+              if (!sent) { sent = true; return { ok: true, line: busyFrame }; }
+              return { ok: false, reason: "closed" };
+            },
+            close() {},
+          };
+        },
+        runChild: async () => 0,
+      });
+      await pauseReached;
+      fakeSignals.emit("SIGINT", "SIGINT");
+      const code = await runPromise;
+      expect(code).toBe(130);
+      expect(attempts).toBe(1);
+    } finally {
+      await fixture.close();
+    }
   });
 });

@@ -6,6 +6,7 @@
 import { lstatSync } from "node:fs";
 import { createConnection } from "node:net";
 import { constants as osConstants } from "node:os";
+import { APP_BACKEND_ID } from "./app-control-location.mjs";
 import { requestPastAdmission } from "./backend-admission.mjs";
 import { localEndpointSupported } from "./backend-profiles.mjs";
 import { recordedLocalBackend } from "./backend-query-context.mjs";
@@ -333,6 +334,27 @@ async function acquireTurn(backend, { command, cwd, environment, loadRegistry, p
     abort.abort();
     activeStream?.close();
   });
+  const abortablePause = (ms) => {
+    if (abort.signal.aborted) return Promise.resolve();
+    if (typeof pause === "function") {
+      return new Promise((resolve, reject) => {
+        const onAbort = () => resolve();
+        abort.signal.addEventListener("abort", onAbort, { once: true });
+        Promise.resolve(pause(ms)).then(
+          () => { abort.signal.removeEventListener("abort", onAbort); resolve(); },
+          (err) => { abort.signal.removeEventListener("abort", onAbort); reject(err); },
+        );
+      });
+    }
+    return new Promise((resolve) => {
+      const onAbort = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => {
+        abort.signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      abort.signal.addEventListener("abort", onAbort, { once: true });
+    });
+  };
   try {
     let opened;
     try {
@@ -354,7 +376,7 @@ async function acquireTurn(backend, { command, cwd, environment, loadRegistry, p
           stream.close();
           throw error;
         }
-      }, { pause });
+      }, { pause: abortablePause });
     } catch (error) {
       if (interruptedBy) return { mode: "interrupted", signal: interruptedBy };
       const unsupported = ["backend_transport_capability_missing", "backend_transport_profile_capability_missing"].includes(error?.code)
@@ -433,7 +455,10 @@ export async function runTurnCommand(
 
   const takesChanges = parsed.action === "configure";
   const backend = (parsed.backend !== undefined || takesChanges) && typeof resolveBackend === "function"
-    ? await resolveBackend({ backendSpecified: parsed.backend !== undefined, backend: parsed.backend }, { takesChanges })
+    ? await resolveBackend(
+      { backendSpecified: true, backend: parsed.backend ?? APP_BACKEND_ID },
+      { takesChanges },
+    )
     : await loadBackend().catch(() => null);
 
   if (!backend || backend.error) {
