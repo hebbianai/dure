@@ -1,3 +1,5 @@
+import { commandUsage, formatGroupHelp, hasCommand } from "./command-help.mjs";
+import { WORKFLOW_COMMANDS } from "./workflow-commands-help.mjs";
 import { classifyMessageArgs, isHelpFlag, misplacedMessageOption, unknownMessageFlag } from "./message-arguments.mjs";
 
 // Each spelling maps to the number of argv values it consumes. Only a new
@@ -73,6 +75,77 @@ export function checkedIdempotencyKey(value, fail = (message) => { throw new Err
   return value;
 }
 
+// Commands that read their own options use the same words for shared flags.
+// A command can supply a more specific meaning (e.g. a worktree path).
+const VALUE_NAMES = {
+  "--backend": "a backend profile ID", "-n": "a number of lines", "--lines": "a number of lines",
+  "--hide-provider": "a provider ID", "--provider": "a provider ID", "--account": "an account ID or default",
+  "--project": "a project name or ID", "-p": "a project name or ID", "--path": "a folder path",
+  "--agent": "an agent name or ID", "-a": "an agent name or ID", "--name": "a name", "--agent-name": "a name",
+  "--workspace": "a workspace ID", "--space": "a Space name or ID", "--space-id": "a Space ID",
+  "--parent": "a parent agent or session ID", "--parent-workspace": "a workspace ID",
+  "--from-session": "a session ID", "--strict-session": "a session ID", "--existing-session": "a session ID",
+  "--env": "an environment name, ID or default", "--runtime": "a runtime", "--worktree": "a worktree name",
+  "--branch": "a branch name", "--base-commit": "a commit", "--setup-command": "a command",
+  "--model": "a model name", "--effort": "an effort level", "--notify": "a notification mode",
+  "--permission-override": "a permission mode", "--permission-mode": "a permission mode",
+  "--send-delivery": "a delivery mode", "--merge-policy": "a merge policy", "--issue": "an issue number",
+  "--reporter": "an agent", "--prompt": "prompt text", "--prompt-file": "a path or - for stdin",
+  "--deadline-ms": "a deadline in milliseconds", "--probe-budget-ms": "a budget in milliseconds",
+  "--cache-ms": "a duration in milliseconds", "--timeout-ms": "a timeout in milliseconds",
+  "--timeout": "a timeout in seconds", "--cursor": "a cursor", "--window-label": "a window label",
+  "--repo": "a repository path", "--cwd": "a directory", "--install-root": "a folder path",
+  "--cron": "a cron expression", "--timezone": "a time zone", "--expected-revision": "a revision number",
+  "--expected-operation-id": "an operation ID", "--operation-id": "an operation ID", "--plan-token": "a plan token",
+  "--expected-sequence": "a sequence number", "--binding-generation": "a generation number",
+  "--credential-generation": "a generation number", "--credential-reference": "a credential reference",
+  "--transport-ref": "a transport reference", "--metadata-json": "JSON metadata", "--idempotency-key": "a nonempty key",
+  "--task": "a task ID", "--dispatch": "a dispatch ID", "--generation": "a generation number",
+  "--file": "a file path", "--result": "result text", "--summary": "summary text", "--instructions": "instructions",
+  "--target-panel-id": "a panel ID", "--conversation-id": "a conversation ID", "--desktop-id": "a desktop ID",
+  "--contact": "contact details", "--require": "a comma-separated list of checks",
+  "--objective": "objective text", "--detail": "details", "--status": "a status", "--request-id": "a request ID",
+  "--reply-to": "a message number", "--mention": "an agent name or ID", "--last": "a message count from 1 to 50",
+  "--sign-in": "a sign-in ID", "--code": "a code", "--dir": "a directory name", "--hours": "a number of hours",
+  "--recipe": "a recipe ID", "--digest": "a SHA256 digest", "--note": "note text", "--observations": "JSON observations",
+  "--option": "a label", "--field": "a label or LABEL=VALUE", "--withdraw": "a message number",
+  "--replaces": "a message number", "--decisions-read": "a decision number", "--otherwise": "text",
+  "--by": "a time", "--in": "a duration", "--id": "an ID", "--revision": "a revision number",
+  "--groups": "a JSON array", "--go-on-with": "a JSON array", "--accounts": "a JSON array",
+  "--host": "an app SSH host ID", "--hostname": "a hostname", "--user": "an SSH user", "--port": "an SSH port number",
+  "--forward": "a port from 1 to 65535", "--stop": "a port from 1 to 65535", "--identity-file": "a key file path",
+  "--fingerprint": "a SHA256 host key fingerprint", "--args-json": "a JSON object",
+  "--expected-episode": "the episode number from dure client unopened get",
+  "--reference-panel-id": "a panel ID", "--direction": "below or right", "--target": "a target ID",
+  "--from-space-id": "a Space ID", "--profile": "a backend profile ID", "--section": "a section name",
+  "--pid": "a process ID", "--display": "a display number", "--app": "an app name", "--text": "text",
+  "--key": "a key", "--to": "a recipient", "--from": "a sender",
+  "--body": "message text", "--subject": "a subject", "--type": "a type", "--title": "a title",
+  "--spec": "a specification", "--deps": "dependencies", "--assignee": "an assignee", "--question": "a question",
+  "--options": "a list of options", "--resolution": "a resolution", "--types": "a list of types",
+  "--projection": "a projection", "--enabled": "true or false", "--continue-after-reset": "true or false",
+};
+
+export function missingOptionValue(option, value = VALUE_NAMES[option]) {
+  if (option === "--kind") return "--kind takes bug, idea or other.";
+  return `${option} needs ${value ?? "a value"}.`;
+}
+
+/** Some options already have a command-specific refusal (including its
+ * status or JSON report). Let those validators handle the missing value. */
+export function checkMissingValue(command, opts, fail) {
+  const flag = opts.missingValue;
+  if (!flag || command === "feedback") return;
+  if (command === "run" || command === "spawn") {
+    if (flag === "--prompt-file" || flag === "--merge-policy" && opts.lead) return;
+    if (flag === "--env") return fail(missingOptionValue(flag), 2);
+  }
+  if (flag === "--idempotency-key" && (command === "schedule" || command === "schedules")) return;
+  if (flag === "--strict-session" && (command === "whoami" || command === "name") && opts.json) return;
+  if (flag === "--projection" && command === "perf") return;
+  fail(missingOptionValue(flag));
+}
+
 /** Shared CLI options preserve all positional arguments after --. */
 export function parseOpts(args, { run = false } = {}) {
   const opts = {
@@ -95,6 +168,9 @@ export function parseOpts(args, { run = false } = {}) {
   const take = (fallback = undefined) => {
     const next = args[i + 1];
     if (next === "-h" || next === "--help") return fallback;
+    // Keep parsing side-effect free. The entry point also reads options to
+    // identify hooks, and each command owns its error stream and status.
+    if (next === undefined) opts.missingValue = args[i];
     i += 1;
     return next ?? fallback;
   };
@@ -258,8 +334,8 @@ export function parseOpts(args, { run = false } = {}) {
     else if (a === "--all-backends") opts.allBackends = true;
     else if (a === "--hide-provider") {
       if (!opts.hideProvider) opts.hideProvider = [];
-      const next = args[i + 1];
-      if (next !== "-h" && next !== "--help") opts.hideProvider.push(args[++i]);
+      const provider = take();
+      if (provider !== undefined) opts.hideProvider.push(provider);
     }
     else if (a === "--global" || a === "-g") opts.global = true;
     else if (a === "--remote") opts.remote = true;
@@ -276,6 +352,37 @@ export function parseOpts(args, { run = false } = {}) {
       opts.backend = take();
     }
     else opts.rest.push(a);
+  }
+  return opts;
+}
+
+const WORKFLOW_FIELDS = new Map([
+  ["--backend", "backend"], ["--task", "task"], ["--dispatch", "dispatch"], ["--generation", "generation"],
+  ["--result", "result"], ["--summary", "summary"], ["--file", "file"], ["--instructions", "instructions"],
+  ["--provider", "provider"], ["--idempotency-key", "idempotencyKey"],
+]);
+
+/** Workflow accepts only its own options. Duplicate values and unknown
+ * options still get the usage of the requested subcommand. */
+export function parseWorkflowOpts(args, fail) {
+  const usage = () => hasCommand(WORKFLOW_COMMANDS, args[0])
+    ? `Usage: ${commandUsage(WORKFLOW_COMMANDS, args[0])}` : formatGroupHelp(WORKFLOW_COMMANDS);
+  const opts = { rest: [], json: false, backendSpecified: false, stdin: false };
+  for (let index = 0; index < args.length; index++) {
+    const argument = args[index];
+    const field = WORKFLOW_FIELDS.get(argument);
+    if (argument === "--json") opts.json = true;
+    else if (argument === "--stdin") {
+      if (opts.stdin) fail(usage());
+      opts.stdin = true;
+    } else if (field) {
+      const value = args[++index];
+      if (value === undefined) fail(missingOptionValue(argument));
+      if (opts[field] !== undefined || value.startsWith("--")) fail(usage());
+      opts[field] = value;
+      if (field === "backend") opts.backendSpecified = true;
+    } else if (argument.startsWith("-")) fail(usage());
+    else opts.rest.push(argument);
   }
   return opts;
 }

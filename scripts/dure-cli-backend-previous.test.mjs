@@ -163,7 +163,9 @@ describe("dure backend end-previous", () => {
     expect(out).toContain("Ended the older backend (Dure 0.2.140) with SIGKILL.");
 
     rmSync(join(root, "arguments"));
-    for (const rest of [["end-previous"], ["end-previous", "--process"], ["end-previous", "--process", "4242"],
+    await expect(run(runBackendEndPreviousCommand, ["end-previous", "--process"], {}))
+      .rejects.toThrow("--process needs the token from dure backend previous.");
+    for (const rest of [["end-previous"], ["end-previous", "--process", "4242"],
       ["end-previous", "--process", TOKEN, "--force"]]) {
       await expect(run(runBackendEndPreviousCommand, rest, {})).rejects.toThrow("Usage: dure backend end-previous");
     }

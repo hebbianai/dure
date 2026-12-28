@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./cli-options.mjs";
 import { homedir } from "node:os";
 import { hostSignInLines } from "./accounts-by-hand.mjs";
 import { listAccountAgents, readAccountSessions } from "./accounts-list-agents.mjs";
@@ -289,7 +290,7 @@ export function parseAccountsCommand(args) {
     }
     if (!allowed.includes(flag) || Object.hasOwn(options, flag)) throw new Error(ACCOUNTS_HELP);
     options[flag] = flag === "--running" ? true : rest[++index];
-    if (options[flag] === undefined) throw new Error(ACCOUNTS_HELP);
+    if (options[flag] === undefined) throw new Error(missingOptionValue(flag, flag === "--account" ? "an account ID" : undefined));
   }
   return { action, providerId, ...fields(providerId, options), backend: options["--backend"], json };
 }

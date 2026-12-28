@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./cli-options.mjs";
 import { randomUUID } from "node:crypto";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure, CAPABILITY_MISSING } from "./backend-request-failure.mjs";
@@ -91,6 +92,7 @@ export function parseAgentEndOptions(args, { command, help, flags = {} }) {
     } else if (["--name", "--target-panel-id", "--backend"].includes(arg)) {
       const key = { "--name": "name", "--target-panel-id": "targetPanelId", "--backend": "backend" }[arg];
       const value = args[++index];
+      if (value === undefined) throw new Error(missingOptionValue(arg));
       if (options[key] !== undefined || !value?.trim() || value.startsWith("--")) throw new Error(help);
       options[key] = value;
     } else if (arg.startsWith("-")) {

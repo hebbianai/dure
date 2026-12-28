@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./cli-options.mjs";
 // Validate all desktop input before invoking an OS command. The shared CLI
 // parser accepts unrelated flags and cannot distinguish options from payloads.
 export const COMPUTER_HELP = `dure computer <sub> — macOS desktop control (osascript)
@@ -166,7 +167,8 @@ export function parseComputerArgs(args) {
       continue;
     }
     const value = args[++index];
-    if (value === undefined || isOption(value)) {
+    if (value === undefined) throw new Error(missingOptionValue(argument));
+    if (isOption(value)) {
       throw new Error(`${argument} requires a value. Use -- before literal arguments beginning with -.`);
     }
     options.set(argument, value);

@@ -96,9 +96,10 @@ test("incomplete or unknown invocations show the command's usage", () => {
   for (const args of [["register"], ["register", "--dir", "codex-work"], ["register", "codex"],
     ["add", "codex", "--dir", "codex-work"], ["register", "codex", "--dir", "codex-a", "--dir", "codex-b"],
     ["register", "codex", "--dir", "codex-a", "--profile", "x"], ["status"], ["list", "claude", "codex"],
-    ["list", "claude", "--dir", "claude-work"], ["list", "--backend"], ["list", "../claude"]]) {
+    ["list", "claude", "--dir", "claude-work"], ["list", "../claude"]]) {
     assert.throws(() => parseAccountsCommand(args), (error) => error.message === ACCOUNTS_HELP, args.join(" "));
   }
+  assert.throws(() => parseAccountsCommand(["list", "--backend"]), { message: "--backend needs a backend profile ID." });
   for (const args of [[], ["help"], ["--help"], ["register", "--help"], ["register", "codex", "-h"]]) {
     assert.deepEqual(parseAccountsCommand(args), { action: "help" }, args.join(" "));
   }
@@ -450,11 +451,12 @@ test("forget takes one provider and one account ID", () => {
   assert.deepEqual(parseAccountsCommand(["forget", "codex", "--account", "codex-work"]),
     { action: "forget", providerId: "codex", accountId: "codex-work", backend: undefined, json: false });
   for (const args of [["forget"], ["forget", "claude"], ["forget", "--account", "acc-work"],
-    ["forget", "claude", "--account"], ["forget", "claude", "--account", "../acc-work"],
+    ["forget", "claude", "--account", "../acc-work"],
     ["forget", "claude", "--account", "a", "--account", "b"], ["forget", "claude", "--dir", "claude-work"],
     ["forget", "claude", "codex", "--account", "acc-work"]]) {
     assert.throws(() => parseAccountsCommand(args), { message: ACCOUNTS_HELP }, args.join(" "));
   }
+  assert.throws(() => parseAccountsCommand(["forget", "claude", "--account"]), { message: "--account needs an account ID." });
   assert.deepEqual(parseAccountsCommand(["forget", "claude", "--help"]), { action: "help" });
 });
 

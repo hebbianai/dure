@@ -18,6 +18,7 @@ import {
   parseBackendTransportResponse,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
+import { missingOptionValue } from "./cli-options.mjs";
 import { agentDisplayName, agentsInSession } from "./client-registry.mjs";
 import { callerClaim, nobodyAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { controlPlaneProgram, spawn } from "./program-launch.mjs";
@@ -69,7 +70,10 @@ function listenSignals(signals, platform, handler) {
 }
 
 function parseLimitValue(raw) {
-  if (!raw) throw usage("--limit needs a number (1-64) or auto.");
+  if (!raw) {
+    const message = `--limit needs a number (1-${MAX_LIMIT}) or auto.`;
+    throw raw === undefined ? new Error(message) : usage(message);
+  }
   if (raw.toLowerCase() === "auto") return null;
   if (!/^[1-9][0-9]*$/u.test(raw) || Number(raw) > MAX_LIMIT) {
     throw usage(`--limit must be between 1 and ${MAX_LIMIT}, or auto.`);
@@ -95,6 +99,7 @@ export function parseTurnCommand(args) {
     if (arg === "--backend" || arg.startsWith("--backend=")) {
       if (backend !== undefined) throw usage("--backend was given twice.");
       backend = arg === "--backend" ? args[++i] : arg.slice(10);
+      if (backend === undefined) throw new Error(missingOptionValue(arg));
       if (!backend || backend.startsWith("--")) throw usage("--backend needs a value.");
       continue;
     }

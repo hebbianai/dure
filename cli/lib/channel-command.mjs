@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./cli-options.mjs";
 import { classifyMessageArgs, misplacedMessageOption } from "./message-arguments.mjs";
 import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
@@ -78,7 +79,9 @@ export function parseChannelCommand(args) {
     return { action: "help" };
   }
   if (!Object.hasOwn(VALUE_FLAGS, action)) {
-    throw usage(`Unknown dure channel command: ${action}.`);
+    throw new Error(action === "send"
+      ? "Use dure channel post CHANNEL TEXT to send a message."
+      : `Unknown dure channel command: ${action}. See dure channel --help.`);
   }
   if (action === "post") {
     const options = Object.fromEntries([...VALUE_FLAGS.post].map((flag) => [flag, 1]));
@@ -102,7 +105,8 @@ export function parseChannelCommand(args) {
     }
     if (VALUE_FLAGS[action].has(argument)) {
       const value = rest[index + 1];
-      if (value === undefined || value.startsWith("--")) {
+      if (value === undefined) throw new Error(missingOptionValue(argument));
+      if (value.startsWith("--")) {
         throw usage(`${argument} needs a value.`);
       }
       const key = argument.slice(2);

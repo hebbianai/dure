@@ -1,3 +1,4 @@
+import { missingOptionValue } from "./cli-options.mjs";
 import { randomUUID } from "node:crypto";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -49,12 +50,8 @@ export function parseGoalCommand(args) {
         ];
   for (let index = 0; index < rest.length; index += 2) {
     const flag = rest[index];
-    if (
-      !allowed.includes(flag) ||
-      Object.hasOwn(options, flag) ||
-      rest[index + 1] === undefined
-    )
-      throw new Error(GOAL_HELP);
+    if (!allowed.includes(flag) || Object.hasOwn(options, flag)) throw new Error(GOAL_HELP);
+    if (rest[index + 1] === undefined) throw new Error(missingOptionValue(flag));
     options[flag] = rest[index + 1];
   }
   const expectedRevision = Number(options["--expected-revision"]);
