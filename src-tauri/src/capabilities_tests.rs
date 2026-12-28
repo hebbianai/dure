@@ -122,6 +122,37 @@ fn no_code_opens_the_app_to_another_page() {
 }
 
 #[test]
+fn no_capability_grants_js_window_creation_and_qa_plugin_is_debug_only() {
+    let capabilities: serde_json::Map<String, Value> =
+        serde_json::from_str(BUILT_CAPABILITIES).unwrap();
+    assert!(!capabilities.contains_key("window-creation"));
+    for (name, capability) in &capabilities {
+        let permissions = capability["permissions"].to_string();
+        for forbidden in [
+            "create-webview-window",
+            "create-webview",
+            "core:window:allow-create",
+        ] {
+            assert!(
+                !permissions.contains(forbidden),
+                "the capability {name:?} grants JS window creation ({forbidden}): {permissions}"
+            );
+        }
+    }
+    let lib = include_str!("lib.rs");
+    assert!(
+        lib.contains("#[cfg(debug_assertions)]\nmod qa;"),
+        "qa module must stay debug-only"
+    );
+    assert!(
+        lib.contains(
+            "#[cfg(debug_assertions)]\n    let builder = builder\n        .manage(qa::WindowFocusQa::default())\n        .plugin(qa::plugin());"
+        ),
+        "qa plugin must stay debug-only"
+    );
+}
+
+#[test]
 fn a_page_outside_the_app_calls_nothing_from_any_window() {
     let app = test_support::app(
         tauri::test::mock_builder().invoke_handler(tauri::generate_handler![app_command]),

@@ -1,17 +1,14 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
 	DURABLE_STORE_REHYDRATED_EVENT,
-  FILE_PRESENTATION_WINDOW_LABEL,
-  GLASS_WINDOW_NATIVE_OPTIONS,
   nativeShellRadius,
 	rehydrateDurableStore,
   rememberedMainDesktopId,
   rememberMainDesktopId,
   SECONDARY_WINDOW_LABEL_PREFIX,
 } from "@/lib/workspace/window/windows";
-import { popoutWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { SHELL_CORNER_RADIUS } from "@/lib/workspace/window/windowShellShape";
 import { durableAppStorage, useStore } from "@/store";
 
@@ -89,33 +86,28 @@ describe("secondary window capability", () => {
   });
 });
 
-/** Only `main` keeps JS window creation (for dev/QA harnesses). Product code
- *  opens full and secondary windows through Rust (`open_desktop_window`,
- *  `open_secondary_window`), so no other window can give a new window a label
- *  a capability trusts. The Rust tests (`full_window_tests.rs`) check the same
- *  through the app's ACL. */
+/** No capability grants JS window creation. Product windows open through Rust
+ *  (`open_desktop_window`, `open_secondary_window`), and dev/QA harnesses use
+ *  debug-only commands in `qa.rs`. The Rust tests (`full_window_tests.rs`,
+ *  `capabilities_tests.rs`) check the same through the app's ACL. */
 describe("window creation capability", () => {
-  const creation = readCapability("window-creation.json");
+  const capabilitiesDir = fileURLToPath(
+    new URL("../../../../src-tauri/capabilities", import.meta.url),
+  );
 
-  it("is granted only by its own capability", () => {
-    expect(creation.permissions).toEqual(["core:webview:allow-create-webview-window"]);
-    expect(capability.permissions).not.toContain("core:webview:allow-create-webview-window");
-  });
-
-  it("covers only main", () => {
-    expect(covers(creation, "main")).toBe(true);
-  });
-
-  it.each([
-    `${SECONDARY_WINDOW_LABEL_PREFIX}1751234567890-0`,
-    popoutWindowLabel("desk-a"),
-    `${SECONDARY_WINDOW_LABEL_PREFIX}session-agent-1`,
-    FILE_PRESENTATION_WINDOW_LABEL,
-    `${SECONDARY_WINDOW_LABEL_PREFIX}diff-agent-1`,
-    `${SECONDARY_WINDOW_LABEL_PREFIX}source-control`,
-    "desktop-hmux-qa-run-a",
-  ])("leaves out %s, which opens windows through Rust or opens none", (label) => {
-    expect(covers(creation, label)).toBe(false);
+  it("is not granted by any capability file", () => {
+    expect(existsSync(`${capabilitiesDir}/window-creation.json`)).toBe(false);
+    const files = readdirSync(capabilitiesDir).filter((file) =>
+      file.endsWith(".json"),
+    );
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const granted = readCapability(file);
+      const ids = (granted.permissions ?? []).map((permission) =>
+        typeof permission === "string" ? permission : permission.identifier,
+      );
+      expect(ids, file).not.toContain("core:webview:allow-create-webview-window");
+    }
   });
 });
 
@@ -198,47 +190,31 @@ const macWindow = (
   ) as { app?: { windows?: MacWindowConfig[] } }
 ).app?.windows?.[0];
 
-/** 런타임 창은 메인 창과 같은 네이티브 옵션으로 열려야 한다. 한쪽만 바뀌면 그
- *  창만 다르게 보이는데, 눈으로 보기 전에는 아무도 모른다 — 실제로 모서리
- *  사각 자국이 두 번 돌아왔다. 두 곳을 여기서 묶어 둔다. */
+/** Main window native glass configuration in `tauri.macos.conf.json` is the
+ *  single source of truth inherited by Rust-opened windows. Keep its corner
+ *  radius aligned with CSS `SHELL_CORNER_RADIUS` and verify its material. */
 describe("glass window native options", () => {
-  it("웹뷰가 투명해야 그 뒤 effect view가 보인다", () => {
-    expect(GLASS_WINDOW_NATIVE_OPTIONS.transparent).toBe(true);
+  it("keeps the macOS main window transparent for its effect view", () => {
+    expect(macWindow?.transparent).toBe(true);
   });
 
-  it("effect 반경이 셸의 CSS 반경과 같다 — 어긋난 만큼 모서리에 쐐기가 생긴다", () => {
-    expect(GLASS_WINDOW_NATIVE_OPTIONS.windowEffects.radius).toBe(SHELL_CORNER_RADIUS);
+  it("matches the native effect radius to the shell CSS corner radius", () => {
     expect(macWindow?.windowEffects?.radius).toBe(SHELL_CORNER_RADIUS);
   });
 
-  /** material이 바뀌면 셸 유리의 톤이 통째로 달라진다 — 눈으로 보기 전에는
-   *  드러나지 않으므로 측정으로 고른 값을 여기서 못 박는다. `sidebar`는 이름이
-   *  그럴듯해 한 번 채택했다가 되돌렸다: 다크 외형에서 뒤를 통과시키지 않는다
-   *  (2026-08-02 실측, windows.ts 주석). */
-  it("셸 유리는 menu material을 쓴다", () => {
-    expect(GLASS_WINDOW_NATIVE_OPTIONS.windowEffects.effects).toEqual(["menu"]);
+  it("uses active menu material for the shell glass", () => {
+    expect(macWindow?.windowEffects?.effects).toEqual(["menu"]);
+    expect(macWindow?.windowEffects?.state).toBe("active");
   });
 
-  /** CSS 반경만 떼면 전체화면에서 네이티브 반경이 남아 화면 네 귀퉁이가
-   *  파인다 (사용자 보고 2026-08-01). */
-  it("전체화면에서는 네이티브 모서리 반경을 0으로 편다", () => {
+  it("flattens the native corner radius to zero in fullscreen", () => {
     expect(nativeShellRadius(true)).toBe(0);
     expect(nativeShellRadius(false)).toBe(SHELL_CORNER_RADIUS);
-    // 창을 만든 뒤에는 CSS와 같은 시스템 맞춤 반경을 따른다(shellCornerRadius).
     expect(nativeShellRadius(false, 16)).toBe(16);
     expect(nativeShellRadius(true, 16)).toBe(0);
   });
 
-  it("메인 창 설정과 런타임 창 설정이 같다", () => {
-    expect(macWindow?.transparent).toBe(GLASS_WINDOW_NATIVE_OPTIONS.transparent);
-    expect(macWindow?.windowEffects?.effects).toEqual([
-      ...GLASS_WINDOW_NATIVE_OPTIONS.windowEffects.effects,
-    ]);
-    expect(macWindow?.windowEffects?.state).toBe(GLASS_WINDOW_NATIVE_OPTIONS.windowEffects.state);
-  });
-
-  it("비활성 macOS 창의 첫 클릭이 웹뷰까지 전달된다", () => {
+  it("delivers the first click on an inactive macOS window to the webview", () => {
     expect(macWindow?.acceptFirstMouse).toBe(true);
-    expect(GLASS_WINDOW_NATIVE_OPTIONS.acceptFirstMouse).toBe(true);
   });
 });
