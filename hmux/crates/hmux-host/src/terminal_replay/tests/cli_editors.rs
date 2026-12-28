@@ -660,6 +660,23 @@ fn command_code_frame(body: &str, footer: &str) -> Vec<u8> {
 }
 
 #[test]
+fn command_code_accepts_a_folder_status_but_blocks_a_single_slash_choice() {
+    let mut replay = ready("command-code", 40, false);
+    let status = "  /workspace                 12% left";
+    draws(&mut replay, &command_code_frame(CARET, status));
+    assert!(replay.deferred_paste_ready());
+    let id = reserve(&mut replay, "/work");
+    let draft = format!("/work {CARET}");
+    let menu = " /workspace              Open workspace";
+    draws(&mut replay, &command_code_frame(&draft, menu));
+    assert_ne!(
+        replay.deferred_enter(id, Instant::now() + SETTLE),
+        Some(true)
+    );
+    assert_settles_after_redraw(&mut replay, id, &command_code_frame(&draft, status));
+}
+
+#[test]
 fn command_code_keeps_the_editor_with_modes_statusline_and_a_pull_request() {
     for mode in [
         "",
@@ -956,6 +973,59 @@ fn an_unreadable_sender_editor_is_not_a_persons_draft() {
         assert!(!replay.sender_editor_pending());
         assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
     }
+}
+
+#[test]
+fn a_newly_identified_agent_replaces_the_launch_editor_for_guarded_sends() {
+    for launch in [
+        AgentProvider::Cline,
+        AgentProvider::Continue,
+        AgentProvider::CommandCode,
+        AgentProvider::Hermes,
+        AgentProvider::Goose,
+    ] {
+        // A conversation identity can outlive the program that reported it.
+        let mut replay = ready(launch.as_str(), 40, false);
+        replay.observe_provider_start(Some(launch), None);
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+            .unwrap();
+        replay
+            .observe_agent_identity(AgentIdentityObservation::process_inspection(None))
+            .unwrap();
+        draws(&mut replay, b"$ ");
+        assert!(replay.sender_editor_pending());
+
+        replay
+            .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+                AgentProvider::Claude,
+            )))
+            .unwrap();
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProcessLifecycle,
+            ))
+            .unwrap();
+        assert!(replay.sender_editor().is_none(), "{launch:?}");
+        assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
+        assert!(replay.deferred_paste("hello").is_none());
+    }
+}
+
+#[test]
+fn a_replacement_with_a_guarded_editor_must_show_its_own_empty_frame() {
+    let mut replay = ready("cline", 40, false);
+    replay.observe_provider_start(Some(AgentProvider::Cline), None);
+    replay
+        .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+            AgentProvider::CommandCode,
+        )))
+        .unwrap();
+    draws(&mut replay, &recorded("cline", 40, true));
+    assert!(replay.sender_editor_pending());
+    draws(&mut replay, &recorded("command-code", 40, true));
+    assert!(replay.deferred_paste_ready());
+    assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
 }
 
 #[test]
