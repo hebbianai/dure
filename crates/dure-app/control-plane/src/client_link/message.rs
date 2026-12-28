@@ -841,9 +841,8 @@ mod tests {
             let body = body(outcome);
             assert!(
                 body.contains(
-                    "\nIt waits for a person, and `dure send` doesn't answer it: ask the user to, in the Dure app. \
-                     Read a chat child with `dure transcript agent-child-1 --backend build-box`; \
-                     for a terminal child, `dure runs show agent-child-1 --backend build-box` names the Session and workspace for `dure read <session> --workspace <workspace> --backend build-box`.\n\n"
+                    "\nRead it with `dure read agent-child-1 --backend build-box`. Ask the user to answer in the app. `dure send` cannot answer for them. \
+                     For a terminal child, they can also run `dure tui --backend build-box` and select the agent to answer there.\n\n"
                 ),
                 "{body}"
             );

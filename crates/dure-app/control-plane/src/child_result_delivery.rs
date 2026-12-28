@@ -3457,7 +3457,7 @@ mod tests {
         assert_eq!(title, "fix-12 has not started");
         assert_eq!(
             body,
-            "Your child Run **fix-12** has not said that it started: something in its terminal waits for a person.\n\
+            "Your child Run **fix-12** has not reported a start. Even after folder trust, a new account may still ask the user to choose a theme and review the security notes.\n\
              \nRead what it shows with `dure read fix-12`, and ask the user to answer it in its terminal. `dure runs open agent-1 --space SPACE` shows them that terminal in the app. It does no work until then.\n\
              Agent `agent-1` · Run `operation-1` · outcome `input_required`.\n"
         );
