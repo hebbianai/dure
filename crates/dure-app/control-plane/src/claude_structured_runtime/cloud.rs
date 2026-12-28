@@ -361,6 +361,7 @@ impl ClaudeCloud {
                 CommandError::new(error.code(), "This agent needs its original Claude login.")
             })?;
         let mut command = Command::new(&self.program);
+        command.envs(hebbian_bounded_process::person_launch::path_override());
         command.envs(login.values());
         for key in std::env::vars_os()
             .map(|(key, _)| key)
