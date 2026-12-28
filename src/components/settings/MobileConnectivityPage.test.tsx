@@ -113,8 +113,8 @@ afterEach(() => {
 
 it("says on Windows that no phone can connect yet, and offers no pairing (#1954)", async () => {
 	setDesktopPlatform("windows");
-	render(<MobileConnectivityPage />);
-	expect(await screen.findByText(t("settings.hubRelay.notOnWindows"))).toBeTruthy();
+	const { container } = render(<MobileConnectivityPage />);
+	await vi.waitFor(() => expect(container.textContent).toContain(t("settings.hubRelay.notOnWindows")));
 	expect(screen.queryByRole("button", { name: t("settings.mobile.install.pairCta") })).toBeNull();
 	expect(screen.queryByText(t("settings.mobile.subtitle"))).toBeNull();
 });
