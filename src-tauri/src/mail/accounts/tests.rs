@@ -9,6 +9,7 @@ struct Fixture {
     locked: bool,
     refuse_remove: Cell<bool>,
     refuse_write: Cell<bool>,
+    refuse_clear: Cell<bool>,
 }
 
 impl SignInStore for Fixture {
@@ -62,6 +63,9 @@ impl Vault for Fixture {
         Ok(())
     }
     fn clear_index(&self, slot: bool) -> Result<()> {
+        if self.refuse_clear.get() {
+            return Err(STORAGE);
+        }
         self.slots[slot as usize].take();
         Ok(())
     }
@@ -284,4 +288,19 @@ fn disconnect_ends_access_before_the_store_is_writable_and_before_revocation() {
     book.store.refuse_write.set(false);
     book.finish_removal(&id).unwrap();
     assert!(book.rows().is_empty());
+}
+
+#[test]
+fn a_failed_cleanup_can_be_retried_without_restarting_or_restoring_access() {
+    let (mut book, id) = granted();
+    book.store.refuse_clear.set(true);
+    book.edit(&id, |a| a.name = "Updated".into()).unwrap();
+    book.begin_removal(&id).unwrap();
+    assert!(book.save_restrictions(&id).is_err());
+    assert!(!book.find(&id).unwrap().active());
+    book.store.refuse_clear.set(false);
+    book.save_restrictions(&id).unwrap();
+    let reopened = Accounts::open(book.store).unwrap();
+    assert!(reopened.find(&id).unwrap().removing);
+    assert!(!reopened.find(&id).unwrap().active());
 }

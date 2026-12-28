@@ -192,12 +192,17 @@ async fn only_a_private_session_in_a_chosen_project_can_read_the_named_account()
         read(&state, body()).await.unwrap_err().code,
         "backend_operation_unavailable"
     );
+    let mut missing = body();
+    missing["connectionId"] = json!("ff".repeat(16));
+    assert_eq!(
+        read(&state, missing).await.unwrap_err().code,
+        "backend_operation_unavailable"
+    );
     allow(&state);
     for (key, value) in [
         ("projectId", json!("lookup-project")),
         ("action", json!("send")),
         ("threadId", json!("../other")),
-        ("connectionId", json!("ff".repeat(16))),
         (
             "session",
             json!({"sessionId":"worker","workspaceId":"other"}),
@@ -343,6 +348,20 @@ async fn a_service_failure_or_oversize_reply_does_not_ask_to_reconnect() {
         .unwrap();
         assert_eq!(result.unwrap_err().code, code);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn expiration_still_gives_reconnect_guidance_when_the_desktop_withdraws_the_grant() {
+    let (_root, state, _) = connected().await;
+    allow(&state);
+    let mut requests = replace_desktop(&state);
+    let expire = async {
+        let (_, reply) = requests.recv().await.unwrap();
+        assert!(reply.send(Answer::Unavailable).is_ok());
+        state.mail.write().unwrap().clear();
+    };
+    let (result, _) = tokio::join!(read(&state, body()), expire);
+    assert_eq!(result.unwrap_err().code, "backend_operation_unavailable");
 }
 
 #[tokio::test(flavor = "multi_thread")]
