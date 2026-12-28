@@ -204,11 +204,38 @@ pub(super) fn checkout_cleanliness_with_timeout(
         }
         Err(cause) => Err(command_failure(&args, cause)),
         Ok(output) if output.status.success() => {
-            Ok(classify_status_output(path, instance_token, &output.stdout))
+            let status = classify_status_output(path, instance_token, &output.stdout);
+            if status != CheckoutCleanliness::Dirty && has_merge_autostash(path, timeout)? {
+                return Ok(CheckoutCleanliness::Dirty);
+            }
+            Ok(status)
         }
         Ok(_) => Err(GitCheckoutInstanceError::new(
             "worktree_git_failed",
             "git status failed during clean-checkout preflight",
+        )),
+    }
+}
+
+// A merge can leave status clean while the worktree's private ref holds
+// local edits that Git will restore on commit or abort.
+fn has_merge_autostash(path: &Path, timeout: Duration) -> Result<bool, GitCheckoutInstanceError> {
+    let args = [
+        "rev-parse",
+        "--symbolic-full-name",
+        "--verify",
+        "--quiet",
+        "MERGE_AUTOSTASH",
+    ];
+    let output = capture_git_output(path, &args, None, timeout)?;
+    match output.status.code() {
+        // A branch or tag of the same name alone resolves under refs/.
+        // An ambiguous answer still keeps the checkout.
+        Some(0) => Ok(!output.stdout.starts_with(b"refs/")),
+        Some(1) => Ok(false),
+        _ => Err(GitCheckoutInstanceError::new(
+            "worktree_git_failed",
+            "git could not check for a merge autostash",
         )),
     }
 }

@@ -114,6 +114,39 @@ fn only_finished_clean_checkouts_the_product_created_are_offered() {
 }
 
 #[test]
+fn reclaim_preserves_local_edits_autostashed_by_an_unfinished_merge() {
+    let repository = Repository::new();
+    let checkout = repository.finished_checkout("merging");
+    let candidate = offered(&repository, "merging");
+    git(
+        &repository.root,
+        &["commit", "--allow-empty", "-m", "advance"],
+    );
+    let tracked = checkout.join("tracked.txt");
+    fs::write(&tracked, "local edits\n").unwrap();
+    git(
+        &checkout,
+        &["merge", "--autostash", "--no-ff", "--no-commit", "main"],
+    );
+    assert_eq!(git(&checkout, &["status", "--porcelain"]), "");
+    assert_eq!(fs::read_to_string(&tracked).unwrap(), "base\n");
+
+    assert_eq!(
+        reclaim_checkout(&repository.root, &candidate.instance, &[], &[]),
+        GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::Dirty,
+            ignored_files: None,
+        }
+    );
+    git(&checkout, &["merge", "--abort"]);
+    assert_eq!(fs::read_to_string(tracked).unwrap(), "local edits\n");
+
+    git(&checkout, &["restore", "tracked.txt"]);
+    git(&checkout, &["branch", "MERGE_AUTOSTASH"]);
+    assert_eq!(offered(&repository, "merging").hold, None);
+}
+
+#[test]
 fn reclaiming_removes_only_what_is_still_safe_and_keeps_branches() {
     let repository = Repository::new();
     let clean = repository.finished_checkout("clean");
