@@ -1,6 +1,6 @@
 //! A signed desktop offers a snapshot on a dedicated, authenticated local
 //! stream. One query and one answer at a time. Closing, replacing a grant,
-//! cancellation or an ambiguous response tears down this whole registration.
+//! or an ambiguous response tears down this whole registration.
 
 use super::{Connection, Connections, Job, registered};
 use crate::project_catalog::ProjectCatalog;
@@ -82,7 +82,7 @@ pub(crate) async fn register(
     }
     let signed = peer::desktop(desktop.get_ref())?;
     let snapshot = serde_json::from_value(request.body).ok()?;
-    let (send, mut jobs) = mpsc::channel(1);
+    let (send, mut jobs) = super::queue();
     let catalog = crate::projects_catalog_before_effects(state).await.ok()?;
     let _registered = install(&state.mail, snapshot, send, &state.scope_id, &catalog)?;
     let hello = backend_request_response(
@@ -100,7 +100,7 @@ pub(crate) async fn register(
     .ok()?
     .ok()?;
     loop {
-        let (query, mut reply) = tokio::select! {
+        let (query, reply) = tokio::select! {
             biased;
             _ = desktop.read_u8() => return None,
             job = jobs.recv() => job?,
@@ -113,14 +113,15 @@ pub(crate) async fn register(
         {
             return None;
         }
-        let answer = tokio::select! {
-            _ = reply.closed() => return None,
-            result = timeout(crate::REQUEST_DEADLINE, exchange(&mut desktop, &query)) => result.ok()??,
-        };
+        // A caller leaving after its query went out must not cancel the
+        // others. Consume its one answer before starting the next request.
+        let answer = timeout(crate::REQUEST_DEADLINE, exchange(&mut desktop, &query))
+            .await
+            .ok()??;
         if peer::desktop(desktop.get_ref()).as_ref() != Some(&signed) {
             return None;
         }
-        reply.send(answer).ok()?;
+        let _ = reply.send(answer);
     }
 }
 
@@ -230,7 +231,7 @@ mod tests {
         let fixture = tokio::spawn(async move {
             let mut caller = BufReader::new(app);
             for reply in [
-                b"{\"text\":\"Untrusted mail\"}\n".as_slice(),
+                b"{\"messages\":[{\"sender\":\"From\",\"date\":\"Today\",\"text\":\"Untrusted mail\"}]}\n".as_slice(),
                 b"{\"send\":true}\n",
             ] {
                 let line = read_bounded_line(&mut caller).await.unwrap();
@@ -244,7 +245,7 @@ mod tests {
             }
         });
         assert!(
-            matches!(exchange(&mut reader,&query).await,Some(Answer::Text(value)) if value == "Untrusted mail")
+            matches!(exchange(&mut reader,&query).await,Some(Answer::Messages(value)) if value[0].text == "Untrusted mail" && value[0].sender == "From" && value[0].date == "Today")
         );
         assert!(exchange(&mut reader, &query).await.is_none());
         fixture.await.unwrap();

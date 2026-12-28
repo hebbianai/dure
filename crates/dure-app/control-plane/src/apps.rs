@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 
 use dure_app::app_sign_in::{
     ConnectionId,
-    relay::{Action, Answer, Project, Query},
+    relay::{Action, Answer, MAX_HEADER_BYTES, MAX_THREADS, Project, Query, messages_fit},
 };
 use dure_app::{AgentIdV1, AgentSpawnParentV1, DomainStore as _, ProjectIdV1};
 use dure_team::host::{FEATURES, feature::AGENTS};
@@ -35,6 +35,12 @@ pub(super) const CAPABILITY: &str = "apps.read.v1";
 pub(super) type Connections = RwLock<BTreeMap<ConnectionId, Arc<Connection>>>;
 
 pub(super) type Job = (Query, oneshot::Sender<Answer>);
+
+/// A bounded FIFO per desktop. Keep room in the backend's request pool
+/// for other tools even while a mailbox is slow.
+pub(super) fn queue() -> (mpsc::Sender<Job>, mpsc::Receiver<Job>) {
+    mpsc::channel(8)
+}
 
 pub(super) struct Connection {
     pub account: String,
@@ -142,8 +148,16 @@ async fn caller(
     })
 }
 
-fn refused() -> BackendDispatchError {
+fn unavailable() -> BackendDispatchError {
     BackendDispatchError::terminal("apps_read_unavailable")
+}
+
+fn retry() -> BackendDispatchError {
+    BackendDispatchError::retry_same("apps_retry", "mail is busy or temporarily unavailable")
+}
+
+fn too_long() -> BackendDispatchError {
+    BackendDispatchError::terminal("apps_thread_too_long")
 }
 
 pub(super) async fn read(
@@ -151,13 +165,13 @@ pub(super) async fn read(
     peer: Option<&personal_secret::Peer>,
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
-    let peer = peer.ok_or_else(refused)?;
+    let peer = peer.ok_or_else(retry)?;
     let name = request.operation.as_str();
     let capability = match name {
         LIST => "apps.list.v1",
         SEARCH => "apps.search.v1",
         OPERATION => CAPABILITY,
-        _ => return Err(refused()),
+        _ => return Err(retry()),
     };
     if !request
         .expected
@@ -169,18 +183,16 @@ pub(super) async fn read(
             .as_object()
             .is_none_or(|body| body.values().any(Value::is_null))
     {
-        return Err(refused());
+        return Err(retry());
     }
-    let body: Request = serde_json::from_value(request.body.clone()).map_err(|_| refused())?;
+    let body: Request = serde_json::from_value(request.body.clone()).map_err(|_| retry())?;
     if body.schema_version != 1 || !state.is_mutation_authority() {
-        return Err(refused());
+        return Err(retry());
     }
-    let before = caller(state, peer, &body.session)
-        .await
-        .ok_or_else(refused)?;
+    let before = caller(state, peer, &body.session).await.ok_or_else(retry)?;
     let (id, action) = match (name, body.connection_id, body.thread_id, body.query) {
         (LIST, None, None, None) => {
-            let mail = state.mail.read().map_err(|_| refused())?;
+            let mail = state.mail.read().map_err(|_| retry())?;
             let connections = mail
                 .iter()
                 .filter(|(_, connection)| connection.projects.contains(&before.project))
@@ -198,12 +210,12 @@ pub(super) async fn read(
         (OPERATION, Some(id), Some(thread), None) if thread_id(&thread) => {
             (id, Action::Read(thread))
         }
-        _ => return Err(refused()),
+        _ => return Err(retry()),
     };
     let active = || state.mail.read().ok()?.get(&id).cloned();
-    let connection = active().ok_or_else(refused)?;
+    let connection = active().ok_or_else(retry)?;
     if !connection.projects.contains(&before.project) {
-        return Err(refused());
+        return Err(unavailable());
     }
     let job = Query {
         connection_id: id.clone(),
@@ -214,29 +226,38 @@ pub(super) async fn read(
     connection
         .desktop
         .try_send((job, reply))
-        .map_err(|_| refused())?;
-    let answer = receive.await.map_err(|_| refused())?;
+        .map_err(|_| retry())?;
+    let answer = receive.await.map_err(|_| retry())?;
     if caller(state, peer, &body.session).await != Some(before)
         || !state.is_mutation_authority()
         || !active().is_some_and(|now| Arc::ptr_eq(&now, &connection))
     {
-        return Err(refused());
+        return Err(retry());
     }
     let mut result = json!({"schemaVersion":1, "account":connection.account, "connectionId":id});
     match (name, answer) {
-        (OPERATION, Answer::Text(text)) if text.len() <= 256 * 1024 => {
+        (_, Answer::Unavailable) => return Err(unavailable()),
+        (_, Answer::TooLong) => return Err(too_long()),
+        (OPERATION, Answer::Messages(messages)) if !messages.is_empty() => {
+            if !messages_fit(&messages) {
+                return Err(too_long());
+            }
             result["threadId"] = request.body["threadId"].clone();
-            result["text"] = Value::String(text);
+            result["messages"] = json!(messages);
         }
-        (SEARCH, Answer::Threads(items))
-            if items.len() <= 20
-                && items
-                    .iter()
-                    .all(|item| thread_id(&item.id) && item.subject.len() <= 4096) =>
-        {
+        (SEARCH, Answer::Threads(items)) if items.iter().all(|item| thread_id(&item.id)) => {
+            if items.len() > MAX_THREADS
+                || items.iter().any(|item| {
+                    item.subject.len() > MAX_HEADER_BYTES
+                        || item.sender.len() > MAX_HEADER_BYTES
+                        || item.date.len() > MAX_HEADER_BYTES
+                })
+            {
+                return Err(too_long());
+            }
             result["threads"] = json!(items);
         }
-        _ => return Err(refused()),
+        _ => return Err(retry()),
     }
     Ok(result)
 }

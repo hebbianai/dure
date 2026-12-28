@@ -2,8 +2,8 @@
 //! snapshot. A change drops that stream, including any answer still in flight.
 
 use crate::dure_backend_transport::{alone::backend_program, app_root};
-use dure_app::app_sign_in::relay::{Action, Answer, Query, Snapshot, CAPABILITY, REGISTER};
-pub(super) use dure_app::app_sign_in::relay::{Grant, Project};
+use dure_app::app_sign_in::relay::{Action, Query, Snapshot, CAPABILITY, REGISTER};
+pub(super) use dure_app::app_sign_in::relay::{Answer, Grant, Project};
 use dure_backend_client::{
     exchange_alone, local_stream::LocalStream, parse_response, read_bounded_line, request_id,
     selected_profile, serialize_request_alone_in_scope, verify_local_backend_peer, RuntimeConfig,
@@ -50,19 +50,33 @@ pub(super) fn start(app: AppHandle) {
     });
 }
 
+/// A locked store is not an empty set of grants. Retry without requiring
+/// the person to edit a setting, and keep blocking reads off the executor.
+async fn load_snapshot(
+    load: impl Fn() -> Result<Vec<Grant>, &'static str> + Clone + Send + 'static,
+) -> Vec<Grant> {
+    let mut retry = Duration::from_secs(1);
+    loop {
+        if let Ok(Ok(grants)) = spawn_blocking(load.clone()).await {
+            return grants;
+        }
+        sleep(retry).await;
+        retry = (retry * 2).min(Duration::from_secs(60));
+    }
+}
+
 async fn run(app: &AppHandle) {
     let mut retry = Duration::from_secs(1);
     loop {
         let owner = app.clone();
-        if let Ok(Ok(grants)) = spawn_blocking(move || super::snapshot(&owner)).await {
-            if grants.is_empty() {
-                // No socket and no periodic wake while no agent has access.
-                return std::future::pending().await;
-            }
-            if let Ok(Some((profile, stream, snapshot))) = timeout(IO, register(grants)).await {
-                retry = Duration::from_secs(1);
-                let _ = serve(app, profile, stream, snapshot).await;
-            }
+        let grants = load_snapshot(move || super::snapshot(&owner)).await;
+        if grants.is_empty() {
+            // No socket and no periodic wake while no agent has access.
+            return std::future::pending().await;
+        }
+        if let Ok(Some((profile, stream, snapshot))) = timeout(IO, register(grants)).await {
+            retry = Duration::from_secs(1);
+            let _ = serve(app, profile, stream, snapshot).await;
         }
         sleep(retry).await;
         retry = (retry * 2).min(Duration::from_secs(60));
@@ -236,10 +250,9 @@ fn answer(app: &AppHandle, query: Query) -> Answer {
     let id = &query.connection_id;
     let project = &query.project;
     match query.action {
-        Action::Read(thread) => super::get_thread(app, id, project, &thread).map(Answer::Text),
-        Action::Search(text) => super::search_threads(app, id, project, &text).map(Answer::Threads),
+        Action::Read(thread) => super::get_thread(app, id, project, &thread),
+        Action::Search(text) => super::search_threads(app, id, project, &text),
     }
-    .unwrap_or(Answer::Unavailable)
 }
 
 #[cfg(test)]
@@ -247,21 +260,50 @@ mod tests {
     use super::*;
     use dure_app::app_sign_in::ConnectionId;
 
-    #[test]
-    fn switching_the_local_profile_does_not_republish_a_grant_for_the_same_slug() {
-        let chosen = Project {
+    fn chosen() -> Project {
+        Project {
             id: dure_app::ProjectIdV1::new("studio").unwrap(),
             scope_id: "first".into(),
             root_id: "folder".into(),
             repository_id: "repository".into(),
+        }
+    }
+
+    fn grants() -> Vec<Grant> {
+        vec![Grant {
+            account: "Private".into(),
+            connection_id: ConnectionId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+            projects: [chosen()].into(),
+        }]
+    }
+
+    #[tokio::test]
+    async fn a_temporarily_locked_store_recovers_without_an_edit_or_another_signal() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
         };
-        let grants = || {
-            vec![Grant {
-                account: "Private".into(),
-                connection_id: ConnectionId::parse("0123456789abcdef0123456789abcdef").unwrap(),
-                projects: [chosen.clone()].into(),
-            }]
+        let reads = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&reads);
+        let load = move || {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err("locked")
+            } else {
+                Ok(grants())
+            }
         };
+        let snapshot = timeout(Duration::from_secs(5), load_snapshot(load))
+            .await
+            .unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert_eq!(snapshot.len(), 1);
+        assert!(snapshot[0].projects.contains(&chosen()));
+        assert!(load_snapshot(|| Ok(Vec::new())).await.is_empty());
+    }
+
+    #[test]
+    fn switching_the_local_profile_does_not_republish_a_grant_for_the_same_slug() {
+        let chosen = chosen();
         let catalog = |project| [(project, "Studio".to_owned())];
         let other = Project {
             scope_id: "second".into(),

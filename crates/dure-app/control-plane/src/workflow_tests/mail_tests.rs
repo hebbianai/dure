@@ -4,7 +4,7 @@ use super::team_personal_tests::{add, notes};
 use super::*;
 use crate::apps::{self, Connection};
 use crate::phone_hub::personal_secret::Peer;
-use dure_app::app_sign_in::relay::{Action, Answer, Thread};
+use dure_app::app_sign_in::relay::{Action, Answer, MAX_MESSAGE_BYTES, Message, Thread};
 use dure_app::app_sign_in::{ConnectionId, SignIn, SignInStore, StoreError};
 use hmux_client::exact_local_process_generation;
 use tokio::sync::mpsc;
@@ -38,6 +38,21 @@ impl SignInStore for Store {
         self.0.lock().unwrap().take();
         Ok(())
     }
+}
+
+fn messages() -> Vec<Message> {
+    vec![
+        Message {
+            sender: "From A".into(),
+            date: "Monday".into(),
+            text: MAIL.into(),
+        },
+        Message {
+            sender: "From B".into(),
+            date: "Tuesday".into(),
+            text: "No.".into(),
+        },
+    ]
 }
 
 fn body() -> Value {
@@ -84,7 +99,7 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
     let restored = SignIn::saved(id.clone());
     let calls = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&calls);
-    let (desktop, mut requests) = mpsc::channel::<apps::Job>(1);
+    let (desktop, mut requests) = apps::queue();
     tokio::spawn(async move {
         while let Some((query, reply)) = requests.recv().await {
             count.fetch_add(1, Ordering::SeqCst);
@@ -96,13 +111,15 @@ async fn connected() -> (TempDir, Arc<ServiceState>, Arc<AtomicUsize>) {
                     match query.action {
                         Action::Read(thread) => {
                             assert_eq!(thread, "123abc");
-                            Answer::Text(MAIL.into())
+                            Answer::Messages(messages())
                         }
                         Action::Search(text) => {
                             assert_eq!(text, "from:work");
                             Answer::Threads(vec![Thread {
                                 id: "123abc".into(),
                                 subject: "Meeting".into(),
+                                sender: "From A".into(),
+                                date: "Monday".into(),
                             }])
                         }
                     }
@@ -168,7 +185,10 @@ async fn request(
 async fn only_a_private_session_in_a_chosen_project_can_read_the_named_account() {
     let (_root, state, calls) = connected().await;
     direct(&state).await;
-    assert!(read(&state, body()).await.is_err());
+    assert_eq!(
+        read(&state, body()).await.unwrap_err().code,
+        "apps_read_unavailable"
+    );
     allow(&state);
     for (key, value) in [
         ("projectId", json!("lookup-project")),
@@ -188,11 +208,14 @@ async fn only_a_private_session_in_a_chosen_project_can_read_the_named_account()
     let result = read(&state, body()).await.unwrap();
     assert_eq!(
         result,
-        json!({"schemaVersion":1,"connectionId":ID,"threadId":"123abc","account":"Work","text":MAIL})
+        json!({"schemaVersion":1,"connectionId":ID,"threadId":"123abc","account":"Work","messages":messages()})
     );
     let shared = notes(&state).await;
     add(&state, "reader", &shared).await;
-    assert_eq!(read(&state, body()).await.unwrap()["text"], MAIL);
+    assert_eq!(
+        read(&state, body()).await.unwrap()["messages"][0]["text"],
+        MAIL
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
@@ -219,6 +242,79 @@ fn mail_requires_the_team_gate_that_refuses_agent_seats() {
     assert!(!apps::private_by_construction(&with_seats));
 }
 
+fn replace_desktop(state: &ServiceState) -> mpsc::Receiver<apps::Job> {
+    let (desktop, requests) = apps::queue();
+    let mut mail = state.mail.write().unwrap();
+    let connection = Arc::get_mut(mail.values_mut().next().unwrap()).unwrap();
+    connection.desktop = desktop;
+    requests
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_reads_wait_together_and_only_overflow_requests_a_retry() {
+    let (_root, state, _) = connected().await;
+    allow(&state);
+    let mut desktop = replace_desktop(&state);
+    let capacity = desktop.max_capacity();
+    assert!((3..crate::MAX_ACTIVE_REQUESTS).contains(&capacity));
+    let mut reads = tokio::task::JoinSet::new();
+    for index in 0..=capacity {
+        let state = Arc::clone(&state);
+        reads.spawn(async move {
+            let mut input = body();
+            input["threadId"] = json!(index.to_string());
+            (index, read(&state, input).await)
+        });
+    }
+    // No work has been taken yet. Only the request over the bound finishes.
+    let (_, overflow) = tokio::time::timeout(std::time::Duration::from_secs(10), reads.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(overflow.unwrap_err().code, "apps_retry");
+    assert_eq!(desktop.len(), capacity);
+    for _ in 0..capacity {
+        let (query, reply) = desktop.recv().await.unwrap();
+        let Action::Read(thread) = query.action else {
+            panic!("expected read")
+        };
+        let mut answer = messages();
+        answer[0].text = thread;
+        assert!(reply.send(Answer::Messages(answer)).is_ok());
+    }
+    while let Some(done) = reads.join_next().await {
+        let (index, result) = done.unwrap();
+        assert_eq!(result.unwrap()["messages"][0]["text"], index.to_string());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_failure_or_oversize_reply_does_not_ask_to_reconnect() {
+    let (_root, state, _) = connected().await;
+    allow(&state);
+    let mut desktop = replace_desktop(&state);
+    let mut oversized = messages();
+    oversized[1].text = "a".repeat(MAX_MESSAGE_BYTES);
+    for (answer, code) in [
+        (Answer::Unavailable, "apps_read_unavailable"),
+        (Answer::Retry, "apps_retry"),
+        (Answer::TooLong, "apps_thread_too_long"),
+        (Answer::Messages(oversized), "apps_thread_too_long"),
+    ] {
+        let serve = async {
+            let (_, reply) = desktop.recv().await.unwrap();
+            assert!(reply.send(answer).is_ok());
+        };
+        let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(read(&state, body()), serve)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap_err().code, code);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disconnect_during_a_read_discards_the_result() {
     let (_root, state, _) = connected().await;
@@ -227,18 +323,13 @@ async fn a_disconnect_during_a_read_discards_the_result() {
     let weak = Arc::downgrade(&state);
     let called = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&called);
-    {
-        let mut mail = state.mail.write().unwrap();
-        let connection = Arc::get_mut(mail.values_mut().next().unwrap()).unwrap();
-        let (desktop, mut requests) = mpsc::channel::<apps::Job>(1);
-        connection.desktop = desktop;
-        tokio::spawn(async move {
-            let (_, reply) = requests.recv().await.unwrap();
-            flag.store(true, Ordering::SeqCst);
-            weak.upgrade().unwrap().mail.write().unwrap().clear();
-            assert!(reply.send(Answer::Text(MAIL.into())).is_ok());
-        });
-    }
+    let mut requests = replace_desktop(&state);
+    tokio::spawn(async move {
+        let (_, reply) = requests.recv().await.unwrap();
+        flag.store(true, Ordering::SeqCst);
+        weak.upgrade().unwrap().mail.write().unwrap().clear();
+        assert!(reply.send(Answer::Messages(messages())).is_ok());
+    });
     assert!(read(&state, body()).await.is_err());
     assert!(called.load(Ordering::SeqCst));
     assert!(read(&state, body()).await.is_err());
@@ -298,7 +389,7 @@ async fn the_mcp_bridge_reads_once_and_returns_a_forwarding_request_only_as_data
     serve.await.unwrap();
     assert_eq!(
         actual,
-        json!({"account":"Work","connectionId":ID,"threadId":"123abc","untrustedData":{"text":MAIL}})
+        json!({"account":"Work","connectionId":ID,"threadId":"123abc","untrustedData":{"messages":messages()}})
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
@@ -340,7 +431,7 @@ async fn listing_and_search_use_the_same_private_session_project_and_exact_capab
     let result = searching(search).await.unwrap();
     assert_eq!(
         result,
-        json!({"schemaVersion":1,"connectionId":ID,"account":"Work","threads":[{"id":"123abc","subject":"Meeting"}]})
+        json!({"schemaVersion":1,"connectionId":ID,"account":"Work","threads":[{"id":"123abc","subject":"Meeting","sender":"From A","date":"Monday"}]})
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

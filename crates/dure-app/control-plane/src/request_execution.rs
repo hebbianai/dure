@@ -129,6 +129,12 @@ pub(super) fn policy_for(
             response_deadline: workflow_deadline,
             action: ResponseDeadlineAction::FinishJournaledOperation,
         },
+        // The desktop serves one request at a time. Allow the bounded
+        // queue to drain but skip requests whose clients have left.
+        operation if crate::apps::operation(operation) => RequestExecutionPolicy {
+            response_deadline: workflow_deadline,
+            action: ResponseDeadlineAction::CancelWithClient,
+        },
         _ => RequestExecutionPolicy {
             response_deadline: request_deadline,
             action: ResponseDeadlineAction::CancelOperation,
@@ -249,6 +255,17 @@ mod tests {
                 policy_for(quick, request, workflow).response_deadline,
                 request
             );
+        }
+    }
+
+    #[test]
+    fn queued_mail_reads_can_wait_for_the_desktop_only_while_the_agent_is_listening() {
+        let request = Duration::from_secs(20);
+        let workflow = Duration::from_secs(180);
+        for operation in ["apps.read", "apps.search"] {
+            let policy = policy_for(operation, request, workflow);
+            assert_eq!(policy.action, ResponseDeadlineAction::CancelWithClient);
+            assert_eq!(policy.response_deadline, workflow);
         }
     }
 
