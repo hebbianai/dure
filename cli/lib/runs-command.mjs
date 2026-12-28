@@ -34,6 +34,7 @@ import { AGENT_LIFECYCLE_MODES, formatAgentLifecycle, formatRunLifecycleLine, re
 import { firstPromptLines } from "./run-first-prompt.mjs";
 import { cloudResumeRefusal, collectRunLaunch, formatLastStart, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatTurnModel, readTurnModels } from "./agent-turn-model.mjs";
+import { formatWaitingMessages, readWaitingMessages } from "./agent-waiting-messages.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
@@ -105,12 +106,12 @@ that (runtime.projectionContext.lastStart in --json).
 For Claude and Codex it names the model and effort the agent's latest turn ran on, as
 the provider recorded them, and warns when that is not the model the agent is set to
 (turnModel in --json: latestTurn, selected, and differs for the warning).
-For a Run that did not launch, show names the launch state, the stage and the error,
-and says when it waits for the person to trust its folder (launch in --json). It
-prints the open, switch-account and resume commands only for an Agent whose runtime
-the backend has recorded, as they are refused without one.
-Switch-account and resume read such an Agent's runtime once more before they refuse,
-and go on if the backend has recorded it since; otherwise they say how far its launch got.
+It counts messages that wait behind a handover or may not have arrived (waitingMessages in --json).
+For a Run that did not launch, show names the launch state, the stage and the error, and says when it
+waits for the person to trust its folder (launch in --json). It prints the open, switch-account and
+resume commands only for an Agent whose runtime the backend has recorded, as they are refused without
+one. Switch-account and resume read such an Agent's runtime once more before they refuse, and go on if
+the backend has recorded it since; otherwise they say how far its launch got.
 List shows recovery (on/off) and current liveness (alive/resting/exited); either is
 unknown when its backend cannot report it. These are recovery and liveness in --json.
 An agent that rests was stopped while idle and keeps its conversation; LIVE says for
@@ -637,7 +638,8 @@ export async function collectRunsCommand({
         named: (entry) => withSelector(registry, entry) });
       const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...launch, ...manager, ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
+        ...launch, ...manager, ...await readWaitingMessages(backend, selected.agentId, { requestBackend }),
+        ...(turnModel && { turnModel }), ...(refused && { resumeRefusal: refused }),
         ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
@@ -872,7 +874,7 @@ function formatRun(report, reference, nowMs) {
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report, reference),
-    ...formatLastStart(runtime, nowMs),
+    ...formatLastStart(runtime, nowMs), ...formatWaitingMessages(report.waitingMessages),
     ...formatTurnModel(report.turnModel, nowMs),
     ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
     ...(run ? [
