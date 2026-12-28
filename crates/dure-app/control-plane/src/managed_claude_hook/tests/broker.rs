@@ -265,21 +265,11 @@ async fn a_runtime_that_cannot_run_is_unavailable() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_timed_out_broker_report_kills_the_runtime_child() {
-    use crate::workflow_tests::hmux_query::{KillOnDrop, unix_process_alive};
+    use crate::workflow_tests::hmux_query::blocked_worker::Worker;
 
     let directory = tempfile::tempdir().unwrap();
     let runtime = directory.path().join("hmux-runtime");
-    let pid_file = directory.path().join("runtime.pid");
-    let pid_tmp = directory.path().join("runtime.pid.tmp");
-    write_fixture_executable(
-        &runtime,
-        format!(
-            "#!/bin/sh\necho $$ > '{}'\nmv '{}' '{}'\ncat >/dev/null\nexec sleep 30\n",
-            pid_tmp.display(),
-            pid_tmp.display(),
-            pid_file.display(),
-        ),
-    );
+    let mut worker = Worker::fixture(&runtime, "cat >/dev/null\nworker");
     let event = serde_json::json!({ "hook_event_name": "Stop", "session_id": "c1" });
     let deadline = Instant::now() + Duration::from_secs(2);
     let result = report_to_broker(
@@ -296,22 +286,6 @@ async fn a_timed_out_broker_report_kills_the_runtime_child() {
         matches!(result, Err(HookFailure::Timeout)),
         "expected HookFailure::Timeout, got {result:?}"
     );
-    let wait_until = Instant::now() + Duration::from_secs(2);
-    while !pid_file.exists() && Instant::now() < wait_until {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let pid: u32 = fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let _guard = KillOnDrop(pid);
-    let exit_deadline = Instant::now() + Duration::from_secs(2);
-    while unix_process_alive(pid) && Instant::now() < exit_deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        !unix_process_alive(pid),
-        "timed-out broker left hmux-runtime pid {pid} alive"
-    );
+    let pid = worker.ready().await;
+    worker.assert_stopped(pid).await;
 }

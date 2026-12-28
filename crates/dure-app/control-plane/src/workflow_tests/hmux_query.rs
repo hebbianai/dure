@@ -83,102 +83,128 @@ impl QueryLock {
 }
 
 #[cfg(unix)]
-pub(crate) fn unix_process_alive(pid: u32) -> bool {
-    let Ok(raw) = i32::try_from(pid) else {
-        return false;
-    };
-    if raw <= 0 {
-        return false;
-    }
-    // SAFETY: kill with signal 0 only checks process existence.
-    if unsafe { libc::kill(raw, 0) } != 0 {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        && let Some(end) = stat.rfind(')')
-        && stat.as_bytes().get(end + 2) == Some(&b'Z')
-    {
-        return false;
-    }
-    true
-}
+pub(crate) mod blocked_worker {
+    use crate::fixture_executable::write_fixture_executable;
+    use crate::workflow_tests::HANG_DEADLINE;
+    use std::path::Path;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::net::unix::pipe;
+    use tokio::time::timeout;
 
-#[cfg(unix)]
-pub(crate) struct KillOnDrop(pub(crate) u32);
+    /// The worker announces itself, then waits for the test to close its input.
+    /// Only a survivor can reply. A killed worker leaves EOF even as a zombie.
+    pub(crate) struct Worker {
+        release: pipe::Sender,
+        status: BufReader<pipe::Receiver>,
+        // Hold the opposite ends open until the shell has opened both FIFOs.
+        ends: (pipe::Receiver, pipe::Sender),
+    }
 
-#[cfg(unix)]
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        if let Ok(raw) = i32::try_from(self.0)
-            && raw > 0
-        {
-            // SAFETY: best-effort cleanup of fixture descendant.
-            unsafe {
-                libc::kill(raw, libc::SIGKILL);
+    impl Worker {
+        pub(crate) fn fixture(program: &Path, script: &str) -> Self {
+            let root = program.parent().unwrap();
+            let release = root.join("release");
+            let status = root.join("status");
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .args([&release, &status])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            write_fixture_executable(
+                program,
+                format!(
+                    r#"#!/bin/sh
+dir=${{0%/*}}
+worker() {{
+    exec /bin/sh -c 'echo $$; read -r line || printf survived' <"$dir/release" >"$dir/status"
+}}
+{script}
+"#
+                ),
+            );
+            let pipes = pipe::OpenOptions::new();
+            let reader = pipes.open_receiver(&release).unwrap();
+            let status_reader = pipes.open_receiver(&status).unwrap();
+            Self {
+                release: pipes.open_sender(release).unwrap(),
+                status: BufReader::new(status_reader),
+                ends: (reader, pipes.open_sender(status).unwrap()),
             }
         }
+
+        pub(crate) async fn ready(&mut self) -> u32 {
+            let mut pid = String::new();
+            timeout(HANG_DEADLINE, self.status.read_line(&mut pid))
+                .await
+                .expect("fixture worker did not start")
+                .unwrap();
+            pid.trim().parse().unwrap()
+        }
+
+        pub(crate) async fn assert_stopped(mut self, pid: u32) {
+            // Snapshot before releasing a survivor. The PID is only diagnostic.
+            #[cfg(target_os = "linux")]
+            let state = linux_state(pid);
+            #[cfg(not(target_os = "linux"))]
+            let state = "";
+            drop(self.ends);
+            drop(self.release);
+            let reply = timeout(Duration::from_secs(2), self.status.read(&mut [0])).await;
+            assert!(
+                matches!(reply, Ok(Ok(0))),
+                "expected EOF from timed-out worker {pid}, got {reply:?}. {state}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_state(pid: u32) -> String {
+        const PF_EXITING: u64 = 0x4;
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).map(|status| {
+            let pending = status
+                .lines()
+                .filter_map(|line| {
+                    line.strip_prefix("SigPnd:")
+                        .or_else(|| line.strip_prefix("ShdPnd:"))
+                })
+                .filter_map(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+                .any(|mask| mask & (1 << (libc::SIGKILL - 1)) != 0);
+            format!("SIGKILL pending={pending}")
+        });
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).map(|stat| {
+            let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+            let state = fields.next()?;
+            let group = fields.nth(1)?;
+            let flags = fields.nth(3)?.parse::<u64>().ok()?;
+            Some(format!(
+                "state={state} group={group} PF_EXITING={}",
+                flags & PF_EXITING != 0
+            ))
+        });
+        format!("stat={stat:?} status={status:?}")
     }
 }
 
 #[cfg(unix)]
 mod process_group_tests {
-    use super::{KillOnDrop, QUERY_TIMEOUT, unix_process_alive};
-    use crate::fixture_executable::write_fixture_executable;
+    use super::{QUERY_TIMEOUT, blocked_worker::Worker};
+    use crate::workflow_tests::{HANG_DEADLINE, clock_advances};
     use crate::{
-        HmuxSessionInspectionFailure, HmuxStopFence, HmuxToolchainIdentity,
-        query_hmux_with_lifecycle,
+        HmuxSessionInspectionFailure, HmuxStopFence, query_hmux_with_lifecycle,
+        resolve_hmux_toolchain_identity,
     };
-    use sha2::{Digest, Sha256};
-    use std::fs;
-    use std::os::unix::fs::MetadataExt;
-    use std::time::{Duration, Instant, UNIX_EPOCH};
 
-    /// Timing out an `hmux` query must tear down `hmux` AND its child discovery
-    /// worker process group rather than leaving the descendant orphaned (#4912).
+    /// Timing out an Hmux query must also stop its discovery worker (#4912).
     #[tokio::test]
     async fn hmux_query_timeout_kills_grandchild_process_group() {
         let directory = tempfile::tempdir().unwrap();
-        let discovery = directory.path().join("discovery");
-        fs::create_dir_all(&discovery).unwrap();
         let fake_hmux = directory.path().join("fake-hmux");
-        let gc_pid_file = directory.path().join("gc.pid");
-        let gc_pid_tmp = directory.path().join("gc.pid.tmp");
-        write_fixture_executable(
-            &fake_hmux,
-            format!(
-                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nmv '{}' '{}'\nwait\n",
-                gc_pid_tmp.display(),
-                gc_pid_tmp.display(),
-                gc_pid_file.display(),
-            ),
-        );
-        let bytes = fs::read(&fake_hmux).unwrap();
-        let sha256 = format!("{:x}", Sha256::digest(&bytes));
-        let meta = fs::metadata(&fake_hmux).unwrap();
-        let modified = meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
-        let disc_meta = fs::metadata(&discovery).unwrap();
-        let identity = HmuxToolchainIdentity {
-            executable_path: fake_hmux.clone(),
-            executable_device: meta.dev().to_string(),
-            executable_inode: meta.ino().to_string(),
-            executable_size: meta.len().to_string(),
-            executable_modified: format!("{}:{}", modified.as_secs(), modified.subsec_nanos()),
-            executable_sha256: sha256.clone(),
-            runtime_executable_path: fake_hmux,
-            runtime_executable_device: meta.dev().to_string(),
-            runtime_executable_inode: meta.ino().to_string(),
-            runtime_executable_size: meta.len().to_string(),
-            runtime_executable_modified: format!(
-                "{}:{}",
-                modified.as_secs(),
-                modified.subsec_nanos()
-            ),
-            runtime_executable_sha256: sha256,
-            discovery_root: discovery,
-            discovery_device: disc_meta.dev().to_string(),
-            discovery_inode: disc_meta.ino().to_string(),
-        };
+        let mut worker = Worker::fixture(&fake_hmux, "worker &\nwait");
+        let identity =
+            resolve_hmux_toolchain_identity(&fake_hmux, &fake_hmux, directory.path()).unwrap();
         let fence = HmuxStopFence {
             runner_principal: "p".into(),
             runner_instance: "i".into(),
@@ -186,33 +212,21 @@ mod process_group_tests {
             host_instance_id: "h".into(),
             terminal_epoch: "t".into(),
         };
-        let outcome = QUERY_TIMEOUT
-            .scope(
-                Duration::from_millis(1_500),
-                query_hmux_with_lifecycle(&identity, "s1", "w1", &fence, false),
-            )
-            .await;
+        // Once the worker answers, expire the query on the virtual clock.
+        let query = QUERY_TIMEOUT.scope(
+            HANG_DEADLINE,
+            query_hmux_with_lifecycle(&identity, "s1", "w1", &fence, false),
+        );
+        tokio::pin!(query);
+        let pid = tokio::select! {
+            _ = &mut query => panic!("query ended before the discovery worker was ready"),
+            pid = worker.ready() => pid,
+        };
+        clock_advances(HANG_DEADLINE).await;
         assert!(matches!(
-            outcome,
+            query.await,
             Err(HmuxSessionInspectionFailure::DescriptorTimeout)
         ));
-        let wait_until = Instant::now() + Duration::from_secs(2);
-        while !gc_pid_file.exists() && Instant::now() < wait_until {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let gc_pid: u32 = fs::read_to_string(&gc_pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let _guard = KillOnDrop(gc_pid);
-        let exit_deadline = Instant::now() + Duration::from_secs(2);
-        while unix_process_alive(gc_pid) && Instant::now() < exit_deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(
-            !unix_process_alive(gc_pid),
-            "timed-out hmux query left grandchild pid {gc_pid} alive"
-        );
+        worker.assert_stopped(pid).await;
     }
 }
