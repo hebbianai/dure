@@ -367,16 +367,28 @@ checked commit and links to failed checks. `--json` keeps `pullRequests[].checks
 even after a close or merge. A repository the backend can't ask about gets
 one line saying why.
 
-`dure runs follow-checks NAME` shows the agent, branch, open pull requests
-and whether Dure tells the agent about failed checks. It is off by default.
-The agent needs its own branch. Dure skips the repository's default branch
-once GitHub identifies it. Add `on` even before a pull request opens,
-or `off` to stop and cancel any message still waiting. Dure
-sends one message per failing commit on each open pull request, including
-a failure that still stands when you switch it on. A new commit, changed
-checks, a close, a merge or the end of the watch cancels a waiting message.
-If Dure cancels it and the failure returns, Dure can send it again, even
-after a reopening.
+Use `dure runs follow-pr NAME` to see the agent's branch, open pull requests
+and whether following is on. It starts off. Add `on` to start, even before a
+pull request opens, or `off` to stop and cancel waiting messages. The agent
+needs its own branch. Dure skips the default branch once GitHub identifies it.
+`follow-checks` is another name for the same switch. Older backends follow
+checks only (`reviewsSupported: false` in the command's JSON).
+
+Dure reports failed checks once per commit, including a failure that still
+stands when you turn following on. A new commit or a change in checks cancels
+a waiting failure. If that failure returns, Dure can send it again.
+Dure sends links to reviews by people who can push to the repository when
+they ask for changes or leave comments. It skips the pull request author and
+the GitHub account Dure uses. Check other reviews in `dure runs show NAME`.
+Bot reviews appear there and never wake the agent.
+Dure groups new feedback from the ten latest reviews and up to ten reviewers’
+latest approvals or requests for changes. When you turn following on, it
+includes each reviewer’s latest standing request for changes. After that,
+Dure reports each new request, even from the same person. A later approval
+by that person cancels their waiting requests. A comment or a push leaves
+them in place. Dismissing a review cancels its waiting message and those of
+that person’s earlier requests. Closing or merging the pull request ends
+both kinds of delivery.
 A message you cancel stays cancelled. While GitHub cannot answer, Dure
 leaves queued messages in place and waits before sending anything new.
 The message waits for the next turn and wakes a resting agent. It grants
