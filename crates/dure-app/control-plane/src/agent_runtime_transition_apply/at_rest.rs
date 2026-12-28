@@ -358,6 +358,12 @@ pub(super) async fn projected(
 /// says them (#2961). It only reads: it asks for no change, so it never ends
 /// work and never starts an Agent. Without a reason nothing it can name holds
 /// the change: none waits, the Agent rests or has ended, or can't be read.
+///
+/// Where a restart may end the background work of a terminal Agent now,
+/// `backgroundProcesses` names the processes such a restart stops when it
+/// carries them back as `stopProcesses` (#4681), also where no change waits.
+/// It is left out when there are none, or they can't be told. Beside it,
+/// `moreBackgroundProcesses` counts those it doesn't stop, if any.
 pub(crate) async fn holding(
     state: &ServiceState,
     body: AgentRuntimeInspectBodyV1,
@@ -373,6 +379,18 @@ pub(crate) async fn holding(
         )
     };
     let now = clock_at_least(0)?;
+    let terminal = match &observed {
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+            selection,
+            authority,
+        } => match &**authority {
+            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                Some((selection.clone(), authority.clone()))
+            }
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
+        },
+        _ => None,
+    };
     // The session is asked without the lock: a try at its Agent's rest
     // finds the lock free.
     let refusal = match (change, observed) {
@@ -387,7 +405,22 @@ pub(crate) async fn holding(
     };
     let mut answer =
         serde_json::json!({ "schemaVersion": AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 });
-    if let Some(refusal) = refusal.filter(|refusal| waits_on(refusal_reason(refusal))) {
+    let refusal = refusal.filter(|refusal| waits_on(refusal_reason(refusal)));
+    let ends_no_work = refusal
+        .as_ref()
+        .is_some_and(|refusal| refusal_reason(refusal) != AgentBusyReason::BackgroundWork.code());
+    if let Some((source, authority)) = terminal.filter(|_| !ends_no_work) {
+        let (named, more) = background_processes(state, &source, &authority).await;
+        if !named.is_empty()
+            && let Ok(named) = serde_json::to_value(named)
+        {
+            answer["backgroundProcesses"] = named;
+            if more > 0 {
+                answer["moreBackgroundProcesses"] = more.into();
+            }
+        }
+    }
+    if let Some(refusal) = refusal {
         answer["reasonCode"] = refusal_reason(&refusal).into();
         if let Some(work) = refusal
             .details
@@ -398,6 +431,23 @@ pub(crate) async fn holding(
         }
     }
     Ok(answer)
+}
+
+/// The processes a restart of `source` that ends its background work would
+/// stop, while it would be admitted (`stopBackgroundWork`).
+async fn background_processes(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: &dure_app::AgentCheckpointBindingAuthorityV1,
+) -> (Vec<left_work::NamedProcessV1>, usize) {
+    let Ok(inspection) = inspect_native_source(state, source, authority).await else {
+        return Default::default();
+    };
+    let admitted = inspection.is_stop_boundary() || inspection.is_settled_with_background_work();
+    match inspection.live_provider_process().filter(|_| admitted) {
+        Some(provider) => left_work::named(state, provider).await,
+        None => Default::default(),
+    }
 }
 
 /// The busy refusal `change` would get from `source` now, if any.
@@ -658,6 +708,7 @@ pub(crate) async fn ask(
     } else {
         kept_wish
     };
+    let asked_launch = body.target_launch_selection.clone();
     let kept = match apply_marked(
         state,
         attempt_id,
@@ -688,7 +739,7 @@ pub(crate) async fn ask(
         }
         Ok(Applied::Kept(kept)) => *kept,
         Ok(Applied::TargetRefused(error)) => return Err(error),
-        Err(error) => match kept_by_its_stop(state, &idempotency_key, error).await? {
+        Err(error) => match kept_by_its_stop(state, &idempotency_key, asked_launch, error).await? {
             Ok(kept) => kept,
             Err(error) => return Err(error),
         },
@@ -768,10 +819,13 @@ async fn limit_stood_at(
 }
 
 /// The source a stop kept busy, from the journal the request admitted while
-/// its Agent seemed at rest: the second busy answer a change waits after.
+/// its Agent seemed at rest: the second busy answer a change waits after. It
+/// chose the model and effort of `asked_launch`, or none: the journal of a move
+/// into Chat can name the ones its conversation last ran on (#1925).
 async fn kept_by_its_stop(
     state: &ServiceState,
     idempotency_key: &str,
+    asked_launch: Option<AgentRuntimeLaunchSelectionV1>,
     error: crate::BackendDispatchError,
 ) -> Result<Result<KeptSource, crate::BackendDispatchError>, String> {
     if !crate::agent_runtime_stop_boundary::retained_reason(&error).is_some_and(waits_on) {
@@ -796,12 +850,15 @@ async fn kept_by_its_stop(
     Ok(match waitable {
         Some(journal) => {
             let intent = journal.intent;
+            let launch = asked_launch.unwrap_or_else(|| {
+                AgentRuntimeAtRestChoiceV1::default().launch_over(&intent.source)
+            });
             Ok(KeptSource {
                 choice: AgentRuntimeAtRestChoiceV1::between(
                     &intent.source,
                     intent.target_interaction_profile,
                     &intent.target_execution_profile,
-                    &intent.effective_launch_selection(),
+                    &launch,
                 ),
                 source: intent.source,
                 refusal: error,
@@ -1197,7 +1254,10 @@ async fn body_over(
         share_conversations: change.shares_conversations,
         target_execution_profile,
         target_provider_id: None,
-        target_launch_selection: Some(change.choice.launch_over(source)),
+        // Without a model or effort of its choice, the Agent keeps what it
+        // last ran on, as in a change that doesn't wait.
+        target_launch_selection: (change.choice.model.is_some() || change.choice.effort.is_some())
+            .then(|| change.choice.launch_over(source)),
     })
 }
 
@@ -1356,11 +1416,8 @@ async fn go_back(
         share_conversations: false,
         target_execution_profile: None,
         target_provider_id: None,
-        target_launch_selection: Some(AgentRuntimeLaunchSelectionV1 {
-            model: source.model.clone(),
-            effort: source.effort.clone(),
-            permission_mode: None,
-        }),
+        // Its terminal starts with what the conversation last ran on.
+        target_launch_selection: None,
     };
     let attempt_id = format!("{}:{}:back", change.change_id, change.tries);
     if let Err(error) = Box::pin(apply_marked(

@@ -72,9 +72,16 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** The model the agent can go on with while it stands on its model group's
 	 * limit (#4621), as its computer chose it. */
 	readonly goOnWithModel?: SessionPresentation["goOnWithModel"];
+	/** Its change to such a model waits, and for what (#4621). */
+	readonly modelChangeWaits?: SessionPresentation["modelChangeWaits"];
+	/** It changed to such a model and the message to go on didn't reach it
+	 * (#4621). */
+	readonly goOnUntold?: SessionPresentation["goOnUntold"];
 	/** Since when the agent rests (#3928), as its computer says: a message
 	 * wakes it. */
 	readonly restingSinceMs?: number;
+	/** The hub last saw this session resting, so going offline must not show it as ended. */
+	readonly rememberedResting?: true;
 	readonly settledAtMs?: SessionPresentation["settledAtMs"];
 	readonly stoppedAtMs?: SessionPresentation["stoppedAtMs"];
 	/** Nobody knows yet how the agent's last turn in a cloud ended, as its
@@ -179,7 +186,7 @@ export type SentReadMarks = ReadonlyMap<string, number>;
 /** The agent a row's read mark is of: its own, or a chat-owned row's. */
 export function markedAgentId(view: HomeRow): string | undefined {
 	const source = view.row.source;
-	if (source.kind !== "hub") return undefined;
+	if (source.kind !== "hub") return source.holder ? view.agentId : undefined;
 	return view.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
 }
 
@@ -392,13 +399,15 @@ function unreported(
  * answers.
  */
 export function homeRowDisplayState(
-	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy" | "continuesAtMs" | "restingSinceMs">,
+	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy" | "continuesAtMs" | "restingSinceMs" | "rememberedResting">,
 ): AgentDisplayState {
-	const lifecycle = lifecycleDisplayState(view.row.source.session.lifecycle);
+	const source = view.row.source;
+	const lifecycle = lifecycleDisplayState(source.session.lifecycle);
 	const state =
 		reportedDisplayState(view) ??
 		(lifecycle !== "exited" && unreported(view) ? "unknown" : lifecycle);
-	return restingMarkState(state, view.row.source.reachable ? view.restingSinceMs : undefined);
+	if (!source.reachable && state === "exited" && view.rememberedResting) return "waiting";
+	return restingMarkState(state, source.reachable ? view.restingSinceMs : undefined);
 }
 
 /** Why an agent was cut off and when it goes on by itself (#4529). Without a
@@ -480,12 +489,22 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 	// own account's rows, and while it answers with one only it speaks of it.
 	const hosts = hostListing(model);
 	const presentations = new Map<string, SessionPresentation & LiveTurn>();
+	const rememberedAgentIds = new Map<string, string>();
+	const rememberedResting = new Set<string>();
 	const failures = new Map<string, NeedsPersonFailure>();
 	const listings = new Map<string, HubComputer>();
 	/** The rows an answering computer has on itself, on none of its servers. */
 	const own = new Set<string>();
 	const arranged = arrangementsOf(model, hosts);
 	for (const hub of model.hubs) {
+		for (const session of hub.sessions) {
+			if (hosts.hidden(hub, session)) continue;
+			const key = hubSessionKey(hosts, hub, session);
+			if (session.presentation?.agentId && !rememberedAgentIds.has(key))
+				rememberedAgentIds.set(key, session.presentation.agentId);
+			if (session.presentation?.restingSinceMs !== undefined)
+				rememberedResting.add(key);
+		}
 		if (!hub.reachable) continue;
 		for (const session of hub.sessions) {
 			if (hosts.hidden(hub, session)) continue;
@@ -563,6 +582,8 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 						? undefined
 						: source.session.provider_id,
 			...presentation,
+			...(presentation?.agentId === undefined && rememberedAgentIds.has(row.key) ? { agentId: rememberedAgentIds.get(row.key) } : {}),
+			...(rememberedResting.has(row.key) ? { rememberedResting: true as const } : {}),
 			// A hub route must vouch for its own conversation, even if the
 			// first computer to describe this session used a different route.
 			...(source.kind === "hub" && last !== shown && {

@@ -93,8 +93,6 @@ export const workspaceEnglishTranslations = {
 	"workspace.backendSkew.outdated": "Backend outdated",
 	"workspace.backendSkew.replaced": "Backend replaced",
 	"workspace.backendSkew.incompatible": "Backend incompatible",
-	"workspace.windowsPreview.label": "Windows preview",
-	"workspace.windowsPreview.detail": "Local files, Git, and SSH tools are available. Local agent terminals need the native Windows terminal runtime and are not enabled in this preview.",
 	"workspace.health.recovering": "Recovering",
 	"workspace.popout.detachedPane": "Detached pane",
 	"workspace.popout.noDetachedDesktop": "No detached desktop",

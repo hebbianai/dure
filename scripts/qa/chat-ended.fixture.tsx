@@ -37,6 +37,7 @@ import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { useChatRepairs } from "@/components/agents/chat/useChatRepairs";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { CloudPushes } from "@/components/settings/CloudPushes";
+import { CloudUses } from "@/components/settings/CloudUses";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import { beginCloudStepWait, updateCloudStepWait } from "@/lib/agents/chat/cloudStepWait";
@@ -63,7 +64,7 @@ setLang(lang);
 document.documentElement.lang = lang;
 exposeQaHarnessGlobals(window, useStore, undefined);
 
-if (scene.startsWith("cloud_question_") || scene === "cloud_allowed") {
+if (scene.startsWith("cloud_question_") || scene === "cloud_allowed" || scene === "cloud_uses") {
 	const bridge = (
 		window as unknown as {
 			__TAURI_INTERNALS__: { invoke(command: string, args?: unknown): Promise<unknown> };
@@ -77,10 +78,16 @@ if (scene.startsWith("cloud_question_") || scene === "cloud_allowed") {
 				seenBy: repository === "sample/repo" ? "public" : "internal",
 				atMs: 1_798_300_000_000,
 			}));
+		if (command === "cloud_use_grants")
+			return ["sample/repo", "sample/another-repository-with-a-long-name"].map((repository) => ({
+				repository,
+				clouds: repository === "sample/repo" ? ["codex", "claude"] : ["codex"],
+				atMs: 1_798_300_000_000,
+			}));
 		const answer = await original(command, args);
 		if (command !== "app_caps") return answer;
 		const capabilities = answer as { features: string[] };
-		return { ...capabilities, features: [...capabilities.features, "cloud-push.allowed-v1"] };
+		return { ...capabilities, features: [...capabilities.features, "cloud-push.allowed-v1", "cloud-use.allowed-v1"] };
 	};
 }
 const identity = {
@@ -634,9 +641,9 @@ if (!hasTranscript || followup) {
 }
 createRoot(document.getElementById("root")!).render(
 	<TooltipProvider>
-		{scene === "cloud_allowed" ? (
+		{scene === "cloud_allowed" || scene === "cloud_uses" ? (
 			<div className="p-4" style={{ width: narrow ? 340 : 560 }}>
-				<CloudPushes />
+				{scene === "cloud_uses" ? <CloudUses /> : <CloudPushes />}
 			</div>
 		) : (
 			<EndedChat />

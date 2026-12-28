@@ -8,7 +8,7 @@ import type { ProviderConversationRecord } from "@/lib/agents/providerConversati
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { UNOPENED_DESKTOP, type LayoutSpace, type SidebarLayout } from "@/lib/hub/sidebarLayout";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { offerModel } from "@/lib/hub/modelOffers";
+import { forgetToldAgents, noteUntold, offerModel } from "@/lib/hub/modelOffers";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -909,6 +909,39 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(lastSent(send).placements["hmux-1"].presentation?.atLimit).toBe(true);
 		act(() => useAgentAttention.getState().setRecoveryFacts(facts));
 		expect(sent()).toBeUndefined();
+	});
+
+	it("sends that an agent wasn't told to go on after its change of model, until it works (#4621)", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation?.goOnUntold;
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "waiting" } }));
+		expect(sent()).toBeUndefined();
+		act(() => noteUntold(agent.id));
+		expect(sent()).toBe(true);
+		// One that ended is told nothing any more; one that rests wakes.
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "exited" } }));
+		expect(sent()).toBeUndefined();
+		act(() => useAgentAttention.setState({ restingSince: { [agent.id]: 5 } }));
+		expect(sent()).toBe(true);
+		act(() => useAgentAttention.setState({ restingSince: {} }));
+		act(() => forgetToldAgents({ [agent.id]: "working" }));
+		expect(sent()).toBeUndefined();
+	});
+
+	it("sends that a stopped agent's change of model waits, and no offer beside it (#4621)", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation;
+		const waits = { group: "Claude and GPT models", name: "Gemini 4 Neon", after: "work", told: true } as const;
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		let withdraw = () => {};
+		act(() => { withdraw = offerModel(agent.id, { waits }); });
+		expect(sent()?.modelChangeWaits).toEqual(waits);
+		expect(sent()?.goOnWithModel).toBeUndefined();
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
+		expect(sent()?.modelChangeWaits).toBeUndefined();
+		act(() => withdraw());
 	});
 
 	it.each(["error", "limit"] as const)("sends the model a stopped agent can go on with, only while its state says so: %s (#4621)", (stopped) => {

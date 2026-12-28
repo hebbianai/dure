@@ -20,7 +20,8 @@ import { DELIVERY_UNCONFIRMED_WORDS } from "@/lib/agents/chat/unconfirmedDeliver
 import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { answerHubAgentSetting } from "@/lib/hub/agentSettingBridge";
-import { useModelOffers } from "@/lib/hub/modelOffers";
+import type { HubModelOffer } from "@/lib/hub/agentSettingWire";
+import { pressModelOffer, useModelOffers, useUntoldAgents } from "@/lib/hub/modelOffers";
 import { currentLang, t } from "@/lib/i18n";
 import { noticeText } from "@/lib/team/teamNotices";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
@@ -872,8 +873,37 @@ it.each([
 	expect(calls.hold).toHaveBeenCalledWith("local", "chatty");
 	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
 	expect(calls.tell).not.toHaveBeenCalled();
+	// The phone's row says the same, also while this window is hidden.
+	cleanup();
+	calls.hold.mockClear();
+	const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
 	render(<HubModelOffers />);
-	expect(useModelOffers.getState().chatty).toBeUndefined();
+	await waitFor(() => expect(useModelOffers.getState().chatty?.waits).toEqual({
+		group: claudeGroup,
+		name: model,
+		after: reason === undefined ? "rest" : reason === "agent_input_pending" ? "input" : "work",
+		...(from === "this stop" && { told: true }),
+	}));
+	expect(calls.hold).toHaveBeenCalledWith("local", "chatty");
+	expect(() => pressModelOffer("chatty", { stop: `epoch-1:failed-${at}`, model: "gemini-4-neon" })).toThrow();
+	hidden.mockRestore();
+});
+
+it("still says a change of model waits once another agent used up the group it moves to (#4621)", async () => {
+	const at = 14_037;
+	calls.hold.mockResolvedValue("agent_background_work");
+	groupLimit(100, {
+		pending: {
+			requestId: "change-full",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			goesOnFrom: `epoch-1:failed-${at}`,
+		},
+	});
+	stoppedAtGroup(at);
+	expect(await screen.findByText(t("agents.chat.recovery.goOnWithModelAfterWork", { model: "Gemini 4 Neon" }), { exact: false })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty?.waits).toMatchObject({ after: "work", told: true }));
 });
 
 it("knows a Chat's stop in the wish its backend keeps (#4621)", async () => {
@@ -983,7 +1013,7 @@ it.each(["terminal", "chat"])("offers a phone the same press for a %s agent, and
 	expect(calls.tell).toHaveBeenCalledTimes(2);
 });
 
-it("says on the desktop that a restarted terminal agent wasn't told, where a phone pressed (#4621)", async () => {
+it("says on the desktop and on the phone's row that a restarted terminal agent wasn't told (#4621)", async () => {
 	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
 	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
 	groupLimit(2);
@@ -992,12 +1022,38 @@ it("says on the desktop that a restarted terminal agent wasn't told, where a pho
 	useStore.setState({ agents: [grouped] });
 	render(<HubModelOffers />);
 	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
-	await act(async () => useModelOffers.getState().chatty?.run());
+	await act(async () => pressModelOffer("chatty", useModelOffers.getState().chatty?.offer as HubModelOffer));
 	expect(calls.tell).toHaveBeenCalledOnce();
 	// The model's own runtime took over. The backend still lists the old stop.
 	act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
 	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
 	expect(calls.toast).toHaveBeenCalledWith(expect.stringContaining(t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" })));
+	// The phone's row says it too, until the agent works again.
+	const untold = () => useUntoldAgents.getState().chatty;
+	expect(untold()).toBe(true);
+	act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" } }));
+	expect(untold()).toBeDefined();
+	act(() => useAgentAttention.setState({ displayStates: { chatty: "working" } }));
+	expect(untold()).toBeUndefined();
+});
+
+it.each([
+	["works", ["working"], 14_038],
+	["worked and rests again", ["working", "waiting"], 14_039],
+] as const)("keeps nothing for the phone where the agent %s by the time its message is refused (#4621)", async (_, states, at) => {
+	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
+	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+	groupLimit(2);
+	const card = stoppedAtGroup(at);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	expect(calls.tell).toHaveBeenCalledOnce();
+	card.unmount();
+	// Someone told it in its terminal meanwhile.
+	for (const state of states) act(() => useAgentAttention.setState({ displayStates: { chatty: state } }));
+	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
+	expect(calls.toast).toHaveBeenCalled();
+	expect(useUntoldAgents.getState().chatty).toBeUndefined();
 });
 
 it("offers a phone no model, and a desktop no press, while the agent's account changes (#4621)", async () => {
@@ -1011,7 +1067,7 @@ it("offers a phone no model, and a desktop no press, while the agent's account c
 	// Its model stays, so the button doesn't say that it changes.
 	expect((screen.getByRole("button", { name: withNeon }) as HTMLButtonElement).disabled).toBe(true);
 	act(() => ended());
-	await waitFor(() => expect(useModelOffers.getState().chatty?.offer.moving).toBeUndefined());
+	await waitFor(() => expect(useModelOffers.getState().chatty?.offer?.moving).toBeUndefined());
 	expect(useModelOffers.getState().chatty).toBeDefined();
 });
 

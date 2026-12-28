@@ -596,8 +596,8 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 			const made = agentRow(key, unread, state);
 			return {
 				...made,
-				// Such a row waits for the person, as the list makes it.
-				waits: made.waits || extra?.messagesUnconfirmed === true,
+				// Such a row waits for the person, as the list makes it, unless its agent is stopped.
+				waits: made.waits || (extra?.messagesUnconfirmed === true && state !== "exited"),
 				agent: { ...(made.agent as NonNullable<WorkRow["agent"]>), profile: profile ?? "local" },
 				direct: { ...made.direct, ...extra } as DirectConversation,
 			};

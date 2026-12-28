@@ -7,6 +7,12 @@ export const UI_CAPTURE_THEMES = Object.freeze(["light", "dark"]);
  * a fork's clone names the project's repository `upstream`. */
 export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/main", "main"]);
 
+const schedulePauses = {
+  page: "scripts/qa/schedule-workspace.fixture.html",
+  scenes: ["schedules", "schedules-ko", "runs", "runs-ko"],
+  about: "Automatic and manual pauses, an active schedule and three runs with different blockers",
+};
+
 const accountsSetup = {
   page: "scripts/qa/accounts-setup.fixture.html",
   about: "Antigravity accounts with setup pending, complete and signed out",
@@ -16,6 +22,11 @@ const chatContext = {
   page: "scripts/qa/chat-next-turn-settings.fixture.html",
   scenes: ["context-none", "context-12", "context-62", "context-85", "context-100", "context-tooltip"],
   about: "Chat composer with conversation context usage and its tooltip",
+};
+
+const agentKeptMessages = {
+  page: "scripts/qa/agent-kept-messages.fixture.html",
+  about: "The line above a terminal agent's message box about messages behind a handover: how many wait, during it and after, one that may not have arrived, and those for another conversation",
 };
 
 const restingTerminal = {
@@ -129,8 +140,9 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1100, height: 760 },
     scenes: ["empty", "project", "menu", "narrow", "name", "name-narrow", "limit", "failed", "waits", "waits-narrow",
       "places-none", "places", "places-many", "branches", "branches-many", "chosen-branch-menu", "chosen-worktree-narrow", "chosen-branch-narrow", "chosen-worktree-narrow-ko", "chosen-branch-narrow-ko", "places-narrow-ko",
-      "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko"],
-    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible, a limited account, a start that failed, and one that waits about its folder",
+      "computers", "computers-ko", "computers-narrow", "computers-narrow-ko", "if-possible-narrow", "if-possible-narrow-ko",
+      "always-off", "always-off-ko", "always-off-narrow", "always-off-narrow-ko", "always-on", "always-on-narrow-ko"],
+    about: "Work New with the shared composer, its run menu, the places and branches a new agent can start from, a narrow pane, the agent's name being edited, the computers with the cloud if possible and always for a repository, a limited account, a start that failed, and one that waits about its folder",
   },
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
@@ -184,8 +196,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "chat-cloud-question": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
-    scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko"],
-    about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, and those repositories in Settings",
+    scenes: ["cloud_question_public", "cloud_question_public-narrow", "cloud_question_public-ko", "cloud_question_public-narrow-ko", "cloud_question_unknown-narrow", "cloud_question_unknown-narrow-ko", "cloud_question_internal-narrow", "cloud_question_server", "cloud_question_long-narrow", "cloud_question_long-narrow-ko", "cloud_question_older", "cloud_push_allowed", "cloud_push_allowed-narrow", "cloud_push_allowed-narrow-ko", "cloud_allowed", "cloud_allowed-narrow", "cloud_allowed-ko", "cloud_allowed-narrow-ko", "cloud_uses", "cloud_uses-ko", "cloud_uses-narrow", "cloud_uses-narrow-ko"],
+    about: "Whether to bring a cloud agent's changes here: the question, on a server, after a later turn, what Dure asks once the person said Always, those repositories in Settings, and the ones that use the cloud when possible",
   },
   "chat-failed-turn": {
     page: "scripts/qa/chat-ended.fixture.html",
@@ -207,6 +219,17 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   },
   "chat-context": { ...chatContext, viewport: { width: 760, height: 480 } },
   "chat-context-narrow": { ...chatContext, viewport: { width: 320, height: 480 } },
+  "agent-kept-messages": {
+    ...agentKeptMessages,
+    viewport: { width: 760, height: 300 },
+    scenes: ["writing", "waiting", "uncertain", "other", "failed", "long"],
+  },
+  "agent-kept-messages-narrow": {
+    ...agentKeptMessages,
+    viewport: { width: 380, height: 420 },
+    scenes: ["en", "es", "fr", "ja", "ko", "pt", "zh"].flatMap((lang) =>
+      ["writing", "uncertain", "other", "failed"].map((scene) => `${scene}-${lang}`)),
+  },
   "chat-unconfirmed": {
     page: "scripts/qa/chat-ended.fixture.html",
     viewport: { width: 900, height: 620 },
@@ -306,10 +329,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "remote-account-sign-in": {
     page: "scripts/qa/remote-account-sign-in.fixture.html",
     viewport: { width: 760, height: 620 },
-    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "name", "code", "paste", "failed", "finishing", "done",
-      "menu-few-ko", "settings-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
+    scenes: ["menu-empty", "menu-few", "menu-many", "settings", "settings-local", "name", "code", "paste", "failed", "finishing", "done",
+      "menu-few-ko", "settings-ko", "settings-local-ko", "name-ko", "code-ko", "paste-ko", "failed-ko"],
     about: "Adding an account on a remote backend and signing one in again: the account menu, Settings → Accounts, and the dialog in each state",
   },
+  "schedule-pauses": { ...schedulePauses, viewport: { width: 1000, height: 900 } },
+  "schedule-pauses-narrow": { ...schedulePauses, viewport: { width: 360, height: 900 } },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },
@@ -392,6 +417,14 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 640 },
     scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined", "kept", "kept-ko", "kept-other", "kept-other-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
     about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
+  },
+  "work-pull-requests": {
+    page: "scripts/qa/work-pull-requests.fixture.html",
+    viewport: { width: 832, height: 440 },
+    scenes: ["en", "ko"].flatMap((language) =>
+      ["wide", "narrow"].flatMap((width) => ["off", "on"].map((choice) => `${language}-${width}-${choice}`)),
+    ),
+    about: "An agent's menu with Follow its pull request off and on, beside its lead's Team tab, where an open pull request says that its checks failed",
   },
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",

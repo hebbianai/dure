@@ -175,8 +175,9 @@ export function appAccountReadings(
 	return readings;
 }
 
-/** A registry whose readings keep only sign-in status and signed-out detail,
- * leaving usage numbers to this computer's own usage report (#2658). */
+/** A registry whose readings keep only sign-in status, signed-out detail, and
+ * sign-in end date, leaving usage numbers to this computer's own usage report
+ * (#2658). */
 export function signedInOnlyRegistry(
 	registry: BackendLoginRegistry | undefined,
 ): BackendLoginRegistry | undefined {
@@ -184,10 +185,17 @@ export function signedInOnlyRegistry(
 	return {
 		...registry,
 		logins: new Map(
-			[...registry.logins].map(([generation, { signedIn, signedOut }]) => [
-				generation,
-				{ signedIn, ...(signedOut ? { signedOut } : {}), usage: null },
-			]),
+			[...registry.logins].map(
+				([generation, { signedIn, signedOut, loginExpiresAtMs }]) => [
+					generation,
+					{
+						signedIn,
+						...(signedOut ? { signedOut } : {}),
+						...(loginExpiresAtMs != null ? { loginExpiresAtMs } : {}),
+						usage: null,
+					},
+				],
+			),
 		),
 	};
 }

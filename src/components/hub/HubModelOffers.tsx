@@ -17,13 +17,14 @@ import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
-import { offerModel } from "@/lib/hub/modelOffers";
+import { forgetToldAgents, offerModel } from "@/lib/hub/modelOffers";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
 /** Only the main window answers a phone. */
 export function HubModelOffers() {
 	const limited = useAgentsAtGroupLimit();
+	useEffect(() => useAgentAttention.subscribe(({ displayStates }) => forgetToldAgents(displayStates)), []);
 	if (!isMainWindow()) return null;
 	return limited.map(({ agent, target }) =>
 		target.kind === "chat" ? (
@@ -41,7 +42,7 @@ function ChatOffer({ agent, profile }: { agent: Agent; profile: AgentStructuredI
 		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
 	const { launchSelection } = useWorkChatComposerInputs(agent, session);
 	const limit = useWorkFailureLimit(agent, failure, presentedModel(launchSelection?.presentation));
-	useOffer(agent.id, useWorkGoOnWithModel(agent, launchSelection && limit, useGoOn(agent, failure?.itemId)));
+	useOffer(agent.id, useWorkGoOnWithModel(agent, launchSelection && limit, useGoOn(agent, failure?.itemId), true));
 	return null;
 }
 
@@ -51,21 +52,22 @@ function TerminalOffer({ agent }: { agent: Agent }) {
 	const { launch } = useWorkLaunchSelection(agent);
 	const failure = terminalTurnFailure(runtime, matchedLimitReached(runtime, reached));
 	const limit = useWorkFailureLimit(agent, failure, launch?.loaded ? launch.model : null);
-	useOffer(agent.id, useWorkGoOnWithModel(agent, limit, useTerminalGoOn(agent)));
+	useOffer(agent.id, useWorkGoOnWithModel(agent, limit, useTerminalGoOn(agent), true));
 	return null;
 }
 
 function useOffer(agentId: string, press: GoOnWithModel | undefined): void {
 	const run = useRef(press?.run);
 	run.current = press?.run;
-	// While something else replaces its runtime, or the model waits to change,
-	// there is nothing to press.
-	const { group, stop, model, name, moving, outcome } = (press?.blocked || press?.waits !== undefined ? undefined : press) ?? {};
+	// While something else replaces its runtime, there is nothing to press.
+	const { group, stop, model, name, moving, outcome, wait } = (press?.blocked ? undefined : press) ?? {};
+	const { after, told } = wait ?? {};
 	useEffect(() => {
 		if (group === undefined || stop === undefined || model === undefined || name === undefined) return;
+		if (after !== undefined) return offerModel(agentId, { waits: { group, name, after, ...(told && { told }) } });
 		return offerModel(agentId, {
 			offer: { group, stop, model, name, ...(moving && { moving }), ...(outcome && { failed: outcome }) },
 			run: () => run.current?.(),
 		});
-	}, [agentId, group, stop, model, name, moving, outcome]);
+	}, [agentId, group, stop, model, name, moving, outcome, after, told]);
 }

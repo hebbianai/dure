@@ -6,14 +6,12 @@
 
 # Dure
 
-### 你来掌舵。<br>智能体向你汇报。
+### 所有 AI 智能体，<br>汇聚于一款应用。
 
-Claude Code、Codex、Gemini CLI 等智能体，连同你的所有账号，尽在一处。<br>
-像给人发消息一样，在聊天里把工作交给智能体。<br>
-智能体管理智能体，你只需和负责人对话。<br>
-用手机或桌面端，把工作交给这台电脑和服务器上的智能体。
+Claude Code、Codex、Antigravity、Gemini、Cursor、Grok Build 以及你的所有账号，尽在一处。<br>
+像聊天一样分配任务，交给主控智能体协调推进，桌面端、服务器与 iPhone 无缝衔接。
 
-**[下载 macOS 版](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [官网](https://www.dureai.dev/) &nbsp;·&nbsp; [文档](https://docs.dureai.dev/cn/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
+**[下载 macOS 版](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [官网](https://www.dureai.dev/) &nbsp;·&nbsp; [文档](https://docs.dureai.dev/cn/introduction) &nbsp;·&nbsp; [智能体入门指南](https://www.dureai.dev/start.md) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
 <sub>Apple Silicon · Linux 测试版 · iPhone 应用 · 沿用你的编程智能体 CLI 和账号</sub>
 
@@ -175,7 +173,7 @@ Dure 名称、标志、应用图标以及社区构建与 Hebbian AI 官方构建
 
 <div align="center">
 
-**你来掌舵。智能体向你汇报。**
+**所有 AI 智能体，汇聚于一款应用。**
 
 [下载 Dure](https://www.dureai.dev/download/mac/) · [阅读文档](https://docs.dureai.dev/cn/introduction) · [dureai.dev](https://www.dureai.dev/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
 
