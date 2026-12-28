@@ -280,7 +280,7 @@ describe("SshHostsSection", () => {
 		const retry = () => screen.queryByRole("button", { name: t("common.retry") });
 
 		act(() => noteHostTools({ ...said, done: false, error: null }));
-		expect(screen.getByText(t("ssh.hostTools.downloading"))).toBeTruthy();
+		expect(document.querySelector("[data-ssh-host]")?.textContent).toContain(t("ssh.hostTools.downloading"));
 		expect(retry()).toBeNull();
 
 		act(() => noteHostTools({ ...said, done: false, error: "host_tools_unreachable: timed out" }));
