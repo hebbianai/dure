@@ -2,7 +2,8 @@
 name = "dure-backend-client"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+# As hebbian-process-sampler, which hmux-client links.
+rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
 description = "The client side of a Dure backend profile: the profile catalog, SSH reference pinning, the SSH gateway argv and one persistent connection"

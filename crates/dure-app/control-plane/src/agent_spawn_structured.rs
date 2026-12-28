@@ -8,6 +8,7 @@ use crate::agent_spawn_apply::{
     StructuredAgentLaunchFailure, StructuredAgentLaunchRequest, StructuredAgentPromptRequest,
     StructuredAgentSessionLauncher, StructuredLaunchFuture, StructuredPromptFuture,
 };
+use crate::managed_structured_runtime::cloud;
 use crate::structured_provider_runtime::{
     StructuredProviderOpenRequestV1, StructuredProviderRuntime,
 };
@@ -71,10 +72,14 @@ impl StructuredAgentSessionLauncher for RegisteredStructuredAgentSessionLauncher
                 .map_err(|error| match error {
                     crate::agent_conversation_api::AgentConversationApiErrorV1::ProviderFailed(
                         error,
-                    ) if error.code.starts_with("cloud_")
+                    ) if error.never_sent
+                        || error.code.starts_with("cloud_")
                         || error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
                     {
-                        failure_with_detail(error.code, Some(error.detail))
+                        StructuredAgentLaunchFailure {
+                            never_sent: error.never_sent,
+                            ..failure_with_detail(cloud::named(&error.code), Some(error.detail))
+                        }
                     }
                     _ => failure(error.code()),
                 })
@@ -86,6 +91,7 @@ fn failure(code: impl Into<String>) -> StructuredAgentLaunchFailure {
     StructuredAgentLaunchFailure {
         code: code.into(),
         detail: None,
+        never_sent: false,
     }
 }
 
@@ -98,6 +104,7 @@ fn failure_with_detail(
     StructuredAgentLaunchFailure {
         code: code.into(),
         detail: detail.as_deref().and_then(bounded_detail),
+        never_sent: false,
     }
 }
 

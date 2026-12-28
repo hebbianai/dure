@@ -42,6 +42,10 @@ opt-level = 3
 # unless their code changed (#2866).
 version = "0.3.90"
 edition = "2024"
+# What the terminal core and the terminal-state protocol need, which Rust 1.85.0
+# still builds. hmux-host, hmux-client and hmux-runtime need 1.88 (let chains),
+# hmux-ssh-transport 1.89 and hmux-cli 1.91. Their own lines wait until the code
+# passes the clippy lints that a higher rust-version turns on (#4772).
 rust-version = "1.85"
 license = "Apache-2.0"
 publish = false
